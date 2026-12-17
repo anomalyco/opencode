@@ -24,7 +24,7 @@ pub(super) fn position(proj: &Projection, id: &str) -> PromptPosition {
 
 struct MemoPromptFold {
     fold: crate::fold::Fold,
-    flags: [bool; 6],
+    flags: [bool; 5],
     quotes_spring: (u64, Option<[u32; 2]>),
 }
 
@@ -55,7 +55,6 @@ fn prompt_viewport<S: TimelineHost>(
 fn memo_prompt_fold_with<S: TimelineHost>(
     s: &S,
     ctx: &TimelineRowCtx,
-    session: &str,
     id: &str,
     len: usize,
     scan: crate::user_markdown::UserMarkdownScan,
@@ -67,7 +66,6 @@ fn memo_prompt_fold_with<S: TimelineHost>(
     let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
     let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
     let fold_user = ctx.fold_user;
-    let past = fold_user && open && crate::fold::is_past(session, id);
     let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, len);
     let viewport = if needs_vp {
         resolve_vp()
@@ -78,8 +76,8 @@ fn memo_prompt_fold_with<S: TimelineHost>(
     let fold_spring = (fold_user || prompt_present || quotes != 0).then_some([ctx.fold[1], ctx.fold_bounce_bits]);
     (
         MemoPromptFold {
-            fold: crate::fold::Fold { viewport, past },
-            flags: [past, fold_user, prompt_present, open, shutting, ctx.springing],
+            fold: crate::fold::Fold { viewport },
+            flags: [fold_user, prompt_present, open, shutting, ctx.springing],
             quotes_spring: (quotes, fold_spring),
         },
         needs_vp,
@@ -88,11 +86,8 @@ fn memo_prompt_fold_with<S: TimelineHost>(
 
 fn unmemoized_prompt_fold<S: TimelineHost>(s: &S, session: &str, id: &str, body: &str) -> crate::fold::Fold {
     let fold_user = s.fold_user_messages();
-    let past = fold_user
-        && s.expanded().contains(&crate::fold::key(id))
-        && crate::fold::is_past(session, id);
     let viewport = prompt_viewport(s, session, id, body, fold_user, true);
-    crate::fold::Fold { viewport, past }
+    crate::fold::Fold { viewport }
 }
 
 fn can_memo_prompt<S: TimelineHost>(s: &S, id: &str, text: &str) -> bool {
@@ -158,7 +153,6 @@ impl RowSpec {
         let (pf, needs_vp) = memo_prompt_fold_with(
             s,
             ctx,
-            &t.session,
             id,
             text.len(),
             scan,
@@ -181,7 +175,7 @@ impl RowSpec {
             (turn, more),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
-        if let Some(w) = cache && !ctx.assistive && !pf.flags[3] && !pf.flags[4] && !needs_vp {
+        if let Some(w) = cache && !ctx.assistive && !pf.flags[2] && !pf.flags[3] && !needs_vp {
             stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, message + 1, has_math, false, None, Box::new([]));
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
@@ -212,7 +206,6 @@ impl RowSpec {
         let (pf, _) = memo_prompt_fold_with(
             s,
             ctx,
-            &t.session,
             id,
             label.len(),
             scan,

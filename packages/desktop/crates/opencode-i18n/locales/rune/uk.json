@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Процес сервера несподівано завершився",
   "rune.sidecar.startTimedOut": "Минув час очікування запуску фонової служби",
   "rune.sidecar.competing": "Інший екземпляр OpenCode може конкурувати за локальну фонову службу.",
-  "rune.sidecar.retrying": "Повторна спроба запуску локальної фонової служби (спроба №{{attempt}}). Можливо, її замінює інший екземпляр OpenCode."
+  "rune.sidecar.retrying": "Повторна спроба запуску локальної фонової служби (спроба №{{attempt}}). Можливо, її замінює інший екземпляр OpenCode.",
+  "rune.settings.shortcuts.recordKeys": "Записати клавіші",
+  "rune.settings.shortcuts.stopRecording": "Зупинити запис"
 }

@@ -1,6 +1,7 @@
 //! The one-line Rune element that shows a tab's frames and forwards its input.
 
 mod ime;
+mod viewport;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -139,7 +140,7 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
     access: fn(&mut S) -> &mut BrowserHost,
     target: OsrTarget<S>,
 ) -> El {
-    wire_osr_pointer_and_keys_inner(node, surface, None, tab_id, z, None, access, target)
+    wire_osr_pointer_and_keys_inner(node, surface, None, tab_id, z, None, access, target, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -152,6 +153,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
     read: Option<fn(&S) -> &BrowserHost>,
     access: fn(&mut S) -> &mut BrowserHost,
     target: OsrTarget<S>,
+    capture_wheel: bool,
 ) -> El {
     let is_popup = matches!(target, OsrTarget::Popup);
     frame::draw(node, surface)
@@ -240,6 +242,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
             }
         })
         .on_wheel(move |s: &mut S, w: WheelEvent, tx| {
+            if !capture_wheel { return false; }
             let step_dir = {
                 let host: &BrowserHost = match read {
                     Some(r) => r(s),
@@ -488,7 +491,7 @@ impl BrowserHost {
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
     ) -> El {
-        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, None, access, pressed)
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, None, access, pressed, true)
     }
 
     /// Like [`Self::surface_el`], using read-only `read` on pointer move, hover, wheel, drag move,
@@ -506,7 +509,17 @@ impl BrowserHost {
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
     ) -> El {
-        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed)
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed, true)
+    }
+
+    /// Embedded pages shorter than their scroll container may leave wheel input to their parent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface_el_with_read_and_wheel<S: 'static>(
+        &self, key: impl Into<String>, surface_id: u64, tab_id: u64, scale: f32, view_zoom: f32,
+        read: fn(&S) -> &BrowserHost, access: fn(&mut S) -> &mut BrowserHost, pressed: fn(&mut S, u64),
+        capture_wheel: bool,
+    ) -> El {
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed, capture_wheel)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -520,6 +533,7 @@ impl BrowserHost {
         read: Option<fn(&S) -> &BrowserHost>,
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
+        capture_wheel: bool,
     ) -> El {
         let z = view_zoom.max(0.01);
         if retarget_hovered_surface(self, surface_id, tab_id)
@@ -530,6 +544,10 @@ impl BrowserHost {
         let Some(tab) = self.tab(tab_id) else {
             return el().key(key_str);
         };
+        let drawn_rect = self.bind_surface_drawn_rect(tab_id, scale, z);
+        let host_key = self.viewport_host_key();
+        let probe_drawn = read.is_none().then(|| self.shared_probe.clone());
+        let probe_layout = probe_drawn.clone();
         let focus_key: Arc<str> = Arc::from(key_str.as_str());
         let unmount_key = Arc::clone(&focus_key);
         let ime_child = (self.is_surface_ime_focused(&key_str, tab_id)
@@ -555,6 +573,7 @@ impl BrowserHost {
             read,
             access,
             OsrTarget::Tab { pressed },
+            capture_wheel,
         )
             .on_focus_change(move |s: &mut S, focused: bool, _tx| {
                 access(s).set_surface_ime_focused(&focus_key, tab_id, focused);
@@ -568,48 +587,15 @@ impl BrowserHost {
                 clear_hovered_cursor(host, surface_id, require_tab, tx);
                 tx.live_only();
             })
-            .on_layout_tx(move |s: &mut S, [x, y, w, h], tx| {
-                let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
-                if let Some(r) = read {
-                    let host = r(s);
-                    let same_last = host.last_viewport.0.0.to_bits() == width_pt.to_bits()
-                        && host.last_viewport.0.1.to_bits() == height_pt.to_bits()
-                        && host.last_viewport.1.to_bits() == sc.to_bits();
-                    let same_tab = match host.tab(tab_id) {
-                        None => true,
-                        Some(t) => {
-                            let origin_same = t.surface_origin.0.to_bits() == x.to_bits()
-                                && t.surface_origin.1.to_bits() == y.to_bits()
-                                && t.view_zoom.to_bits() == z.to_bits();
-                            let vp_same = t.viewport_pt.0.to_bits() == width_pt.to_bits()
-                                && t.viewport_pt.1.to_bits() == height_pt.to_bits()
-                                && t.scale.to_bits() == sc.to_bits();
-                            let needs_resize = host.is_connected()
-                                && t.sent_resize.is_none_or(|(pw, ph, ps)| {
-                                    (pw - width_pt).abs() > 0.5
-                                        || (ph - height_pt).abs() > 0.5
-                                        || (ps - sc).abs() > 0.01
-                                });
-                            origin_same && vp_same && !needs_resize
-                        }
-                    };
-                    if same_last && same_tab {
-                        tx.live_only();
-                        return;
-                    }
-                }
-                let host = access(s);
-                host.last_viewport = ((width_pt, height_pt), sc);
-                if host.apply_tab_viewport(tab_id, Some(((x, y), z)), width_pt, height_pt, sc) {
-                    host.send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: sc });
-                    if let Some(device) = host.tab(tab_id).and_then(|t| t.device.clone()) {
-                        // CEF receives ordinary surface-local input; the CDP metrics scale
-                        // maps the composited page to that surface's window points.
-                        let scale = device.fit([width_pt, height_pt]);
-                        host.send(HostMsg::Emulate { tab_id, device: Some(device), scale });
-                    }
-                }
-                tx.live_only();
+            // Under `Feedback::Quiet`, `live_width` reflow writes `Node::target`, so Rune treats the
+            // move as layout feedback and suppresses `on_drawn_layout_tx`; `drawn_rect_into` backs it
+            // with a rest-only poll fallback while `on_drawn_layout_tx` handles open-feedback rest.
+            .drawn_rect_into(&drawn_rect)
+            .on_drawn_layout_tx(move |s: &mut S, rect, tx| {
+                viewport::on_surface_layout(s, host_key, probe_drawn.as_ref(), read, access, (tab_id, scale, z, false), rect, tx);
+            })
+            .on_layout_tx(move |s: &mut S, rect, tx| {
+                viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, (tab_id, scale, z, true), rect, tx);
             })
             .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx| {
                 if access(s).tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
@@ -676,6 +662,7 @@ impl BrowserHost {
         if self.apply_tab_viewport(tab_id, None, width_pt, height_pt, sc) {
             self.send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: sc });
         }
+        self.record_synced_viewport(tab_id);
     }
 
     fn send_mouse_move(&self, tab_id: u64, x: f32, y: f32, mods: u8, leave: bool) {

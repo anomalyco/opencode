@@ -342,6 +342,8 @@ pub trait TimelineHost: Sized + 'static {
     fn reply_media_version(&self, _session: &str) -> u64 { 0 }
     fn reply_media_width(&self) -> f32 { self.content_width() }
     fn reply_index(&self, _session: &str) -> Option<&media::index::ReplyIndex> { None }
+    /// Return false to let the gallery expand inline when a host has no Media panel.
+    fn open_turn_media(&mut self, _session: &str, _messages: &[String], _tx: &mut Tx) -> bool { false }
     /// Verifies and resolves a video or audio file strictly on an explicit user click on Play.
     fn load_reply_media(&mut self, _kind: media::ClipKind, _key: &media::ClipKey, _token: u64, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
 
@@ -607,6 +609,11 @@ pub trait TimelineHost: Sized + 'static {
     fn full_codemode(&self, _session: &str) -> bool {
         false
     }
+    fn mcp_apps_enabled(&self, _session: &str) -> bool { false }
+    fn mcp_apps_stamp(&self, _session: &str) -> u64 { 0 }
+    fn render_mcp_apps(&self, _p: &palette::Pal, _session: &str, _call: &tools::Call<'_>) -> Option<El> { None }
+    fn mcp_apps_height(&self, _session: &str, _call: &tools::Call<'_>) -> f32 { 0.0 }
+
     /// Settings › Experimental › New Code Mode timeline (`opencode#67515`): flatten Code Mode
     /// `execute` scripts into native timeline rows even when `full_codemode` is enabled.
     fn flatten_code_mode(&self) -> bool {

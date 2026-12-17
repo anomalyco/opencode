@@ -354,30 +354,33 @@ pub fn key(host: &mut dyn MessageNavHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !host.jump().open() || host.jump().search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Escape => {
-            tx.instant();
-            close(host, true);
-            true
+    if ev.key == Key::Escape {
+        tx.instant();
+        close(host, true);
+        return true;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if host.jump().machine.opening() {
+            return true;
         }
+        tx.instant();
+        let list = rows(host);
+        if !list.is_empty() {
+            let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
+            let next = cycle(list.len(), cur, step);
+            let id = list[next].prompt.id.clone();
+            if next == 0 {
+                tx.scroll_to_y("jump-scroll", 0.0);
+            } else {
+                tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
+            }
+            host.jump_mut().set_active(Some(id));
+        }
+        return true;
+    }
+    match ev.key {
         // While a prompt opens the list holds still (`disabled={props.opening}`).
         Key::Down | Key::Up | Key::Enter if host.jump().machine.opening() => true,
-        Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-            tx.instant();
-            let list = rows(host);
-            if !list.is_empty() {
-                let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
-                let next = cycle(list.len(), cur, if ev.key == Key::Down { 1 } else { -1 });
-                let id = list[next].prompt.id.clone();
-                if next == 0 {
-                    tx.scroll_to_y("jump-scroll", 0.0);
-                } else {
-                    tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
-                }
-                host.jump_mut().set_active(Some(id));
-            }
-            true
-        }
         Key::Enter if !ev.mods.shift => {
             let list = rows(host);
             let chosen = host

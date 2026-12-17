@@ -48,6 +48,13 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn env_secrets_flag(&self, _server: &ServerKey) -> Option<bool> {
         None
     }
+    /// State of the `mcp_apps` server flag for `server`: `None` while loading or unavailable,
+    /// `Some(true)` when enabled, `Some(false)` when disabled.
+    fn mcp_apps_flag(&self, _server: &ServerKey) -> Option<bool> {
+        None
+    }
+    /// Invoked after updating the global `experimental.mcp_apps` flag and reloading locations.
+    fn on_mcp_apps_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None
@@ -109,6 +116,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         crate::persist_settings_diff(self.persists(), &before, self.settings());
         tx.set_color_scheme(scheme.color_scheme());
     }
+    /// Refreshes disk-backed custom themes (no-op on `wasm32` / hosts without local files).
+    fn refresh_custom_themes(&mut self) {}
     fn set_theme(&mut self, id: &str, tx: &mut Tx) {
         tx.instant();
         #[cfg(target_arch = "wasm32")]

@@ -351,6 +351,9 @@ mod native {
             let Some((plugin, tid)) = split_panel_key(key) else {
                 return true;
             };
+            if plugin == crate::surfaces::mcp_apps::PLUGIN {
+                return crate::surfaces::mcp_apps::panel_tab_on_active_server(self, tid);
+            }
             if plugin != PLUGIN {
                 return true;
             }

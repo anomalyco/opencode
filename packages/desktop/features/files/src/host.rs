@@ -68,6 +68,7 @@ pub enum FilesJob {
     /// Checks whether workspace path `target` exists inside `directory` by listing its parent folder.
     CheckCodePath {
         session_id: String,
+        server_base: String,
         doc_path: String,
         code: String,
         directory: String,
@@ -76,6 +77,7 @@ pub enum FilesJob {
     /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
     ResolveCodeLink {
         session_id: String,
+        server_base: String,
         directory: String,
         path: String,
         code: String,
@@ -96,12 +98,16 @@ pub enum ResolvedCodeLink {
 pub enum FilesReply {
     CodePathChecked {
         session_id: String,
+        server_base: String,
+        directory: String,
         doc_path: String,
         code: String,
         exists: bool,
     },
     CodeLinkResolved {
         session_id: String,
+        server_base: String,
+        directory: String,
         code: String,
         lines: Option<(u32, u32)>,
         target: Option<ResolvedCodeLink>,
@@ -191,6 +197,12 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         tx: &mut Tx,
     ) {
         let _ = (id, name, directory, src, image, tx);
+    }
+
+    /// This window's math client, held while a rendered Markdown preview contains math so
+    /// background rasterizations are not discarded while every other window rests.
+    fn math_client(&self) -> Option<&rune_kit::math::Client> {
+        None
     }
 
     /// The open file diagram's scoped id. Reply diagrams have no file id.

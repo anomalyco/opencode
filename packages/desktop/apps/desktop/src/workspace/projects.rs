@@ -346,8 +346,8 @@ impl ProjectsHost for App {
 }
 
 impl App {
-    pub(crate) fn init_used_projects(&mut self, saved: Option<Vec<String>>) {
-        init_used_projects(self, saved);
+    pub(crate) fn init_used_projects(&mut self, seed: ProjectSeed) {
+        init_used_projects(self, seed);
     }
 
     pub(crate) fn touch_project(&mut self, id: &str) {
@@ -413,7 +413,7 @@ impl App {
             crate::servers::runtime::switch(self, server);
         }
         tx.instant();
-        crate::settings::open_settings_on_server_tx(
+        crate::settings::open_settings_on_server(
             self,
             server.clone(),
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),

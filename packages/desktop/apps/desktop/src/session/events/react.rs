@@ -332,7 +332,7 @@ impl App {
             && self.note_agent(ty, data, sid);
         changed |= crate::subagents::marks::event(self, ty, data, sid, &done.deleted);
         changed |= done.status | self.status_landed(ty, data) | self.note_review_event(ty, data);
-        crate::files::watch::on_event(self, ty, data, sid);
+        if let Some(m) = crate::files::split::ready_module(self) { (m.watch_on_event)(self, ty, data, sid); }
         if ty.starts_with("pty.") || ty.starts_with("persistent-pty.") {
             changed |= self.apply_pty_event(ty, data);
         }
@@ -474,11 +474,7 @@ impl App {
             self.worktree_updated(project);
         }
         if ty == "plugin.updated" {
-            crate::settings::pages::extensions::on_plugin_updated(self);
-            crate::settings::pages::project_extensions::on_updated(
-                self,
-                data["eventLocation"]["directory"].as_str(),
-            );
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::PluginUpdated(data["eventLocation"]["directory"].as_str()));
         }
         #[cfg(not(target_arch = "wasm32"))]
         match ty {

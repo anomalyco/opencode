@@ -9,9 +9,9 @@ use rune::{KeyEvent, Tx};
 
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::plugin_host::{Overlay, app_half};
+use crate::plugin_host::Overlay;
 use crate::plugin_host::{
-    bump, dialog_view_in, dormant, memory, native, popover_view, requests, runtime, services,
+    bump, dialog_view_in, dormant, memory, popover_view, requests, runtime, services,
     trust_dialog, ui, window_overlay_slots,
 };
 
@@ -92,7 +92,7 @@ pub(crate) fn notify_updater_state_changed(app: &mut App, tx: &mut Tx) {
     let payload = crate::updater::state_data(app);
     let mut fired = false;
     for i in 0..app.plugins.list.len() {
-        let Some(vm) = app.plugins.list[i].script().and_then(rune_psychoscript::Script::vm_id) else {
+        let Some(vm) = app.plugins.list[i].script().and_then(crate::plugin_host::LiveVm::vm_id) else {
             continue;
         };
         if already_running.contains(&app.plugins.list[i].manifest.id) {
@@ -122,9 +122,13 @@ pub fn dialog_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn on_app_before_quit(app: Option<&App>) { app_half::before_quit(app); }
+pub fn on_app_before_quit(app: Option<&App>) {
+    if let Some(eng) = app.and_then(runtime::engine::ready).or_else(runtime::engine::ready_any) { (eng.app_half_before_quit)(app); }
+}
 #[cfg(not(target_arch = "wasm32"))]
-pub fn finish_app_quit() { app_half::finish_quit(None); }
+pub fn finish_app_quit() {
+    if let Some(eng) = runtime::engine::ready_any() { (eng.app_half_finish_quit)(); }
+}
 #[cfg(not(target_arch = "wasm32"))]
 pub fn on_host_window_closed(remaining: usize) { services::app_meta::push_host_window_closed(remaining); bump(); }
 pub fn workspace_removed(server: &str, directory: &str) {
@@ -149,6 +153,12 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
     }
 
     fn register(&self, builder: &mut opencode_kernel::KernelBuilder<App>) {
+        builder.register_slot(&runtime::engine::PSYCHOSCRIPT_ENGINE);
+        builder.add_setup("plugin_host.engine_waker", |s, w| {
+            rune::split::set_stale_build_waker(w.clone());
+            s.kernel.slots.get_or_default_mut_untracked(&runtime::engine::PSYCHOSCRIPT_ENGINE).set_waker(w);
+        });
+        builder.schedule(crate::tick::stage::INGEST_LOCAL, "plugin_host.engine", |s, _, tx| runtime::engine::poll(s, tx));
         builder.register_slot(&services::notifications::PLUGIN_NOTIFICATIONS);
         builder.register_slot(&ui::tooltip::TOOLTIP);
         builder.register_slot(&ui::titlebar_pill::PILL_ATTENTION);
@@ -176,7 +186,8 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&services::composer_state::COMPOSER_GHOST);
         builder.register_slot(&services::composer_state::COMPOSER_ATTACHMENTS);
         builder.register_slot(&services::comments::COMMENTS_BRIDGE);
-        builder.register_slot(&native::custom_diff::CUSTOM_DIFFS);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        builder.register_slot(&super::native::custom_diff::CUSTOM_DIFFS);
         builder.add_visibility("plugin_host.visibility", |s, shown, _tx| {
             if services::app_meta::step_visibility(s, services::app_meta::VisibilityEvent::OsShown(shown)) {
                 bump();

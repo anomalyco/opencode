@@ -2,7 +2,7 @@
 //! remembers a loaded listing across collapse (`gui-plugins/src/review/folder-machine.ts`).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use rune::Tx;
 
@@ -13,29 +13,43 @@ use crate::{ChangeMode, ReviewHost, ReviewJob, SessionReview};
 pub(crate) enum Listing {
     #[default]
     Unopened,
-    Loading,
+    Loading(Option<Weak<()>>),
     Ready { entries: usize, more: bool },
     Failed,
 }
 
 enum Event {
-    Open,
+    Open(Option<Weak<()>>),
     Close,
     Loaded(usize, bool),
     Failed,
 }
 
 impl Listing {
+    pub(crate) fn is_loading_live(&self) -> bool {
+        matches!(self, Self::Loading(token) if token.as_ref().is_none_or(|t| t.strong_count() > 0))
+    }
+
+    pub(crate) fn is_unopened_or_dead(&self) -> bool {
+        matches!(self, Self::Unopened) || (matches!(self, Self::Loading(_)) && !self.is_loading_live())
+    }
+
     /// A transition returns true only when its caller needs to issue a request.
     fn step(&mut self, event: Event) -> bool {
-        match (&*self, event) {
-            (Self::Unopened, Event::Open) => {
-                *self = Self::Loading;
+        match event {
+            Event::Open(token) if self.is_unopened_or_dead() => {
+                *self = Self::Loading(token);
                 return true;
             }
-            (Self::Failed, Event::Close) => *self = Self::Unopened,
-            (Self::Loading, Event::Loaded(entries, more)) => *self = Self::Ready { entries, more },
-            (Self::Loading, Event::Failed) => *self = Self::Failed,
+            Event::Close if matches!(self, Self::Failed) || self.is_unopened_or_dead() => {
+                *self = Self::Unopened;
+            }
+            Event::Loaded(entries, more) if matches!(self, Self::Loading(_)) => {
+                *self = Self::Ready { entries, more };
+            }
+            Event::Failed if matches!(self, Self::Loading(_)) => {
+                *self = Self::Failed;
+            }
             _ => {}
         }
         false
@@ -114,7 +128,7 @@ pub(crate) fn reopen_expanded(host: &mut dyn ReviewHost) -> bool {
     let needs_reopen = sr
         .folders
         .iter()
-        .any(|(p, l)| matches!(l, Listing::Unopened) && sr.tree.is_expanded(p));
+        .any(|(p, l)| l.is_unopened_or_dead() && sr.tree.is_expanded(p));
     if !needs_reopen || !host.review_surface_visible() {
         return false;
     }
@@ -122,7 +136,7 @@ pub(crate) fn reopen_expanded(host: &mut dyn ReviewHost) -> bool {
         .folders
         .iter()
         .filter_map(|(p, l)| {
-            (matches!(l, Listing::Unopened) && sr.tree.is_expanded(p)).then(|| p.clone())
+            (l.is_unopened_or_dead() && sr.tree.is_expanded(p)).then(|| p.clone())
         })
         .collect();
     paths.sort();
@@ -136,31 +150,32 @@ pub(crate) fn reopen_expanded(host: &mut dyn ReviewHost) -> bool {
 /// Expands or collapses folder `path` in session `sid`'s change tree, issuing a server read
 /// when an untracked folder is opened for the first time.
 pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: bool) {
+    let live_base = host.live_server().map(|s| s.base.clone());
+    let token = host.server_jobs_token();
     let resolved_dir = (open
         && host
             .review()
-            .sessions
-            .get(sid)
-            .is_some_and(|sr| matches!(sr.folders.get(path), Some(Listing::Unopened)))
-        && host.live_server().is_some())
+            .session_for(sid, live_base.as_deref())
+            .is_some_and(|sr| sr.folders.get(path).is_some_and(Listing::is_unopened_or_dead))
+        && live_base.is_some())
     .then(|| host.session_project_root(sid))
     .flatten()
     .and_then(|root| join_untracked_subdir(&root, path));
     let request = {
-        let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
+        let Some(sr) = host.review_mut().session_for_mut(sid, live_base.as_deref()) else { return };
         sr.tree.set_expanded(path, open);
         sr.bump_tree_rev();
         sr.stamp += 1;
         let (mode, generation) = (sr.mode, sr.generation);
         sr.folders.get_mut(path).and_then(|listing| {
-            if open && matches!(*listing, Listing::Unopened) {
+            if open && listing.is_unopened_or_dead() {
                 let Some(dir) = resolved_dir else {
                     *listing = Listing::Failed;
                     return None;
                 };
-                listing.step(Event::Open).then_some((mode, generation, dir))
+                listing.step(Event::Open(token)).then_some((mode, generation, dir))
             } else {
-                listing.step(if open { Event::Open } else { Event::Close });
+                listing.step(if open { Event::Open(token) } else { Event::Close });
                 None
             }
         })
@@ -173,7 +188,7 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
         opencode_search::query::percent_encode(&dir),
         FULL_DIFF_CONTEXT,
     );
-    let server_base = host.live_server().map(|s| s.base.clone()).unwrap_or_default();
+    let server_base = live_base.unwrap_or_default();
     host.spawn_job(ReviewJob::ReadFolder {
         session_id: sid.to_owned(),
         server_base,
@@ -211,7 +226,7 @@ pub(crate) fn apply_loaded(
         sr.server_base == server_base
             && sr.mode == mode
             && sr.generation == generation
-            && matches!(sr.folders.get(path), Some(Listing::Loading))
+            && matches!(sr.folders.get(path), Some(Listing::Loading(_)))
     });
     if !matches_session {
         discard_loaded(result);

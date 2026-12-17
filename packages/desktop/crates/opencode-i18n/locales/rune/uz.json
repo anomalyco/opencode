@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Server jarayoni kutilmaganda to‘xtatildi",
   "rune.sidecar.startTimedOut": "Fon xizmati ishga tushishini kutish vaqti tugadi",
   "rune.sidecar.competing": "Boshqa OpenCode nusxasi mahalliy fon xizmati uchun raqobatlashayotgan bo‘lishi mumkin.",
-  "rune.sidecar.retrying": "Mahalliy fon xizmatini ishga tushirishga qayta urinilmoqda ({{attempt}}-urinish). Boshqa OpenCode nusxasi uni almashtirayotgan bo‘lishi mumkin."
+  "rune.sidecar.retrying": "Mahalliy fon xizmatini ishga tushirishga qayta urinilmoqda ({{attempt}}-urinish). Boshqa OpenCode nusxasi uni almashtirayotgan bo‘lishi mumkin.",
+  "rune.settings.shortcuts.recordKeys": "Tugmalarni yozib olish",
+  "rune.settings.shortcuts.stopRecording": "Yozib olishni to'xtatish"
 }

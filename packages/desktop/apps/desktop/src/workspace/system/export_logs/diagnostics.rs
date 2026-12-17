@@ -302,8 +302,6 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert("showAgentPicker".into(), st.show_agent.into());
     s.insert("foldUserMessages".into(), st.fold_user.into());
     s.insert("followUpBehavior".into(), st.follow_up.name().into());
-    s.insert("questionSubmitKey".into(), st.question_submit.name().into());
-    s.insert("questionComposer".into(), st.question_composer().into());
     s.insert("newCodeModeTimeline".into(), st.new_code_mode_timeline().into());
     s.insert("transcriptMedia".into(), st.transcript_media().into());
     s.insert("modelPresets".into(), st.model_presets().into());

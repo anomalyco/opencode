@@ -183,8 +183,6 @@
   "navigation.detached": "Détachée",
   "navigation.empty.description": "Démarrez une nouvelle session pour la voir ici.",
   "navigation.empty.title": "Aucune session pour le moment",
-  "navigation.experiment.description": "Onglets ou liste de sessions personnalisable. Remplace les expériences de barre latérale ci-dessous.",
-  "navigation.experiment.title": "Nouvelle navigation",
   "navigation.group.options": "Options du groupe",
   "navigation.group.unpin": "Désépingler le groupe",
   "navigation.layout.description": "Faites glisser les éléments entre les lignes ou utilisez le menu d’un élément",

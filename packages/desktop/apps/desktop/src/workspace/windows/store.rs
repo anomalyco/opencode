@@ -121,6 +121,17 @@ fn install_live_tab_lifecycle(live_key: String, window_id: String, instance_id: 
     on_show.forget();
 }
 
+#[cfg(target_arch = "wasm32")]
+fn copy_window_rows(dst_id: &str, rows: std::collections::BTreeMap<String, std::sync::Arc<str>>) {
+    if rows.is_empty() {
+        return;
+    }
+    let dst_ns = opencode_storage::window_namespace(dst_id);
+    for (k, v) in rows {
+        crate::storage::set(&dst_ns, &k, v.to_string());
+    }
+}
+
 /// Returns this browser tab's isolated window ID:
 /// - The primary tab (or legacy single-tab user / F5 reload) keeps the legacy `browser.<hash>` ID
 ///   when uncontested in the live-tab registry, preserving 100% of legacy tabs and IndexedDB drafts.
@@ -139,14 +150,38 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     let instance_id = new_id();
     let live = read_live_tabs(&live_key, now);
     let ss_existing = js_storage_get("sessionStorage", &ss_key).filter(|s| !s.is_empty());
+    // Skip migrating into `base_id` (and omit the marker) while `base_id` is owned by another
+    // live tab (including a duplicated tab carrying `base_id` in `sessionStorage`) so migration
+    // runs once `base_id` is uncontested without clobbering live state.
+    let migrated_legacy = if !live.contains_key(&base_id) {
+        super::legacy_web::maybe_migrate_legacy_browser_window(&base_id, canonical_server, hash)
+    } else {
+        false
+    };
 
     // 1. Reload of this exact tab (and not a Duplicate Tab whose window ID is still live elsewhere).
     if let Some(ref existing) = ss_existing
         && !live.contains_key(existing)
     {
-        claim_live_tab(&live_key, existing, &instance_id, now);
-        install_live_tab_lifecycle(live_key, existing.clone(), instance_id);
-        return existing.clone();
+        let mut target = existing.clone();
+        if migrated_legacy && existing != &base_id {
+            let existing_rows = crate::storage::window_rows(existing);
+            if !super::legacy_web::rows_have_tabs(&existing_rows) {
+                if !live.contains_key(&base_id) && !super::legacy_web::rows_have_protected_data(&existing_rows) {
+                    js_storage_set("sessionStorage", &ss_key, &base_id);
+                    target = base_id;
+                } else {
+                    super::legacy_web::copy_missing_window_rows(
+                        existing,
+                        &existing_rows,
+                        crate::storage::window_rows(&base_id),
+                    );
+                }
+            }
+        }
+        claim_live_tab(&live_key, &target, &instance_id, now);
+        install_live_tab_lifecycle(live_key, target.clone(), instance_id);
+        return target;
     }
 
     // 2. First/primary tab on this server when `browser.<hash>` is not live elsewhere: preserve the
@@ -171,13 +206,11 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
         .and_then(|s| serde_json::from_str::<String>(&s).ok().or(Some(s.to_string())))
         .filter(|s| !s.is_empty() && s != &tab_id);
     let source_id = ss_existing.as_deref().or(last_id.as_deref()).unwrap_or(&base_id);
-    let seed_rows = crate::storage::window_rows(source_id);
-    if !seed_rows.is_empty() {
-        let dst_ns = opencode_storage::window_namespace(&tab_id);
-        for (k, v) in seed_rows {
-            crate::storage::set(&dst_ns, &k, v.to_string());
-        }
+    let mut seed_rows = crate::storage::window_rows(source_id);
+    if migrated_legacy && source_id != base_id.as_str() && !super::legacy_web::rows_have_tabs(&seed_rows) {
+        seed_rows = crate::storage::window_rows(&base_id);
     }
+    copy_window_rows(&tab_id, seed_rows);
     crate::storage::set_json("opencode.settings", &last_key, &Value::String(tab_id.clone()));
 
     // Maintain a bounded history of sub-tab IDs and prune ONLY stale inactive entries (never any
@@ -281,7 +314,7 @@ fn orphaned() -> Vec<(String, usize)> {
 
 /// Counts elements of a top-level JSON array without allocating a `Vec<Value>`, returning `None`
 /// on invalid JSON or non-array input.
-fn count_json_array(raw: &str) -> Option<usize> {
+pub(super) fn count_json_array(raw: &str) -> Option<usize> {
     struct ArrayLen(usize);
     impl<'de> serde::de::Deserialize<'de> for ArrayLen {
         fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -353,8 +386,41 @@ pub fn forget(id: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const LOGICAL_FRAME_KEY: &str = "rune.frameLogical";
+#[cfg(not(target_arch = "wasm32"))]
+const SETTINGS_LOGICAL_FRAME_KEY: &str = "rune.settingsFrameLogical";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn logical_frame_slot(id: &str) -> (String, &'static str) {
+    if id == super::SETTINGS_WINDOW_ID {
+        ("opencode.settings".to_owned(), SETTINGS_LOGICAL_FRAME_KEY)
+    } else {
+        (opencode_storage::window_namespace(id), LOGICAL_FRAME_KEY)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_frame(id: &str) -> Option<Frame> {
     crate::storage::frame(id)
+}
+
+/// Loads window `id`'s frame for `displays`, converting once from Electron logical DIPs when
+/// seeded from Official Desktop, then fitting it onto the connected displays.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_frame_for(id: &str, displays: &[rune::Display]) -> Option<Frame> {
+    let frame = load_frame(id)?;
+    if displays.is_empty() {
+        return Some(frame);
+    }
+    let (ns, key) = logical_frame_slot(id);
+    let frame = if crate::storage::text(&ns, key).as_deref() == Some("true") {
+        let physical = super::placement::from_logical(frame, displays);
+        save_frame(id, physical);
+        physical
+    } else {
+        frame
+    };
+    super::placement::fit(frame, displays)
 }
 
 /// The key of a window's layout reads in its namespace.
@@ -565,6 +631,10 @@ pub fn save_layout(id: &str, seed: &rune::LayoutSeed) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_frame(id: &str, frame: Frame) {
     crate::storage::set_frame(id, frame);
+    let (ns, key) = logical_frame_slot(id);
+    if crate::storage::text(&ns, key).is_some() {
+        crate::storage::delete(&ns, key);
+    }
 }
 
 #[cfg(target_os = "linux")]

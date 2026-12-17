@@ -2,6 +2,19 @@
 
 pub use opencode_feature_connect::*;
 
+mod fallback;
+mod jobs;
+mod pending;
+#[cfg(target_arch = "wasm32")]
+mod qr;
+#[cfg(not(target_arch = "wasm32"))]
+mod scenes;
+pub(crate) mod split;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use qr::{QrDecoderState, cancel_qr_scan, decode_qr_rgba, qr_decoder_state, request_qr_decoder};
+pub(crate) use split::{CONNECT_SPLIT, has_pending_modal, is_loading_connect_modal, open_unpaid};
+
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::Integration;
 use opencode_kit::servers::ServerKey;
@@ -303,6 +316,10 @@ impl ConnectHost for App {
         open_connected_draft(self, dir, key, model, tx);
     }
 
+    fn on_catalogs_changed(&mut self, server: &ServerKey, tx: &mut Tx) {
+        split::on_catalogs_changed(self, server, tx);
+    }
+
     fn before_dialog_open(&mut self) {
         self.close_picker(false);
         self.composer_ext.pickers.close_manage();
@@ -321,48 +338,24 @@ impl ConnectHost for App {
     }
 
     fn spawn_job_on(&mut self, server: &ServerKey, job: ConnectJob) {
-        let Some(target) = self.checkout.resolve_server(server) else { return };
-        match job {
-            ConnectJob::Server { delay, request } => {
-                let key = target.clone();
-                crate::servers::runtime::with_server_no_snap(self, &key, |s| {
-                    s.job_after(delay, move |srv| {
-                        let reply = execute_request(srv, request);
-                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
-                    });
-                });
-            }
-            ConnectJob::Timer { delay, reply } => {
-                let key = target.clone();
-                crate::servers::runtime::with_server_no_snap(self, &key, |s| {
-                    s.job_after(delay, move |_| {
-                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
-                    });
-                });
-            }
-            ConnectJob::Defer { reply } => {
-                let Some(token) = crate::servers::runtime::with_server_no_snap(self, &target, |s| s.server_jobs_token()) else {
-                    return;
-                };
-                self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                    if token.strong_count() == 0 {
-                        return;
-                    }
-                    crate::servers::runtime::with_server(s, &target, |s| apply_reply_on(s, &target, reply, tx));
-                }) as Apply);
-            }
-        }
+        split::spawn_connect_job_on(self, server, job);
     }
 }
 
 impl App {
     /// Opens the dialog on its list, or on `provider`'s sign-in. From Settings it signs in at the
     /// server's default location; from the composer, in the composer's folder.
-    pub fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx) { open(self, provider, from_settings, tx); }
+    pub fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx) {
+        split::open_connect(self, provider, from_settings, false, tx);
+    }
     /// Opens `provider` at its accounts step when it has accounts (`DialogConnectProvider` `accounts: true`, `opencode#66848`).
-    pub fn open_connect_accounts(&mut self, provider: &str, from_settings: bool, tx: &mut Tx) { open_accounts(self, provider, from_settings, tx); }
+    pub fn open_connect_accounts(&mut self, provider: &str, from_settings: bool, tx: &mut Tx) {
+        split::open_connect(self, Some(provider), from_settings, true, tx);
+    }
     /// Switches a provider's active credential from outside the Connect dialog (`opencode#66848`).
-    pub fn activate_provider_account(&mut self, provider_name: &str, account_id: &str, account_label: &str) { activate_account(self, provider_name, account_id, account_label); }
+    pub fn activate_provider_account(&mut self, provider_name: &str, account_id: &str, account_label: &str) {
+        split::activate_account(self, provider_name, account_id, account_label);
+    }
     /// The integrations at `dir` (the server's default when none), once read.
     pub(crate) fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]> { integrations(self, dir) }
     /// The providers the server runs at `dir`, once read.
@@ -397,6 +390,7 @@ impl App {
     /// saves (`busy`) and `TurnDiffs` `Loading` entries are still reset because `refit` drops the
     /// old server's job queue.
     pub(crate) fn forget_server_state(&mut self, key: &ServerKey, old_base: &str, permanent: bool, tx: &mut Tx) {
+        split::cancel_pending_for_server(self, key, permanent, tx);
         if let Some(catalogs) = self.kernel.slots.try_get_mut(&CATALOGS) {
             catalogs.invalidate(key, None);
         }
@@ -407,7 +401,7 @@ impl App {
             .and_then(Connect::dialog)
             .is_some_and(|o| crate::servers::runtime::same_peer_key(&o.server, key))
         {
-            close_detached(self, tx);
+            split::close_connect_detached(self, tx);
         }
         if self
             .kernel
@@ -445,7 +439,7 @@ impl App {
                 });
             }) as Apply);
         }
-        crate::mcp::close_for_server(self, key, permanent, tx);
+        split::close_mcp_for_server(self, key, permanent, tx);
         crate::session::media::forget_server(self, key, permanent);
         crate::automations::source::forget_server(self, key, permanent);
         self.forget_server_queues(key);
@@ -501,7 +495,7 @@ pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {
         Some("provider.chatgpt-workspace-limit") => true,
         _ => return false,
     };
-    usage_limit::open(s, workspace, &mut Tx::default())
+    split::open_usage_limit_deferred(s, workspace)
 }
 
 /// Kernel feature registration for the Connect provider and ChatGPT plan welcome dialogs.
@@ -511,18 +505,23 @@ impl Feature<App> for ConnectFeature {
     fn id(&self) -> &'static str { "feature.connect" }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        use split::SplitOverlay;
         macro_rules! dialog_overlay {
-            ($id:expr, $above:expr, $layer:path, $dismiss:path) => {
+            ($id:expr, $above:expr, $which:expr) => {
                 OverlayRegistration::<App>::new($id)
                     .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                         let p = &crate::palette::pal(s.dark(cx));
-                        $layer(s, p, cx)
+                        split::render_overlay(s, p, cx, $which)
                     })
                     .above($above)
-                    .with_dismiss(|s, tx| $dismiss(s, tx))
+                    .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, $which))
             };
         }
-        builder.register_slot(&CONNECT).register_slot(&CATALOGS);
+        builder.register_slot(&CONNECT).register_slot(&CATALOGS).register_slot(&CONNECT_SPLIT);
+        builder.add_setup("connect.split_waker", |s, w| {
+            s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT).set_waker(w);
+        });
+        builder.schedule(crate::tick::stage::INGEST_LOCAL, "connect.split", |s, _, tx| split::poll(s, tx));
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "provider.connect",
@@ -535,214 +534,11 @@ impl Feature<App> for ConnectFeature {
             .when(App::has_composer),
         );
         builder.register_overlay(
-            dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, view::layer, close)
-                .with_key(|s, ev, tx| key(s, ev, tx)),
+            dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect)
+                .with_key(|s, ev, tx| split::key_connect(s, ev, tx)),
         );
-        builder.register_overlay(dialog_overlay!(WELCOME_OVERLAY_ID, OVERLAY_ID, welcome::layer, welcome::close));
-        builder.register_overlay(dialog_overlay!(USAGE_LIMIT_OVERLAY_ID, WELCOME_OVERLAY_ID, usage_limit::layer, usage_limit::close));
-        builder.register_overlay(dialog_overlay!(UNPAID_OVERLAY_ID, USAGE_LIMIT_OVERLAY_ID, unpaid::layer, unpaid::close));
+        builder.register_overlay(dialog_overlay!(WELCOME_OVERLAY_ID, OVERLAY_ID, SplitOverlay::Welcome));
+        builder.register_overlay(dialog_overlay!(USAGE_LIMIT_OVERLAY_ID, WELCOME_OVERLAY_ID, SplitOverlay::UsageLimit));
+        builder.register_overlay(dialog_overlay!(UNPAID_OVERLAY_ID, USAGE_LIMIT_OVERLAY_ID, SplitOverlay::Unpaid));
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod scenes {
-    //! The connect dialog's steps that only a write reaches, as scenes (`--scene connect-models`):
-    //! a run that can't write still shows them. Each sets the step as the simulated server leaves
-    //! it: Simulated connected with its models, GitHub Copilot's device sign-in refused by the
-    //! simulated network, and Poe's browser sign-in waiting. The `-long` ones fill a step past the
-    //! dialog's height: 25 models, and an error many lines long.
-
-    use std::rc::Rc;
-
-    use opencode_kit::integration::{Authorization, Method, MethodKind};
-
-    use super::dialog::{ReturnTo, Step};
-    use super::machine::{Catalog, Paste, Retry, Sel, Signin, State};
-    use crate::App;
-
-    fn oauth(id: &str, label: &str) -> Method { Method { kind: MethodKind::Oauth, id: Some(id.into()), label: Some(label.into()), form: vec![] } }
-    fn api_key_method() -> Method { Method { id: Some("api".into()), kind: MethodKind::Key, label: Some("API key".into()), form: vec![] } }
-    fn sel(method: Method) -> Sel { Sel { attempt: 2, catalog: Rc::new(Catalog { integration: None, methods: vec![method] }), method: 0, answer: None } }
-    fn connect(state: State) -> Step { Step::Connect { back: ReturnTo::Picker, copied: None, connect: state } }
-
-    fn console_catalog() -> (Method, Method, Rc<Catalog>) {
-        let (device, key) = (oauth("device", "Sign in with OpenCode"), api_key_method());
-        let catalog = Rc::new(Catalog { integration: None, methods: vec![device.clone(), key.clone()] });
-        (device, key, catalog)
-    }
-
-    fn browser_auth(attempt: &str, url: &str, instructions: &str, paste: bool, notice: Option<&str>) -> Authorization {
-        Authorization {
-            attempt: attempt.into(),
-            url: url.into(),
-            instructions: instructions.into(),
-            code: false,
-            paste,
-            notice: notice.map(str::to_owned),
-            created: 0,
-            expires: 0,
-        }
-    }
-
-    fn scene_model(provider: &str, group: &str, id: &str, name: &str, free: bool, latest: bool) -> crate::pickers::Model {
-        crate::pickers::Model::new(provider, id, group, name)
-            .with_free(free)
-            .with_latest(latest)
-            .with_tools(true)
-    }
-
-    fn preview_usage_limit(s: &mut App, workspace: bool, status: super::CopyStatus) {
-        crate::scenes::open_scene(s);
-        super::usage_limit::preview(s, workspace, status);
-    }
-
-    /// 25 models from Drive, the first of them picked.
-    fn long_models(s: &mut App) {
-        s.composer_ext.pickers.catalog.mutate_models(|models| {
-            models.retain(|m| m.provider() != "drive");
-            models.extend((1..=25).map(|i| scene_model("drive", "Drive", &format!("model-{i}"), &format!("Drive Model {i}"), false, false)));
-        });
-        super::preview_step(s, "drive", Step::Models);
-    }
-
-    /// Single-provider models scene: keeps live Drive models when present, or seeds sample ones for fixture runs.
-    fn single_models(s: &mut App) {
-        if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() == "drive") {
-            s.composer_ext.pickers.catalog.mutate_models(|models| {
-                models.extend([
-                    scene_model("drive", "Drive", "simulated", "Drive Simulated", false, false),
-                    scene_model("drive", "Drive", "fast", "Drive Fast", false, false),
-                ]);
-            });
-        }
-        super::preview_step(s, "drive", Step::Models);
-    }
-
-    /// Multi-provider Console workspace models (tests sticky provider headers + prefix strip).
-    fn multi_models(s: &mut App) {
-        use opencode_feature_connect::{ProviderInfo, seed_catalogs};
-        use opencode_kit::integration::Integration;
-        seed_catalogs(
-            s,
-            vec![Integration { id: "opencode".into(), name: "OpenCode".into(), ..Default::default() }],
-            vec![
-                ProviderInfo { id: "ws-openai".into(), name: "Acme / OpenAI".into(), integration: Some("opencode".into()) },
-                ProviderInfo { id: "ws-anthropic".into(), name: "Acme / Anthropic".into(), integration: Some("opencode".into()) },
-            ],
-        );
-        s.composer_ext.pickers.catalog.mutate_models(|models| {
-            models.extend([
-                scene_model("ws-openai", "Acme / OpenAI", "gpt-5", "GPT-5", false, false),
-                scene_model("ws-anthropic", "Acme / Anthropic", "claude-sonnet", "Claude Sonnet", false, false),
-            ]);
-        });
-        super::preview_step(s, "opencode", Step::Models);
-    }
-
-    /// Anthropic and Claude Agent, both still to connect: the list shows one row for the two.
-    fn anthropic_and_claude(s: &mut App) {
-        use opencode_feature_connect::seed_catalogs;
-        use opencode_kit::integration::Integration;
-        let claude = Method { kind: MethodKind::External, id: Some("claude-login".into()), label: Some("Claude Agent".into()), form: vec![] };
-        let integration = |id: &str, name: &str, method| Integration { id: id.into(), name: name.into(), methods: vec![method], ..Default::default() };
-        seed_catalogs(s, vec![integration("anthropic", "Anthropic", api_key_method()), integration("claude-agent", "Claude Agent", claude)], vec![]);
-    }
-
-    rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-        ("connect-list-grouped", |s| {
-            anthropic_and_claude(s);
-            super::open(s, None, false, &mut rune::Tx::default());
-        }),
-        ("connect-group", |s| {
-            anthropic_and_claude(s);
-            super::open(s, Some("anthropic"), false, &mut rune::Tx::default());
-        }),
-        ("connect-models", single_models),
-        ("connect-models-multi", multi_models),
-        ("connect-models-long", long_models),
-        ("connect-failed-long", |s| {
-            let error = (1..=30).map(|i| format!("at frame {i}: ECONNREFUSED 127.0.0.1:{}", 4000 + i)).collect::<Vec<_>>().join("\n");
-            super::preview_step(s, "github-copilot", connect(State::Failed(sel(oauth("device", "Login with GitHub Copilot")), error, Retry::Start)));
-        }),
-        ("connect-failed", |s| {
-            let error = "ECONNREFUSED: Unable to connect. Is the computer able to access the url?".to_owned();
-            super::preview_step(s, "github-copilot", connect(State::Failed(sel(oauth("device", "Login with GitHub Copilot")), error, Retry::Start)));
-        }),
-        ("connect-console-start", |s| {
-            let (_, _, catalog) = console_catalog();
-            super::preview_step(s, "opencode", connect(State::Choosing { attempt: 1, catalog }));
-        }),
-        ("connect-console-key", |s| {
-            let (_, key, catalog) = console_catalog();
-            let sel = Sel { attempt: 1, catalog, method: 1, answer: None };
-            super::preview_step(s, "opencode", connect(State::Entering(sel, Signin::Key(key), None)));
-        }),
-        ("connect-console-signin", |s| {
-            let (method, _, catalog) = console_catalog();
-            let sel = Sel { attempt: 1, catalog, method: 0, answer: None };
-            let auth = browser_auth("con_console", "https://opencode.ai/console/device?user_code=ABCD-1234", "Confirm this code in your browser: ABCD-1234", false, None);
-            super::preview_step(s, "opencode", connect(State::Waiting(sel, Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })));
-        }),
-        // An unfunded workspace with no Go and no providers of its own: after the sign-in's
-        // re-sync, OpenCode lists only free models (opencode-console#10374).
-        ("connect-console-unfunded", |s| {
-            use opencode_feature_connect::{CatalogRead, ConnectReply, SyncAfter, apply_reply};
-            use opencode_kit::integration::{Connection, Integration};
-            let method = oauth("device", "Sign in with OpenCode");
-            let signin = Signin::Key(method.clone());
-            super::preview_step(s, "opencode", connect(State::Refreshing(sel(method), signin)));
-            let credential = Connection { credential: true, id: "cred-personal".into(), label: "Personal".into(), method: "oauth".into(), status: None, identity: None };
-            let read = CatalogRead {
-                integrations: Some(vec![Integration { id: "opencode".into(), name: "OpenCode".into(), connections: vec![credential], ..Default::default() }]),
-                providers: Some(serde_json::json!([{ "id": "opencode", "name": "Personal / OpenCode", "integrationID": "opencode" }])),
-                models: Some(serde_json::json!([
-                    { "id": "big-pickle", "providerID": "opencode", "name": "Big Pickle", "cost": [{ "input": 0.0 }] },
-                    { "id": "minimax-free", "providerID": "opencode", "name": "MiniMax M2.5 Free", "cost": [{ "input": 0.0 }] },
-                ])),
-                agents: None,
-            };
-            let after = SyncAfter::RefreshConnection { dir: None, provider: "opencode".into(), session: 1, attempt: 2, tries: Some(20) };
-            apply_reply(s, ConnectReply::CatalogsSynced { dir: None, read, after }, &mut rune::Tx::default());
-        }),
-        ("connect-browser", |s| {
-            let method = oauth("poe", "Login with Poe (browser)");
-            let auth = browser_auth("con_parity", "https://poe.com/oauth/authorize?response_type=code&scope=apikey%3Acreate", "Complete authorization in your browser. This window will close automatically.", false, None);
-            super::preview_step(s, "poe", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })));
-        }),
-        ("connect-signin-notice", |s| {
-            let method = oauth("google", "Sign in with Google (AI Ultra)");
-            let auth = browser_auth(
-                "con_notice",
-                "https://accounts.google.com/o/oauth2/v2/auth",
-                "Complete Google sign-in in your browser.",
-                true,
-                Some("Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services"),
-            );
-            super::preview_step(s, "google-ai-plan", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Editing { open: None, error: None } })));
-        }),
-        ("connect-signin-notice-links", |s| {
-            let method = oauth("browser", "Sign in");
-            let auth = browser_auth(
-                "con_notice_links",
-                "https://acme.example/oauth/authorize",
-                "Complete sign-in in your browser.",
-                false,
-                Some("Acme logs requests for review. https://acme.example/terms Plan limits also apply. https://acme.example/limits Ask your admin to raise them."),
-            );
-            super::preview_step(s, "acme-terms", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })));
-        }),
-        ("chatgpt-usage-limit", |s| preview_usage_limit(s, false, super::CopyStatus::Idle)),
-        ("chatgpt-workspace-usage-limit", |s| preview_usage_limit(s, true, super::CopyStatus::Idle)),
-        ("chatgpt-workspace-usage-limit-copied", |s| preview_usage_limit(s, true, super::CopyStatus::Copied)),
-        ("chatgpt-workspace-usage-limit-failed", |s| preview_usage_limit(s, true, super::CopyStatus::Failed)),
-        ("unpaid-models", |s| {
-            crate::scenes::open_scene(s);
-            s.composer_ext.pickers.catalog.set_provider_order(vec!["opencode".into()]);
-            s.composer_ext.pickers.catalog.set_models(vec![
-                scene_model("opencode", "OpenCode", "big-pickle", "Big Pickle (free)", true, true),
-                scene_model("opencode", "OpenCode", "minimax-free", "MiniMax M2.5 Free", true, false),
-            ]);
-            super::unpaid::preview(s);
-        }),
-    ]);
 }

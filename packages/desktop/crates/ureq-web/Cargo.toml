@@ -1,7 +1,7 @@
 [package]
 name = "ureq-web"
 version = "0.0.1"
-description = "The part of ureq's blocking API the app uses, in a browser: a credentials-omitted fetch its rune::task work waits on"
+description = "The part of ureq's blocking API the app uses, in a browser: a same-origin-credentials fetch (with omit opt-out) its rune::task work waits on"
 edition.workspace = true
 license.workspace = true
 publish = false

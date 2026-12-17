@@ -23,7 +23,7 @@ pub(super) struct VmActivity {
 }
 
 impl VmActivity {
-    pub(super) fn sample(script: &rune_psychoscript::Script, half: &super::super::plugin::Half) -> Self {
+    pub(super) fn sample(script: &dyn opencode_plugin_runtime::machines::LiveVm, half: &super::super::plugin::Half) -> Self {
         let m = script.metrics();
         Self {
             vm_calls: m.vm_calls,

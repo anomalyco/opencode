@@ -12,7 +12,7 @@ use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::plugin::{Contrib, Contribs};
 use crate::plugin_host::services::{self, map};
-use crate::plugin_host::{Life, console, cx, dormant, epoch, icons, reload, surface_epoch_for_key};
+use crate::plugin_host::{Life, LiveVm, console, cx, dormant, epoch, icons, reload_plugin, runtime::engine, surface_epoch_for_key};
 use crate::view::UI_MED;
 
 pub(crate) use super::slots::{PillAnswerCache, TitlebarAnswerCache};
@@ -47,18 +47,17 @@ pub(super) fn render_lazy(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn,
 /// Zero-clone memo-hit render path: borrows `half.reads`, hashes `props_hash`, and defers
 /// `build_props()`, DnD/tooltip/embed guards, and VM entry strictly into the memo-miss closure.
 /// Returns `None` when a `slot:*` surface failed or returned `null`/`undefined`.
-pub(super) fn render_opt_lazy(
-    app: &App,
-    p: &Pal,
-    i: usize,
-    surface: &str,
-    f: &JsFn,
-    props_hash: u64,
-    build_props: impl FnOnce() -> Data,
-) -> Option<El> {
+pub(super) fn render_opt_lazy(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn, props_hash: u64, build_props: impl FnOnce() -> Data) -> Option<El> {
+    let eng = engine::ready(app)?;
+    let mut once = Some(build_props);
+    (eng.render_opt_lazy)(app, p, i, surface, f, props_hash, &mut || once.take().map_or(Data::Nil, |g| g()))
+}
+
+pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn, props_hash: u64, build_props: &mut dyn FnMut() -> Data) -> Option<El> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let plugin = &plugins.list[i];
-    let script = plugin.adopted_script()?;
+    let vm = plugin.adopted_script()?;
+    let script = engine::as_script(vm)?;
     let half = &plugin.half;
     let chrome = surface.starts_with("slot:");
     let settings_page = surface.starts_with("page:");
@@ -77,13 +76,13 @@ pub(super) fn render_opt_lazy(
         (
             crate::settings::rows_wrap(),
             crate::settings::compact(),
-            crate::settings::search::reveal_stamp(app),
+            crate::settings::reveal_stamp_app(app),
         )
     });
     let panel_scale = (surface.starts_with("panel:") || surface.starts_with("file:"))
         .then(|| plugins.panel_scale.get().to_bits());
     (
-        (half.surface_version(Some(script)), f.vm_id(), surface_epoch_for_key(surface)),
+        (half.surface_version(Some(vm)), f.vm_id(), surface_epoch_for_key(surface)),
         (p.theme, p.generation, p.dark, reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),
@@ -98,7 +97,7 @@ pub(super) fn render_opt_lazy(
     let version = h.finish();
     enum Miss { Hit, Present, Absent, LoggedError, Errored }
     let (mut executed, mut outcome, mut read) = (false, Miss::Hit, Vec::new());
-    let run_miss = || {
+    let mut run_miss = || {
         struct Restore(bool, u32);
         impl Drop for Restore { fn drop(&mut self) { FAILED.set(self.0); RENDER_DEPTH.set(self.1); } }
         let restore = Restore(FAILED.replace(false), RENDER_DEPTH.replace(RENDER_DEPTH.get() + 1));
@@ -367,7 +366,7 @@ pub use super::slots::{
 };
 
 pub(in crate::plugin_host) fn composer_pill_view(
-    app: &App, pl: &crate::plugin_host::Plugin, script: &Script, key: &'static str, session: &str, directory: &str,
+    app: &App, pl: &crate::plugin_host::Plugin, script: &dyn LiveVm, key: &'static str, session: &str, directory: &str,
     get_show: impl FnOnce() -> Option<JsFn>,
 ) -> Option<opencode_plugin_spec::ComposerPillView> {
     super::slots::cached_composer_pill(app, pl, script, key, session, directory, get_show).map(|(_, v)| v)
@@ -525,7 +524,7 @@ fn page_actions(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::Setti
 }
 
 fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec, f: &JsFn) -> El {
-    let target = crate::settings::search::revealed_target(app).map(str::to_owned);
+    let target = crate::settings::revealed_target_app(app).map(str::to_owned);
     with_join2("page:", &spec.id, |surf| {
         render(app, p, i, surf, f, map([("target", target.map_or(Data::Nil, Data::String))]))
     })
@@ -558,8 +557,8 @@ pub fn settings_pages(app: &App, p: &Pal, page: &str) -> Vec<El> {
     let layout = (crate::settings::rows_wrap(), crate::settings::compact());
     let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
     let locale = opencode_i18n::locale().id();
-    let target = crate::settings::search::revealed_target(app);
-    let reveal = crate::settings::search::reveal_stamp(app);
+    let target = crate::settings::revealed_target_app(app);
+    let reveal = crate::settings::reveal_stamp_app(app);
     found
         .into_iter()
         .filter_map(|(i, key, spec, f)| {
@@ -644,7 +643,7 @@ fn page_error_card(p: &Pal, id: &str, name: &str, why: Option<&str>) -> El {
             }
             if let Some(idx) = app.plugins.find(&plugin_id) {
                 app.plugins.list[idx].half.failed.borrow_mut().clear();
-                reload(app, idx, None);
+                reload_plugin(app, idx);
             }
         })
         .child(text(opencode_i18n::t!("rune.plugins.reload")).font(UI_MED).color(p.text));

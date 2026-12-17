@@ -105,7 +105,6 @@ const ORDER: &[&str] = &[
     "settings",
     "settings-sidebar-closed",
     "question",
-    "question-custom-multiline",
     "question-composer",
     "question-composer-multiline",
     "question-composer-many",
@@ -147,7 +146,10 @@ rune_register::slice!(pub(crate) SCENE_LIST: Scene);
 
 #[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(SCENE_LIST: Scene = [
-    ("home", |_| {}),
+    ("home", |s| {
+        *s.route = crate::Route::Home;
+        *s.gestures.home_open = true;
+    }),
     ("session", open_settled),
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
@@ -195,6 +197,7 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("home-tabs", |s| {
         side_tabs(s);
         *s.route = crate::Route::Home;
+        *s.gestures.home_open = true;
     }),
     // Top tabs past what the titlebar holds: they shrink to icons, then scroll.
     ("tab-overflow", |s| {

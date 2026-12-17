@@ -179,7 +179,7 @@ enum OutputEvent<'a> {
     Blurred,
     Poll {
         terminal: (String, String),
-        snap: &'a terminal::TerminalSnapshot,
+        snap: &'a crate::terminal::split::SpeechSnap,
         now: f64,
     },
     Key {
@@ -221,7 +221,7 @@ impl Output {
                 None
             }
             OutputEvent::Poll { terminal: here, snap, now } => {
-                let all_seen = || snap.screen_rows.iter().map(|r| (r.id, r.content_hash)).collect();
+                let all_seen = || snap.rows.iter().map(|r| (r.id, r.content_hash)).collect();
                 let (terminal, input, seen, mut lines, prev_at) = match std::mem::take(self) {
                     Self::Attached { terminal, .. } if terminal == here => {
                         *self = Self::Attached { terminal, seen: all_seen() };
@@ -235,25 +235,24 @@ impl Output {
                         return None;
                     }
                 };
-                if snap.alt_screen || !snap.scrollbar.at_bottom {
+                if snap.alt_screen || !snap.at_bottom {
                     *self = Self::Watching { terminal, input, seen: all_seen() };
                     return None;
                 }
-                let cursor = usize::from(snap.cursor.row);
+                let cursor = snap.cursor_row;
                 let mut any_new = false;
-                for (k, row) in snap.screen_rows.iter().enumerate() {
+                for (k, row) in snap.rows.iter().enumerate() {
                     // A row that holds something new (a blank row filled, a new row scrolled in), once the
                     // cursor has left it (a program may still be writing it), and not a command the user typed.
                     if k == cursor || input.contains(&row.id) || seen.contains(&(row.id, row.content_hash)) {
                         continue;
                     }
-                    let line = row.trimmed_text().trim();
-                    if !line.is_empty() {
-                        lines.push(line.to_owned());
+                    if !row.trimmed_text.is_empty() {
+                        lines.push(row.trimmed_text.clone());
                     }
                     any_new = true;
                 }
-                let seen = snap.screen_rows.iter().enumerate().filter(|&(k, _)| k != cursor).map(|(_, r)| (r.id, r.content_hash)).collect();
+                let seen = snap.rows.iter().enumerate().filter(|&(k, _)| k != cursor).map(|(_, r)| (r.id, r.content_hash)).collect();
                 if lines.is_empty() {
                     *self = Self::Watching { terminal, input, seen };
                     return None;
@@ -505,15 +504,9 @@ fn terminal_output(app: &mut App, tx: &mut Tx) {
     };
     let now = *app.clock;
     let (term_gen, snap) = {
-        let term = app.kernel.slots.untracked(&crate::terminal::TERMINAL);
-        let Some(tab) = term
-            .workspaces
-            .get(&wk)
-            .and_then(|ws| ws.tabs.iter().find(|t| t.id == id))
-        else {
+        let Some(term_gen) = crate::terminal::split::speech_generation(app, &wk, &id) else {
             return;
         };
-        let term_gen = tab.session.generation();
         if let Mode::Listening(l) = &app.kernel.slots.untracked(&SPEECH).mode {
             let same_term = match &l.terminal {
                 Output::Attached { terminal, .. }
@@ -529,7 +522,10 @@ fn terminal_output(app: &mut App, tx: &mut Tx) {
                 return;
             }
         }
-        (term_gen, tab.session.snapshot())
+        let Some(snap) = crate::terminal::split::speech_snapshot(app, &wk, &id) else {
+            return;
+        };
+        (term_gen, snap)
     };
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
         l.terminal_gen.set(Some(term_gen));
@@ -547,18 +543,10 @@ pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
     if !listening_untracked(app) {
         return;
     }
-    let Some(snap) = app
-        .kernel
-        .slots
-        .untracked(&crate::terminal::TERMINAL)
-        .workspaces
-        .get(wk)
-        .and_then(|ws| ws.tabs.iter().find(|t| t.id == id))
-        .map(|t| t.session.snapshot())
-    else {
+    let Some(cursor_row) = crate::terminal::split::speech_cursor_row(app, wk, id) else {
         return;
     };
-    let cursor_row = snap.screen_rows.get(usize::from(snap.cursor.row)).map(|r| r.id);
+    let cursor_row = Some(cursor_row);
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
         l.terminal_gen.set(None);
         l.terminal.step(OutputEvent::Key { wk, id, cursor_row });
@@ -570,7 +558,17 @@ pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
 fn dock_request(app: &App) -> Option<(String, String, String)> {
     if let Some(Pending::Permission { id, session, action, resources, automation, .. }) = session_view::dock::permission::asked(app) {
         let base = match automation {
-            Some(job) => format!("{}: {}", job.name, session_view::dock::permission::automation_question(&action)),
+            Some(job) => {
+                let target = [job.command.as_str(), job.code.as_str(), job.prompt.as_str()]
+                    .into_iter()
+                    .find(|s| !s.trim().is_empty())
+                    .or_else(|| resources.first().map(String::as_str).filter(|s| !s.trim().is_empty()));
+                let q = session_view::dock::permission::automation_question(&action);
+                match target {
+                    Some(t) => format!("{}: {q}. {t}", job.name),
+                    None => format!("{}: {q}", job.name),
+                }
+            }
             None => permission_words(&action, resources.first().map(String::as_str)),
         };
         let words = match session_view::dock::permission::origin(app, &session) {
@@ -661,7 +659,15 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
         }
         // The open page's own requests are said as its dock shows them (`poll`).
         "permission.asked" if !open && family_eligible() => {
-            let target = data["resources"].as_array().and_then(|r| r.first()).and_then(Value::as_str);
+            let unattended = data["metadata"]["unattended"].as_bool() == Some(true);
+            let target = unattended
+                .then(|| {
+                    ["command", "code", "prompt"]
+                        .into_iter()
+                        .find_map(|k| data["metadata"][k].as_str().filter(|s| !s.trim().is_empty()))
+                })
+                .flatten()
+                .or_else(|| data["resources"].as_array().and_then(|r| r.first()).and_then(Value::as_str));
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
             Heard::AskedElsewhere { words: format!("{title}: {}", permission_words(data["action"].as_str().unwrap_or(""), target)) }
         }

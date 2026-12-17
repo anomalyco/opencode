@@ -245,6 +245,35 @@ impl App {
         self.tab_at(key).map(|i| &self.tabs[i])
     }
 
+/// Home: every server's projects and their sessions by day.
+    pub(crate) fn open_home(&mut self, tx: &mut Tx) {
+        self.go_home(tx);
+        *self.gestures.home_open = true;
+    }
+
+    /// Whether Home is what the window shows.
+    pub(crate) fn home_shown(&self) -> bool {
+        *self.route == Route::Home && *self.gestures.home_open && !self.settings_open()
+    }
+
+    /// Home's button and its key: Home, or back to the tab that opened Home if it's still here.
+    pub(crate) fn toggle_home(&mut self, tx: &mut Tx) -> bool {
+        if self.home_shown() {
+            if let Some(uid) = self.gestures.home_return_tab.take()
+                && self.tabs.iter().any(|tab| tab.uid() == uid && self.tab_visible(tab))
+            {
+                self.select_tab(&uid, tx);
+            } else {
+                // Nothing to go back to: let the landing pick the last tab or a new draft.
+                *self.gestures.home_open = false;
+                tx.settle();
+            }
+            return false;
+        }
+        self.open_home(tx);
+        true
+    }
+
     /// ⇧⌘B and the sidebar toggle. Top tabs have no sidebar, so it does nothing there.
     pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) -> bool {
         if !self.shows_sidebar() {

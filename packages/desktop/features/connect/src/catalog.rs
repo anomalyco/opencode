@@ -601,7 +601,7 @@ pub fn apply_provider_models(host: &mut dyn ConnectHost, dir: Option<&str>, read
     let models_ok = apply_list_part(host, PickerList::Models, dir, read.models.as_ref());
     if providers_ok || models_ok {
         tx.instant();
-        crate::catalogs_changed(host, tx);
+        host.on_catalogs_changed(&server, tx);
         host.on_models_changed(tx);
     }
     providers_ok && models_ok
@@ -619,7 +619,7 @@ pub(crate) fn apply_read(host: &mut dyn ConnectHost, server: &ServerKey, dir: Op
     let models_ok = apply_list_part(host, PickerList::Models, dir, read.models.as_ref());
     let _ = apply_list_part(host, PickerList::Agents, dir, read.agents.as_ref());
     tx.instant();
-    crate::catalogs_changed_on(host, server, tx);
+    host.on_catalogs_changed(server, tx);
     host.on_models_changed(tx);
     integrations_ok && providers_ok && models_ok
 }

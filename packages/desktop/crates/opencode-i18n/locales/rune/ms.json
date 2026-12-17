@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proses pelayan ditamatkan secara tidak dijangka",
   "rune.sidecar.startTimedOut": "Tamat masa menunggu perkhidmatan latar belakang dimulakan",
   "rune.sidecar.competing": "Instans OpenCode lain mungkin sedang bersaing untuk perkhidmatan latar belakang setempat.",
-  "rune.sidecar.retrying": "Mencuba semula permulaan perkhidmatan latar belakang setempat (cubaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya."
+  "rune.sidecar.retrying": "Mencuba semula permulaan perkhidmatan latar belakang setempat (cubaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya.",
+  "rune.settings.shortcuts.recordKeys": "Rakam kekunci",
+  "rune.settings.shortcuts.stopRecording": "Hentikan rakaman"
 }

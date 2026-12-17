@@ -6,7 +6,7 @@ use rune::{El, Tx, col, row, text};
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::icons::intern;
-use crate::plugin_host::{Life, Plugin, Tier, dormant, reload, toggle};
+use crate::plugin_host::{Life, Plugin, Tier, dormant, reload_plugin, toggle};
 use crate::view::UI_MED;
 
 const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
@@ -228,7 +228,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
                     return;
                 }
                 if let Some(i) = app.plugins.find(&id) {
-                    reload(app, i, None);
+                    reload_plugin(app, i);
                 }
             })
             .child(text(label).font(UI_MED).color(p.text))

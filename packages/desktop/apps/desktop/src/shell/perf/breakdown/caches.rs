@@ -18,14 +18,12 @@ use crate::App;
 
 /// Appends disjoint, non-zero byte rows for remaining plugin, annotation, Files TLS, and
 /// prompt-history static caches.
-pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
+pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, usize), push: &mut impl FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
     push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
         "app.plugins.custom_diffs",
-        slots
-            .try_untracked(&crate::plugin_host::native::custom_diff::CUSTOM_DIFFS)
-            .map_or(0, |s| s.estimated_bytes()),
+        custom_diff_bytes,
     );
     push(
         "app.plugins.code_field_gutter",
@@ -52,7 +50,14 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
             .try_untracked(&crate::files::pdf::PDF_PREVIEWS)
             .map_or(0, |p| p.estimated_bytes()),
     );
-    push("app.files.tree_tls", crate::files::tree_scroll_tls_bytes());
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.mcp_apps",
+        slots
+            .try_untracked(&crate::surfaces::mcp_apps::MCP_APPS)
+            .map_or(0, |m| m.estimated_bytes()),
+    );
+    push("app.files.tree_tls", tree_tls_bytes);
     let view_tls = crate::view::sidebar::list_stamp::estimated_bytes()
         .saturating_add(crate::view::tab_strip::cache::estimated_bytes())
         .saturating_add(crate::view::stamps::estimated_bytes());

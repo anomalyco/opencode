@@ -183,8 +183,6 @@
   "navigation.detached": "Eraldatud",
   "navigation.empty.description": "Alusta uut seanssi, et seda siin näha.",
   "navigation.empty.title": "Seansse veel pole",
-  "navigation.experiment.description": "Vahekaardid või üks kohandatav seansside loend. Asendab allolevad külgriba eksperimendid.",
-  "navigation.experiment.title": "Uus navigeerimine",
   "navigation.group.options": "Rühma valikud",
   "navigation.group.unpin": "Eemalda rühma kinnitus",
   "navigation.layout.description": "Lohista üksusi ridade vahel või kasuta üksuse menüüd",

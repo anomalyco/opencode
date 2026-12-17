@@ -470,6 +470,10 @@ pub fn version(app: &App) -> u64 {
     let editor_focused = super::super::editors::plugin_focused(app, "browser");
     let can_cache = matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
         && browser.active_app_reviews.borrow().is_empty();
+    // Subscribe enclosing `region_with` scopes to `BROWSER_PROMPTS` on both hit and miss paths:
+    // `surfaces.rs` renders `ui.browserSurface` inside `memo_with_hash`, which pauses `Tracked` reads.
+    let prompts = &crate::surfaces::browser::prompts::BROWSER_PROMPTS;
+    let _ = app.kernel.slots.try_get(prompts);
     let cache_key = can_cache.then(|| crate::surfaces::browser::poll_fast::browser_version_stamp(app, gh_gen, editor_focused));
     if let Some(k) = cache_key && let Some((prev, hash)) = browser.visibility.cache.dep_version.get() && prev == k {
         // Mirror miss-path Tracked reads: omit `Tracked<BrowserPane>` (#2554) and avoid
@@ -533,6 +537,11 @@ pub fn version(app: &App) -> u64 {
     host.focused_tab_id().filter(|&id| !super::embeds::is_embed_tab(app, id)).hash(&mut h);
     host.popup_ime_stamp().hash(&mut h);
     browser.overlay.hash_state(&mut h);
+    app.kernel
+        .slots
+        .try_tracked(prompts)
+        .map_or((0, 0), |t| (rune::Tracked::id(t), rune::Tracked::version(t)))
+        .hash(&mut h);
     {
         let mut acc = super::UnorderedHash::default();
         for (&id, r) in browser.active_app_reviews.borrow().iter() {
@@ -676,6 +685,8 @@ fn browser_cursor_tab_visible(
             && super::embeds::active_mounted_tab_ids(app).contains(&tid))
         || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
             && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
+        || (crate::surfaces::mcp_apps::is_mcp_app_tab(app, tid)
+            && crate::surfaces::mcp_apps::active_visible_tab_ids(app).contains(&tid))
 }
 
 /// Untracked check for whether the hovered browser, embed, or PDF cursor override must be updated

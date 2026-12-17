@@ -525,6 +525,17 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
     }
 }
 
+fn push_resources(lines: &mut Vec<(String, Detail)>, is_shell: bool, resources: Vec<String>) {
+    if resources.is_empty() {
+        return;
+    }
+    if is_shell {
+        lines.push((resources.join("\n"), Detail::Code));
+    } else {
+        lines.extend(resources.into_iter().map(|resource| (resource, Detail::Target)));
+    }
+}
+
 /// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
 /// Rune groups the approvals into a split button under the scrolling details so a long script
 /// never pushes the controls away from the composer's bottom edge.
@@ -554,28 +565,59 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     if !message.is_empty() {
         lines.push((message, Detail::Text));
     }
+    let is_shell = matches!(action.as_str(), "shell" | "bash");
+    let wildcard_is_scope = is_shell || action == "external_directory";
     if let Some(job) = &automation {
-        // `packages/core/src/automation/code.ts` sends the agent's ask patterns, not paths the program read.
         let schedule = job.trigger.as_ref().map(|trigger| s.dock_automation_schedule(trigger));
-        let name = match schedule {
-            Some(when) => format!("{} · {when}", job.name),
-            None => job.name.clone(),
+        let name = match (job.name.is_empty(), schedule) {
+            (false, Some(when)) => format!("{} · {when}", job.name),
+            (false, None) => job.name.clone(),
+            (true, Some(when)) => when,
+            (true, None) => String::new(),
         };
-        lines.push((name, Detail::Text));
-        if !job.code.is_empty() {
+        if !name.is_empty() {
+            lines.push((name, Detail::Text));
+        }
+        let has_command = !job.command.trim().is_empty();
+        let has_code = !job.code.trim().is_empty();
+        let has_prompt = !job.prompt.trim().is_empty();
+        if has_command {
+            lines.push((job.command.clone(), Detail::Code));
+        }
+        if has_code {
             lines.push((job.code.clone(), Detail::Code));
+        }
+        if has_prompt {
+            lines.push((job.prompt.clone(), Detail::Text));
+        }
+        let has_input = !input.is_empty();
+        lines.extend(input.into_iter().map(|arg| (arg, Detail::Argument)));
+        // Fail closed: keep `resources` visible unless already shown verbatim inside the command
+        // or code block (never matching a bare `*` as a substring, and never suppressing `*` for
+        // `shell`, `bash`, or `external_directory`).
+        let has_body = has_command || has_code || has_prompt;
+        let placeholder = !wildcard_is_scope && resources == ["*"] && (has_body || has_input);
+        if !placeholder && !resources.is_empty() {
+            let remaining: Vec<String> = resources
+                .into_iter()
+                .filter(|r| {
+                    let shown_in = |body: &str, non_empty: bool| {
+                        non_empty && if r == "*" { body == "*" } else { body.contains(r.as_str()) }
+                    };
+                    !(is_shell && shown_in(&job.command, has_command)) && !shown_in(&job.code, has_code)
+                })
+                .collect();
+            push_resources(&mut lines, is_shell, remaining);
         }
     } else {
         // Tool-wide requests (questions, todos, MCP calls) use "*" in place of a target.
-        // Keep actual patterns such as a glob of "*" visible.
-        let placeholder = resources == ["*"] && (!input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
+        // Keep actual patterns such as a glob of "*" and shell/external_directory "*" visible.
+        let placeholder = !wildcard_is_scope
+            && resources == ["*"]
+            && (!input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
         lines.extend(input.into_iter().map(|arg| (arg, Detail::Argument)));
-        if !placeholder && !resources.is_empty() {
-            if matches!(action.as_str(), "shell" | "bash") {
-                lines.push((resources.join("\n"), Detail::Code));
-            } else {
-                lines.extend(resources.into_iter().map(|resource| (resource, Detail::Target)));
-            }
+        if !placeholder {
+            push_resources(&mut lines, is_shell, resources);
         }
     }
     let said = lines.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>().join(". ");

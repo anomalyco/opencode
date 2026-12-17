@@ -469,7 +469,7 @@ pub fn launch() {
             };
             OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
             // Nothing saved (a new profile): where Desktop's first window opens.
-            let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
+            let frame = |id: &str| store::load_frame_for(id, displays).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
             super::note_opening(&ids[0]);
             vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
@@ -520,8 +520,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     }
     let frame = {
         let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        store::load_frame(super::SETTINGS_WINDOW_ID)
-            .and_then(|f| if displays.is_empty() { Some(f) } else { super::placement::fit(f, &displays) })
+        store::load_frame_for(super::SETTINGS_WINDOW_ID, &displays)
             .or_else(|| super::placement::settings_default(&displays))
     };
     open(s, Window::settings(page, server), frame, false).is_some()
@@ -559,6 +558,7 @@ fn window(w: Window, frame: Option<Frame>) -> WindowSpec<App> {
 fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> WindowSpec<App> {
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
+    let wayland = super::placement::is_wayland_displays(&DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()));
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
@@ -573,6 +573,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     let mut app_spec = AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) };
     if is_settings {
         app_spec.size = (980.0, 720.0);
+    }
+    #[cfg(target_os = "linux")]
+    if wayland && let Some(f) = frame.as_ref() {
+        super::placement::apply_wayland_opening_size(f, &mut w.scale, &mut app_spec.size);
     }
     let boot_id = id.clone();
     let app = crate::rune_app(app_spec).init_send(
@@ -782,10 +786,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     if is_settings {
         spec.options.min_size = Some((420.0, 360.0));
     }
-    if let Some(f) = frame {
-        spec.options.position = f.x.zip(f.y);
-        spec.options.physical_size = Some((f.width, f.height));
-        spec = spec.maximized(f.maximized).full_screen(f.full_screen);
+    spec = super::placement::apply_frame(spec, frame, wayland);
+    #[cfg(target_os = "linux")]
+    if wayland {
+        spec = spec.on_window_geometry(App::on_window_geometry);
     }
     spec.on_created(move |native| register(&id, native, handle, life))
 }

@@ -241,15 +241,27 @@ pub(crate) fn bundled_probe_version() -> Option<String> {
     if reuse || isolated { None } else { cli::bundled_probe_version() }
 }
 
+/// Registration `service.json` path from the cached login-shell env (never spawns a shell).
+pub(crate) fn registration_file_cached() -> Option<PathBuf> {
+    let (reuse, isolated) = server_flags();
+    registration_file(reuse, isolated, Some(&shell_env::cached_service_env(isolated)))
+}
+
 /// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
 pub(crate) fn head_start_matches(candidate: &Server) -> bool {
     if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
         return false;
     }
     let Some(required) = bundled_probe_version() else { return true };
-    let (reuse, isolated) = server_flags();
-    registration_file(reuse, isolated, None)
+    registration_file_cached()
         .is_some_and(|file| probe::registration_matches(&file, &candidate.base, candidate.auth_header(), &required))
+}
+
+/// Whether a managed sidecar connect or reconnect attempt is currently in flight.
+pub(crate) fn is_starting() -> bool {
+    let Some(m) = MANAGER.get() else { return false };
+    let inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    inner.active && matches!(inner.state, machine::State::Connecting { .. } | machine::State::Reconnecting { .. })
 }
 
 /// Latest published local background service, if any (non-blocking).
@@ -654,7 +666,7 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
     let (reuse, isolated) = server_flags();
-    let file = registration_file(reuse, isolated, None)?;
+    let file = registration_file_cached()?;
     let required = bundled_probe_version();
     let found = service::discover(&file, required.as_deref())?;
     let password = found.endpoint.password.filter(|p| !p.is_empty())?;

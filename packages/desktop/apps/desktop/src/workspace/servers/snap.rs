@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use opencode_kit::model::Project;
+use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rustc_hash::FxHashMap;
@@ -26,6 +26,13 @@ pub(super) struct Snap {
     /// Whether this tab's session family was actively busy (running, inbox pending, or permission)
     /// once `active_sync` settled, independent of foreground badge hiding (`status_here`).
     pub(super) busy: bool,
+    /// Whether this tab's session or its root was known archived (`Some(true)`), both the session
+    /// and its root were loaded and unarchived (`Some(false)`), or either was absent from the
+    /// server's session list (`None`, requiring an `archives` cache fallback).
+    pub(super) archived: Option<bool>,
+    /// Unresolved root ancestor ID when `root_of(id) != id` and that root was absent from the
+    /// server's session list, for `sidebar_inbox.archives` fallback.
+    pub(super) missing_root: Option<Box<str>>,
 }
 
 fn same_project(a: &Project, b: &Project) -> bool {
@@ -40,6 +47,8 @@ impl PartialEq for Snap {
             && self.status == other.status
             && self.known == other.known
             && self.busy == other.busy
+            && self.archived == other.archived
+            && self.missing_root == other.missing_root
             && match (&self.project, &other.project) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_project(a, b),
                 (None, None) => true,
@@ -265,10 +274,22 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
                     &mut shared_projects,
                 );
                 let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
-                let marks = marks_snap.marks_for_root(s.root_of(&id));
+                let root = s.root_of(&id);
+                let has_parent = root != id.as_str();
+                let root_info = if has_parent { s.session_untracked(root) } else { info };
+                let (archived, missing_root) = if info.is_some_and(SessionInfo::is_archived)
+                    || (has_parent && root_info.is_some_and(SessionInfo::is_archived))
+                {
+                    (Some(true), None)
+                } else if info.is_none() || root_info.is_none() {
+                    (None, (has_parent && root_info.is_none()).then(|| Box::<str>::from(root)))
+                } else {
+                    (Some(false), None)
+                };
+                let marks = marks_snap.marks_for_root(root);
                 let busy = synced && marks_snap.family_busy(&id);
                 let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
-                (id, Snap { status, project, known, read_menu, busy })
+                (id, Snap { status, project, known, read_menu, busy, archived, missing_root })
             })
             .collect()
     };
@@ -293,7 +314,17 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
 
 fn hash_snap_entry(server: &ServerKey, id: &str, snap: &Snap) -> u64 {
     let mut h = DefaultHasher::new();
-    (server.as_str(), id, snap.read_menu, snap.status, snap.known, snap.busy).hash(&mut h);
+    (
+        server.as_str(),
+        id,
+        snap.read_menu,
+        snap.status,
+        snap.known,
+        snap.busy,
+        snap.archived,
+        snap.missing_root.as_deref(),
+    )
+        .hash(&mut h);
     if let Some(p) = &snap.project {
         let Project { id, name, directory, active, icon } = p.as_ref();
         (

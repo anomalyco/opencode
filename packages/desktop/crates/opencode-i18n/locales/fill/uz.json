@@ -183,8 +183,6 @@
   "navigation.detached": "Ajratilgan",
   "navigation.empty.description": "Bu yerda koʻrish uchun yangi seans boshlang.",
   "navigation.empty.title": "Hali seanslar yoʻq",
-  "navigation.experiment.description": "Yorliqlar yoki bitta moslashtiriladigan seanslar roʻyxati. Quyidagi yon panel tajribalarini almashtiradi.",
-  "navigation.experiment.title": "Yangi navigatsiya",
   "navigation.group.options": "Guruh parametrlari",
   "navigation.group.unpin": "Guruhni qadashdan olib tashlash",
   "navigation.layout.description": "Elementlarni qatorlar orasida sudrang yoki element menyusidan foydalaning",

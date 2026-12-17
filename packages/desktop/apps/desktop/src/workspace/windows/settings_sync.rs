@@ -109,10 +109,7 @@ impl App {
             || prev.code_font != self.settings.code_font
             || prev.code_font_name != self.settings.code_font_name;
         if fonts_changed {
-            let fields = crate::settings::pages::appearance::Fields::from(&self.settings);
-            if let Some(pages) = self.kernel.slots.try_get_mut(&crate::settings::SETTINGS_PAGES) {
-                pages.fonts = fields;
-            }
+            crate::settings::sync_appearance_fields(self);
         }
         if prev.reduce_motion != self.settings.reduce_motion {
             self.apply_reduce_motion();

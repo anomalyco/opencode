@@ -65,6 +65,7 @@ pub enum Bind {
     TabClose,
     TabCloseSession,
     TabReopen,
+    TabClosedSearch,
     TabPrev,
     TabNext,
     SessionPrev,
@@ -194,7 +195,7 @@ fn table() -> Vec<Binding> {
         row(Settings, "settings.open", key!("command.settings.open"), General, on("mod+comma")),
         row(SettingsWindow, "settings.openWindow", key!("command.settings.openWindow"), General, on("mod+shift+comma")),
         // `titlebar.tsx`: Windows and Linux keep Ctrl+B for Move to background.
-        row(Home, "home.toggle", key!("command.session.search"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
+        row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
         row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
@@ -215,12 +216,18 @@ fn table() -> Vec<Binding> {
         // `titlebar.tsx:480-486`: the session tab, even while a pane's tab would take Ctrl+W.
         row(TabCloseSession, "tab.closeSession", key!("command.tab.closeSession"), General, on("mod+alt+w")),
         row(TabReopen, "tab.reopenClosed", key!("command.tab.reopenClosed"), General, on("mod+shift+t")),
+        // Search recently closed tabs (opencode#66196): Ctrl+H off macOS; unbound on macOS
+        // to avoid Cmd+H (system Hide) and Cocoa Ctrl+H (deleteBackward).
+        row(TabClosedSearch, "tab.closedSearch", key!("session.tabs.closed.search"), General, on("ctrl+h").on(Mac, "none")),
+        // `opencode#53379`: macOS also binds ⇧⌘[ / ⇧⌘] for window tab cycling; focused side panes
+        // still consume them first via `PaneTabPrev` / `PaneTabNext` in `panels_key`.
         scoped(
             TabPrev,
             "tab.prev",
             key!("rune.command.tab.previous"),
             Navigation,
             on("mod+alt+left, ctrl+shift+tab")
+                .on(Mac, "mod+alt+left, mod+shift+[, ctrl+shift+tab")
                 .on(Windows, "ctrl+shift+tab, mod+alt+left")
                 .on(Linux, "ctrl+shift+tab, mod+alt+left"),
         ),
@@ -230,6 +237,7 @@ fn table() -> Vec<Binding> {
             key!("rune.command.tab.next"),
             Navigation,
             on("mod+alt+right, ctrl+tab")
+                .on(Mac, "mod+alt+right, mod+shift+], ctrl+tab")
                 .on(Windows, "ctrl+tab, mod+alt+right")
                 .on(Linux, "ctrl+tab, mod+alt+right"),
         ),
@@ -290,7 +298,7 @@ fn table() -> Vec<Binding> {
         hidden(PaneTabPrev, "file.tab.prev", key!("rune.command.file.tab.previous"), Navigation, on("mod+shift+[")),
         hidden(PaneTabNext, "file.tab.next", key!("rune.command.file.tab.next"), Navigation, on("mod+shift+]")),
         hidden(TreeToggle, "fileTree.toggle", key!("ui.sessionReviewV2.toggleSidebar"), Session, on("mod+\\")),
-        hidden(CopySelection, "edit.copy", key!("ui.message.copy"), General, on("mod+c")),
+        hidden(CopySelection, "edit.copy", key!("ui.message.copy"), General, on("mod+c").on(Windows, "mod+c, ctrl+insert").on(Linux, "mod+c, ctrl+insert")),
         // The terminal's own keys (`terminal-key-event.ts`, `terminal.tsx`): ⌘ chords on macOS;
         // on Windows, Ctrl+V also pastes (matching Windows Terminal, VS Code, and Edit › Paste);
         // on Linux, Ctrl belongs to the shell, so copy and paste add Shift.

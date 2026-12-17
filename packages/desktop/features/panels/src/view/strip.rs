@@ -64,7 +64,7 @@ pub(super) fn is_pane_focused(
     // The composer's focus is the side region's input: reading the composer would rebuild the
     // region on every keystroke in it.
     let composing = host.composer_focused_untracked();
-    let side = host.side();
+    let side = host.side_untracked();
     // A focused input inside `#review-panel` fires `focusin` there, lighting the tab even if the
     // region itself was unfocused (`closed-tabs.ts:146-153,186-193`, `side-region.tsx:108`,
     // `tabs.css:561-582`).
@@ -107,6 +107,8 @@ fn prepare_tab_bar(
     shown_new_id: Option<&str>,
     live_new_len: usize,
     reserve_toggle: bool,
+    in_strip: bool,
+    focused: bool,
 ) -> TabBarPrep {
     // Desktop's panel strip (`tabs.css`, `#review-panel` / `#bottom-panel`): 28 tall tabs 8 apart
     // from a 12 inset, the "+" after the last. The tabs share the room evenly, none wider than
@@ -117,7 +119,6 @@ fn prepare_tab_bar(
     let controls = pane == SessionPane::Bottom || reserve_toggle;
     let room = pane_w - 24.0 - if controls { 36.0 } else { 0.0 } - 36.0;
     let new_natural = new_tab_natural();
-    let focused = is_pane_focused(host, pane, entries, pane_active);
     let active_of =
         |e: &ResolvedEntry| shown_new_id.is_none() && pane_active == Some(e.key.as_str());
     // A panel's own label (`PanelTab.label`) takes the icon's and the title's place, dimmed when the pane is unfocused (`tabs.css:561-582`).
@@ -145,8 +146,7 @@ fn prepare_tab_bar(
     let scroll_key = format!("side-tab-scroll-{slug}");
     let at = host.side().strips.clone();
     let menu_open = matches!(host.side().menu, SideMenu::Add { pane: mp, .. } if mp == pane);
-    let toggle_in_strip =
-        reserve_toggle && pane != SessionPane::Bottom && super::toggle_in_strip(host);
+    let toggle_in_strip = reserve_toggle && pane != SessionPane::Bottom && in_strip;
     TabBarPrep {
         slug,
         slot,
@@ -358,6 +358,8 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
     live_new: &[&NewTabEntry],
     reserve_toggle: bool,
     compact: bool,
+    in_strip: bool,
+    focused: bool,
 ) -> El {
     let prep = prepare_tab_bar(
         host,
@@ -370,6 +372,8 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         shown_new_id,
         live_new.len(),
         reserve_toggle,
+        in_strip,
+        focused,
     );
     let slot = prep.slot;
     let lead = prep.lead;
@@ -525,11 +529,12 @@ fn compact_bar_frame(grip: Option<El>, close: Option<El>) -> El {
 /// Sleek narrow header bar for a compact vertical Side tape (`<= 88 pt` wide): keeps the
 /// active tab draggable between panes plus a direct close button without overflowing.
 pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
-    host: &H,
+    _host: &H,
     p: &Pal,
-    pane: SessionPane,
+    _pane: SessionPane,
     entries: &[&ResolvedEntry],
     pane_active: Option<&str>,
+    focused: bool,
 ) -> El {
     let active = pane_active
         .and_then(|k| entries.iter().find(|e| e.key == k).copied())
@@ -544,7 +549,6 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
         entry.key.clone(),
     );
     let draggable = !entry.tab.pinned && entry.tab.draggable;
-    let focused = is_pane_focused(host, pane, entries, pane_active);
     let grip = compact_grip_face(p, entry, focused)
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
             on_open_tab_menu(s, &menu_key, ev, tx)
@@ -589,9 +593,11 @@ fn on_strip_layout(
 ) {
     let laid = laid_at[slot].laid.replace(Some((sid.to_owned(), w, lead)));
     let Some((_, was_w, was_lead)) = laid.filter(|l| l.0 == sid) else {
+        tx.live_only();
         return;
     };
     if w <= was_w {
+        tx.live_only();
         return;
     }
     tx.scroll_to(

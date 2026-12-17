@@ -15,6 +15,22 @@ use crate::view::tab_strip;
 use crate::App;
 
 const GROUP_HEAD: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
+const STRIP_KEY: &str = "nav-tabs-list";
+const VERTICAL_GAP: f32 = 3.0;
+const GROUP_HDR_H: f32 = 24.0;
+const GROUP_GAP_TOP: f32 = 5.0;
+// Vertical `TabStrip` adds `VERTICAL_GAP / 2` padding on each side of a break and its neighbors
+// (6 pt total), so 2 pt restores the 8 pt gap after a collapsed group header and 18 pt restores
+// the 24 pt gap (8 pt body gap + 16 pt strip bottom fade padding) after an expanded group.
+const REST_GAP_H: f32 = 2.0;
+const REST_GAP_EXPANDED_H: f32 = 18.0;
+
+struct StripLayout<'a> {
+    row_h: f32,
+    break_room: f32,
+    tab_ys: &'a [f32],
+    header_anchors: &'a [(&'a str, f32)],
+}
 
 /// Each tab's manual group id (`None` for drafts and unassigned tabs), resolved once per pass
 /// through one reused `nav_key` buffer instead of one `String` per tab per group.
@@ -87,6 +103,14 @@ pub fn vertical(s: &App, p: &Pal) -> El {
     if let Some(pinned) = pinned_area::vertical(s, p, true) {
         body = body.child(pinned);
     }
+    let row_h = opencode_ui::palette::kit(p).text_size(28.0);
+    let pitch = row_h + VERTICAL_GAP;
+    let mut shown = Vec::new();
+    let mut tab_ys = Vec::new();
+    let mut header_anchors = Vec::new();
+    let mut sections = tab_strip::Sections::default();
+    let mut break_room = 0.0f32;
+    let mut last_group_expanded = false;
     for g in &doc.groups {
         let indices: Vec<usize> = unpinned
             .iter()
@@ -99,7 +123,10 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         }
         let sec_id = format!("tabgroup:{}", g.id);
         let collapsed = nav.collapsed.contains(&sec_id);
-        let hdr_key = ["nav-tabgrp-hdr-", g.id.as_str()].concat();
+        let first = sections.breaks.is_empty() && shown.is_empty();
+        let top_gap = if first { 0.0 } else { GROUP_GAP_TOP };
+        let hdr_len = GROUP_HDR_H + top_gap;
+        let hdr_row_key = ["nav-tabgrp-hdr-row-", g.id.as_str()].concat();
         let hdr = if let Some(field) = groups::editing(s, &g.id) {
             let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
                 .color(p.icon_muted)
@@ -107,9 +134,10 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 .mirror_in_rtl();
             let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
             row()
-                .key(hdr_key)
+                .key(hdr_row_key)
                 .w_full()
-                .h(24.0)
+                .h(GROUP_HDR_H)
+                .mt(top_gap)
                 .px(8.0)
                 .gap(6.0)
                 .center_y()
@@ -126,12 +154,12 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                     (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
                     opencode_i18n::locale().id(),
                     opencode_ui::scroller::device_scale().to_bits(),
-                    (g.id.as_str(), g.name.as_str(), g.color, collapsed, hidden_draft),
+                    (g.id.as_str(), g.name.as_str(), g.color, collapsed, hidden_draft, first),
                 )
                     .hash(&mut h);
                 h.finish()
             };
-            rune::memo(hdr_key.as_str(), hdr_ver, || {
+            rune::memo(hdr_row_key.as_str(), hdr_ver, || {
                 let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
                     .color(p.icon_muted)
                     .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
@@ -140,12 +168,13 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 let gid = g.id.clone();
                 let rename_id = g.id.clone();
                 let header_row = row()
-                    .key(hdr_key.clone())
+                    .key(hdr_row_key.clone())
                     .role("button")
                     .label(g.name.clone())
                     .expanded(!collapsed)
                     .w_full()
-                    .h(24.0)
+                    .h(GROUP_HDR_H)
+                    .mt(top_gap)
                     .px(8.0)
                     .gap(6.0)
                     .center_y()
@@ -173,11 +202,16 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 if hidden_draft { header_row.description_static(t!("rune.sidebar.unsentDraft")) } else { header_row }
             })
         };
-        let mut block = col().key(["nav-tabgrp-", g.id.as_str()].concat()).w_full().gap(2.0).child(hdr);
+        let hdr_y = shown.len() as f32 * pitch + break_room + top_gap;
+        header_anchors.push((g.id.as_str(), hdr_y));
+        sections.push_break(["nav-tabgrp-", g.id.as_str()].concat(), shown.len(), hdr, hdr_len);
+        break_room += hdr_len + VERTICAL_GAP;
+        last_group_expanded = !collapsed;
         if !collapsed {
-            block = block.child(sized_strip(s, p, &["nav-tabgrp-strip-", g.id.as_str()].concat(), &indices));
+            let base_y = shown.len() as f32 * pitch + break_room;
+            tab_ys.extend((0..indices.len()).map(|k| base_y + k as f32 * pitch));
+            shown.extend(indices);
         }
-        body = body.child(block);
     }
     let ungrouped: Vec<usize> = unpinned
         .iter()
@@ -186,7 +220,19 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         .map(|((i, _), _)| *i)
         .collect();
     if !ungrouped.is_empty() {
-        body = body.child(sized_strip(s, p, "nav-tabs-ungrouped", &ungrouped));
+        if !sections.breaks.is_empty() {
+            let rest_gap_h = if last_group_expanded { REST_GAP_EXPANDED_H } else { REST_GAP_H };
+            let gap = el().key("nav-tabs-rest-gap").w_full().h(rest_gap_h).a11y_hidden();
+            sections.push_break("nav-tabs-rest", shown.len(), gap, rest_gap_h);
+            break_room += rest_gap_h + VERTICAL_GAP;
+        }
+        let base_y = shown.len() as f32 * pitch + break_room;
+        tab_ys.extend((0..ungrouped.len()).map(|k| base_y + k as f32 * pitch));
+        shown.extend(ungrouped);
+    }
+    if !shown.is_empty() || !sections.breaks.is_empty() {
+        let layout = StripLayout { row_h, break_room, tab_ys: &tab_ys, header_anchors: &header_anchors };
+        body = body.child(sized_strip(s, p, STRIP_KEY, &shown, sections, &layout));
     } else if doc.groups.is_empty() && pins::visible_items(s).is_empty() && !(s.live() && crate::launch::waiting(s)) {
         body = body.child(
             row().key("nav-tabs-empty").w_full().py(24.0).center().child(text(t!("navigation.empty.title")).font(GROUP_HEAD).color(p.faint)),
@@ -204,33 +250,47 @@ pub fn vertical(s: &App, p: &Pal) -> El {
     opencode_ui::scroller::scroller("nav-tabs-scroll").hidden(viewport, body)
 }
 
-/// Wraps a vertical `section_strip` in a height matching its measured `{key}-list` content.
+/// Wraps a vertical `grouped_strip` in a height matching its measured `{key}-list` content.
 /// Vertical `TabStrip` nests its rows inside a `grow(1.0).min_h(0.0).scroll(...)` viewport, which
 /// collapses to 0 pt inside an outer auto-height scroll container (`nav-tabs-scroll`) unless its
 /// parent supplies an explicit height (matching `pinned_area::side_tabs`).
-fn sized_strip(s: &App, p: &Pal, key: &str, indices: &[usize]) -> El {
-    let list_key = format!("{key}-list");
-    // 28 pt scaled row + 3 pt vertical gap between rows + 16 pt default bottom scroll-fade padding.
-    let row_h = opencode_ui::palette::kit(p).text_size(28.0);
-    let pitch = row_h + 3.0;
-    let fallback = (indices.len() as f32 * pitch - 3.0).max(0.0) + 16.0;
+fn sized_strip(
+    s: &App,
+    p: &Pal,
+    key: &str,
+    indices: &[usize],
+    sections: tab_strip::Sections,
+    layout: &StripLayout<'_>,
+) -> El {
+    let list_key = [key, "-list"].concat();
+    // 28 pt scaled row + 3 pt vertical gap between items + break room + 16 pt bottom scroll-fade padding.
+    let pitch = layout.row_h + VERTICAL_GAP;
+    let fallback = (indices.len() as f32 * pitch + layout.break_room - VERTICAL_GAP).max(0.0) + 16.0;
     let h = rune::memo::layout_with(&list_key, |r| r[3])
         .filter(|&h| h > 0.0)
         .map_or(fallback, |h| h.max(fallback));
-    // Out-of-flow per-tab scroll anchors directly inside `{key}-box` so `nav-tabs-scroll` can
-    // reveal an exact tab row even in groups taller than the viewport (the real `t-{uid}` lives
-    // inside `TabStrip`'s nested scroll viewport).
+    // Out-of-flow header and per-tab scroll anchors directly inside `{key}-box` so `nav-tabs-scroll`
+    // can reveal exact headings and rows even in groups taller than the viewport (the real headers
+    // and `t-{uid}` slots live inside `TabStrip`'s nested scroll viewport).
     let mut box_el = col()
-        .key(format!("{key}-box"))
+        .key([key, "-box"].concat())
         .w_full()
         .h(h)
-        .child(tab_strip::section_strip(s, p, key, indices, false));
-    for (pos, &idx) in indices.iter().enumerate() {
+        .child(tab_strip::grouped_strip(s, p, key, indices, sections));
+    for &(gid, y) in layout.header_anchors {
+        box_el = box_el.child(
+            el().key(["nav-tabgrp-hdr-", gid].concat())
+                .pin(Some(0.0), Some(y), None, None)
+                .size(0.0, GROUP_HDR_H)
+                .a11y_hidden(),
+        );
+    }
+    for (&idx, &y) in indices.iter().zip(layout.tab_ys) {
         if let Some(tab) = s.tabs.get(idx) {
             box_el = box_el.child(
                 el().key(["nav-tab-anchor-", tab.uid_str()].concat())
-                    .pin(Some(0.0), Some(pos as f32 * pitch), None, None)
-                    .size(0.0, row_h)
+                    .pin(Some(0.0), Some(y), None, None)
+                    .size(0.0, layout.row_h)
                     .a11y_hidden(),
             );
         }

@@ -49,7 +49,7 @@ mod window_slots;
 pub(crate) use chrome::*;
 pub(crate) use palette_sync::{WindowPalette, sync_window_palette};
 use regions::{
-    automations_region, draft_region, pin_to_main, project_servers_stamp,
+    automations_region, draft_region, home_region, pin_to_main, project_servers_stamp,
     settings_region, shell_region_stamp, sidebar_region,
 };
 pub(crate) use settings_window::window_title as settings_window_title;
@@ -58,9 +58,7 @@ pub(super) use window_slots::resolve_window_slots;
 pub use composer::*;
 pub(crate) use draft::*;
 pub(crate) use header::*;
-pub(crate) use home::home_modifiers;
-#[cfg(feature = "stories")]
-pub(crate) use home::home;
+pub(crate) use home::{home, home_modifiers};
 #[cfg(feature = "stories")]
 pub(crate) use home::session_row;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -127,13 +125,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.set_render_tier(cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
-    if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
-        term.a11y_active.set(a11y_active);
-    }
+    crate::terminal::split::set_a11y_active(s, a11y_active);
     let full_screen = cx.is_full_screen();
-    if let Some(files) = s.kernel.slots.try_untracked(&crate::files::FILES) {
-        files.observe_window_full_screen(full_screen);
-    }
+    if let Some(m) = crate::files::split::ready_module(s) { (m.observe_window_full_screen)(s, full_screen); }
     let text_scale = sanitize_system_text_scale(cx.system_text_scale());
     SYSTEM_TEXT_SCALE.with(|slot| slot.set(text_scale));
     let zoom = effective_zoom(*s.zoom, text_scale);
@@ -233,7 +227,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     cx.mark_texts(crate::quote::marks(s));
     crate::icons::prepare(s, cx);
     crate::diagram::prepare(s);
-    crate::files::link_tip::prepare(s);
+    crate::files::split::prepare_link_tip(s);
     cx.reduced_motion(reduced);
     let mut inner = match *s.fixture_run.stage {
         Some(st) => {
@@ -448,7 +442,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
     }
     let win_w = if s.side_mounted() { measured_w } else { 0.0 };
-    let need_panel_sz = (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
+    let home_needs_panel = s.home_shown();
+    let need_panel_sz = home_needs_panel
+        || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
         || s.composer_ext.attach.drop.present();
     let panel_sz = if need_panel_sz {
         cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h))
@@ -531,6 +527,14 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     };
     let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
+            Route::Home if home_needs_panel => home_region(
+                s,
+                p,
+                [panel_sz.0, panel_sz.1],
+                cx.layout_with("window-main", |r| home::quantize_window([r[2], r[3]]))
+                    .or_else(|| cx.layout_with("zoom", |r| home::quantize_window([r[2], r[3]])))
+                    .unwrap_or([0.0, 0.0]),
+            ),
             Route::Home => home::connection(s, p),
             Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
             Route::Session { id, .. } => session_page(s, p, id),

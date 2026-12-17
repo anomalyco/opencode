@@ -350,8 +350,11 @@ fn timeline_inner<S: TimelineHost>(
     let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let select_key = std::rc::Rc::clone(&scroll_key);
+    // `Tx::assistive_technology()` returns true unconditionally on wasm32, so keep caret browsing
+    // gated to native builds to avoid drawing a click caret on Web for pointer users.
+    let native_assistive = s.assistive() && cfg!(not(target_arch = "wasm32"));
     let mut stack = marks.stack(
-        chrome::timeline_stack_base(fade_floor)
+        chrome::timeline_stack_base(fade_floor, native_assistive)
             .on_selection_change(
                 move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
                     on_selection_change(s, &select_key, change, tx)
@@ -462,7 +465,7 @@ fn timeline_inner<S: TimelineHost>(
                             &env_row.focus_key,
                             highlighted,
                             &chrome::VirtualRowHooks {
-                                find_row_version: &|k| s.find_row_version(k),
+                                find_row_version: &|_| r.host_version(s, &t.session),
                                 stamp_lookup: &|find_ver| {
                                     stamp_cache::lookup(
                                         s,

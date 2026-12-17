@@ -9,17 +9,18 @@ import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
-import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Context, DateTime, Effect, Schema } from "effect"
 import FastCheck from "fast-check"
+import REMINDER from "../src/plugin/goal/reminder.txt"
 import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
@@ -91,8 +92,24 @@ describe("Session request prefixes", () => {
   const prefix = Effect.fnUntraced(function* (
     requests: SessionModelRequest.Interface,
     kind: "primary" | "compaction" | "generate",
+    active = false,
   ) {
-    const messages = [Message.user("Question"), Message.assistant("Answer")]
+    // /goal records its reminder before the step. Every request replays the same synthetic message.
+    const messages = SessionModelRequest.replay({
+      model,
+      messages: active
+        ? [
+            {
+              id: SessionMessage.ID.make("msg_reminder"),
+              type: "synthetic",
+              text: REMINDER.replace("${objective}", "Ship"),
+              metadata: { source: "goal", goalID: "goal-prefix", reminder: true },
+              time: { created: DateTime.makeUnsafe(0) },
+            },
+          ]
+        : [],
+    }).messages
+    messages.push(Message.user("Question"), Message.assistant("Answer"))
     const review = "Review\n<untrusted_objective>\nShip\n</untrusted_objective>"
     if (kind === "generate") messages.push(Message.user(review))
     const prepared = yield* requests[kind]({
@@ -142,7 +159,7 @@ describe("Session request prefixes", () => {
           const prefixes = []
           for (const kind of ["primary", "compaction", "generate"] as const) {
             calls.length = 0
-            prefixes.push(yield* prefix(requests, kind))
+            prefixes.push(yield* prefix(requests, kind, active))
             expect(calls).toEqual(
               trial.order.flatMap((row) => (row[kind] ? [`${row.hooks.join("+")}:${row[kind]}`] : [])),
             )
@@ -160,21 +177,6 @@ describe("Session request prefixes", () => {
           const other = host("other")
           for (const name of names)
             yield* other.session.hook(name, () => Effect.die("wrong provider"), { providerID: "other" })
-          if (active) {
-            const goal = host(GoalPlugin.Plugin.id)
-            yield* GoalPlugin.Plugin.effect(goal)
-            const key = `session:${session.id}`
-            yield* goal.storage.set(key, {
-              id: "goal-prefix",
-              status: "active",
-              objective: "Ship",
-              rounds: 1,
-              maxRounds: 50,
-              boot: "test",
-              updatedAt: 0,
-            })
-            yield* Effect.addFinalizer(() => goal.storage.remove(key))
-          }
           return yield* Effect.forEach(trials, (trial) => Effect.scoped(check(trial)))
         })
         const expected = yield* Effect.scoped(run(["context", "compaction", "generate"]))

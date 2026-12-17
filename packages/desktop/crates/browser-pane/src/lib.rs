@@ -59,6 +59,8 @@ mod scroll_cursor;
 #[cfg(feature = "engine")]
 mod sidecar;
 mod site_zoom;
+#[cfg(all(feature = "engine", target_os = "linux"))]
+mod socket_dir;
 #[cfg(feature = "engine")]
 mod source;
 mod surface;

@@ -317,7 +317,7 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     (scope_epoch(scope), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion).hash(&mut h);
     if scope == SurfaceScope::Panels {
         (
-            crate::files::view::tree_width_generation(),
+            crate::files::split::ready_module(app).map_or(0, |m| (m.tree_width_generation)()),
             plugins.panel_scale.get().to_bits(),
             plugins.panel_width.get().to_bits(),
             plugins.last_sidebar_panel_w.get().to_bits(),
@@ -499,7 +499,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
     if !has_any {
         return 0;
     }
-    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
+    let directory = app.composer_pill_directory(session);
     let mut h = std::hash::DefaultHasher::new();
     let mut any_shown = false;
     for (i, pl) in plugins.listed() {
@@ -509,8 +509,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
         }
         if !pl.running() {
             if pl.tier != super::Tier::Bundled
-                || pl.manifest.id != "goal"
-                || super::dormant::goal_needs_wake(app, session)
+                || super::dormant::composer_pill_needs_wake(app, &pl.manifest.id, session, true)
             {
                 super::dormant::want_now(app, &pl.manifest.id);
             }

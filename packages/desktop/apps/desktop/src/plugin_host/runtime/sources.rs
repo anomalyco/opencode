@@ -352,6 +352,34 @@ pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
     Some(base)
 }
 
+/// The 16-hex FNV-1a digest of built-in `id`'s externalized `.psbcpack` on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
+    #[cfg(disk_builtins)]
+    {
+        let _ = id;
+        None
+    }
+    #[cfg(not(disk_builtins))]
+    {
+        embedded::PSBC_PACKS.iter().find(|(p, _)| *p == id).map(|(_, h)| *h)
+    }
+}
+
+/// The compiled `HASHES` digest of built-in `id` on `wasm32`, used to verify pre-baked records.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn embedded_hash(id: &str) -> Option<&'static str> {
+    #[cfg(disk_builtins)]
+    {
+        let _ = id;
+        None
+    }
+    #[cfg(not(disk_builtins))]
+    {
+        embedded::HASHES.iter().find(|(p, _)| *p == id).map(|(_, h)| *h)
+    }
+}
+
 /// The ids of the built-ins this binary carries.
 pub fn builtin_ids() -> impl Iterator<Item = &'static str> {
     #[cfg(disk_builtins)]

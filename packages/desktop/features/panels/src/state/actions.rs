@@ -327,7 +327,6 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
             if returning { side.focus.blur(); }
         }
         if returning { host.blur_panel_fields(); }
-        tx.request_cold_trim();
         animate_if_panes_moved(host, was, tx);
         host.on_side_visibility_changed(tx);
         return;

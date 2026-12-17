@@ -13,6 +13,10 @@ use crate::plugin_host::{Flyout, FlyoutEvent, Overlay, requests};
 
 /// The open plugin popover and the scrim under it that closes it.
 pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.popover_view)(app, p))
+}
+
+pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
     let (plugin, id, data) = match &app.plugins.overlay {
         Overlay::Closed => return Vec::new(),
         Overlay::Popover { plugin, id, data, .. } | Overlay::PillMenu { plugin, id, data, .. } => (plugin, id, data),
@@ -38,14 +42,14 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
         let Some((key, Some(menu), show)) = pill else { return Vec::new() };
         let pl = &app.plugins.list[i];
         let sid = menu_sid.unwrap_or("");
-        let fallback_dir = match data {
-            Data::Map(m) => match m.get("directory") { Some(Data::String(s)) => s.as_str(), _ => "" },
-            _ => "",
-        };
-        let dir = app.session(sid).map_or(fallback_dir, |s| s.directory.as_str());
+        let dir = app.composer_pill_directory(sid);
         let view = pl.adopted_script().and_then(|s| super::slots::cached_composer_pill(app, pl, s, key, sid, dir, || show)).map(|(_, v)| v);
         let Some(view) = view else { return Vec::new() };
-        let content = render(app, p, i, &["pill:", id.as_str()].concat(), &menu, data.clone());
+        let mut menu_data = data.clone();
+        if let Data::Map(m) = &mut menu_data {
+            m.insert("directory".into(), Data::String(dir.to_owned()));
+        }
+        let content = render(app, p, i, &["pill:", id.as_str()].concat(), &menu, menu_data);
         // The host keeps only the frame: everything inside, any heading included, is the
         // plugin's, and the view's title (else its label) names it (`plugin-pills.tsx`).
         let name = view.title.unwrap_or(view.label);
@@ -226,6 +230,10 @@ fn dialog_view(app: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
 /// Renders the open plugin dialog only when its declared [`opencode_plugin_spec::DialogLayer`]
 /// matches `target`.
 pub fn dialog_view_in(app: &App, p: &Pal, cx: &rune::Cx<App>, target: opencode_plugin_spec::DialogLayer) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.dialog_view_in)(app, p, cx, target))
+}
+
+pub(in crate::plugin_host) fn dialog_view_in_impl(app: &App, p: &Pal, cx: &rune::Cx<App>, target: opencode_plugin_spec::DialogLayer) -> Vec<El> {
     if dialog_layer(app) != Some(target) {
         return Vec::new();
     }

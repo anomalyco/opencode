@@ -115,7 +115,7 @@ pub fn set_inbox_wake(s: &mut App, wake: Waker) {
     s.launch.inbox_wake = Some(wake);
 }
 pub fn terminal_flush() {
-    crate::terminal::persist::flush();
+    crate::terminal::flush_persisted();
 }
 pub fn nav_index(s: &App) -> usize {
     s.nav.index()
@@ -341,36 +341,8 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
         |f| f.search.focused,
         |f| f.search.focused = false,
     );
-    changed |= blur_slot(
-        s,
-        &crate::files::FILES,
-        |f| {
-            f.filter.focused
-                || f.sessions.values().any(|sf| sf.docs.values().any(|doc| doc.find_input.focused))
-        },
-        |f| {
-            f.filter.focused = false;
-            for sf in f.sessions.values_mut() {
-                for doc in sf.docs.values_mut() {
-                    doc.find_input.focused = false;
-                }
-            }
-        },
-    );
-    changed |= blur_slot(
-        s,
-        &crate::terminal::TERMINAL,
-        |t| t.workspaces.values().any(|ws| ws.tabs.iter().any(|tab| tab.find.as_ref().is_some_and(|e| e.focused))),
-        |t| {
-            for ws in t.workspaces.values_mut() {
-                for tab in &mut ws.tabs {
-                    if let Some(find) = &mut tab.find {
-                        find.focused = false;
-                    }
-                }
-            }
-        },
-    );
+    changed |= crate::files::split::ready_module(s).is_some_and(|m| (m.blur_files_find)(s));
+    changed |= crate::terminal::split::blur_find(s);
     changed |= blur_slot(
         s,
         &crate::question::QUESTION,

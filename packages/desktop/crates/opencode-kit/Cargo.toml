@@ -26,7 +26,7 @@ zstd = { version = "0.13", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 
-# In a browser the connection is the page's own: credentials-omitted fetch for requests
+# In a browser the connection is the page's own: same-origin-credentials fetch for requests
 # (ureq-web) and a streamed fetch for the event stream.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rune-deflate = { workspace = true, default-features = false }

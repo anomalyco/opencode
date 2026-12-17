@@ -380,8 +380,6 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
             s.kernel.slots.cell_id(&crate::permission::PERMISSION_SENT),
             s.kernel.slots.version(&crate::permission::PERMISSION_SENT),
             pending_stamp,
-            s.settings.question_composer(),
-            s.settings.question_submit,
             std::mem::discriminant(&s.settings.follow_up),
         ),
         (

@@ -448,12 +448,12 @@ impl SessionReview {
         if had_state {
             self.clear_for_mode_switch();
             self.generation += 1;
-            self.branch_current = None;
-            self.branch_default = None;
+            self.branch_current = None; self.branch_default = None;
         }
+        self.diff_width = DiffWidthMode::Wide;
+        self.deferred_pane_width.set(None); self.seeded_pane_width.set(None);
         self.file_text_failures.clear();
-        self.server_base.clear();
-        self.server_base.push_str(server_base);
+        self.server_base.clear(); self.server_base.push_str(server_base);
         had_state
     }
 

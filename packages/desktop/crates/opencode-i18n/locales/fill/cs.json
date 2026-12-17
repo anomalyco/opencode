@@ -183,8 +183,6 @@
   "navigation.detached": "Odpojené",
   "navigation.empty.description": "Spusťte novou relaci a zobrazí se zde.",
   "navigation.empty.title": "Zatím žádné relace",
-  "navigation.experiment.description": "Karty nebo jeden přizpůsobitelný seznam relací. Nahrazuje experimenty s postranním panelem uvedené níže.",
-  "navigation.experiment.title": "Nová navigace",
   "navigation.group.options": "Možnosti skupiny",
   "navigation.group.unpin": "Odepnout skupinu",
   "navigation.layout.description": "Přetáhněte položky mezi řádky nebo použijte nabídku položky",

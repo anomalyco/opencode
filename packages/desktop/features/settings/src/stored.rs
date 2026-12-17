@@ -18,18 +18,16 @@ const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
-const SHARED: [(&str, &str, &str); 28] = [
+const SHARED: [(&str, &str, &str); 26] = [
     ("showAgentPicker", "general", "showCustomAgents"),
     ("modelRoles", "general", "modelRoles"),
     ("foldUserMessages", "general", "foldUserMessages"),
-    ("questionComposer", "general", "questionComposer"),
     ("transcriptMedia", "general", "transcriptMedia"),
     ("modelPresets", "general", "modelPresets"),
     ("sharedSidePanel", "general", "sharedSidePanel"),
     ("mobileTitlebarPosition", "general", "mobileTitlebarPosition"),
     ("mobileDiffWrap", "general", "mobileDiffWrap"),
     ("followUpBehavior", "general", "followUpBehavior"),
-    ("questionSubmitKey", "general", "questionSubmitKey"),
     ("timelineDetail", "general", "timelineDetail"),
     ("timelineWidth", "general", "timelineWidth"),
     ("backgroundActivity", "general", "backgroundActivity"),
@@ -117,10 +115,57 @@ fn flat(mut rune: Value, v3: Option<&Value>, language: Option<&Value>) -> Value 
             }
         }
     }
+    let needs_nav_seed = map
+        .get("newNavigation")
+        .and_then(Value::as_object)
+        .is_none_or(|n| n.get("enabled").and_then(Value::as_bool) == Some(false));
+    if needs_nav_seed
+        && let Some(v3) = v3
+        && let Some(nav) = legacy_navigation(v3)
+    {
+        map.insert("newNavigation".to_owned(), nav);
+    }
     if let Some(locale) = language.and_then(|l| l["locale"].as_str()) {
         map.insert("language".to_owned(), json!(locale));
     }
     rune
+}
+
+/// Derives `navigation` from pre-#71934 `appearance.tabLayout` / `general.sidebarOrganize`
+/// when `navigation` is absent, non-object, or still carries `enabled: false` (matching
+/// `v2.5.1`'s `shell/navigation/seed.ts`).
+fn legacy_navigation(v3: &Value) -> Option<Value> {
+    // v2.5.1 reads an absent `tabLayout` as its default, `horizontal`.
+    let tab_layout = v3.get("appearance").and_then(|a| a.get("tabLayout")).and_then(Value::as_str).or(Some("horizontal"));
+    let proto_nav = v3.get("appearance").and_then(|a| a.get("navigation")).and_then(Value::as_str);
+    let organize = v3.get("general").and_then(|g| g.get("sidebarOrganize")).and_then(Value::as_str);
+    match organize {
+        Some("consolidated") if proto_nav == Some("tabs") => Some(json!({
+            "mode": "tabs",
+            "tabPosition": if tab_layout == Some("horizontal") { "top" } else { "side" },
+        })),
+        Some("consolidated") => Some(json!({ "mode": "sessions" })),
+        _ => match tab_layout {
+            Some("horizontal") => Some(json!({ "mode": "tabs", "tabPosition": "top" })),
+            Some("inbox") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "status",
+                "rowDetails": "detailed",
+                "rowActions": ["archive"],
+            })),
+            _ if organize == Some("recent") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "none",
+                "rowActions": [],
+            })),
+            _ if organize == Some("customize") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "project",
+            })),
+            Some("vertical") => Some(json!({ "mode": "tabs", "tabPosition": "side" })),
+            _ => None,
+        },
+    }
 }
 
 /// A flat key's value, taken out of `rune` (`a.b` reaches into `a`).

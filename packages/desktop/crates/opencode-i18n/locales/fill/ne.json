@@ -183,8 +183,6 @@
   "navigation.detached": "छुट्याइएको",
   "navigation.empty.description": "यहाँ हेर्नका लागि नयाँ सत्र सुरु गर्नुहोस्।",
   "navigation.empty.title": "अहिलेसम्म कुनै सत्र छैन",
-  "navigation.experiment.description": "ट्याबहरू वा अनुकूलन योग्य सत्रहरूको सूची। यसले तलका साइडबार प्रयोगहरूलाई प्रतिस्थापन गर्दछ।",
-  "navigation.experiment.title": "नयाँ नेभिगेसन",
   "navigation.group.options": "समूह विकल्पहरू",
   "navigation.group.unpin": "समूह अनपिन गर्नुहोस्",
   "navigation.layout.description": "वस्तुहरूलाई हरफहरूबीच तान्नुहोस्, वा वस्तुको मेनु प्रयोग गर्नुहोस्",

@@ -523,9 +523,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Perf => crate::shell::perf::dep_version(app).hash(&mut h),
         Dep::Diff(session) => super::native::diff::version(app, session).hash(&mut h),
         Dep::DiffView(session) => super::native::diff::view_version(app, session).hash(&mut h),
-        Dep::DiffMode => (app.kernel.slots.get(&crate::review::REVIEW).diff_mode
-            == rune_kit::diff::DiffMode::Split)
-            .hash(&mut h),
+        Dep::DiffMode => (crate::files::split::diff_mode(app) == rune_kit::diff::DiffMode::Split).hash(&mut h),
         Dep::DiffTotals(session) => super::native::diff::totals_version(app, session).hash(&mut h),
         Dep::DiffTree(session) => super::native::diff::tree_version(app, session).hash(&mut h),
         Dep::DiffMeta(session) => super::native::diff::meta_version(app, session).hash(&mut h),

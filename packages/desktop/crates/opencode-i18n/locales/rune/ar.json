@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "انتهت عملية الخادم بشكل غير متوقع",
   "rune.sidecar.startTimedOut": "انتهت مهلة انتظار بدء تشغيل خدمة الخلفية",
   "rune.sidecar.competing": "قد تتنافس نسخة أخرى من OpenCode على خدمة الخلفية المحلية.",
-  "rune.sidecar.retrying": "جارٍ إعادة محاولة بدء تشغيل خدمة الخلفية المحلية (المحاولة رقم {{attempt}}). قد تحل نسخة أخرى من OpenCode محلها."
+  "rune.sidecar.retrying": "جارٍ إعادة محاولة بدء تشغيل خدمة الخلفية المحلية (المحاولة رقم {{attempt}}). قد تحل نسخة أخرى من OpenCode محلها.",
+  "rune.settings.shortcuts.recordKeys": "تسجيل المفاتيح",
+  "rune.settings.shortcuts.stopRecording": "إيقاف التسجيل"
 }

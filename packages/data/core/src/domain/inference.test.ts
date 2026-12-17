@@ -15,6 +15,7 @@ import {
   statProvider,
 } from "./model-normalization"
 import { catalogIdentity } from "./catalog-identity"
+import { rowsFromAggregates } from "./model"
 
 describe("inference stat normalization", () => {
   test("normalizes model suffixes used by router/provider variants", () => {
@@ -445,7 +446,44 @@ describe("inference stat normalization", () => {
     expect(
       buildRetentionQueries(new Date("2026-08-10T00:00:00.000Z"), new Date("2026-08-31T00:00:00.000Z"), source)[0]
         ?.query,
-    ).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
+    ).toContain("product IN ('go', 'go-plus', 'go-teams')")
+  })
+
+  test("admits paid Zen to daily and weekly usage and geography while excluding custom and BYOK", () => {
+    const queries = buildStatsQueries(new Date("2026-12-15T00:00Z"), new Date("2026-12-16T00:00Z"), {
+      namespace: "inference",
+      table: "generation",
+      dataset: "zen",
+      hiddenModels: ["hidden"],
+    })
+    expect(queries).toHaveLength(4)
+    for (const query of queries) {
+      expect(query).toContain("OR (product = 'standard' AND payment_source = 'balance')")
+      expect(query).toContain("WHEN paid_zen THEN 'Zen'")
+      expect(query).toContain("COALESCE(payment_source, '') <> 'byok'")
+      expect(query).toContain("COALESCE(product, '') <> 'custom'")
+      expect(query).toContain("WHERE lower(model) NOT IN ('alpha-gpt-next', 'hidden')")
+      expect(query).not.toContain("tier <> 'Zen'")
+    }
+    for (const usage of [queries[0], queries[2]]) {
+      expect(usage).toContain("COALESCE(tier, 'all') AS tier")
+      expect(usage).toContain("(provider, model),\n  (provider)")
+    }
+  })
+
+  test("ranks the combined rollup without resumming distinct users and sessions across products", () => {
+    const model = aggregate("gpt-test", "openai")
+    const rows = rowsFromAggregates(
+      [
+        { ...model, tier: "Go", requests: "20" },
+        { ...model, tier: "Free", requests: "30" },
+        { ...model, tier: "Zen", requests: "50" },
+        { ...model, tier: "all", requests: "100", unique_users: "2", sessions: "2" },
+      ].flatMap((item) => toModelAggregate(item)),
+    )
+    expect(rows).toHaveLength(4)
+    expect(rows.find((row) => row.tier === "all")).toMatchObject({ requests: 100, unique_users: 2, sessions: 2 })
+    expect(rows.find((row) => row.tier === "Zen")).toMatchObject({ requests: 50, rank_by_requests: 1 })
   })
 
   test("builds complete week-over-week retention queries", () => {
@@ -460,7 +498,10 @@ describe("inference stat normalization", () => {
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
     })
     expect(queries.map((query) => query.cohortDates)).toEqual([["2026-08-10"], ["2026-08-17"]])
-    expect(queries[0]?.query).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
+    expect(queries[0]?.query).toContain(
+      "AND (product IN ('go', 'go-plus', 'go-teams') OR (product = 'standard' AND payment_source = 'balance'))",
+    )
+    expect(queries[0]?.query).toContain("AND COALESCE(payment_source, '') <> 'byok'")
     expect(queries[0]?.query).toContain("AND lower(model) NOT IN ('alpha-gpt-next')")
     expect(queries[0]?.query).toContain(
       "CASE\n      WHEN lower(model) IN ('crux-alpha', 'exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'tinsel-alpha', 'union-alpha') THEN 'unknown'\n",
@@ -470,8 +511,11 @@ describe("inference stat normalization", () => {
     expect(queries[0]?.query).toContain("COUNT(*) AS model_requests")
     expect(queries[0]?.query).toContain("SUM(model_requests) AS total_requests")
     expect(queries[0]?.query).toContain("MAX(model_requests) AS max_model_requests")
-    expect(queries[0]?.query).toContain("GROUP BY cohort_date, user_key")
+    expect(queries[0]?.query).toContain("(activity_week, product_tier, user_key, provider, model)")
+    expect(queries[0]?.query).toContain("(activity_week, user_key, provider, model)")
+    expect(queries[0]?.query).toContain("GROUP BY cohort_date, tier, user_key")
     expect(queries[0]?.query).toContain("INNER JOIN user_totals")
+    expect(queries[0]?.query).toContain("model_usage.tier = user_totals.tier")
     expect(queries[0]?.query).toContain("model_usage.model_requests = user_totals.max_model_requests")
     expect(queries[0]?.query).toContain("user_totals.total_requests >= 10")
     expect(queries[0]?.query).toContain(
@@ -487,7 +531,9 @@ describe("inference stat normalization", () => {
     expect(queries[1]?.query).toContain("started_at < '2026-08-31T00:00:00.000Z'")
     expect(queries[0]?.query).toContain("LEFT JOIN returned ON primary_models.user_key = returned.user_key")
     expect(queries[0]?.query).toContain("primary_models.cohort_date = returned.cohort_date")
-    expect(queries[0]?.query).toContain("'Go' AS tier")
+    expect(queries[0]?.query).toContain("(activity_week, product_tier, user_key)")
+    expect(queries[0]?.query).toContain("(activity_week, user_key)")
+    expect(queries[0]?.query).toContain("primary_models.tier = returned.tier")
     expect(queries[0]?.query).toContain("COUNT(*) AS eligible_users")
     expect(queries[0]?.query).toContain("LIMIT 10000")
   })

@@ -303,8 +303,6 @@
   "navigation.detached": "منفصل",
   "navigation.empty.description": "ابدأ جلسة جديدة لرؤيتها هنا.",
   "navigation.empty.title": "لا توجد جلسات بعد",
-  "navigation.experiment.description": "علامات تبويب أو قائمة جلسات واحدة قابلة للتخصيص. يحل محل تجارب الشريط الجانبي أدناه.",
-  "navigation.experiment.title": "التنقل الجديد",
   "navigation.group.options": "خيارات المجموعة",
   "navigation.group.unpin": "إلغاء تثبيت المجموعة",
   "navigation.layout.description": "اسحب العناصر بين الأسطر، أو استخدم قائمة العنصر",

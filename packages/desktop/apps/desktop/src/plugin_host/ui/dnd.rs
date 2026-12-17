@@ -15,7 +15,11 @@ use crate::plugin_host::cx;
 mod ghost;
 mod machine;
 
-pub(crate) use ghost::overlay;
+pub(in crate::plugin_host) use ghost::overlay as overlay_impl;
+
+pub(crate) fn overlay(app: &App, p: &crate::palette::Pal) -> Vec<rune::El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.dnd_overlay)(app, p))
+}
 use machine::{DragDropEffect, DragEffect, DragEvent, DragOverEffect, DragState, DropPlacement, OverZone, step};
 
 const GHOST_OFFSET_X: f32 = 12.0;
@@ -296,6 +300,10 @@ pub(crate) fn drop_zone(a: &mut NodeArgs) -> Result<El, String> {
 
 /// Cancels an active or armed plugin drag on Escape and releases pointer capture.
 pub(crate) fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::plugin_host::runtime::engine::ready(app).is_some_and(|e| (e.dnd_on_key)(app, ev, tx))
+}
+
+pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }

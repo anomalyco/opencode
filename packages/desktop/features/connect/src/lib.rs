@@ -434,6 +434,9 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
         let _ = server;
         self.apply_connected_model(key, variant, scope, tx);
     }
+    /// Notified when cached integration/provider/model catalogs changed on `server`.
+    /// Split hosts override this to keep dialog transition code out of the entry bundle until loaded.
+    fn on_catalogs_changed(&mut self, server: &ServerKey, tx: &mut Tx);
     /// Notified after catalog/model data changes (optional hook for host picker/UI refreshes).
     fn on_models_changed(&mut self, tx: &mut Tx) {
         let _ = tx;
@@ -673,7 +676,8 @@ pub fn catalogs_changed(host: &mut dyn ConnectHost, tx: &mut Tx) {
     catalogs_changed_on(host, &server, tx);
 }
 
-pub(crate) fn catalogs_changed_on(host: &mut dyn ConnectHost, server: &ServerKey, tx: &mut Tx) {
+/// The catalogs changed on `server`: updates the open dialog when it targets `server`.
+pub fn catalogs_changed_on(host: &mut dyn ConnectHost, server: &ServerKey, tx: &mut Tx) {
     let h: &dyn ConnectHost = &*host;
     let Some((id, claude)) = h
         .connect()

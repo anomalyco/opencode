@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Ambætaratilgongdin steðgaði óvæntað",
   "rune.sidecar.startTimedOut": "Tíðin rann út, meðan bíðað varð eftir, at bakgrundstænastan skuldi byrja",
   "rune.sidecar.competing": "Eitt annað eintak av OpenCode kappast møguliga um lokalu bakgrundstænastuna.",
-  "rune.sidecar.retrying": "Roynir aftur at byrja lokalu bakgrundstænastuna (roynd #{{attempt}}). Eitt annað eintak av OpenCode skiftir hana møguliga út."
+  "rune.sidecar.retrying": "Roynir aftur at byrja lokalu bakgrundstænastuna (roynd #{{attempt}}). Eitt annað eintak av OpenCode skiftir hana møguliga út.",
+  "rune.settings.shortcuts.recordKeys": "Tak upp knøttar",
+  "rune.settings.shortcuts.stopRecording": "Steðga upptøku"
 }

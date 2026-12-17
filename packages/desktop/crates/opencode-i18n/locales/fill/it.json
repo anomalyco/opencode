@@ -183,8 +183,6 @@
   "navigation.detached": "Scollegata",
   "navigation.empty.description": "Avvia una nuova sessione per visualizzarla qui.",
   "navigation.empty.title": "Nessuna sessione",
-  "navigation.experiment.description": "Schede oppure un elenco di sessioni personalizzabile. Sostituisce gli esperimenti della barra laterale qui sotto.",
-  "navigation.experiment.title": "Nuova navigazione",
   "navigation.group.options": "Opzioni del gruppo",
   "navigation.group.unpin": "Rimuovi il gruppo dai fissati",
   "navigation.layout.description": "Trascina gli elementi tra le righe oppure usa il menu di un elemento",

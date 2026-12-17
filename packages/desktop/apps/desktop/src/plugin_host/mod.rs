@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use rune::Tx;
-use rune_psychoscript::{Data, Script};
+use rune_psychoscript::Data;
 
 pub use catalogs::Catalogs;
 pub use commands::{commands, key, run_command, run_slash, slash_commands};
@@ -54,7 +54,9 @@ pub use contrib::{
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use feature::notify_updater_state_changed;
 pub use flyout::{Flyout, FlyoutEvent, Overlay};
-pub use machines::{Hot, HotEffect, Life, LifeEffect, LifeEvent, Trust, TrustEffect, TrustEvent};
+#[cfg(not(target_arch = "wasm32"))]
+pub use machines::HotEffect;
+pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm, Trust, TrustEffect, TrustEvent};
 pub use plugin::{Half, Plugin};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
@@ -63,7 +65,7 @@ pub(crate) use runtime::sidecar::{
     on_plugins_updated as on_sidecar_plugins_updated,
     retry_if_failed as retry_sidecar_plugins_if_failed,
 };
-pub use runtime::lifecycle::{drive, fire_named, poll, reload, toggle};
+pub use runtime::lifecycle::{drive, fire_named, poll, reload_plugin, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
     connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,
@@ -176,6 +178,13 @@ pub struct PluginHost {
     /// Single-flight `wasm32` pacing state for deferred post-first-frame plugin startup.
     #[cfg(target_arch = "wasm32")]
     pub(crate) page_later: runtime::boot::PageLater,
+    /// Per-plugin cold-wake queues and loading event buffers for `Life::Loading` plugins on `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) pending_wakes: runtime::psbc_web::PendingQueues,
+    /// Bundled plugins adopted by `PageLater` solely to capture a missing/stale dormant record on
+    /// `wasm32`, put back to sleep once their async `.psbcpack` load finishes.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) sleep_after_record: BTreeSet<String>,
     /// The built-ins waiting for their first use, and their records.
     pub dormant: dormant::Dormant,
     /// Plugins whose start ran out of time, waiting for their one restart.
@@ -448,7 +457,7 @@ fn notify_picker_inner(app: &mut App, kind: crate::pickers::Kind, only_new: bool
     let seen_v = h.finish();
     let mut fired = false;
     for i in 0..app.plugins.list.len() {
-        let Some(vm) = app.plugins.list[i].script().and_then(Script::vm_id) else { continue };
+        let Some(vm) = app.plugins.list[i].script().and_then(LiveVm::vm_id) else { continue };
         if only_new && already_running.contains(&app.plugins.list[i].manifest.id) {
             continue;
         }
@@ -511,6 +520,10 @@ pub fn has_running_listener_for_active_server(app: &App, ty: &str) -> bool {
 /// Whether any dormant plugin or a currently running plugin listening on the checked-out server
 /// subscribes to server event `ty`.
 pub fn wants_event_for_active_server(app: &App, ty: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if runtime::psbc_web::listens_loading(app, ty) {
+        return true;
+    }
     dormant::listens(app, ty) || has_running_listener_for_active_server(app, ty)
 }
 
@@ -518,6 +531,10 @@ pub fn wants_event_for_active_server(app: &App, ty: &str) -> bool {
 /// with zero deep `serde_json::Value` clones via shared `Arc<Value>`.
 pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::Value>) {
     let dormant_hit = dormant::listens(app, ty);
+    #[cfg(target_arch = "wasm32")]
+    let loading_hit = runtime::psbc_web::listens_loading(app, ty);
+    #[cfg(not(target_arch = "wasm32"))]
+    let loading_hit = false;
     let (has_prefix_listener, deferred_goal) = {
         let plugins = rune::Tracked::untracked(&app.plugins);
         let has_prefix_listener = plugins
@@ -526,7 +543,7 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
         let deferred_goal = ty == "rpc.opencode.goal.changed" && plugins.is_deferred("goal");
         (has_prefix_listener, deferred_goal)
     };
-    if !dormant_hit && !has_prefix_listener && !deferred_goal {
+    if !dormant_hit && !loading_hit && !has_prefix_listener && !deferred_goal {
         return;
     }
     let srv = server_id_str(crate::servers::runtime::active(app)).to_owned();
@@ -534,6 +551,10 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
         dormant::buffer_event(app, &srv, ty, data);
     } else if deferred_goal {
         dormant::buffer_deferred_event(app, "goal", &srv, ty, data);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if loading_hit {
+        runtime::psbc_web::buffer_loading_event(app, &srv, ty, data);
     }
     if ty == "session.execution.succeeded" {
         dormant::prune_mismatched_badges(app);
@@ -598,8 +619,7 @@ pub fn input_changed(app: &mut App, plugin: &str, index: usize, tx: &mut Tx) {
     if let Some(i) = app.plugins.find(plugin) {
         let name = format!("editor.{index}.Changed");
         fire_named(app, i, &name, Data::String(text));
-        let p = &app.plugins.list[i];
-        services::sync_editor_watches(app, p, index);
+        if let Some(eng) = runtime::engine::ready(app) { (eng.sync_editor_watches)(app, i, index); }
     }
     requests::carry_out(app, tx);
 }

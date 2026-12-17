@@ -19,11 +19,8 @@ impl App {
     fn selected_lines(&self) -> Option<(String, Option<(u32, u32)>)> {
         let (session, path) = self.active_file_tab()?;
         let path = path?;
-        let ws = self.kernel.slots.get(&crate::files::FILES).sessions.get(&session);
-        if ws.is_some_and(|w| crate::files::markdown::is_markdown(&path) && crate::files::markdown::shows_rendered(w, &path)) {
-            return None;
-        }
-        let lines = ws.and_then(|w| w.docs.get(&path)).and_then(|d| d.selection()).map(|s| s.ordered());
+        let m = crate::files::split::ready_module(self)?;
+        let lines = (m.selected_lines)(self, &session, &path)?;
         Some((path, lines))
     }
 

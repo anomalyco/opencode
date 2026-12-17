@@ -24,11 +24,11 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         };
         (server_base, again)
     };
+    let same_server = server_base
+        .as_deref()
+        .map_or(!host.is_live(), |base| crate::watch::matches_live_server(host, base));
     if let Some(attempt) = again {
-        let same_server = server_base
-            .as_deref()
-            .is_some_and(|base| crate::watch::matches_live_server(host, base));
-        if host.checked_out_active_session_id() == Some(sid.as_str()) && same_server {
+        if host.is_live() && host.checked_out_active_session_id() == Some(sid.as_str()) && same_server {
             ops::start_read(host, &sid, &path, attempt);
         } else {
             // `ShowThenStart` already transitioned `reads` to `Reading`; clear first so `outdate`
@@ -37,6 +37,30 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             reads.clear(&sid, &path);
             reads.outdate(&sid, &path);
         }
+    }
+    if !same_server {
+        opencode_code_view::drop_off_ui(landed.body);
+        let clear_link = host
+            .files_untracked()
+            .sessions
+            .get(&sid)
+            .filter(|ws| ws.link_opens.contains_key(&path))
+            .is_some_and(|ws| match &ws.dir_binding {
+                crate::path_index::DirBinding::Unbound(_) => true,
+                crate::path_index::DirBinding::Shared(dir) => server_base
+                    .as_deref()
+                    .is_some_and(|base| dir.borrow().key.matches_server(base)),
+            });
+        if again.is_none() || clear_link {
+            let pane = host.files_mut();
+            if again.is_none() {
+                pane.reads.outdate(&sid, &path);
+            }
+            if clear_link && let Some(ws) = pane.sessions.get_mut(&sid) {
+                ws.link_opens.remove(&path);
+            }
+        }
+        return false;
     }
     let body = landed.body;
     // An evicted *raster* only keeps a `Binary` stub doc, so a failed reload must show the error
@@ -81,10 +105,12 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             if close_pdf {
                 host.close_pdf_preview(&sid, &path);
             }
-            if data::is_outside(&path) {
-                links::reveal_outside_file(host, &path);
-            } else {
-                links::open_workspace_directory(host, &sid, &path, tx);
+            if host.checked_out_active_session_id() == Some(sid.as_str()) {
+                if data::is_outside(&path) {
+                    links::reveal_outside_file(host, &path);
+                } else {
+                    links::open_workspace_directory(host, &sid, &path, tx);
+                }
             }
             return true;
         }
@@ -190,7 +216,9 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         Some(None) => host.close_pdf_preview(&sid, &path),
         None => {}
     }
-    if let Some(link) = link {
+    if let Some(link) = link
+        && host.checked_out_active_session_id() == Some(sid.as_str())
+    {
         links::finish_file_link(host, &sid, &path, link, tx);
     }
     code_paths::check_code_paths(host, &sid, &path);

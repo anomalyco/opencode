@@ -108,14 +108,18 @@ impl<'a> ServerKeep<'a> {
 
 pub(super) fn collect_active_candidates(s: &App) -> HashSet<String> {
     let mut out = HashSet::new();
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_collect_candidates)(s, &mut out); }
+    crate::plugin_host::PluginHostFeature::collect_cache_session_ids(s, &mut out);
+    out
+}
+
+pub(crate) fn collect_candidates_impl(s: &App, out: &mut HashSet<String>) {
     if let Some(r) = s.kernel.slots.try_untracked(&crate::review::REVIEW) { out.extend(r.sessions.keys().cloned()); }
     if let Some(f) = s.kernel.slots.try_untracked(&files::FILES) {
         for id in f.sessions.keys().map(String::as_str).chain(files::watch::holder_sessions(&f.watches)) {
             if !out.contains(id) { out.insert(id.to_owned()); }
         }
     }
-    crate::plugin_host::PluginHostFeature::collect_cache_session_ids(s, &mut out);
-    out
 }
 
 pub(super) fn collect_all_kept(
@@ -147,6 +151,10 @@ pub(super) fn collect_all_kept(
 }
 
 pub(super) fn stale_slot_keys(s: &App, kept: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+    crate::files::split::ready_module(s).map_or_else(|| (Vec::new(), Vec::new()), |m| (m.mr_stale_keys)(s, kept))
+}
+
+pub(crate) fn stale_slot_keys_impl(s: &App, kept: &HashSet<String>) -> (Vec<String>, Vec<String>) {
     let review_gone = s.kernel.slots.try_untracked(&crate::review::REVIEW)
         .map_or_else(Vec::new, |r| r.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect());
     let files_gone = s.kernel.slots.try_untracked(&files::FILES).map_or_else(Vec::new, |f| {

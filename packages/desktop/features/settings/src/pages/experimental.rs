@@ -1,22 +1,88 @@
-//! Settings › Experimental (`settings/experimental/experimental.tsx`): New question UI, and Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
+//! Settings › Experimental (`settings/experimental/experimental.tsx`): Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
 
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use rune::{El, col};
 
+use opencode_kit::servers::ServerKey;
+
 use super::{header, page};
 use crate::host::SettingsHost;
+use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
 use crate::{Settings, list};
+
+/// Explicit save state machine for the server-backed `mcp_apps` toggle.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum McpAppsState {
+    #[default]
+    Idle,
+    Saving {
+        server: ServerKey,
+        optimistic: bool,
+    },
+}
+
+pub enum McpAppsEvent {
+    Toggle { server: ServerKey, value: bool },
+    Saved { server: ServerKey },
+}
+
+pub fn step_mcp_apps(state: &mut McpAppsState, event: McpAppsEvent) {
+    match event {
+        McpAppsEvent::Toggle { server, value } => {
+            *state = McpAppsState::Saving { server, optimistic: value };
+        }
+        McpAppsEvent::Saved { server } => {
+            if matches!(state, McpAppsState::Saving { server: s, .. } if *s == server) {
+                *state = McpAppsState::Idle;
+            }
+        }
+    }
+}
+
+/// MCP Apps run on native desktop only, when the active server can be configured.
+pub fn mcp_apps_visible(s: &dyn SettingsHost) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.can_write() && s.mcp_apps_flag(&s.active_server_key()).is_some()
+    }
+}
+
+fn mcp_apps_checked(s: &dyn SettingsHost, server: &ServerKey) -> bool {
+    if let McpAppsState::Saving { server: saving, optimistic } = &s.settings_pages().mcp_apps
+        && *saving == *server
+    {
+        return *optimistic;
+    }
+    s.mcp_apps_flag(server) == Some(true)
+}
+
+fn toggle_mcp_apps(host: &mut dyn SettingsHost) {
+    if !host.can_write() {
+        return;
+    }
+    let server = host.active_server_key();
+    let next = !mcp_apps_checked(host, &server);
+    step_mcp_apps(
+        &mut host.settings_pages_mut().mcp_apps,
+        McpAppsEvent::Toggle { server: server.clone(), value: next },
+    );
+    host.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::SetMcpApps { key: server, value: next },
+    });
+}
 
 /// The one list is a way to show the preset menu, so its switch shows with Model favorites on.
 fn model_presets_list_visible(st: &Settings, _: &dyn SettingsHost) -> bool {
     st.model_presets()
-}
-
-fn question_composer_visible(_: &Settings, _: &dyn SettingsHost) -> bool {
-    crate::question_composer_available()
 }
 
 const fn exp_switch(
@@ -33,8 +99,6 @@ const fn exp_switch(
 
 /// Static descriptors shared between the Experimental page and Settings search (`search::index`).
 pub const PREFERENCES: &[PreferenceRow] = &[
-    exp_switch("settings-question-composer", "question-composer-switch", key!("settings.experimental.row.questionComposer.title"), key!("settings.experimental.row.questionComposer.description"), Settings::question_composer, |x, on| x.question_composer = Some(on), "question answers composer dock redesign")
-        .visible(question_composer_visible),
     exp_switch("settings-new-code-mode-timeline", "new-code-mode-timeline-switch", key!("settings.experimental.row.newCodeModeTimeline.title"), key!("settings.experimental.row.newCodeModeTimeline.description"), Settings::new_code_mode_timeline, |x, on| x.new_code_mode_timeline = Some(on), "new code mode timeline flatten execute scripts tools"),
     exp_switch("settings-transcript-media", "transcript-media-switch", key!("settings.experimental.row.transcriptMedia.title"), key!("settings.experimental.row.transcriptMedia.description"), Settings::transcript_media, |x, on| x.transcript_media = Some(on), "media images video audio gallery screenshots timeline transcript"),
     exp_switch("settings-model-presets", "model-presets-switch", key!("settings.experimental.row.modelPresets.title"), key!("settings.experimental.row.modelPresets.description"), Settings::model_presets, |x, on| x.model_presets = Some(on), "model picker selector presets effort variant speed fast provider loadout"),
@@ -51,7 +115,22 @@ pub const PREFERENCES: &[PreferenceRow] = &[
 ];
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let rows = preferences::render_rows(s, p, PREFERENCES);
+    let mut rows = preferences::render_rows(s, p, PREFERENCES);
+    if mcp_apps_visible(s) {
+        let server = s.active_server_key();
+        let checked = mcp_apps_checked(s, &server);
+        let control = crate::switch(p, "mcp-apps-switch", checked)
+            .on_press(|host: &mut H| toggle_mcp_apps(host));
+        let row = crate::setting(
+            p,
+            "settings-mcp-apps",
+            t!("rune.settings.experimental.row.mcpApps.title"),
+            t!("rune.settings.experimental.row.mcpApps.description"),
+            control,
+        );
+        let insert_at = usize::from(rows.first().is_some_and(|(k, _)| *k == "settings-question-composer"));
+        rows.insert(insert_at, ("settings-mcp-apps", row));
+    }
     let developer = s.developer_section(p).map(|section| super::revealable(s, p, "record-glitches", 0.0, section));
     let body = col()
         .w_full()

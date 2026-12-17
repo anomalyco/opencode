@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serveriprotsess lõppes ootamatult",
   "rune.sidecar.startTimedOut": "Taustateenuse käivitumise ootamine aegus",
   "rune.sidecar.competing": "Teine OpenCode'i eksemplar võib konkureerida kohaliku taustateenuse pärast.",
-  "rune.sidecar.retrying": "Kohaliku taustateenuse käivitamist proovitakse uuesti (katse #{{attempt}}). Teine OpenCode'i eksemplar võib seda asendada."
+  "rune.sidecar.retrying": "Kohaliku taustateenuse käivitamist proovitakse uuesti (katse #{{attempt}}). Teine OpenCode'i eksemplar võib seda asendada.",
+  "rune.settings.shortcuts.recordKeys": "Salvesta klahvid",
+  "rune.settings.shortcuts.stopRecording": "Peata salvestamine"
 }

@@ -298,8 +298,6 @@
   "navigation.detached": "분리됨",
   "navigation.empty.description": "새 세션을 시작하면 여기에 표시됩니다.",
   "navigation.empty.title": "아직 세션이 없습니다",
-  "navigation.experiment.description": "탭 또는 사용자 지정 가능한 단일 세션 목록입니다. 아래의 사이드바 실험 기능을 대체합니다.",
-  "navigation.experiment.title": "새 탐색",
   "navigation.group.options": "그룹 옵션",
   "navigation.group.unpin": "그룹 고정 해제",
   "navigation.layout.description": "줄 사이로 항목을 드래그하거나 항목 메뉴를 사용하세요",

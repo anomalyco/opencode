@@ -299,8 +299,6 @@
   "navigation.detached": "Losgelöst",
   "navigation.empty.description": "Starte eine neue Sitzung, damit sie hier angezeigt wird.",
   "navigation.empty.title": "Noch keine Sitzungen",
-  "navigation.experiment.description": "Tabs oder eine anpassbare Sitzungsliste. Ersetzt die unten aufgeführten Sidebar-Experimente.",
-  "navigation.experiment.title": "Neue Navigation",
   "navigation.group.options": "Gruppenoptionen",
   "navigation.group.unpin": "Gruppe lösen",
   "navigation.layout.description": "Ziehe Elemente zwischen den Zeilen oder verwende das Menü eines Elements",

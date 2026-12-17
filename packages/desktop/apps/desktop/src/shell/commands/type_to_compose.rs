@@ -320,20 +320,7 @@ impl App {
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
             || crate::shell::navigation::groups::is_renaming(self)
             || self.kernel.slots.get(&crate::quote::QUOTE).comment.draft().is_some_and(|d| d.focused)
-            || {
-                let files = self.kernel.slots.get(&crate::files::FILES);
-                files.filter.focused
-                    || (files.empty_doc.find_open() && files.empty_doc.find_input.focused)
-                    || files
-                        .sessions
-                        .values()
-                        .any(|sf| sf.docs.values().any(|d| d.find_open() && d.find_input.focused))
-            }
-            || {
-                let review = self.kernel.slots.get(&crate::review::REVIEW);
-                (review.empty_diffs.find_open() && review.empty_diffs.find.input.focused)
-                    || review.sessions.values().any(|sr| sr.diffs.find_open() && sr.diffs.find.input.focused)
-            }
+            || crate::files::split::ready_module(self).is_some_and(|m| (m.find_focused)(self))
     }
 
     /// An explicit mic click and the original editor's pending words only need
@@ -357,7 +344,7 @@ impl App {
             && self.kernel.slots.get(&crate::mcp::MCP).open.is_none()
             && !self.plugins.dialog_open()
             && !self.timeline_fx.diagram.is_open()
-            && !self.kernel.slots.get(&crate::files::FILES).has_fullscreen_video()
+            && !crate::files::split::ready_module(self).is_some_and(|m| (m.has_fullscreen_video)(self))
             && !crate::deep_links::asking(self)
             && !self.question_shown()
             && !self.dock_shown()

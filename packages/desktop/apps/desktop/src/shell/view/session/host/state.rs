@@ -489,7 +489,7 @@ pub(super) fn code_links(
 #[inline]
 pub(super) fn code_links_version(app: &App, session: &str) -> u64 {
     let sid = if session.is_empty() { active_session_id(app) } else { Some(session) };
-    sid.map_or(0, |sid| app.kernel.slots.untracked(&crate::files::FILES).reply_version(sid))
+    sid.zip(crate::files::split::ready_module(app)).map_or(0, |(sid, m)| (m.reply_versions)(app, sid).0.wrapping_add(1))
 }
 
 pub(super) fn composer_rim_card(app: &App) -> bool {
@@ -518,7 +518,6 @@ pub(super) fn script_file_fallback<'a>(
     path: &str,
     request_load: bool,
 ) -> session_view::ScriptFileFallback<'a> {
-    use opencode_code_view::Content;
     use session_view::ScriptFileFallback;
 
     let dir = app.session_untracked(session).map(|i| i.directory.as_str());
@@ -535,97 +534,85 @@ pub(super) fn script_file_fallback<'a>(
     let Some(key) = script_doc_path(path, dir) else {
         return ScriptFileFallback::Failed;
     };
-    let pane = app.kernel.slots.untracked(&crate::files::FILES);
-    if pane.reads.running(session, &key) {
+    if let Some(m) = crate::files::split::ready_module(app) {
+        return (m.script_file_fallback)(app, session, dir, &key, request_load);
+    }
+    if request_load && can_auto_read_script_file(app, dir, &key) {
+        crate::files::split::request_load_from_render(app, false);
         return ScriptFileFallback::Loading;
     }
-    if let Some(ws) = pane.sessions.get(session)
-        && let Some(doc) = ws.docs.get(&key)
-    {
+    ScriptFileFallback::Unloaded
+}
+
+pub(crate) fn script_file_fallback_impl<'a>(app: &'a App, session: &str, dir: Option<&str>, key: &str, request_load: bool) -> session_view::ScriptFileFallback<'a> {
+    use opencode_code_view::Content;
+    use session_view::ScriptFileFallback;
+    let pane = app.kernel.slots.untracked(&crate::files::FILES);
+    let origin = script_origin(app);
+    let ws = pane.sessions.get(session).filter(|ws| crate::files::ops::script_binding_matches(ws, origin, dir));
+    if ws.is_some() && pane.reads.running(session, key) { return ScriptFileFallback::Loading; }
+    if let Some(ws) = ws && let Some(doc) = ws.docs.get(key) {
         return match doc.content() {
-            Content::Text { .. } => {
-                if request_load {
-                    pane.pin_script_doc(session, &key);
-                }
-                ScriptFileFallback::Text(doc.text())
-            }
+            Content::Text { .. } => { if request_load { pane.pin_script_doc(session, key); } ScriptFileFallback::Text(doc.text()) }
             Content::Binary { size } => {
-                if request_load {
-                    pane.pin_script_doc(session, &key);
-                }
-                if ws.pdfs.contains_key(&key) {
-                    ScriptFileFallback::Pdf
-                } else if ws.images.contains_key(&key)
-                    || ws.has_evicted_image(&key)
-                    || crate::files::image::is_image(&key)
-                {
-                    ScriptFileFallback::Image
-                } else {
-                    ScriptFileFallback::Binary(*size)
-                }
+                if request_load { pane.pin_script_doc(session, key); }
+                if ws.pdfs.contains_key(key) { ScriptFileFallback::Pdf }
+                else if ws.images.contains_key(key) || ws.has_evicted_image(key) || crate::files::image::is_image(key) { ScriptFileFallback::Image }
+                else { ScriptFileFallback::Binary(*size) }
             }
             Content::Missing => ScriptFileFallback::Missing,
             Content::Failed { .. } => ScriptFileFallback::Failed,
-            Content::Loading => {
-                if request_load && can_auto_read_script_file(app, dir, &key) {
-                    pane.queue_script_read(session, key);
-                    ScriptFileFallback::Loading
-                } else {
-                    ScriptFileFallback::Unloaded
-                }
-            }
+            Content::Loading if request_load && can_auto_read_script_file(app, dir, key) => { pane.queue_script_read(session, key.to_owned(), origin, dir.unwrap_or("")); ScriptFileFallback::Loading }
+            Content::Loading => ScriptFileFallback::Unloaded,
         };
     }
-    if request_load && can_auto_read_script_file(app, dir, &key) {
-        pane.queue_script_read(session, key);
+    if request_load && can_auto_read_script_file(app, dir, key) {
+        pane.queue_script_read(session, key.to_owned(), origin, dir.unwrap_or(""));
         return ScriptFileFallback::Loading;
     }
     ScriptFileFallback::Unloaded
 }
 
 pub(super) fn script_file_version(app: &App, session: &str) -> u64 {
-    let need_docs = rune::Tracked::untracked(&app.settings)
-        .timeline_detail
-        .expanded(session_view::detail::Category::Edit)
+    let need = rune::Tracked::untracked(&app.settings).timeline_detail.expanded(session_view::detail::Category::Edit)
         || rune::Tracked::untracked(&app.timeline_fx.expanded).any_script_file_active();
-    let docs = if need_docs {
-        app.kernel.slots.untracked(&crate::files::FILES).docs_version(session)
-    } else {
-        app.kernel.slots.untracked(&crate::files::FILES).clear_script_pins(session);
-        0
-    };
-    let diffs = rune::Tracked::untracked(&app.turn_diffs).ready_stamp(session);
-    docs.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ diffs
+    let docs = crate::files::split::ready_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.script_file_version)(app, session, need));
+    docs.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ rune::Tracked::untracked(&app.turn_diffs).ready_stamp(session)
+}
+
+pub(crate) fn script_file_version_impl(app: &App, session: &str, need: bool) -> u64 {
+    let f = app.kernel.slots.untracked(&crate::files::FILES);
+    if need { f.docs_version(session) } else { f.clear_script_pins(session); 0 }
 }
 
 pub(super) fn load_script_file(app: &mut App, session: &str, path: &str) {
-    let dir = app.session_untracked(session).map(|i| i.directory.as_str());
-    let Some(key) = script_doc_path(path, dir) else { return };
+    let dir = app.session_untracked(session).map(|i| i.directory.as_str().to_owned());
+    let Some(key) = script_doc_path(path, dir.as_deref()) else { return };
+    crate::files::split::load_script_file(app, session, dir.as_deref(), &key);
+}
+
+pub(crate) fn load_script_file_impl(app: &mut App, session: &str, dir: Option<&str>, key: &str) {
     if matches!(*rune::Tracked::untracked(&app.source), Source::Live { .. }) {
-        let force = app
-            .kernel
-            .slots
-            .untracked(&crate::files::FILES)
-            .sessions
-            .get(session)
-            .and_then(|w| w.docs.get(&key))
+        let force = app.kernel.slots.untracked(&crate::files::FILES).sessions.get(session)
+            .filter(|w| crate::files::ops::script_binding_matches(w, script_origin(app), dir))
+            .and_then(|w| w.docs.get(key))
             .is_some_and(|d| d.content().is_missing() || d.content().is_failed());
-        crate::files::read_script_file(app, session, &key, force);
+        crate::files::read_script_file(app, session, key, force);
     } else {
-        app.ensure_file_loaded(session, &key);
+        app.ensure_file_loaded(session, key);
     }
 }
 
 pub(super) fn unpin_script_file(app: &mut App, session: &str, path: &str) {
     let dir = app.session_untracked(session).map(|i| i.directory.as_str());
     let Some(key) = script_doc_path(path, dir) else { return };
-    if has_open_script_disclosure(app, session, dir, &key) {
-        return;
+    if !has_open_script_disclosure(app, session, dir, &key) && let Some(m) = crate::files::split::ready_module(app) {
+        (m.script_file_unpin)(app, session, &key);
     }
-    app.kernel
-        .slots
-        .untracked(&crate::files::FILES)
-        .unpin_script_doc(session, &key);
+}
+
+pub(crate) fn unpin_script_file_impl(app: &App, session: &str, key: &str) {
+    app.kernel.slots.untracked(&crate::files::FILES).unpin_script_doc(session, key);
 }
 
 pub(super) fn open_script_file(app: &mut App, session: &str, path: &str, tx: &mut Tx) {
@@ -677,6 +664,13 @@ fn script_doc_path(path: &str, directory: Option<&str>) -> Option<String> {
     let fwd = trimmed.replace('\\', "/");
     let rel = crate::files::data::normalize_path(fwd.trim_start_matches("./"));
     (!rel.is_empty()).then_some(rel)
+}
+
+fn script_origin(app: &App) -> Option<&str> {
+    match rune::Tracked::untracked(&app.source) {
+        Source::Live { server, .. } => Some(server.base.as_str()),
+        Source::Fixture => None,
+    }
 }
 
 fn can_auto_read_script_file(app: &App, dir: Option<&str>, key: &str) -> bool {

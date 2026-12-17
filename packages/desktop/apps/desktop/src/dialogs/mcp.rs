@@ -9,7 +9,6 @@ use rune::machine::Attempt;
 use rune::{KeyEvent, Tx};
 
 use crate::App;
-use crate::jobs::Apply;
 use crate::keymap::Bind;
 use crate::pickers::PickerHost as _;
 
@@ -81,6 +80,7 @@ impl McpHost for App {
 
     fn can_toggle_shortcut(&self) -> bool {
         !self.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
+            && !crate::connect::is_loading_connect_modal(self)
     }
 
     fn before_dialog_open(&mut self) {
@@ -105,29 +105,7 @@ impl McpHost for App {
     }
 
     fn spawn_job_on(&mut self, server: &ServerKey, job: McpJob) {
-        let target = server.clone();
-        match job {
-            McpJob::Server { delay, request } => {
-                crate::servers::runtime::with_server_no_snap(self, server, |s| {
-                    s.job_after(delay, move |srv| {
-                        let reply = execute_request(srv, request);
-                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
-                    });
-                });
-            }
-            McpJob::Timer { delay, reply } => {
-                crate::servers::runtime::with_server_no_snap(self, server, |s| {
-                    s.job_after(delay, move |_| {
-                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
-                    });
-                });
-            }
-            McpJob::Defer { reply } => {
-                self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                    crate::servers::runtime::with_server(s, &target, |s| apply_reply_on(s, &target, reply, tx));
-                }) as Apply);
-            }
-        }
+        crate::connect::split::spawn_mcp_job_on(self, server, job);
     }
 
     fn on_toggle_settled(&mut self, dir: &str, attempt: Attempt, ok: bool, tx: &mut Tx) {
@@ -159,7 +137,7 @@ impl App {
 
     /// Opens the MCPs dialog on the open session's or draft's folder, or closes it.
     pub fn toggle_mcp_dialog(&mut self, tx: &mut Tx) {
-        toggle_dialog(self, tx);
+        crate::connect::split::toggle_mcp_dialog(self, tx);
     }
 }
 
@@ -184,27 +162,28 @@ impl Feature<App> for McpFeature {
             .slash("mcp")
             .bind_id(Bind::McpToggle.id()),
         );
+        use crate::connect::split::{self, SplitOverlay};
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    view::layer(s, p, cx)
+                    split::render_overlay(s, p, cx, SplitOverlay::Mcp)
                 })
                 .above(crate::connect::WELCOME_OVERLAY_ID)
-                .with_key(|s, ev, tx| key(s, ev, tx))
+                .with_key(|s, ev, tx| split::key_mcp(s, ev, tx))
                 // Visually above `connect`, runs after `connect` so an open Connect dialog handles
                 // Escape/picker keys ahead of `mcp::key`'s global `Bind::McpToggle` (`mod+;`).
                 .after_key(crate::connect::OVERLAY_ID)
-                .with_dismiss(|s, tx| close_dialog(s, tx)),
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SplitOverlay::Mcp)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(SIGN_IN_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    sign_in::layer(s, p, cx)
+                    split::render_overlay(s, p, cx, SplitOverlay::McpSignIn)
                 })
                 .above(OVERLAY_ID)
-                .with_dismiss(|s, tx| sign_in::close(s, tx)),
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SplitOverlay::McpSignIn)),
         );
     }
 }

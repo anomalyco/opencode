@@ -1,4 +1,4 @@
-//! New navigation experiment runtime, manual groups, migration, Row layout editor, Sessions
+//! Navigation runtime, manual groups, migration, Row layout editor, Sessions
 //! list, Customize menu, and Tabs integration (`packages/app/src/shell/navigation/*`,
 //! `opencode#67793`, `opencode#67795`).
 

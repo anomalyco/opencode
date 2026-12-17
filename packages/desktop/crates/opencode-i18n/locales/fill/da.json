@@ -183,8 +183,6 @@
   "navigation.detached": "Frakoblet",
   "navigation.empty.description": "Start en ny session for at se den her.",
   "navigation.empty.title": "Ingen sessioner endnu",
-  "navigation.experiment.description": "Faner eller én tilpasselig sessionsliste. Erstatter eksperimenterne med sidepanelet nedenfor.",
-  "navigation.experiment.title": "Ny navigation",
   "navigation.group.options": "Gruppeindstillinger",
   "navigation.group.unpin": "Frigør gruppe",
   "navigation.layout.description": "Træk elementer mellem linjer, eller brug menuen for et element",

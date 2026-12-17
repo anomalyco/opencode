@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Серверийн процесс гэнэт зогслоо",
   "rune.sidecar.startTimedOut": "Арын үйлчилгээ эхлэхийг хүлээх хугацаа дууслаа",
   "rune.sidecar.competing": "Өөр нэг OpenCode процесс дотоод арын үйлчилгээний төлөө өрсөлдөж байж магадгүй.",
-  "rune.sidecar.retrying": "Дотоод арын үйлчилгээг эхлүүлэхээр дахин оролдож байна ({{attempt}}-р оролдлого). Өөр нэг OpenCode процесс үүнийг орлуулж байж магадгүй."
+  "rune.sidecar.retrying": "Дотоод арын үйлчилгээг эхлүүлэхээр дахин оролдож байна ({{attempt}}-р оролдлого). Өөр нэг OpenCode процесс үүнийг орлуулж байж магадгүй.",
+  "rune.settings.shortcuts.recordKeys": "Товч бүртгэх",
+  "rune.settings.shortcuts.stopRecording": "Бүртгэлийг зогсоох"
 }

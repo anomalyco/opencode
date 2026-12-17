@@ -440,6 +440,11 @@ pub(super) fn phase_rows(
                 edges: rhythm::block_edges(&b, tiles),
                 kind,
                 live: block_live,
+                has_mcp_app: match &b {
+                    Block::Calls { steps, .. } | Block::Group { steps, .. } =>
+                        steps.iter().any(|st| st.tool_ref().is_some_and(|t| t.summary().has_mcp_app())),
+                    _ => false,
+                },
                 shimmers,
             }),
         };

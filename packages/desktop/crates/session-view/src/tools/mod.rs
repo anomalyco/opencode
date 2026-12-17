@@ -145,7 +145,7 @@ impl<'a> Call<'a> {
 
     #[inline]
     pub fn is_script_error(&self) -> bool {
-        self.name == "execute" && self.summary().script_error
+        self.name == "execute" && self.summary().script_error()
     }
 
     pub(crate) fn script_failed(&self) -> bool {

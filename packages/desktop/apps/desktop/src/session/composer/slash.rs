@@ -57,8 +57,8 @@ fn hash_plugin_slash_flags(app: &App, h: &mut std::hash::DefaultHasher) -> bool 
         }
         let asked = p.half.surface_version(Some(script));
         let answer = crate::plugin_host::cx::answer(app, asked, format!("command:{key}:enabled"), || {
-            script
-                .eval_fn(&f, &[])
+            crate::plugin_host::runtime::engine::ready(app)
+                .and_then(|eng| (eng.eval_fn)(script, &f, &[]))
                 .map_or(rune_psychoscript::Data::Nil, |d| rune_psychoscript::Data::Bool(data_truthy(&d)))
         });
         let enabled = match answer {

@@ -101,7 +101,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "session_menu.unread" | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
         }
-        "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
+        "settings.split" | "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
         | "settings.project" | "settings.about" | "settings.theme_picker"
         | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
@@ -145,6 +145,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         "dictation.poll" => SKIP_DICTATION_IDLE | SKIP_DRAG,
         "egg.poll" => SKIP_EGG_IDLE | SKIP_DRAG,
         "hover_prefetch.poll" => SKIP_HOVER_PREFETCH_IDLE,
+        "files.split" => SKIP_FILES_QUIET,
         "files.poll" => SKIP_FILES_QUIET | SKIP_DRAG,
         "composer_input.commands" => SKIP_SLASH_IDLE,
         "browser.poll" => SKIP_BROWSER_IDLE,
