@@ -367,9 +367,11 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     vec![scrim, sheet.modal(true, close)]
 }
 
-/// A `Code` or `Calls` row toggling `toggle` in the reader's state.
+/// A `Code` or `Calls` row toggling `toggle` in the reader's state. The section opens and shuts
+/// at once, with no fade or layout motion.
 fn fold_row<S: TimelineHost>(p: &Pal, sp: &SheetPal, key: &'static str, label: &'static str, open: bool, toggle: String) -> El {
-    fold_face(p, sp, key, label, open).on_press(move |s: &mut S, _: &mut Tx| {
+    fold_face(p, sp, key, label, open).on_press(move |s: &mut S, tx: &mut Tx| {
+        tx.instant();
         let expanded = s.expanded_mut();
         if !expanded.remove(&toggle) {
             expanded.insert(toggle.clone());
