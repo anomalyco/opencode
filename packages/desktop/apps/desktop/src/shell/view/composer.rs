@@ -140,16 +140,6 @@ impl session_view::dock::DockHost for App {
     fn dock_auto_accept(&self, session: &str) -> bool {
         self.auto_accepts(session)
     }
-    fn dock_question_composer(&self) -> bool {
-        // On by default in every build (`settings/model.tsx`, `opencode#68047`).
-        self.settings.question_composer()
-    }
-    fn dock_question_submit(&self) -> session_view::dock::question::SubmitKey {
-        match self.settings.question_submit {
-            crate::settings::QuestionSubmitKey::Enter => session_view::dock::question::SubmitKey::Enter,
-            crate::settings::QuestionSubmitKey::ModEnter => session_view::dock::question::SubmitKey::ModEnter,
-        }
-    }
     fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
         crate::permission::menu_button(self, id, trigger)
     }

@@ -36,7 +36,7 @@ pub use host::{
 };
 pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute_request};
 pub use preferences::{PreferenceKey, PreferenceRow};
-pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, QuestionSubmitKey, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
+pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
     CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
@@ -55,8 +55,6 @@ impl SettingsScreen {
     pub fn is_open(self) -> bool { matches!(self, Self::Open) }
     pub fn set_open(&mut self, open: bool) { *self = if open { Self::Open } else { Self::Closed }; }
 }
-
-pub use prefs::question_composer_available;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -96,9 +94,6 @@ pub struct Settings {
     pub record_glitches: bool,
     /// One side panel open state for every session tab instead of one per tab (`general.sharedSidePanel`, #64950).
     pub shared_side_panel: bool,
-    /// Questions answer from the composer instead of Classic (Desktop's `general.questionComposer`,
-    /// Settings › Experimental › New question UI, `opencode#68047`), on by default in every build.
-    pub question_composer: Option<bool>,
     /// Appearance › Smooth timeline motion (`smoothTimelineV2`, default true). Read [`Settings::smooth_timeline`].
     pub smooth_timeline: Option<bool>,
     /// High-readability timeline (`readability`, default false): calibrated contrast, prose measure, and tuned typography.
@@ -151,8 +146,6 @@ pub struct Settings {
     pub last_used: BTreeMap<String, String>,
     /// What Enter does while the agent works (`general.followUpBehavior`).
     pub follow_up: FollowUp,
-    /// The key that moves a question dock on or submits it (`general.questionSubmitKey`).
-    pub question_submit: QuestionSubmitKey,
     /// Ctrl-scroll and trackpad pinches zoom the window (Desktop's `pinchZoom`); off by default.
     pub pinch_zoom: bool,
     /// Underline misspelt words while typing (Desktop's `spellcheck`); on by default.
@@ -222,7 +215,6 @@ impl Default for Settings {
             font_size: FONT_SIZE_DEFAULT,
             record_glitches: true,
             shared_side_panel: false,
-            question_composer: None,
             smooth_timeline: None,
             readability: None,
             styled_menus: None,
@@ -243,7 +235,6 @@ impl Default for Settings {
             worktree: Worktree::default(),
             last_used: BTreeMap::new(),
             follow_up: FollowUp::default(),
-            question_submit: QuestionSubmitKey::default(),
             pinch_zoom: false,
             spellcheck: true,
             keep_service_running: true,
@@ -278,7 +269,6 @@ impl Settings {
             m.insert("keepServiceRunning".into(), json!(self.keep_service_running));
             m.insert("backgroundNoticeShown".into(), json!(self.background_notice_shown));
             m.insert("disableLocalServer".into(), json!(self.disable_local_server));
-            if let Some(on) = self.question_composer { m.insert("questionComposer".into(), json!(on)); }
             if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.styled_menus { m.insert("styledMenus".into(), json!(on)); }
@@ -323,7 +313,6 @@ impl Settings {
         m.insert("language".into(), json!(self.language));
         m.insert("workspaces".into(), json!({ "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used }));
         m.insert("followUpBehavior".into(), json!(self.follow_up.name()));
-        m.insert("questionSubmitKey".into(), json!(self.question_submit.name()));
         m.insert("pinchZoom".into(), json!(self.pinch_zoom));
         m.insert("spellcheck".into(), json!(self.spellcheck));
         m.insert("spellcheckLanguages".into(), json!(self.spellcheck_languages));
@@ -376,7 +365,6 @@ impl Settings {
                 .map_or(FONT_SIZE_DEFAULT, clamp_font_size),
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(true),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),
-            question_composer: v["questionComposer"].as_bool(),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
             readability: v["readability"].as_bool(),
             styled_menus: v["styledMenus"].as_bool(),
@@ -412,7 +400,6 @@ impl Settings {
                 })
                 .unwrap_or_default(),
             follow_up: FollowUp::parse(v["followUpBehavior"].as_str()),
-            question_submit: QuestionSubmitKey::parse(v["questionSubmitKey"].as_str()),
             pinch_zoom: v["pinchZoom"].as_bool().unwrap_or(d.pinch_zoom),
             spellcheck: v["spellcheck"].as_bool().unwrap_or(d.spellcheck),
             close_to_tray: v["closeToTray"].as_bool().unwrap_or(d.close_to_tray),

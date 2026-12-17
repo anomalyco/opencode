@@ -118,42 +118,6 @@ choice! {
     FollowUp { Queue => "queue", "settings.general.row.followUpBehavior.queue", Steer => "steer", "settings.general.row.followUpBehavior.steer" } default Steer
 }
 
-/// The key that moves a question dock on, or submits it on the last question
-/// (`general.questionSubmitKey`, anomalyco/opencode#66169); the other Enter selects an answer or
-/// starts a new line in the typed one. Saved by its chord, which Settings shows as its label.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum QuestionSubmitKey {
-    #[default]
-    Enter,
-    ModEnter,
-}
-
-impl QuestionSubmitKey {
-    pub const ALL: [QuestionSubmitKey; 2] = [QuestionSubmitKey::Enter, QuestionSubmitKey::ModEnter];
-
-    /// The saved name, which is the key's chord too.
-    pub fn name(self) -> &'static str {
-        match self {
-            QuestionSubmitKey::Enter => "enter",
-            QuestionSubmitKey::ModEnter => "mod+enter",
-        }
-    }
-
-    /// Desktop's default when missing or unknown.
-    pub fn parse(name: Option<&str>) -> Self {
-        Self::ALL.into_iter().find(|c| Some(c.name()) == name).unwrap_or_default()
-    }
-
-    /// The Enter that does the other thing, as the row's description names it
-    /// (`settings/general/general.tsx:153-155`).
-    pub fn other(self) -> &'static str {
-        match self {
-            QuestionSubmitKey::Enter => "shift+enter",
-            QuestionSubmitKey::ModEnter => "enter",
-        }
-    }
-}
-
 choice! {
     /// The timeline's column (`general.timelineWidth`).
     TimelineWidth { Focused => "focused", "settings.timeline.row.width.focused", Comfortable => "comfortable", "settings.timeline.row.width.comfortable", Wide => "wide", "settings.timeline.row.width.wide" } default Comfortable
@@ -205,25 +169,7 @@ choice! {
     BackgroundActivity { Off => "off", "settings.timeline.row.backgroundActivity.off", Left => "left", "settings.timeline.row.backgroundActivity.left", Center => "center", "settings.timeline.row.backgroundActivity.center", Right => "right", "settings.timeline.row.backgroundActivity.right" } default Left
 }
 
-/// The composer-integrated New question UI is available in every build
-/// (`settings/model.tsx`, `opencode#68047`).
-pub fn question_composer_available() -> bool {
-    true
-}
-
 impl crate::Settings {
-    /// Experimental › New question UI (`general.questionComposer`, `opencode#68047`): offered in
-    /// every build, defaulting to `default` when unset.
-    pub fn question_composer_with_default(&self, default: bool) -> bool {
-        self.question_composer.unwrap_or(default)
-    }
-
-    /// Experimental › New question UI (`general.questionComposer`, `opencode#68047`): on by default
-    /// in every build.
-    pub fn question_composer(&self) -> bool {
-        self.question_composer_with_default(true)
-    }
-
     /// Appearance › Smooth timeline (`smoothTimelineV2`): on by default unless turned off.
     pub fn smooth_timeline(&self) -> bool {
         self.smooth_timeline.unwrap_or(true)

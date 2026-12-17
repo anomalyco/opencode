@@ -105,7 +105,6 @@ const ORDER: &[&str] = &[
     "settings",
     "settings-sidebar-closed",
     "question",
-    "question-custom-multiline",
     "question-composer",
     "question-composer-multiline",
     "question-composer-many",

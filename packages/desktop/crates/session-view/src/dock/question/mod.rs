@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::{DockHost, knobs, morph};
 
 mod bytes;
-mod classic;
+mod shared;
 mod composer;
 mod composer_fold;
 
@@ -24,7 +24,7 @@ pub use composer_fold::{
 const MAC: bool = cfg!(target_os = "macos");
 
 /// Newly arrived questions ignore submit keys (`Enter`, `⌘↵` / `Ctrl+↵`, and single-choice `1–9`
-/// auto-submit in composer mode) for 800 ms unless the user first navigates or clicks inside the
+/// auto-submit) for 800 ms unless the user first navigates or clicks inside the
 /// dock (`TYPING_PAUSE_MS`, `packages/app/src/session/requests/session-question-dock-classic.tsx:30,395-425`).
 pub const ARRIVAL_ENTER_GUARD_SECS: f64 = 0.8;
 
@@ -80,12 +80,7 @@ impl ArrivalGuard {
     }
 }
 
-/// Whether the dock is Classic rather than the composer-integrated UI (`general.questionComposer`, `opencode#66825`).
-pub fn classic<S: DockHost>(s: &S) -> bool {
-    !s.dock_question_composer()
-}
-
-/// The question's face, Classic or composer-integrated (`opencode#66825`).
+/// The question's face, composer-integrated (`opencode#66825`).
 pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>> {
     match asking(s) {
         Some(f) => {
@@ -96,7 +91,7 @@ pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>
             return None;
         }
     }
-    if classic(s) { classic::face(s, p) } else { composer::face(s, p) }
+    composer::face(s, p)
 }
 
 /// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, permission queue, and secret drafts.
@@ -121,10 +116,6 @@ impl Dock {
 
     pub fn is_minimized(&self, form: &str) -> bool {
         self.state.for_form(form).is_some_and(|a| a.fold == FoldPhase::Minimized)
-    }
-
-    pub(super) fn is_keyboard(&self, form: &str) -> bool {
-        self.state.for_form(form).is_some_and(|a| a.modality == InputModality::Keyboard)
     }
 
     pub(super) fn note_interacted(&self, form: &str) {
@@ -205,12 +196,10 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
 }
 
 #[inline(never)]
-fn initial_focus_in(d: &Dock, f: &Form, is_classic: bool) -> String {
+fn initial_focus_in(d: &Dock, f: &Form) -> String {
     let (tab, _) = place_in(d, f);
     let n = rows(&f.fields[tab]).len();
-    if is_classic {
-        if n > 0 { "q-opt-0".to_owned() } else { "q-input".to_owned() }
-    } else if n == 0 || (d.custom_on(&f.key(tab)) && has_typed_text_in(d, f, tab, false)) {
+    if n == 0 || (d.custom_on(&f.key(tab)) && has_typed_text_in(d, f, tab, false)) {
         "q-input".to_owned()
     } else {
         format!("q-options-{tab}")
@@ -221,27 +210,11 @@ fn initial_focus_in(d: &Dock, f: &Form, is_classic: bool) -> String {
 pub fn initial_focus<S: DockHost>(s: &S) -> String {
     let Some(f) = asking(s) else { return "q-opt-0".to_owned() };
     if s.dock().is_minimized(&f.id) { return "q-minimize".to_owned(); }
-    initial_focus_in(s.dock(), &f, classic(s))
-}
-
-pub(super) fn focused_option(focused: Option<&str>, n: usize, has_custom: bool) -> Option<usize> {
-    match focused {
-        Some("q-custom" | "q-custom-mark") if has_custom => Some(n),
-        Some(k) => k.strip_prefix("q-opt-").and_then(|s| s.parse().ok()).filter(|&i| i < n),
-        None => None,
-    }
+    initial_focus_in(s.dock(), &f)
 }
 
 /// `question-custom-input` (`question-prompt.css:398-409`, `question-prompt-experimental.css`): 6 lines max.
 pub(super) const FIELD_MAX_LINES: f32 = 6.0;
-
-/// `QuestionSubmitKey` (`question-keys.ts:24`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SubmitKey {
-    #[default]
-    Enter,
-    ModEnter,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Enter {
@@ -250,7 +223,7 @@ pub enum Enter {
 }
 
 /// Desktop's `questionEnter` (`question-keys.ts:29-37`).
-pub fn enter(ev: &KeyEvent, submit: SubmitKey) -> Option<Enter> {
+pub fn enter(ev: &KeyEvent) -> Option<Enter> {
     let m = ev.mods;
     if ev.key != Key::Enter || m.alt {
         return None;
@@ -258,16 +231,12 @@ pub fn enter(ev: &KeyEvent, submit: SubmitKey) -> Option<Enter> {
     if m.cmd || m.ctrl {
         return Some(Enter::Submit);
     }
-    Some(if submit == SubmitKey::ModEnter || m.shift { Enter::Select } else { Enter::Submit })
+    Some(if m.shift { Enter::Select } else { Enter::Submit })
 }
 
 /// `questionSubmitShortcuts` (`question-submit.ts:4-8`).
-pub(super) fn submit_keys(submit: SubmitKey) -> Vec<String> {
-    match submit {
-        SubmitKey::Enter => vec!["⏎".to_owned()],
-        SubmitKey::ModEnter if MAC => vec!["⌘".to_owned(), "⏎".to_owned()],
-        SubmitKey::ModEnter => vec![opencode_i18n::t!("common.key.ctrl").to_owned(), "⏎".to_owned()],
-    }
+pub(super) fn submit_keys() -> Vec<String> {
+    vec!["⏎".to_owned()]
 }
 
 pub fn rows(f: &Field) -> Vec<(String, String, String)> {
@@ -282,10 +251,6 @@ pub fn rows(f: &Field) -> Vec<(String, String, String)> {
 
 pub fn has_custom(f: &Field) -> bool {
     f.kind != FieldKind::Boolean && (f.custom || f.options.is_empty())
-}
-
-pub(super) fn count(f: &Field) -> usize {
-    rows(f).len() + usize::from(has_custom(f))
 }
 
 pub(super) fn field_prompt(f: &Field) -> &str {
@@ -306,7 +271,7 @@ fn problem_in(d: &Dock, f: &Form, tab: usize) -> Option<Problem> {
     let k = f.key(tab);
     let n = d.picks.get(&k).map_or(0, Vec::len) + usize::from(d.custom_on(&k) && has_typed_text_in(d, f, tab, true));
     if n == 0 {
-        return field.required.then(|| match field.min_items {
+        return field.required.then_some(match field.min_items {
             Some(min) if min > 1 => Problem::Min(min),
             _ => Problem::Required,
         });
@@ -430,9 +395,9 @@ pub fn answer_input_mut<'a, S: DockHost>(s: &'a mut S, form: &str, field: &str) 
 }
 
 #[inline(never)]
-fn prepare_input_in<'a>(d: &'a mut Dock, f: &Form, tab: usize, is_classic: bool) -> &'a mut TextEdit {
+fn prepare_input_in<'a>(d: &'a mut Dock, f: &Form, tab: usize) -> &'a mut TextEdit {
     let k = f.key(tab);
-    let clear_kept = !is_classic && !d.custom_on(&k) && has_typed_text_in(d, f, tab, false);
+    let clear_kept = !d.custom_on(&k) && has_typed_text_in(d, f, tab, false);
     let focused = d.focused_field(&f.id, &f.fields) == Some(f.fields[tab].key.as_str());
     if clear_kept {
         let e = d.typed_mut(&f.id, &f.fields[tab].key);
@@ -444,8 +409,7 @@ fn prepare_input_in<'a>(d: &'a mut Dock, f: &Form, tab: usize, is_classic: bool)
 }
 
 fn prepare_input<'a, S: DockHost>(s: &'a mut S, f: &Form, tab: usize) -> &'a mut TextEdit {
-    let is_classic = classic(s);
-    prepare_input_in(s.dock_mut(), f, tab, is_classic)
+    prepare_input_in(s.dock_mut(), f, tab)
 }
 
 pub(super) fn mark_custom_active(d: &mut Dock, k: &str, multi: bool) {
@@ -531,8 +495,8 @@ pub(super) fn try_submit_key<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx, run:
     }
 }
 
-pub(super) fn handle_typed_enter<S: DockHost>(s: &mut S, f: &Form, tab: usize, ev: &KeyEvent, submit: SubmitKey, tx: &mut Tx) -> bool {
-    match enter(ev, submit) {
+pub(super) fn handle_typed_enter<S: DockHost>(s: &mut S, f: &Form, tab: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match enter(ev) {
         Some(Enter::Submit) => {
             try_submit_key(s, f, tx, next);
             true
@@ -567,11 +531,11 @@ pub(super) fn focus_on_morph<S: DockHost>(s: &mut S, from_composer: bool, tx: &m
     if !busy(s, &f) && (from_composer || focus_in_dock(tx.focused()) || tx.focus_within("composer")) {
         let target = initial_focus(s);
         let (tab, _) = place(s, &f);
-        let (n, is_classic, minimized) = (rows(&f.fields[tab]).len(), classic(s), dock(s, &f).is_minimized(&f.id));
+        let (n, minimized) = (rows(&f.fields[tab]).len(), dock(s, &f).is_minimized(&f.id));
         if target == "q-input" {
             step(&mut dock(s, &f).state, Event::ActiveOption(None));
             enter_field(s, &f, tab);
-        } else if !is_classic && n > 0 && !minimized {
+        } else if n > 0 && !minimized {
             land_composer_resting(s, &f, tab, n);
         }
         tx.focus_when_shown(target, tx.focus_visible());
@@ -591,7 +555,7 @@ pub fn leave_field<S: DockHost>(s: &mut S) {
     let (tab, _) = place(s, &f);
     blur_typing(s, &f, tab);
     let n = rows(&f.fields[tab]).len();
-    if !classic(s) && n > 0 {
+    if n > 0 {
         land_composer_resting(s, &f, tab, n);
     } else {
         dock(s, &f).focus = n;
@@ -659,8 +623,7 @@ fn select_in(d: &mut Dock, f: &Form, tab: usize, value: String, clear_typed: boo
 pub(super) fn select<S: DockHost>(s: &mut S, f: &Form, tab: usize, i: usize) {
     if busy(s, f) { return; }
     let Some(value) = option_value(f, tab, i) else { return };
-    let clear_typed = !classic(s) && !f.multi(tab);
-    select_in(s.dock_mut(), f, tab, value, clear_typed);
+    select_in(s.dock_mut(), f, tab, value, !f.multi(tab));
 }
 
 pub(super) fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
@@ -671,20 +634,6 @@ pub(super) fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
         mark_custom_active(d, &k, f.multi(tab));
         enter_field(s, f, tab);
     }
-}
-
-pub(super) fn toggle_custom<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
-    if busy(s, f) {
-        return;
-    }
-    let k = f.key(tab);
-    if !f.multi(tab) || !s.dock().custom_on(&k) {
-        return start_typing(s, f, tab);
-    }
-    blur_typing(s, f, tab);
-    let d = dock(s, f);
-    d.custom.remove(&k);
-    d.focus = rows(&f.fields[tab]).len();
 }
 
 /// Switches questions on `docks.morph` (`session-question-dock-classic.tsx`, `opencode#68559`).
@@ -702,7 +651,7 @@ pub(super) fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     tx.motion_curve(knobs::morph(s.knobs()));
     tx.follow_edge();
     if !minimized {
-        if classic(s) { classic::land(s, f, tab, tx) } else { composer::land(s, f, tab, tx) }
+        composer::land(s, f, tab, tx);
     }
 }
 
@@ -713,39 +662,29 @@ enum NextStep {
 }
 
 #[inline(never)]
-fn decide_next_in(d: &mut Dock, f: &Form, is_classic: bool) -> NextStep {
+fn decide_next_in(d: &mut Dock, f: &Form) -> NextStep {
     let (tab, _) = place_in(d, f);
     commit_typing_in(d, f, tab);
-    if !is_classic {
-        if problem_in(d, f, tab).is_some() {
-            step(&mut ensure_dock(d, f).state, Event::Checked(Some(tab)));
-            return NextStep::Done { instant: true };
-        }
-        if !f.last(tab) {
-            step(&mut ensure_dock(d, f).state, Event::Checked(None));
-            return NextStep::Jump { target: tab + 1, instant: false };
-        }
-        if let Some(bad) = (0..f.fields.len()).find(|&t| problem_in(d, f, t).is_some()) {
-            step(&mut ensure_dock(d, f).state, Event::Checked(Some(bad)));
-            return if bad != tab { NextStep::Jump { target: bad, instant: true } } else { NextStep::Done { instant: true } };
-        }
-        step(&mut ensure_dock(d, f).state, Event::Checked(None));
-    } else if !f.last(tab) {
-        return NextStep::Jump { target: tab + 1, instant: false };
-    } else if d.answer(&f.id, &f.fields).is_none() {
-        if let Some(t) = (0..f.fields.len()).find(|&t| !answered_in(d, f, t) && (f.fields[t].required || f.fields.len() == 1)) && t != tab {
-            return NextStep::Jump { target: t, instant: false };
-        }
-        return NextStep::Done { instant: false };
+    if problem_in(d, f, tab).is_some() {
+        step(&mut ensure_dock(d, f).state, Event::Checked(Some(tab)));
+        return NextStep::Done { instant: true };
     }
+    if !f.last(tab) {
+        step(&mut ensure_dock(d, f).state, Event::Checked(None));
+        return NextStep::Jump { target: tab + 1, instant: false };
+    }
+    if let Some(bad) = (0..f.fields.len()).find(|&t| problem_in(d, f, t).is_some()) {
+        step(&mut ensure_dock(d, f).state, Event::Checked(Some(bad)));
+        return if bad != tab { NextStep::Jump { target: bad, instant: true } } else { NextStep::Done { instant: true } };
+    }
+    step(&mut ensure_dock(d, f).state, Event::Checked(None));
     stop_typing_in(d, f, tab);
     NextStep::Submit
 }
 
 /// Advances or validates/submits (`session-question-dock-classic.tsx:677-700`, `opencode#67999`).
 pub(super) fn next<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
-    let is_classic = classic(s);
-    match decide_next_in(s.dock_mut(), f, is_classic) {
+    match decide_next_in(s.dock_mut(), f) {
         NextStep::Done { instant } => if instant { tx.instant(); },
         NextStep::Jump { target, instant } => {
             jump(s, f, target, tx);
@@ -766,7 +705,7 @@ pub(super) fn dismiss<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
 }
 
 pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if classic(s) { classic::key(s, ev, tx) } else { composer::key(s, ev, tx) }
+    composer::key(s, ev, tx)
 }
 
 #[inline(never)]
