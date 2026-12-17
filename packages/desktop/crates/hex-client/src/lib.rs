@@ -109,21 +109,31 @@ impl Hex {
     /// One request; a reply Hex refused comes back as its code.
     fn call(&self, path: &str, owner: Option<&str>, body: Option<Value>, wait: Duration) -> Result<Value, String> {
         let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(wait)).http_status_as_error(false).build());
-        let mut req = agent.post(format!("{}{path}", self.base)).header("Authorization", &format!("Bearer {}", self.token)).header("Content-Type", "application/json");
+        let mut req = agent.post(format!("{}{path}", self.base)).header("Authorization", &format!("Bearer {}", self.token));
+        if body.is_some() {
+            req = req.header("Content-Type", "application/json");
+        }
         if let Some(o) = owner {
             req = req.header("x-hex-dictation-token", o);
         }
         let raw;
+        // Send an empty body when none is needed (matching `stream.rs`): Hex does not drain
+        // request bodies on `heartbeat`/`finish`/`cancel`, so a second TCP write of `{}` under
+        // `TCP_NODELAY` makes Winsock emit `RST`/`WSAECONNABORTED` when Hex closes the socket.
         let payload: &[u8] = match body {
             Some(b) => {
                 raw = b.to_string();
                 raw.as_bytes()
             }
-            None => b"{}",
+            None => b"",
         };
         let mut resp = req.send(payload).map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+        if status == 204 {
+            return Ok(Value::Null);
+        }
+        let text = resp.body_mut().read_to_string().map_err(|_| NOT_RUNNING.to_owned())?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status >= 400 {
             return Err(v["code"].as_str().unwrap_or("refused").to_owned());
         }
