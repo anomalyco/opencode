@@ -260,6 +260,8 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         let _ = (server, id, tx);
     }
+    /// Open the existing prompt picker if this header is still the displayed session.
+    fn jump_to_message(&mut self, server: &ServerKey, id: &str, tx: &mut Tx);
     /// Runs a pin row (`pin:…`) the host's menus added; `false` for another id.
     fn run_pin_menu_extra(&mut self, _server: &ServerKey, _id: &str, _menu_id: &str, _tx: &mut Tx) -> bool {
         false

@@ -328,7 +328,11 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
         Spot::Header => {
             let regenerating = host.menus().generating(&t.server, &t.id);
             let editing = host.menus().renaming().is_some();
+            let jump = Bind::JumpToMessage;
             [
+                Line::Extra(popup::Item::new("jump", asks(opencode_i18n::t!("dialog.jump.title")))
+                    .keycaps(jump.keycaps()).shortcut(jump.label())),
+                Line::Sep,
                 item("rename", opencode_i18n::t!("common.rename"), !regenerating),
                 item("regenerate-title", opencode_i18n::t!("common.regenerateTitle"), !editing && !regenerating),
                 item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
@@ -488,6 +492,7 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
             }
         }
         "mute-toggle" => preferences::update(host, preferences::Kind::Muted, &t.server, &t.id, !preferences::muted(&t.server, &t.id)),
+        "jump" if t.spot == Spot::Header => host.jump_to_message(&t.server, &t.id, tx),
         "rename" => begin_rename(host, t),
         "regenerate-title" => generate_title::regenerate(host, &t.server, &t.id),
         "close" => {

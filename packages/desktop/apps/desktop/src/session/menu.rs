@@ -205,6 +205,14 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| s.open_in_background(id));
     }
 
+    fn jump_to_message(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
+        if *server == self.active_server()
+            && self.active_session_id().and_then(|sid| self.displayed_session(sid)) == Some(id)
+        {
+            self.open_jump_dialog(tx);
+        }
+    }
+
     fn run_pin_menu_extra(&mut self, server: &ServerKey, id: &str, menu_id: &str, tx: &mut Tx) -> bool {
         crate::tabs::pins::run_menu(self, server, id, menu_id, tx)
     }
