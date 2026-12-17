@@ -411,16 +411,7 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                                 TagAbort::Retry(job)
                             }
                             QueueState::Running(inner) => {
-                                inner.active.remove(&job.active_key());
-                                if job.had_resident {
-                                    job.lane = Lane::Resident;
-                                    job.limit = effective_limit;
-                                    job.retry = RetryState::Ready;
-                                    if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
-                                        inner.jobs.push_back(job);
-                                    }
-                                }
-                                forgive_if_no_fg(inner);
+                                finish_inactive_fg(inner, job, effective_limit);
                                 TagAbort::Done
                             }
                         }
@@ -493,38 +484,35 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let dropped = {
+                    enum DropCheck { Dropped, Keep(Job) }
+                    let drop_check = {
                         let mut state = q.lock_mut();
-                        match &mut *state {
+                        let inactive = matches!(
+                            &*state,
                             QueueState::Running(inner)
                                 if inner.epoch == job.epoch
                                     && foreground
-                                    && !job.had_resident
                                     && job.cursor.is_none()
-                                    && inner.active_session.as_deref() != Some(job.key.id.as_str()) =>
-                            {
-                                inner.active.remove(&job.active_key());
-                                forgive_if_no_fg(inner);
-                                true
-                            }
-                            _ => {
-                                if foreground {
-                                    state.step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
-                                }
-                                false
-                            }
+                                    && inner.active_session.as_deref() != Some(job.key.id.as_str())
+                        );
+                        if inactive {
+                            if let QueueState::Running(inner) = &mut *state { finish_inactive_fg(inner, job, effective_limit); }
+                            DropCheck::Dropped
+                        } else {
+                            if foreground { state.step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now()))); }
+                            DropCheck::Keep(job)
                         }
                     };
-                    if dropped { return true; }
+                    let DropCheck::Keep(returned) = drop_check else { return true };
+                    job = returned;
                     wake();
-                    let active_watch = (foreground && !job.had_resident && job.cursor.is_none()).then_some(job.key.id.as_str());
+                    let active_watch = (foreground && job.cursor.is_none()).then_some(job.key.id.as_str());
                     match pause(q, backoff(attempt), job.epoch, active_watch).await {
                         Pause::Waited => {}
                         Pause::Abandoned => {
                             let mut state = q.lock_mut();
                             if let QueueState::Running(inner) = &mut *state {
-                                inner.active.remove(&job.active_key());
-                                forgive_if_no_fg(inner);
+                                finish_inactive_fg(inner, job, effective_limit);
                             }
                             return true;
                         }
@@ -657,6 +645,20 @@ impl super::State {
     pub(crate) fn has_in_flight_work(&self) -> bool {
         self.pool.as_ref().is_some_and(super::Pages::has_in_flight_work)
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn finish_inactive_fg(inner: &mut super::Queue, mut job: Job, effective_limit: usize) {
+    inner.active.remove(&job.active_key());
+    if job.had_resident && inner.epoch == job.epoch {
+        job.lane = Lane::Resident;
+        job.limit = effective_limit;
+        job.retry = RetryState::Ready;
+        if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
+            inner.jobs.push_back(job);
+        }
+    }
+    forgive_if_no_fg(inner);
 }
 
 #[cfg(target_arch = "wasm32")]

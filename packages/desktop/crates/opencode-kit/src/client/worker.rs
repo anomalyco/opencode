@@ -420,8 +420,8 @@ fn deliver_exec_result(result: Result<(), WireError>, prompt_id: Option<(String,
 }
 
 /// Runs a long-running execution POST (`POST /shell` or `POST /command`) on its own task and
-/// releases the session write lane after `SEQUENCE_HANDOFF_MS` (250 ms) on native targets (or immediately
-/// on `wasm32`), matching `packages/client/src/solid/data.ts:329-348`.
+/// releases the session write lane after `SEQUENCE_HANDOFF_MS` (250 ms) on native targets (or after
+/// the spawned task's first poll on `wasm32`), matching `packages/client/src/solid/data.ts:329-348`.
 ///
 /// Returns `None` once handed off (the spawned task delivers `PromptAccepted` / `SendFailed` /
 /// `Failed` + `wake()` when it settles), or `Some(result)` if spawning failed and the work ran
@@ -455,11 +455,48 @@ where
     F: FnOnce() -> Fut + 'static,
     Fut: std::future::Future<Output = Result<(), WireError>> + 'static,
 {
-    let (task_inbox, task_wake) = (inbox_tx.clone(), wake.clone());
-    spawn_async("opencode-write-exec", async move {
-        deliver_exec_result(work().await, prompt_id, &task_inbox, &task_wake);
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::task::Poll;
+
+    type Started = Rc<RefCell<(bool, Option<std::task::Waker>)>>;
+    struct StartedGuard(Started);
+    impl StartedGuard {
+        fn signal(&self) {
+            let waiter = {
+                let mut st = self.0.borrow_mut();
+                if st.0 { return; }
+                st.0 = true;
+                st.1.take()
+            };
+            if let Some(w) = waiter { w.wake(); }
+        }
+    }
+    impl Drop for StartedGuard {
+        fn drop(&mut self) { self.signal(); }
+    }
+
+    let started: Started = Rc::new(RefCell::new((false, None)));
+    let (task_inbox, task_wake, task_started) = (inbox_tx.clone(), wake.clone(), Rc::clone(&started));
+    let spawned = spawn_async("opencode-write-exec", async move {
+        let guard = StartedGuard(task_started);
+        let mut fut = std::pin::pin!(work());
+        let res = std::future::poll_fn(|cx| {
+            let poll = fut.as_mut().poll(cx);
+            guard.signal();
+            poll
+        })
+        .await;
+        deliver_exec_result(res, prompt_id, &task_inbox, &task_wake);
+    });
+    if spawned.is_err() { return None; }
+    std::future::poll_fn(|cx| {
+        let mut st = started.borrow_mut();
+        if st.0 { return Poll::Ready(()); }
+        st.1 = Some(cx.waker().clone());
+        Poll::Pending
     })
-    .ok();
+    .await;
     None
 }
 

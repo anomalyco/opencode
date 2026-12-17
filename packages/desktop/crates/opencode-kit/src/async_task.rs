@@ -576,6 +576,28 @@ mod web_latest {
         request: Request<T>,
         key: Option<Box<dyn Any + Send>>,
         waker: Option<Waker>,
+        cancel_waker: Option<std::task::Waker>,
+    }
+
+    async fn run_while_current<T, Fut: Future>(state: &Arc<Mutex<State<T>>>, attempt: u64, fut: Fut) -> Option<Fut::Output> {
+        let mut fut = std::pin::pin!(fut);
+        std::future::poll_fn(|cx| {
+            let current = {
+                let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+                if matches!(st.request, Request::Running(a) if a == attempt) {
+                    st.cancel_waker = Some(cx.waker().clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if !current { return std::task::Poll::Ready(None); }
+            match fut.as_mut().poll(cx) {
+                std::task::Poll::Ready(out) => std::task::Poll::Ready(Some(out)),
+                std::task::Poll::Pending => std::task::Poll::Pending,
+            }
+        })
+        .await
     }
 
     pub(super) struct WebLatest<T: Send + 'static> {
@@ -591,6 +613,7 @@ mod web_latest {
                     request: Request::Settled(None),
                     key: None,
                     waker,
+                    cancel_waker: None,
                 })),
                 debounce: Duration::ZERO,
             }
@@ -628,31 +651,39 @@ mod web_latest {
             F: FnOnce(K) -> Fut + 'static,
             Fut: Future<Output = Option<T>> + 'static,
         {
-            let (attempt, old_key, old_req) = {
+            let (attempt, old_key, old_req, old_cw) = {
                 let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 st.seq = st.seq.wrapping_add(1);
                 let attempt = st.seq;
                 let old_key = std::mem::replace(&mut st.key, key);
                 let old_req = std::mem::replace(&mut st.request, Request::Running(attempt));
-                (attempt, old_key, old_req)
+                (attempt, old_key, old_req, st.cancel_waker.take())
             };
             let state = Arc::clone(&self.state);
             let debounce = self.debounce;
             struct ClearOnDrop<T>(Option<(Arc<Mutex<State<T>>>, u64)>);
             impl<T> Drop for ClearOnDrop<T> {
                 fn drop(&mut self) {
-                    if let Some((state, attempt)) = self.0.take() {
+                    let Some((state, attempt)) = self.0.take() else { return };
+                    let (old_key, old_cw, wake) = {
                         let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
                         if matches!(st.request, Request::Running(a) if a == attempt) {
                             st.request = Request::Settled(None);
+                            (st.key.take(), st.cancel_waker.take(), st.waker.clone())
+                        } else {
+                            (None, None, None)
                         }
-                    }
+                    };
+                    drop((old_key, old_cw));
+                    if let Some(wake) = wake { wake(); }
                 }
             }
             wasm_bindgen_futures::spawn_local(async move {
                 let mut clear_guard = ClearOnDrop(Some((Arc::clone(&state), attempt)));
-                if !debounce.is_zero() {
-                    super::sleep_async(debounce).await;
+                if !debounce.is_zero() && run_while_current(&state, attempt, super::sleep_async(debounce)).await.is_none() {
+                    clear_guard.0 = None;
+                    drop((work, input));
+                    return;
                 }
                 let still_current = matches!(
                     state.lock().unwrap_or_else(PoisonError::into_inner).request,
@@ -660,29 +691,29 @@ mod web_latest {
                 );
                 if !still_current {
                     clear_guard.0 = None;
-                    drop(work);
-                    drop(input);
+                    drop((work, input));
                     return;
                 }
-                let out = work(input).await;
-                let (waker, stale) = {
+                let Some(out) = run_while_current(&state, attempt, work(input)).await else {
+                    clear_guard.0 = None;
+                    return;
+                };
+                let (waker, stale, old_cw) = {
                     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
                     if matches!(st.request, Request::Running(a) if a == attempt) {
                         let wake = out.is_some().then(|| st.waker.clone()).flatten();
                         st.request = Request::Settled(out);
-                        (wake, None)
+                        (wake, None, st.cancel_waker.take())
                     } else {
-                        (None, out)
+                        (None, out, None)
                     }
                 };
                 clear_guard.0 = None;
-                drop(stale);
-                if let Some(wake) = waker {
-                    wake();
-                }
+                drop((stale, old_cw));
+                if let Some(wake) = waker { wake(); }
             });
-            drop(old_key);
-            drop(old_req);
+            drop((old_key, old_req));
+            if let Some(w) = old_cw { w.wake(); }
         }
 
         pub(super) fn take(&self) -> Option<T> {
@@ -705,24 +736,23 @@ mod web_latest {
         }
 
         pub(super) fn cancel(&self) {
-            let (old_key, old_req) = {
+            let (old_key, old_req, old_cw) = {
                 let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (st.key.take(), std::mem::replace(&mut st.request, Request::Settled(None)))
+                (st.key.take(), std::mem::replace(&mut st.request, Request::Settled(None)), st.cancel_waker.take())
             };
-            drop(old_key);
-            drop(old_req);
+            drop((old_key, old_req));
+            if let Some(w) = old_cw { w.wake(); }
         }
     }
 
     impl<T: Send + 'static> Drop for WebLatest<T> {
         fn drop(&mut self) {
-            let (old_key, old_req, waker) = {
+            let (old_key, old_req, waker, old_cw) = {
                 let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (st.key.take(), std::mem::replace(&mut st.request, Request::Settled(None)), st.waker.take())
+                (st.key.take(), std::mem::replace(&mut st.request, Request::Settled(None)), st.waker.take(), st.cancel_waker.take())
             };
-            drop(old_key);
-            drop(old_req);
-            drop(waker);
+            drop((old_key, old_req, waker));
+            if let Some(w) = old_cw { w.wake(); }
         }
     }
 }
