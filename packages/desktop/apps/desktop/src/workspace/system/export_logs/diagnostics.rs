@@ -294,8 +294,7 @@ fn build_settings_json(st: &Settings) -> Value {
             "groupBy": st.new_navigation.group_by.name(),
             "rowDetails": st.new_navigation.row_details.name(),
             "subagents": st.new_navigation.subagents,
-            "archived": st.new_navigation.archived,
-            "runningAtBottom": st.new_navigation.running_at_bottom,
+            "sections": st.new_navigation.shown_sections().iter().map(|x| x.name()).collect::<Vec<_>>(),
             "autoArchive": st.new_navigation.auto_archive.name(),
         }),
     );

@@ -8,7 +8,7 @@ mod sections;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
+use opencode_feature_settings::new_navigation::{GroupBy, NavSection, NavigationSettings};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::nav_key_in;
@@ -142,7 +142,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let enabled = settings.enabled;
     let show_subagents = settings.effective_subagents();
     let show_archived = settings.effective_archived();
-    let running_at_bottom = settings.effective_running_at_bottom();
+    let pinned_on = settings.section_on(NavSection::Pinned);
+    let needs_on = settings.section_on(NavSection::NeedsYou);
+    let running_on = settings.section_on(NavSection::Running);
     let n = input.sessions.len();
     let requests = family_requests(&input.sessions, show_subagents);
     let needs_you = |idx: usize| requests.contains_key(&idx);
@@ -208,7 +210,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             zones.push(None);
             continue;
         }
-        let z = if pin_set.contains(&*s.key) && (is_active || is_sel) {
+        let z = if pinned_on && pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
         } else if !is_active && show_archived && !orphan_subagent {
             Zone::Archived
@@ -320,26 +322,51 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         })
         .collect();
 
+    // Needs you holds only questions and approvals, so reading a finished session never moves it.
+    let cmp_request = |&a: &usize, &b: &usize| match (requests.get(&a), requests.get(&b)) {
+        (Some(ra), Some(rb)) => ra.since.cmp(&rb.since).then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => cmp_recent(&a, &b),
+    };
     let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
-    let mut shelf_list: Vec<usize> = Vec::new();
+    let (mut needs_list, mut shelf_list) = (Vec::new(), Vec::new());
     for &idx in &placed {
-        if running_at_bottom && status_of(idx, &input.sessions[idx]) == Status::Working {
-            shelf_list.push(idx);
-        } else {
-            body_sessions.push(idx);
+        match status_of(idx, &input.sessions[idx]) {
+            Status::Approval | Status::Question if needs_on => needs_list.push(idx),
+            Status::Working if running_on => shelf_list.push(idx),
+            _ => body_sessions.push(idx),
         }
     }
+    let needs_entries = build_entries(needs_list, &cmp_request);
     let shelf_entries = build_entries(shelf_list, &cmp_started);
     let surfaced_groups: FxHashSet<&str> = pinned_entries
         .iter()
+        .chain(needs_entries.iter())
         .chain(shelf_entries.iter())
         .filter_map(|e| input.groups.membership.get(&*input.sessions[e.idx].key).map(String::as_str))
         .collect();
 
-    let mut specs = vec![
-        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
-        Spec::sessions("pinned", SectionKind::Pinned, enabled.then_some(SectionHeading::Pinned), pinned_entries),
-    ];
+    // Sessions gets a Recent heading once a section with rows sits above it, so its rows don't
+    // read as part of that section.
+    let shown = settings.shown_sections();
+    let running_inline = !settings.effective_running_at_bottom();
+    let recent_heading = enabled
+        && shown.iter().take_while(|&&id| id != NavSection::Sessions).any(|&id| match id {
+            NavSection::Pinned => !pinned_entries.is_empty(),
+            NavSection::NeedsYou => !needs_entries.is_empty(),
+            NavSection::Running => running_inline && !shelf_entries.is_empty(),
+            NavSection::Archived => !archived_entries.is_empty(),
+            NavSection::Sessions => false,
+        });
+    let mut pinned_spec = Some(Spec::sessions("pinned", SectionKind::Pinned, enabled.then_some(SectionHeading::Pinned), pinned_entries));
+    let mut needs_spec = Some(Spec::sessions(
+        "status:needs-you",
+        SectionKind::Group,
+        Some(SectionHeading::Status(StatusBucket::NeedsYou)),
+        needs_entries,
+    ));
+    let mut specs = Vec::new();
 
     // User-created manual groups always show first, regardless of GroupBy (`model.ts:12`, `opencode#67795`).
     let group_ids: FxHashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
@@ -358,7 +385,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     };
 
     match settings.effective_group_by(input.servers.len()) {
-        GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_recent))),
+        GroupBy::None => {
+            let heading = recent_heading.then_some(SectionHeading::Status(StatusBucket::Idle));
+            specs.push(Spec::sessions("main", SectionKind::Main, heading, build_entries(ungrouped_sessions, &cmp_recent)));
+        }
         GroupBy::Status => {
             // Enabled follows Electron's Status sections: Needs you holds only approval/question
             // requests (matching Alt+J), Running holds working sessions, and Recent holds
@@ -470,8 +500,19 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
 
-    specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
-    specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
+    let mut session_specs = Some(specs);
+    let mut archived_spec = Some(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
+    let mut working_spec = Some(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
+    let mut specs = vec![Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) }];
+    for id in shown {
+        match id {
+            NavSection::Pinned => specs.extend(pinned_spec.take()),
+            NavSection::NeedsYou => specs.extend(needs_spec.take()),
+            NavSection::Sessions => specs.extend(session_specs.take().into_iter().flatten()),
+            NavSection::Running => specs.extend(working_spec.take()),
+            NavSection::Archived => specs.extend(archived_spec.take()),
+        }
+    }
 
     let make_session_row = |entry: SessionEntry| -> Row {
         let idx = entry.idx;

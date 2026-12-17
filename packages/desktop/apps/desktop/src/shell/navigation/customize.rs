@@ -1,7 +1,10 @@
 //! List options menu for New navigation's Sessions sidebar
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`).
 
-use opencode_feature_settings::new_navigation::{GroupBy, RowDetails, ShowWindow};
+use opencode_feature_settings::new_navigation::{
+    GroupBy, NavSection, RowAction, RowDetails, ShowWindow, move_section, toggle_row_action_for, toggle_section,
+};
+use opencode_feature_settings::row_layout::{RowItem, RowLayout};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -91,6 +94,26 @@ fn build_menu(s: &App) -> Menu {
         .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)))
 }
 
+/// What List options can put on a row, in the order they read.
+const ROW_ITEMS: [RowItem; 4] = [RowItem::Time, RowItem::ProjectName, RowItem::Branch, RowItem::Server];
+
+fn row_item_on(layout: Option<&RowLayout>, item: RowItem) -> bool {
+    layout.is_some_and(|l| l.visible_lines().iter().any(|line| line.contains(&item)))
+}
+
+/// Title and time on the first line, project and branch on the second, server on the third.
+/// Nothing but the title is a Compact row.
+fn row_layout_for(on: &[RowItem]) -> Option<RowLayout> {
+    if on.is_empty() {
+        return None;
+    }
+    let pick = |items: &[RowItem]| items.iter().copied().filter(|i| on.contains(i)).collect::<Vec<_>>();
+    let line1 = std::iter::once(RowItem::Title).chain(pick(&[RowItem::Time])).collect();
+    let (line2, line3) = (pick(&[RowItem::ProjectName, RowItem::Branch]), pick(&[RowItem::Server]));
+    let hidden = RowItem::ALL.into_iter().filter(|&i| i != RowItem::Title && !on.contains(&i)).collect();
+    Some(RowLayout { line1, line2, line3, hidden, ..RowLayout::default_custom() })
+}
+
 fn experiment_menu(s: &App, servers: usize, eff_group: GroupBy) -> Menu {
     let nav = &s.settings.new_navigation;
     let group_by = GroupBy::for_servers(servers).into_iter().fold(
@@ -98,43 +121,50 @@ fn experiment_menu(s: &App, servers: usize, eff_group: GroupBy) -> Menu {
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
 
-    let mut row_details = RowDetails::ALL.iter().fold(
-        Menu::new(t!("navigation.setting.rowDetails.title")).min_width(160.0),
-        |m, &d| m.item(Item::new(format!("navv:rowDetails:{}", d.name()), d.label()).radio(d == nav.row_details)),
-    );
-    if nav.row_details == RowDetails::Custom {
-        row_details = row_details
-            .separator()
-            .item(Item::new("navv:editLayout", t!("navigation.setting.rowDetails.edit")));
+    let slots = &nav.sections;
+    let last = slots.len().saturating_sub(1);
+    let mut sections = Menu::new(t!("rune.navigation.view.sections")).min_width(180.0);
+    for slot in slots {
+        let item = Item::new(format!("navv:section:{}", slot.id.name()), slot.id.label()).checked(slot.on || slot.id == NavSection::Sessions);
+        sections = sections.item(item.enabled(slot.id != NavSection::Sessions));
     }
+    let move_menu = |title: &str, dir: &str, skip: usize| {
+        slots.iter().enumerate().filter(|&(i, _)| i != skip).fold(Menu::new(title).min_width(160.0), |m, (_, slot)| {
+            m.item(Item::new(format!("navv:move{dir}:{}", slot.id.name()), slot.id.label()))
+        })
+    };
+    sections = sections
+        .separator()
+        .submenu("navv:moveUp", t!("sidebar.recent.moveUp"), move_menu(t!("sidebar.recent.moveUp"), "Up", 0))
+        .submenu("navv:moveDown", t!("sidebar.recent.moveDown"), move_menu(t!("sidebar.recent.moveDown"), "Down", last));
 
-    let sessions = ShowWindow::ALL.iter().fold(
-        Menu::new(t!("navigation.view.sessions")).min_width(160.0),
+    let layout = nav.shown_layout();
+    let row = ROW_ITEMS.iter().fold(Menu::new(t!("rune.navigation.view.row")).min_width(160.0), |m, &item| {
+        m.item(Item::new(format!("navv:row:{}", item.name()), item.label()).checked(row_item_on(layout.as_ref(), item)))
+    });
+
+    let actions = nav.effective_row_actions();
+    let actions_menu = RowAction::CANONICAL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(actions.contains(&a)))
+    });
+
+    let window = ShowWindow::ALL.iter().fold(
+        Menu::new(t!("navigation.view.show")).min_width(160.0),
         |m, &w| m.item(Item::new(format!("navv:show:{}", w.name()), w.menu_label(nav.show_days)).radio(w == nav.show)),
     );
-
-    let show = Menu::new(t!("navigation.view.show"))
-        .min_width(180.0)
-        .item(Item::new("navv:toggle:subagents", t!("navigation.setting.subagents.title")).checked(nav.subagents))
-        .item(Item::new("navv:toggle:archived", t!("navigation.setting.archived.title")).checked(nav.archived))
-        .item(
-            Item::new("navv:toggle:runningAtBottom", t!("navigation.setting.runningAtBottom.title"))
-                .checked(nav.running_at_bottom),
-        );
+    let window = window
+        .separator()
+        .item(Item::new("navv:toggle:subagents", t!("navigation.setting.subagents.title")).checked(nav.subagents));
 
     Menu::new(t!("navigation.view.title"))
         .align(Align::End)
         .min_width(220.0)
         .gap(4.0)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
-        .submenu_value(
-            "navv:rowDetails",
-            t!("navigation.setting.rowDetails.title"),
-            nav.row_details.label(),
-            row_details,
-        )
-        .submenu_value("navv:sessions", t!("navigation.view.sessions"), nav.show.menu_label(nav.show_days), sessions)
-        .submenu("navv:show", t!("navigation.view.show"), show)
+        .submenu("navv:sections", t!("rune.navigation.view.sections"), sections)
+        .submenu("navv:row", t!("rune.navigation.view.row"), row)
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu)
+        .submenu_value("navv:show", t!("navigation.view.show"), nav.show.menu_label(nav.show_days), window)
 }
 
 fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
@@ -159,12 +189,38 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         s.change_settings(|x| x.new_navigation.show = next);
         return;
     }
+    if let Some(id) = rest.strip_prefix("section:").and_then(NavSection::parse) {
+        s.change_settings(|x| x.new_navigation.sections = toggle_section(&x.new_navigation.sections, id));
+        return;
+    }
+    for (prefix, delta) in [("moveUp:", -1), ("moveDown:", 1)] {
+        if let Some(id) = rest.strip_prefix(prefix).and_then(NavSection::parse) {
+            s.change_settings(|x| x.new_navigation.sections = move_section(&x.new_navigation.sections, id, delta));
+            return;
+        }
+    }
+    if let Some(item) = rest.strip_prefix("row:").and_then(RowItem::parse) {
+        let layout = s.settings.new_navigation.shown_layout();
+        let on: Vec<RowItem> = ROW_ITEMS
+            .into_iter()
+            .filter(|&i| row_item_on(layout.as_ref(), i) != (i == item))
+            .collect();
+        let next = row_layout_for(&on);
+        s.change_settings(|x| {
+            x.new_navigation.row_details = if next.is_some() { RowDetails::Custom } else { RowDetails::Compact };
+            x.new_navigation.row_layout = next;
+        });
+        return;
+    }
+    if let Some(action) = rest.strip_prefix("action:").and_then(RowAction::parse) {
+        s.change_settings(|x| {
+            let on = !x.new_navigation.effective_row_actions().contains(&action);
+            x.new_navigation.row_actions = toggle_row_action_for(&x.new_navigation.row_actions, action, on, true);
+        });
+        return;
+    }
     match rest {
         "toggle:subagents" => s.change_settings(|x| x.new_navigation.subagents = !x.new_navigation.subagents),
-        "toggle:archived" => s.change_settings(|x| x.new_navigation.archived = !x.new_navigation.archived),
-        "toggle:runningAtBottom" => {
-            s.change_settings(|x| x.new_navigation.running_at_bottom = !x.new_navigation.running_at_bottom)
-        }
         "toggle:groupStatus" => s.change_settings(|x| {
             x.new_navigation.group_by = if x.new_navigation.group_by == GroupBy::Status { GroupBy::None } else { GroupBy::Status };
         }),

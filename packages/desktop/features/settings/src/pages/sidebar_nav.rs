@@ -15,8 +15,8 @@ use super::select;
 use crate::host::SettingsHost;
 use crate::mode_card::{Sketch, card, group};
 use crate::new_navigation::{
-    AutoArchive, GroupBy, NavMode, RowAction, RowDetails, SHOW_DAYS_MAX, SHOW_DAYS_MIN, ShowWindow, TabPosition,
-    clamp_show_days, toggle_row_action_for,
+    AutoArchive, GroupBy, NavMode, NavSection, RowAction, RowDetails, SHOW_DAYS_MAX, SHOW_DAYS_MIN, ShowWindow, TabPosition,
+    clamp_show_days, toggle_row_action_for, toggle_section,
 };
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::{Settings, change_settings, setting, setting_at};
@@ -220,23 +220,15 @@ const ARCHIVED: PreferenceRow = PreferenceRow::switch(
     PreferenceKey::new("settings-navigation-archived", "navigation-archived-switch"),
     key!("navigation.setting.archived.title"),
     key!("navigation.setting.archived.description"),
-    |s| s.new_navigation.archived,
-    |x, on| x.new_navigation.archived = on,
+    |s| s.new_navigation.sections.iter().any(|x| x.id == NavSection::Archived && x.on),
+    |x, on| {
+        if x.new_navigation.sections.iter().any(|s| s.id == NavSection::Archived && s.on) != on {
+            x.new_navigation.sections = toggle_section(&x.new_navigation.sections, NavSection::Archived);
+        }
+    },
 )
 .section(NAV_SECTION)
 .keywords("archived hidden sessions")
-.visible(experimental_sessions);
-
-const RUNNING_AT_BOTTOM: PreferenceRow = PreferenceRow::switch(
-    PreferencePage::General,
-    PreferenceKey::new("settings-navigation-runningAtBottom", "navigation-running-bottom-switch"),
-    key!("navigation.setting.runningAtBottom.title"),
-    key!("navigation.setting.runningAtBottom.description"),
-    |s| s.new_navigation.running_at_bottom,
-    |x, on| x.new_navigation.running_at_bottom = on,
-)
-.section(NAV_SECTION)
-.keywords("running working bottom shelf")
 .visible(experimental_sessions);
 
 const AUTO_ARCHIVE: PreferenceRow = PreferenceRow::select(
@@ -252,7 +244,7 @@ const AUTO_ARCHIVE: PreferenceRow = PreferenceRow::select(
 .keywords("auto archive days inactive")
 .visible(nav_sessions);
 
-const SESSIONS_TAIL: &[PreferenceRow] = &[SUBAGENTS, ARCHIVED, RUNNING_AT_BOTTOM, AUTO_ARCHIVE];
+const SESSIONS_TAIL: &[PreferenceRow] = &[SUBAGENTS, ARCHIVED, AUTO_ARCHIVE];
 
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     TAB_POSITION,
@@ -264,7 +256,6 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
         .visible(|st, s| experimental_sessions(st, s) && s.eligible_server_count() >= 2),
     SUBAGENTS,
     ARCHIVED,
-    RUNNING_AT_BOTTOM,
     AUTO_ARCHIVE,
 ];
 

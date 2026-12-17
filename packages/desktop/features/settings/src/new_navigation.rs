@@ -51,7 +51,8 @@ named_enum! {
 impl GroupBy {
     /// Group by choices to offer: Server only once there are two servers (`groupBysFor`, `opencode#69103`).
     pub fn for_servers(servers: usize) -> Vec<Self> {
-        if servers > 1 { Self::ALL.to_vec() } else { vec![Self::None, Self::Status, Self::Project, Self::Date] }
+        // Status isn't offered: it's the Needs you and Running sections now.
+        if servers > 1 { vec![Self::None, Self::Project, Self::Server, Self::Date] } else { vec![Self::None, Self::Project, Self::Date] }
     }
 
     /// Server with one server reads as None, while the saved choice returns with a second server.
@@ -159,6 +160,95 @@ pub fn toggle_row_action_for(list: &[RowAction], action: RowAction, on: bool, en
 }
 
 named_enum! {
+    /// One block of the Sessions list; `NavigationSettings::sections` orders them.
+    NavSection {
+        Pinned => "pinned", "navigation.section.pinned",
+        NeedsYou => "needsYou", "navigation.section.attention",
+        Sessions => "sessions", "navigation.view.sessions",
+        Running => "running", "navigation.section.running",
+        Archived => "archived", "navigation.section.archived",
+    } optional
+}
+
+/// A section's place in the list and whether it shows. Sessions always shows: it holds every
+/// session the other sections don't pull out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionSlot {
+    pub id: NavSection,
+    pub on: bool,
+}
+
+pub fn default_sections() -> Vec<SectionSlot> {
+    NavSection::ALL.into_iter().map(|id| SectionSlot { id, on: matches!(id, NavSection::Pinned | NavSection::Sessions) }).collect()
+}
+
+/// Every section exactly once, in saved order, with unknown or repeated ones dropped and missing
+/// ones appended off.
+fn normalize_sections(slots: impl IntoIterator<Item = SectionSlot>) -> Vec<SectionSlot> {
+    let mut out: Vec<SectionSlot> = Vec::with_capacity(NavSection::ALL.len());
+    for slot in slots {
+        if !out.iter().any(|s| s.id == slot.id) {
+            out.push(SectionSlot { id: slot.id, on: slot.on || slot.id == NavSection::Sessions });
+        }
+    }
+    for id in NavSection::ALL {
+        if !out.iter().any(|s| s.id == id) {
+            out.push(SectionSlot { id, on: id == NavSection::Sessions });
+        }
+    }
+    out
+}
+
+/// Profiles saved before `sections` existed: Archived and Running at bottom become sections, and
+/// Group by Status becomes Needs you and Running above the rest.
+fn migrate_sections(v: &Value) -> Vec<SectionSlot> {
+    let status = v["groupBy"].as_str() == Some("status");
+    let bottom = v["runningAtBottom"].as_bool().unwrap_or(false);
+    let archived = v["archived"].as_bool().unwrap_or(false);
+    let order: &[NavSection] = if status && !bottom {
+        &[NavSection::Pinned, NavSection::NeedsYou, NavSection::Running, NavSection::Sessions, NavSection::Archived]
+    } else {
+        &NavSection::ALL
+    };
+    order
+        .iter()
+        .map(|&id| SectionSlot {
+            id,
+            on: match id {
+                NavSection::Pinned | NavSection::Sessions => true,
+                NavSection::NeedsYou => status,
+                NavSection::Running => status || bottom,
+                NavSection::Archived => archived,
+            },
+        })
+        .collect()
+}
+
+fn parse_sections(v: &Value) -> Option<Vec<SectionSlot>> {
+    let arr = v.get("sections")?.as_array()?;
+    let slots = arr.iter().filter_map(|x| {
+        Some(SectionSlot { id: NavSection::parse(x["id"].as_str()?)?, on: x["on"].as_bool().unwrap_or(false) })
+    });
+    Some(normalize_sections(slots))
+}
+
+/// Moves `id` one place up (`delta` -1) or down (+1).
+pub fn move_section(slots: &[SectionSlot], id: NavSection, delta: isize) -> Vec<SectionSlot> {
+    let mut next = normalize_sections(slots.iter().copied());
+    if let Some(at) = next.iter().position(|s| s.id == id) {
+        let to = at as isize + delta;
+        if to >= 0 && (to as usize) < next.len() {
+            next.swap(at, to as usize);
+        }
+    }
+    next
+}
+
+pub fn toggle_section(slots: &[SectionSlot], id: NavSection) -> Vec<SectionSlot> {
+    normalize_sections(slots.iter().map(|s| if s.id == id { SectionSlot { id, on: !s.on } } else { *s }))
+}
+
+named_enum! {
     AutoArchive {
         Never => "never", "navigation.setting.autoArchive.never",
         Days7 => "7", "navigation.setting.autoArchive.7",
@@ -195,8 +285,9 @@ pub struct NavigationSettings {
     pub show_server: bool,
     pub row_actions: Vec<RowAction>,
     pub subagents: bool,
-    pub archived: bool,
-    pub running_at_bottom: bool,
+    /// The Sessions list's sections in order (`sections`), replacing `archived`,
+    /// `runningAtBottom` and Group by Status.
+    pub sections: Vec<SectionSlot>,
     pub auto_archive: AutoArchive,
 }
 
@@ -221,8 +312,7 @@ impl Default for NavigationSettings {
             show_server: false,
             row_actions: vec![RowAction::Pin],
             subagents: false,
-            archived: false,
-            running_at_bottom: false,
+            sections: default_sections(),
             auto_archive: AutoArchive::Never,
         }
     }
@@ -249,8 +339,8 @@ impl NavigationSettings {
         put(obj, "showServer", Some(json!(self.show_server)));
         put(obj, "rowActions", Some(json!(actions)));
         put(obj, "subagents", Some(json!(self.subagents)));
-        put(obj, "archived", Some(json!(self.archived)));
-        put(obj, "runningAtBottom", Some(json!(self.running_at_bottom)));
+        let sections: Vec<Value> = self.sections.iter().map(|s| json!({ "id": s.id.name(), "on": s.on })).collect();
+        put(obj, "sections", Some(json!(sections)));
         put(obj, "autoArchive", Some(json!(self.auto_archive.name())));
         put(obj, "rowLayout", self.row_layout.as_ref().map(RowLayout::to_json));
     }
@@ -296,8 +386,7 @@ impl NavigationSettings {
             None => d.row_actions,
         };
         self.subagents = v["subagents"].as_bool().unwrap_or(d.subagents);
-        self.archived = v["archived"].as_bool().unwrap_or(d.archived);
-        self.running_at_bottom = v["runningAtBottom"].as_bool().unwrap_or(d.running_at_bottom);
+        self.sections = parse_sections(v).unwrap_or_else(|| migrate_sections(v));
         self.auto_archive = AutoArchive::parse(v["autoArchive"].as_str());
     }
 
@@ -324,7 +413,8 @@ impl NavigationSettings {
     /// Full grouping while enabled; while off preserves the existing channel-gated behavior.
     pub fn effective_group_by(&self, servers: usize) -> GroupBy {
         if self.enabled {
-            return self.group_by.effective(servers);
+            // Status grouping is Needs you and Running in `sections` now.
+            return if self.group_by == GroupBy::Status { GroupBy::None } else { self.group_by.effective(servers) };
         }
         if options_available() && self.group_by == GroupBy::Status { GroupBy::Status } else { GroupBy::None }
     }
@@ -360,12 +450,34 @@ impl NavigationSettings {
         self.enabled && self.subagents
     }
 
-    pub fn effective_archived(&self) -> bool {
-        self.enabled && self.archived
+    /// Whether `id` gets its own section. While off, the list keeps Pinned and the rest only.
+    pub fn section_on(&self, id: NavSection) -> bool {
+        if !self.enabled {
+            return matches!(id, NavSection::Pinned | NavSection::Sessions);
+        }
+        id == NavSection::Sessions || self.sections.iter().any(|s| s.id == id && s.on)
     }
 
+    fn section_pos(&self, id: NavSection) -> usize {
+        self.sections.iter().position(|s| s.id == id).unwrap_or(usize::MAX)
+    }
+
+    /// Enabled sections in order, Sessions included.
+    pub fn shown_sections(&self) -> Vec<NavSection> {
+        if !self.enabled {
+            return vec![NavSection::Pinned, NavSection::Sessions];
+        }
+        normalize_sections(self.sections.iter().copied()).into_iter().filter(|s| s.on).map(|s| s.id).collect()
+    }
+
+    pub fn effective_archived(&self) -> bool {
+        self.section_on(NavSection::Archived)
+    }
+
+    /// Running placed below Sessions becomes the tray pinned to the bottom of the sidebar; above
+    /// it, Running is an ordinary section in the list.
     pub fn effective_running_at_bottom(&self) -> bool {
-        self.enabled && self.running_at_bottom
+        self.section_on(NavSection::Running) && self.section_pos(NavSection::Running) > self.section_pos(NavSection::Sessions)
     }
 
     pub fn effective_show_project(&self) -> bool {
