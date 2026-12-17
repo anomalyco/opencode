@@ -168,7 +168,6 @@ fn pinned_rows(s: &App) -> Vec<(String, PinRef)> {
 }
 
 fn write_order(s: &mut App, order: Vec<PinRef>) {
-    s.kernel.slots.untracked(&PIN_LIVE).rects.borrow_mut().clear();
     pins::update(s, |d| d.reorder(&order));
 }
 
