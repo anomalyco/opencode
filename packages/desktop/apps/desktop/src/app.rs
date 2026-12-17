@@ -730,6 +730,12 @@ impl App {
         self.pending.iter().any(is_perm) && { let root = self.root_of(id); self.pending.iter().any(|p| is_perm(p) && self.root_of(p.session()) == root) }
     }
 
+    /// What a session's own timeline counts as running: its own run, or a permission its family
+    /// waits on. Subagents still running under an idle session show in their capsule instead.
+    pub fn timeline_live(&self, id: &str) -> bool {
+        self.session_busy(id) || (!self.stops.pending(id) && self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == self.root_of(id)))
+    }
+
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus
     /// unsettled-turn fallback while `/api/session/active` has not yet synced). Detached
     /// background helpers keep the activity chip busy, not this session's Send button.
