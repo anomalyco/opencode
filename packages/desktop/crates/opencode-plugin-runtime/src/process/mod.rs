@@ -195,7 +195,10 @@ impl Control {
     pub fn write(&self, bytes: &[u8], close: bool) -> bool {
         let (ok, dropped) = {
             let Ok(mut stdin) = self.0.stdin.lock() else { return false };
-            let ok = stdin.as_ref().is_some_and(|tx| tx.send(bytes.to_vec()).is_ok());
+            // Lock order is strictly `stdin -> life` (never reversed), rejecting writes once
+            // `LifeEvent::Stop` or `LifeEvent::Exited` fires (even while readers drain).
+            let ok = self.0.is_active()
+                && stdin.as_ref().is_some_and(|tx| tx.send(bytes.to_vec()).is_ok());
             let dropped = if close || !ok { stdin.take() } else { None };
             (ok, dropped)
         };

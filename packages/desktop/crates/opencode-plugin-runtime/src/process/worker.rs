@@ -104,7 +104,7 @@ pub(super) fn start(mut job: Job) {
             true
         };
         if published {
-            let ctl = keep_stdin.then(|| job.ctl.clone());
+            let ctl = keep_stdin.then(|| Arc::downgrade(&job.ctl));
             let prog = job.spec.program.clone();
             if let Err(err) = std::thread::Builder::new()
                 .name("plugin-process-stdin".into())
@@ -117,7 +117,7 @@ pub(super) fn start(mut job: Job) {
                             break;
                         }
                     }
-                    if let Some(ctl) = ctl {
+                    if let Some(ctl) = ctl.and_then(|w| w.upgrade()) {
                         let prev = ctl.stdin.lock().ok().and_then(|mut slot| slot.take());
                         drop(prev);
                     }
@@ -185,6 +185,8 @@ pub(super) fn start(mut job: Job) {
     });
     if spawned.is_err() {
         job.ctl.step(LifeEvent::Stop(End::Killed));
+        let closed_stdin = job.ctl.stdin.lock().ok().and_then(|mut stdin| stdin.take());
+        drop(closed_stdin);
     }
 }
 
