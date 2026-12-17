@@ -68,6 +68,20 @@ named_enum! {
     } optional
 }
 
+/// Menu id of the row-action picker's `None` choice: clears every hover action.
+pub const ROW_ACTION_NONE: &str = "none";
+
+/// Applies one pick from the row-action menu: `None` clears every action, a known action toggles
+/// it, and an unknown id leaves the list unchanged.
+pub fn pick_row_action(list: &[RowAction], picked: &str) -> Option<Vec<RowAction>> {
+    if picked == ROW_ACTION_NONE {
+        return Some(Vec::new());
+    }
+    let action = RowAction::parse(picked)?;
+    let on = !list.contains(&action);
+    Some(toggle_row_action(list, action, on))
+}
+
 /// Normalizes row actions to canonical `ROW_ACTIONS` order, deduplicated (`settings/model.tsx:420`).
 pub fn normalize_row_actions(actions: &[RowAction]) -> Vec<RowAction> {
     RowAction::ALL.into_iter().filter(|a| actions.contains(a)).collect()
