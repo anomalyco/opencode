@@ -13,15 +13,23 @@ use rune::{El, Tx, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use super::groups::{self, nav_key};
+use super::row::BUSY_GLYPH;
 use super::view_model::{ListView, Row, SessionRow, Status};
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::tabs::pins::{self, PinRef};
 
 const ACTION_BTN: f32 = 22.0;
+const ACTION_ICON: f32 = 13.0;
 const ACTION_GAP: f32 = 2.0;
 const ACTION_CLEAR_GAP: f32 = 4.0;
 pub(super) const ROW_END_PAD: f32 = 6.0;
+/// How far right of the row's end padding the action bar sits, so the last action's ink ends
+/// exactly where the busy spinner's does: the spinner (`status_mark`, `BUSY_GLYPH` centred in a
+/// 16 pt cell) and the archive glyph (`ACTION_ICON` centred in an `ACTION_BTN` button) both ink
+/// 1/16 short of their box edge (radar dots and the archive path each span 1..15 of 16).
+pub(super) const ACTION_END_SHIFT: f32 =
+    (ACTION_BTN - ACTION_ICON) / 2.0 + ACTION_ICON / 16.0 - (16.0 - BUSY_GLYPH) / 2.0 - BUSY_GLYPH / 16.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ArchiveAction {
@@ -266,7 +274,7 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
                 run(s, &srv, &id, &uid, activity, action, tx);
                 super::archive::animate_unless_switched(s, &before, tx);
             })
-            .child(icon(glyph, 13.0).color(p.icon_muted));
+            .child(icon(glyph, ACTION_ICON).color(p.icon_muted));
         bar = bar.child(btn);
     }
     if count == 0 {

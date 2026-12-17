@@ -12,13 +12,15 @@ use crate::App;
 use crate::view::{UI, UI_MED};
 
 pub(super) const SUB_META: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
+/// The busy spinner's size in its 16 pt status cell, which the row actions line up with.
+pub(in crate::shell::navigation) const BUSY_GLYPH: f32 = 14.0;
 
 /// The sidebar's status dots (`status_dot`), so switching layouts keeps them.
 pub(super) fn status_mark(p: &Pal, st: Status) -> Option<El> {
     use session_view::style::{DOT, Dot, status_dot};
     match st {
         // `ActivityRing`'s 14 (`navigation/row.tsx`).
-        Status::Working => Some(session_view::style::activity_ring_sized(p, 14.0)),
+        Status::Working => Some(session_view::style::activity_ring_sized(p, BUSY_GLYPH)),
         Status::Approval | Status::Question => Some(status_dot(p, Dot::Attention, DOT)),
         Status::Failed => Some(status_dot(p, Dot::Failed, DOT)),
         Status::Unread => Some(status_dot(p, Dot::Unread, DOT)),

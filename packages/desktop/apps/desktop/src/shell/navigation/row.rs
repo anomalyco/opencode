@@ -9,7 +9,7 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, GrowthSpec, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
+use super::row_actions::{ACTION_END_SHIFT, ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
 use super::view_model::{NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
 use crate::App;
 use crate::session_menu::{Spot, Target};
@@ -20,6 +20,7 @@ mod items;
 mod nesting;
 
 use items::{LayoutCtx, SUB_META, branch_run, is_slot_status, item_shows, session_project, status_mark};
+pub(super) use items::BUSY_GLYPH;
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
 pub(super) const ROW_GAP: f32 = 2.0;
@@ -394,7 +395,7 @@ fn render_session_row(
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
         let fade = if act_count > 1 { 24.0 } else { 16.0 };
-        let action_pad = if enabled { end_pad - 4.0 } else { end_pad };
+        let action_pad = end_pad - ACTION_END_SHIFT;
         let inline = inline_actions(p, sr, actions, always_show_actions, action_pad, enabled)
             .map(|bar| if enabled && detailed {
                 el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(32.0).child(bar)
