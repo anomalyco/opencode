@@ -65,6 +65,7 @@ export async function loadPublicHomePage(): Promise<HomePageData> {
     usage: { daily: series(json.dailyTokens, 1e12, 1), weekly: series(json.weeklyTokens, 1e12, 7) },
     users: { daily: series(json.dailyUniqueUsers, 1, 1), weekly: series(json.weeklyUniqueUsers, 1, 7) },
     leaderboard: { daily: json.leaderboard.pastDay.map(leader), weekly: json.leaderboard.pastWeek.map(leader) },
+    comparisonModels: json.leaderboard.pastWeek.slice(0, 4).map(leader),
     market: { daily: market(json.marketShare, 1), weekly: market(json.weeklyMarketShare, 7) },
     tokenCost: json.tokenPricesUsdPer1M.map((entry) => ({
       model: entry.model,

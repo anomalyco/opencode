@@ -25,6 +25,8 @@ Usage and geography include Go, Free and paid Zen (`product = 'standard'` and `p
 
 Retention covers Go and paid Zen. The combined cohort pools each user's requests before applying the 10-request and 80% primary-model thresholds. A return on either product counts. The Go and Zen cohorts apply the same rules within each product.
 
+Top Models, Leaderboard, New Models and Market Share display Go + Free. The sync still collects Zen history for them. Other usage metrics and model comparisons include paid Zen. Benchmarks use the full catalog independently of usage.
+
 Each run has a `plan` step, then one step per stat period (`week 2026-W45`, `day 2026-11-03`) and one per retention cohort (`retention 2026-10-05`). The plan snapshots the model catalog once, so every step attributes models the same way, and deletes the rows of models in `DATA_HIDDEN_MODELS` from every period, since the site shows weeks older than any run recomputes. Steps run one at a time and retry twice with exponential backoff. A rejected query (HTTP 400, 401 or 403) or a result over the 10,000-row limit fails its step after one attempt, since a retry repeats the same R2 SQL spend. A failed step does not stop the others, but the run ends as errored and logs each failed step with its error. Because queries run per period, expect an hourly run to take about 15 to 25 minutes and a history run about 2 to 3.5 hours. These are estimates until measured on a deployed stage.
 
 The same Worker's cron handler starts runs on two schedules:

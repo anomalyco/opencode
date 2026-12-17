@@ -199,7 +199,7 @@ export default function StatsHome() {
                 <MethodologySection />
                 <ComparisonCardsSection
                   share={(locale) => comparisonCard(locale, stats(), stats().catalogLabs)}
-                  pairs={homeComparisonPairs(stats().leaderboard.weekly, stats().catalogLabs, i18n.t)}
+                  pairs={homeComparisonPairs(stats().comparisonModels, stats().catalogLabs, i18n.t)}
                   title={i18n.t("home.comparisonsTitle")}
                   description={i18n.t("home.comparisonsDescription")}
                   variant="featured"

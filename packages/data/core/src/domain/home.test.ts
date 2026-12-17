@@ -6,8 +6,14 @@ process.env.DATA_DATABASE_HOST = "localhost"
 process.env.DATA_DATABASE_USERNAME = "stats"
 process.env.DATA_DATABASE_PASSWORD = "stats"
 
-const { buildRetentionEntries, buildStatsHomeData, buildStatsLabData, buildStatsModelData, normalizeStatRows } =
-  await import("./home")
+const {
+  buildRetentionEntries,
+  buildStatsHomeData,
+  buildStatsLabData,
+  buildStatsModelData,
+  normalizeStatRows,
+  RANKING_PRODUCT,
+} = await import("./home")
 
 test("daily rankings use yesterday while weekly rankings retain seven days and their previous-period change", () => {
   const rows = Array.from({ length: 14 }, (_, index) =>
@@ -241,7 +247,29 @@ describe("model usage attribution", () => {
     expect(home.leaderboard.Go["1W"].map((entry) => entry.model)).toEqual([sample.model])
   })
 
-  test("uses the combined rollup once across charts while keeping Go and Zen independently filterable", () => {
+  test("keeps Zen out of token rankings, launches and market share but includes it in users and comparisons", () => {
+    const go = { ...row, provider: "meituan", totalTokens: 1e12 }
+    const free = { ...go, tier: "Free", totalTokens: 2e12 }
+    const paid = { ...go, tier: "Zen", model: "zen-only", provider: "lab", totalTokens: 9e12, uniqueUsers: 100 }
+    const days = [go, free, { ...go, periodKey: "2026-09-26" }]
+    const weekly = (rows: ModelStatMetric[]) => rows.map((item) => ({ ...item, periodKey: "2026-W39" }))
+    const before = buildStatsHomeData(days, weekly(days), [], [])
+    const mixed = [...days, paid, { ...paid, periodKey: "2026-09-26" }]
+    const home = buildStatsHomeData(mixed, weekly(mixed), [], [])
+
+    expect(home.usage[RANKING_PRODUCT]["2M"].at(-1)?.segments[0]?.value).toBe(3)
+    expect(home.usage[RANKING_PRODUCT]).toEqual(before.usage[RANKING_PRODUCT])
+    expect(home.weekly.usage).toEqual(before.weekly.usage)
+    expect(home.leaderboard[RANKING_PRODUCT]).toEqual(before.leaderboard[RANKING_PRODUCT])
+    expect(home.newModels).toEqual(before.newModels)
+    expect(home.market).toEqual(before.market)
+    expect(home.weekly.market).toEqual(before.weekly.market)
+    expect(home.users["All Users"]["2M"].at(-1)?.segments[0]).toEqual({ model: paid.model, value: 100 })
+    expect(home.weekly.users.at(-1)?.segments[0]?.model).toBe(paid.model)
+    expect(home.leaderboard["All Users"]["1W"][0]?.model).toBe(paid.model)
+  })
+
+  test("uses the combined rollup once while keeping Go and Zen independently filterable", () => {
     const go = { ...row, provider: "meituan", totalTokens: 1e12, inputTokens: 100, uniqueUsers: 4 }
     const free = { ...go, tier: "Free", uniqueUsers: 2 }
     const zen = { ...go, tier: "Zen", totalTokens: 2e12, inputTokens: 0, cacheReadTokens: 600, uniqueUsers: 5 }
@@ -261,7 +289,9 @@ describe("model usage attribution", () => {
     expect(home.usage["All Users"]["2M"].at(-1)?.segments[0]?.value).toBe(4)
     expect(home.users["All Users"]["2M"].at(-1)?.segments[0]?.value).toBe(8)
     expect(home.weekly.users.at(-1)?.segments[0]?.value).toBe(8)
-    expect(home.weekly.market.at(-1)?.total).toBe(4)
+    expect(home.weekly.market.at(-1)?.total).toBe(2)
+    expect(home.leaderboard[RANKING_PRODUCT]["1W"][0]?.tokens).toBe(3000)
+    expect(home.newModels[0]?.tokens).toBe(3e12)
     expect(home.leaderboard["All Users"]["1W"][0]?.tokens).toBe(5000)
     expect(home.leaderboard.Go["1W"][0]?.tokens).toBe(2000)
     expect(home.leaderboard.Zen["1W"][0]?.tokens).toBe(2000)

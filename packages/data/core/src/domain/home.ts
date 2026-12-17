@@ -6,7 +6,7 @@ import { RETIRED_STAT_PROVIDERS, statProvider } from "./model-normalization"
 import { isMissingRetentionTable } from "./retention"
 import { DATA_SITE_TIERS, normalizeTier, startOfIsoWeek, type StatGrain } from "./stat"
 
-export type UsageProduct = "All Users" | "Zen" | "Go" | "Enterprise"
+export type UsageProduct = "All Users" | "Go + Free" | "Zen" | "Go" | "Enterprise"
 export type UsageRange = "1D" | "1W" | "2W" | "1M" | "2M" | "3M" | "YTD" | "ALL"
 export type UsagePoint = { date: string; start: string; end: string; segments: { model: string; value: number }[] }
 export type MarketDay = {
@@ -199,6 +199,8 @@ const WEEKLY_BUCKETS = 20
 const QUERY_CACHE_TTL_MS = 5 * 60 * 1000
 const QUERY_CACHE_MAX_ENTRIES = 256
 const SITE_PRODUCT = "All Users"
+// Keep Top Models, Leaderboard, New Models and Market Share on their original population.
+export const RANKING_PRODUCT = "Go + Free"
 // The Honeycomb backfill through June 20 (W25) used a broader Paid tier. Its Zen and
 // all rows cannot distinguish paid inference from BYOK, so retain only Go and Free there.
 const SITE_USAGE_SCOPE = `(tier in ('Go', 'go', 'Free', 'free') or
@@ -561,24 +563,12 @@ export function buildStatsHomeData(
       ),
     ),
     market: createRangeRecord((range) =>
-      buildMarketShare(normalized, SITE_PRODUCT, createBuckets(getWindow(range, earliest, latest), range)),
+      buildMarketShare(normalized, RANKING_PRODUCT, createBuckets(getWindow(range, earliest, latest), range)),
     ),
     weekly: {
-      usage: buildUsagePoints(
-        weekly,
-        SITE_PRODUCT,
-        weeks,
-        weeklyModels(normalized, weekly, weeks, rankWindow, "tokens"),
-        "tokens",
-      ),
-      users: buildUsagePoints(
-        weekly,
-        SITE_PRODUCT,
-        weeks,
-        weeklyModels(normalized, weekly, weeks, rankWindow, "users"),
-        "users",
-      ),
-      market: buildMarketShare(weekly, SITE_PRODUCT, weeks),
+      usage: buildWeeklyPoints(normalized, weekly, weeks, rankWindow, RANKING_PRODUCT, "tokens"),
+      users: buildWeeklyPoints(normalized, weekly, weeks, rankWindow, SITE_PRODUCT, "users"),
+      market: buildMarketShare(weekly, RANKING_PRODUCT, weeks),
     },
     tokenCost: createUsageProductRecord((product) =>
       buildTokenCost(normalized, product, getWindow("1W", earliest, latest)),
@@ -603,7 +593,7 @@ function buildNewModelCandidates(
   weekRows: StatMetricRow[],
   latest: number,
 ): NewModelCandidate[] {
-  const productRows = rowsForProduct(rows, SITE_PRODUCT, -Infinity, latest + DAY_MS).filter(
+  const productRows = rowsForProduct(rows, RANKING_PRODUCT, -Infinity, latest + DAY_MS).filter(
     (row) => row.totalTokens > 0,
   )
   const firstSeen = productRows.reduce<Map<string, number>>((result, row) => {
@@ -613,7 +603,7 @@ function buildNewModelCandidates(
   const start = latest - (NEW_MODEL_WINDOW_DAYS - 1) * DAY_MS
   const days = Array.from({ length: NEW_MODEL_WINDOW_DAYS }, (_, index) => start + index * DAY_MS)
   const recentRows = productRows.filter((row) => row.periodStart >= start)
-  const recentWeekRows = rowsForProduct(weekRows, SITE_PRODUCT, start - 6 * DAY_MS, latest + DAY_MS)
+  const recentWeekRows = rowsForProduct(weekRows, RANKING_PRODUCT, start - 6 * DAY_MS, latest + DAY_MS)
   const tokensByDay = new Map(
     days.map((day) => [
       day,
@@ -889,19 +879,20 @@ function topModels(rows: StatMetricRow[], product: UsageProduct, rankWindow: Dat
 }
 
 // The weekly series reaches back 20 weeks, so the biggest models over that span keep their own color too.
-function weeklyModels(
+function buildWeeklyPoints(
   daily: StatMetricRow[],
   weekly: StatMetricRow[],
   weeks: Bucket[],
   rankWindow: DateWindow,
+  product: UsageProduct,
   metric: "tokens" | "users",
 ) {
-  const current = topModels(daily, SITE_PRODUCT, rankWindow, metric)
-  const leaders = aggregateByModelName(rowsForProduct(weekly, SITE_PRODUCT, weeks[0]!.start, weeks.at(-1)!.end))
+  const current = topModels(daily, product, rankWindow, metric)
+  const leaders = aggregateByModelName(rowsForProduct(weekly, product, weeks[0]!.start, weeks.at(-1)!.end))
     .toSorted((a, b) => modelUsageValue(b, metric) - modelUsageValue(a, metric))
     .map((item) => item.model)
     .filter((model) => !current.includes(model))
-  return [...current, ...leaders.slice(0, WEEKLY_PAST_LEADER_LIMIT)]
+  return buildUsagePoints(weekly, product, weeks, [...current, ...leaders.slice(0, WEEKLY_PAST_LEADER_LIMIT)], metric)
 }
 
 function buildUsagePoints(
@@ -1127,15 +1118,14 @@ function rowsForProduct<T extends { periodStart: number; tier: string }>(
   end: number,
 ) {
   const windowRows = rows.filter((row) => row.periodStart >= start && row.periodStart < end)
+  if (product === "Go + Free") return windowRows.filter((row) => row.tier === "Go" || row.tier === "Free")
   return product === "All Users" ? combinedRows(windowRows) : windowRows.filter((row) => row.tier === product)
 }
 
 // Prefer the cross-tier distinct counts, falling back per period for legacy rows.
 function combinedRows<T extends { periodStart: number; tier: string }>(rows: T[]) {
   const combined = new Set(rows.filter((row) => row.tier === "all").map((row) => row.periodStart))
-  return rows.filter((row) =>
-    combined.has(row.periodStart) ? row.tier === "all" : DATA_SITE_TIERS.includes(row.tier),
-  )
+  return rows.filter((row) => (combined.has(row.periodStart) ? row.tier === "all" : DATA_SITE_TIERS.includes(row.tier)))
 }
 
 function aggregateByModel(rows: StatMetricRow[]) {
@@ -1280,6 +1270,7 @@ function bucketDates(bucket: Bucket) {
 function createUsageProductRecord<T>(value: (product: UsageProduct) => T): Record<UsageProduct, T> {
   return {
     "All Users": value("All Users"),
+    "Go + Free": value("Go + Free"),
     Zen: value("Zen"),
     Go: value("Go"),
     Enterprise: value("Enterprise"),
