@@ -342,7 +342,8 @@ export const make = Effect.fn("Session.make")(function* () {
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(Bus.Service, bus),
     )
-    return yield* execution.wake(sessionID)
+    // Redo restores files on an idle Session and admits no new work. Waking here would drain the
+    // inbox and promote a parked notice (a fork's resume:false notice) into an unrequested turn.
   })
   const commit = Effect.fn("Session.revert.commit")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
