@@ -26,6 +26,8 @@ use crate::{App, Route, Source};
 #[derive(Default)]
 pub(crate) struct ServerQueues {
     by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
+    /// Queue drafts parked per server when another server owned the shared `RESTORE` slot.
+    parked_drafts: HashMap<ServerKey, HashMap<String, machine::Draft>>,
     reveals: RefCell<HashMap<ServerKey, RowReveals>>,
     empty: HashMap<String, machine::Queue>,
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
@@ -643,13 +645,22 @@ impl App {
         let removed_ops: Vec<_> = {
             let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
             slot.reveals.borrow_mut().retain(|k, _| !same_peer_key(k, server));
+            slot.parked_drafts.retain(|k, _| !same_peer_key(k, server));
             let op_keys: Vec<ServerKey> = slot.by_server.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
             op_keys.into_iter().filter_map(|k| slot.by_server.remove(&k).map(|ops| (k, ops))).collect()
         };
         for (k, ops) in removed_ops {
             let mut editing: Vec<_> = ops.into_iter().filter(|(sid, q)| q.editing().is_some() && self.owns_queue_draft(&k, sid)).collect();
             let restore = |s: &mut App, items: &mut Vec<(String, machine::Queue)>| { for (sid, mut q) in items.drain(..) { leave_removed_queue(s, &sid, &mut q); } };
-            if !editing.is_empty() && crate::servers::runtime::with_server_no_snap(self, &k, |s| restore(s, &mut editing)).is_none() { restore(self, &mut editing); }
+            if !editing.is_empty()
+                && crate::servers::runtime::with_server_no_snap(self, &k, |s| restore(s, &mut editing)).is_none()
+                && same_peer_key(self.checkout.active_untracked(), &k)
+            {
+                restore(self, &mut editing);
+            }
+        }
+        if self.kernel.slots.untracked(&QUEUE_OPS).has_parked_server(server) {
+            self.kernel.slots.get_mut(&QUEUE_OPS).parked_drafts.retain(|k, _| !same_peer_key(k, server));
         }
         self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.retain(|k, _| !same_peer_key(k, server));
     }
@@ -660,7 +671,9 @@ impl App {
             leave_edit(self, id);
             self.queue_runs_mut().abort_session(id);
             self.queue_ops_mut().remove(id);
-            if let Some(ops) = self.kernel.slots.try_untracked(&QUEUE_OPS) { ops.forget_reveals_session(&server, id); }
+            let ops = self.kernel.slots.get_mut(&QUEUE_OPS);
+            ops.forget_reveals_session(&server, id);
+            ops.forget_parked_session(&server, id);
         }
     }
 
