@@ -1,6 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Context, Effect, Layer } from "effect"
-import type { HttpClientError } from "effect/http"
+import { Context, Effect, Layer, Schema } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
@@ -47,7 +46,7 @@ class Fixture {
   formResponse: Form.TerminalState = { status: "cancelled" }
   formResponses: Form.TerminalState[] = []
   formWait = Effect.void
-  error: HttpClientError.HttpClientError | WebSearchMcp.ToolError | undefined
+  error: unknown
   results: readonly WebSearch.Result[] = [
     { url: "https://example.com", title: "Search results", content: "search results", time: {} },
   ]
@@ -66,7 +65,7 @@ const setup = Effect.gen(function* () {
         execute: () =>
           Effect.gen(function* () {
             fixture.events.push("query")
-            if (fixture.error) return yield* fixture.error
+            if (fixture.error !== undefined) return yield* Effect.fail(fixture.error)
             return fixture.results
           }),
       }),
@@ -429,7 +428,7 @@ describe("WebSearchTool registration", () => {
             .pipe(Effect.flip)
           expect(toSessionError(error)).toEqual({
             type: "tool.execution",
-            message: "Web search rate limited (HTTP 429)",
+            message: expect.stringMatching(/^Web search rate limited \(HTTP 429\) via (exa|parallel)$/),
           })
           expect(error.metadata).toMatchObject({ provider: expect.stringMatching(/^(exa|parallel)$/) })
         }),
@@ -454,7 +453,7 @@ describe("WebSearchTool registration", () => {
         .pipe(Effect.flip)
       expect(toSessionError(error)).toEqual({
         type: "tool.execution",
-        message: "Web search failed: You've hit the free MCP rate limit.",
+        message: "Web search failed via exa: You've hit the free MCP rate limit.",
       })
       expect(error.metadata).toEqual({ provider: "exa" })
     }),
@@ -475,23 +474,29 @@ describe("WebSearchTool registration", () => {
 
       yield* Effect.forEach(
         [
-          { provider: "exa", status: 402, message: "Web search request failed (HTTP 402)" },
+          { provider: "exa", status: 402, message: "Web search request failed (HTTP 402) via exa" },
           {
             provider: "opencode",
             status: 402,
             message:
               "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in Console → Settings → Billing or choose another websearch.provider.",
           },
-          { provider: "exa", status: 403, message: "Web search request failed (HTTP 403)" },
-          { provider: "exa", status: 429, message: "Web search rate limited (HTTP 429)" },
-          { provider: "exa", status: 401, message: "Web search authentication failed (HTTP 401)" },
-          { provider: "opencode", status: 401, message: "Web search authentication failed (HTTP 401)" },
-          { provider: "opencode", status: 429, message: "Web search rate limited (HTTP 429)" },
+          { provider: "exa", status: 403, message: "Web search request failed (HTTP 403) via exa" },
+          {
+            provider: "exa",
+            status: 429,
+            retryAfter: "120",
+            message: "Web search rate limited (HTTP 429) via exa (Retry-After: 120)",
+          },
+          { provider: "exa", status: 429, message: "Web search rate limited (HTTP 429) via exa" },
+          { provider: "exa", status: 401, message: "Web search authentication failed (HTTP 401) via exa" },
+          { provider: "opencode", status: 401, message: "Web search authentication failed (HTTP 401) via opencode" },
+          { provider: "opencode", status: 429, message: "Web search rate limited (HTTP 429) via opencode" },
         ],
-        ({ provider, status, message }, index) =>
+        ({ provider, status, retryAfter, message }, index) =>
           Effect.gen(function* () {
             yield* fixture.websearch.select(WebSearch.ID.make(provider))
-            fixture.error = TestWebSearch.httpError(status, undefined, "https://mcp.exa.ai/mcp?exaApiKey=secret")
+            fixture.error = TestWebSearch.httpError(status, retryAfter, "https://mcp.exa.ai/mcp?exaApiKey=secret")
             const progress: Tool.Metadata[] = []
             const error = yield* tools
               .execute({
@@ -512,6 +517,72 @@ describe("WebSearchTool registration", () => {
             expect(sessionError.message).not.toContain("secret")
             expect(error.metadata).toEqual({ provider })
             expect(progress).toEqual([{ provider }])
+          }),
+        { discard: true },
+      )
+    }),
+  )
+
+  it.effect("reports provider and safe cause for non-HTTP request failures", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const tools = yield* fixture.registry.snapshot()
+      yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+      const schemaError = yield* Schema.decodeUnknownEffect(Schema.Number)("sensitive response body").pipe(Effect.flip)
+      const cases = [
+        {
+          name: "transport",
+          error: TestWebSearch.transportError(
+            new Error("fetch failed for https://mcp.exa.ai/mcp?exaApiKey=secret"),
+            "https://mcp.exa.ai/mcp?exaApiKey=secret",
+          ),
+          message: "Web search network error via exa: fetch failed for https://mcp.exa.ai/mcp?exaApiKey=REDACTED",
+          absent: "secret",
+        },
+        {
+          name: "decode",
+          error: TestWebSearch.decodeError(200, "sensitive response body"),
+          message: "Web search invalid response (HTTP 200) via exa",
+          absent: "sensitive response body",
+        },
+        {
+          name: "timeout",
+          error: new Error("Tavily web search request timed out"),
+          message: "Web search failed via exa: Tavily web search request timed out",
+        },
+        {
+          name: "schema",
+          error: schemaError,
+          message: "Web search invalid response via exa",
+          absent: "sensitive response body",
+        },
+        {
+          name: "provider",
+          error: new Error("OpenCode Console connection changed"),
+          message: "Web search failed via exa: OpenCode Console connection changed",
+        },
+      ]
+      yield* Effect.forEach(
+        cases,
+        (item, index) =>
+          Effect.gen(function* () {
+            fixture.error = item.error
+            const error = yield* tools
+              .execute({
+                sessionID,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: `call-${item.name}-${index}`,
+                  name: "websearch",
+                  input: { query: "effect" },
+                },
+              })
+              .pipe(Effect.flip)
+            const sessionError = toSessionError(error)
+            expect(sessionError).toEqual({ type: "tool.execution", message: item.message })
+            if (item.absent) expect(sessionError.message).not.toContain(item.absent)
+            expect(error.metadata).toEqual({ provider: "exa" })
           }),
         { discard: true },
       )
