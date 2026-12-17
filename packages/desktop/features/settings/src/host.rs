@@ -336,6 +336,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // ── Servers ───────────────────────────────────────────────────────────────────────────────
 
+    /// Signed-in servers eligible for New navigation's Group by choices.
+    fn eligible_server_count(&self) -> usize;
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         vec![pages::servers::inventory::fallback_own()]
     }
@@ -418,7 +420,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     /// Invoked after persisted settings change so sibling windows can sync live (`opencode#67759`).
     fn on_settings_changed(&mut self) {}
     /// Opens the New navigation Row layout editor dialog (`settings-page.tsx:41-47`, `opencode#67795`).
-    fn open_navigation_layout_editor(&mut self, _tx: &mut Tx) {}
+    fn open_navigation_layout_editor(&mut self, _trigger: &'static str, _tx: &mut Tx) {}
     /// Whether this window is a dedicated popped-out Settings window (`platform.settingsWindow`).
     fn is_settings_window(&self) -> bool {
         false

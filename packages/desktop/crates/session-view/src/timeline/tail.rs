@@ -188,6 +188,7 @@ pub(super) fn tail_state<S: TimelineHost>(
 pub(super) struct Lane {
     pub state: TurnTailState,
     pub working: bool,
+    pub thought_row: bool,
     pub copy: bool,
     pub mask: Option<[bool; 3]>,
     pub words: &'static str,
@@ -195,16 +196,51 @@ pub(super) struct Lane {
     pub retry: Option<(String, String)>,
 }
 
-/// A grouped thought can acquire ink before the label dwell expires. The poll
-/// timer and the lane must agree on the first frame the row owns that ink.
+/// Whether `turns::fold_turn` projects a trailing live `Block::Thought` under `Placement::Separate`:
+/// either a nonblank trailing reasoning part, or a blank/uncompleted one that is literally the final
+/// part of the active uncompleted, unhalted assistant step (a blank reasoning followed by an empty
+/// text part or hidden/stopped-empty tool is skipped by `turns::fold_turn`).
+fn separate_thought_row(messages: &[Message], detail: &crate::detail::Detail, executing: bool) -> bool {
+    use opencode_kit::model::{NoticeKind, Part};
+    if crate::working::walk_trailing_thoughts(messages, detail, executing, |_, _, body, _| body.is_blank()) {
+        return true;
+    }
+    for m in messages.iter().rev() {
+        match m {
+            Message::Assistant(a) => {
+                return !crate::turns::step_halted(a)
+                    && a.completed.is_none()
+                    && matches!(
+                        a.parts.last(),
+                        Some(Part::Reasoning { text, completed, .. }) if completed.is_none() || text.is_blank()
+                    );
+            }
+            Message::Notice(n)
+                if n.kind != NoticeKind::Idle
+                    && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden
+                        || super::echoes_user_shell(n, messages)) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether a projected trailing live `Block::Thought` owns the status slot for `t`. A grouped
+/// thought can acquire ink before the label dwell expires; the poll timer and the lane must agree
+/// on the first frame the row actually exists.
 pub(crate) fn thought_row<S: TimelineHost>(s: &S, t: &Transcript, busy: bool, activity: Option<LiveActivity>) -> bool {
     let session = t.session.as_str();
+    if !busy || s.working_label_for(session).is_some() || s.session_revert(session).is_some() {
+        return false;
+    }
     let settings = s.timeline_detail();
     match settings.placement(crate::detail::Category::Thinking) {
-        crate::detail::Placement::Separate => activity == Some(LiveActivity::Thinking),
-        crate::detail::Placement::Grouped if busy && s.working_label_for(session).is_none()
-            && s.session_revert(session).is_none()
-            && !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
+        crate::detail::Placement::Separate => {
+            activity == Some(LiveActivity::Thinking)
+                && separate_thought_row(&t.messages, &settings, s.is_session_executing(session))
+        }
+        crate::detail::Placement::Grouped
+            if !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
         {
             crate::working::walk_trailing_thoughts(&t.messages, &settings, s.is_session_executing(session), |_, _, body, _| body.is_blank())
         }
@@ -246,7 +282,7 @@ pub(super) fn lane_state<S: TimelineHost>(
         f.footer.show(tk, copy, now, quiet);
         f.visible_mask(tk)
     });
-    Lane { state, working, copy, mask, words, heading, retry }
+    Lane { state, working, thought_row, copy, mask, words, heading, retry }
 }
 
 /// A nonblank trailing thought owns a measured Thought row, even when grouped.
@@ -279,7 +315,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let interrupted = state.state == TurnTailState::Interrupted;
     let fades = state.mask.map(|_| &s.working_state().fades);
     let landing = fades.is_some_and(|f| row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)));
-    let tail_fold = if landing && reply.is_none()
+    let tail_fold = if !state.thought_row && landing && reply.is_none()
         && (detail.prompt_lead != super::rhythm::PromptLead::None || detail.tail >= super::rhythm::L - crate::working::LANE_TEXT_TOP - 0.5)
         && s.smooth_timeline() && !s.reduced_motion()
     {
@@ -306,7 +342,10 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let tracks = fades.filter(|f| live_tracks(s, session, f, live, landing));
     let sources = reply.filter(|_| !interrupted).and_then(|i| sources_of(s, t, i));
     let (y, height) = geometry(t, reply, sources.is_some(), interrupted, detail.tail);
-    let lane_h = if reply.is_none() && !interrupted && !drawn && hint_absent { 0.0 } else { height };
+    // Collapse layout height as soon as a live thought row takes over so `TurnTail` shrinks on the
+    // same frame the incoming `th-` row grows instead of holding `height` during the `Working` exit
+    // fade; `drawn` still keeps `status_pair` mounted until the fade settles.
+    let lane_h = if reply.is_none() && !interrupted && (!drawn || state.thought_row) && hint_absent { 0.0 } else { height };
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     let footer = settled::footer(s, p, t, reply, sources.as_ref(), interrupted, state.copy, true, tracks, state.mask, y);
     let lane = el().w_full().h(lane_h).frame_motion(INSTANT).opacity_motion(INSTANT)

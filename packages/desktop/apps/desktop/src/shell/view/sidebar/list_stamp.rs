@@ -14,6 +14,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use opencode_kit::model::Pending;
 use rune::Tracked;
 
+use crate::shell::navigation::source::session_activity;
 use crate::App;
 
 const CACHE_CAP: usize = 16;
@@ -45,6 +46,10 @@ fn age_bucket(now_min: i64, ts: i64) -> i64 {
 struct CacheKey {
     structural: (u64, u64),
     recent_page: (u64, u64),
+    nav_enabled: bool,
+    sidebar_inbox: (u64, u64),
+    prefs_gen: u64,
+    unread_gen: u64,
     now_min: i64,
     include_subagents: bool,
     other_servers_hash: Option<u64>,
@@ -58,6 +63,7 @@ struct CacheKey {
 #[derive(Default)]
 struct ParkedNavBounds {
     stamp: u64,
+    enabled: bool,
     include_subagents: bool,
     archives_len: usize,
     activity: Vec<i64>,
@@ -86,12 +92,14 @@ fn ensure_sorted(order: &mut [usize], cmp: impl Fn(usize, usize) -> Ordering) {
 
 fn refresh_parked_nav_bounds(
     s: &App,
+    enabled: bool,
     include_subagents: bool,
     parked_stamp: u64,
     archives_len: usize,
     out: &mut ParkedNavBounds,
 ) {
     out.stamp = parked_stamp;
+    out.enabled = enabled;
     out.include_subagents = include_subagents;
     out.archives_len = archives_len;
     out.activity.clear();
@@ -110,13 +118,13 @@ fn refresh_parked_nav_bounds(
             link.with_nav_data(|_, sessions, recent_page, running, requests, pending, inboxes, _| {
                 for info in sessions {
                     if include_subagents || info.parent.is_none() {
-                        out.activity.push(recent_page.time(info));
+                        out.activity.push(session_activity(recent_page, info, enabled));
                     }
                 }
                 if let Some(arch) = archives.get(key) {
                     for info in &arch.list {
                         if include_subagents || info.parent.is_none() {
-                            out.activity.push(recent_page.time(info));
+                            out.activity.push(session_activity(recent_page, info, enabled));
                         }
                     }
                 }
@@ -126,7 +134,12 @@ fn refresh_parked_nav_bounds(
                         let Some(info) = cur else {
                             break;
                         };
-                        dest.push(info.updated);
+                        let stamp = if enabled {
+                            crate::inbox_model::working_since(info).unwrap_or(info.updated)
+                        } else {
+                            info.updated
+                        };
+                        dest.push(stamp);
                         let Some(parent) = info.parent.as_deref() else {
                             break;
                         };
@@ -168,6 +181,7 @@ fn hash_updated_order(
     s: &App,
     ids: impl Iterator<Item = impl AsRef<str>>,
     remote_bounds: &[i64],
+    enabled: bool,
     h: &mut DefaultHasher,
 ) {
     let mut rows: Vec<(i64, &str)> = Vec::new();
@@ -177,7 +191,12 @@ fn hash_updated_order(
             if let Some(info) = s.session_untracked(target) {
                 let id = info.id.as_str();
                 if !rows.iter().any(|(_, existing)| *existing == id) {
-                    rows.push((info.updated, id));
+                    let stamp = if enabled {
+                        crate::inbox_model::working_since(info).unwrap_or(info.updated)
+                    } else {
+                        info.updated
+                    };
+                    rows.push((stamp, id));
                 }
             }
         }
@@ -211,8 +230,17 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         None => s.now_ms.div_euclid(60_000) * 60_000,
     };
     let settings = Tracked::untracked(&s.settings);
-    let include_subagents = settings.new_navigation.subagents;
+    let enabled = settings.new_navigation.enabled;
+    let include_subagents = settings.new_navigation.effective_subagents();
     let inbox_state = s.sidebar_inbox.state_untracked();
+    let inbox_tracked = s.sidebar_inbox.state_tracked();
+    let sidebar_inbox = if enabled {
+        (Tracked::id(inbox_tracked), Tracked::version(inbox_tracked))
+    } else {
+        (0, 0)
+    };
+    let prefs_gen = if enabled { crate::session_menu::preferences::current_generation() } else { 0 };
+    let unread_gen = if enabled { crate::session_menu::unread::current_generation() } else { 0 };
     let parked_nav_stamp = s.checkout.parked_nav_stamp(s);
     let archives_len: usize = inbox_state.archives.values().map(|a| a.list.len()).sum();
     let servers_digest = crate::servers::runtime::servers_semantic_digest();
@@ -224,6 +252,10 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
     let key = CacheKey {
         structural,
         recent_page: recent_page_ver,
+        nav_enabled: enabled,
+        sidebar_inbox,
+        prefs_gen,
+        unread_gen,
         now_min,
         include_subagents,
         other_servers_hash,
@@ -276,16 +308,18 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         }
         ensure_sorted(&mut cache.order, |a, b| {
             let (sa, sb) = (&sessions[a], &sessions[b]);
-            recent_page.time(sb)
-                .cmp(&recent_page.time(sa))
+            session_activity(recent_page, sb, enabled)
+                .cmp(&session_activity(recent_page, sa, enabled))
                 .then_with(|| sa.id.as_str().cmp(sb.id.as_str()))
         });
         if cache.parked_bounds.stamp != parked_nav_stamp
+            || cache.parked_bounds.enabled != enabled
             || cache.parked_bounds.include_subagents != include_subagents
             || cache.parked_bounds.archives_len != archives_len
         {
             refresh_parked_nav_bounds(
                 s,
+                enabled,
                 include_subagents,
                 parked_nav_stamp,
                 archives_len,
@@ -294,12 +328,23 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         }
 
         let mut h = DefaultHasher::new();
-        (lineage, include_subagents, other_servers_hash, cache.order.len(), key.working_jobs).hash(&mut h);
+        (
+            lineage,
+            include_subagents,
+            enabled,
+            key.sidebar_inbox,
+            key.prefs_gen,
+            key.unread_gen,
+            other_servers_hash,
+            cache.order.len(),
+            key.working_jobs,
+        )
+            .hash(&mut h);
 
         let mut prev_ts: Option<i64> = None;
         for &row_idx in &cache.order {
             let i = &sessions[row_idx];
-            let ts = recent_page.time(i);
+            let ts = session_activity(recent_page, i, enabled);
             let tied_with_prev = prev_ts == Some(ts);
             prev_ts = Some(ts);
             let age = age_bucket(now_min, ts);
@@ -347,7 +392,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
                         .filter(|p| matches!(p, Pending::Permission { .. }))
                         .map(|p| p.session()),
                 );
-            hash_updated_order(s, working_iter, &cache.parked_bounds.working_updated, &mut h);
+            hash_updated_order(s, working_iter, &cache.parked_bounds.working_updated, enabled, &mut h);
             let requests = Tracked::untracked(&s.requests);
             if requests.len() > 1
                 || (!requests.is_empty() && !cache.parked_bounds.request_updated.is_empty())
@@ -356,6 +401,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
                     s,
                     requests.iter().map(|(sid, _)| sid),
                     &cache.parked_bounds.request_updated,
+                    enabled,
                     &mut h,
                 );
             }
@@ -363,10 +409,15 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         let requests = Tracked::untracked(&s.requests);
         if !requests.is_empty() {
             let mut req_sum = 0u64;
-            for (sid, _) in requests {
+            for (sid, rid) in requests {
                 let mut rh = DefaultHasher::new();
                 let proj = s.session_untracked(sid).map(|i| i.project.as_str());
-                (sid.as_str(), proj).hash(&mut rh);
+                if enabled {
+                    let asked = s.sidebar_inbox.state_untracked().asked.get(rid.as_str()).copied();
+                    (sid.as_str(), rid.as_str(), asked, proj).hash(&mut rh);
+                } else {
+                    (sid.as_str(), proj).hash(&mut rh);
+                }
                 req_sum = req_sum.wrapping_add(rh.finish());
             }
             req_sum.hash(&mut h);

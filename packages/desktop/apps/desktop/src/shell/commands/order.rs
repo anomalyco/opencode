@@ -82,6 +82,7 @@ pub const NEXT_TAB: u16 = 370;
 pub const PREVIOUS_TAB: u16 = 380;
 pub const PREVIOUS_UNREAD: u16 = 390;
 pub const NEXT_UNREAD: u16 = 400;
+pub const NEXT_ATTENTION: u16 = 405;
 pub const CLOSE_TAB: u16 = 410;
 pub const CLOSE_SESSION_TAB: u16 = 420;
 pub const REOPEN_TAB: u16 = 430;

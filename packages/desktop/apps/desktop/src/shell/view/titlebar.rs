@@ -142,8 +142,12 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
     // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;
     // reject negative widths, and keep width 0 as `Some(0.0)` so tabs shrink instead of jumping to full width.
-    // A divider takes its point and one more gap of the row.
-    let fits = full_strip_w(visible_indices.len()) + sections.breaks.len() as f32 * 7.0;
+    let breaks = if s.settings.new_navigation.enabled {
+        sections.breaks.horizontal_space()
+    } else {
+        sections.breaks.len() as f32 * 7.0
+    };
+    let fits = full_strip_w(visible_indices.len()) + breaks;
     let viewport = cx.layout_with(STRIP, move |r| {
         let w = r[2];
         (w.is_finite() && w >= 0.0 && w < fits).then(|| if w >= STRIP_BUCKET_PT { (w / STRIP_BUCKET_PT).floor() * STRIP_BUCKET_PT } else { 0.0 })

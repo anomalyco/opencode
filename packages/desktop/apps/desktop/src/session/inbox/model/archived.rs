@@ -106,7 +106,7 @@ pub(super) fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     false
 }
 
-pub(super) fn needs_archived(s: &App) -> bool { s.settings.new_navigation.archived }
+pub(super) fn needs_archived(s: &App) -> bool { s.settings.new_navigation.effective_archived() }
 
 pub(crate) fn reset_archived(s: &mut App) {
     let here = crate::servers::runtime::active(s).clone();

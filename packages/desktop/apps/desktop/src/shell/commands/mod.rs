@@ -351,6 +351,16 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         .bind_id(Bind::UnseenNext.id()),
     );
     b.add_command(
+        CommandEntry::<App>::from_key(
+            "session.next.attention",
+            opencode_i18n::key!("command.session.next.attention"),
+            order::NEXT_ATTENTION,
+            |s, tx| s.select_next_attention(tx),
+        )
+        .bind_id(Bind::NextAttention.id())
+        .when(|s| s.settings.new_navigation.enabled),
+    );
+    b.add_command(
         CommandEntry::<App>::from_key("close-tab", opencode_i18n::key!("command.tab.close"), order::CLOSE_TAB, |s, tx| {
             s.close_tab_key(tx);
         })
