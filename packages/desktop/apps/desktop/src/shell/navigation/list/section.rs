@@ -149,12 +149,14 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             HiddenMark::Unread => el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent),
             HiddenMark::Working => session_view::style::activity_ring_sized(p, 12.0),
         });
-        let title_el = text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate();
+        // Classic Electron sidebar headings (SectionHeader / GroupHeader) are medium weight in text-muted.
+        let title_el = text(label.clone()).font(SECTION_HEAD).color(p.muted).shrink().min_w(0.0).truncate();
         // No chevron: a collapsed section shows how many sessions it holds, centred in a 24 pt box
         // so it lines up under the Sessions bar's options button.
         let collapsed_count = (sec.collapsible && sec.collapsed).then(|| {
             el().key("count").w(24.0).center().child(
-                text((sec.hidden_sessions.len() + sec.rows.len()).to_string()).font(SECTION_HEAD).color(p.faint),
+                // Classic group counts render in text-faint with normal weight (GroupHeader count).
+                text((sec.hidden_sessions.len() + sec.rows.len()).to_string()).font(crate::view::UI).color(p.faint),
             )
         });
         let title_el = if has_leading { title_el.ml(4.0) } else { title_el };

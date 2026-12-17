@@ -9,7 +9,7 @@ use rune_theme_opencode::icons as ic;
 
 use super::super::view_model::{NavServer, NavSession, SessionRow, Status};
 use crate::App;
-use crate::view::{UI, UI_MED};
+use crate::view::UI_MED;
 
 pub(super) const SUB_META: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 
@@ -135,7 +135,7 @@ impl LayoutCtx<'_> {
         let info = &sr.session;
         match item {
             RowItem::Title => out.push(
-                text(self.title.to_owned()).font(if sr.selected { UI_MED } else { UI }).color(if self.highlighted && !sr.archived { p.text } else { p.faint })
+                text(self.title.to_owned()).font(UI_MED).color(if self.highlighted && !sr.archived { p.text } else { p.faint })
                     .grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto),
             ),
             RowItem::Time => {
