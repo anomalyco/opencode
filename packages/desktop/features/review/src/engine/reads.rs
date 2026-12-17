@@ -78,14 +78,10 @@ pub fn note_branch_updated(host: &mut dyn ReviewHost, directory: &str, branch: O
     }
 }
 
-/// Refreshes `sid` when the Review panel opens or reopens: already-loaded diffs stay painted
-/// immediately while a background refresh runs (`packages/gui-plugins/src/review/model.ts:427-443`,
-/// `machine.ts:116-117, 228`).
+/// Ensures `sid`'s full diffs are loaded when the Review panel opens or reopens: already-loaded
+/// diffs at the current revision stay intact without forcing a reload, while background events
+/// (`note_event`, `note_branch_updated`) advance `revision` whenever invalidation is needed.
 pub fn refresh_on_open(host: &mut dyn ReviewHost, sid: &str) {
-    let rev = host.review().revision;
-    if host.review().sessions.get(sid).is_some_and(|sr| sr.satisfies_read(sr.mode, rev, ReviewFetchScope::Full)) {
-        host.review_mut().revision += 1;
-    }
     ensure_session(host, sid);
 }
 

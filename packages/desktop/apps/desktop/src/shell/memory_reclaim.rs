@@ -382,8 +382,48 @@ pub(crate) fn on_review_closed(s: &mut App, session_id: &str, tx: &mut rune::Tx)
     on_heavy_view_closed(s, tx);
 }
 
-/// Event-driven cold trim when hiding a side/bottom panel or switching tabs unmounts an actually
-/// visible Files, Code View, or Review surface.
+fn mounted_pane_selected_surfaces(s: &App) -> (bool, bool) {
+    use crate::panels::{SIDE, SessionPane, SessionTabs};
+    if s.narrow() || s.settings_open() {
+        return (false, false);
+    }
+    let Some(reg) = s.resolve_side_region() else {
+        return (false, false);
+    };
+    let sid = reg.session_id.as_str();
+    let side_mounted = s.side_mounted();
+    let empty = SessionTabs::default();
+    let stored = s
+        .kernel
+        .slots
+        .try_untracked(&SIDE)
+        .and_then(|side| side.sessions.get(sid))
+        .map_or(&empty, |st| &st.tab_state.tabs);
+    let mut files_selected = false;
+    let mut review_selected = false;
+    for pane in [SessionPane::Side, SessionPane::Split, SessionPane::Bottom] {
+        let mounted = if pane == SessionPane::Bottom {
+            reg.strip.iter().any(|e| e.pane == SessionPane::Bottom && !e.tab.hidden)
+        } else {
+            side_mounted
+        };
+        if !mounted {
+            continue;
+        }
+        if let Some(key) = reg.pane_active(pane, stored)
+            && s.shown_new_tab(sid, pane, Some(&key)).is_none()
+        {
+            files_selected |= key.starts_with("file:");
+            review_selected |= key == crate::review::REVIEW_KEY;
+        }
+    }
+    (files_selected, review_selected)
+}
+
+/// Event-driven cold trim when a previously visible Files, Code View, or Review surface is no
+/// longer the selected tab of a mounted pane on the routed session (e.g. switching to another tab).
+/// Toggling a mounted pane shut defers reclaim to the 30 s cooling window via
+/// `trim::note_review_visibility`.
 pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
     let (files_vis, review_vis) = (s.files_visible(), s.review_surface_visible());
     let prev = s
@@ -410,9 +450,19 @@ pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
                 .is_some_and(crate::review::ReviewPane::has_heavy_diffs),
         )
     };
+    let files_hid = !files_vis && prev_files;
+    let review_hid = !review_vis && prev_review;
     trim::note_review_visibility(s, review_vis);
-    if (!files_vis && prev_files) || (!review_vis && prev_review) {
-        reclaim_after_view_close(s, tx, files_vis, review_vis);
+    if files_hid || review_hid {
+        let (files_selected, review_selected) = mounted_pane_selected_surfaces(s);
+        if (files_hid && !files_selected) || (review_hid && !review_selected) {
+            reclaim_after_view_close(
+                s,
+                tx,
+                files_vis || files_selected,
+                review_vis || review_selected,
+            );
+        }
     }
 }
 

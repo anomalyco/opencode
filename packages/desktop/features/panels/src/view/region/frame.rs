@@ -9,16 +9,15 @@ use rune::{Anim, Curve, Easing, El, col, el};
 use super::super::{SIDE_SPRING, toggle_in_strip};
 use super::slot::SLOT_EPS;
 use super::{side_needs_bucket_commits, visible_side_panes};
-use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
 use crate::resize::SlotPhase;
 use crate::state::flight::PaneFlight;
 use crate::state::{
-    CloseTabGuardEvent, ResolvedEntry, ResolvedRegion, SPLIT_DEFAULT_RATIO,
-    peek_resolved_side_region, resolve_side_region, side_open,
+    CloseTabGuardEvent, ResolvedEntry, ResolvedRegion, resolve_side_region, side_open,
 };
+use crate::{SessionPane, SessionTabs};
 use crate::width::{side_slot_width, side_width, split_ratio};
 
 /// Desktop's `panelOpacity` (`panel-motion.ts`): a side card's contents fade only across the
@@ -204,74 +203,6 @@ pub(super) fn wrap_side_body_inner(inner: El) -> El {
     col().w_full().grow(1.0).min_h(0.0).child(inner)
 }
 
-#[inline(never)]
-pub(super) fn prepare_closing_side_body(
-    host: &dyn PanelsHost,
-    p: &Pal,
-    w: f32,
-    scale: f32,
-) -> (Option<Rc<ResolvedRegion>>, u64) {
-    // Closing flight (`CLOSE_FADE`): validate the cached `ResolvedRegion` against the
-    // active pane's session so rapid tab switches never mix outgoing panel content into
-    // an incoming session, while freezing same-session closes via `rune::memo` with
-    // zero tracked route reads inside `"side-body-{view_session}"`.
-    let active_sid = host.active_session_id();
-    let panel_sid = host.panel_session_id();
-    let reg = peek_resolved_side_region(host.side()).filter(|r| {
-        panel_sid == Some(r.session_id.as_str()) && active_sid == Some(r.view_session.as_str())
-    });
-    let mut h = DefaultHasher::new();
-    (
-        false,
-        (p.theme, p.generation, p.dark),
-        (w.to_bits(), scale.to_bits()),
-    )
-        .hash(&mut h);
-    if let Some(r) = reg.as_ref() {
-        (
-            r.session_id.as_str(),
-            r.view_session.as_str(),
-            r.active.as_deref(),
-            r.entries.len(),
-            Rc::as_ptr(r) as usize,
-        )
-            .hash(&mut h);
-    }
-    (reg, h.finish())
-}
-
-pub(super) struct ClosingBodyParams<'a> {
-    pub col_h: f32,
-    pub ratio: f32,
-    pub panes: &'static [SessionPane],
-    pub held: (Option<&'a ResolvedEntry>, Option<&'a ResolvedEntry>),
-}
-
-#[inline(never)]
-pub(super) fn closing_side_body_params<'a>(
-    host: &'a dyn PanelsHost,
-    reg: &ResolvedRegion,
-) -> ClosingBodyParams<'a> {
-    let side = host.side();
-    let col_h = side.col_drag_h.get().unwrap_or_else(|| 720.0 / host.zoom());
-    let ratio = side
-        .sessions
-        .get(&reg.session_id)
-        .and_then(|st| st.split_ratio)
-        .unwrap_or(SPLIT_DEFAULT_RATIO);
-    let panes = visible_side_panes(host, reg);
-    let held = (
-        closing_side_entry(host, reg, SessionPane::Side),
-        closing_side_entry(host, reg, SessionPane::Split),
-    );
-    ClosingBodyParams {
-        col_h,
-        ratio,
-        panes,
-        held,
-    }
-}
-
 pub(super) struct OpenSideBodyPrep<'a> {
     pub reg: Option<Rc<ResolvedRegion>>,
     pub panes: &'static [SessionPane],
@@ -349,7 +280,9 @@ pub(super) fn prepare_open_side_body<'a>(
     } else {
         let exact = measured.unwrap_or(720.0 / host.zoom());
         side.col_drag_h.set(Some(exact));
-        if let Some(m) = measured {
+        if prep.col_open
+            && let Some(m) = measured
+        {
             side.col_base_h.set(Some(m + bottom_reserve));
         }
         (
@@ -406,7 +339,21 @@ pub(super) fn prepare_open_side_body<'a>(
         }
         None => (&[][..], (None, None), None, None, None, 0u64),
     };
-    let pane_visible = prep.col_open || host.stage_active();
+    let active_follows_open = reg.as_deref().is_some_and(|r| {
+        let empty_tabs = SessionTabs::default();
+        let stored = side.sessions.get(&r.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+        panes.iter().any(|&pane| {
+            let pane_held = if pane == SessionPane::Split { held.1 } else { held.0 };
+            let selected =
+                pane_held.or_else(|| r.pane_active(pane, stored).and_then(|k| r.entry(&k)));
+            selected.is_some_and(|e| e.plugin != "review" && e.plugin != "file")
+        })
+    });
+    let pane_visible = if active_follows_open {
+        prep.col_open || host.stage_active()
+    } else {
+        true
+    };
     let bottom_corners = side_bottom_corners(panes, pose_target);
     let mut h = DefaultHasher::new();
     (
@@ -419,7 +366,7 @@ pub(super) fn prepare_open_side_body<'a>(
             rune_kit::mermaid::web_ready_generation(),
         ),
         (
-            prep.col_open,
+            pane_visible,
             prep.in_strip,
             compact_bar,
             prep.resizing_w,
