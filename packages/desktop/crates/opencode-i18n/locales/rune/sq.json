@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Procesi i serverit u ndërpre papritur",
   "rune.sidecar.startTimedOut": "Skadoi koha e pritjes për nisjen e shërbimit në sfond",
   "rune.sidecar.competing": "Një tjetër instancë e OpenCode mund të jetë duke konkurruar për shërbimin lokal në sfond.",
-  "rune.sidecar.retrying": "Po riprovohet nisja e shërbimit lokal në sfond (përpjekja #{{attempt}}). Një tjetër instancë e OpenCode mund të jetë duke e zëvendësuar."
+  "rune.sidecar.retrying": "Po riprovohet nisja e shërbimit lokal në sfond (përpjekja #{{attempt}}). Një tjetër instancë e OpenCode mund të jetë duke e zëvendësuar.",
+  "rune.settings.shortcuts.recordKeys": "Regjistro tastet",
+  "rune.settings.shortcuts.stopRecording": "Ndalo regjistrimin"
 }

@@ -714,5 +714,7 @@
   "rune.web.needsJspi": "Atualize seu navegador para usar o OpenCode: Chrome ou Edge 137, Firefox 153, Safari 27 ou mais recente. No iPhone e no iPad, todo navegador precisa do iOS 27.",
   "rune.web.signOut": "Sair",
   "session.markRead": "Marcar como lida",
-  "session.markUnread": "Marcar como não lida"
+  "session.markUnread": "Marcar como não lida",
+  "rune.settings.shortcuts.recordKeys": "Gravar teclas",
+  "rune.settings.shortcuts.stopRecording": "Parar gravação"
 }

@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "El procés del servidor ha finalitzat inesperadament",
   "rune.sidecar.startTimedOut": "S'ha esgotat el temps d'espera per iniciar el servei en segon pla",
   "rune.sidecar.competing": "És possible que una altra instància d'OpenCode estigui competint pel servei local en segon pla.",
-  "rune.sidecar.retrying": "S'està tornant a intentar iniciar el servei local en segon pla (intent #{{attempt}}). És possible que una altra instància d'OpenCode l'estigui substituint."
+  "rune.sidecar.retrying": "S'està tornant a intentar iniciar el servei local en segon pla (intent #{{attempt}}). És possible que una altra instància d'OpenCode l'estigui substituint.",
+  "rune.settings.shortcuts.recordKeys": "Enregistra tecles",
+  "rune.settings.shortcuts.stopRecording": "Atura l'enregistrament"
 }

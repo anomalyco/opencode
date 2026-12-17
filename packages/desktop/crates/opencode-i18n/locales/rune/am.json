@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "የአገልጋይ ሂደት ባልተጠበቀ ሁኔታ ተቋርጧል",
   "rune.sidecar.startTimedOut": "የጀርባ አገልግሎቱ እስኪጀምር ሲጠበቅ ጊዜው አልፏል",
   "rune.sidecar.competing": "ሌላ የOpenCode ቅጂ ለአካባቢያዊ የጀርባ አገልግሎት እየተሻማ ሊሆን ይችላል።",
-  "rune.sidecar.retrying": "አካባቢያዊ የጀርባ አገልግሎትን ማስጀመር እንደገና በመሞከር ላይ (ሙከራ #{{attempt}})። ሌላ የOpenCode ቅጂ እየተካው ሊሆን ይችላል።"
+  "rune.sidecar.retrying": "አካባቢያዊ የጀርባ አገልግሎትን ማስጀመር እንደገና በመሞከር ላይ (ሙከራ #{{attempt}})። ሌላ የOpenCode ቅጂ እየተካው ሊሆን ይችላል።",
+  "rune.settings.shortcuts.recordKeys": "ቁልፎችን ይቅረጹ",
+  "rune.settings.shortcuts.stopRecording": "መቅረጽ አቁም"
 }

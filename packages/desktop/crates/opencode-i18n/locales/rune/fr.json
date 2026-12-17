@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Le processus du serveur s’est arrêté de manière inattendue",
   "rune.sidecar.startTimedOut": "Délai d’attente dépassé lors du démarrage du service en arrière-plan",
   "rune.sidecar.competing": "Une autre instance d’OpenCode est peut-être en conflit pour le service local en arrière-plan.",
-  "rune.sidecar.retrying": "Nouvelle tentative de démarrage du service local en arrière-plan (tentative n° {{attempt}}). Une autre instance d’OpenCode est peut-être en train de le remplacer."
+  "rune.sidecar.retrying": "Nouvelle tentative de démarrage du service local en arrière-plan (tentative n° {{attempt}}). Une autre instance d’OpenCode est peut-être en train de le remplacer.",
+  "rune.settings.shortcuts.recordKeys": "Enregistrer des touches",
+  "rune.settings.shortcuts.stopRecording": "Arrêter l'enregistrement"
 }
