@@ -1,7 +1,7 @@
 //! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`], [`crate::model::ReasoningText`], and [`crate::model::ProseText`] fields.
 //!
 //! Settled strings (`>= 512 B` by default, or caller threshold via `from_str_min_len`) that shrink below `7/8` of their raw length are compressed once
-//! (`zstd -1` on native via thread-local contexts, `flate2` fast deflate on `wasm32`, matching
+//! (`zstd -1` on native via thread-local contexts, `rune-deflate` fast deflate on `wasm32`, matching
 //! [`crate::model::cold_chunks`]) while keeping O(1) `raw_len` reads without decompression.
 //! Unsettled/streaming calls stay `Plain`, so `session.tool.progress` never recompresses per
 //! delta; strings that miss the `7/8` ratio are marked `Incompressible` so subsequent
@@ -102,10 +102,7 @@ fn compress_if_smaller_min(bytes: &[u8], min_bytes: usize) -> Option<Vec<u8>> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        use std::io::Write as _;
-        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        enc.write_all(bytes).ok()?;
-        let compressed = enc.finish().ok()?;
+        let compressed = rune_deflate::compress_raw(bytes, 1);
         (compressed.len() < max_compressed).then_some(compressed)
     }
 }
@@ -125,12 +122,7 @@ fn decompress_to_string(data: &[u8], raw_len: usize) -> Option<String> {
 
 #[cfg(target_arch = "wasm32")]
 fn decompress_to_string(data: &[u8], raw_len: usize) -> Option<String> {
-    use std::io::Read as _;
-    let mut out = Vec::with_capacity(raw_len);
-    flate2::read::DeflateDecoder::new(data)
-        .take((raw_len as u64).saturating_add(1))
-        .read_to_end(&mut out)
-        .ok()?;
+    let out = rune_deflate::decompress_raw_limit(data, raw_len).ok()?;
     if out.len() != raw_len {
         return None;
     }
@@ -163,12 +155,27 @@ fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
 
 #[cfg(target_arch = "wasm32")]
 fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
-    use std::io::Read as _;
+    // Stream only the leading raw RFC 1951 DEFLATE bytes without inflating multi-MB payloads or
+    // enabling `rune-deflate/std`: feed a standard 32 KiB-window RFC 1950 header and stop once
+    // `max_bytes` are written. Callers invoke this only when `max_bytes < raw_len`, before the
+    // final-block Adler-32 trailer is reached.
+    let mut inf = rune_deflate::ZlibInflater::new();
+    inf.decompress(&[0x78, 0x01], &mut []).ok()?;
     let mut out = Vec::with_capacity(max_bytes.min(8192));
-    flate2::read::DeflateDecoder::new(data)
-        .take(max_bytes as u64)
-        .read_to_end(&mut out)
-        .ok()?;
+    let mut buf = [0u8; 4096];
+    let mut pos = 0;
+    while out.len() < max_bytes {
+        let want = (max_bytes - out.len()).min(buf.len());
+        let p = inf.decompress(&data[pos..], &mut buf[..want]).ok()?;
+        pos += p.consumed;
+        out.extend_from_slice(&buf[..p.written]);
+        if p.done || (p.written == 0 && p.consumed == 0) {
+            break;
+        }
+    }
+    if out.len() < max_bytes {
+        return None;
+    }
     utf8_prefix(out)
 }
 
