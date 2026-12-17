@@ -281,7 +281,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(settings_btn.on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)));
 
     let bar = row().key("nav-sessions-bar").w_full().h(28.0).mt(10.0).mb(4.0).px(8.0).center_y().justify_between();
-    let bar = bar.child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint)).child(customize::button(s, p));
+    let bar = bar.child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint)).children(opencode_feature_settings::new_navigation::options_available().then(|| customize::button(s, p)));
 
     let shelf_idx = settings.running_at_bottom.then_some(list_view.shelf_idx).flatten();
     let (lines, version) = if settings.running_at_bottom {

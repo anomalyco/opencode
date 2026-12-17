@@ -6,6 +6,13 @@ use serde_json::{Value, json};
 use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
 
+/// Whether this build shows the sidebar's options menu (local, dev and PR builds). Elsewhere the
+/// sidebar is always its plain list: pinned sessions, then the rest newest first.
+pub fn options_available() -> bool {
+    let channel = crate::build_channel();
+    matches!(channel, "local" | "dev") || channel.starts_with("pr-")
+}
+
 named_enum! {
     NavMode {
         Tabs => "tabs", "navigation.setting.mode.tabs",
@@ -116,8 +123,8 @@ impl Default for NavigationSettings {
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
             row_layout: None,
-            show_project: true,
-            show_server: true,
+            show_project: false,
+            show_server: false,
             row_actions: vec![RowAction::Pin],
             subagents: false,
             archived: false,
@@ -130,6 +137,20 @@ impl Default for NavigationSettings {
 impl NavigationSettings {
     /// Rows are always compact for now; the project and server second line replaces the
     /// Detailed and Custom layouts.
+    /// The plain sidebar: no grouping, no second line, no subagents, archived or bottom shelf.
+    /// Builds without the options menu always use it, whatever an earlier build saved.
+    fn plain(self) -> Self {
+        Self {
+            group_by: GroupBy::None,
+            show_project: false,
+            show_server: false,
+            subagents: false,
+            archived: false,
+            running_at_bottom: false,
+            ..self
+        }
+    }
+
     pub fn shown_layout(&self) -> Option<RowLayout> {
         None
     }
@@ -173,7 +194,7 @@ impl NavigationSettings {
             .as_array()
             .map(|a| normalize_row_actions(&a.iter().filter_map(|x| RowAction::parse(x.as_str()?)).collect::<Vec<_>>()))
             .unwrap_or(d.row_actions);
-        Self {
+        let parsed = Self {
             mode: NavMode::parse(v["mode"].as_str()),
             tab_position: TabPosition::parse(v["tabPosition"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
@@ -186,6 +207,7 @@ impl NavigationSettings {
             archived: v["archived"].as_bool().unwrap_or(d.archived),
             running_at_bottom: v["runningAtBottom"].as_bool().unwrap_or(d.running_at_bottom),
             auto_archive: AutoArchive::parse(v["autoArchive"].as_str()),
-        }
+        };
+        if options_available() { parsed } else { parsed.plain() }
     }
 }
