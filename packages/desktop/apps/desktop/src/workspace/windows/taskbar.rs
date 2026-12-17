@@ -199,7 +199,7 @@ mod native {
                     busy_roots.insert(self.root_of(&job.session_id));
                 }
                 for (id, inbox) in Tracked::untracked(&self.inboxes) {
-                    if !inbox.items.is_empty() || inbox.compaction.is_some() {
+                    if crate::stop::resuming(inbox) {
                         busy_roots.insert(self.root_of(id));
                     }
                 }

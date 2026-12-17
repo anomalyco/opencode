@@ -279,7 +279,7 @@ fn collect_server<'a>(
         }
     }
     for (iid, inbox) in snap.inboxes {
-        if !inbox.items.is_empty() || inbox.compaction.is_some() {
+        if crate::stop::resuming(inbox) {
             busy_ids.insert(iid.as_str());
             busy_ids.insert(index.root_of(iid));
         }

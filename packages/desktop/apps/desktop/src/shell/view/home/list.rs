@@ -166,7 +166,7 @@ impl App {
 
     /// Roots with something working in their family.
     fn busy_roots(&self) -> HashSet<&str> {
-        let inboxes = self.inboxes.iter().filter(|(_, i)| !i.items.is_empty() || i.compaction.is_some()).map(|(id, _)| id);
+        let inboxes = self.inboxes.iter().filter(|(_, i)| crate::stop::resuming(i)).map(|(id, _)| id);
         self.running.iter().chain(inboxes).map(|id| self.root_of(id)).collect()
     }
 

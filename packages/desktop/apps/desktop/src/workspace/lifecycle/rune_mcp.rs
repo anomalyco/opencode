@@ -266,7 +266,7 @@ impl RuneMcpHost for App {
                     roots.insert(App::root_of(self, id));
                 }
                 for (id, inbox) in inboxes {
-                    if !inbox.items.is_empty() || inbox.compaction.is_some() {
+                    if crate::stop::resuming(inbox) {
                         roots.insert(App::root_of(self, id));
                     }
                 }

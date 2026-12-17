@@ -143,7 +143,7 @@ fn refresh_parked_nav_bounds(
                     push_chain(rid, &mut out.working_updated);
                 }
                 for (iid, ib) in inboxes {
-                    if !ib.items.is_empty() || ib.compaction.is_some() {
+                    if crate::stop::resuming(ib) {
                         push_chain(iid, &mut out.working_updated);
                     }
                 }
@@ -338,7 +338,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
                 .chain(
                     inboxes
                         .iter()
-                        .filter(|(_, ib)| !ib.items.is_empty() || ib.compaction.is_some())
+                        .filter(|(_, ib)| crate::stop::resuming(ib))
                         .map(|(id, _)| id.as_str()),
                 )
                 .chain(
