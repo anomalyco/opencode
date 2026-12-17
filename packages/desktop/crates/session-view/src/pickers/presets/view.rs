@@ -107,26 +107,29 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let item = current_model(s).filter(|_| pk.is_model_available(&sel));
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
+    let mut current = name.trim().to_owned();
     let mut words = row().key("preset-trigger-words").shrink().min_w(0.0).gap(6.0).center_y();
     words = words.child(text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade());
     if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
-        words = words.child(text(effort_label(variant)).key("preset-variant").font(BUTTON).color(effort_ink(p)));
+        let label = effort_label(variant);
+        crate::pickers::view::push_label_part(&mut current, &label);
+        words = words.child(text(label).key("preset-variant").font(BUTTON).color(effort_ink(p)));
     }
     if let (Some(item), Some(sp)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
         let offered = pk.speeds_for(&item.key);
+        crate::pickers::view::push_label_part(&mut current, &speed_name(Some(sp)));
         words = words.child(speed_mark(p, sp, &offered));
     }
     // Fold the account with the chevron before the model name has to truncate.
     if chevron && let Some(account) = item.and_then(trigger_account) {
+        crate::pickers::view::push_label_part(&mut current, account);
         words = words
             .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
             .child(text(account).key("preset-account").font(BUTTON).color(p.faint).shrink().truncate_fade());
     }
-    let mut button = crate::composer::ghost_with(p, Kind::Model.key(), words, chevron, open)
-        .label_static(Kind::Model.choose_label())
+    let button = crate::composer::ghost_with(p, Kind::Model.key(), words, chevron, open);
+    let mut button = crate::pickers::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
         .expanded(open)
-        .fill(p.hover)
-        .box_shadow(Pal::ring_in(p.border_muted))
         .motion(Spring::NONE)
         .preserve_focus_on_press(true);
     if open {
@@ -239,21 +242,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    // Inline aligns with the model button but clears the entire draft when there is
-    // room. Keep the trigger as the fallback for a tall composer or a short window.
-    let side = s.picker_presets_side();
-    let gap = match (rune::memo::window_layout("composer"), rune::memo::window_layout(Kind::Model.key())) {
-        (Some([_, top, _, height]), Some([_, y, _, h])) if y >= top && y + h <= top + height + 1.0 => {
-            let inset = match side {
-                rune::Side::Top if top >= pop::MIN_ROOM + 16.0 => y - top,
-                rune::Side::Bottom if win_h - top - height >= pop::MIN_ROOM + 16.0 => top + height - y - h,
-                _ => 0.0,
-            };
-            7.0 + inset.max(0.0)
-        }
-        _ => 6.0,
-    };
-    let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), side, Align::Start, gap);
+    let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
     let mut out = vec![scrim, anchored];
 
     if let (SpeedMenu::Open(sel_idx), Some(row)) = (pk.preset_menu.speed_menu, active.as_ref())

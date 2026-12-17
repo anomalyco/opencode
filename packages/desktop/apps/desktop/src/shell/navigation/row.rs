@@ -13,7 +13,7 @@ use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actio
 use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
 use crate::App;
 use crate::session_menu::{Spot, Target};
-use crate::view::{INSTANT, UI, UI_MED};
+use crate::view::{INSTANT, UI_MED};
 
 mod items;
 mod nesting;
@@ -188,9 +188,11 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
             .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
             .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
             .child(
+                // Classic Electron sidebar draft rows match session rows: medium weight, text-faint idle and
+                // text-base selected (DraftTabItem tab-link).
                 text(title)
-                    .font(if selected { UI_MED } else { UI })
-                    .color(p.text)
+                    .font(UI_MED)
+                    .color(if selected { p.text } else { p.faint })
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
@@ -415,7 +417,9 @@ fn render_session_row(
         let highlighted = sr.selected || multi_selected;
         let make_title = || {
             text(title.clone())
-                .font(if sr.selected { UI_MED } else { UI })
+                // Classic Electron sidebar rows are medium weight in both states, with only the color
+                // changing on selection (tab-nav.tsx tab-link).
+                .font(UI_MED)
                 .color(if highlighted && !sr.archived { p.text } else { p.faint })
                 .grow(1.0)
                 .shrink()

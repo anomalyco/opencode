@@ -255,7 +255,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if busy(s, &f) {
-        return is_busy_key(ev);
+        return is_busy_key(ev, tx);
     }
     if ev.key == Key::Escape {
         if editing_here {
@@ -433,7 +433,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(f) = asking(s) else { return false };
     let (tab, _) = place(s, &f);
     if busy(s, &f) {
-        return is_busy_key(ev);
+        return is_busy_key(ev, tx);
     }
     if ev.key == Key::Escape {
         leave_composer_field(s, &f, tab, tx);

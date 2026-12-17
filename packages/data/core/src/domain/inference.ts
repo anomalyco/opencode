@@ -153,6 +153,7 @@ WITH normalized AS (
       OR (source = 'inference' AND started_at >= ${sqlString(LIVE_SOURCE_START)})
     )
     AND (product IN (${GO_PRODUCTS.map(sqlString).join(", ")}) OR (${PAID_ZEN}))
+    AND ${publicZenSql(catalog)}
     AND COALESCE(payment_source, '') <> 'byok'
     AND ${ROUTED_ONLY}
     AND model_requested IS NOT NULL
@@ -338,6 +339,7 @@ WITH normalized AS (
     )
     AND COALESCE(payment_source, '') <> 'byok'
     AND (product IN (${GO_PRODUCTS.map(sqlString).join(", ")}) OR (COALESCE(product, '') <> 'custom' AND (${sourceFreeTier})) OR (${PAID_ZEN}))
+    AND ${publicZenSql(catalog)}
     AND ${ROUTED_ONLY}
     AND model_requested IS NOT NULL
     AND model_requested <> ''
@@ -555,6 +557,12 @@ ${Object.entries(MODEL_NAME_ALIASES)
       WHEN length(${value}) > ${MODEL_NAME_MAX_LENGTH} THEN 'unknown'
       ELSE COALESCE(NULLIF(${value}, ''), 'unknown')
     END`
+}
+
+// Match requested IDs before alias normalization, even when a name also matches a Free rule.
+function publicZenSql(catalog?: CatalogIdentity) {
+  const listed = catalog?.zen?.length ? `model_requested IN (${catalog.zen.map(sqlString).join(", ")})` : "false"
+  return `(NOT COALESCE(${PAID_ZEN}, false) OR ${listed})`
 }
 
 function freeTierSql(tier: string, model: string) {
