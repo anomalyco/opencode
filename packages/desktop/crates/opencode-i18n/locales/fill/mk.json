@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} од {{total}}",
   "rune.queue.restoreFailed": "Не можеше да се врати во редицата",
   "rune.queue.restoredToComposer": "Сесијата заврши, па вратено е во полето за пишување",
-  "rune.sections.archive": "Архивирај {{count}} сесии",
   "rune.sections.clearSelection": "Исчисти го изборот",
   "rune.sections.close": "Затвори {{count}} јазичиња",
   "rune.sections.closeAll.one": "Затвори јазиче",

@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} trên {{total}}",
   "rune.queue.restoreFailed": "Không thể đưa lại vào hàng đợi",
   "rune.queue.restoredToComposer": "Phiên đã kết thúc nên nội dung được đưa lại vào ô soạn thảo",
-  "rune.sections.archive": "Lưu trữ {{count}} phiên",
   "rune.sections.clearSelection": "Bỏ chọn",
   "rune.sections.close": "Đóng {{count}} tab",
   "rune.sections.closeAll.one": "Đóng tab",

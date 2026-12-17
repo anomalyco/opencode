@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{total}}-এর মধ্যে {{current}}",
   "rune.queue.restoreFailed": "এটি আবার কিউতে ফিরিয়ে আনা যায়নি",
   "rune.queue.restoredToComposer": "সেশন শেষ হয়ে গেছে, তাই এটি আবার কম্পোজারে ফিরে এসেছে",
-  "rune.sections.archive": "{{count}}টি সেশন আর্কাইভ করুন",
   "rune.sections.clearSelection": "নির্বাচন মুছুন",
   "rune.sections.close": "{{count}}টি ট্যাব বন্ধ করুন",
   "rune.sections.closeAll.one": "ট্যাব বন্ধ করুন",

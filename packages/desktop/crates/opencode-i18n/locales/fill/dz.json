@@ -1024,7 +1024,6 @@
   "rune.review.noGit": "Git མཛོད་ཁང་མེན",
   "rune.review.readFailed": "བསྒྱུར་བཅོས་ཚུ་ལྷག་མ་ཚུགས",
   "rune.review.scope": "བསྐྱར་ཞིབ་ཁྱབ་ཚད་བསྒྱུར་བཅོས་འབད",
-  "rune.sections.archive": "ལཱ་ཡུན་ {{count}} ཡིག་མཛོད་ནང་བཞག",
   "rune.sections.clearSelection": "སེལ་འཐུ་བསལ་གཏང་",
   "rune.sections.close": "ཨེབ་ལྡེ་ {{count}} ཁ་བསྡམས",
   "rune.sections.closeAll.one": "ཨེབ་ལྡེ་ཁ་བསྡམས",

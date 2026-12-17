@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{total}} मध्ये {{current}}",
   "rune.queue.restoreFailed": "यसलाई फेरि लाममा राख्न सकिएन",
   "rune.queue.restoredToComposer": "सत्र समाप्त भयो, त्यसैले यो फेरि कम्पोजरमा फर्किएको छ",
-  "rune.sections.archive": "{{count}} सत्रहरू अभिलेख गर्नुहोस्",
   "rune.sections.clearSelection": "चयन खाली गर्नुहोस्",
   "rune.sections.close": "{{count}} ट्याबहरू बन्द गर्नुहोस्",
   "rune.sections.closeAll.one": "ट्याब बन्द गर्नुहोस्",

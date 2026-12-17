@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}}-ը {{total}}-ից",
   "rune.queue.restoreFailed": "Չհաջողվեց վերադարձնել հերթ",
   "rune.queue.restoredToComposer": "Նիստն ավարտվեց, ուստի այն վերադարձավ խմբագրիչ",
-  "rune.sections.archive": "Արխիվացնել {{count}} նիստ",
   "rune.sections.clearSelection": "Մաքրել ընտրությունը",
   "rune.sections.close": "Փակել {{count}} ներդիր",
   "rune.sections.closeAll.one": "Փակել ներդիրը",

@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} av {{total}}",
   "rune.queue.restoreFailed": "Kunne ikke legge forespørselen tilbake i køen",
   "rune.queue.restoredToComposer": "Sesjonen er ferdig, så forespørselen er tilbake i skrivefeltet",
-  "rune.sections.archive": "Arkiver {{count}} sesjoner",
   "rune.sections.clearSelection": "Opphev valg",
   "rune.sections.close": "Lukk {{count}} faner",
   "rune.sections.closeAll.one": "Lukk fanen",

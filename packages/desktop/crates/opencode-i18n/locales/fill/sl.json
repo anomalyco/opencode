@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} od {{total}}",
   "rune.queue.restoreFailed": "Vračanje v čakalno vrsto ni uspelo",
   "rune.queue.restoredToComposer": "Seja se je zaključila, zato je sporočilo spet v vnosnem polju",
-  "rune.sections.archive": "Arhiviraj seje ({{count}})",
   "rune.sections.clearSelection": "Počisti izbor",
   "rune.sections.close": "Zapri zavihke ({{count}})",
   "rune.sections.closeAll.one": "Zapri zavihek",

@@ -915,7 +915,6 @@
   "rune.permission.queue": "{{current}} af {{total}}",
   "rune.queue.restoreFailed": "Ekki tókst að setja aftur í biðröðina",
   "rune.queue.restoredToComposer": "Setunni lauk og færslan fór aftur í innsláttarreitinn",
-  "rune.sections.archive": "Safnvista {{count}} setur",
   "rune.sections.clearSelection": "Hreinsa val",
   "rune.sections.close": "Loka {{count}} flipum",
   "rune.sections.closeAll.one": "Loka flipa",

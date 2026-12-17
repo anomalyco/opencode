@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} {{total}}-დან",
   "rune.queue.restoreFailed": "რიგში დაბრუნება ვერ მოხერხდა",
   "rune.queue.restoredToComposer": "სესია დასრულდა, ამიტომ შეყვანის ველში დაბრუნდა",
-  "rune.sections.archive": "{{count}} სესიის დაარქივება",
   "rune.sections.clearSelection": "მონიშვნის გასუფთავება",
   "rune.sections.close": "{{count}} ჩანართის დახურვა",
   "rune.sections.closeAll.one": "ჩანართის დახურვა",

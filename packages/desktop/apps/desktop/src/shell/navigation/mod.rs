@@ -26,6 +26,7 @@ use opencode_kit::model::SharedStr;
 use opencode_kit::servers::ServerKey;
 
 use crate::App;
+pub(crate) use row_actions::{EYE_OFF, apply_hide, hide_menu};
 
 pub(crate) static NEW_NAV: Slot<NavState> = Slot::new();
 

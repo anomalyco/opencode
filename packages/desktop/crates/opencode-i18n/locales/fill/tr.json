@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "Kuyruğa geri eklenemedi",
   "rune.queue.restoredToComposer": "Oturum sona erdiği için yazma alanına geri döndü",
-  "rune.sections.archive": "{{count}} oturumu arşivle",
   "rune.sections.clearSelection": "Seçimi temizle",
   "rune.sections.close": "{{count}} sekmeyi kapat",
   "rune.sections.closeAll.one": "Sekmeyi kapat",

@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} daripada {{total}}",
   "rune.queue.restoreFailed": "Tidak dapat memasukkannya semula ke dalam baris gilir",
   "rune.queue.restoredToComposer": "Sesi telah tamat, jadi ia dikembalikan ke ruang karang",
-  "rune.sections.archive": "Arkibkan {{count}} sesi",
   "rune.sections.clearSelection": "Kosongkan pilihan",
   "rune.sections.close": "Tutup {{count}} tab",
   "rune.sections.closeAll.one": "Tutup tab",

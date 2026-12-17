@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{total}} وچوں {{current}}",
   "rune.queue.restoreFailed": "ایہنوں واپس قطار وچ نئیں پایا جا سکیا",
   "rune.queue.restoredToComposer": "سیشن مک گیا، ایس لئی ایہ واپس کمپوزر وچ آ گیا اے",
-  "rune.sections.archive": "{{count}} سیشن آرکائیو کرو",
   "rune.sections.clearSelection": "سلیکشن صاف کرو",
   "rune.sections.close": "{{count}} ٹیب بند کرو",
   "rune.sections.closeAll.one": "ٹیب بند کرو",

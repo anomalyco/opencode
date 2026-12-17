@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} no {{total}}",
   "rune.queue.restoreFailed": "Neizdevās ievietot atpakaļ rindā",
   "rune.queue.restoredToComposer": "Sesija noslēdzās, tāpēc ziņojums ir atpakaļ ievades laukā",
-  "rune.sections.archive": "Arhivēt {{count}} sesijas",
   "rune.sections.clearSelection": "Notīrīt atlasi",
   "rune.sections.close": "Aizvērt {{count}} cilnes",
   "rune.sections.closeAll.one": "Aizvērt cilni",

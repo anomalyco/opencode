@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "Seda ei õnnestunud järjekorda tagasi panna",
   "rune.queue.restoredToComposer": "Seanss lõppes, seega on see tagasi sisestusväljal",
-  "rune.sections.archive": "Arhiveeri {{count}} seanssi",
   "rune.sections.clearSelection": "Tühista valik",
   "rune.sections.close": "Sule {{count}} vahekaarti",
   "rune.sections.closeAll.one": "Sule vahekaart",

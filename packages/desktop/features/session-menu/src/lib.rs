@@ -512,7 +512,6 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
             }
         }
         "export" => export::export_session_on(host, &t.server, &t.id),
-        "archive" => host.archive_session(&t.server, &t.id, tx),
         "unarchive" => host.unarchive_session(&t.server, &t.id),
         "duplicate" => host.duplicate_session(&t.server, &t.id, tx),
         "read" | "unread" => {

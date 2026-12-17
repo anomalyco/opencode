@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} από {{total}}",
   "rune.queue.restoreFailed": "Δεν ήταν δυνατή η επαναφορά στην ουρά",
   "rune.queue.restoredToComposer": "Η συνεδρία ολοκληρώθηκε, οπότε το μήνυμα επανήλθε στο πεδίο σύνταξης",
-  "rune.sections.archive": "Αρχειοθέτηση {{count}} συνεδριών",
   "rune.sections.clearSelection": "Εκκαθάριση επιλογής",
   "rune.sections.close": "Κλείσιμο {{count}} καρτελών",
   "rune.sections.closeAll.one": "Κλείσιμο καρτέλας",

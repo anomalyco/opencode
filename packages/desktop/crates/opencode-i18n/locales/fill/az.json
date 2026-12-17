@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{total}} içindən {{current}}",
   "rune.queue.restoreFailed": "Növbəyə qaytarmaq mümkün olmadı",
   "rune.queue.restoredToComposer": "Sessiya bitdi, ona görə də redaktora qaytarıldı",
-  "rune.sections.archive": "{{count}} sessiyanı arxivlə",
   "rune.sections.clearSelection": "Seçimi təmizlə",
   "rune.sections.close": "{{count}} tabı bağla",
   "rune.sections.closeAll.one": "Tabı bağla",

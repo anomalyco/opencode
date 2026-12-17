@@ -915,7 +915,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "Nem sikerült visszahelyezni a várólistára",
   "rune.queue.restoredToComposer": "A munkamenet befejeződött, így visszakerült a szerkesztőmezőbe",
-  "rune.sections.archive": "{{count}} munkamenet archiválása",
   "rune.sections.clearSelection": "Kijelölés megszüntetése",
   "rune.sections.close": "{{count}} lap bezárása",
   "rune.sections.closeAll.one": "Lap bezárása",

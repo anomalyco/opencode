@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} аз {{total}}",
   "rune.queue.restoreFailed": "Ба навбат баргардонидан ғайриимкон буд",
   "rune.queue.restoredToComposer": "Сеанс ба анҷом расид, бинобар ин он ба майдони вуруд баргашт",
-  "rune.sections.archive": "Бойгонӣ кардани {{count}} сеанс",
   "rune.sections.clearSelection": "Тоза кардани интихоб",
   "rune.sections.close": "Пӯшидани {{count}} варақа",
   "rune.sections.closeAll.one": "Пӯшидани варақа",

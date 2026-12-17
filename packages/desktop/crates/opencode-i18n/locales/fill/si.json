@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{total}} න් {{current}}",
   "rune.queue.restoreFailed": "එය නැවත පෝලිමට දැමීමට නොහැකි විය",
   "rune.queue.restoredToComposer": "සැසිය අවසන් වූ බැවින් එය නැවත ලියන පෙට්ටියේ ඇත",
-  "rune.sections.archive": "සැසි {{count}} ක් සංරක්ෂණය කරන්න",
   "rune.sections.clearSelection": "තේරීම හිස් කරන්න",
   "rune.sections.close": "ටැබ් {{count}} ක් වසන්න",
   "rune.sections.closeAll.one": "ටැබ් එක වසන්න",

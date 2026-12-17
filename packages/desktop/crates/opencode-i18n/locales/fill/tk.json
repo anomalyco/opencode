@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "Nobata gaýtadan goýup bolmady",
   "rune.queue.restoredToComposer": "Sessiýa tamamlandy, şonuň üçin ýazyjy meýdanyna gaýtaryldy",
-  "rune.sections.archive": "{{count}} sessiýany arhiwle",
   "rune.sections.clearSelection": "Saýlamany arassala",
   "rune.sections.close": "{{count}} goýmany ýap",
   "rune.sections.closeAll.one": "Goýmany ýap",

@@ -1245,7 +1245,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "キューに戻せませんでした",
   "rune.queue.restoredToComposer": "セッションが終了したため、入力欄に戻しました",
-  "rune.sections.archive": "{{count}}件のセッションをアーカイブ",
   "rune.sections.clearSelection": "選択を解除",
   "rune.sections.close": "{{count}}個のタブを閉じる",
   "rune.sections.closeAll.one": "タブを閉じる",

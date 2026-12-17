@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{total}}-с {{current}}",
   "rune.queue.restoreFailed": "Дараалалд буцааж оруулж чадсангүй",
   "rune.queue.restoredToComposer": "Сешн дууссан тул бичих хэсэгт буцааж орууллаа",
-  "rune.sections.archive": "{{count}} сешн архивлах",
   "rune.sections.clearSelection": "Сонголтыг арилгах",
   "rune.sections.close": "{{count}} таб хаах",
   "rune.sections.closeAll.one": "Таб хаах",

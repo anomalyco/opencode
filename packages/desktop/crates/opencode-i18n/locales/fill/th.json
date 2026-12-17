@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} จาก {{total}}",
   "rune.queue.restoreFailed": "ไม่สามารถนำกลับเข้าคิวได้",
   "rune.queue.restoredToComposer": "เซสชันจบลงแล้ว จึงนำกลับไปที่ช่องพิมพ์ข้อความ",
-  "rune.sections.archive": "จัดเก็บ {{count}} เซสชัน",
   "rune.sections.clearSelection": "ล้างการเลือก",
   "rune.sections.close": "ปิด {{count}} แท็บ",
   "rune.sections.closeAll.one": "ปิดแท็บ",

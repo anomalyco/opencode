@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} de {{total}}",
   "rune.queue.restoreFailed": "No s’ha pogut tornar a posar a la cua",
   "rune.queue.restoredToComposer": "La sessió ha acabat, així que s’ha tornat a l’editor",
-  "rune.sections.archive": "Arxiva {{count}} sessions",
   "rune.sections.clearSelection": "Esborra la selecció",
   "rune.sections.close": "Tanca {{count}} pestanyes",
   "rune.sections.closeAll.one": "Tanca la pestanya",

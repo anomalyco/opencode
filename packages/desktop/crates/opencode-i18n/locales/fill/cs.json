@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} z {{total}}",
   "rune.queue.restoreFailed": "Položku se nepodařilo vrátit do fronty",
   "rune.queue.restoredToComposer": "Relace skončila, položka je zpět v poli pro zadávání",
-  "rune.sections.archive": "Archivovat relace ({{count}})",
   "rune.sections.clearSelection": "Zrušit výběr",
   "rune.sections.close": "Zavřít karty ({{count}})",
   "rune.sections.closeAll.one": "Zavřít kartu",

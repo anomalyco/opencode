@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} ຈາກ {{total}}",
   "rune.queue.restoreFailed": "ບໍ່ສາມາດນຳກັບເຂົ້າຄິວໄດ້",
   "rune.queue.restoredToComposer": "ເຊດຊັນສິ້ນສຸດແລ້ວ, ຈຶ່ງນຳກັບມາໄວ້ໃນຊ່ອງພິມຄຳສັ່ງ",
-  "rune.sections.archive": "ເກັບຖາວອນ {{count}} ເຊດຊັນ",
   "rune.sections.clearSelection": "ລ້າງການເລືອກ",
   "rune.sections.close": "ປິດ {{count}} ແຖບ",
   "rune.sections.closeAll.one": "ປິດແຖບ",

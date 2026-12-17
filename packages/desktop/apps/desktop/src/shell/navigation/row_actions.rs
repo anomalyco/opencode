@@ -62,7 +62,7 @@ static PIN: rune::Icon = rune::Icon {
 };
 
 /// Hide-until-reply glyph (eye with diagonal slash, matching `packages/ui/src/icons/catalog.ts` eye).
-static EYE_OFF: rune::Icon = rune::Icon {
+pub(crate) static EYE_OFF: rune::Icon = rune::Icon {
     name: "eye-off",
     view: 16.0,
     body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
@@ -87,7 +87,7 @@ const HIDE_FOR: [(&str, i64); 4] = [("1h", HOUR_MS), ("4h", 4 * HOUR_MS), ("1d",
 
 /// The Hide submenu; picks come back as `hide:<choice>`. Standing on its own (`verb`), each
 /// choice says Hide so the menu reads as what it does.
-pub(super) fn hide_menu(title: &str, verb: bool) -> Menu {
+pub(crate) fn hide_menu(title: &str, verb: bool) -> Menu {
     let labels = if verb {
         [t!("rune.navigation.hide.verb.1h"), t!("rune.navigation.hide.verb.4h"), t!("rune.navigation.hide.verb.1d"), t!("rune.navigation.hide.verb.1w")]
     } else {
@@ -110,7 +110,7 @@ pub(super) fn hide_menu(title: &str, verb: bool) -> Menu {
 }
 
 /// Applies a `hide:<choice>` pick to `(server, id)`; `false` when `picked` isn't one.
-pub(super) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, picked: &str, tx: &mut Tx) -> bool {
+pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, picked: &str, tx: &mut Tx) -> bool {
     let Some(choice) = picked.strip_prefix("hide:") else { return false };
     super::archive::select_next_if_current(s, &crate::tabs::session_uid(server, id), tx);
     match choice {

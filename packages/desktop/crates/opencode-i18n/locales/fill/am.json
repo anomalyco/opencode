@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} ከ {{total}}",
   "rune.queue.restoreFailed": "ወደ ወረፋው መመለስ አልተቻለም",
   "rune.queue.restoredToComposer": "ክፍለ ጊዜው ስለተጠናቀቀ ወደ መጻፊያው ተመልሷል",
-  "rune.sections.archive": "{{count}} ክፍለ ጊዜዎችን ማህደር ውስጥ አስቀምጥ",
   "rune.sections.clearSelection": "ምርጫን አጽዳ",
   "rune.sections.close": "{{count}} ትሮችን ዝጋ",
   "rune.sections.closeAll.one": "ትር ዝጋ",

@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} af {{total}}",
   "rune.queue.restoreFailed": "Kunne ikke føje den tilbage til køen",
   "rune.queue.restoredToComposer": "Sessionen blev afsluttet, så den er tilbage i skrivefeltet",
-  "rune.sections.archive": "Arkivér {{count}} sessioner",
   "rune.sections.clearSelection": "Ryd markering",
   "rune.sections.close": "Luk {{count}} faner",
   "rune.sections.closeAll.one": "Luk fane",

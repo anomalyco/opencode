@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} van {{total}}",
   "rune.queue.restoreFailed": "Kon het niet terugzetten in de wachtrij",
   "rune.queue.restoredToComposer": "De sessie is beëindigd, dus deze staat weer in de composer",
-  "rune.sections.archive": "{{count}} sessies archiveren",
   "rune.sections.clearSelection": "Selectie wissen",
   "rune.sections.close": "{{count}} tabbladen sluiten",
   "rune.sections.closeAll.one": "Tabblad sluiten",

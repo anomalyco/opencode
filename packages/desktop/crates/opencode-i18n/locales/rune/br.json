@@ -433,7 +433,6 @@
   "rune.scale.tooLarge": "Grande demais para exibir aqui ({{size}})",
   "rune.search.draft": "Rascunho",
   "rune.search.partial": "Resultados parciais enquanto o histórico é indexado",
-  "rune.sections.archive": "Arquivar {{count}} sessões",
   "rune.sections.clearSelection": "Limpar seleção",
   "rune.sections.close": "Fechar {{count}} abas",
   "rune.sections.closeAll.one": "Fechar aba",

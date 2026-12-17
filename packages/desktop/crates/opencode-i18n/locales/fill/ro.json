@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} din {{total}}",
   "rune.queue.restoreFailed": "Nu s-a putut readăuga în coadă",
   "rune.queue.restoredToComposer": "Sesiunea s-a încheiat, așa că a revenit în caseta de redactare",
-  "rune.sections.archive": "Arhivează {{count}} sesiuni",
   "rune.sections.clearSelection": "Anulează selecția",
   "rune.sections.close": "Închide {{count}} file",
   "rune.sections.closeAll.one": "Închide fila",

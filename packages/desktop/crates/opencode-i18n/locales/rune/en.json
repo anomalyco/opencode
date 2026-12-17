@@ -395,7 +395,6 @@
   "rune.search.draft": "Draft",
   "rune.search.partial": "Partial results while history is being indexed",
   "rune.sections.addTo": "Add to section",
-  "rune.sections.archive": "Archive {{count}} sessions",
   "rune.sections.clearSelection": "Clear selection",
   "rune.sections.close": "Close {{count}} tabs",
   "rune.sections.closeAll.one": "Close tab",

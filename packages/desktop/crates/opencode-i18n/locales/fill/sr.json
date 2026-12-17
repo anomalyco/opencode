@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} од {{total}}",
   "rune.queue.restoreFailed": "Није могуће вратити у ред чекања",
   "rune.queue.restoredToComposer": "Сесија је завршена, па је порука враћена у поље за унос",
-  "rune.sections.archive": "Архивирај {{count}} сесија",
   "rune.sections.clearSelection": "Поништи избор",
   "rune.sections.close": "Затвори {{count}} картица",
   "rune.sections.closeAll.one": "Затвори картицу",

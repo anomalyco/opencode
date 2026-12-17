@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} nga {{total}}",
   "rune.queue.restoreFailed": "Nuk mund të rikthehej në radhë",
   "rune.queue.restoredToComposer": "Sesioni përfundoi, ndaj u rikthye te fusha e shkrimit",
-  "rune.sections.archive": "Arkivo {{count}} sesione",
   "rune.sections.clearSelection": "Pastro përzgjedhjen",
   "rune.sections.close": "Mbyll {{count}} skeda",
   "rune.sections.closeAll.one": "Mbyll skedën",
