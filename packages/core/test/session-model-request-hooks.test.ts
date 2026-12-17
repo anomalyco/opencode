@@ -141,6 +141,12 @@ describe("Session request prefixes", () => {
       expect((yield* requests.generate(input())).request.messages).toEqual([Message.user("Edited")])
       expect((yield* requests.generate({ ...input(), history: false })).request.messages).toEqual(input().messages)
       expect((yield* requests.title(input())).request.messages).toEqual(input().messages)
+
+      const history: Array<boolean | undefined> = []
+      yield* host.session.hook("generate", (event) => Effect.sync(() => history.push(event.history)))
+      expect((yield* requests.generate(input())).request.messages).toEqual(input().messages)
+      expect((yield* requests.generate({ ...input(), history: false })).request.messages).toEqual(input().messages)
+      expect(history).toEqual([true, false])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 })

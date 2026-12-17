@@ -1229,6 +1229,12 @@ for (const background of [false, true]) {
         measured("Latest answer", summaryInput),
       ]
       const fixture = yield* summaryFixture(messages)
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.tools.read!.description = "Read project files"
+        }),
+      )
       const builder = yield* SessionModelRequest.Service
       const normal = yield* builder.primary({
         ...fixture.context,
@@ -1239,6 +1245,7 @@ for (const background of [false, true]) {
           messages: background ? messages.slice(0, -1) : messages,
         }),
       })
+      expect(normal.request.tools).toMatchObject([{ description: "Read project files" }])
       if (background) yield* fixture.compaction.precompute(Effect.succeed(fixture.context))
       expect(yield* fixture.run()).toEqual({ status: "completed" })
       expect(requests).toHaveLength(1)
