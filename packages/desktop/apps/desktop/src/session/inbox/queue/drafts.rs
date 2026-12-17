@@ -497,14 +497,19 @@ fn park_outgoing_same_id_draft(app: &mut App, prev: &ServerKey, session: &str) {
 
 fn restore_parked_draft(app: &mut App, server: &ServerKey, session: &str) {
     let has_parked = app.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|ops| ops.has_parked_draft(server, session));
-    let (other_owner, has_blobs) = if session.starts_with("draft_") {
-        (None, false)
+    let (other_owner, alias_owner, has_blobs) = if session.starts_with("draft_") {
+        (None, false, false)
     } else {
-        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or((None, false), |r| {
-            let other = r.draft_owner(session).filter(|owner| !same_peer_key(owner, server)).cloned();
-            (other, r.has_any_draft_blobs(session))
+        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or((None, false, false), |r| {
+            let owner = r.draft_owner(session);
+            let other = owner.filter(|o| !same_peer_key(o, server)).cloned();
+            let alias = owner.is_some_and(|o| same_peer_key(o, server) && o != server);
+            (other, alias, r.has_any_draft_blobs(session))
         })
     };
+    if alias_owner {
+        app.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_owner(session.to_owned(), server.clone());
+    }
     if !has_parked && other_owner.is_none() { return; }
     let parked = if has_parked { app.kernel.slots.get_mut(&QUEUE_OPS).take_parked_draft(server, session) } else { None };
     let current = super::composer_draft(&*app);
@@ -672,7 +677,13 @@ impl App {
         if let Some((prev, next)) = same_id_switch {
             if same_peer_key(&prev, &next) {
                 if let Some(ops) = self.kernel.slots.try_untracked(&QUEUE_OPS) {
-                    *ops.alias_resume_skip.borrow_mut() = Some((next, session.to_owned()));
+                    *ops.alias_resume_skip.borrow_mut() = Some((next.clone(), session.to_owned()));
+                }
+                if self.kernel.slots.try_untracked(&crate::restore::RESTORE)
+                    .and_then(|r| r.draft_owner(session))
+                    .is_some_and(|o| same_peer_key(o, &next) && *o != next)
+                {
+                    self.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_owner(session.to_owned(), next);
                 }
                 return;
             }
