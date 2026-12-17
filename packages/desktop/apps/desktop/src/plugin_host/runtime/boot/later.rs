@@ -24,10 +24,15 @@ const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "media", 
 /// `*app.route` commits, so `wake_for_route` never reads the previous session's view).
 fn narrow_view_for_session<'a>(app: &'a App, session: &str) -> &'a str {
     use crate::narrow::machine::{CONVERSATION, View};
+    let active = app.checkout.active_untracked();
+    let same = |srv: &str| {
+        srv == active.as_str()
+            || crate::servers::runtime::same_peer_key(&opencode_kit::servers::ServerKey::new(srv), active)
+    };
     match &app.layout.narrow.view {
-        View::Active { session: s, view } if s.as_str() == session => view.as_str(),
-        View::Pending { session: s, view, due_at }
-            if s.as_str() == session && *app.clock < *due_at =>
+        View::Active { server, session: s, view } if same(server) && s.as_str() == session => view.as_str(),
+        View::Pending { server, session: s, view, due_at }
+            if same(server) && s.as_str() == session && *app.clock < *due_at =>
         {
             view.as_str()
         }
