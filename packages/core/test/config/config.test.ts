@@ -2090,6 +2090,26 @@ describe("Config", () => {
     ),
   )
 
+  it.live("reads a file reference whose path includes an env var", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "secrets")))
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "secrets", "key.txt"), "KEY"))
+        const references = new Set<string>()
+        const text = yield* ConfigVariable.substitute({
+          type: "virtual",
+          source: "test",
+          dir: tmp.path,
+          text: '{\n  "key": "{file:{env:SECRET_DIR}/key.txt}",\n  "dir": "{env:SECRET_DIR}"\n}',
+          env: { SECRET_DIR: path.join(tmp.path, "secrets") },
+          references,
+        })
+        expect(JSON.parse(text)).toEqual({ key: "KEY", dir: path.join(tmp.path, "secrets") })
+        expect([...references]).toEqual([path.join(tmp.path, "secrets", "key.txt")])
+      }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node))),
+    ),
+  )
+
   it.live("does not load legacy config.json files", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
