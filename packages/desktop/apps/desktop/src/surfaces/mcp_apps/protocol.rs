@@ -42,6 +42,7 @@ impl McpAppCall {
         Value::Object(out)
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
         self.server.capacity()
             + self.resource_uri.capacity()
