@@ -77,11 +77,8 @@ export function layer(options: Options = { path: ":memory:" }) {
       if (filename === ":memory:") return provide(filename)
       const file = isAbsolute(filename) ? filename : join((yield* Global.Service).data, filename)
       yield* Effect.promise(() => restrictToOwner(file))
-      const journal = yield* Effect.tryPromise(() => fileJournal(file)).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Could not detect database filesystem", { cause }).pipe(Effect.as(wal)),
-        ),
-      )
+      // The driver enables WAL on open unless told otherwise, before our tuning pragmas run.
+      const journal = yield* fileJournal(file)
       return provide(file, journal)
     }),
   )
@@ -96,7 +93,7 @@ async function restrictToOwner(filename: string) {
   if (!existsSync(filename)) closeSync(openSync(filename, "a", 0o600))
   await chmod(filename, 0o600)
   await Promise.all(
-    [`${filename}-wal`, `${filename}-shm`].map((file) =>
+    [`${filename}-wal`, `${filename}-shm`, `${filename}-journal`].map((file) =>
       chmod(file, 0o600).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error
       }),

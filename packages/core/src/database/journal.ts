@@ -1,4 +1,5 @@
 import { statfs } from "node:fs/promises"
+import { Context, Effect } from "effect"
 
 // Linux statfs magic numbers. Generic FUSE mounts may be local.
 const shared = new Set([
@@ -19,11 +20,17 @@ const rollback = {
   sync: "PRAGMA synchronous = FULL",
 }
 
-export function journalMode(type: number) {
-  return shared.has(type) ? rollback : wal
-}
+export const FilesystemType = Context.Reference("@opencode/Database/FilesystemType", {
+  defaultValue: () => async (filename: string) =>
+    process.platform === "linux" ? (await statfs(filename)).type : undefined,
+})
 
-export async function fileJournal(filename: string) {
-  if (process.platform !== "linux") return wal
-  return journalMode((await statfs(filename)).type)
-}
+export const fileJournal = Effect.fnUntraced(function* (filename: string) {
+  const detect = yield* FilesystemType
+  const type = yield* Effect.tryPromise(() => detect(filename)).pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("Could not detect database filesystem; retaining WAL", { cause }).pipe(Effect.as(undefined)),
+    ),
+  )
+  return type !== undefined && shared.has(type) ? rollback : wal
+})
