@@ -118,8 +118,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "composer_input.suggestions" | "composer_input.uploads" | "composer_input.attach"
         | "reconnect.poll" | "session_state.poll" | "status_toast.poll"
         | "plugin_host.pill_attention" | "narrow.poll" | "strip-motion.poll"
-        | "settings.themes_catalog" | "chip_preview.poll" | "servers.connect_screen"
-        | "tick.submit" => SKIP_QUIET,
+        | "settings.themes_catalog" | "chip_preview.poll" | "servers.connect_screen" => SKIP_QUIET,
         "working.sync" | "timeline.dock_morph" | "disclosure.poll" | "timeline.projection"
         | "timeline.images" | "subagents.shells"
         | "timeline_extras.todos" | "timeline_extras.agent_rows" | "splash.poll" => SKIP_TIMELINE_QUIET,

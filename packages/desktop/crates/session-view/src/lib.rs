@@ -495,6 +495,10 @@ pub trait TimelineHost: Sized + 'static {
     fn chip_preview(&self) -> Option<&session_chips::preview::ChipPreview> {
         None
     }
+    /// Non-subscribing read for polls and hover/dismiss handlers.
+    fn chip_preview_untracked(&self) -> Option<&session_chips::preview::ChipPreview> {
+        self.chip_preview()
+    }
     fn chip_preview_mut(&mut self) -> Option<&mut session_chips::preview::ChipPreview> {
         None
     }

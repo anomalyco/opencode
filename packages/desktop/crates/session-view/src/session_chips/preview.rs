@@ -225,14 +225,11 @@ pub fn on_link_hover<S: TimelineHost>(
         .and_then(session_of_link)
         .zip(rect)
         .filter(|(_, r)| r.iter().all(|v| v.is_finite()) && (r[2] > 0.0 || r[3] > 0.0));
-    let noop = {
-        let Some(preview) = s.chip_preview() else {
-            return;
-        };
-        match hovered {
-            Some((id, rect)) => preview.state.hover_is_noop(id, rect, s.active_session_id(), now),
-            None => matches!(preview.state, State::Idle | State::Warm { .. }),
-        }
+    let noop = match (s.chip_preview_untracked(), hovered) {
+        (Some(preview), Some((id, rect))) => preview.state.hover_is_noop(id, rect, s.active_session_id(), now),
+        (Some(preview), None) => matches!(preview.state, State::Idle | State::Warm { .. }),
+        (None, None) => true,
+        (None, Some(_)) => !S::HAS_CHIP_PREVIEW,
     };
     if noop {
         return;
@@ -254,7 +251,7 @@ pub fn on_link_hover<S: TimelineHost>(
 
 /// Immediately closes any open or pending session-chip hover card.
 pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
-    if s.chip_preview().is_none_or(|p| matches!(p.state, State::Idle)) {
+    if s.chip_preview_untracked().is_none_or(|p| matches!(p.state, State::Idle)) {
         return;
     }
     let Some(preview) = s.chip_preview_mut() else {
@@ -266,7 +263,7 @@ pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
 /// Advances the hover-dwell timer and dismisses stale cards after a session switch.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let session_matches = {
-        let Some(preview) = s.chip_preview() else {
+        let Some(preview) = s.chip_preview_untracked() else {
             return false;
         };
         match &preview.state {
