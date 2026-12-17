@@ -443,7 +443,11 @@ fn render_session_row(
             };
             // Status sits at the right end of the row: the activity ring while working, a dot when
             // unread (blue), waiting on you (yellow) or failed (red). The project icon stays put.
-            let status = status_mark(p, sr.status).map(|m| el().key("nav-row-status").size(16.0, 16.0).center().child(m));
+            // The hover actions are pinned over the row's end, so the mark fades out while they show.
+            let status = status_mark(p, sr.status).map(|m| {
+                let mark = el().key("nav-row-status").size(16.0, 16.0).center().child(m);
+                if hover_actions { mark.group_opacity(1.0, 0.0) } else { mark }
+            });
             let show_muted = status.is_none() && muted;
             let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
             let leading = (!(under_project || sr.depth > 0)).then(|| {
@@ -455,7 +459,9 @@ fn render_session_row(
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
-                    .child(slot)
+                    // Keep the slot's grow and shrink horizontal: directly in this column they act on
+                    // its height, and the subtitle was pushed past the row's bottom edge.
+                    .child(row().w_full().child(slot))
                     .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.icon_faint).truncate().dir(rune::Direction::Auto)),
                 None => slot,
             };
