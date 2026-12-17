@@ -187,6 +187,10 @@ export const Info = Schema.Struct({
       permissions: Schema.optional(Schema.Literals(["prompt", "autoaccept"])).annotate({
         description: "Prompt for permission requests or accept them automatically",
       }),
+      interrupt_behavior: Schema.optional(Schema.Literals(["undo", "stop"])).annotate({
+        description:
+          "What interrupting a run does; 'undo' restores an unanswered prompt, 'stop' only interrupts",
+      }),
     }),
   ).annotate({ description: "Session transcript presentation settings" }),
   tabs: Schema.optional(
@@ -278,10 +282,14 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps"> & {
+  session: Omit<
+    NonNullable<Info["session"]>,
+    "new_location" | "permissions" | "tps" | "interrupt_behavior"
+  > & {
     new_location: "launch" | "inherit"
     permissions: "prompt" | "autoaccept"
     tps: boolean
+    interrupt_behavior: "undo" | "stop"
   }
   tabs: {
     mode: "auto" | "on" | "off"
@@ -332,6 +340,7 @@ export function resolve(
       new_location: input.session?.new_location ?? "launch",
       permissions: input.session?.permissions ?? "prompt",
       tps: input.session?.tps ?? true,
+      interrupt_behavior: input.session?.interrupt_behavior ?? "undo",
     },
     tabs: {
       ...input.tabs,
