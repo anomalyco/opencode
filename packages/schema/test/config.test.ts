@@ -76,6 +76,14 @@ describe("Config.Entry", () => {
     expect(config.experimental?.policies).toEqual([{ action: "plugin.use", resource: "local", effect: "deny" }])
   })
 
+  test("requires positive integer limits for /goal", () => {
+    const decode = Schema.decodeUnknownSync(Config.Info)
+    const input = { experimental: { goal: { max_rounds: 200, max_stalls: 100 } } }
+    expect(Schema.encodeSync(Config.Info)(decode(input))).toEqual(input)
+    expect(() => decode({ experimental: { goal: { max_rounds: 0 } } })).toThrow()
+    expect(() => decode({ experimental: { goal: { max_stalls: 1.5 } } })).toThrow()
+  })
+
   test("accepts directory-only worktree config and omits it when absent", () => {
     const decode = Schema.decodeUnknownSync(Config.Info)
     const input = { worktree: { directory: "../worktrees" } }

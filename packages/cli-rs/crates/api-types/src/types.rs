@@ -14875,6 +14875,14 @@ impl ConfigEntryDocumentInfoExperimentalImageGenerate {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalGoal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_stalls: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ConfigEntryDocumentInfoExperimentalLocationIdleTimeout {
@@ -15005,6 +15013,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub image_generate: Option<ConfigEntryDocumentInfoExperimentalImageGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_depth: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ConfigEntryDocumentInfoExperimentalGoal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_idle_timeout: Option<ConfigEntryDocumentInfoExperimentalLocationIdleTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
