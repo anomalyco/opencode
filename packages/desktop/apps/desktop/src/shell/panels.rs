@@ -288,42 +288,34 @@ impl PanelsHost for App {
             crate::surfaces::browser::rpc::on_user_selected_tab(self, tid);
         }
         if !key.starts_with("file:") {
-            self.kernel
-                .slots
-                .get_mut(&crate::files::FILES)
-                .filter
-                .focused = false;
+            crate::files::split::cancel_file_opens(self, None);
+            if let Some(m) = crate::files::split::ready_module(self) { let _ = (m.blur_files_filter)(self); }
         }
+        if key != crate::review::REVIEW_KEY { crate::files::split::cancel_review_opens(self); }
+        if !key.starts_with("terminal:") { crate::terminal::split::cancel_pending_opens(self, "Switched away from terminal"); }
     }
 
-    fn on_side_tab_closing(
-        &mut self,
-        session_id: &str,
-        key: &str,
-        pane: crate::panels::SessionPane,
-        tx: &mut Tx,
-    ) {
-        if let Some(tid) = key
-            .strip_prefix("browser:")
-            .and_then(|s| s.parse::<u64>().ok())
-        {
+    fn on_side_tab_closing(&mut self, session_id: &str, key: &str, pane: crate::panels::SessionPane, tx: &mut Tx) {
+        if let Some(tid) = key.strip_prefix("browser:").and_then(|s| s.parse::<u64>().ok()) {
             self.note_closing_browser_tab_viewport(pane, tid);
         }
         let root = self.panel_root(session_id).to_owned();
         let targets = [Some(session_id), (root != session_id).then_some(root.as_str())];
-        if let Some(path) = key
-            .strip_prefix("file:")
-            .and_then(crate::files::data::file_tab_path)
-        {
-            for sid in targets.into_iter().flatten() {
-                self.kernel.slots.get_mut(&crate::files::FILES).close_file_tab(sid, &path);
-                crate::surfaces::files::pdf::close_preview(self, sid, &path);
-                crate::files::watch::unwatch(self, sid, &path);
+        if let Some(tid) = key.strip_prefix("terminal:") {
+            crate::terminal::split::on_tab_closing(self, session_id, tid);
+        } else if key == crate::files::data::OPEN_TAB_KEY {
+            crate::files::split::cancel_file_opens(self, None);
+        }
+        if let Some(path) = key.strip_prefix("file:").and_then(crate::files::data::file_tab_path) {
+            crate::files::split::cancel_file_opens(self, Some(&path));
+            if let Some(m) = crate::files::split::ready_module(self) {
+                for sid in targets.into_iter().flatten() { (m.close_file_tab)(self, sid, &path); }
             }
             crate::shell::memory_reclaim::on_heavy_view_closed(self, tx);
             return;
         }
         if key == crate::review::REVIEW_KEY {
+            crate::files::split::cancel_review_opens(self);
             for sid in targets.into_iter().flatten() {
                 crate::shell::memory_reclaim::on_review_closed(self, sid, tx);
             }
@@ -346,6 +338,8 @@ impl PanelsHost for App {
     }
 
     fn on_side_visibility_changed(&mut self, tx: &mut Tx) {
+        if !self.side_open() { crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
+        if !self.side_open() && !self.bottom_open() { crate::terminal::split::cancel_pending_opens(self, "Terminal panel hidden"); }
         self.sync_visible_browser_tabs();
         trim_panel_root_cache(self, false);
         crate::shell::memory_reclaim::on_panel_visibility_changed(self, tx);

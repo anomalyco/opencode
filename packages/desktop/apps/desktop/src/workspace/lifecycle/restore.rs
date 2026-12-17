@@ -459,10 +459,12 @@ impl RestoreHost for App {
     fn restore_side_json(&mut self, value: &Value) {
         self.kernel.slots.untracked(&SIDE_PERSIST).hot.stamp.set(None);
         self.kernel.slots.get_mut(&crate::panels::SIDE).restore_json(value);
+        crate::terminal::split::maybe_wake_for_restored_tabs(self);
     }
     fn restore_side_rest(&mut self, value: &Value) {
         self.kernel.slots.untracked(&SIDE_PERSIST).rest.stamp.set(None);
         self.kernel.slots.get_mut(&crate::panels::SIDE).restore_rest(value);
+        crate::terminal::split::maybe_wake_for_restored_tabs(self);
     }
     fn side_json_where(&self, pred: &dyn Fn(&str) -> bool) -> Value { self.kernel.slots.get(&crate::panels::SIDE).to_json_where(pred) }
     fn side_stamp_where(&self, pred: &dyn Fn(&str) -> bool) -> Option<(u64, u64)> { Some(self.kernel.slots.untracked(&crate::panels::SIDE).stamp_hash_where(pred)) }
@@ -476,7 +478,7 @@ impl RestoreHost for App {
 
     fn flush_persisted_terminals(&mut self) {
         self.queue_terminal_save();
-        crate::terminal::persist::flush();
+        crate::terminal::flush_persisted();
     }
 
     fn with_storage(&self, op: Box<dyn FnOnce(&Storage) + Send>) { crate::storage::with_storage(move |s| op(s)); }

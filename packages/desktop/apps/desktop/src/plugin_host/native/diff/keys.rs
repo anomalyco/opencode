@@ -39,6 +39,10 @@ fn step_review_file(app: &mut App, sid: &str, forward: bool, tx: &mut Tx) -> boo
 ///   rows (`packages/session-ui/src/v2/components/session-review-v2.tsx:228-262`).
 /// - With the side pane focused, the diff viewer's own keys (hunks, `[`/`]`, copy, find).
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::files::split::ready_module(app).is_some_and(|m| (m.key_diff)(app, ev, tx))
+}
+
+pub(crate) fn key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let stage = app.fixture_run.stage.is_some();
     let visible = if stage {
         app.is_review_active()

@@ -453,6 +453,7 @@ impl App {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
             self.timeline_fx.ends.reopen(id);
             *self.route = target_route;
+            crate::surfaces::split::on_navigation(self);
             let side = self.kernel.slots.untracked(&crate::panels::SIDE);
             if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
                 let side = self.kernel.slots.get_mut(&crate::panels::SIDE);

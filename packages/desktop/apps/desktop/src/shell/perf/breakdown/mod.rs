@@ -122,18 +122,18 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         push(key, bytes);
     }
 
-    if let Some(files) = slots.try_untracked(&crate::files::FILES) {
-        let (docs, images, paths) = files.estimated_bytes();
+    let ws_bytes = crate::files::split::ready_module(app).map(|m| (m.perf_bytes)(app));
+    if let Some([docs, images, paths, md, rev, syn, _, _]) = ws_bytes {
         push("app.files.docs", docs);
         push("app.files.images", images);
         push("app.files.paths", paths);
-        push("app.files.markdown", crate::files::markdown::estimated_bytes(files));
+        push("app.files.markdown", md);
+        push("app.review", rev);
+        push("app.code_view.syntax_pool_meta", syn);
+    } else {
+        push("app.review", 0);
+        push("app.code_view.syntax_pool_meta", 0);
     }
-
-    push("app.review", slots.try_untracked(&crate::review::REVIEW).map_or(0, |r| r.estimated_bytes()));
-    // Strictly disjoint wrapper metadata + exclusively owned queued diff-side buffers;
-    // `SyntaxSession` lexer arenas and raw-token scratch are reported under `rune.kit.syntax`.
-    push("app.code_view.syntax_pool_meta", opencode_code_view::syntax_pool_overhead_bytes());
 
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -163,7 +163,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     let (storage_cache, storage_sqlite) = crate::storage::memory_bytes();
     push("app.storage.cache", storage_cache);
     push("native.storage.sqlite", storage_sqlite);
-    push("app.terminal", slots.try_untracked(&crate::terminal::TERMINAL).map_or(0, |t| t.estimated_bytes()));
+    push("app.terminal", crate::terminal::split::estimated_bytes(app));
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
     push("app.ui.themes", opencode_ui::themes::estimated_bytes());
     push("app.i18n", opencode_i18n::estimated_bytes());
@@ -184,7 +184,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     #[cfg(not(target_arch = "wasm32"))]
     push("app.diag.capture_viewer", slots.try_untracked(&crate::diag_viewer::CAPTURE_VIEWER).map_or(0, |v| v.estimated_bytes()));
     push("app.tab_preview.popup_host", crate::view::tab_preview::estimated_bytes(app));
-    caches::collect(app, &mut push);
+    caches::collect(app, ws_bytes.map_or((0, 0), |b| (b[6], b[7])), &mut push);
     stores::collect(app, has_rune_rewind, &mut seen_bytes, &mut push);
 
     BreakdownReport { rows: out, diagnostics: srv.diagnostics }

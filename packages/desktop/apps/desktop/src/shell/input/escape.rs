@@ -38,6 +38,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if dispatcher.handle_escape(s, ev, tx) {
         return true;
     }
+    if crate::files::split::cancel_on_escape(s) || crate::terminal::split::cancel_on_escape(s) { return true; }
     if secret(s, ev, tx) { return true; }
     #[cfg(not(target_arch = "wasm32"))]
     if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift) {

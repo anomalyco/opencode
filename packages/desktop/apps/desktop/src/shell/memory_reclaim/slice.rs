@@ -26,7 +26,7 @@ use super::maintenance::{
     sweep_media_store,
 };
 use super::{SWEEP, forget_files_session_all, soak, trim};
-use crate::{App, Route, files, windows};
+use crate::{App, Route, windows};
 
 /// Gentle inter-slice spacing on quiet polls (`50 ms`) so slices never stack on back-to-back
 /// 60/120 Hz frames while completing well under the 10-second `App::on_rest` window.
@@ -578,16 +578,14 @@ pub(super) fn prune_window_tables(
             trim::prune_review(s, &review_gone, &acc.kept_ids, &acc.keep_dirs, mode, review_plan);
         }
         if full_keep || !files_gone.is_empty() {
-            if let Some(files) = s.kernel.slots.try_untracked(&files::FILES) {
-                files.retain_reply_links(|id| acc.kept_ids.contains(id));
-            }
+            if let Some(m) = crate::files::split::ready_module(s) { (m.mr_retain_reply_links)(s, &acc.kept_ids); }
             for id in &files_gone { forget_files_session_all(s, id); }
         }
         if full_keep || acc.removed_any { soak::prune_side_tables(s, &acc.kept_ids, &acc.kept_scoped); }
     }
     trim::prune_files(s, mode);
     trim::trim_turn_diffs(s, mode);
-    opencode_code_view::sweep_syntax_pool(full_rest);
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_sweep_syntax_pool)(full_rest); }
 }
 
 pub(super) fn sweep_current_server(

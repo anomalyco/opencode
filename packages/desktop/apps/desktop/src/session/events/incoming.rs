@@ -201,7 +201,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::back(s);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             // Terminals that failed under the old connection attach again (`server.connected`).
-            s.kernel.slots.get_mut(&crate::terminal::TERMINAL).connections += 1;
+            crate::terminal::split::note_server_connected(s);
             s.pump_outbox();
             crate::session_viewed::connected(s);
             s.stream_back();
@@ -219,8 +219,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             // A restarted server forgets its file watches (`server.connected` in Desktop), and a
             // change made meanwhile went unreported.
-            crate::files::watch::connected(s);
-            crate::files::watch::reread(s);
+            if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, true); }
         }
         // The first open: the link was never down, but the health poll can stand down now.
         Incoming::Opened => {
@@ -231,7 +230,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             crate::start_location::ask(s);
             s.reconnected_starts(tx);
-            crate::files::watch::connected(s);
+            if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, false); }
             #[cfg(not(target_arch = "wasm32"))]
             crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
         }

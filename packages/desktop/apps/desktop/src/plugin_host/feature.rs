@@ -11,7 +11,7 @@ use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::Overlay;
 use crate::plugin_host::{
-    bump, dialog_view_in, dormant, memory, native, popover_view, requests, runtime, services,
+    bump, dialog_view_in, dormant, memory, popover_view, requests, runtime, services,
     trust_dialog, ui, window_overlay_slots,
 };
 
@@ -186,7 +186,8 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&services::composer_state::COMPOSER_GHOST);
         builder.register_slot(&services::composer_state::COMPOSER_ATTACHMENTS);
         builder.register_slot(&services::comments::COMMENTS_BRIDGE);
-        builder.register_slot(&native::custom_diff::CUSTOM_DIFFS);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        builder.register_slot(&super::native::custom_diff::CUSTOM_DIFFS);
         builder.add_visibility("plugin_host.visibility", |s, shown, _tx| {
             if services::app_meta::step_visibility(s, services::app_meta::VisibilityEvent::OsShown(shown)) {
                 bump();

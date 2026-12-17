@@ -7,6 +7,7 @@ pub mod glitch;
 #[cfg(feature = "office")]
 pub mod office;
 pub mod review;
+pub(crate) mod split;
 pub mod terminal;
 pub mod updater;
 

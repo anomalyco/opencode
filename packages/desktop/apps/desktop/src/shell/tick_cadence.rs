@@ -631,20 +631,7 @@ pub(crate) fn quiet_extra_skip_mask(s: &crate::App, now: f64, timeline_quiet: bo
             && matches!(side.empty_span, crate::panels::EmptySpan::Outside)
     });
     if side_quiet { mask |= SKIP_PANELS_QUIET; }
-    let terminal_quiet = sl.try_untracked(&crate::terminal::TERMINAL).is_none_or(|t| {
-        if t.focus_claim.is_pending()
-            || t.dirty_flag.load(std::sync::atomic::Ordering::Acquire)
-            || t.asked.is_some()
-            || !matches!(t.bell, crate::terminal::Bell::Quiet)
-            || t.renaming.needs_poll()
-        {
-            return false;
-        }
-        t.workspaces.is_empty()
-            || !sl.try_untracked(&crate::panels::SIDE).is_some_and(|side| side.focus.is_focused())
-            || Tracked::untracked(&s.composer).focused
-    });
-    if terminal_quiet { mask |= SKIP_TERMINAL_QUIET; }
+    if crate::terminal::split::is_quiet(s) { mask |= SKIP_TERMINAL_QUIET; }
     if !matches!(
         Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop,
         crate::dropzone::Dropzone::Landed | crate::dropzone::Dropzone::Leaving { .. }
