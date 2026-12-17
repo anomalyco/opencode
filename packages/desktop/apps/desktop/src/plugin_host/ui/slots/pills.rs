@@ -50,8 +50,7 @@ fn view_stamp(app: &App, half: &Half, script: &dyn LiveVm, scope_ep: u64, extra:
     hash_of(&(half.surface_version(Some(script)), scope_ep, extra, stamp_surface_deps(app, plugins, deps)))
 }
 
-/// Whether `entry` in `pill_answers` is still fresh for `pl`'s adopted VM on the active server and
-/// `directory`, matching [`cached_composer_pill`]'s exact cache key.
+/// Icon ink color for a composer pill or row's optional semantic `tone`.
 pub(in crate::plugin_host::ui) fn pill_tone_ink(p: &Pal, tone: Option<opencode_plugin_spec::Tone>) -> rune::Color {
     match tone {
         Some(opencode_plugin_spec::Tone::Accent) => p.v2.icon_accent,
@@ -60,6 +59,8 @@ pub(in crate::plugin_host::ui) fn pill_tone_ink(p: &Pal, tone: Option<opencode_p
     }
 }
 
+/// Whether `entry` in `pill_answers` is still fresh for `pl`'s adopted VM on the active server and
+/// `directory`, matching [`cached_composer_pill`]'s exact cache key.
 pub(crate) fn composer_pill_fresh(
     app: &App,
     pl: &Plugin,
@@ -252,6 +253,69 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     drop(cache);
     crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
     value.map(|v| (ver, v))
+}
+
+/// Schedules the next plugin poll to clear a stale `Overlay::PillMenu` spotted during a view pass.
+pub(in crate::plugin_host::ui) fn request_pill_menu_reconcile(app: &App) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if !plugins.asked.replace(true) && let Some(wake) = rune::Tracked::untracked(&app.waker).as_ref() {
+        wake();
+    }
+}
+
+fn pill_menu_session_id(data: &Data) -> Option<&str> {
+    match data {
+        Data::Map(m) => match m.get("sessionId") {
+            Some(Data::String(s)) => Some(s.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn pill_menu_is_stale(app: &App) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let Overlay::PillMenu { plugin, id, data, .. } = &plugins.overlay else {
+        return false;
+    };
+    let Some((i, _)) = plugins.running().find(|(_, pl)| pl.half.id == *plugin) else {
+        return true;
+    };
+    let menu_sid = pill_menu_session_id(data);
+    if menu_sid.is_some() && menu_sid != app.active_session_id() {
+        return false;
+    }
+    let pl = &plugins.list[i];
+    let pill = pl
+        .half
+        .contribs
+        .borrow()
+        .composer_pills
+        .iter()
+        .find(|c| c.spec.id == *id)
+        .map(|c| (c.key, c.f("renderMenu").is_some(), c.f("show").cloned()));
+    let Some((key, has_render_menu, show)) = pill else {
+        return true;
+    };
+    let Some(script) = pl.adopted_script() else {
+        return true;
+    };
+    let sid = menu_sid.unwrap_or("");
+    let dir = app.composer_pill_directory(sid);
+    let Some((_, cached)) = cached_composer_pill(app, pl, script, key, sid, dir, !has_render_menu, || show) else {
+        return true;
+    };
+    !has_render_menu && cached.view.rows.as_deref().is_none_or(|r| r.is_empty())
+}
+
+/// Closes `Overlay::PillMenu` when its owning plugin stopped, its pill disappeared, `show()`
+/// returned nothing, or (without `renderMenu`) `rows` is missing or empty.
+pub(in crate::plugin_host) fn reconcile_pill_menu(app: &mut App, tx: &mut Tx) -> bool {
+    if !pill_menu_is_stale(app) {
+        return false;
+    }
+    requests::close_popover(app, tx);
+    true
 }
 
 impl App {

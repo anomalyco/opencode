@@ -12,7 +12,7 @@ use super::drive;
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::{Life, LifeEvent, Tier};
-use crate::plugin_host::{bump, cx, services};
+use crate::plugin_host::{Overlay, bump, cx, services};
 
 pub(super) fn reap_plugin_surfaces(
     app: &mut App,
@@ -72,6 +72,15 @@ pub(super) fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Optio
     close_plugin_dialog_if(app, |plugin, dialog_id| {
         plugin == id && !half.contribs.borrow().dialogs.iter().any(|c| c.spec.id == dialog_id)
     });
+    let drop_pill_menu = match &rune::Tracked::untracked(&app.plugins).overlay {
+        Overlay::PillMenu { plugin, id: pill_id, .. } => {
+            &**plugin == id && !half.contribs.borrow().composer_pills.iter().any(|c| c.spec.id == *pill_id)
+        }
+        _ => false,
+    };
+    if drop_pill_menu {
+        app.plugins.overlay = Overlay::Closed;
+    }
 }
 
 /// Adopts a VM swapped in by `rune-psychoscript`'s error-card Reload button (`reload_from_card`),

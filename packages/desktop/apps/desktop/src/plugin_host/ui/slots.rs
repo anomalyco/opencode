@@ -23,7 +23,8 @@ mod pills;
 
 pub use self::pills::{pill_views, sidebar_items, titlebar_items};
 pub(crate) use self::pills::composer_pill_fresh;
-pub(super) use self::pills::{cached_composer_pill, pill_tone_ink};
+pub(in crate::plugin_host) use self::pills::reconcile_pill_menu;
+pub(super) use self::pills::{cached_composer_pill, pill_tone_ink, request_pill_menu_reconcile};
 
 /// Memoized decoded result of a reactive plugin `show()` callback (titlebar items, composer pills).
 pub(crate) struct CachedView<T> {

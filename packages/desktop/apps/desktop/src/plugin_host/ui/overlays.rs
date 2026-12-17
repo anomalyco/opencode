@@ -106,7 +106,8 @@ fn pill_rows_menu(
                     |_, tx| tx.live_only(),
                     move |s: &mut App, tx: &mut Tx| {
                         requests::close_popover(s, tx);
-                        if let Some(pi) = s.plugins.running().find(|(_, pl)| pl.half.id == pl_id).map(|(pi, _)| pi) {
+                        let pi = s.plugins.running().find(|(_, pl)| pl.half.id == pl_id).map(|(pi, _)| pi);
+                        if let Some(pi) = pi {
                             commands::spawn(s, pi, &run, &[], tx);
                         }
                     },
@@ -132,7 +133,12 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
         Overlay::Closed => return Vec::new(),
         Overlay::Popover { plugin, id, data, .. } | Overlay::PillMenu { plugin, id, data, .. } => (plugin, id, data),
     };
-    let Some((i, _)) = app.plugins.running().find(|(_, pl)| pl.half.id == *plugin) else { return Vec::new() };
+    let Some((i, _)) = app.plugins.running().find(|(_, pl)| pl.half.id == *plugin) else {
+        if matches!(&app.plugins.overlay, Overlay::PillMenu { .. }) {
+            super::slots::request_pill_menu_reconcile(app);
+        }
+        return Vec::new();
+    };
     let half = &app.plugins.list[i].half;
     let scrim = crate::popover::scrim::<App>("plugin-popover-scrim", requests::close_popover)
         .press_focuses_below()
@@ -150,12 +156,18 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
             return Vec::new();
         }
         let pill = half.contribs.borrow().composer_pills.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("renderMenu").cloned(), c.f("show").cloned()));
-        let Some((key, menu, show)) = pill else { return Vec::new() };
+        let Some((key, menu, show)) = pill else {
+            super::slots::request_pill_menu_reconcile(app);
+            return Vec::new();
+        };
         let pl = &app.plugins.list[i];
         let sid = menu_sid.unwrap_or("");
         let dir = app.composer_pill_directory(sid);
         let cached = pl.adopted_script().and_then(|s| super::slots::cached_composer_pill(app, pl, s, key, sid, dir, menu.is_none(), || show)).map(|(_, v)| v);
-        let Some(cached) = cached else { return Vec::new() };
+        let Some(cached) = cached else {
+            super::slots::request_pill_menu_reconcile(app);
+            return Vec::new();
+        };
         let name = cached.view.title.unwrap_or(cached.view.label);
         let (role, content) = match menu {
             Some(menu) => {
@@ -166,7 +178,10 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
                 ("dialog", render(app, p, i, &["pill:", id.as_str()].concat(), &menu, menu_data))
             }
             None => {
-                let Some(rows) = cached.view.rows.as_deref().filter(|r| !r.is_empty()) else { return Vec::new() };
+                let Some(rows) = cached.view.rows.as_deref().filter(|r| !r.is_empty()) else {
+                    super::slots::request_pill_menu_reconcile(app);
+                    return Vec::new();
+                };
                 let list_key = if sid.is_empty() { ["plugin-pill-rows-", key].concat() } else { ["plugin-pill-rows-", sid, "-", key].concat() };
                 ("menu", pill_rows_menu(p, plugin, &list_key, rows, &cached.row_runs))
             }
