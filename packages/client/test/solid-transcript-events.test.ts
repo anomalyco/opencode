@@ -240,3 +240,50 @@ test("deltas wait for the full text of a part that was open when read", async ()
     dispose()
   }
 })
+
+test("shell, synthetic and compaction events add their rows", async () => {
+  const { data, emit, trace, messages, dispose } = setup()
+  try {
+    // Before the transcript is read, ended and delta events have nothing to change.
+    emit("session.shell.ended", { shell: { id: "sh_0", status: "exited", exit: 0 }, output: "early" })
+    emit("session.compaction.delta", { text: "early" })
+    await data.session.message.sync("ses_stream")
+    emit("session.synthetic", { text: "Note", description: "a note", metadata: { k: 1 } })
+    emit("session.shell.started", {
+      shell: { id: "sh_1", command: "ls", status: "running", metadata: {} },
+    })
+    emit("session.shell.started", {
+      shell: { id: "sh_2", command: "sleep 9", status: "running", metadata: { background: true } },
+    })
+    emit("session.shell.ended", { shell: { id: "sh_1", status: "exited", exit: 0 }, output: "a\nb" })
+    emit("session.shell.ended", { shell: { id: "sh_missing", status: "exited", exit: 1 }, output: "x" })
+    emit("session.compaction.started", { reason: "auto" })
+    emit("session.compaction.delta", { text: "Sum" })
+    emit("session.compaction.delta", { text: "mary" })
+    emit("session.compaction.ended", {
+      reason: "auto",
+      model: { providerID: "provider", id: "model" },
+      credentialID: "cred",
+      native: { n: 1 },
+      text: "Summary.",
+      cost: 0.1,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    // A delta or end with no running compaction.
+    emit("session.compaction.delta", { text: "stray" })
+    emit("session.compaction.ended", { reason: "manual", text: "Appended.", cost: 0, tokens: {} })
+    emit("session.compaction.started", { reason: "manual", inputID: "msg_in_1" })
+    emit("session.compaction.failed", {
+      reason: "manual",
+      inputID: "msg_in_1",
+      error: { type: "unknown", message: "no" },
+      cost: 0,
+      tokens: {},
+    })
+    emit("session.compaction.failed", { reason: "auto", error: { type: "unknown", message: "alone" } })
+    expect(trace).toMatchSnapshot()
+    expect(messages()).toMatchSnapshot()
+  } finally {
+    dispose()
+  }
+})

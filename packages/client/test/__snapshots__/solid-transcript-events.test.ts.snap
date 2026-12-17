@@ -765,3 +765,291 @@ exports[`deltas wait for the full text of a part that was open when read 2`] = `
   },
 ]
 `;
+
+exports[`shell, synthetic and compaction events add their rows 1`] = `
+[
+  {
+    "changes": {},
+    "event": "session.shell.ended",
+  },
+  {
+    "changes": {},
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "0.description": "a note",
+      "0.id": "msg_3",
+      "0.metadata.k": 1,
+      "0.text": "Note",
+      "0.time.created": 12,
+      "0.type": "synthetic",
+      "transcript": "(removed)",
+    },
+    "event": "session.synthetic",
+  },
+  {
+    "changes": {
+      "1.command": "ls",
+      "1.exit": undefined,
+      "1.id": "msg_4",
+      "1.metadata": undefined,
+      "1.shellID": "sh_1",
+      "1.status": "running",
+      "1.time.created": 13,
+      "1.type": "shell",
+    },
+    "event": "session.shell.started",
+  },
+  {
+    "changes": {
+      "2.command": "sleep 9",
+      "2.exit": undefined,
+      "2.id": "msg_5",
+      "2.metadata.background": true,
+      "2.shellID": "sh_2",
+      "2.status": "running",
+      "2.time.created": 14,
+      "2.type": "shell",
+    },
+    "event": "session.shell.started",
+  },
+  {
+    "changes": {
+      "1.exit": 0,
+      "1.output": 
+"a
+b"
+,
+      "1.status": "exited",
+      "1.time.completed": 15,
+    },
+    "event": "session.shell.ended",
+  },
+  {
+    "changes": {},
+    "event": "session.shell.ended",
+  },
+  {
+    "changes": {
+      "3.id": "msg_8",
+      "3.reason": "auto",
+      "3.status": "running",
+      "3.summary": "",
+      "3.time.created": 17,
+      "3.type": "compaction",
+    },
+    "event": "session.compaction.started",
+  },
+  {
+    "changes": {
+      "3.summary": "Sum",
+    },
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "3.summary": "Summary",
+    },
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "3.cost": 0.1,
+      "3.credentialID": "cred",
+      "3.model.id": "model",
+      "3.model.providerID": "provider",
+      "3.native.n": 1,
+      "3.status": "completed",
+      "3.summary": "Summary.",
+      "3.tokens.cache.read": 0,
+      "3.tokens.cache.write": 0,
+      "3.tokens.input": 1,
+      "3.tokens.output": 1,
+      "3.tokens.reasoning": 0,
+    },
+    "event": "session.compaction.ended",
+  },
+  {
+    "changes": {},
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "4.cost": 0,
+      "4.credentialID": undefined,
+      "4.id": "msg_13",
+      "4.model": undefined,
+      "4.native": undefined,
+      "4.reason": "manual",
+      "4.status": "completed",
+      "4.summary": "Appended.",
+      "4.time.created": 22,
+      "4.tokens": "{}",
+      "4.type": "compaction",
+    },
+    "event": "session.compaction.ended",
+  },
+  {
+    "changes": {
+      "5.id": "msg_in_1",
+      "5.reason": "manual",
+      "5.status": "running",
+      "5.summary": "",
+      "5.time.created": 23,
+      "5.type": "compaction",
+    },
+    "event": "session.compaction.started",
+  },
+  {
+    "changes": {
+      "5.cost": 0,
+      "5.error.message": "no",
+      "5.error.type": "unknown",
+      "5.metadata": undefined,
+      "5.status": "failed",
+      "5.summary": "(removed)",
+      "5.tokens": "{}",
+    },
+    "event": "session.compaction.failed",
+  },
+  {
+    "changes": {
+      "6.cost": undefined,
+      "6.error.message": "alone",
+      "6.error.type": "unknown",
+      "6.id": "msg_16",
+      "6.metadata": undefined,
+      "6.reason": "auto",
+      "6.status": "failed",
+      "6.time.created": 25,
+      "6.tokens": undefined,
+      "6.type": "compaction",
+    },
+    "event": "session.compaction.failed",
+  },
+]
+`;
+
+exports[`shell, synthetic and compaction events add their rows 2`] = `
+[
+  {
+    "description": "a note",
+    "id": "msg_3",
+    "metadata": {
+      "k": 1,
+    },
+    "text": "Note",
+    "time": {
+      "created": 12,
+    },
+    "type": "synthetic",
+  },
+  {
+    "command": "ls",
+    "exit": 0,
+    "id": "msg_4",
+    "metadata": undefined,
+    "output": 
+"a
+b"
+,
+    "shellID": "sh_1",
+    "status": "exited",
+    "time": {
+      "completed": 15,
+      "created": 13,
+    },
+    "type": "shell",
+  },
+  {
+    "command": "sleep 9",
+    "exit": undefined,
+    "id": "msg_5",
+    "metadata": {
+      "background": true,
+    },
+    "shellID": "sh_2",
+    "status": "running",
+    "time": {
+      "created": 14,
+    },
+    "type": "shell",
+  },
+  {
+    "cost": 0.1,
+    "credentialID": "cred",
+    "id": "msg_8",
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "native": {
+      "n": 1,
+    },
+    "reason": "auto",
+    "status": "completed",
+    "summary": "Summary.",
+    "time": {
+      "created": 17,
+    },
+    "tokens": {
+      "cache": {
+        "read": 0,
+        "write": 0,
+      },
+      "input": 1,
+      "output": 1,
+      "reasoning": 0,
+    },
+    "type": "compaction",
+  },
+  {
+    "cost": 0,
+    "credentialID": undefined,
+    "id": "msg_13",
+    "model": undefined,
+    "native": undefined,
+    "reason": "manual",
+    "status": "completed",
+    "summary": "Appended.",
+    "time": {
+      "created": 22,
+    },
+    "tokens": {},
+    "type": "compaction",
+  },
+  {
+    "cost": 0,
+    "error": {
+      "message": "no",
+      "type": "unknown",
+    },
+    "id": "msg_in_1",
+    "metadata": undefined,
+    "reason": "manual",
+    "status": "failed",
+    "time": {
+      "created": 23,
+    },
+    "tokens": {},
+    "type": "compaction",
+  },
+  {
+    "cost": undefined,
+    "error": {
+      "message": "alone",
+      "type": "unknown",
+    },
+    "id": "msg_16",
+    "metadata": undefined,
+    "reason": "auto",
+    "status": "failed",
+    "time": {
+      "created": 25,
+    },
+    "tokens": undefined,
+    "type": "compaction",
+  },
+]
+`;
