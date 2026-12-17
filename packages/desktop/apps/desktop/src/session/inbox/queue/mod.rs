@@ -640,6 +640,10 @@ impl App {
         if same_peer_key(server, self.checkout.active_untracked()) && crate::windows::peer::is_unjoined(self) {
             self.clear_inbox_list_reads();
         }
+        // Keep in-memory parked drafts when `server` stays configured (connection replace,
+        // port/auth change, or sign-out); drop them on permanent removal or non-live runs.
+        let keep_parked = self.live()
+            && crate::servers::registry::list(self).iter().any(|e| same_peer_key(&e.key(), server));
         let runs_by = &mut self.kernel.slots.get_mut(&QUEUE_RUNS).by_server;
         let run_keys: Vec<ServerKey> = runs_by.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
         for k in run_keys {
@@ -648,7 +652,7 @@ impl App {
         let removed_ops: Vec<_> = {
             let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
             slot.reveals.borrow_mut().retain(|k, _| !same_peer_key(k, server));
-            slot.forget_parked_server(server);
+            if !keep_parked { slot.forget_parked_server(server); }
             let op_keys: Vec<ServerKey> = slot.by_server.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
             op_keys.into_iter().filter_map(|k| slot.by_server.remove(&k).map(|ops| (k, ops))).collect()
         };
@@ -662,7 +666,7 @@ impl App {
                 restore(self, &mut editing);
             }
         }
-        if self.kernel.slots.untracked(&QUEUE_OPS).has_parked_server(server) {
+        if !keep_parked && self.kernel.slots.untracked(&QUEUE_OPS).has_parked_server(server) {
             self.kernel.slots.get_mut(&QUEUE_OPS).forget_parked_server(server);
         }
         self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.retain(|k, _| !same_peer_key(k, server));

@@ -456,32 +456,40 @@ fn take_alias_resume_skip(app: &App, server: &ServerKey, session: &str) -> bool 
         .is_some_and(|(k, sid)| same_peer_key(&k, server) && sid.as_str() == session)
 }
 
+fn save_to_restore(app: &mut App, server: &ServerKey, session: &str, entry: &ParkedDraft) {
+    if !parked_has_content(entry) { return; }
+    let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) else { return };
+    let d = &entry.draft;
+    let mode = if d.shell { session_view::composer::mode::Mode::Shell } else { session_view::composer::mode::Mode::Normal };
+    app.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), mode);
+    let caret = d.entry.text.floor_char_boundary(d.caret.min(d.entry.text.len()));
+    let parked = crate::restore::Parked::from_parts_with_dehydrated(
+        d.entry.pills.clone(), Some(caret), d.files.clone(), entry.dehydrated.clone(),
+        d.paths.clone(), d.context.clone(), d.quotes.clone(),
+    );
+    if !key.starts_with("draft_") {
+        app.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_owner(key.clone(), server.clone());
+    }
+    app.park_draft(key, d.entry.text.clone(), parked);
+}
+
 fn park_outgoing_same_id_draft(app: &mut App, prev: &ServerKey, session: &str) {
     if session.starts_with("draft_") { return; }
-    let (has_blobs, other_owner, has_restore_entry) =
-        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or((false, None, false), |r| {
-            let has_blobs = r.has_any_draft_blobs(session);
-            let owner = r.draft_owner(session);
-            let has = has_blobs || owner.is_some() || r.drafts.contains_key(session)
-                || r.parked.contains_key(session) || r.edits.contains_key(session);
-            (has_blobs, owner.filter(|o| !same_peer_key(o, prev)).cloned(), has)
-        });
-    let stubs = take_stub_snapshot(app, session, has_blobs);
+    let (has_blobs, prev_owns_restore) = app
+        .kernel
+        .slots
+        .try_untracked(&crate::restore::RESTORE)
+        .map_or((false, false), |r| (r.has_any_draft_blobs(session), r.draft_owner(session).is_none_or(|o| same_peer_key(o, prev))));
     let current = super::composer_draft(&*app);
     let dirty = has_blobs || draft_is_dirty(app, &current);
-    let (prev_stubs, other_stubs) = if other_owner.is_some() { (Vec::new(), stubs) } else { (stubs, Vec::new()) };
-    let prev_parked = ParkedDraft { draft: current, dehydrated: prev_stubs };
-    if parked_has_content(&prev_parked) {
-        app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev.clone(), session, prev_parked);
-    }
-    if let Some(blob_server) = other_owner.as_ref() && !other_stubs.is_empty() {
-        let entry = ParkedDraft { draft: machine::Draft::default(), dehydrated: other_stubs };
-        app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(blob_server.clone(), session, entry);
-    }
-    if other_owner.is_none() && has_restore_entry {
-        app.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(session);
-    } else if has_blobs {
+    let prev_parked = ParkedDraft { draft: current, dehydrated: take_stub_snapshot(app, session, has_blobs) };
+    if has_blobs {
         app.kernel.slots.get_mut(&crate::restore::RESTORE).cancel_draft_blobs(session);
+    }
+    if parked_has_content(&prev_parked) {
+        // Keep the outgoing server's persisted `RESTORE` record intact; never wipe it on swap.
+        if prev_owns_restore { save_to_restore(app, prev, session, &prev_parked); }
+        app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev.clone(), session, prev_parked);
     }
     if dirty { put_composer_draft(app, machine::Draft::default(), true, true); }
     app.suggest_drop();
@@ -503,13 +511,15 @@ fn restore_parked_draft(app: &mut App, server: &ServerKey, session: &str) {
     if let Some(prev_server) = other_owner {
         let prev_parked = ParkedDraft { draft: current, dehydrated: take_stub_snapshot(app, session, has_blobs) };
         let dirty = has_blobs || draft_is_dirty(app, &prev_parked.draft);
+        if has_blobs {
+            app.kernel.slots.get_mut(&crate::restore::RESTORE).cancel_draft_blobs(session);
+        }
         if parked_has_content(&prev_parked) {
+            // Preserve the owning server's `RESTORE` record (and parked parts/stubs) across swaps.
+            save_to_restore(app, &prev_server, session, &prev_parked);
             app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev_server, session, prev_parked);
         }
-        let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
-        r.clear_draft_memory(session);
         if let Some(ParkedDraft { draft, dehydrated }) = parked {
-            r.set_draft_owner(session.to_owned(), server.clone());
             put_composer_draft(app, draft, true, true);
             hydrate_shifted(app, session, dehydrated, 0);
         } else if dirty {
@@ -518,15 +528,21 @@ fn restore_parked_draft(app: &mut App, server: &ServerKey, session: &str) {
         return;
     }
     let Some(ParkedDraft { draft: mut incoming, dehydrated }) = parked else { return };
-    let existing_stubs = if has_blobs {
-        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or(0, |r| r.draft_stub_files(session).len())
-    } else { 0 };
+    let existing = take_stub_snapshot(app, session, has_blobs);
     if !draft_has_content(&current) {
         put_composer_draft(app, incoming, true, true);
-        hydrate_shifted(app, session, dehydrated, existing_stubs);
+        if !dehydrated.is_empty() && existing != dehydrated {
+            hydrate_shifted(app, session, dehydrated, existing.len());
+        }
         return;
     }
-    let base_slots = current.files.len().saturating_add(existing_stubs);
+    if current == incoming {
+        if !dehydrated.is_empty() && existing != dehydrated {
+            hydrate_shifted(app, session, dehydrated, current.files.len().saturating_add(existing.len()));
+        }
+        return;
+    }
+    let base_slots = current.files.len().saturating_add(existing.len());
     let mut merged = current;
     let text_changed = !incoming.entry.text.trim().is_empty();
     let incoming_quotes = std::mem::take(&mut incoming.quotes);
