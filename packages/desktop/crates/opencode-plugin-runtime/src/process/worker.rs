@@ -65,21 +65,44 @@ pub(super) fn start(mut job: Job) {
     if !spec.detached {
         platform::adopt(&child);
     }
-    let mut stdin = child.stdin.take();
-    if let Some(s) = stdin.as_mut()
-        && !spec.stdin.is_empty()
-    {
-        s.write_all(&spec.stdin).and_then(|()| s.flush()).ok();
-    }
-    if spec.keep_stdin {
-        let prev = job.ctl.stdin.lock().ok().and_then(|mut slot| std::mem::replace(&mut *slot, stdin));
-        drop(prev);
-    } else {
-        drop(stdin);
-    }
+    let keep_stdin = job.spec.keep_stdin;
+    let stdin = child.stdin.take();
+    let initial_stdin = std::mem::take(&mut job.spec.stdin);
     detached_guard.finish();
     job.ctl.step(LifeEvent::Started(Killer::of(&child)));
     let job = Arc::new(job);
+    // Write initial stdin off the serial supervisor queue so payloads larger than the OS pipe
+    // buffer (4 KiB on Windows anonymous pipes) cannot stall later spawns or block `Kill()`.
+    match stdin {
+        Some(mut pipe) if !initial_stdin.is_empty() && job.ctl.is_active() => {
+            let ctl = keep_stdin.then(|| job.ctl.clone());
+            let prog = job.spec.program.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("plugin-process-stdin".into())
+                .spawn(move || {
+                    if let Err(e) = pipe.write_all(&initial_stdin).and_then(|()| pipe.flush()) {
+                        crate::tasks::log(format!("plugin process stdin ({prog}): {e}"));
+                        return;
+                    }
+                    if let Some(ctl) = ctl {
+                        let prev = ctl.stdin.lock().ok().and_then(|mut slot| {
+                            ctl.is_active().then(|| std::mem::replace(&mut *slot, Some(pipe))).flatten()
+                        });
+                        drop(prev);
+                    }
+                })
+            {
+                crate::tasks::log(format!("plugin process stdin spawn ({}): {err}", job.spec.program));
+            }
+        }
+        Some(pipe) if keep_stdin => {
+            let prev = job.ctl.stdin.lock().ok().and_then(|mut slot| {
+                job.ctl.is_active().then(|| std::mem::replace(&mut *slot, Some(pipe))).flatten()
+            });
+            drop(prev);
+        }
+        _ => {}
+    }
     let (read_done, readers_done) = channel::<()>();
     let readers = [
         (1u8, child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)),
