@@ -114,21 +114,21 @@ license = "MIT"
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
 # rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
 # without enabling `rune-image`'s native CPU `svg` rasterizer).
-rune = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a", default-features = false }
-rune-json = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a", default-features = false, features = ["text-full"] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a", features = ["ui"] }
-rune-register = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "363750b9b9b8adb2a96d2bc131e19fee1861867a", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958", default-features = false }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958", default-features = false, features = ["text-full"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "b8a936d89a05ccd6ed59a325ee52688d8958f958", default-features = false }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"
