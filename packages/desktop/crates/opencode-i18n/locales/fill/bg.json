@@ -183,8 +183,6 @@
   "navigation.detached": "Отделено",
   "navigation.empty.description": "Започнете нова сесия, за да я видите тук.",
   "navigation.empty.title": "Все още няма сесии",
-  "navigation.experiment.description": "Раздели или един настройваем списък със сесии. Заменя експериментите за страничната лента по-долу.",
-  "navigation.experiment.title": "Нова навигация",
   "navigation.group.options": "Опции за групата",
   "navigation.group.unpin": "Откачане на групата",
   "navigation.layout.description": "Плъзнете елементи между редовете или използвайте менюто на елемента",

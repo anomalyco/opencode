@@ -182,8 +182,6 @@
   "navigation.detached": "Odvojeno",
   "navigation.empty.description": "Započnite novu sesiju kako biste je vidjeli ovdje.",
   "navigation.empty.title": "Još nema sesija",
-  "navigation.experiment.description": "Kartice ili jedan prilagodljiv popis sesija. Zamjenjuje eksperimente bočne trake u nastavku.",
-  "navigation.experiment.title": "Nova navigacija",
   "navigation.group.options": "Opcije grupe",
   "navigation.group.unpin": "Otkvači grupu",
   "navigation.layout.description": "Povucite stavke između redaka ili upotrijebite izbornik stavke",

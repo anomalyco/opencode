@@ -635,8 +635,6 @@
   "navigation.detached": "Detached",
   "navigation.empty.description": "Start a new session to see it here.",
   "navigation.empty.title": "No sessions yet",
-  "navigation.experiment.description": "Tabs or one customizable sessions list. Replaces the sidebar experiments below.",
-  "navigation.experiment.title": "New navigation",
   "navigation.group.options": "Group options",
   "navigation.group.unpin": "Unpin group",
   "navigation.layout.description": "Drag items between lines, or use an item's menu",

@@ -183,8 +183,6 @@
   "navigation.detached": "Frikopplad",
   "navigation.empty.description": "Starta en ny session så visas den här.",
   "navigation.empty.title": "Inga sessioner ännu",
-  "navigation.experiment.description": "Flikar eller en anpassningsbar sessionslista. Ersätter de experimentella funktionerna för sidofältet nedan.",
-  "navigation.experiment.title": "Ny navigering",
   "navigation.group.options": "Gruppalternativ",
   "navigation.group.unpin": "Lossa gruppen",
   "navigation.layout.description": "Dra objekt mellan raderna eller använd objektets meny",

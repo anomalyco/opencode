@@ -294,10 +294,6 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
     }
     add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar layout top side vertical horizontal");
     if s.settings().new_navigation.mode != crate::new_navigation::NavMode::Tabs {
-        if s.settings().new_navigation.enabled {
-            add(Page::General, "settings-navigation-row-details", key!("navigation.setting.rowDetails.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowDetails.description")), "compact detailed custom row details layout");
-            add(Page::General, "settings-navigation-show", key!("navigation.setting.show.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.show.description")), "show sessions window day week month custom days all");
-        }
         add(Page::General, "settings-navigation-row-actions", key!("navigation.setting.rowActions.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowActions.description")), "hover actions archive pin read hide");
     }
     if cfg!(windows) {

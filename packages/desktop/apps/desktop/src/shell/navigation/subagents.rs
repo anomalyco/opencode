@@ -47,7 +47,7 @@ fn remember(s: &mut App, key: String, view: SubagentView) -> bool {
 pub(crate) fn enabled(s: &App) -> bool {
     let settings = rune::Tracked::untracked(&s.settings);
     settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions
-        && settings.new_navigation.effective_subagents()
+        && settings.new_navigation.subagents
 }
 
 /// An empty list from the server retires a stale disclosure. A new child must

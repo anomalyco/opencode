@@ -182,8 +182,6 @@
   "navigation.detached": "Aftengd",
   "navigation.empty.description": "Byrjaðu nýja setu til að sjá hana hér.",
   "navigation.empty.title": "Engar setur enn",
-  "navigation.experiment.description": "Flipar eða einn sérstillanlegur listi yfir setur. Kemur í stað tilraunaeiginleika hliðarstikunnar hér að neðan.",
-  "navigation.experiment.title": "Ný leiðsögn",
   "navigation.group.options": "Valkostir hóps",
   "navigation.group.unpin": "Losa hóp",
   "navigation.layout.description": "Dragðu atriði á milli lína eða notaðu valmynd atriðis",

@@ -175,7 +175,6 @@ fn any_settings_focused(sp: &crate::settings::pages::State) -> bool {
         || sp.projects.filter.focused
         || sp.project.name.focused
         || sp.project.startup.focused
-        || sp.nav_show_days.focused
         || sp.secrets.editor.as_ref().is_some_and(|ed| ed.name.focused || ed.value.focused)
 }
 
@@ -188,7 +187,6 @@ fn blur_settings_inputs(sp: &mut crate::settings::pages::State) {
     sp.projects.filter.focused = false;
     sp.project.name.focused = false;
     sp.project.startup.focused = false;
-    sp.nav_show_days.focused = false;
     sp.secrets.blur();
 }
 
@@ -223,9 +221,6 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
         |sg| sg.search.focused,
         |sg| sg.search.focused = false,
     );
-    if s.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).is_some_and(|sp| sp.nav_show_days.focused) {
-        crate::settings::pages::sidebar_nav::commit_show_days_on_leave(s);
-    }
     changed |= blur_slot(
         s,
         &crate::settings::SETTINGS_PAGES,

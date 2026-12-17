@@ -298,8 +298,6 @@
   "navigation.detached": "切り離し済み",
   "navigation.empty.description": "新しいセッションを開始すると、ここに表示されます。",
   "navigation.empty.title": "セッションがありません",
-  "navigation.experiment.description": "タブ表示またはカスタマイズ可能な1つのセッション一覧。以下のサイドバーの試験的機能を置き換えます。",
-  "navigation.experiment.title": "新しいナビゲーション",
   "navigation.group.options": "グループオプション",
   "navigation.group.unpin": "グループのピン留めを解除",
   "navigation.layout.description": "項目を行間でドラッグするか、項目のメニューを使用します",

@@ -182,8 +182,6 @@
   "navigation.detached": "Leválasztva",
   "navigation.empty.description": "Indíts új munkamenetet, hogy itt megjelenjen.",
   "navigation.empty.title": "Még nincsenek munkamenetek",
-  "navigation.experiment.description": "Lapok vagy egy személyre szabható munkamenetlista. Felváltja az alábbi oldalsávos kísérleteket.",
-  "navigation.experiment.title": "Új navigáció",
   "navigation.group.options": "Csoport beállításai",
   "navigation.group.unpin": "Csoport rögzítésének feloldása",
   "navigation.layout.description": "Húzd át az elemeket a sorok között, vagy használd az elem menüjét",

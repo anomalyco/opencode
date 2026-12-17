@@ -183,8 +183,6 @@
   "navigation.detached": "Ločeno",
   "navigation.empty.description": "Začnite novo sejo, da se prikaže tukaj.",
   "navigation.empty.title": "Še ni sej",
-  "navigation.experiment.description": "Zavihki ali en prilagodljiv seznam sej. Nadomešča spodnje eksperimente za stransko vrstico.",
-  "navigation.experiment.title": "Nova navigacija",
   "navigation.group.options": "Možnosti skupine",
   "navigation.group.unpin": "Odpni skupino",
   "navigation.layout.description": "Povlecite elemente med vrsticami ali uporabite meni elementa",

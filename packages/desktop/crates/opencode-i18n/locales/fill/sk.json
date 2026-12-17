@@ -183,8 +183,6 @@
   "navigation.detached": "Oddelené",
   "navigation.empty.description": "Spustite novú reláciu a zobrazí sa tu.",
   "navigation.empty.title": "Zatiaľ žiadne relácie",
-  "navigation.experiment.description": "Karty alebo jeden prispôsobiteľný zoznam relácií. Nahrádza experimentálne funkcie bočného panela uvedené nižšie.",
-  "navigation.experiment.title": "Nová navigácia",
   "navigation.group.options": "Možnosti skupiny",
   "navigation.group.unpin": "Odopnúť skupinu",
   "navigation.layout.description": "Položky presuňte medzi riadkami potiahnutím alebo cez ponuku položky",
