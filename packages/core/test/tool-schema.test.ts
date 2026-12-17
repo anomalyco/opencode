@@ -6,7 +6,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
 import { Tool } from "../src/tool"
-import { decode, definition, execute } from "../src/tool/runtime"
+import { decode, definition, execute, mcpExecute } from "../src/tool/runtime"
 import { noToolCalls } from "./lib/tool"
 
 const context = {
@@ -451,6 +451,41 @@ test("raw JSON schemas validate and decode tool input", async () => {
     new Tool.Error({
       message:
         'Invalid arguments for tool "raw":\n- value: Expected string\n- nested.count: Expected a value greater than or equal to 1\n\nArguments provided:\n{\n  "value": 1,\n  "nested": {\n    "count": 0\n  }\n}\n\nUpdate the arguments and call the tool again.',
+    }),
+  )
+})
+
+test("MCP tools keep undeclared input fields while validating declared fields", async () => {
+  const input = {
+    type: "object",
+    properties: {
+      value: { type: "string" },
+      nested: {
+        type: "object",
+        properties: { count: { type: "integer" } },
+        additionalProperties: false,
+      },
+    },
+    required: ["value"],
+    additionalProperties: false,
+  }
+  const tool: Info = {
+    name: "mcp",
+    description: "MCP tool",
+    input,
+    execute: mcpExecute((input) => Effect.succeed({ content: JSON.stringify(input) })),
+  }
+
+  expect(
+    await Effect.runPromise(execute(tool, { value: "ok", extra: true, nested: { count: 1, extra: 2 } }, context)),
+  ).toEqual({
+    output: undefined,
+    content: [{ type: "text", text: '{"value":"ok","extra":true,"nested":{"count":1,"extra":2}}' }],
+  })
+  expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1, extra: true }, context)))).toEqual(
+    new Tool.Error({
+      message:
+        'Invalid arguments for tool "mcp":\n- value: Expected string\n\nArguments provided:\n{\n  "value": 1,\n  "extra": true\n}\n\nUpdate the arguments and call the tool again.',
     }),
   )
 })

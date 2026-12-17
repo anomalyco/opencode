@@ -5,17 +5,19 @@ import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
 import { Tool } from "@opencode/schema/tool"
+import { mcpExecute } from "@opencode/core/tool/runtime"
 import { Effect, type JsonSchema } from "effect"
 import { it } from "../lib/effect"
 import { host } from "./host"
 
-function run(input: unknown, inputSchema: JsonSchema.JsonSchema, id = "test") {
+function run(input: unknown, inputSchema: JsonSchema.JsonSchema, id = "test", mcp = false) {
+  const execute = () => Effect.succeed({ content: "unused" })
   const tool = {
     id,
     name: id,
     description: "Test repair",
     input: inputSchema,
-    execute: () => Effect.succeed({ content: "unused" }),
+    execute: mcp ? mcpExecute(execute) : execute,
   }
   const event: ToolHooks["execute.before"] = {
     tool: id,
@@ -133,6 +135,24 @@ describe("tool input repair plugin", () => {
         workdir: "/w",
       })
       expect((yield* run({ command: "pwd", cwd: "/w" }, shell)).input).toEqual({ command: "pwd" })
+      // An MCP server may declare fields its registered schema lacks, so MCP tools keep extras; other repairs still apply.
+      const mcpSchema = {
+        ...object({
+          known: { type: "integer" },
+          closed: {
+            ...object({ keep: { type: "integer" } }),
+            additionalProperties: false,
+          },
+        }),
+        additionalProperties: false,
+      }
+      const mcpInput = { known: "2", extra: true, closed: { keep: "3", extra: true } }
+      expect((yield* run(mcpInput, mcpSchema, "mcp", true)).input).toEqual({
+        known: 2,
+        extra: true,
+        closed: { keep: 3, extra: true },
+      })
+      expect(mcpInput.closed.keep).toBe("3")
     }),
   )
 
