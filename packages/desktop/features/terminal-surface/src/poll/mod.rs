@@ -461,7 +461,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
                     }
                 }
                 if matches!(tab.session.status(), SessionStatus::Exited { .. }) && !story {
-                    to_remove.push(tab.id.clone());
+                    to_remove.push((wk.clone(), tab.id.clone()));
                 }
             }
         }
@@ -480,8 +480,8 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
             needs_root_rebuild = true;
         }
         if !to_remove.is_empty() {
-            for tid in to_remove {
-                let _ = side_ops::remove_exited_pty(host, &tid);
+            for (wk, tid) in to_remove {
+                let _ = side_ops::remove_exited_pty_in(host, Some(wk.as_str()), &tid);
             }
             needs_root_rebuild = true;
         }

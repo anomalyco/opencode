@@ -495,7 +495,9 @@ pub fn create_now(srv: &Server, ws: String, session: &str, create: TerminalCreat
 /// The session's terminals as the server listed them, in the saved order; one that arrived
 /// meanwhile (another client's, a plugin's) stays.
 pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String], active: Option<String>, result: Result<Vec<PersistentPtyInfo>, String>, tx: &mut Tx) {
-    let srv = ops::live_terminals(host).map(|(srv, _)| srv);
+    let srv = ops::live_terminals(host)
+        .map(|(srv, _)| srv)
+        .filter(|srv| ws_key.split_once('\0').is_some_and(|(s, _)| s == srv.base));
     let have: Vec<String> = host.terminal().workspaces.get(ws_key).map(|ws| ws.tabs.iter().map(|t| t.id.clone()).collect()).unwrap_or_default();
     let (tabs, failure) = match (result, srv) {
         // The window left the server meanwhile: nothing of it is attached.
@@ -524,7 +526,11 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) {
         ws.call = Call::Idle;
     }
-    let Some((srv, _)) = ops::live_terminals(host) else { return };
+    let Some((srv, _)) = ops::live_terminals(host)
+        .filter(|(srv, _)| ws_key.split_once('\0').is_some_and(|(s, _)| s == srv.base))
+    else {
+        return;
+    };
     if let Some(shell) = shell {
         host.terminal().server_shells.borrow_mut().insert(srv.base.clone(), shell);
     }
@@ -565,17 +571,19 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
             return;
         }
     };
-    let key = panel_key(&id);
-    let routed = |host: &dyn TerminalSurfaceHost, session: &str| host.active_session_id() == Some(session);
-    match after {
-        After::Pane { session, pane } => {
-            host.show_pane_tab(&session, &key, pane, tx);
-            if routed(host, &session) {
-                ops::focus_terminal_surface(host);
+    if host.is_checked_out_server_routed() {
+        let key = panel_key(&id);
+        let routed = |host: &dyn TerminalSurfaceHost, session: &str| host.active_session_id() == Some(session);
+        match after {
+            After::Pane { session, pane } => {
+                host.show_pane_tab(&session, &key, pane, tx);
+                if routed(host, &session) {
+                    ops::focus_terminal_surface(host);
+                }
             }
+            After::Side { session } => host.keeping_keyboard(&mut |h: &mut dyn TerminalSurfaceHost| h.show_side_tab(&session, &key, None)),
+            After::Nothing => {}
         }
-        After::Side { session } => host.keeping_keyboard(&mut |h: &mut dyn TerminalSurfaceHost| h.show_side_tab(&session, &key, None)),
-        After::Nothing => {}
     }
     persist::queue_terminal_save(host);
     tx.instant();

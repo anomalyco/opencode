@@ -79,15 +79,15 @@ pub fn surface<H: TerminalSurfaceHost + 'static>(
 pub fn on_focus(host: &mut dyn TerminalSurfaceHost, session_id: &str, tab_id: &str, restored: bool) {
     let wk = ops::terminal_workspace_key_for_session(host, session_id);
     persist::ensure_terminal_workspace_hydrated(host, &wk);
-    let mut changed = false;
-    if let Some(ws) = host.terminal_mut().workspaces.get_mut(&wk)
-        && ws.tabs.iter().any(|t| t.id == tab_id)
-        && ws.active.as_deref() != Some(tab_id)
-    {
-        ws.active = Some(tab_id.to_owned());
-        changed = true;
-    }
-    if changed {
+    let needs_select = host
+        .terminal_untracked()
+        .workspaces
+        .get(&wk)
+        .is_some_and(|ws| ws.tabs.iter().any(|t| t.id == tab_id) && ws.active.as_deref() != Some(tab_id));
+    if needs_select {
+        if let Some(ws) = host.terminal_mut().workspaces.get_mut(&wk) {
+            ws.active = Some(tab_id.to_owned());
+        }
         let _ = touch_keys::reset_ctrl_latch(host);
         persist::queue_terminal_save(host);
     }
@@ -345,7 +345,7 @@ pub enum Asked {
 pub fn poll_asked(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     let Some(asked) = host.terminal().asked.clone() else { return false };
     let (Asked::Toggle { session } | Asked::Create { session, .. } | Asked::Open { session, .. } | Asked::First { session }) = &asked;
-    if host.active_session_id() != Some(session.as_str()) {
+    if !host.is_checked_out_server_routed() || host.active_session_id() != Some(session.as_str()) {
         host.terminal_mut().asked = None;
         return false;
     }
@@ -462,12 +462,32 @@ pub fn apply_pty_event(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Valu
         }
         "persistent-pty.updated" => {
             let Some(info) = parse_persistent_pty_info(terminal) else { return false };
+            if info.title.is_empty() {
+                return false;
+            }
+            let has_match = {
+                let srv = ops::server_id_str(host);
+                host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
+                    wk_matches_server(wk, srv)
+                        && ws.tabs.iter().any(|tab| tab.id == info.id && tab.title != info.title)
+                })
+            };
+            if !has_match {
+                return false;
+            }
+            let srv = ops::server_id_str(host).to_owned();
+            let custom = info.user_title.is_some();
             let mut changed = false;
-            for tab in host.terminal_mut().workspaces.values_mut().flat_map(|ws| ws.tabs.iter_mut()) {
-                if tab.id == info.id && !info.title.is_empty() && tab.title != info.title {
-                    tab.title.clone_from(&info.title);
-                    tab.custom_title = info.user_title.is_some();
-                    changed = true;
+            for (wk, ws) in &mut host.terminal_mut().workspaces {
+                if !wk_matches_server(wk, &srv) {
+                    continue;
+                }
+                for tab in &mut ws.tabs {
+                    if tab.id == info.id && tab.title != info.title {
+                        tab.title.clone_from(&info.title);
+                        tab.custom_title = custom;
+                        changed = true;
+                    }
                 }
             }
             changed
@@ -490,8 +510,22 @@ pub fn apply_pty_event(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Valu
             let Some(new_title) = info["title"].as_str().filter(|s| !s.is_empty()) else {
                 return false;
             };
+            let has_match = {
+                let srv = ops::server_id_str(host);
+                host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
+                    wk_matches_server(wk, srv)
+                        && ws.tabs.iter().any(|tab| tab.id == pty_id && tab.title != new_title)
+                })
+            };
+            if !has_match {
+                return false;
+            }
+            let srv = ops::server_id_str(host).to_owned();
             let mut changed = false;
-            for ws in host.terminal_mut().workspaces.values_mut() {
+            for (wk, ws) in &mut host.terminal_mut().workspaces {
+                if !wk_matches_server(wk, &srv) {
+                    continue;
+                }
                 for tab in &mut ws.tabs {
                     if tab.id == pty_id && tab.title != new_title {
                         new_title.clone_into(&mut tab.title);
@@ -508,11 +542,39 @@ pub fn apply_pty_event(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Valu
     }
 }
 
+#[inline]
+fn wk_matches_server(wk: &str, srv: &str) -> bool {
+    wk.split_once('\0').is_some_and(|(s, _)| s == srv)
+}
+
 pub(crate) fn remove_exited_pty(host: &mut dyn TerminalSurfaceHost, pty_id: &str) -> bool {
+    remove_exited_pty_in(host, None, pty_id)
+}
+
+pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Option<&str>, pty_id: &str) -> bool {
+    let has_match = {
+        let srv = ops::server_id_str(host);
+        let matches = |k: &str| wk.map_or_else(|| wk_matches_server(k, srv), |target| k == target);
+        let pane = host.terminal_untracked();
+        pane.workspaces.iter().any(|(k, ws)| matches(k) && ws.tabs.iter().any(|t| t.id == pty_id))
+            || pane.stored.iter().any(|(k, sw)| matches(k) && sw.all.iter().any(|p| p.id == pty_id))
+    };
+    if !has_match {
+        return false;
+    }
+    let srv = wk.is_none().then(|| ops::server_id_str(host).to_owned());
+    let matches = |k: &str| match (wk, srv.as_deref()) {
+        (Some(target), _) => k == target,
+        (None, Some(srv)) => wk_matches_server(k, srv),
+        (None, None) => false,
+    };
     let mut removed = false;
     {
         let pane = host.terminal_mut();
-        for ws in pane.workspaces.values_mut() {
+        for (k, ws) in &mut pane.workspaces {
+            if !matches(k) {
+                continue;
+            }
             if let Some(idx) = ws.tabs.iter().position(|t| t.id == pty_id) {
                 ws.tabs.remove(idx);
                 if ws.active.as_deref() == Some(pty_id) {
@@ -525,7 +587,10 @@ pub(crate) fn remove_exited_pty(host: &mut dyn TerminalSurfaceHost, pty_id: &str
                 removed = true;
             }
         }
-        for sw in pane.stored.values_mut() {
+        for (k, sw) in &mut pane.stored {
+            if !matches(k) {
+                continue;
+            }
             if let Some(idx) = sw.all.iter().position(|p| p.id == pty_id) {
                 sw.all.remove(idx);
                 if sw.active.as_deref() == Some(pty_id) {
@@ -540,7 +605,9 @@ pub(crate) fn remove_exited_pty(host: &mut dyn TerminalSurfaceHost, pty_id: &str
     if removed {
         let _ = touch_keys::reset_ctrl_latch(host);
         crate::grid::evict_tab_rows(pty_id);
-        persist::queue_terminal_save(host);
+        if wk.is_none_or(|k| wk_matches_server(k, ops::server_id_str(host))) {
+            persist::queue_terminal_save(host);
+        }
     }
     removed
 }
