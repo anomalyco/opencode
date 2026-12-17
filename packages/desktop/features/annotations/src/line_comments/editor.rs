@@ -6,7 +6,7 @@ use rune::Tx;
 
 use super::cards::{add_line_comment, remove_line_comment, update_line_comment};
 use super::{
-    Discarded, LineComments, LineCommentsHost, Mode, Spot, Surface, host, machine, selection,
+    Discarded, LineCommentsHost, Mode, Spot, Surface, host, machine, selection,
     sync_view_selection,
 };
 use crate::quote::comment::{self as field, Config, FieldEffect, FieldEvent, Mention};
@@ -31,20 +31,36 @@ pub fn restore_discarded_comment(host: &mut dyn LineCommentsHost, d: Discarded, 
     }
 }
 
+fn same_spot_key(a: &Spot, b: &Spot) -> bool {
+    a.session == b.session && a.surface == b.surface && a.path == b.path
+}
+
+fn clear_idle_mention_for(host: &mut dyn LineCommentsHost, spot: &Spot) {
+    let lc = host.line_comments();
+    let clear = lc.mention_for.as_ref().is_some_and(|m| same_spot_key(m, spot))
+        && !matches!(lc.mode(spot).draft().map(|d| &d.field.mention), Some(Mention::Loading { .. }));
+    if clear {
+        host.line_comments_mut().mention_for = None;
+    }
+}
+
 /// Steps the mode at `spot` and carries out its effects.
 pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine::Event, tx: &mut Tx) {
+    if !host.spot_on_active_server(spot) {
+        return;
+    }
     tx.instant();
     let before = host.line_comments().version(&spot.session);
     let effects = {
-        let modes = host
-            .line_comments_mut()
+        let lc = host.line_comments_mut();
+        let modes = lc
             .sessions
             .entry(spot.session.clone())
             .or_default()
             .modes
             .entry(spot.surface)
             .or_default();
-        if spot.surface == Surface::Narrow {
+        let effects = if spot.surface == Surface::Narrow {
             machine::step_files(modes, &spot.path, event)
         } else {
             let mut mode = modes.remove(&spot.path).unwrap_or_default();
@@ -53,7 +69,18 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
                 modes.insert(spot.path.clone(), mode);
             }
             effects
+        };
+        if lc.mention_for.as_ref().is_some_and(|m| {
+            m.session == spot.session
+                && m.surface == spot.surface
+                && !matches!(
+                    modes.get(&m.path).and_then(Mode::draft).map(|d| &d.field.mention),
+                    Some(Mention::Loading { .. })
+                )
+        }) {
+            lc.mention_for = None;
         }
+        effects
     };
     // A box that opens takes the keyboard from the prompt (its field mounts focused).
     if host.line_comments().mode(spot).draft().is_some_and(|d| d.text.focused) {
@@ -79,24 +106,45 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
 
 /// The editor field's own event at `spot` (keys, buttons, the `@` list).
 pub fn line_comment_field(host: &mut dyn LineCommentsHost, spot: &Spot, event: FieldEvent, tx: &mut Tx) -> bool {
+    if !host.spot_on_active_server(spot) {
+        return false;
+    }
     let mode = host.line_comments().mode(spot);
     if mode.draft().is_none() {
         return false;
     }
     let editing = matches!(mode, Mode::Editing { .. });
     let (effects, handled) = {
-        let LineComments { sessions, field_seq, .. } = host.line_comments_mut();
-        let mode = sessions.get_mut(&spot.session).and_then(|s| s.modes.get_mut(&spot.surface)).and_then(|m| m.get_mut(&spot.path));
+        let lc = host.line_comments_mut();
+        let mode = lc
+            .sessions
+            .get_mut(&spot.session)
+            .and_then(|s| s.modes.get_mut(&spot.surface))
+            .and_then(|m| m.get_mut(&spot.path));
         let Some(draft) = mode.and_then(Mode::draft_mut) else { return false };
-        field::field_step(field_seq, &mut draft.field, event)
+        let res = field::field_step(&mut lc.field_seq, &mut draft.field, event);
+        if !matches!(draft.field.mention, Mention::Loading { .. })
+            && lc.mention_for.as_ref().is_some_and(|m| same_spot_key(m, spot))
+        {
+            lc.mention_for = None;
+        }
+        res
     };
     for effect in effects {
         match effect {
             FieldEffect::Search { attempt, query, due } => {
                 let ps = prepare_path_search(host, &query);
-                let lc = host.line_comments_mut();
-                lc.mention_for = Some(spot.clone());
-                if let Some(items) = dispatch_path_search(ps, &mut lc.mention_fetch, attempt, query, due, tx) {
+                let immediate = {
+                    let lc = host.line_comments_mut();
+                    let immediate = dispatch_path_search(ps, &mut lc.mention_fetch, attempt, query, due, tx);
+                    if immediate.is_none() {
+                        lc.mention_for = Some(spot.clone());
+                    } else if lc.mention_for.as_ref().is_some_and(|m| same_spot_key(m, spot)) {
+                        lc.mention_for = None;
+                    }
+                    immediate
+                };
+                if let Some(items) = immediate {
                     line_comment_field(host, spot, FieldEvent::Loaded { attempt, items }, tx);
                 }
             }
@@ -164,7 +212,13 @@ pub fn line_comment_config(host: &dyn LineCommentsHost, spot: &Spot) -> Config {
 pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     {
         let lc = host.line_comments();
-        if !matches!(lc.selection, selection::State::Settling { .. })
+        let foreign_selection = matches!(
+            &lc.selection,
+            selection::State::Settling { offer, .. } | selection::State::Shown(offer)
+                if !host.spot_on_active_server(&offer.spot)
+        );
+        if !foreign_selection
+            && !matches!(lc.selection, selection::State::Settling { .. })
             && lc.mention_for.is_none()
             && lc.sessions.values().all(|s| {
                 s.focus.target().is_none() && s.modes.values().all(HashMap::is_empty)
@@ -187,6 +241,7 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
                 items.map_or(FieldEvent::Failed { attempt }, |items| FieldEvent::Loaded { attempt, items }),
                 tx,
             );
+            clear_idle_mention_for(host, &spot);
             changed = true;
         } else {
             host.line_comments_mut().mention_for = None;
@@ -210,6 +265,9 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
         }
     }
     for spot in spots {
+        if !host.spot_on_active_server(&spot) {
+            continue;
+        }
         let attempt = host.line_comments().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
         line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx);
         changed = true;

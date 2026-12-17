@@ -72,17 +72,20 @@ fn step(state: &mut State, event: Event) -> Effect {
 }
 
 pub fn dispatch(host: &mut dyn LineCommentsHost, event: Event, tx: &mut Tx) -> bool {
-    // Polls without a deadline leave the tracked store untouched.
-    if let Event::Tick(now) = event {
-        let stale = match &host.line_comments().selection {
-            State::Settling { due, offer } if now >= *due => !host.spot_on_active_server(&offer.spot),
+    // Polls without a deadline leave the tracked store untouched unless a foreign-server offer must clear.
+    let event = if let Event::Tick(now) = event {
+        match &host.line_comments().selection {
+            State::Settling { offer, .. } | State::Shown(offer)
+                if !host.spot_on_active_server(&offer.spot) =>
+            {
+                Event::Clear
+            }
+            State::Settling { due, .. } if now >= *due => Event::Tick(now),
             _ => return false,
-        };
-        if stale {
-            host.line_comments_mut().selection = State::Idle;
-            return true;
         }
-    }
+    } else {
+        event
+    };
     match step(&mut host.line_comments_mut().selection, event) {
         Effect::Wait(due) => tx.wake_at(due),
         Effect::Open(offer) => {
