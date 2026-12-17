@@ -195,7 +195,8 @@ pub(crate) fn recent(s: &App, p: &Pal, key: String, id: &str, name: &str, collap
 /// The name field: a quiet well the width of a tab's pill under a hairline accent ring, the name
 /// selected so typing replaces it, its text on the label's spine.
 fn name_field(p: &Pal, field: &rune::TextEdit, pad_x: f32, radius: f32) -> El {
-    let input = session_view::style::field(field, section_head::LABEL)
+    // A 20 pt line box keeps the field's descenders inside its fade.
+    let input = session_view::style::field(field, section_head::LABEL.lh(20.0))
         .key(FIELD)
         .label(t!("rune.sections.name"))
         .placeholder(t!("rune.sections.name"), p.faint)
