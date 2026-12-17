@@ -133,15 +133,7 @@ impl LineCommentsHost for App {
         {
             return Some(owner.clone());
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(server) = crate::servers::runtime::session_server_key(self, session) {
-            return Some(server);
-        }
-        #[cfg(target_arch = "wasm32")]
-        if self.session_untracked(session).is_some() {
-            return Some(crate::servers::runtime::active(self).clone());
-        }
-        None
+        crate::servers::runtime::unique_session_server_key(self, session)
     }
 
     fn spot_on_active_server(&self, spot: &Spot) -> bool {
