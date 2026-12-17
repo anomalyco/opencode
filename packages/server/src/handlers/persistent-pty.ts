@@ -18,7 +18,7 @@ import {
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
 import path from "node:path"
-import { Effect, Queue } from "effect"
+import { Cause, Effect, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -47,7 +47,11 @@ const configuredShell = (locations: LocationServiceMap.Interface, ref: Location.
   Plugin.awaitActivation.pipe(
     Effect.andThen(ShellSelect.Service.use((shell) => shell.resolve({ priority: "config" }))),
     Effect.provide(locations.get(ref)),
-    Effect.catchCause(() => Effect.succeed(undefined)),
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.failCause(cause).pipe(Effect.orDie)
+        : Effect.succeed(undefined),
+    ),
   )
 
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>
