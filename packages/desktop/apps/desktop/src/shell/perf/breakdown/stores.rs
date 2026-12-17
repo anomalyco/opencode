@@ -1,5 +1,5 @@
 //! Export-time heap byte attribution for desktop stores, HTTP/TLS pools, and rewind recording
-//! (`app.diag.rewind`, `app.restore`, `app.catalog`, `app.switcher`, `app.mentions`,
+//! (`app.diag.rewind`, `app.restore`, `app.inbox.queue`, `app.catalog`, `app.switcher`, `app.mentions`,
 //! `app.search`, `app.add_menu`, `app.subagents.shells`, `app.todos.plan_cache`, `app.panels.side`,
 //! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.net_trust.pools`,
 //! `app.servers.http_agents`, `app.servers.snaps`, `app.session.flags`, `app.session.meta`,
@@ -37,6 +37,9 @@ pub(super) fn collect(
     }
     if let Some(restore) = app.kernel.slots.try_untracked(&crate::restore::RESTORE) {
         push("app.restore", restore.estimated_bytes_dedup(seen_bytes));
+    }
+    if let Some(queue_ops) = app.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS) {
+        push("app.inbox.queue", queue_ops.estimated_bytes(seen_bytes));
     }
     if let Some(catalog) = app.kernel.slots.try_untracked(&crate::session_catalog::CATALOG) {
         push("app.catalog", catalog.estimated_bytes());

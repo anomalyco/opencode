@@ -594,30 +594,13 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     };
     if key == host.restore().shown || host.stage_active() {
         if !host.stage_active() && host.restore().shown_server != next_server {
-            let old_server = host.restore().shown_server.clone();
             if let Some(id) = key.as_deref()
                 && !id.starts_with("draft_")
             {
-                let prev_owner = if let Some(prev) = old_server {
+                if host.restore().shown_server.is_some() {
                     host.park_queue_edit(id);
-                    let has_content = !host.composer().text.trim().is_empty()
-                        || !host.attach_files().is_empty()
-                        || !host.attach_paths().is_empty()
-                        || !host.attach_context().is_empty()
-                        || host.quote_any()
-                        || host.composer_mode() == Mode::Shell
-                        || host.restore().has_any_draft_blobs(id);
-                    has_content.then_some(prev)
-                } else {
-                    None
-                };
-                {
-                    let r = host.restore_mut();
-                    if let Some(prev) = prev_owner {
-                        r.set_draft_owner(id.to_owned(), prev);
-                    }
-                    r.shown_server = next_server;
                 }
+                host.restore_mut().shown_server = next_server;
                 host.resume_queue_edit(id);
                 return true;
             }

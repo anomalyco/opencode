@@ -28,6 +28,9 @@ pub(crate) struct ServerQueues {
     by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
     /// Queue drafts parked per server when another server owned the shared `RESTORE` slot.
     parked_drafts: HashMap<ServerKey, HashMap<String, machine::Draft>>,
+    /// Skips `resume_queue_edit` right after `park_queue_edit` ignores an alias-equivalent
+    /// same-session server transition in `show_draft`.
+    alias_resume_skip: RefCell<Option<(ServerKey, String)>>,
     reveals: RefCell<HashMap<ServerKey, RowReveals>>,
     empty: HashMap<String, machine::Queue>,
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.

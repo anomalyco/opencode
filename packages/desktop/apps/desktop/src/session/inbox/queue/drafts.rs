@@ -1,8 +1,12 @@
 //! Server-scoped draft ownership and queue-edit stash helpers for [`super::QueueHost`].
 
 use std::collections::HashMap;
+#[cfg(feature = "perf-monitor")]
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::ops::Range;
+#[cfg(feature = "perf-monitor")]
+use std::sync::Arc;
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
@@ -115,6 +119,12 @@ fn draft_has_content(draft: &machine::Draft) -> bool {
         || !draft.context.is_empty()
         || !draft.quotes.is_empty()
         || draft.shell
+}
+
+fn draft_is_dirty(app: &App, draft: &machine::Draft) -> bool {
+    !draft.entry.text.is_empty()
+        || draft_has_content(draft)
+        || rune::Tracked::untracked(&app.composer).history_len() != (0, 0)
 }
 
 fn merge_input_draft(
@@ -247,6 +257,7 @@ impl super::ServerQueues {
     }
 
     pub(super) fn forget_parked_session(&mut self, server: &ServerKey, session: &str) {
+        let _ = self.alias_resume_skip.get_mut().take_if(|(k, sid)| same_peer_key(k, server) && sid.as_str() == session);
         if self.parked_drafts.is_empty() {
             return;
         }
@@ -260,12 +271,99 @@ impl super::ServerQueues {
     }
 
     pub(super) fn forget_parked_server(&mut self, server: &ServerKey) {
+        let _ = self.alias_resume_skip.get_mut().take_if(|(k, _)| same_peer_key(k, server));
         if self.parked_drafts.is_empty() {
             return;
         }
         self.parked_drafts.retain(|k, _| !same_peer_key(k, server));
         shrink_map(&mut self.parked_drafts);
     }
+
+    /// Approximate heap bytes retained by per-server queue edit stashes and parked cross-server
+    /// drafts, deduplicating shared `ServerKey` and inline attachment buffers via `seen_bytes`.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+        let mut total = map_slot_bytes::<ServerKey, HashMap<String, machine::Queue>>(self.by_server.capacity())
+            .saturating_add(map_slot_bytes::<ServerKey, HashMap<String, machine::Draft>>(self.parked_drafts.capacity()));
+        for (srv, queues) in &self.by_server {
+            total = total.saturating_add(server_key_bytes(srv, seen_bytes))
+                .saturating_add(map_slot_bytes::<String, machine::Queue>(queues.capacity()));
+            for (sid, q) in queues {
+                total = total.saturating_add(sid.capacity());
+                if let Some(edit) = q.edit() {
+                    total = total.saturating_add(edit.id.capacity())
+                        .saturating_add(draft_estimated_bytes(&edit.loaded, seen_bytes))
+                        .saturating_add(draft_estimated_bytes(&edit.draft, seen_bytes))
+                        .saturating_add(draft_estimated_bytes(&edit.stash, seen_bytes));
+                }
+            }
+        }
+        for (srv, drafts) in &self.parked_drafts {
+            total = total.saturating_add(server_key_bytes(srv, seen_bytes))
+                .saturating_add(map_slot_bytes::<String, machine::Draft>(drafts.capacity()));
+            for (sid, draft) in drafts {
+                total = total.saturating_add(sid.capacity()).saturating_add(draft_estimated_bytes(draft, seen_bytes));
+            }
+        }
+        if let Ok(skip) = self.alias_resume_skip.try_borrow()
+            && let Some((srv, sid)) = skip.as_ref()
+        {
+            total = total.saturating_add(server_key_bytes(srv, seen_bytes)).saturating_add(sid.capacity());
+        }
+        total
+    }
+}
+
+#[cfg(feature = "perf-monitor")]
+fn server_key_bytes(k: &ServerKey, seen_bytes: &mut HashSet<usize>) -> usize {
+    if seen_bytes.insert(Arc::as_ptr(&k.0).cast::<()>().addr()) { k.0.len() } else { 0 }
+}
+
+#[cfg(feature = "perf-monitor")]
+fn map_slot_bytes<K, V>(cap: usize) -> usize {
+    cap.saturating_mul(size_of::<K>() + size_of::<V>() + 1)
+}
+
+#[cfg(feature = "perf-monitor")]
+fn prompt_comment_bytes(comment: &opencode_kit::model::PromptComment) -> usize {
+    use opencode_kit::model::PromptComment;
+    let opt = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
+    match comment {
+        PromptComment::Quote(q) => q.text.capacity().saturating_add(opt(&q.comment)).saturating_add(
+            q.source.as_ref().map_or(0, |s| opencode_kit::json::value_heap_bytes_capped(s, 65_536)),
+        ),
+        PromptComment::File(f) => f.path.capacity().saturating_add(f.comment.capacity())
+            .saturating_add(opt(&f.preview)).saturating_add(opt(&f.id)),
+        PromptComment::Note(n) => n.origin.capacity().saturating_add(n.label.capacity())
+            .saturating_add(opt(&n.title)).saturating_add(opt(&n.subtitle)).saturating_add(opt(&n.icon))
+            .saturating_add(n.subject.capacity()).saturating_add(n.comment.capacity())
+            .saturating_add(opt(&n.href)).saturating_add(opt(&n.live_subject)).saturating_add(opt(&n.live_href)),
+    }
+}
+
+#[cfg(feature = "perf-monitor")]
+fn draft_estimated_bytes(draft: &machine::Draft, seen_bytes: &mut HashSet<usize>) -> usize {
+    let mut total = draft.entry.text.capacity()
+        .saturating_add(draft.entry.pills.capacity().saturating_mul(size_of::<(Range<usize>, String)>()))
+        .saturating_add(draft.files.capacity().saturating_mul(size_of::<Attachment>()))
+        .saturating_add(draft.paths.capacity().saturating_mul(size_of::<PathAttachment>()))
+        .saturating_add(draft.context.capacity().saturating_mul(size_of::<opencode_runtime::ContextFile>()))
+        .saturating_add(draft.quotes.capacity().saturating_mul(size_of::<opencode_kit::model::PromptComment>()));
+    for (_, id) in &draft.entry.pills { total = total.saturating_add(id.capacity()); }
+    for f in &draft.files {
+        let raw = if !f.bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(&f.bytes).cast::<()>().addr()) { f.bytes.len() } else { 0 };
+        total = total.saturating_add(f.mime.capacity()).saturating_add(f.name.capacity())
+            .saturating_add(f.media.as_ref().map_or(0, String::capacity)).saturating_add(raw);
+    }
+    for p in &draft.paths {
+        total = total.saturating_add(p.name.capacity()).saturating_add(p.mime.capacity())
+            .saturating_add(p.path.capacity())
+            .saturating_add(p.mentions.capacity().saturating_mul(size_of::<opencode_kit::client::Mention>()));
+        for m in &p.mentions { total = total.saturating_add(m.text.capacity()); }
+    }
+    for c in &draft.context { total = total.saturating_add(c.path.capacity()); }
+    for q in &draft.quotes { total = total.saturating_add(prompt_comment_bytes(q)); }
+    total
 }
 
 fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
@@ -347,64 +445,110 @@ fn merge_full_draft_into_restore(app: &mut App, server: &ServerKey, key: String,
     }
 }
 
-fn put_composer_draft(app: &mut App, draft: machine::Draft, write_text: bool, replace_quotes: bool) {
+fn put_composer_draft(app: &mut App, draft: machine::Draft, write_text: bool, replace: bool) {
     let mode_changed = draft.shell != QueueHost::composer_shell(app);
     if mode_changed {
         QueueHost::sync_composer_shell(app, draft.shell);
     }
     if write_text || mode_changed {
         let caret = draft.entry.text.floor_char_boundary(draft.caret.min(draft.entry.text.len()));
-        draft.entry.put(QueueHost::composer_mut(app), caret);
+        let composer = QueueHost::composer_mut(app);
+        if replace {
+            let focused = composer.focused;
+            *composer = rune::TextEdit::new("");
+            composer.focused = focused;
+            if !draft.entry.text.is_empty() {
+                draft.entry.put(composer, caret);
+            }
+        } else {
+            draft.entry.put(composer, caret);
+        }
     }
     QueueHost::set_composer_attachments(app, draft.files, draft.paths);
     QueueHost::set_composer_context(app, draft.context);
-    if replace_quotes {
+    if replace {
         QueueHost::set_composer_quotes(app, draft.quotes);
     }
 }
 
+fn take_alias_resume_skip(app: &App, server: &ServerKey, session: &str) -> bool {
+    app.kernel.slots.try_untracked(&QUEUE_OPS)
+        .and_then(|ops| ops.alias_resume_skip.borrow_mut().take())
+        .is_some_and(|(k, sid)| same_peer_key(&k, server) && sid.as_str() == session)
+}
+
+fn park_outgoing_same_id_draft(app: &mut App, prev: &ServerKey, session: &str) {
+    if session.starts_with("draft_") { return; }
+    let (has_blobs, prev_owns_restore, has_restore_entry, unowned) =
+        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or((false, false, false, false), |r| {
+            let owner = r.draft_owner(session);
+            let has = owner.is_some()
+                || r.drafts.contains_key(session)
+                || r.parked.contains_key(session)
+                || r.edits.contains_key(session);
+            (r.has_any_draft_blobs(session), owner.is_none_or(|o| same_peer_key(o, prev)), has, owner.is_none())
+        });
+    if has_blobs {
+        if unowned {
+            app.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_owner(session.to_owned(), prev.clone());
+        }
+        return;
+    }
+    let current = super::composer_draft(&*app);
+    let dirty = draft_is_dirty(app, &current);
+    if draft_has_content(&current) {
+        app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev.clone(), session, current);
+    }
+    if prev_owns_restore && has_restore_entry {
+        app.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(session);
+    }
+    if dirty {
+        put_composer_draft(app, machine::Draft::default(), true, true);
+    }
+    app.suggest_drop();
+}
+
 fn restore_parked_draft(app: &mut App, server: &ServerKey, session: &str) {
-    let has = app
+    let has_parked = app
         .kernel
         .slots
         .try_untracked(&QUEUE_OPS)
         .is_some_and(|ops| ops.has_parked_draft(server, session));
-    if !has {
-        return;
-    }
     let (other_owner, has_blobs) = if session.starts_with("draft_") {
         (None, false)
     } else {
-        app.kernel
-            .slots
-            .try_untracked(&crate::restore::RESTORE)
-            .map_or((None, false), |r| {
-                let other = r
-                    .draft_owner(session)
-                    .filter(|owner| !same_peer_key(owner, server))
-                    .cloned();
-                (other, r.has_any_draft_blobs(session))
-            })
+        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or((None, false), |r| {
+            let other = r.draft_owner(session).filter(|owner| !same_peer_key(owner, server)).cloned();
+            (other, r.has_any_draft_blobs(session))
+        })
     };
-    if other_owner.is_some() && has_blobs {
+    if (!has_parked && other_owner.is_none()) || (other_owner.is_some() && has_blobs) {
         return;
     }
-    let Some(draft) = app.kernel.slots.get_mut(&QUEUE_OPS).take_parked_draft(server, session) else {
-        return;
+    let draft = if has_parked {
+        app.kernel.slots.get_mut(&QUEUE_OPS).take_parked_draft(server, session)
+    } else {
+        None
     };
     let current = super::composer_draft(&*app);
     if let Some(prev_server) = other_owner {
+        let dirty = draft_is_dirty(app, &current);
         if draft_has_content(&current) {
             app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev_server, session, current);
         }
         let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
-        if r.drafts.contains_key(session) {
-            r.set_draft_text(session.to_owned(), String::new());
+        r.clear_draft_memory(session);
+        if let Some(draft) = draft {
+            r.set_draft_owner(session.to_owned(), server.clone());
+            put_composer_draft(app, draft, true, true);
+        } else if dirty {
+            put_composer_draft(app, machine::Draft::default(), true, true);
         }
-        r.set_draft_owner(session.to_owned(), server.clone());
-        put_composer_draft(app, draft, true, true);
         return;
     }
+    let Some(draft) = draft else {
+        return;
+    };
     if !draft_has_content(&current) {
         put_composer_draft(app, draft, true, true);
         return;
@@ -541,6 +685,24 @@ impl App {
     }
 
     pub(crate) fn park_queue_edit(&mut self, session: &str) {
+        let same_id_switch = self.kernel.slots.try_untracked(&crate::restore::RESTORE)
+            .filter(|r| r.shown.as_deref() == Some(session))
+            .and_then(|r| r.shown_server().cloned())
+            .and_then(|prev| match rune::Tracked::untracked(&self.route) {
+                Route::Session { server, id } if id == session && *server != prev => Some((prev, server.clone())),
+                _ => None,
+            });
+        if let Some((prev, next)) = same_id_switch {
+            if same_peer_key(&prev, &next) {
+                if let Some(ops) = self.kernel.slots.try_untracked(&QUEUE_OPS) {
+                    *ops.alias_resume_skip.borrow_mut() = Some((next, session.to_owned()));
+                }
+                return;
+            }
+            self.run_session_queue_edit(Some(prev.clone()), session, |s, sid| park_edit(s, sid));
+            park_outgoing_same_id_draft(self, &prev, session);
+            return;
+        }
         let target = shown_draft_server(self, session);
         self.run_session_queue_edit(target, session, |s, sid| park_edit(s, sid));
     }
@@ -548,6 +710,9 @@ impl App {
     pub(crate) fn resume_queue_edit(&mut self, session: &str) {
         let target = shown_draft_server(self, session);
         if let Some(server) = target.as_ref() {
+            if take_alias_resume_skip(self, server, session) {
+                return;
+            }
             restore_parked_draft(self, server, session);
         }
         self.run_session_queue_edit(target, session, |s, sid| resume_edit(s, sid));
