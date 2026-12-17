@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Context, DateTime, Effect, Stream } from "effect"
+import { Sse } from "effect/encoding"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import {
   AbsolutePath,
@@ -239,6 +240,66 @@ test("event.subscribe terminates on Effect protocol decode failures", async () =
   }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
 
   expect(error._tag).toBe("ClientError")
+})
+
+test("event.subscribe accepts SSE events above Effect's 10 MiB default up to 16 MiB", async () => {
+  const large = {
+    id: "evt_large",
+    created: 0,
+    type: "session.text.delta" as const,
+    data: {
+      sessionID: "ses_test",
+      assistantMessageID: "msg_test",
+      ordinal: 0,
+      delta: "x".repeat(11 * 1024 * 1024),
+    },
+  }
+  const httpClient = HttpClient.make((request) =>
+    Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        new Response(`data: ${JSON.stringify(large)}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        }),
+      ),
+    ),
+  )
+  const events = await Effect.gen(function* () {
+    const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000" })
+    return yield* client.event.subscribe().pipe(Stream.runCollect)
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+  expect(Array.from(events)).toEqual([large])
+})
+
+test("event.subscribe wraps SseError in ClientError when exceeding maxEventSize", async () => {
+  const payload = `data: ${JSON.stringify({ id: "evt_connected", created: 0, type: "server.connected", data: { pad: "x".repeat(512) } })}\n\n`
+  const encoded = new TextEncoder().encode(payload)
+  const httpClient = HttpClient.make((request) =>
+    Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoded.subarray(0, 300))
+              controller.enqueue(encoded.subarray(300))
+              controller.close()
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      ),
+    ),
+  )
+  const error = await Effect.gen(function* () {
+    const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000", sseOptions: { maxEventSize: 256 } })
+    return yield* client.event.subscribe().pipe(Stream.runCollect, Effect.flip)
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+  expect(error._tag).toBe("ClientError")
+  expect(error.cause).toBeInstanceOf(Sse.SseError)
+  if (error.cause instanceof Sse.SseError) expect(error.cause.reason._tag).toBe("EventTooLarge")
 })
 
 test("session methods retain decoded Effect inputs and outputs", async () => {

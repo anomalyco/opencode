@@ -1,6 +1,7 @@
 export * as OpenCode from "./client.js"
 
 import { Cause, Context, Effect, Stream } from "effect"
+import type { Sse } from "effect/encoding"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { SharedEvents } from "../shared-events.js"
 import { ClientError, OpenCode } from "./generated/index.js"
@@ -14,7 +15,10 @@ const CurrentHeaders = Context.Reference<RpcCallOptions["headers"]>("@opencode/c
   defaultValue: () => undefined,
 })
 
-export const make = Effect.fn("OpenCode.make")(function* (options?: { readonly baseUrl?: URL | string }) {
+export const make = Effect.fn("OpenCode.make")(function* (options?: {
+  readonly baseUrl?: URL | string
+  readonly sseOptions?: Sse.DecodeOptions
+}) {
   const httpClient = yield* HttpClient.HttpClient
   const raw = yield* OpenCode.make(options).pipe(
     Effect.provideService(
