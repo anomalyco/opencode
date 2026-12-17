@@ -17,8 +17,8 @@ pub(super) use super::probe::{
     ERR_INCOMPATIBLE_PROTOCOL, ERR_START_FAILED, Endpoint, Info, PtyMode, auth_header, normalize_origin, read_info,
 };
 use super::probe::{
-    Decision, ProbeAgent, ProbeOutcome, ServiceState, VersionRequirement, decide, matches_version, probe_result,
-    same_info, same_registration,
+    Decision, ProbeAgent, ProbeOutcome, ServiceState, decide, matches_version, probe_result, same_info,
+    same_registration,
 };
 use super::{process, pty_handoff};
 
@@ -98,7 +98,7 @@ pub(super) fn is_timed_out_error(message: &str) -> bool {
 
 pub(super) struct EnsureOptions<'a> {
     pub(super) file: &'a Path,
-    pub(super) version: VersionRequirement<'a>,
+    pub(super) version: Option<&'a str>,
     pub(super) command: &'a [String],
     pub(super) env: &'a BTreeMap<String, String>,
     pub(super) timing: EnsureTiming,
@@ -126,7 +126,7 @@ const NON_OPENCODE_REJECT_ATTEMPTS: u32 = 3;
 const REJECTED_REPROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Service.discover() (packages/client/src/promise/service.ts:16-22).
-pub(super) fn discover(file: &Path, required: VersionRequirement<'_>) -> Option<Discovered> {
+pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<Discovered> {
     let info = read_info(file)?;
     let mut agent = ProbeAgent::new(DEFAULT_TIMING.request_timeout);
     let ProbeOutcome::Service(found) = probe_result(&info, &mut agent) else {
@@ -135,7 +135,7 @@ pub(super) fn discover(file: &Path, required: VersionRequirement<'_>) -> Option<
     if found.state != ServiceState::Ready || !found.compatible {
         return None;
     }
-    if !matches_version(found.version.as_deref(), required) {
+    if !matches_version(found.version.as_deref(), required_version) {
         return None;
     }
     Some(Discovered { endpoint: found.endpoint, pid: found.info.pid, version: found.version, adopted_existing: true })

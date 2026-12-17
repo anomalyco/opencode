@@ -34,15 +34,14 @@ use opencode_kit::servers::HttpBase;
 use opencode_servers::sidecar::{self as machine, ConnectMode, Effect, Event, ReplyId};
 use rune::machine::Attempt;
 
-use probe::VersionRequirement;
 pub(crate) use version_notice::VERSION_NOTICE;
 
 /// How `ensure_service` enforces the bundled CLI version requirement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VersionPolicy {
-    /// Standard launch/reconnect policy: never downgrade a newer or unordered service.
+    /// Standard launch/reconnect policy (`cli::service_version`).
     Standard,
-    /// User-triggered restart: require the exact bundled CLI version so any adopted
+    /// User-triggered restart: always require the bundled CLI version so any adopted
     /// different-version service is stopped and replaced cleanly.
     RequireBundled,
 }
@@ -248,15 +247,14 @@ pub(crate) fn registration_file_cached() -> Option<PathBuf> {
     registration_file(reuse, isolated, Some(&shell_env::cached_service_env(isolated)))
 }
 
-/// Rejects `head_start` candidates conflicting with a published sidecar or older than `bundled_probe_version`.
+/// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
 pub(crate) fn head_start_matches(candidate: &Server) -> bool {
     if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
         return false;
     }
     let Some(required) = bundled_probe_version() else { return true };
-    registration_file_cached().is_some_and(|file| {
-        probe::registration_matches(&file, &candidate.base, candidate.auth_header(), VersionRequirement::AtLeast(&required))
-    })
+    registration_file_cached()
+        .is_some_and(|file| probe::registration_matches(&file, &candidate.base, candidate.auth_header(), &required))
 }
 
 /// Whether a managed sidecar connect or reconnect attempt is currently in flight.
@@ -670,8 +668,7 @@ fn probe_initial() -> Option<ConnectedService> {
     let (reuse, isolated) = server_flags();
     let file = registration_file_cached()?;
     let required = bundled_probe_version();
-    let req = required.as_deref().map_or(VersionRequirement::Any, VersionRequirement::AtLeast);
-    let found = service::discover(&file, req)?;
+    let found = service::discover(&file, required.as_deref())?;
     let password = found.endpoint.password.filter(|p| !p.is_empty())?;
     let origin = service::normalize_origin(&found.endpoint.url)?;
     let bundled_version = if reuse { None } else { cli::resolve_version_fast(isolated) };
@@ -726,17 +723,19 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
     }
 
     let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
-    let requirement = match policy {
-        VersionPolicy::Standard => bundled_version
-            .as_deref()
-            .and_then(|v| cli::service_version(isolated, mode, v))
-            .map_or(VersionRequirement::Any, VersionRequirement::AtLeast),
-        VersionPolicy::RequireBundled if reuse => VersionRequirement::Any,
+    let version = match policy {
+        VersionPolicy::Standard => {
+            bundled_version.as_deref().and_then(|v| cli::service_version(isolated, mode, v))
+        }
         VersionPolicy::RequireBundled => {
-            let Some(v) = bundled_version.as_deref() else {
-                return Err(version_notice::ERR_NO_BUNDLED.to_owned());
-            };
-            VersionRequirement::Exact(v)
+            if reuse {
+                None
+            } else {
+                let Some(v) = bundled_version.as_deref() else {
+                    return Err(version_notice::ERR_NO_BUNDLED.to_owned());
+                };
+                Some(v.to_owned())
+            }
         }
     };
 
@@ -752,11 +751,11 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         command.push(0x0c0c_u16.to_string());
     }
 
-    let run = |req: VersionRequirement<'_>| {
+    let run = |req_version: Option<&str>| {
         service::ensure(
             &service::EnsureOptions {
                 file: &file,
-                version: req,
+                version: req_version,
                 command: &command,
                 env: &env,
                 timing: service::DEFAULT_TIMING,
@@ -766,12 +765,15 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         )
     };
 
-    let discovered = match run(requirement) {
+    let discovered = match run(version.as_deref()) {
         Ok(found) => found,
-        Err(err) if cli::should_retry_ensure(requirement, &err) => match bundled_version.as_deref() {
-            Some(v) => run(VersionRequirement::Exact(v))?,
-            None => return Err(err),
-        },
+        Err(err)
+            if resolved.bundled
+                && cli::should_retry_ensure(version.as_deref(), &err)
+                && resolved.version.is_some() =>
+        {
+            run(resolved.version.as_deref())?
+        }
         Err(err) => return Err(err),
     };
 
