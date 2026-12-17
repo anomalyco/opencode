@@ -3019,6 +3019,19 @@ describe("SessionRunnerLLM", () => {
       expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
     })
 
+    scenario("rechecks a compacting steer admitted during context preparation", function* (s) {
+      yield* switchModel(s)
+      yield* s.admit("First steer")
+      s.systemLoadHook = Effect.gen(function* () {
+        s.systemLoadHook = Effect.void
+        yield* s.session.prompt({ ...followup, delivery: "steer", resume: false }).pipe(Effect.orDie)
+      })
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.resume
+      expect(s.requests.map((request) => request.model)).toEqual([model, replacementModel])
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), "First steer", followup.text])
+    })
+
     scenario("reuses the last compaction when there has been no new work", function* (s) {
       yield* switchModel(s)
       yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
