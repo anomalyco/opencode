@@ -1,7 +1,7 @@
 //! List options menu for New navigation's Sessions sidebar
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`).
 
-use opencode_feature_settings::new_navigation::{GroupBy, RowDetails, ShowWindow};
+use opencode_feature_settings::new_navigation::{GroupBy, RowDetails};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -59,11 +59,6 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
     });
     let section = format!("project:{}\0{id}", server.as_str());
     super::state_mut(s).collapsed.remove(&section);
-    let (_, view) = super::cached_view(s);
-    if view.sections.iter().find(|sec| sec.id == section).is_none_or(|sec| sec.rows.is_empty() && sec.more > 0) {
-        // A closed project may only have older sessions. Widen just its own Show window.
-        super::state_mut(s).expanded.entry(section.clone()).or_insert(1);
-    }
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
 
@@ -87,11 +82,6 @@ fn build_menu(s: &App) -> Menu {
             .item(Item::new("navv:editLayout", t!("navigation.setting.rowDetails.edit")));
     }
 
-    let sessions = ShowWindow::ALL.iter().fold(
-        Menu::new(t!("navigation.view.sessions")).min_width(160.0),
-        |m, &w| m.item(Item::new(format!("navv:show:{}", w.name()), w.menu_label(nav.show_days)).radio(w == nav.show)),
-    );
-
     let show = Menu::new(t!("navigation.view.show"))
         .min_width(180.0)
         .item(Item::new("navv:toggle:subagents", t!("navigation.setting.subagents.title")).checked(nav.subagents))
@@ -112,7 +102,6 @@ fn build_menu(s: &App) -> Menu {
             nav.row_details.label(),
             row_details,
         )
-        .submenu_value("navv:sessions", t!("navigation.view.sessions"), nav.show.menu_label(nav.show_days), sessions)
         .submenu("navv:show", t!("navigation.view.show"), show)
 }
 
@@ -131,11 +120,6 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     if let Some(v) = rest.strip_prefix("rowDetails:") {
         let next = RowDetails::parse(Some(v));
         s.change_settings(|x| x.new_navigation.row_details = next);
-        return;
-    }
-    if let Some(v) = rest.strip_prefix("show:") {
-        let next = ShowWindow::parse(Some(v));
-        s.change_settings(|x| x.new_navigation.show = next);
         return;
     }
     match rest {

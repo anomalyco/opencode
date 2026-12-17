@@ -742,7 +742,6 @@ pub fn collect_input(s: &App) -> ViewInput {
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
-        expanded: nav_state.expanded.share(),
         subagents,
     }
 }

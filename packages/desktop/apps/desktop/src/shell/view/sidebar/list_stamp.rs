@@ -65,7 +65,6 @@ struct CacheKey {
     now_min: i64,
     surface: u8,
     include_subagents: bool,
-    cutoff_days: Option<i64>,
     inbox_cutoff: Option<i64>,
     other_servers_hash: Option<u64>,
     pins_ver: (u64, u64),
@@ -266,11 +265,6 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         NavSurface::NewNavSessions => settings.new_navigation.subagents,
         _ => false,
     };
-    let cutoff_days = if surface == NavSurface::NewNavSessions {
-        crate::shell::navigation::view_model::show_window_days(&settings.new_navigation)
-    } else {
-        None
-    };
     let here = s.checkout.active_untracked();
     let inbox_cutoff = if surface == NavSurface::Inbox {
         s.kernel
@@ -318,7 +312,6 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         now_min,
         surface: surface_tag(surface),
         include_subagents,
-        cutoff_days,
         inbox_cutoff,
         other_servers_hash,
         pins_ver,
@@ -421,10 +414,7 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
 
         let mut h = DefaultHasher::new();
         (lineage, key.surface, include_subagents, recent_asc, other_servers_hash, cache.order.len()).hash(&mut h);
-        let cutoff_1d = now_min.saturating_sub(DAY_MS);
         let cutoff_7d = now_min.saturating_sub(7 * DAY_MS);
-        let cutoff_30d = now_min.saturating_sub(30 * DAY_MS);
-        let cutoff_custom = cutoff_days.map(|d| now_min.saturating_sub(d.saturating_mul(DAY_MS)));
 
         let mut prev_ts: Option<i64> = None;
         for &row_idx in &cache.order {
@@ -472,11 +462,8 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
                     (ts >= cutoff_7d, day).hash(&mut h);
                 }
                 NavSurface::NewNavSessions => {
-                    let win_bits = u8::from(ts >= cutoff_1d)
-                        | (u8::from(ts >= cutoff_7d) << 1)
-                        | (u8::from(ts >= cutoff_30d) << 2)
-                        | (u8::from(cutoff_custom.is_none_or(|c| ts >= c)) << 3);
-                    (win_bits, age_bucket(now_min, i.updated)).hash(&mut h);
+                    // Group by Date sections a row by its activity's age.
+                    (age_bucket(now_min, ts), age_bucket(now_min, i.updated)).hash(&mut h);
                     if !cache.parked_bounds.activity.is_empty() {
                         (
                             cache.parked_bounds.activity.partition_point(|&t| t > ts),

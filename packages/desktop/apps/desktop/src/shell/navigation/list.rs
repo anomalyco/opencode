@@ -20,7 +20,7 @@ use super::view_model::{ListView, NavLine, Row, Section, SectionHeading, Section
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
 use crate::{App, Route};
-use section::{render_more_row, render_section_header};
+use section::render_section_header;
 
 pub const SCROLL_KEY: &str = "nav-sessions-scroll";
 const SHELF_SCROLL_KEY: &str = "nav-running-shelf-scroll";
@@ -59,8 +59,8 @@ pub fn reveal_draft(s: &App, draft_id: &str, tx: &mut Tx) {
 }
 
 /// Scrolls `nav-sessions-scroll` (or the Running shelf) to reveal `group_id`'s heading and session
-/// `key` when New navigation's Sessions list is active, expanding the group (and widening its
-/// `Show` window if needed) so the group name and newly grouped session are immediately visible.
+/// `key` when New navigation's Sessions list is active, expanding the group so the group name
+/// and newly grouped session are immediately visible.
 pub fn reveal_in_group(s: &mut App, key: &str, group_id: &str, tx: &mut Tx) {
     if s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions {
         return;
@@ -69,23 +69,6 @@ pub fn reveal_in_group(s: &mut App, key: &str, group_id: &str, tx: &mut Tx) {
     super::state_mut(s).collapsed.remove(&sec_id);
     if scroll_to_key(s, key, &sec_id, tx) {
         return;
-    }
-    // If the newly grouped session sits outside the group's current Show window, widen Show more
-    // steps until it appears so adding an older session to a group doesn't immediately hide it
-    // (even when the group was initially filtered out as inactive under the time window).
-    if super::view_model::show_window_days(&s.settings.new_navigation).is_some() {
-        let prev = super::state(s).expanded.get(&sec_id).copied();
-        for _ in 0..4 {
-            *super::state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += 1;
-            if scroll_to_key(s, key, &sec_id, tx) {
-                return;
-            }
-        }
-        let expanded = &mut super::state_mut(s).expanded;
-        match prev {
-            Some(n) => _ = expanded.insert(sec_id.clone(), n),
-            None => _ = expanded.remove(&sec_id),
-        }
     }
     if super::cached_view(s).1.sections.iter().any(|sec| sec.id == sec_id) {
         tx.scroll_into_view_in(SCROLL_KEY, format!("nav-vhdr-{sec_id}"));
@@ -162,8 +145,8 @@ fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
     out
 }
 
-/// Appends `sec`'s stops: its heading, rows (each followed by its "more" toggles, deepest first)
-/// and, in the list, its Show more row. Shelf stops scroll to their own element, list stops to
+/// Appends `sec`'s stops: its heading and rows (each followed by its "more" toggles, deepest
+/// first). Shelf stops scroll to their own element, list stops to
 /// their virtual row.
 fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
     let scroll_key = if shelf { SHELF_SCROLL_KEY } else { SCROLL_KEY };
@@ -185,9 +168,6 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
                 push(&|| r.vkey(&sec.id), m.element_key(), false);
             }
         }
-    }
-    if !shelf && sec.more > 0 {
-        push(&|| sec.vmore_key.clone(), format!("nav-more-{}", sec.id), false);
     }
 }
 
@@ -330,7 +310,6 @@ pub fn view(s: &App, p: &Pal) -> El {
                             let (layout, servers) = (built_layout.as_ref(), &built_input.servers);
                             render_row(s, &pal, row, next_depth, pos, size, layout, servers, under_project, under_server, &built_actions)
                         }
-                        NavLine::More { sec } => render_more_row(&pal, &built_view.sections[sec as usize]),
                     };
                     // Manual group sessions indent 18 pt to align with the group name and carry a
                     // 1 pt rail at x = 12.5 centered under the 10x10 group square (`opencode#68927`).
@@ -338,13 +317,8 @@ pub fn view(s: &App, p: &Pal) -> El {
                     let is_group_body = !matches!(line, NavLine::Header { .. })
                         && matches!(section.heading, Some(SectionHeading::Group(_)));
                     if is_group_body {
-                        let is_first = matches!(line, NavLine::Row { row: 0, .. })
-                            || (matches!(line, NavLine::More { .. }) && section.rows.is_empty());
-                        let is_last = match line {
-                            NavLine::Row { row, size, .. } => row + 1 == size && section.more == 0,
-                            NavLine::More { .. } => true,
-                            NavLine::Header { .. } => false,
-                        };
+                        let is_first = matches!(line, NavLine::Row { row: 0, .. });
+                        let is_last = matches!(line, NavLine::Row { row, size, .. } if row + 1 == size);
                         let rail_top = if is_first { above } else { 0.0 };
                         let rail_bottom = if !is_last { 0.0 } else if built_layout.is_some() { 8.0 } else { 6.0 };
                         el().w_full()

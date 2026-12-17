@@ -1,7 +1,6 @@
 //! Navigation settings (Tabs or the Sidebar list) and the one-time seeding from the legacy sidebar
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
-use opencode_i18n::t;
 use serde_json::{Value, json};
 
 use crate::prefs::{Navigation, Organize, TabGrouping, named_enum};
@@ -54,47 +53,6 @@ named_enum! {
     } default Compact
 }
 
-/// The days a Custom window can reach back, and its default (`SHOW_DAYS`, `opencode#69404`).
-pub const SHOW_DAYS_MIN: u16 = 1;
-pub const SHOW_DAYS_MAX: u16 = 365;
-pub const SHOW_DAYS_DEFAULT: u16 = 14;
-
-pub fn clamp_show_days(days: i64) -> u16 {
-    days.clamp(i64::from(SHOW_DAYS_MIN), i64::from(SHOW_DAYS_MAX)) as u16
-}
-
-fn parse_show_days(v: &Value) -> u16 {
-    if let Some(n) = v.as_i64() {
-        return clamp_show_days(n);
-    }
-    if let Some(f) = v.as_f64().filter(|x| x.is_finite()) {
-        return clamp_show_days(f.round() as i64);
-    }
-    SHOW_DAYS_DEFAULT
-}
-
-named_enum! {
-    /// Persisted `show`; legacy count values (`"5"`, `"10"`, `"30"`) read as `Week`.
-    ShowWindow {
-        Day => "day", "navigation.setting.show.day",
-        Week => "week", "navigation.setting.show.week",
-        Month => "month", "navigation.setting.show.month",
-        All => "all", "navigation.setting.show.all",
-        Custom => "custom", "navigation.setting.show.custom",
-    } default Week
-}
-
-impl ShowWindow {
-    /// Label shown in the List options menu: names Custom as `Last N days` (`view-menu.tsx`).
-    pub fn menu_label(self, show_days: u16) -> String {
-        if self == Self::Custom {
-            t!("navigation.setting.show.days", count = show_days)
-        } else {
-            self.label().to_owned()
-        }
-    }
-}
-
 named_enum! {
     RowAction {
         Archive => "archive", "navigation.rowAction.archive",
@@ -137,8 +95,6 @@ pub struct NavigationSettings {
     pub group_by: GroupBy,
     pub row_details: RowDetails,
     pub row_layout: Option<RowLayout>,
-    pub show: ShowWindow,
-    pub show_days: u16,
     pub row_actions: Vec<RowAction>,
     pub subagents: bool,
     pub archived: bool,
@@ -146,7 +102,7 @@ pub struct NavigationSettings {
     pub auto_archive: AutoArchive,
 }
 
-/// Rune departs from official's defaults (`model.ts` Tabs, `show: "week"`, Archive) on purpose:
+/// Rune departs from official's defaults (`model.ts` Tabs, Archive) on purpose:
 /// New navigation starts as the mobile apps' drawer (`opencode-mobile/ios/README.md` Sessions),
 /// one list of every session newest first under the sessions you pinned, so pins and their order
 /// read the same on desktop and phone.
@@ -159,8 +115,6 @@ impl Default for NavigationSettings {
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
             row_layout: None,
-            show: ShowWindow::All,
-            show_days: SHOW_DAYS_DEFAULT,
             row_actions: vec![RowAction::Pin],
             subagents: false,
             archived: false,
@@ -194,8 +148,6 @@ impl NavigationSettings {
             "tabPosition": self.tab_position.name(),
             "groupBy": self.group_by.name(),
             "rowDetails": self.row_details.name(),
-            "show": self.show.name(),
-            "showDays": self.show_days,
             "rowActions": actions,
             "subagents": self.subagents,
             "archived": self.archived,
@@ -224,8 +176,6 @@ impl NavigationSettings {
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
-            show: ShowWindow::parse(v["show"].as_str()),
-            show_days: parse_show_days(&v["showDays"]),
             row_actions: actions,
             subagents: v["subagents"].as_bool().unwrap_or(d.subagents),
             archived: v["archived"].as_bool().unwrap_or(d.archived),

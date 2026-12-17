@@ -215,7 +215,6 @@ pub struct ViewInput {
     pub servers: SharedSlice<NavServer>,
     pub projects: Rc<[NavProject]>,
     pub collapsed: Rc<HashSet<String>>,
-    pub expanded: Rc<HashMap<String, usize>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
 }
 
@@ -236,7 +235,6 @@ impl ViewInput {
             && (self.drafts.ptr_eq(&other.drafts) || self.drafts == other.drafts)
             && (self.servers.ptr_eq(&other.servers) || self.servers == other.servers)
             && rc_eq(&self.collapsed, &other.collapsed)
-            && rc_eq(&self.expanded, &other.expanded)
             && rc_eq(&self.subagents, &other.subagents)
             && rc_eq(&self.groups, &other.groups)
             && (self.sessions.ptr_eq(&other.sessions)
@@ -458,19 +456,18 @@ impl Row {
     }
 }
 
-/// One virtualized line inside `nav-sessions-scroll` (header, row, or Show more).
+/// One virtualized line inside `nav-sessions-scroll` (header or row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavLine {
     Header { sec: u32 },
     Row { sec: u32, row: u32, pos: u32, size: u32 },
-    More { sec: u32 },
 }
 
 impl NavLine {
     #[inline]
     pub fn sec(self) -> u32 {
         match self {
-            Self::Header { sec } | Self::Row { sec, .. } | Self::More { sec } => sec,
+            Self::Header { sec } | Self::Row { sec, .. } => sec,
         }
     }
 }
@@ -479,14 +476,12 @@ impl NavLine {
 pub struct Section {
     pub id: String,
     pub vhdr_key: String,
-    pub vmore_key: String,
     pub kind: SectionKind,
     pub heading: Option<SectionHeading>,
     /// Whether its header folds it: every headed section but Group by Date's Today.
     pub collapsible: bool,
     pub collapsed: bool,
     pub rows: Vec<Row>,
-    pub more: usize,
     pub hidden_mark: Option<HiddenMark>,
     /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
     pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
@@ -524,6 +519,5 @@ pub(super) fn emit_section_line_vkey(sections: &[Rc<Section>], line: NavLine, em
             let section = &sections[sec as usize];
             section.rows[row as usize].emit_vkey(&section.id, emit);
         }
-        NavLine::More { sec } => emit(&sections[sec as usize].vmore_key),
     }
 }

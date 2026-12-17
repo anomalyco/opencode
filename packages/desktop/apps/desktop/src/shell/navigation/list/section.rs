@@ -13,7 +13,6 @@ use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading,
 use super::super::{groups, state_mut};
 use super::SECTION_HEAD;
 use crate::App;
-use crate::view::UI_SMALL;
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
@@ -304,39 +303,4 @@ fn mark_section_read(s: &mut App, keys: &[(ServerKey, SharedStr)], read: bool) {
             }
         });
     }
-}
-
-pub(super) fn render_more_row(p: &Pal, sec: &Section) -> El {
-    let more_key = format!("nav-more-{}", sec.id);
-    let ver = {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        (
-            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-            opencode_i18n::locale().id(),
-            opencode_ui::scroller::device_scale().to_bits(),
-            sec.id.as_str(),
-        )
-            .hash(&mut h);
-        h.finish()
-    };
-    rune::memo(more_key.as_str(), ver, || {
-        let sec_id = sec.id.clone();
-        row()
-            .key(more_key.clone())
-            .role("button")
-            .label_static(t!("navigation.section.showMore"))
-            .w_full()
-            .h(26.0)
-            .px(8.0)
-            .center_y()
-            .radius(6.0)
-            .hover(p.hover)
-            .focus_inset(p)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                *state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += 1;
-            })
-            .child(text(t!("navigation.section.showMore")).font(UI_SMALL).color(p.faint))
-    })
 }

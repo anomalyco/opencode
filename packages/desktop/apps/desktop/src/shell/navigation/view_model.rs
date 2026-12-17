@@ -15,10 +15,9 @@ use super::groups::nav_key_in;
 pub use super::model::*;
 pub use super::source::collect_input;
 
-use dates::{date_sectioner, date_windows};
+use dates::date_sectioner;
 use family::{family_requests, resolve_ancestors};
 use sections::finish;
-pub use sections::show_window_days;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone { Pinned, Archived, Active }
@@ -27,7 +26,6 @@ enum Zone { Pinned, Archived, Active }
 struct SessionEntry {
     idx: usize,
     depth: usize,
-    parent_pos: Option<usize>,
     subagents: Option<SubagentView>,
     more: Vec<SubagentMore>,
 }
@@ -65,9 +63,9 @@ struct FlattenCtx<'a> {
 }
 
 impl FlattenCtx<'_> {
-    fn push_node(&self, cur: usize, depth: usize, parent_pos: Option<usize>, under_fold: bool, out: &mut Vec<SessionEntry>) {
+    fn push_node(&self, cur: usize, depth: usize, under_fold: bool, out: &mut Vec<SessionEntry>) {
         let pos = out.len();
-        out.push(SessionEntry { idx: cur, depth, parent_pos, subagents: None, more: Vec::new() });
+        out.push(SessionEntry { idx: cur, depth, subagents: None, more: Vec::new() });
         let parent = &self.input.sessions[cur];
         let saved = self.input.subagents.get(&*parent.key);
         let Some(kids) = self.children.get(&cur) else {
@@ -86,7 +84,7 @@ impl FlattenCtx<'_> {
             let mut forced: Vec<_> = kids.iter().copied().filter(|&c| self.must_show[c]).collect();
             forced.sort_unstable_by(self.cmp_recent);
             for child in forced {
-                self.push_node(child, depth + 1, Some(pos), true, out);
+                self.push_node(child, depth + 1, true, out);
             }
             return;
         }
@@ -103,7 +101,7 @@ impl FlattenCtx<'_> {
         }
         out[pos].subagents = Some(view);
         for &child in kept {
-            self.push_node(child, depth + 1, Some(pos), false, out);
+            self.push_node(child, depth + 1, false, out);
         }
         if !preview.is_empty() && preview.len() < all.len() && let Some(last) = out.last_mut() {
             last.more.push(SubagentMore {
@@ -118,10 +116,10 @@ impl FlattenCtx<'_> {
 
     fn flatten_roots(&self, roots: Vec<usize>) -> Vec<SessionEntry> {
         if self.children.is_empty() && self.input.subagents.is_empty() {
-            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, subagents: None, more: Vec::new() }).collect();
+            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, subagents: None, more: Vec::new() }).collect();
         }
         let mut out = Vec::with_capacity(roots.len());
-        for root in roots { self.push_node(root, 0, None, false, &mut out); }
+        for root in roots { self.push_node(root, 0, false, &mut out); }
         out
     }
 }
@@ -303,11 +301,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
     let shelf_entries = build_entries(shelf_list, &cmp_started);
-    let surfaced_groups: FxHashSet<&str> = pinned_entries
-        .iter()
-        .chain(shelf_entries.iter())
-        .filter_map(|e| input.groups.membership.get(&*input.sessions[e.idx].key).map(String::as_str))
-        .collect();
 
     let mut specs = vec![
         Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
@@ -452,61 +445,21 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         })
     };
 
-    let is_forced = |idx: usize, s: &NavSession| {
-        selected_key == Some(s.key.as_ref()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
-    };
-    let dates = date_windows(&specs, input, settings, &is_forced);
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Content { Empty, Older, InWindow }
-    let mut finished = Vec::with_capacity(specs.len());
-    for item in specs {
-        let empty = item.entries.is_empty();
-        if empty && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
-            continue;
-        }
-        // A date section outside Show's window lists only what must show, and drops out when that's nothing.
-        // Check `in_window` rather than rendered rows: a collapsed section keeps only the selected row, so
-        // a hidden forced row leaves `rows` empty while its header and hidden mark must stay visible.
-        let date = dates.get(&item.id).copied();
-        let (section, in_window) = finish(item, input, settings, date, &requests, &status_of, &make_session_row);
-        if date.is_some_and(|d| !d.open) && !in_window {
-            continue;
-        }
-        let content = if empty { Content::Empty } else if in_window { Content::InWindow } else { Content::Older };
-        finished.push((section, content));
-    }
-    // Under a time-window filter, any project, server, or manual group with nothing inside Show's
-    // window drops out (and projects get no Show more), unless no group or main section would keep
-    // a row; then they stay with Show more so older sessions stay reachable (`view.ts`,
-    // `opencode#69404`). Keep manual groups whose assigned sessions are currently surfaced in
-    // Pinned or the Running shelf so newly created/assigned groups stay visible. Check window
-    // membership independently of collapse state so collapsing active sections or moving recent
-    // sessions into a manual group never restores inactive ones.
-    let windowed = show_window_days(settings).is_some();
-    let headed = |sec: &Section| match &sec.heading {
-        Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }) => true,
-        Some(SectionHeading::Group(g)) => windowed && !surfaced_groups.contains(g.id.as_str()),
-        _ => false,
-    };
-    let has_window_rows = finished
-        .iter()
-        .any(|(sec, content)| matches!(sec.kind, SectionKind::Group | SectionKind::Main) && *content == Content::InWindow);
-    let sections: Vec<Rc<Section>> = finished.into_iter().filter_map(|(mut sec, content)| {
-        let keep = !has_window_rows || content == Content::InWindow || !headed(&sec);
-        if let Some(SectionHeading::Project { shelf, .. }) = &mut sec.heading {
-            // An ordinary, even collapsed, section wins over the shortcut. Preserve Show more
-            // when the whole list is outside the window and older rows are still reachable.
-            if has_window_rows {
-                sec.more = 0;
+    let sections: Vec<Rc<Section>> = specs
+        .into_iter()
+        .filter_map(|item| {
+            let empty = item.entries.is_empty();
+            if empty && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
+                return None;
             }
-            if keep && content != Content::Empty {
+            let mut sec = finish(item, input, &requests, &status_of, &make_session_row);
+            // An ordinary, even collapsed, section wins over the shortcut.
+            if !empty && let Some(SectionHeading::Project { shelf, .. }) = &mut sec.heading {
                 *shelf = None;
-            } else if shelf.is_some() {
-                return Some(Rc::new(sec));
             }
-        }
-        keep.then(|| Rc::new(sec))
-    }).collect();
+            Some(Rc::new(sec))
+        })
+        .collect();
     let total_rows: usize = sections.iter().map(|sec| sec.rows.len()).sum();
     let mut order = Vec::with_capacity(total_rows);
     for sec in &sections {
@@ -538,9 +491,6 @@ fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, 
         }
         let size = sec.rows.len() as u32;
         lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
-        if sec.more > 0 {
-            lines.push(NavLine::More { sec: sec_idx as u32 });
-        }
     }
     let version = compute_lines_version(sections, &lines);
     (Rc::from(lines), version)
@@ -568,7 +518,6 @@ fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
                     }
                 }
             }
-            NavLine::More { .. } => 2u8.hash(&mut h),
         }
         super::model::emit_section_line_vkey(sections, line, &mut |k| k.hash(&mut h));
     }
@@ -576,12 +525,11 @@ fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
 }
 
 /// Fast-path selection update for [`ListView`] when only `selected` changed and neither the old
-/// nor new selected row can alter section collapse reveal, Show window membership, archived/hidden
-/// visibility, or subagent branch folding. Returns `None` to fall back cleanly to full [`project`].
+/// nor new selected row can alter section collapse reveal, archived/hidden visibility, or subagent
+/// branch folding. Returns `None` to fall back cleanly to full [`project`].
 pub(super) fn try_patch_selection(
     prev_list: &ListView,
     prev_input: &ViewInput,
-    settings: &NavigationSettings,
     next_selected: Option<&str>,
 ) -> Option<ListView> {
     let prev_selected = prev_input.selected.as_deref();
@@ -595,8 +543,6 @@ pub(super) fn try_patch_selection(
             shelf_idx: prev_list.shelf_idx,
         });
     }
-    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-    let base_cutoff = show_window_days(settings).map(|d| prev_input.now.saturating_sub(d.saturating_mul(DAY_MS)));
     let locate_safe = |key: &str| -> Option<(usize, usize)> {
         for (si, sec) in prev_list.sections.iter().enumerate() {
             for (ri, r) in sec.rows.iter().enumerate() {
@@ -612,11 +558,6 @@ pub(super) fn try_patch_selection(
                             || sr.hidden_until_reply
                             || sr.session.parent_id.is_some()
                             || sr.subagents.is_some()
-                        {
-                            return None;
-                        }
-                        if matches!(sec.kind, SectionKind::Group | SectionKind::Main)
-                            && base_cutoff.is_some_and(|cutoff| sr.session.activity < cutoff)
                         {
                             return None;
                         }
