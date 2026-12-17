@@ -146,6 +146,7 @@ mod native {
         requests: u64,
         pending: u64,
         running: u64,
+        working_jobs: u64,
         inboxes: u64,
         permission_sent: u64,
         settings: u64,
@@ -172,7 +173,11 @@ mod native {
                 let requests = Tracked::untracked(&self.requests);
                 let pending = Tracked::untracked(&self.pending);
                 if !requests.is_empty() {
-                    let permission_sent = self.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+                    let permission_sent = self
+                        .kernel
+                        .slots
+                        .untracked(&crate::permission::PERMISSION_SENT)
+                        .for_server(server);
                     for (session, id) in requests {
                         let (form, required) = match pending.iter().find(|p| p.id() == id) {
                             Some(Pending::Form { .. }) => (true, false),
@@ -187,6 +192,9 @@ mod native {
                 }
                 for id in Tracked::untracked(&self.running) {
                     busy_roots.insert(self.root_of(id));
+                }
+                for job in self.working_jobs_on(server) {
+                    busy_roots.insert(self.root_of(&job.session_id));
                 }
                 for (id, inbox) in Tracked::untracked(&self.inboxes) {
                     if !inbox.items.is_empty() || inbox.compaction.is_some() {
@@ -246,6 +254,7 @@ mod native {
                 requests: Tracked::version(&self.requests),
                 pending: Tracked::version(&self.pending),
                 running: Tracked::version(&self.running),
+                working_jobs: self.kernel.slots.version(&crate::subagents::WORKING_JOBS),
                 inboxes: Tracked::version(&self.inboxes),
                 permission_sent: self.kernel.slots.version(&crate::permission::PERMISSION_SENT),
                 settings: Tracked::version(&self.settings),

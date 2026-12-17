@@ -13,14 +13,12 @@ use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading,
 use super::super::{groups, state_mut};
 use super::SECTION_HEAD;
 use crate::App;
-use crate::view::UI_SMALL;
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
-        SectionHeading::Pinned => t!("navigation.section.pinned").to_owned(),
-        SectionHeading::Status(StatusBucket::Attention) => t!("navigation.section.attention").to_owned(),
+        SectionHeading::Status(StatusBucket::NeedsYou) => t!("rune.navigation.section.needsYou").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
-        SectionHeading::Status(StatusBucket::Recent) => t!("navigation.section.recent").to_owned(),
+        SectionHeading::Status(StatusBucket::Idle) => t!("rune.navigation.section.idle").to_owned(),
         SectionHeading::Date(date) => date_title(*date).to_owned(),
         SectionHeading::Project { name, .. } if name.is_empty() => t!("navigation.section.noProject").to_owned(),
         SectionHeading::Project { name, .. } | SectionHeading::Server { name } => name.clone(),
@@ -95,12 +93,12 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
             (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8), hidden_draft),
+            (sec.hidden_sessions.len(), sec.rows.len()),
             (proj_key, projectless),
             menu_server.as_ref().map(ServerKey::as_str),
         )
             .hash(&mut h);
         match heading {
-            SectionHeading::Pinned => 0u8.hash(&mut h),
             SectionHeading::Status(b) => (1u8, *b as u8).hash(&mut h),
             SectionHeading::Project { server, project_id, name, shelf } => (
                 2u8,
@@ -152,6 +150,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             HiddenMark::Working => session_view::style::activity_ring_sized(p, 12.0),
         });
         let title_el = text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate();
+        // No chevron: a collapsed section shows how many sessions it holds, centred in a 24 pt box
+        // so it lines up under the Sessions bar's options button.
+        let collapsed_count = (sec.collapsible && sec.collapsed).then(|| {
+            el().key("count").w(24.0).center().child(
+                text((sec.hidden_sessions.len() + sec.rows.len()).to_string()).font(SECTION_HEAD).color(p.faint),
+            )
+        });
         let title_el = if has_leading { title_el.ml(4.0) } else { title_el };
         let mut hdr = row()
             .key(hdr_key.clone())
@@ -185,8 +190,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
         } else {
             if sec.collapsible {
-                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
+                // Folding rides the list's growth springs: the rows close or open as the
+                // sections below slide.
+                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, _: &mut Tx| {
                     let c = &mut state_mut(s).collapsed;
                     if !c.remove(&sec_id) {
                         c.insert(sec_id.clone());
@@ -202,24 +208,14 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                     .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
                     .child(spacer())
                     .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
-                    .child(
-                        icon(&ic::CHEVRON_DOWN, 12.0)
-                            .color(p.icon_muted)
-                            .icon_rotation(if sec.collapsed { std::f32::consts::PI } else { 0.0 }),
-                    )
             } else {
                 hdr
                     .children(leading)
                     .child(title_el)
-                    .children(sec.collapsible.then(|| {
-                        icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
-                            .color(p.icon_muted)
-                            .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-                            .mirror_in_rtl()
-                    }))
                     .child(spacer())
                     .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
                     .children(hidden_mark)
+                    .children(collapsed_count)
             };
         }
         let group_id = if let SectionHeading::Group(g) = heading { Some(g.id.clone()) } else { None };
@@ -306,39 +302,4 @@ fn mark_section_read(s: &mut App, keys: &[(ServerKey, SharedStr)], read: bool) {
             }
         });
     }
-}
-
-pub(super) fn render_more_row(p: &Pal, sec: &Section) -> El {
-    let more_key = format!("nav-more-{}", sec.id);
-    let ver = {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        (
-            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-            opencode_i18n::locale().id(),
-            opencode_ui::scroller::device_scale().to_bits(),
-            sec.id.as_str(),
-        )
-            .hash(&mut h);
-        h.finish()
-    };
-    rune::memo(more_key.as_str(), ver, || {
-        let sec_id = sec.id.clone();
-        row()
-            .key(more_key.clone())
-            .role("button")
-            .label_static(t!("navigation.section.showMore"))
-            .w_full()
-            .h(26.0)
-            .px(8.0)
-            .center_y()
-            .radius(6.0)
-            .hover(p.hover)
-            .focus_inset(p)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                *state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += 1;
-            })
-            .child(text(t!("navigation.section.showMore")).font(UI_SMALL).color(p.faint))
-    })
 }

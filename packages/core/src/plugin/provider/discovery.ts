@@ -1,3 +1,4 @@
+import { AI } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
@@ -8,6 +9,7 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
+import { AIHttpClient } from "../../effect/app-node-platform.js"
 import { Identity } from "../../identity.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
@@ -39,6 +41,7 @@ export interface Listed {
   readonly modalities?: readonly ("text" | "image" | "pdf")[]
   readonly tools?: boolean
   readonly reasoning?: boolean
+  readonly efforts?: readonly string[]
   readonly cost?: Model.Info["cost"][number]
 }
 
@@ -52,6 +55,7 @@ type Target = {
   readonly identity: string | undefined
   readonly headers: Readonly<Record<string, string>>
   readonly apiKey: string | undefined
+  readonly tls: Provider.Settings["tls"]
 }
 
 type State = { readonly key: string; readonly models: readonly Listed[] }
@@ -97,6 +101,11 @@ const OpenRouterModel = Schema.Struct({
     ),
   ),
   supported_parameters: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  reasoning: Schema.optional(
+    Schema.Struct({ supported_efforts: Schema.Array(Schema.NonEmptyString) }).pipe(
+      Schema.catchDecoding(() => Effect.succeedNone),
+    ),
+  ),
   pricing: Schema.optional(
     Schema.NullOr(
       Schema.Struct({ prompt: Price, completion: Price, input_cache_read: Price, input_cache_write: Price }),
@@ -147,6 +156,7 @@ export const GatewayDiscoveryPlugin = define({
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
+    const ai = yield* AIHttpClient
     const states = { current: new Map<string, State>() }
 
     const targets = Effect.fnUntraced(function* () {
@@ -179,6 +189,7 @@ export const GatewayDiscoveryPlugin = define({
             baseURL,
             identity: provider?.experimental?.identity ?? folded.identity,
             headers: provider?.headers ?? folded.headers ?? {},
+            tls: Provider.tls(folded.settings ?? provider?.settings ?? {}),
             apiKey:
               folded.env.map((name) => process.env[name]).find(Boolean) ??
               configuredAPIKey(provider?.settings) ??
@@ -189,16 +200,14 @@ export const GatewayDiscoveryPlugin = define({
       return found.filter((target) => target !== undefined)
     })
 
-    const apply = Effect.fnUntraced(function* (next: ReadonlyMap<string, State>) {
-      if (isDeepStrictEqual(next, states.current)) return
-      states.current = new Map(next)
-      yield* ctx.provider.reload()
-    })
-
     const refresh = Effect.fn("GatewayDiscovery.refresh")(function* () {
       const prepared = yield* Effect.forEach(
         yield* targets(),
         Effect.fnUntraced(function* (target) {
+          // An identity's connection changes on sign-in, but stays the same across token renewals.
+          const signIn = target.identity
+            ? yield* ctx.integration.connection.active(Identity.integrationID(target.identity))
+            : undefined
           const auth = yield* chatAuth(ctx, identities, target).pipe(Effect.result)
           // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
           // Any other failure fails chat too, so the list stays as it was.
@@ -214,9 +223,10 @@ export const GatewayDiscoveryPlugin = define({
           const key = [
             "gateway-discovery",
             target.providerID,
-            IntegrationConnection.key(auth.success.connection) ?? "settings",
+            IntegrationConnection.key(signIn ?? auth.success.connection) ?? "settings",
             auth.success.secret,
             fingerprint(JSON.stringify(target.headers)),
+            fingerprint(JSON.stringify(target.tls)),
             target.source.format,
             target.url,
           ].join(":")
@@ -224,27 +234,31 @@ export const GatewayDiscoveryPlugin = define({
         }),
       )
       // A different endpoint or account never shows the previous one's models, even while its own list loads.
-      yield* apply(
-        new Map(
-          prepared.flatMap((item) => {
-            const state = states.current.get(item.target.providerID)
-            return state && (item.keep || state.key === item.key) ? [[item.target.providerID, state] as const] : []
-          }),
-        ),
+      const current = new Map(
+        prepared.flatMap((item) => {
+          const state = states.current.get(item.target.providerID)
+          return state && (item.keep || state.key === item.key) ? [[item.target.providerID, state] as const] : []
+        }),
       )
-      const loaded = yield* Effect.forEach(
+      const removed = current.size !== states.current.size
+      states.current = current
+      if (removed) yield* ctx.provider.reload()
+
+      yield* Effect.forEach(
         prepared,
         Effect.fnUntraced(function* (item) {
-          const previous = states.current.get(item.target.providerID)
           const auth = item.auth
-          if (!item.key || !auth) return item.keep && previous ? [[item.target.providerID, previous] as const] : []
+          if (!item.key || !auth) return
           // A refused key isn't hidden behind its last list. An identity's token can't be renewed on demand yet, so its
           // refusal keeps the list, as any other failure does.
           const named = Boolean(item.target.identity)
+          const tls = item.target.tls
           const result = yield* cache
             .get({
               key: item.key,
-              load: fetchModels(http, item.target, auth.headers, ctx.app),
+              load: fetchModels(tls ? ai : http, item.target, auth.headers, ctx.app).pipe(
+                Effect.provideService(AI.CurrentTls, tls),
+              ),
               keep: (error) => named || !(error instanceof Rejected),
             })
             .pipe(Effect.result)
@@ -256,15 +270,20 @@ export const GatewayDiscoveryPlugin = define({
               connection: auth.connection,
               status: refused ? { status: "needs_auth", message: refused.message } : undefined,
             })
-          if (Result.isSuccess(result))
-            return [[item.target.providerID, { key: item.key, models: result.success }] as const]
+          // Publish into this refresh's map only. Shared loads can outlive a change of endpoint or account.
+          if (current !== states.current) return
+          const id = item.target.providerID
+          if (Result.isSuccess(result)) {
+            const next = { key: item.key, models: result.success }
+            if (isDeepStrictEqual(current.get(id), next)) return
+            current.set(id, next)
+            return yield* ctx.provider.reload()
+          }
           // A refused key's models go until a new one works.
-          if (refused && !named) return []
-          return previous?.key === item.key ? [[item.target.providerID, previous] as const] : []
+          if (refused && !named && current.delete(id)) yield* ctx.provider.reload()
         }),
-        { concurrency: "unbounded" },
+        { concurrency: "unbounded", discard: true },
       )
-      yield* apply(new Map(loaded.flat()))
     })
 
     // What decides each provider's list, without secrets, to tell a change that needs a new load from any other event.
@@ -282,6 +301,7 @@ export const GatewayDiscoveryPlugin = define({
                 target.identity,
                 fingerprint(target.apiKey),
                 fingerprint(JSON.stringify(target.headers)),
+                fingerprint(JSON.stringify(target.tls)),
                 IntegrationConnection.key(connection),
               ]),
             ),
@@ -308,7 +328,9 @@ export const GatewayDiscoveryPlugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* FiberHandle.run(loading, refresh())
-    yield* Effect.sleep(SharedCache.interval).pipe(
+    // SharedCache measures freshness from when the load finishes.
+    yield* FiberHandle.awaitEmpty(loading).pipe(
+      Effect.andThen(Effect.sleep(SharedCache.interval)),
       Effect.andThen(FiberHandle.run(loading, refresh(), { onlyIfMissing: true })),
       Effect.forever,
       Effect.forkScoped,
@@ -357,13 +379,12 @@ export const GatewayDiscoveryPlugin = define({
             // Only the gateway's own prices: it may charge more or less than the model's maker.
             model.cost = item.cost ? [item.cost] : []
             const spelled = { ...model, package: model.package ?? providerPackage }
-            const efforts = known?.variants.map((variant): string => variant.id) ?? []
-            model.variants =
-              efforts.length > 0
-                ? [...Variant.resolve(spelled, [{ type: "effort", values: efforts }])]
-                : item.reasoning
-                  ? [...Variant.resolve(spelled)]
-                  : []
+            const effort =
+              item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
+            const reasoning = item.reasoning ?? effort !== undefined
+            model.variants = reasoning
+              ? [...Variant.resolve(spelled, effort ? Variant.supports({ supported: true, effort }) : undefined)]
+              : []
           })
         }
       }
@@ -493,6 +514,7 @@ function openrouter(item: typeof OpenRouterModel.Type): Listed {
     ...positive("input", item.max_input_tokens),
     ...positive("output", item.max_output_tokens ?? item.top_provider?.max_completion_tokens),
     ...(inputs ? { modalities: modalities(inputs) } : {}),
+    ...(item.reasoning ? { efforts: item.reasoning.supported_efforts } : {}),
     ...(parameters
       ? {
           tools: parameters.includes("tools"),

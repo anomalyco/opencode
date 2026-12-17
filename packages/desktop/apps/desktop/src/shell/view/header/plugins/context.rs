@@ -283,9 +283,16 @@ fn toggle_context_panel(app: &mut App, tx: &mut Tx) {
     if app.tab_state(&session, key) == 3 && !covered_by_new_tab {
         app.close_side_tab(key, tx);
     } else {
-        if !crate::plugin_host::ensure_plugin_running(app, "context")
-            || crate::panels::find_panel(app, "context").is_none()
-        {
+        if !crate::plugin_host::ensure_plugin_running(app, "context") {
+            #[cfg(target_arch = "wasm32")]
+            let _ = crate::plugin_host::runtime::psbc_web::queue_callback_if_loading(
+                app,
+                "context",
+                toggle_context_panel,
+            );
+            return;
+        }
+        if crate::panels::find_panel(app, "context").is_none() {
             return;
         }
         app.show_pane_tab(tx, |app| {
@@ -301,6 +308,15 @@ fn toggle_context_popover(app: &mut App, anchor: &str, tx: &mut Tx) {
         return;
     }
     if !crate::plugin_host::ensure_plugin_running(app, "context") {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let anchor_owned = anchor.to_owned();
+            let _ = crate::plugin_host::runtime::psbc_web::queue_callback_if_loading(
+                app,
+                "context",
+                move |app, tx| toggle_context_popover(app, &anchor_owned, tx),
+            );
+        }
         return;
     }
     dormant::note_in_use(app, "context");

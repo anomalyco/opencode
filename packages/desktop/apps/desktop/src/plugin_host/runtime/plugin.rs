@@ -49,6 +49,8 @@ pub struct Half {
     pub signals: RefCell<FxHashMap<u64, FxHashMap<String, JsVal>>>,
     /// Bitmask of hot watched signal categories present in `signals` (avoids per-frame lookups).
     pub signal_mask: Cell<u8>,
+    /// VM ids with at least one active `Composer.TextChanged` listener (`Connect`/`Once`/`Wait`).
+    composer_text_vms: RefCell<Vec<u64>>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
     pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
@@ -128,6 +130,33 @@ impl Half {
         }
     }
 
+    /// Records whether `vm` currently holds at least one active `Composer.TextChanged` listener
+    /// and updates `signal_mask` for the adopted VM. Returns `true` when `signal_mask` changed.
+    pub fn set_composer_text_listening(&self, vm: u64, active: bool) -> bool {
+        {
+            let mut vms = self.composer_text_vms.borrow_mut();
+            let pos = vms.iter().position(|&id| id == vm);
+            match (active, pos) {
+                (true, None) => vms.push(vm),
+                (false, Some(i)) => { vms.swap_remove(i); }
+                _ => return false,
+            }
+        }
+        let before = self.signal_mask.get();
+        if let Some(adopted) = self.adopted_vm.get() {
+            self.recompute_signal_mask(Some(adopted));
+        }
+        self.signal_mask.get() != before
+    }
+
+    fn has_composer_text_listener(&self, vm: Option<u64>) -> bool {
+        let vms = self.composer_text_vms.borrow();
+        match vm {
+            Some(want) => vms.contains(&want),
+            None => !vms.is_empty(),
+        }
+    }
+
     /// Looks up a pinned host signal for `vm` and `name` without allocating.
     #[inline]
     pub fn signal(&self, vm: u64, name: &str) -> Option<JsVal> {
@@ -183,6 +212,9 @@ impl Half {
                 }
             }
         }
+        if !self.has_composer_text_listener(vm) {
+            mask &= !Self::SIG_COMPOSER_TEXT;
+        }
         self.signal_mask.set(mask);
     }
 
@@ -228,6 +260,7 @@ impl Half {
             contribs: RefCell::default(),
             signals: RefCell::default(),
             signal_mask: Cell::new(0),
+            composer_text_vms: RefCell::default(),
             events: RefCell::default(),
             fire: RefCell::default(),
             in_flight_async: RefCell::default(),
@@ -320,6 +353,7 @@ impl Half {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
                 self.signals.borrow_mut().retain(|v, map| *v == vm && !map.is_empty());
+                self.composer_text_vms.borrow_mut().retain(|&v| v == vm);
                 self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
@@ -355,6 +389,11 @@ impl Half {
             signals.shrink_to_fit();
         }
         self.signal_mask.set(0);
+        {
+            let mut vms = self.composer_text_vms.borrow_mut();
+            vms.clear();
+            vms.shrink_to_fit();
+        }
         {
             let mut events = self.events.borrow_mut();
             events.clear();

@@ -18,12 +18,13 @@ use opencode_kit::client::Server;
 use rune_core::Waker;
 
 use crate::compress::{self, Compress};
-use crate::core::VtCore;
+use crate::VtCore;
 use crate::inbox::{Inbox, SocketWait};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::persistent_pty::run_persistent_worker;
 use crate::publish::{self, FOREGROUND_ECHO_WINDOW, Handoff, PressureMode, Publish, Urgency};
 pub(crate) use crate::pty_worker::{DirtyKind, apply_worker_cmd};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pty_worker::run_stream_worker;
 use crate::theme::TerminalTheme;
 use crate::types::{KeyInput, MouseInput, MouseKind, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
@@ -252,6 +253,7 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn_stream(
         config: TerminalConfig,
         restore: Option<RestoreState>,
@@ -269,6 +271,22 @@ impl TerminalSession {
             .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker))
             .map_err(|e| format!("failed to spawn terminal worker: {e}"))?;
 
+        Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn_stream(
+        config: TerminalConfig,
+        restore: Option<RestoreState>,
+        waker: Waker,
+    ) -> Result<(Self, StreamHandle), String> {
+        let (tx, rx) = mpsc::channel();
+        let wait = Arc::new(SocketWait::new().map_err(|e| format!("failed to start terminal worker: {e}"))?);
+        let inbox = Inbox::socket(tx, wait.clone());
+        let blank = Arc::new(TerminalSnapshot::blank(config.cols.max(1), config.rows.max(1), &config.theme));
+        let cursor = restore.as_ref().and_then(|r| r.cursor).unwrap_or(0);
+        let shared = Arc::new(SharedState::new(blank, SessionStatus::Connected, cursor, false));
+        crate::wasm::start_stream(config, restore, rx, wait, shared.clone(), waker);
         Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
     }
 
@@ -508,6 +526,7 @@ fn instant_ns(at: Instant) -> u64 {
     (at.saturating_duration_since(epoch()).as_nanos() as u64).max(1)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn bootstrap_initial(
     config: &TerminalConfig,
     restore: Option<&RestoreState>,

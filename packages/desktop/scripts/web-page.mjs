@@ -49,6 +49,10 @@ const snippets = files(join(out, "snippets"))
   .map(rel)
   .filter((f) => f.endsWith(".js"))
   .sort()
+const pluginPacks = files(join(out, "plugins"))
+  .map(rel)
+  .filter((f) => f.endsWith(".psbcpack"))
+  .sort()
 
 const wasm = readFileSync(join(out, "app_bg.wasm"))
 const htmlTemplate = readFileSync(join(root, "apps", "web", "index.html"), "utf8")
@@ -92,11 +96,15 @@ const hasher = createHash("sha256")
 for (const snippet of snippets) {
   hasher.update(`\0${snippet}\0`).update(readFileSync(join(out, snippet)))
 }
+for (const pack of pluginPacks) {
+  hasher.update(`\0${pack}\0`).update(readFileSync(join(out, pack)))
+}
 for (const asset of [
   "manifest.webmanifest",
   "highlights.wasm",
   "mermaid.wasm",
   "spell.wasm",
+  "terminal.wasm",
   "math/ratex-math.wasm.deflate",
   "math/katex-fonts.pack.deflate",
   "icons/provider-icons.json",
@@ -159,8 +167,15 @@ const digests = {
   "app.js": sha256Hex(Buffer.from(stampedAppJs, "utf8")),
   "app_bg.wasm": sha256Hex(wasm),
 }
+const terminalWasm = join(out, "terminal.wasm")
+if (existsSync(terminalWasm)) {
+  digests["terminal.wasm"] = sha256Hex(readFileSync(terminalWasm))
+}
 for (const snippet of snippets) {
   digests[snippet] = sha256Hex(readFileSync(join(out, snippet)))
+}
+for (const pack of pluginPacks) {
+  digests[pack] = sha256Hex(readFileSync(join(out, pack)))
 }
 
 // Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install

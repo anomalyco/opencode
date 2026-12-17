@@ -50,8 +50,6 @@ pub(super) struct PrunePolicy {
     /// `max_sessions`, while preserving 100% of every open tab's, running session's, and
     /// resident transcript's subagent tree.
     pub(super) prune_orphan_subagents: bool,
-    /// Whether window-global Recent "Show more" expansion applies (false for 0-tab parked servers).
-    pub(super) honor_recent_revealed: bool,
 }
 
 impl PrunePolicy {
@@ -60,7 +58,6 @@ impl PrunePolicy {
             max_sessions: MAX_RETAINED_SESSIONS,
             max_roots: MAX_RETAINED_ROOTS,
             prune_orphan_subagents: false,
-            honor_recent_revealed: true,
         }
     }
 
@@ -71,13 +68,11 @@ impl PrunePolicy {
                 max_sessions: MAX_RETAINED_SESSIONS,
                 max_roots: MAX_RETAINED_ROOTS,
                 prune_orphan_subagents: true,
-                honor_recent_revealed: true,
             },
             ReclaimMode::ParkedZeroTab => Self {
                 max_sessions: PARKED_NO_TAB_MAX_SESSIONS,
                 max_roots: PARKED_NO_TAB_MAX_ROOTS,
                 prune_orphan_subagents: true,
-                honor_recent_revealed: false,
             },
         }
     }

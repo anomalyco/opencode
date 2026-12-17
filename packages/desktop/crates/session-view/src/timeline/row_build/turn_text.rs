@@ -172,7 +172,7 @@ impl RowSpec {
                 && body_scan.has(FLAG_FENCE)
                 && body.with_str(|b| scan_may_have_ui(body_scan, true, paced_slice.map_or(b, |n| &b[..n])))))
             && s.code_block_lang("ui");
-        let dw = if ui_on { crate::genui::width(s).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
+        let dw = if ui_on { crate::genui::width_for(s, Some(&t.session)).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width_for(s, Some(&t.session)).to_bits() } else { 0 };
         let line = (ctx.experiments_ver, paced);
         let has_fence = body_scan.has(FLAG_FENCE);
         let copied = has_fence.then(|| crate::copied::stamp(s));

@@ -62,10 +62,6 @@ pub const MIC_BLOCKED: &str = "Windows is blocking microphone access";
 pub const NO_MICROPHONE: &str = "No microphone found";
 
 impl Problem {
-    pub fn not_installed() -> Problem {
-        Problem { says: NOT_INSTALLED.into(), fix: Some(Fix::Install) }
-    }
-
     /// Hex's or the microphone's words, with the fix they call for: open Hex when it isn't
     /// running or isn't ready, update an old one.
     #[inline]
@@ -92,7 +88,6 @@ impl Problem {
 /// throws them away.
 pub fn dictate(file: &Path, support: &Path, source: &str, cmds: &Receiver<Cmd>, heard: &mut dyn FnMut(Heard)) {
     let warming = match crate::install::presence(file, support) {
-        Presence::Missing if crate::install::MIC_WITHOUT_HEX => return heard(Heard::Failed(Problem::not_installed())),
         Presence::Missing => return heard(Heard::Failed(Problem::of(NOT_RUNNING))),
         Presence::Stopped => match start_hex(file, support, cmds) {
             Some(Ok(())) => true,

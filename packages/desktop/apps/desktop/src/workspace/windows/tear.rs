@@ -180,7 +180,7 @@ mod native {
         /// `poll`: a gesture that ended without a release (Escape, the window losing focus) takes
         /// its window back.
         pub(crate) fn poll_tear(&mut self) {
-            if matches!(self.window.tear, Tear::Out(_)) && !self.gestures.tab_drag.torn_out() && !crate::tabs::groups::torn_out(self) {
+            if matches!(self.window.tear, Tear::Out(_)) && !self.gestures.tab_drag.torn_out() {
                 self.tear_back();
             }
         }
@@ -341,21 +341,23 @@ mod native {
             // Collect and close browser tabs owned by the moved-out session (and its non-tabbed
             // subagents) BEFORE `self.tabs.remove(i)` so `panel_root` resolves subagent strips cleanly
             // and without polluting `ClosedSideTab` (`⇧⌘T`) history.
+            let server = self.tabs[i].server.clone();
             let id = self.tabs[i].id.clone();
             let moved_sids: Vec<String> = self
                 .workspace_panes
                 .browser
                 .session_tabs
                 .keys()
-                .filter(|sid| {
-                    sid.as_str() == id.as_str()
-                        || (crate::launch::saved::page_tab::root_of(self, sid) == id.as_str()
-                            && !self.tabs.iter().any(|t| !t.is_draft() && t.id == **sid))
+                .filter(|(srv, sid)| {
+                    *srv == server
+                        && (sid.as_str() == id.as_str()
+                            || (crate::session_state::tab_root_of(self, &server, sid).as_ref() == id.as_str()
+                                && !self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == sid.as_str())))
                 })
-                .cloned()
+                .map(|(_, sid)| sid.clone())
                 .collect();
             for sid in moved_sids {
-                self.close_browser_tabs_for_session(&sid);
+                self.close_browser_tabs_for_session(&server, &sid);
             }
             let id = self.tabs.remove(i).into_id();
             self.leave_session_queue_edit(&id);

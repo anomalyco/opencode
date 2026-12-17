@@ -273,6 +273,8 @@ export type GenerateUsage = { input?: number; output?: number }
 
 export type GenerateNative = { [x: string]: JsonValue }
 
+export type GenerateTranscriptionTiming = { text: string; startSeconds: number; endSeconds: number }
+
 export type GenerateVideoID = string
 
 export type BlobMetadata = { [x: string]: JsonValue }
@@ -962,6 +964,8 @@ export type GenerateTranscriptionResult = {
   text: string
   language?: string
   duration?: number
+  segments?: Array<GenerateTranscriptionTiming>
+  words?: Array<GenerateTranscriptionTiming>
   cost?: MoneyUSD
   tokens?: GenerateUsage
   native?: GenerateNative
@@ -4778,6 +4782,7 @@ export type ExperimentalGenerateTranscriptionInput = {
   readonly audio: { readonly data: string; readonly mime: string; readonly name?: string }
   readonly language?: string | undefined
   readonly prompt?: string | undefined
+  readonly timestamps?: "segment" | "word" | undefined
 }
 
 export type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResponse["data"]

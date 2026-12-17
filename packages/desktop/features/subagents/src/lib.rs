@@ -67,6 +67,9 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// Background shells state (tracked write — callers only invoke when mutating).
     fn shells_mut(&mut self) -> &mut Shells;
 
+    /// Invalidate session lists and resolve missing owners after a change to working jobs.
+    fn working_jobs_changed(&mut self);
+
     /// Metadata for session `id`, if loaded.
     fn session_info(&self, id: &str) -> Option<&SessionInfo>;
     /// All loaded session metadata (used by [`child_of`] to resolve unnamed subagent calls).
@@ -209,6 +212,17 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// stay isolated across server switches.
     fn server_scope(&self) -> &str {
         ""
+    }
+
+    /// Whether two [`Self::server_scope`] values identify the same server (alias-aware when a host
+    /// maps multiple keys onto one shared peer). Empty fixture scopes match only each other.
+    fn same_server_scope(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
+    /// Whether the active route belongs to the currently checked-out server.
+    fn active_route_matches_server(&self) -> bool {
+        true
     }
 
     /// Dedicated whole-second clock for the open activity panel's elapsed labels. Kept outside
@@ -374,9 +388,10 @@ pub(crate) fn live_counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, 
     let scr = jobs::scripts(host, id);
     let media = jobs::media(host, id);
     let sh = shells::running_for(host, id);
+    let same_panel = host.same_server_scope(&host.shells().activity.panel_scope, host.server_scope());
     let (extra_scr, extra_sh) = match &host.shells().activity.panel {
-        activity::Panel::Script { script, .. } if script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
-        activity::Panel::Shell { shell, .. } if shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
+        activity::Panel::Script { script, .. } if same_panel && script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
+        activity::Panel::Shell { shell, .. } if same_panel && shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
         _ => (0, 0),
     };
     (subs.len(), scr.len() + media.len() + extra_scr, sh.len() + extra_sh)
@@ -619,6 +634,11 @@ struct PanelLayout {
     label: String,
 }
 
+/// Keep the same width from list to detail, leaving Rune's 8pt popover margin on both sides.
+pub(crate) fn panel_width() -> f32 {
+    rune::memo::window_width().map_or(PANEL_W, |w| (w - 16.0).clamp(0.0, PANEL_W))
+}
+
 fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayout> {
     let items = running_subagents(host, id);
     let scripts = jobs::scripts(host, id);
@@ -649,7 +669,7 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     // shared trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
     let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
     // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't jump.
-    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
+    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil().min(panel_width()) } else { panel_width() };
     let n = items.len() + scripts.len() + media.len() + shell_items.len();
     let sep_h = if !items.is_empty() && (!scripts.is_empty() || !media.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
     let h = (n as f32 * panel_row() + sep_h + 2.0 * PANEL_PAD).min(PANEL_MAX_H);

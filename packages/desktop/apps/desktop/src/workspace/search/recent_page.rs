@@ -158,7 +158,6 @@ impl App {
             cv(rune::Tracked::id(&self.stops), rune::Tracked::version(&self.stops)),
             cv(rune::Tracked::id(&self.queue.starts), rune::Tracked::version(&self.queue.starts)),
             cv(rune::Tracked::id(&self.recent_page), rune::Tracked::version(&self.recent_page)),
-            self.project_state.recent.revealed, self.project_state.recent.pins.len(),
         ).hash(&mut h);
         (
             (self.kernel.slots.cell_id(&crate::tabs::pins::PINS), self.kernel.slots.version(&crate::tabs::pins::PINS)),
@@ -173,14 +172,13 @@ impl App {
             let v = x.finish();
             (acc.0 ^ v, acc.1.wrapping_add(v))
         };
-        let pins_sig = self.project_state.recent.pins.iter().fold((0u64, 0u64), |a, k| mix(a, k));
         let transcripts = rune::Tracked::untracked(&self.transcripts);
         let tr_sig = transcripts.keys().fold((0u64, 0u64), |a, k| mix(a, k));
         let arch = self.inbox_archived();
         let arch_sig = arch.iter().take(crate::inbox_model::ARCHIVED_LIMIT).fold((0u64, 0u64), |a, s| mix(a, &s.id));
         let other_shown = crate::windows::other_windows_shown(win_id, here);
         let other_sig = other_shown.iter().fold((0u64, 0u64), |a, id| mix(a, id));
-        (pins_sig, transcripts.len(), tr_sig, arch.len(), arch_sig, other_shown.len(), other_sig).hash(&mut h);
+        (transcripts.len(), tr_sig, arch.len(), arch_sig, other_shown.len(), other_sig).hash(&mut h);
         CleanReclaimStamp {
             sessions_structural: crate::session_cost::sessions_structural_version(self),
             tabs_version: cv(rune::Tracked::id(&self.tabs), rune::Tracked::version(&self.tabs)),
@@ -457,9 +455,6 @@ impl App {
                 if let Some((srv, id)) = key.split_once('\0') && same_srv_str(srv) { mark_one(id, &mut protected); }
             }
         }
-        for key in &self.project_state.recent.pins {
-            if let Some((srv, id)) = key.split_once('\0') && same_srv_str(srv) { mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
-        }
         for id in &other_shown { mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
         if let crate::Route::Session { id, server } = route && same_srv(server) {
             mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids);
@@ -592,16 +587,6 @@ impl App {
                 unread_roots.truncate(unread_budget);
             }
             for (_, i) in unread_roots { protected[i] = true; }
-        }
-        // Honor expanded Recent "Show more" rows in the sidebar's exact sort order.
-        if policy.honor_recent_revealed && self.project_state.recent.revealed > 0 {
-            let recent_visible = crate::view::sidebar::recent::VISIBLE.saturating_add(self.project_state.recent.revealed);
-            let mut active_roots: Vec<usize> = (0..len).filter(|&i| list[i].parent.is_none() && !list[i].is_archived()).collect();
-            if active_roots.len() > recent_visible {
-                active_roots.select_nth_unstable_by_key(recent_visible, |&i| (std::cmp::Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i));
-                active_roots.truncate(recent_visible);
-            }
-            for i in active_roots { protected[i] = true; }
         }
         // Fill remaining capacity with archived roots and completed children. Reclaim
         // keeps children of explicitly expanded parents even without an open tab, but

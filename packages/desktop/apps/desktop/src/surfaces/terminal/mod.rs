@@ -35,17 +35,21 @@ fn from_session_pane(pane: SessionPane) -> PaneTarget {
 
 fn write_terminal_storage_batch(
     namespace: &'static str,
-    prefix: String,
+    server: String,
     rows: Vec<(String, persist::BatchRow)>,
     prune_omitted: bool,
 ) {
     crate::storage::with_storage(move |s| {
-        // Evicted workspaces (past the 20 kept) leave with the save that dropped them without
-        // reading or cloning 2,000-row VT values (resident keys stay intact across `trim_cold`),
-        // but only once stored workspaces have been taken in (`Saved::Taken`).
+        // Evicted workspaces (past the 20 kept) and skipped corrupt rows leave with the save that
+        // dropped them without reading or cloning 2,000-row VT values (resident keys stay intact
+        // across `trim_cold`), but only once stored workspaces have been taken in (`Saved::Taken`).
+        // Match the exact owning server via `split_workspace_row_key` so a prefix like
+        // `https://host` never prunes sibling ports such as `https://host:4096`.
         if prune_omitted {
             for key in s.state().keys(namespace).unwrap_or_default() {
-                if key.starts_with(&prefix) && !rows.iter().any(|(k, _)| *k == key) {
+                if persist::split_workspace_row_key(&key).is_some_and(|(owner, _)| owner == server.as_str())
+                    && !rows.iter().any(|(k, _)| *k == key)
+                {
                     s.state().delete(namespace, &key);
                 }
             }
@@ -129,6 +133,19 @@ impl TerminalSurfaceHost for App {
         false
     }
 
+    fn is_checked_out_server_routed(&self) -> bool {
+        use crate::servers::runtime::{active, desired, same_peer_key};
+        let current = active(self);
+        match &*self.route {
+            crate::Route::Session { server, .. } => same_peer_key(server, current),
+            crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
+                Some(tab) => same_peer_key(&tab.server, current),
+                None => same_peer_key(&crate::projects::home::server(self), current),
+            },
+            crate::Route::Home | crate::Route::Automations => same_peer_key(&desired(self), current),
+        }
+    }
+
     fn allows_terminal_input(&self) -> bool {
         match &*self.source {
             Source::Live { allow_send, .. } => *allow_send,
@@ -155,7 +172,14 @@ impl TerminalSurfaceHost for App {
             return false;
         }
         let sid = match rune::Tracked::untracked(&self.route) {
-            crate::Route::Session { id, .. } => Some(id.as_str()),
+            crate::Route::Session { server, id }
+                if crate::servers::runtime::same_peer_key(
+                    server,
+                    crate::servers::runtime::active(self),
+                ) =>
+            {
+                Some(id.as_str())
+            }
             _ => None,
         };
         narrow.view.shown(sid).starts_with("terminal:")
@@ -330,6 +354,9 @@ impl TerminalSurfaceHost for App {
     }
 
     fn focus_side_pane(&mut self, tab: Option<(&str, &str)>) {
+        if !self.is_checked_out_server_routed() {
+            return;
+        }
         self.composer.focused = false;
         self.kernel.slots.get_mut(&crate::panels::SIDE).focus.focus();
         if let Some((sid, key)) = tab {
@@ -343,10 +370,16 @@ impl TerminalSurfaceHost for App {
     }
 
     fn show_side_tab(&mut self, sid: &str, key: &str, target: Option<PaneTarget>) {
+        if !self.is_checked_out_server_routed() {
+            return;
+        }
         App::show_side_tab(self, sid, key, target.map(to_session_pane));
     }
 
     fn show_pane_tab(&mut self, sid: &str, key: &str, target: Option<PaneTarget>, tx: &mut Tx) {
+        if !self.is_checked_out_server_routed() {
+            return;
+        }
         let pane = target.map(to_session_pane);
         App::show_pane_tab(self, tx, |s| s.show_side_tab(sid, key, pane));
     }

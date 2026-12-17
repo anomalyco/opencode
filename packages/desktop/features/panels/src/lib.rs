@@ -39,7 +39,7 @@ pub use state::{
     BackgroundOpen, BackgroundOpenEvent, CloseTabGuard, CloseTabGuardEffect, CloseTabGuardEvent,
     EmptySpan, FocusMode, NewTabEntry, ResolvedEntry, ResolvedRegion,
     SavedKeyboardFocus, SessionSideState, SideFocus, SideFocusEvent, SideMenu, SideState, StripScroll, Visibility,
-    adopt_child_strip, all_panels, bottom_open, bottom_stored_open, close_side_tab, dismiss_side_new_tab, find_panel,
+    adopt_child_strip, all_panels, bottom_open, bottom_stored_open, close_side_tab, close_side_tab_for_session, dismiss_side_new_tab, find_panel,
     hide_side_tab,
     keeping_keyboard, live_new_tabs, move_side_tab, open_side_new_tab, open_side_tab, open_side_tab_for_session,
     pane_shown_tab, panes_shown, peek_resolved_side_region, promote_preview_tab, release_strip_width_holds, reopen_closed_side_tab, resolve_side_region, select_side_tab,

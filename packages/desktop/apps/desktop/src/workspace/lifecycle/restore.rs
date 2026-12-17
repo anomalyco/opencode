@@ -109,7 +109,7 @@ fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
         route: rune::Tracked::version(&s.route), tabs: rune::Tracked::version(&s.tabs), checkout: s.checkout.version(),
         composer: rune::Tracked::version(&s.composer).wrapping_add(sl.version(&crate::queue::QUEUE_OPS)),
         attach: rune::Tracked::version(s.composer_ext.attach.queue_tracked()), quote: sl.version(&crate::quote::QUOTE),
-        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version(),
+        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version().wrapping_add(sl.try_untracked(&crate::queue::QUEUE_OPS).map_or(0, |q| q.parked_drafts_rev())),
     }
 }
 
@@ -220,6 +220,8 @@ impl RestoreHost for App {
         fn resume_queue_edit(&mut self, session: &str);
         fn leave_queue_edits(&mut self);
         fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)>;
+        fn has_parked_queue_drafts(&self) -> bool;
+        fn parked_queue_drafts(&self, out: &mut Vec<(ServerKey, String, String, Mode, Parked)>);
         fn suggest_drop(&mut self);
         fn read_toward_place(&mut self, id: &str, tx: &mut Tx) -> bool;
         fn restore_browser_tabs(&mut self, value: &Value) -> bool;
@@ -271,7 +273,7 @@ impl RestoreHost for App {
             side: slots.version(&crate::panels::SIDE),
             browser: rune::Tracked::version(&self.workspace_panes.browser),
             restore: slots.version(&RESTORE),
-            parked_drafts: slots.untracked(&RESTORE).parked_drafts_version(),
+            parked_drafts: slots.untracked(&RESTORE).parked_drafts_version().wrapping_add(slots.try_untracked(&crate::queue::QUEUE_OPS).map_or(0, |q| q.parked_drafts_rev())),
             add_menu: slots.version(&crate::add_menu::ADD_MENU),
             quote: slots.version(&crate::quote::QUOTE),
             home_state: slots.version(&crate::projects::HOME_STATE),
@@ -371,17 +373,12 @@ impl RestoreHost for App {
     fn organize_expanded(&self) -> Option<&HashSet<String>> { Some(&self.project_state.organize_expanded) }
     fn organize_order(&self) -> Option<&BTreeMap<String, Vec<String>>> { Some(&self.project_state.organize_order) }
 
+    fn session_pinned(&self, id: &str) -> bool { crate::tabs::pins::state(self).doc.refs().any(|r| r.session_id == id) }
     fn apply_organize(&mut self, state: OrganizeState) {
         let st = &mut *self.project_state;
         (st.organize_collapsed, st.organize_expanded, st.organize_order) = (state.collapsed, state.expanded, state.order);
     }
 
-    fn restore_sidebar_view(&mut self, value: &Value) { self.project_state.customize.restore(value); }
-    fn sidebar_view_json(&self) -> Value { self.project_state.customize.to_json() }
-    fn sidebar_view_stamp(&self) -> u64 { self.project_state.state_version() }
-    fn restore_sidebar_recent(&mut self, value: &Value) { self.project_state.recent.restore(value); }
-    fn sidebar_recent_json(&self) -> Value { self.project_state.recent.to_json() }
-    fn sidebar_recent_pins_stamp(&self) -> u64 { self.project_state.state_version() }
     fn settings_page_id(&self) -> &str { self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.id() }
 
     fn open_restored_settings(&mut self, tab: &str) {
@@ -396,7 +393,12 @@ impl RestoreHost for App {
         self.open_settings_page(page, tx);
     }
 
+    fn has_other_windows(&self) -> bool { crate::windows::has_other_windows(&rune::Tracked::untracked(&self.window).id) }
     fn current_server(&self) -> ServerKey { crate::servers::runtime::current() }
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
+    fn normalize_peer_key(&self, k: &ServerKey) -> ServerKey {
+        if !k.is_sidecar() && cfg!(target_arch = "wasm32") && crate::servers::runtime::same_peer_key(k, &ServerKey::sidecar()) { ServerKey::sidecar() } else { k.clone() }
+    }
     fn sidecar_launch_waiting(&self) -> bool { self.launch.phase(ServerKey::SIDECAR).is_some_and(crate::launch::Phase::waiting) }
     fn is_cold_transcript(&self, id: &str) -> bool { self.launch.cold_transcripts.contains_key(id) }
     fn is_session_busy(&self, id: &str) -> bool { self.session_busy(id) }
@@ -406,6 +408,18 @@ impl RestoreHost for App {
     fn session_title(&self, id: &str) -> Option<&str> { self.sessions.iter().find(|s| s.id == id).map(|s| &*s.title) }
     fn session_updated(&self, id: &str) -> Option<i64> { self.session(id).map(|s| s.updated) }
     fn transcript_version(&self, id: &str) -> Option<u64> { self.has_transcript(id).then(|| self.own_transcript_version(id)) }
+    fn has_transcript_on(&self, server: &ServerKey, id: &str) -> bool {
+        use crate::servers::runtime::same_peer_key;
+        if same_peer_key(server, self.checkout.active_untracked()) { return self.has_transcript(id); }
+        let mut keys = self.checkout.keys_untracked_ref().skip(1);
+        let mut found = false;
+        self.checkout.for_each_parked(|link, _, _, _| {
+            if let Some(key) = keys.next() && !found && same_peer_key(key, server) {
+                found = link.with_home_data(|_, _, t, _, _| t.contains_key(id)).unwrap_or(false);
+            }
+        });
+        found
+    }
     fn insert_transcript(&mut self, id: String, transcript: Transcript) { self.transcript_edits.edit_or_insert(&mut self.transcripts, &id, |t, _| { *t = transcript; (Some(0), ()) }); }
 
     fn restore_expanded(&mut self, touched: Vec<(String, bool)>) { self.timeline_fx.expanded.restore(touched); }
@@ -582,37 +596,20 @@ impl App {
         is_rest: &dyn Fn(&str) -> bool,
     ) -> Vec<&'a str> {
         let max = persist::SIDE_REST_MAX_SESSIONS;
-        if side.count_where(is_rest) <= max {
-            return side.select_keys_where(is_rest, max, |key, _| key);
-        }
+        if side.count_where(is_rest) <= max { return side.select_keys_where(is_rest, max, |key, _| key); }
         let closed = rune::Tracked::untracked(&self.gestures.closed);
-        let closed_sessions: Vec<&str> = closed
-            .entries()
-            .filter(|e| !e.tab.is_draft())
-            .map(|e| e.tab.id.as_str())
-            .collect();
+        let closed_sessions: Vec<&str> = closed.entries().filter(|e| !e.tab.is_draft()).map(|e| e.tab.id.as_str()).collect();
         let mut closed_rank: HashMap<&str, usize> = HashMap::new();
-        for (rank, &id) in closed_sessions.iter().rev().enumerate() {
-            closed_rank.entry(id).or_insert(rank);
-        }
+        for (rank, &id) in closed_sessions.iter().rev().enumerate() { closed_rank.entry(id).or_insert(rank); }
         let mut closed_draft_at: HashMap<String, i64> = HashMap::new();
         if closed.entries().any(|e| e.tab.is_draft()) {
             for item in closed.drafts_json().as_array().into_iter().flatten() {
                 if let (Some(id), Some(at)) = (item["draftID"].as_str(), item["closedAt"].as_i64()) {
-                    closed_draft_at
-                        .entry(id.to_owned())
-                        .and_modify(|cur| *cur = (*cur).max(at))
-                        .or_insert(at);
+                    closed_draft_at.entry(id.to_owned()).and_modify(|cur| *cur = (*cur).max(at)).or_insert(at);
                 }
             }
         }
-        let pinned: HashSet<&str> = self
-            .project_state
-            .recent
-            .pins
-            .iter()
-            .filter_map(|p| p.split_once('\0').and_then(|(_, id)| (!id.is_empty()).then_some(id)))
-            .collect();
+        let pinned: HashSet<&str> = crate::tabs::pins::state(self).doc.refs().map(|r| r.session_id.as_str()).collect();
         let routed_child = self.routed_child().map(|(_, sid)| sid);
         let r = self.kernel.slots.untracked(&RESTORE);
         let transcripts = rune::Tracked::untracked(&self.transcripts);
@@ -634,10 +631,7 @@ impl App {
             } else {
                 (4, 0)
             };
-            let recency = [self.session_updated(key), st.latest_closed_ms(), draft_at]
-                .into_iter()
-                .flatten()
-                .max();
+            let recency = [self.session_updated(key), st.latest_closed_ms(), draft_at].into_iter().flatten().max();
             (tier, Reverse(recency))
         })
     }
@@ -681,8 +675,13 @@ impl App {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_documents(&self) -> HashMap<String, String> { draft_documents(self) }
-    pub(crate) fn flush_pending_draft(&mut self) {
-        if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); }
+    pub(crate) fn flush_pending_draft(&mut self) { if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); } }
+    pub(crate) fn arm_composer_draft_persist(&mut self, tx: &mut Tx) {
+        if !crate::attended() || rune::Tracked::untracked(&self.window).is_settings() || !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) { return; }
+        let (v, now, r, srv) = (urgent_persist_ver(self), tx.clock(), self.kernel.slots.untracked(&RESTORE), self.checkout.active_untracked());
+        let flush = persist::arm_draft_persist(r, (v.composer, v.attach, v.quote, v.add_menu), (v.parked_drafts, v.tabs, v.route, v.checkout), srv, now, tx);
+        undo::arm_undo_settle(r, &rune::Tracked::untracked(&self.window).id, srv, rune::Tracked::untracked(&self.composer), rune::Tracked::version(&self.composer), now, tx);
+        if flush { let _p = rune::tracked::Paused::new(); persist::flush_pending_active_draft(self); }
     }
     pub(crate) fn draft_document_of(&self, k: &str) -> Option<String> {
         if self.persists() && let Some((doc, draft)) = persist::prepare_shown_draft_for_handoff(self) { crate::storage::set_doc(&doc, Some(draft)); }
@@ -699,23 +698,11 @@ impl App {
     pub(crate) fn draft_parked(&self, key: &str) -> Option<Parked> { draft_parked(self, key) }
     pub(crate) fn park_draft(&mut self, key: String, text: String, parked: Parked) { park_draft(self, key, text, parked); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
     pub(crate) fn draft_has_content(&self, key: &str) -> bool { draft_has_content(self, key) }
-    pub(crate) fn has_pending_draft_blobs(&self) -> bool {
-        let Some(key) = draft_key(&self.route) else { return false };
-        self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(&key)
-    }
-    pub(crate) fn has_any_draft_blobs(&self) -> bool {
-        let Some(key) = draft_key(&self.route) else { return false };
-        self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(&key)
-    }
-    pub(crate) fn cancel_draft_blobs(&mut self, key: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_draft_blobs(key); }
-    }
-    pub(crate) fn cancel_pending_draft_blobs(&mut self, key: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_pending_draft_blobs(key); }
-    }
-    pub(crate) fn promote_draft_blobs(&mut self, from: &str, to: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(from) { self.kernel.slots.get_mut(&RESTORE).promote_draft_blobs(from, to); }
-    }
+    pub(crate) fn has_pending_draft_blobs(&self) -> bool { draft_key(&self.route).is_some_and(|k| self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(&k)) }
+    pub(crate) fn has_any_draft_blobs(&self) -> bool { draft_key(&self.route).is_some_and(|k| self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(&k)) }
+    pub(crate) fn cancel_draft_blobs(&mut self, key: &str) { if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_draft_blobs(key); } }
+    pub(crate) fn cancel_pending_draft_blobs(&mut self, key: &str) { if self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_pending_draft_blobs(key); } }
+    pub(crate) fn promote_draft_blobs(&mut self, from: &str, to: &str) { if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(from) { self.kernel.slots.get_mut(&RESTORE).promote_draft_blobs(from, to); } }
     pub(crate) fn retry_unhydrated_draft_blobs(&mut self, key: &str, mark_retried: bool) -> bool {
         if !self.kernel.slots.untracked(&RESTORE).has_retryable_unhydrated_blobs(key) { return false; }
         let retried = retry_unhydrated_draft_files(self, key, mark_retried);

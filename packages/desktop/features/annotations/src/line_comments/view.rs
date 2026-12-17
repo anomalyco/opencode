@@ -85,7 +85,7 @@ pub fn popup_menu_button<H: LineCommentsHost + PopupHost + 'static>(
 /// The boxes under line `line` on `side` of `spot`'s file: its saved comments in the order they
 /// were written (one being edited as its editor), then the new comment's editor.
 pub fn annotations<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Vec<El> {
-    let Some(session) = s.line_comments().session(&spot.session) else {
+    let Some(session) = s.line_comments().session_matching(&spot.server, &spot.session, |a, b| s.same_peer_key(a, b)) else {
         return draft_box::<H>(s, p, spot, side, line).into_iter().collect();
     };
     let mode = session.mode(spot.surface, &spot.path);
@@ -105,7 +105,7 @@ pub fn annotations<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, s
 }
 
 fn draft_box<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Option<El> {
-    let mode = s.line_comments().mode(spot);
+    let mode = s.line_comments().mode_matching(spot, |a, b| s.same_peer_key(a, b));
     let range = mode.draft_range().filter(|r| r.anchor_side() == side && r.anchor_line() == line)?;
     let draft = mode.draft()?;
     Some(if spot.surface == Surface::Narrow {
@@ -142,8 +142,11 @@ fn on_grip_drag(host: &mut dyn LineCommentsHost, spot: &Spot, height: f32, d: &D
         Phase::Move => GripEvent::Move { dy: d.dy / host.zoom() },
         Phase::Up => GripEvent::Up,
     };
-    if let Some(draft) = host.line_comments_mut().draft_mut(spot) {
-        draft.grip(event, GRIP_MIN);
+    if let Some(bucket) = super::session_bucket(host, &spot.server, &spot.session) {
+        let resolved = Spot { server: bucket, session: spot.session.clone(), surface: spot.surface, path: spot.path.clone() };
+        if let Some(draft) = host.line_comments_mut().draft_mut(&resolved) {
+            draft.grip(event, GRIP_MIN);
+        }
     }
 }
 

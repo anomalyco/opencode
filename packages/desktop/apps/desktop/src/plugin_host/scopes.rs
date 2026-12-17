@@ -499,7 +499,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
     if !has_any {
         return 0;
     }
-    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
+    let directory = app.composer_pill_directory(session);
     let mut h = std::hash::DefaultHasher::new();
     let mut any_shown = false;
     for (i, pl) in plugins.listed() {
@@ -509,8 +509,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
         }
         if !pl.running() {
             if pl.tier != super::Tier::Bundled
-                || pl.manifest.id != "goal"
-                || super::dormant::goal_needs_wake(app, session)
+                || super::dormant::composer_pill_needs_wake(app, &pl.manifest.id, session, true)
             {
                 super::dormant::want_now(app, &pl.manifest.id);
             }

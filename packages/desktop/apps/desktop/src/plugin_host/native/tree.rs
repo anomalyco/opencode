@@ -15,6 +15,7 @@ use rune_theme_opencode::tree_icons;
 
 use super::super::cx::{self, Dep};
 use super::super::services::with_app;
+use super::diff::{session_review, with_review_mut};
 use super::{handle_field, p, set_str_field, string_map, vmx_of};
 use crate::App;
 use crate::palette::Pal;
@@ -107,9 +108,11 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                         w.rebuild_tree();
                         w.tree.select(&path);
                     }
-                } else if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
-                    sr.reveal_in_tree(&path, tx);
-                    sr.stamp += 1;
+                } else {
+                    with_review_mut(s, &sid, |sr| {
+                        sr.reveal_in_tree(&path, tx);
+                        sr.stamp += 1;
+                    });
                 }
             }));
             Ok(())
@@ -160,12 +163,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
             })?,
             TreeKind::Diff { sid } => with_app("FileTreeModel.Find", |app| {
                 cx::read(Dep::DiffTree(sid.clone()));
-                Ok(app
-                    .kernel
-                    .slots
-                    .get(&crate::review::REVIEW)
-                    .sessions
-                    .get(sid)
+                Ok(session_review(app, sid)
                     .map(|r| r.filtered_paths_cached(&query).0.to_vec())
                     .unwrap_or_default())
             })?,
@@ -262,8 +260,9 @@ fn workspace(app: &App, p: &Pal, a: &NodeArgs, sid: &str, kinds: Rc<HashMap<Stri
     if a.flag("narrow") {
         cx::read(Dep::Files(sid.to_owned()));
         let project = app.session(sid).map(|s| s.project.clone()).unwrap_or_default();
+        let server = app.comment_server_for_session(sid);
         let notes: Rc<dyn crate::code_view::notes::LineNotes<App>> =
-            crate::line_comments::host::Notes::new(sid, crate::line_comments::Surface::Files);
+            crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);
         return crate::files::narrow::view(app, p, sid, &project, a.number("width").unwrap_or(0.0) as f32, Some(notes));
     }
     cx::read(Dep::FilesTree(sid.to_owned()));
@@ -345,7 +344,7 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
     if app.can_open_in() {
         let _ = app.kernel.slots.get(&crate::open_in::OPEN_IN).options();
     }
-    let review = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
+    let review = session_review(app, sid);
     let count = review.map_or(0, |r| r.tree.visible_len());
     let version = review.map_or(0, crate::review::SessionReview::tree_visible_ids_version);
     let (sid_keys, sid_rows) = (sid.to_owned(), sid.to_owned());
@@ -369,17 +368,17 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
             count,
             ROW_H,
             move |s: &App, i, emit| {
-                match s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_keys).and_then(|r| r.tree.row(i)) {
+                match session_review(s, &sid_keys).and_then(|r| r.tree.row(i)) {
                     Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("rt:", tr.id, emit),
                     None => emit("rt:empty"),
                 }
             },
             move |s: &App, i| {
-                let Some((node, tr)) = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_rows).and_then(|r| r.tree.row(i)) else { return el().h(ROW_H) };
+                let Some(sr) = session_review(s, &sid_rows) else { return el().h(ROW_H) };
+                let Some((node, tr)) = sr.tree.row(i) else { return el().h(ROW_H) };
                 let (id, dir) = (tr.id.to_owned(), node.dir);
                 let glyph = (!dir).then(|| tree_icons::file(node.name.as_str()));
                 let on = selected.as_deref() == Some(tr.id);
-                let sr = &s.kernel.slots.get(&crate::review::REVIEW).sessions[&sid_rows];
                 // Review uses the same `@pierre/trees` component (`12px`, weight `500`) as Files
                 // (`packages/gui-plugins/src/review/panel.tsx:473`, `file/pierre-tree.tsx:37, 79`).
                 let row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE)
@@ -390,7 +389,7 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                     let sid = sid_rows.clone();
                     row.on_press(move |s: &mut App, tx: &mut Tx| {
                         tx.instant();
-                        if let Some(open) = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid).map(|sr| sr.tree.is_expanded(&id)) {
+                        if let Some(open) = session_review(s, &sid).map(|sr| sr.tree.is_expanded(&id)) {
                             s.expand_review_dir(&sid, &id, !open);
                         }
                     })
@@ -419,7 +418,7 @@ fn change_tree_key(s: &mut App, sid: &str, ev: &rune::KeyEvent, tx: &mut Tx) -> 
     let right = matches!(ev.key, rune::Key::Right);
     if !(right || matches!(ev.key, rune::Key::Left)) { return false; }
     let Some(id) = tx.focused().and_then(|k| k.strip_prefix("rt:")).map(str::to_owned) else { return false };
-    let Some(sr) = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid) else { return false };
+    let Some(sr) = session_review(s, sid) else { return false };
     let dir = sr.tree.get(&id).is_some_and(|n| n.dir);
     let open = sr.tree.is_expanded(&id);
     match (right, dir, open) {
@@ -441,26 +440,14 @@ fn change_tree_key(s: &mut App, sid: &str, ev: &rune::KeyEvent, tx: &mut Tx) -> 
 
 #[allow(clippy::too_many_arguments)]
 fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<String, String>>, selected: Option<String>, highlighted: Option<String>, pick: Option<Press>) -> El {
-    let Some((found, version)) = app
-        .kernel
-        .slots
-        .get(&crate::review::REVIEW)
-        .sessions
-        .get(sid)
+    let Some((found, version)) = session_review(app, sid)
         .map(|r| r.filtered_paths_cached(query))
         .filter(|(list, _)| !list.is_empty())
     else {
         return col().key("review-filter-empty").w_full().grow(1.0).px(10.0).pt(8.0).child(text(opencode_i18n::t!("rune.files.noMatches")).font(UI_SMALL).color(p.muted));
     };
     let effective_highlight = highlighted
-        .or_else(|| {
-            app.kernel
-                .slots
-                .get(&crate::review::REVIEW)
-                .sessions
-                .get(sid)
-                .and_then(|sr| sr.highlighted_filter_path.clone())
-        })
+        .or_else(|| session_review(app, sid).and_then(|sr| sr.highlighted_filter_path.clone()))
         .filter(|h| found.iter().any(|p| p == h));
     let keys = Rc::clone(&found);
     let sid_rows = sid.to_owned();
@@ -471,7 +458,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
         move |_s: &App, i, emit| opencode_ui::virtual_key::emit_prefixed_key("rf:", &keys[i], emit),
         move |s: &App, i| {
             let path = &found[i];
-            let meta = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_rows).and_then(|sr| sr.meta.iter().find(|m| &m.path == path));
+            let meta = session_review(s, &sid_rows).and_then(|sr| sr.meta.iter().find(|m| &m.path == path));
             let is_highlighted = effective_highlight.as_deref().map_or(i == 0, |h| h == path);
             let on = selected.as_deref() == Some(path.as_str()) || is_highlighted;
             let (dir, name) = (Some(opencode_kit::path::parent(path)).filter(|d| !d.is_empty()), opencode_kit::path::basename(path));

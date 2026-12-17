@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 65
+revision 66
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -42,7 +42,7 @@ b155b066d12a6b4aedb684371d55d0c803e07851 apps/browser-engine/src/dmabuf_frames/t
 fc72b5f4902315f02b14f4ec347425eadb513ac8 apps/browser-engine/src/dmabuf_frames/watchdog.rs
 62f55c3a0c8560b1e51f65672147aeb92d47b6dc apps/browser-engine/src/downloads.rs
 0c882b816d69c75769972a41fac4600d8bff266b apps/browser-engine/src/engine.rs
-fcc1e0a9e46af45a8b02e2d6f958e202ed8f48ec apps/browser-engine/src/engine/dispatch.rs
+e28239924c8c9d45155552d7807d755856370d91 apps/browser-engine/src/engine/dispatch.rs
 48671e17e89e28f8fbc679c6cde73e671482525b apps/browser-engine/src/engine/emulation.rs
 9a82f4c7567f3189164b1fc0b94184990e5c9a8e apps/browser-engine/src/engine/extensions.rs
 c9819a676d668e4a4232129608b19d5b97060648 apps/browser-engine/src/engine/frames.rs
@@ -89,11 +89,11 @@ ab3769c801a88245c3324628d4aa00a25432ec3f apps/browser-engine/src/host_clipboard/
 4a07d0c424d9ea7631c4794f7c4e7beba0d2613f apps/browser-engine/src/ime_bounds.rs
 028e6577fc2aaf4f547ce7ac4f2dea7942c53cd9 apps/browser-engine/src/input_fps.rs
 6d25cbb05c56bcf17c6a5bdce027a8255c5f1796 apps/browser-engine/src/input_guard.rs
-aaeec3a2055407c8b4472144b0d18e4ea1b1c04d apps/browser-engine/src/keys.rs
-a38d554b205ee773133d10743188a1450218a9f2 apps/browser-engine/src/lib.rs
+43546b833203538c588a906845d9404e645a5ec0 apps/browser-engine/src/keys.rs
+9847a45bf6afa7ccd80d39b8d1f56d718bfa4684 apps/browser-engine/src/lib.rs
 34b5ee96852f365e1b9027a21c2535f2747f0bcd apps/browser-engine/src/linux_gpu.rs
 293e408f815d73eeb5225e3a25acf96863af2312 apps/browser-engine/src/linux_sandbox.rs
-9e878c917baeaa0709aa705107c3935077adb783 apps/browser-engine/src/mac_app.rs
+99d9d01b3a5c96f5221f40659e50b2af2b11e959 apps/browser-engine/src/mac_app.rs
 86080b512eaa717b63abc2b20da58ab07d992db9 apps/browser-engine/src/mach_tx.rs
 fe6d276a9baad3d6e67bcf0f6676df8ee265f100 apps/browser-engine/src/main.rs
 13e7fb639b3b7142f184f0a3744631de7261ec71 apps/browser-engine/src/media_gate.rs

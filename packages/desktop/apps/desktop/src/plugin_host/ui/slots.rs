@@ -226,16 +226,22 @@ pub(super) fn norm_opt_str(v: Option<&str>) -> Option<&str> {
 /// Active `(server, directory)` derived directly from the current route.
 pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
     match &*app.route {
-        Route::Session { id, .. } => {
-            let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());
-            let dir = app.session_untracked(id).map(|s| Cow::Borrowed(s.directory.as_str()));
-            (server, dir)
+        Route::Session { server: route_server, id } => {
+            (route_server.as_str(), app.route_session_dir(route_server, id).map(Cow::Borrowed))
         }
-        Route::Draft(id) => {
-            let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());
-            let dir = app.composer_directory();
-            (server, (!dir.is_empty()).then_some(Cow::Owned(dir)))
-        }
+        Route::Draft(id) => match app.tabs.iter().find(|t| t.is_draft() && t.id == *id) {
+            Some(t) => (
+                t.server.as_str(),
+                (!t.directory.is_empty()).then_some(Cow::Borrowed(t.directory.as_str())),
+            ),
+            None => {
+                let dir = app.composer_directory();
+                (
+                    crate::servers::runtime::active(app).as_str(),
+                    (!dir.is_empty()).then_some(Cow::Owned(dir)),
+                )
+            }
+        },
         Route::Home | Route::Automations => {
             let server = crate::servers::runtime::active(app).as_str();
             let dir = app.home_selected().map(|p| Cow::Borrowed(p.directory.as_str()));
@@ -256,8 +262,19 @@ pub fn slot_with_orders(
     compact: bool,
 ) -> Vec<(i64, El)> {
     let Some(found) = some_slots(app, name) else { return Vec::new() };
-    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
-    let ph = hash_of(&(session, directory, active, compact, true));
+    let active_server = crate::servers::runtime::active(app);
+    let on_active = !app.live()
+        || !matches!(
+            &*app.route,
+            Route::Session { server, .. }
+                if !crate::servers::runtime::same_peer_key(server, active_server)
+        );
+    let directory = if on_active {
+        app.session_untracked(session).map_or("", |s| s.directory.as_str())
+    } else {
+        ""
+    };
+    let ph = hash_of(&(active_server.as_str(), session, directory, active, compact, true));
     let props = || {
         map([
             ("sessionId", Data::String(session.to_owned())),

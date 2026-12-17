@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use opencode_code_view::notes::LineNotes;
 use opencode_code_view::prepared::drop_off_ui;
-use opencode_code_view::{DiffDocState, PreparedDiffDoc, scroll_bar, scroll_gutter};
+use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, scroll_bar, scroll_gutter};
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
@@ -37,6 +37,36 @@ fn doc_bytes(d: &DiffDocState) -> usize {
     crate::diff_bytes(d.files())
         .saturating_add(d.full_text_bytes())
         .saturating_add(NARROW_DOC_BASE_BYTES)
+}
+
+/// Snapshots attached full-file texts from `diffs`, keeping only unchanged entries when `next` is given.
+pub(crate) fn attached_diff_texts(diffs: &DiffDocState, next: Option<&[FileDiff]>) -> Vec<(String, Arc<str>)> {
+    if diffs.full_text_bytes() == 0 {
+        return Vec::new();
+    }
+    diffs
+        .files()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, old)| {
+            let text = diffs.state.attached_text(i)?;
+            if next.is_some_and(|files| !files.iter().any(|f| f == old)) {
+                return None;
+            }
+            Some((old.path().to_owned(), Arc::clone(text)))
+        })
+        .collect()
+}
+
+fn build_inline(diffs: &DiffDocState, idx: usize, file: &FileDiff, expand_mode: ExpandMode) -> DiffDocState {
+    let mut doc = DiffDocState::inline(file.clone());
+    if doc.state.attached_text(0).is_none()
+        && let Some(text) = diffs.state.attached_text(idx)
+    {
+        doc.attach_file_text(file.path(), text);
+    }
+    doc.set_expand_mode(expand_mode);
+    doc
 }
 
 /// The open files of a session's narrow review, in the order they opened, each with its own
@@ -191,7 +221,7 @@ impl NarrowReview {
     }
 
     /// Opens `path` shut, or shuts it open.
-    pub fn toggle(&mut self, files: &[FileDiff], path: &str) {
+    pub fn toggle(&mut self, diffs: &DiffDocState, path: &str, expand_mode: ExpandMode) {
         *self.plan_cache.get_mut() = None;
         if let Some(pos) = self.open.iter().position(|(p, _)| p == path)
             && let Some((_, doc)) = self.open.remove(pos)
@@ -200,33 +230,35 @@ impl NarrowReview {
             self.shrink_slack();
             return;
         }
-        if let Some(f) = files.iter().find(|f| f.path() == path) {
-            self.open.push_back((path.to_owned(), DiffDocState::inline(f.clone())));
+        if let Some((idx, f)) = diffs.files().iter().enumerate().find(|(_, f)| f.path() == path) {
+            self.open.push_back((path.to_owned(), build_inline(diffs, idx, f, expand_mode)));
             self.evict_over_budget();
         }
     }
 
     /// Expand all opens changed files (in display order, within `NARROW_OPEN_MAX_BYTES`);
     /// Collapse all, shown while any is open, shuts them all (`handleExpandOrCollapseAll`).
-    pub fn toggle_all(&mut self, files: &[FileDiff], meta: &[Arc<ReviewFileMeta>]) {
+    pub fn toggle_all(&mut self, diffs: &DiffDocState, meta: &[Arc<ReviewFileMeta>], expand_mode: ExpandMode) {
         *self.plan_cache.get_mut() = None;
         if !self.open.is_empty() {
             let prev = std::mem::take(&mut self.open);
             drop_off_ui(prev.into_iter().map(|(_, d)| d.into_send_drop()).collect::<Vec<_>>());
             return;
         }
+        let files = diffs.files();
         let mut listed: Vec<_> = meta.iter().filter(|m| m.additions + m.deletions > 0).collect();
         listed.sort_by_key(|m| m.listed);
         let mut used = 0usize;
         for m in listed {
-            let Some(f) = files.iter().find(|f| f.path() == m.path) else { continue };
+            let Some((idx, f)) = files.iter().enumerate().find(|(_, f)| f.path() == m.path) else { continue };
             let est = m.path.len()
                 .saturating_add(crate::diff_bytes(std::slice::from_ref(f)))
+                .saturating_add(diffs.state.attached_text(idx).map_or(0, |t| t.len()))
                 .saturating_add(NARROW_DOC_BASE_BYTES);
             if !self.open.is_empty() && used.saturating_add(est) > NARROW_OPEN_MAX_BYTES {
                 continue;
             }
-            let doc = DiffDocState::inline(f.clone());
+            let doc = build_inline(diffs, idx, f, expand_mode);
             let actual = m.path.len().saturating_add(doc_bytes(&doc));
             if !self.open.is_empty() && used.saturating_add(actual) > NARROW_OPEN_MAX_BYTES {
                 drop_off_ui(doc.into_send_drop());
@@ -242,6 +274,24 @@ impl NarrowReview {
     pub fn refresh(&mut self, files: &[FileDiff]) {
         let paths = self.open_paths();
         *self = Self::from_paths(&paths, files);
+    }
+
+    /// Rebuilds open narrow diffs from `diffs`, preserving attached full-file text and `expand_mode`.
+    pub fn from_doc(paths: &[String], diffs: &DiffDocState, expand_mode: ExpandMode) -> Self {
+        let files = diffs.files();
+        let open = paths
+            .iter()
+            .filter_map(|path| {
+                files
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.path() == path)
+                    .map(|(idx, f)| (path.clone(), build_inline(diffs, idx, f, expand_mode)))
+            })
+            .collect();
+        let mut out = Self { open, plan_cache: std::cell::RefCell::new(None) };
+        out.evict_over_budget();
+        out
     }
 
     pub fn from_paths(paths: &[String], files: &[FileDiff]) -> Self {
@@ -283,6 +333,45 @@ impl NarrowReview {
         }
     }
 
+    pub fn set_expand_mode(&mut self, mode: ExpandMode) {
+        let mut changed = false;
+        for (_, d) in &mut self.open {
+            if d.expand_mode() != mode {
+                d.set_expand_mode(mode);
+                changed = true;
+            }
+        }
+        if changed {
+            *self.plan_cache.get_mut() = None;
+        }
+    }
+
+    /// Snapshots attached full-file texts from open narrow diffs whose `FileDiff` is unchanged in `next`.
+    pub(crate) fn attached_texts_for(&self, next: &[FileDiff]) -> Vec<(String, Arc<str>)> {
+        self.open
+            .iter()
+            .filter_map(|(path, doc)| {
+                let text = doc.state.attached_text(0)?;
+                let old = doc.files().first()?;
+                next.iter().any(|f| f == old).then(|| (path.clone(), Arc::clone(text)))
+            })
+            .collect()
+    }
+
+    pub(crate) fn attach_preserved(&mut self, texts: &[(String, Arc<str>)]) {
+        let mut added = false;
+        for (path, text) in texts {
+            if let Some(doc) = self.diff_mut(path)
+                && doc.state.attached_text(0).is_none()
+            {
+                added |= doc.attach_file_text(path, text);
+            }
+        }
+        if added {
+            self.evict_over_budget();
+        }
+    }
+
     pub fn diff(&self, path: &str) -> Option<&DiffDocState> {
         self.open.iter().find(|(p, _)| p == path).map(|(_, d)| d)
     }
@@ -292,13 +381,18 @@ impl NarrowReview {
     }
 }
 
-fn update_narrow(host: &mut dyn ReviewHost, sid: &str, f: impl FnOnce(&mut SessionReview)) {
+fn update_narrow(host: &mut dyn ReviewHost, sid: &str, f: impl FnOnce(&mut SessionReview, ExpandMode)) {
     let wrap = host.wrap_lines();
-    let changed = host.review_mut().sessions.get_mut(sid).is_some_and(|sr| {
-        f(sr);
-        sr.narrow.set_wrap(wrap);
-        true
-    });
+    let live_base = host.live_server().map(|s| s.base.clone());
+    let changed = {
+        let review = host.review_mut();
+        let expand_mode = review.expand_mode;
+        review.session_for_mut(sid, live_base.as_deref()).is_some_and(|sr| {
+            f(sr, expand_mode);
+            sr.narrow.set_wrap(wrap);
+            true
+        })
+    };
     if changed {
         host.on_review_changed(sid);
     }
@@ -306,12 +400,12 @@ fn update_narrow(host: &mut dyn ReviewHost, sid: &str, f: impl FnOnce(&mut Sessi
 
 /// Expands all changed files or collapses all open files in session `sid`'s narrow view.
 pub fn toggle_all(host: &mut dyn ReviewHost, sid: &str, _tx: &mut Tx) {
-    update_narrow(host, sid, |sr| sr.narrow.toggle_all(sr.diffs.files(), &sr.meta));
+    update_narrow(host, sid, |sr, expand_mode| sr.narrow.toggle_all(&sr.diffs, &sr.meta, expand_mode));
 }
 
 /// Expands or collapses file `path` in session `sid`'s narrow Changes accordion.
 pub fn toggle_file(host: &mut dyn ReviewHost, sid: &str, path: &str, _tx: &mut Tx) {
-    update_narrow(host, sid, |sr| sr.narrow.toggle(sr.diffs.files(), path));
+    update_narrow(host, sid, |sr, expand_mode| sr.narrow.toggle(&sr.diffs, path, expand_mode));
 }
 
 /// Opens `path` in the host's Files panel for the active session.
@@ -364,7 +458,8 @@ pub fn view<H: ReviewHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
     let empty = SessionReview::default();
-    let sr = s.review().sessions.get(id).unwrap_or(&empty);
+    let live_base = s.live_server().map(|srv| srv.base.as_str());
+    let sr = s.review().session_for(id, live_base).unwrap_or(&empty);
     let (adds, dels) = sr.totals();
     let has = !sr.meta.is_empty();
     let touch = opencode_ui::style::touch_controls();

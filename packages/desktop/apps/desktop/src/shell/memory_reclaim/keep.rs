@@ -19,6 +19,7 @@ use crate::{App, Route, files, windows};
 /// tab UI, files, and review state so switching stays fast; background transcript hibernation and
 /// packing are owned separately by `tab_hibernate.rs`).
 pub(super) struct ServerKeep<'a> {
+    srv: &'a ServerKey,
     shown: HashSet<&'a str>,
     starts: &'a crate::new_session::Starts,
     sessions_tracked: &'a Tracked<Vec<SessionInfo>>,
@@ -31,7 +32,7 @@ pub(super) struct ServerKeep<'a> {
 impl<'a> ServerKeep<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        srv: &ServerKey, tabs: &'a [crate::tabs::Tab], route: &'a Route,
+        srv: &'a ServerKey, tabs: &'a [crate::tabs::Tab], route: &'a Route,
         opening: Option<&'a crate::session_pages::Opening>, running: &'a HashSet<String>,
         other_shown: &'a [String], starts: &'a crate::new_session::Starts,
         sessions_tracked: &'a Tracked<Vec<SessionInfo>>, catalog: Option<&'a crate::session_catalog::Catalog>,
@@ -45,7 +46,7 @@ impl<'a> ServerKeep<'a> {
             .chain(running.iter().map(String::as_str))
             .chain(other_shown.iter().map(String::as_str))
             .collect();
-        Self { shown, starts, sessions_tracked, sessions: Tracked::untracked(sessions_tracked), catalog, lineage, parents: OnceCell::new() }
+        Self { srv, shown, starts, sessions_tracked, sessions: Tracked::untracked(sessions_tracked), catalog, lineage, parents: OnceCell::new() }
     }
 
     fn parent_of(&self, id: &str) -> Option<&'a str> {
@@ -68,11 +69,11 @@ impl<'a> ServerKeep<'a> {
     }
 
     pub(super) fn is_kept(&self, id: &str) -> bool {
-        self.starts.has(id) || (!self.shown.is_empty() && self.has_shown_ancestor(id))
+        self.starts.has_for(self.srv, id) || (!self.shown.is_empty() && self.has_shown_ancestor(id))
     }
 
     fn is_session_kept(&self, sess: &SessionInfo) -> bool {
-        self.starts.has(&sess.id) || (!self.shown.is_empty() && (
+        self.starts.has_for(self.srv, &sess.id) || (!self.shown.is_empty() && (
             self.shown.contains(sess.id.as_str())
                 || sess.parent.as_deref().is_some_and(|p| self.has_shown_ancestor(p))
         ))
@@ -117,7 +118,12 @@ pub(super) fn collect_active_candidates(s: &App) -> HashSet<String> {
     out
 }
 
-pub(super) fn collect_all_kept(s: &mut App, keys: &[ServerKey], need_dirs: bool) -> (HashSet<String>, HashSet<String>) {
+pub(super) fn collect_all_kept(
+    s: &mut App,
+    keys: &[ServerKey],
+    need_dirs: bool,
+    kept_scoped: &mut HashMap<ServerKey, HashSet<String>>,
+) -> (HashSet<String>, HashSet<String>) {
     let (mut kept_ids, mut keep_dirs) = (HashSet::new(), HashSet::new());
     for key in keys {
         let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
@@ -130,7 +136,11 @@ pub(super) fn collect_all_kept(s: &mut App, keys: &[ServerKey], need_dirs: bool)
                 s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
                 crate::session_cost::sessions_lineage_version(s),
             );
-            keep.extend_all(&mut kept_ids, need_dirs.then_some(&mut keep_dirs));
+            let srv_kept = kept_scoped.entry(srv.clone()).or_default();
+            keep.extend_all(srv_kept, need_dirs.then_some(&mut keep_dirs));
+            for id in srv_kept.iter() {
+                if !kept_ids.contains(id) { kept_ids.insert(id.clone()); }
+            }
         });
     }
     (kept_ids, keep_dirs)

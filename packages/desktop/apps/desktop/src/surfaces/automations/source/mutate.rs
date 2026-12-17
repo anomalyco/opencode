@@ -8,7 +8,7 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::super::DeleteModal;
-use super::{AUTOMATIONS, BgResult, CmdOffer, Entry, FetchPhase, ServerState, spawn_bg};
+use super::{AUTOMATIONS, BgResult, CmdOffer, Entry, FetchPhase, ProbeToken, ServerState, spawn_bg};
 use crate::App;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub enum MutatePhase {
     Idle,
     Pending {
         key: String,
+        server: ServerKey,
+        token: ProbeToken,
         op: Operation,
     },
 }
@@ -33,7 +35,10 @@ pub enum MutatePhase {
 /// the server's next list response arrives, `packages/app/src/automations/model.ts`, `opencode#68521`).
 pub fn is_running(s: &App, entry: &Entry) -> bool {
     entry.row.running
-        || matches!(&s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Pending { key, op: Operation::Run } if *key == entry.key)
+        || matches!(
+            &s.kernel.slots.get(&AUTOMATIONS).mutate,
+            MutatePhase::Pending { key, op: Operation::Run, .. } if *key == entry.key
+        )
 }
 
 pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
@@ -46,7 +51,11 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
         tx.instant();
         return;
     }
-    let Some(server) = st.servers.get(&entry.server).and_then(|v| v.server.clone()) else {
+    let Some((server, token)) = st
+        .servers
+        .get(&entry.server)
+        .and_then(|v| v.server.clone().map(|srv| (srv, v.endpoint_token.clone())))
+    else {
         return;
     };
     let (srv_key, id, key) = (
@@ -56,7 +65,12 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
     );
     let (results, has_results) = {
         let st = s.kernel.slots.get_mut(&AUTOMATIONS);
-        st.mutate = MutatePhase::Pending { key, op };
+        st.mutate = MutatePhase::Pending {
+            key,
+            server: srv_key.clone(),
+            token: token.clone(),
+            op,
+        };
         (Arc::clone(&st.results), Arc::clone(&st.has_results))
     };
     if !spawn_bg(
@@ -85,6 +99,7 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
             };
             BgResult::Mutated {
                 server: srv_key,
+                token,
                 id,
                 op,
                 res,
@@ -129,6 +144,7 @@ pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str
         key,
         ServerState {
             server: None,
+            endpoint_token: ProbeToken::new(),
             phase: FetchPhase::Loaded { last_at: *s.clock },
             rows,
             commands,

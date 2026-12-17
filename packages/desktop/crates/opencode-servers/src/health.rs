@@ -202,7 +202,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
         Event::ProbeSettled { key, attempt, result } => answered(state, key, attempt, result),
         // Stop polling and release every `retry` caller.
         Event::Disposed => {
-            if state.entries.is_empty() && state.waiters.is_empty() {
+            if state.entries.is_empty() && state.waiters.is_empty() && state.streaming.is_empty() {
                 return Effects::none();
             }
             let mut fx = Effects::none();
@@ -221,20 +221,27 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
 fn synced(state: &mut State, inputs: Vec<Input>) -> Effects<Effect> {
     let mut probes = Effects::none();
     let mut reset_streams = Vec::new();
-    let entries: Vec<(ServerKey, Slot)> = inputs
-        .into_iter()
-        .map(|input| {
-            let prev = state.get(input.key());
-            let next = listed(prev, &input);
-            if let Slot::Checking { endpoint, attempt } = &next
-                && Some(*attempt) != prev.map(Slot::attempt)
-            {
-                reset_streams.push(input.key().clone());
-                probes.push(Effect::Probe { key: input.key().clone(), attempt: *attempt, http: endpoint.http.clone() });
+    let mut entries: Vec<(ServerKey, Slot)> = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let key = input.key();
+        if entries.iter().any(|(k, _)| k == key) {
+            continue;
+        }
+        let prev = state.get(key);
+        let had_endpoint = matches!(prev, Some(Slot::Checking { .. } | Slot::Settled { .. } | Slot::Refreshing { .. }));
+        let next = listed(prev, &input);
+        match &next {
+            Slot::Checking { endpoint, attempt } if Some(*attempt) != prev.map(Slot::attempt) => {
+                if had_endpoint {
+                    reset_streams.push(key.clone());
+                }
+                probes.push(Effect::Probe { key: key.clone(), attempt: *attempt, http: endpoint.http.clone() });
             }
-            (input.key().clone(), next)
-        })
-        .collect();
+            Slot::Staged { .. } if had_endpoint => reset_streams.push(key.clone()),
+            _ => {}
+        }
+        entries.push((key.clone(), next));
+    }
     settle(state, entries, &reset_streams, probes)
 }
 
@@ -384,12 +391,13 @@ fn answered(state: &mut State, key: ServerKey, attempt: Attempt, result: ProbeRe
 /// `settle` (`:313-340`): applies new entries, starts or stops the poll, and resolves the `retry`
 /// callers whose probes all answered.
 fn settle(state: &mut State, entries: Vec<(ServerKey, Slot)>, reset_streams: &[ServerKey], mut fx: Effects<Effect>) -> Effects<Effect> {
+    let was = state.polling();
+    state.streaming.retain(|k| !reset_streams.contains(k) && entries.iter().any(|(ek, _)| ek == k));
     if entries == state.entries {
+        sync_timer(was, state.polling(), &mut fx);
         return fx;
     }
-    let was = state.polling();
     state.entries = entries;
-    state.streaming.retain(|k| !reset_streams.contains(k) && state.entries.iter().any(|(ek, _)| ek == k));
     let mut done = Vec::new();
     let entries = &state.entries;
     state.waiters.retain_mut(|w| {

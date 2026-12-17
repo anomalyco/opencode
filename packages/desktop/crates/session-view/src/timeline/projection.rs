@@ -336,8 +336,7 @@ fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
         | (u16::from(!inp.pending.is_empty()) << 5)
         | (u16::from(s.working_label_for(sid).is_some()) << 6)
         | (u16::from(s.session_waiting(sid).is_some()) << 7)
-        | (u16::from(s.subagents_awaited(sid) > 0) << 8)
-        | (u16::from(inp.hint_footer.is_some()) << 9);
+        | (u16::from(inp.hint_footer.is_some()) << 8);
     Tail { queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown()), actions: inp.actions, flags }
 }
 

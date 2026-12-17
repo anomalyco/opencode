@@ -29,7 +29,6 @@ members = [
     "features/settings",
     "features/subagents",
     "features/switcher",
-    "features/tab-groups",
     "features/terminal-surface",
     "features/timeline-extras",
     "features/tips",
@@ -66,7 +65,7 @@ members = [
     "crates/ureq-web",
     "crates/win-install",
 ]
-exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview"]
+exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview", "tools/terminal-wasm"]
 
 [workspace.package]
 edition = "2024"
@@ -79,13 +78,32 @@ license = "MIT"
 # anomalyco/rune#7217; `devtools` keeps `rune::playground`, `rune::rewind`, and `rune::motion_gate`
 # compiled across targets (including `opencode-web` release builds that omit `tooling`) and enables
 # macOS Apple Silicon stack-sample demangling (`rustc-demangle`); `json` explicitly keeps
-# `Theme::from_value` and `TextEdit::{history_json,restore_history_json}`
-# enabled after anomalyco/rune#7238; `text-edit` keeps `rune-edit` (`TextEdit` / `EDIT_HOOK`)
+# `Theme::from_json` and `TextEdit::{history_json,restore_history_json}`
+# enabled after anomalyco/rune#7238 (and anomalyco/rune#8887); `text-edit` keeps `rune-edit` (`TextEdit` / `EDIT_HOOK`)
 # enabled for standalone crates without `rune-kit` after anomalyco/rune#8330 (`spellcheck` is
 # implied by `hunspell`, `headless` by `devtools` after #8335, and `a11y-tree` by `accessibility`
 # and `rune-psychoscript/serde` after #8331); `desktop-shell` keeps `rune::credentials` and other
 # OS shell modules exported (including `opencode-plugin-runtime::secrets` on `wasm32` and
-# standalone builds without `native-file-dialog`) after anomalyco/rune#8340; `rune-text` sets
+# standalone builds without `native-file-dialog`) after anomalyco/rune#8340; `partial-damage` keeps
+# cross-frame partial-damage diffing and scroll-blit planning (`window::surface::damage`, Wayland
+# `VK_KHR_incremental_present` overlay tracking, and DX12 preserving copy-ring targeting) enabled
+# after anomalyco/rune#8537 (and forwards `rune-render/partial-damage` after anomalyco/rune#8933);
+# `retained-paint` keeps cross-frame `PaintKeep` subtree reuse,
+# `PaintKeep::shift`, `loop_step` patching, Core Animation `DotCycle` offload, and `upload_prefix`
+# tracking enabled after anomalyco/rune#8526; `uber-shaders` keeps the full uber, image/SVG,
+# Windfoil outline, dual-source LCD, and pinned per-kind built-in shaders enabled (instead of
+# falling back to `Uber::FlatCore`, notably on `opencode-web` `wasm32` which omits `metal-backend`)
+# after anomalyco/rune#8716; `layer-effects` keeps offscreen layer compositing, backdrop/layer blur,
+# effect shaders, and `rune-present/retained-layers` enabled after anomalyco/rune#8812 and #8933;
+# `animated` forwards `rune-image/animated` for animated GIF/WebP/APNG decoding and playback after
+# anomalyco/rune#8928 and #8948; `virtual-list` keeps virtualized list/column/grid/item windowing
+# (`El::virtualize`, `El::virtual_rows*`, `El::virtual_cols*`, `El::virtual_grid*`,
+# `El::virtual_items`, and `VIRTUAL_HOOK`) enabled for standalone crates without `rune-kit` after
+# anomalyco/rune#8983 (`full-runtime` is implied by the enabled runtime features after #8960, and
+# `text-selection` by `text-edit` after #8990); `text-full` keeps `rune-text/text-full` and early
+# dictionary word-segmenter hook registration enabled for standalone crates without `rune-kit`
+# after anomalyco/rune#9007 decoupled `rune-edit` from `rune-text`;
+# `rune-text` sets
 # `text-full` (matching upstream after anomalyco/rune#8189) so standalone `opencode-kit` builds
 # retain `rune_text::compare_names`;
 # desktop-only features `accessibility`, `dbus`, `metal-backend`, `metal-wgsl-compiler` (keeps
@@ -96,20 +114,23 @@ license = "MIT"
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
 # rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
 # without enabling `rune-image`'s native CPU `svg` rasterizer).
-rune = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f", default-features = false, features = ["cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "media", "text-edit"] }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f", default-features = false }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f", default-features = false, features = ["text-full"] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f", features = ["ui"] }
-rune-register = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "7349c057a64e73f622d17f2731eb22bb2b38fb8f", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e", default-features = false }
+rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e", default-features = false }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e", default-features = false, features = ["text-full"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "8bd0385cfa4a30b87b9369b57593f98aa4da251e", default-features = false }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"

@@ -202,27 +202,24 @@ export default Plugin.define({
 })
 ```
 
-[GUI 플러그인](/build/plugins/gui)은 `ctx.client`에서 데스크톱 앱 자체 서버의 클라이언트를 읽습니다.
+[GUI 플러그인](/build/plugins/gui)은 `Server` 서비스를 통해 ID로 RPC를 호출합니다. 이 호출에는 `server-write` 기능이 필요합니다:
 
-```tsx title="src/gui.tsx"
-import { Command, Plugin } from "@opencode/plugin/gui"
-import { Acme } from "opencode-acme-plugin/rpc"
+```js title="gui/init.js"
+const plugin = require("@opencode/plugin")
 
-export default Plugin.define({
-  setup(ctx) {
-    ctx.add(Command, {
-      id: "search",
-      title: "Search Acme",
-      run: async () => {
-        const result = await ctx.client.rpc(Acme).search({ query: "hello" })
-        console.log(result)
-      },
-    })
-  },
+module.exports = plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server")
+
+  ctx.AddCommand({
+    id: "search",
+    title: "Search Acme",
+    run: async () => {
+      const res = await Server.RpcAsync("acme", "search", { query: "hello" })
+      if (res.ok) console.log(res.json)
+    },
+  })
 })
 ```
-
-호출하는 곳에서 `ctx.client`를 읽으세요. 서버가 다시 시작되면 값이 바뀝니다. 서버에 연결할 수 없는 동안에는 모든 호출의 Promise가 거부됩니다.
 
 ### 구독
 

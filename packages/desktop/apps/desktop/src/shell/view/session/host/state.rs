@@ -190,7 +190,7 @@ pub(super) fn for_each_tracked_session(app: &App, mut f: impl FnMut(&str)) {
 #[inline]
 pub(super) fn is_session_live(app: &App, session: &str) -> bool {
     let _paused = rune::tracked::Paused::new();
-    app.subtree_busy(session)
+    app.timeline_live(session)
 }
 
 #[inline]
@@ -212,7 +212,7 @@ pub(super) fn is_session_stopped(app: &App, session: &str) -> bool {
 pub(super) fn run_state(app: &App, session: &str) -> session_view::run_state::SessionRunState {
     use session_view::run_state::{SessionRunState, derive};
     let _paused = rune::tracked::Paused::new();
-    // Liveness and stops each have one owner here (`App::subtree_busy`, `Stops`);
+    // Liveness and stops each have one owner here (`App::timeline_live`, `Stops`);
     // this is where the tail reads them together.
     match derive(app, session) {
         SessionRunState::Interrupted if rune::Tracked::untracked(&app.stops).pending(session) => {
@@ -238,12 +238,6 @@ pub(super) fn session_waiting(app: &App, session: &str) -> Option<session_view::
         return Some(session_view::working::Waiting::Answer);
     }
     None
-}
-
-pub(super) fn subagents_awaited(app: &App, session: &str) -> usize {
-    let _paused = rune::tracked::Paused::new();
-    // The capsule's count (`subagents::capsule`), once the session's own run is over.
-    if app.session_busy(session) { 0 } else { app.running_subagents(session).len() }
 }
 
 #[inline]
@@ -341,8 +335,11 @@ pub(super) fn subagent_waiting(app: &App, child: &str) -> bool {
 }
 
 pub(super) fn shell_running(app: &App, shell: &str) -> bool {
+    use opencode_feature_subagents::SubagentsHost;
+    let _paused = rune::tracked::Paused::new();
     let shells = app.kernel.slots.untracked(&crate::subagents::SHELLS);
-    shells.running().iter().any(|sh| sh.id == shell)
+    let scope = SubagentsHost::server_scope(app);
+    shells.running_in(scope, |a, b| SubagentsHost::same_server_scope(app, a, b)).any(|sh| sh.id == shell)
         || session_view::TimelineHost::shell_job_running(app, shell)
 }
 
@@ -539,11 +536,12 @@ pub(super) fn script_file_fallback<'a>(
         return ScriptFileFallback::Failed;
     };
     let pane = app.kernel.slots.untracked(&crate::files::FILES);
-    if pane.reads.running(session, &key) {
+    let origin = script_origin(app);
+    let ws = pane.sessions.get(session).filter(|ws| crate::files::ops::script_binding_matches(ws, origin, dir));
+    if ws.is_some() && pane.reads.running(session, &key) {
         return ScriptFileFallback::Loading;
     }
-    if let Some(ws) = pane.sessions.get(session)
-        && let Some(doc) = ws.docs.get(&key)
+    if let Some(ws) = ws && let Some(doc) = ws.docs.get(&key)
     {
         return match doc.content() {
             Content::Text { .. } => {
@@ -571,7 +569,7 @@ pub(super) fn script_file_fallback<'a>(
             Content::Failed { .. } => ScriptFileFallback::Failed,
             Content::Loading => {
                 if request_load && can_auto_read_script_file(app, dir, &key) {
-                    pane.queue_script_read(session, key);
+                    pane.queue_script_read(session, key, origin, dir.unwrap_or(""));
                     ScriptFileFallback::Loading
                 } else {
                     ScriptFileFallback::Unloaded
@@ -580,7 +578,7 @@ pub(super) fn script_file_fallback<'a>(
         };
     }
     if request_load && can_auto_read_script_file(app, dir, &key) {
-        pane.queue_script_read(session, key);
+        pane.queue_script_read(session, key, origin, dir.unwrap_or(""));
         return ScriptFileFallback::Loading;
     }
     ScriptFileFallback::Unloaded
@@ -611,6 +609,7 @@ pub(super) fn load_script_file(app: &mut App, session: &str, path: &str) {
             .untracked(&crate::files::FILES)
             .sessions
             .get(session)
+            .filter(|w| crate::files::ops::script_binding_matches(w, script_origin(app), dir))
             .and_then(|w| w.docs.get(&key))
             .is_some_and(|d| d.content().is_missing() || d.content().is_failed());
         crate::files::read_script_file(app, session, &key, force);
@@ -680,6 +679,13 @@ fn script_doc_path(path: &str, directory: Option<&str>) -> Option<String> {
     let fwd = trimmed.replace('\\', "/");
     let rel = crate::files::data::normalize_path(fwd.trim_start_matches("./"));
     (!rel.is_empty()).then_some(rel)
+}
+
+fn script_origin(app: &App) -> Option<&str> {
+    match rune::Tracked::untracked(&app.source) {
+        Source::Live { server, .. } => Some(server.base.as_str()),
+        Source::Fixture => None,
+    }
 }
 
 fn can_auto_read_script_file(app: &App, dir: Option<&str>, key: &str) -> bool {

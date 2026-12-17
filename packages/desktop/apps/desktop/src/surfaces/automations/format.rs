@@ -56,21 +56,37 @@ pub fn trigger_time_span(row: &AutomationInfo, label: &str) -> Option<(String, S
 /// wall-clock hour or zone append `row.tz` when it differs from the system's zone so the list does
 /// not require hover or mental zone conversion (`opencode-rune#2142`).
 pub fn trigger_label(row: &AutomationInfo) -> String {
-    match &row.trigger {
-        AutomationTrigger::At { at, .. } => {
-            t!("automations.trigger.at", date = wall_clock(at, row))
+    format_trigger(&row.trigger, Some(row))
+}
+
+/// During approval the automation has no persisted record or calculated next run yet.
+pub fn pending_trigger_label(trigger: &AutomationTrigger) -> String {
+    format_trigger(trigger, None)
+}
+
+fn format_trigger(trigger: &AutomationTrigger, row: Option<&AutomationInfo>) -> String {
+    match trigger {
+        AutomationTrigger::At { at, tz } => {
+            let date = match row {
+                Some(row) => wall_clock(at, row),
+                None => match tz {
+                    Some(tz) => format!("{at} {tz}"),
+                    None => at.clone(),
+                },
+            };
+            t!("automations.trigger.at", date = date)
         }
         AutomationTrigger::Every { every, .. } => {
             let interval = every.strip_prefix("1 ").unwrap_or(every.as_str());
             t!("automations.trigger.every", interval = interval)
         }
-        AutomationTrigger::Cron { cron, .. } => {
+        AutomationTrigger::Cron { cron, tz } => {
             let (mut base, kind) = match describe_cron(cron) {
                 Some(desc) => (desc.label, desc.zone_kind),
                 None => (cron.clone(), CronZoneKind::Clock),
             };
-            let tz = row.tz.trim();
-            if !tz.is_empty() && cron_zone_differs(row, cron, kind) {
+            let tz = row.map(|r| r.tz.as_str()).or(tz.as_deref()).unwrap_or_default().trim();
+            if !tz.is_empty() && row.is_none_or(|r| cron_zone_differs(r, cron, kind)) {
                 // Append in place: reuses `base`'s buffer instead of a second `format!` string.
                 base.reserve_exact(1 + tz.len());
                 base.push(' ');

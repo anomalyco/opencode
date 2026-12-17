@@ -272,6 +272,18 @@ fn display_scale(frame: Option<&Frame>) -> Option<f32> {
 #[cfg(not(target_arch = "wasm32"))]
 static REST: std::sync::Mutex<Vec<(String, Option<Frame>)>> = std::sync::Mutex::new(Vec::new());
 
+/// Deferred launch window ids still waiting in [`REST`], in launch order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn rest_ids() -> Vec<String> {
+    REST.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// Removes and returns all deferred launch window ids waiting in [`REST`], in launch order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn take_rest() -> Vec<String> {
+    std::mem::take(&mut *REST.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|(id, _)| id).collect()
+}
+
 /// Opens the launch's next saved window after the first, once the loop has waited for input
 /// (`input.ready`): one per turn. Rune builds every window it is given at launch, and draws each
 /// one's first frame, before the first of them takes a key (two saved windows: input 65-76 ms
@@ -281,7 +293,10 @@ static REST: std::sync::Mutex<Vec<(String, Option<Frame>)>> = std::sync::Mutex::
 /// the next turn.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
-    let next = {
+    if rune::quitting() {
+        return None;
+    }
+    let (id, frame) = {
         let mut rest = REST.lock().unwrap_or_else(|e| e.into_inner());
         if rest.is_empty() {
             return None;
@@ -289,10 +304,13 @@ pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
         if !rune::marks::marks().iter().any(|(name, _)| *name == "input.ready") {
             return Some(std::time::Duration::from_millis(2));
         }
-        rest.remove(0)
+        let next = rest.remove(0);
+        super::note_opening(&next.0);
+        next
     };
     rune::marks::mark("window.rest.open");
-    let _ = rune::open_window(window(Window::new(next.0, false), next.1));
+    let handle = rune::open_window(window(Window::new(id.clone(), false), frame));
+    super::attach_opening_handle(&id, handle);
     (!REST.lock().unwrap_or_else(|e| e.into_inner()).is_empty()).then_some(std::time::Duration::ZERO)
 }
 
@@ -451,8 +469,9 @@ pub fn launch() {
             };
             OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
             // Nothing saved (a new profile): where Desktop's first window opens.
-            let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
+            let frame = |id: &str| store::load_frame_for(id, displays).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
+            super::note_opening(&ids[0]);
             vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
         },
     );
@@ -501,8 +520,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     }
     let frame = {
         let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        store::load_frame(super::SETTINGS_WINDOW_ID)
-            .and_then(|f| if displays.is_empty() { Some(f) } else { super::placement::fit(f, &displays) })
+        store::load_frame_for(super::SETTINGS_WINDOW_ID, &displays)
             .or_else(|| super::placement::settings_default(&displays))
     };
     open(s, Window::settings(page, server), frame, false).is_some()
@@ -516,13 +534,17 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
         return None;
     }
     // A torn-out tab's window joins the saved list only if it stays (`life`).
-    if w.life.saved() {
-        let mut ids = super::saved_ids();
-        ids.push(w.id.clone());
-        store::save_ids(&ids);
+    let saved_id = w.life.saved().then(|| w.id.clone());
+    if let Some(id) = saved_id.as_deref() {
+        super::note_opening(id);
+        store::save_ids(&super::saved_ids());
     }
     let spec = window(w, frame);
-    Some(rune::open_window(if inactive { spec.inactive() } else { spec }))
+    let handle = rune::open_window(if inactive { spec.inactive() } else { spec });
+    if let Some(id) = saved_id.as_deref() {
+        super::attach_opening_handle(id, handle.clone());
+    }
+    Some(handle)
 }
 
 /// Window `w`'s spec: the app, at `frame` when it has one.
@@ -593,7 +615,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             ready.update_if(move |s, tx| {
                 // Hydrate deferred launch stores and stash background boot previews while the
                 // boot packet is still alive, then join storage stage B off the UI thread.
-                s.hydrate_deferred_launch(tx);
+                s.hydrate_deferred_launch();
                 crate::storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 #[cfg(not(target_arch = "wasm32"))]

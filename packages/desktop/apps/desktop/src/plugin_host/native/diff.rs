@@ -27,7 +27,8 @@ use super::super::vm::Vmx;
 use super::{opt_str_val, set_str_field};
 use crate::App;
 use crate::review::ChangeMode;
-use state::{files, review_totals, session_review, sources, with_review_mut};
+use state::{ServerOrigin, files, review_totals, sources};
+pub(crate) use state::{session_review, with_review_mut};
 
 pub use keys::key;
 pub use state::status;
@@ -37,7 +38,12 @@ pub use versions::{meta_version, narrow_version, totals_version, tree_version, v
 
 fn defer_review_action(what: &str, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) -> JsResult<()> {
     with_app(what, |app| {
-        app.later(Box::new(f));
+        let origin = ServerOrigin::capture(app);
+        app.later(Box::new(move |s, tx| {
+            if origin.matches(s) {
+                f(s, tx);
+            }
+        }));
         Ok(())
     })
 }
@@ -87,14 +93,19 @@ impl binding::Service for DiffServiceHost {
             } else {
                 crate::review::data::ReviewFetchScope::SummaryOnly
             };
-            if !app.kernel.slots.get(&crate::review::REVIEW).has_read_scope(&sid, mode, scope) {
+            let server_base = app.live_server_ref().map_or("", |s| s.base.as_str());
+            if !app.kernel.slots.get(&crate::review::REVIEW).has_read_scope(&sid, server_base, mode, scope) {
                 let id = sid.clone();
+                let origin = ServerOrigin::capture(app);
                 // The plugin read its saved source before the server listed the session, so under
                 // a key without the session's folder: `mode` is its default, not its choice. The
                 // engine waits for the listing and then reads the saved one itself, whether the
                 // listing is seconds away or already in when this runs.
                 let unlisted = app.live() && app.session(&sid).is_none_or(|s| s.directory.is_empty());
                 app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+                    if !origin.matches(s) {
+                        return;
+                    }
                     if unlisted {
                         s.kernel.slots.get_mut(&crate::review::REVIEW).wait_for_listing(&id);
                     }
@@ -175,8 +186,11 @@ impl binding::Service for DiffServiceHost {
 fn ensure_loaded_for_summary(app: &App, sid: &str) {
     if app.session(sid).is_some() && session_review(app, sid).is_none() {
         let id = sid.to_owned();
+        let origin = ServerOrigin::capture(app);
         app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-            s.ensure_session_review(&id);
+            if origin.matches(s) {
+                s.ensure_session_review(&id);
+            }
         }));
     }
 }

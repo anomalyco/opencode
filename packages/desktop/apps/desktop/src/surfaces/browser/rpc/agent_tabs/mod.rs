@@ -322,8 +322,7 @@ fn deferred_readiness(
     sid: &str,
 ) -> DeferredReadiness {
     let has_tabs = Tracked::untracked(&app.workspace_panes.browser)
-        .session_tabs
-        .get(sid)
+        .tabs_for(server_key, sid)
         .is_some_and(|ids| !ids.is_empty());
     if !has_tabs {
         return DeferredReadiness::Drop;
@@ -487,9 +486,8 @@ fn reap_session_tabs(
     mut tx: Option<&mut Tx>,
 ) -> bool {
     let tab_ids: Vec<u64> = Tracked::untracked(&app.workspace_panes.browser)
-        .session_tabs
-        .get(sid)
-        .cloned()
+        .tabs_for(server_key, sid)
+        .map(|ids| ids.to_vec())
         .unwrap_or_default();
     let key = (server_key.clone(), sid.to_owned());
     if tab_ids.is_empty() {
@@ -505,7 +503,7 @@ fn reap_session_tabs(
     for tab_id in tab_ids {
         match classify_tab(app, tab_id) {
             TabDisposition::Close => {
-                close_silent_agent_tab(app, sid, tab_id, tx.as_deref_mut());
+                close_silent_agent_tab(app, server_key, sid, tab_id, tx.as_deref_mut());
                 closed += 1;
             }
             TabDisposition::DeferWork => saw_active_work = true,

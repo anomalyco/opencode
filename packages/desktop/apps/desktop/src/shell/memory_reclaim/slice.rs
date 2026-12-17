@@ -47,6 +47,7 @@ const MAINTENANCE_SLICE_WAKE_KEY: WakeKey = WakeKey::new(0x6d61_696e_745f_736c);
 pub(super) struct SweepAccum {
     pub(super) keep_servers: Vec<ServerKey>,
     pub(super) kept_ids: HashSet<String>,
+    pub(super) kept_scoped: soak::ScopedKept,
     pub(super) keep_dirs: HashSet<String>,
     pub(super) live_flag_dirs: Vec<(ServerKey, String)>,
     pub(super) transcript_hashes: Vec<u64>,
@@ -307,7 +308,7 @@ pub(super) fn start_maintenance(s: &mut App, tx: &mut rune::Tx, now: f64, input_
         rest_search: !crate::switcher::is_search_open(s),
         ..Default::default()
     });
-    soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+    soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     soak::seed_tab_review_dirs(s, &mut acc.keep_dirs);
     let started = {
         let slot = s.kernel.slots.get_or_default(&SWEEP);
@@ -380,7 +381,8 @@ fn refresh_complete_holds(
             acc.keep_servers.push(key.clone());
         }
     }
-    soak::seed_window_kept(s, win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+    acc.kept_scoped.clear();
+    soak::seed_window_kept(s, win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     if need_review_dirs {
         soak::seed_tab_review_dirs(s, &mut acc.keep_dirs);
     }
@@ -391,7 +393,7 @@ fn refresh_complete_holds(
         let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
             let srv = crate::servers::runtime::active(s).clone();
             let other_shown = windows::other_windows_shown(win_id, &srv);
-            let _ = soak::collect_server_ancestor_holds(
+            let extra = soak::collect_server_ancestor_holds(
                 s,
                 &srv,
                 &other_shown,
@@ -410,13 +412,20 @@ fn refresh_complete_holds(
                 s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
                 crate::session_cost::sessions_lineage_version(s),
             );
-            keep.extend_all(&mut acc.kept_ids, need_review_dirs.then_some(&mut acc.keep_dirs));
+            let srv_kept = acc.kept_scoped.entry(srv.clone()).or_default();
+            srv_kept.extend(extra);
+            keep.extend_all(srv_kept, need_review_dirs.then_some(&mut acc.keep_dirs));
             for sid in Tracked::untracked(&s.transcripts).keys() {
-                if !acc.kept_ids.contains(sid) {
-                    acc.kept_ids.insert(sid.clone());
+                if !srv_kept.contains(sid) {
+                    srv_kept.insert(sid.clone());
                 }
                 if push_hashes {
                     acc.transcript_hashes.push(hash_transcript_key(&srv, sid));
+                }
+            }
+            for id in srv_kept.iter() {
+                if !acc.kept_ids.contains(id) {
+                    acc.kept_ids.insert(id.clone());
                 }
             }
         });
@@ -545,9 +554,25 @@ pub(super) fn prune_window_tables(
             && (acc.removed_any || !review_gone.is_empty() || !files_gone.is_empty() || review_plan.check)
         {
             let win_id = Tracked::untracked(&s.window).id.clone();
-            (acc.kept_ids, acc.keep_dirs) =
-                collect_all_kept(s, &acc.keep_servers, !review_gone.is_empty() || review_plan.check);
-            soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+            acc.kept_scoped.clear();
+            (acc.kept_ids, acc.keep_dirs) = collect_all_kept(
+                s, &acc.keep_servers, !review_gone.is_empty() || review_plan.check, &mut acc.kept_scoped,
+            );
+            soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
+            if acc.removed_any {
+                for key in &acc.keep_servers {
+                    let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
+                        let srv = crate::servers::runtime::active(s).clone();
+                        let other = windows::other_windows_shown(&win_id, &srv);
+                        let extra = soak::collect_server_ancestor_holds(
+                            s, &srv, &other, &mut acc.kept_ids, &mut acc.live_flag_dirs,
+                        );
+                        if !extra.is_empty() {
+                            acc.kept_scoped.entry(srv).or_default().extend(extra);
+                        }
+                    });
+                }
+            }
         }
         if full_rest || !review_gone.is_empty() || review_plan.check {
             trim::prune_review(s, &review_gone, &acc.kept_ids, &acc.keep_dirs, mode, review_plan);
@@ -558,13 +583,10 @@ pub(super) fn prune_window_tables(
             }
             for id in &files_gone { forget_files_session_all(s, id); }
         }
-        if full_keep || acc.removed_any { soak::prune_side_tables(s, &acc.kept_ids); }
+        if full_keep || acc.removed_any { soak::prune_side_tables(s, &acc.kept_ids, &acc.kept_scoped); }
     }
     trim::prune_files(s, mode);
     trim::trim_turn_diffs(s, mode);
-    if let Some(age_regions) = s.kernel.slots.try_untracked(&crate::shell::view::inbox::AGE_REGIONS) {
-        age_regions.trim();
-    }
     opencode_code_view::sweep_syntax_pool(full_rest);
 }
 
@@ -583,6 +605,9 @@ pub(super) fn sweep_current_server(
     } else {
         HashSet::new()
     };
+    if !extra_kept.is_empty() {
+        acc.kept_scoped.entry(active_server.clone()).or_default().extend(extra_kept.iter().cloned());
+    }
     let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
     let (any_tab_here, route_here, draft_route_here, gone, kept_inboxes) = {
         let (tabs, route) = (Tracked::untracked(&s.tabs), Tracked::untracked(&s.route));
@@ -604,10 +629,17 @@ pub(super) fn sweep_current_server(
         push_surviving_hashes(&active_server, transcripts, &gone, &mut acc.transcript_hashes);
         if let Some(cands) = candidates {
             for id in cands {
-                if !acc.kept_ids.contains(id) && keep.is_kept(id) { acc.kept_ids.insert(id.clone()); }
+                if keep.is_kept(id) {
+                    if !acc.kept_ids.contains(id) { acc.kept_ids.insert(id.clone()); }
+                    acc.kept_scoped.entry(active_server.clone()).or_default().insert(id.clone());
+                }
             }
         } else {
-            keep.extend_all(&mut acc.kept_ids, Some(&mut acc.keep_dirs));
+            let srv_kept = acc.kept_scoped.entry(active_server.clone()).or_default();
+            keep.extend_all(srv_kept, Some(&mut acc.keep_dirs));
+            for id in srv_kept.iter() {
+                if !acc.kept_ids.contains(id) { acc.kept_ids.insert(id.clone()); }
+            }
         }
         let keep_id = |id: &str| (other_unreported && transcripts.contains_key(id)) || keep.is_kept(id);
         if mode.is_rest_or_maintenance() || !gone.is_empty() {

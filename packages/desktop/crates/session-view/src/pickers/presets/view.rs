@@ -119,18 +119,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
             .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
             .child(text(account).key("preset-account").font(BUTTON).color(p.faint).shrink().truncate_fade());
     }
-    let body = match item {
-        Some(item) => row()
-            .key("preset-trigger-body")
-            .shrink()
-            .min_w(0.0)
-            .gap(6.0)
-            .center_y()
-            .child(maker_icon(p, pk, item))
-            .child(words),
-        None => words,
-    };
-    let mut button = crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, open)
+    let mut button = crate::composer::ghost_with(p, Kind::Model.key(), words, chevron, open)
         .label_static(Kind::Model.choose_label())
         .expanded(open)
         .motion(Spring::NONE)
@@ -163,9 +152,6 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
     let mut w = measure(&name);
-    if item.is_some() {
-        w += 16.0 + 6.0;
-    }
     if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
         w += 6.0 + measure(&effort_label(variant));
     }

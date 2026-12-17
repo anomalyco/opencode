@@ -14,7 +14,6 @@ pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    s.inbox_focus.note_key(ev);
     // A key chord in progress, or one this key starts, takes the key before anything else
     // (`createAppKeymap` reads keys on the document, in the capture phase).
     if crate::key_sequence::window_key(s, ev, tx) {

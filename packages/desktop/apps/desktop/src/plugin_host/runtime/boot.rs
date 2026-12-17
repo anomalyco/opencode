@@ -164,7 +164,7 @@ pub(super) fn save_record(app: &App, id: &str, then: Option<SaveRecordCallback>)
         "{} enabled={} trusted={}",
         who,
         record.enabled.is_none(),
-        record.trusted.as_deref().map_or("none", |h| &h[..h.len().min(12)])
+        record.trusted.as_deref().map_or("none", |h| &h[..h.floor_char_boundary(12)])
     );
     eprintln!("plugins: record saving: {line}");
     crate::storage::plugin_record(
@@ -348,7 +348,7 @@ pub fn first_frame(app: &mut App) -> bool {
 pub(super) fn start_deferred_app_half(app: &App, found: &sources::Found, entry: &str) {
     let catalogs = found.origin.own_catalogs();
     let folder = super::lifecycle::plugin_folder(&found.origin, &found.manifest.id);
-    let sources = found.origin.own_scripts(&folder, entry);
+    let sources = super::precompile::origin_scripts(&found.manifest.id, &found.origin, &folder, entry);
     let opts = std::sync::Arc::new(found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
     app_half::ensure(app, found.tier, &found.manifest, catalogs, &found.origin, sources, None, opts, found.provenance.clone());
 }
@@ -382,6 +382,12 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
     let (id, bundled) = (found.manifest.id.clone(), found.tier == Tier::Bundled);
     adopt(app, vec![found]);
     if bundled {
+        #[cfg(target_arch = "wasm32")]
+        if app.plugins.find(&id).is_some_and(|i| matches!(app.plugins.list[i].life, Life::Loading)) {
+            app.plugins.sleep_after_record.insert(id);
+            tx.instant();
+            return;
+        }
         super::dormant_sweep::sleep_recorded(app, &id);
         #[cfg(target_arch = "wasm32")]
         dormant::save(app);
@@ -706,6 +712,8 @@ pub(super) fn adopt_one(
     };
     let i = match replaces {
         Some(i) => {
+            #[cfg(target_arch = "wasm32")]
+            super::psbc_web::cancel_loading(app, &id, "plugin replaced");
             dormant::forget(app, &id);
             drive(app, i, LifeEvent::Disable);
             app_half::stop(&id);

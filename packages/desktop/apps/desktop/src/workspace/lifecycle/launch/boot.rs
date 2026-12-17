@@ -726,6 +726,9 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         crate::windows::peer::join(s, Some(inbox_wake.clone()));
         // A window that started in its opener's copy was woken plainly until now.
         crate::windows::peer::set_waker(s, inbox_wake);
+        // apply_first can run before Source::Live. Subscribe first so updates during
+        // the server-wide read are buffered, including on Home and parked servers.
+        crate::subagents::jobs::list_all(s);
         evict::on_live_connected(s, &active_srv, missing_tabs, missing, tx);
     }
 

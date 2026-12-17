@@ -9,7 +9,7 @@
 //! again gets the list it built.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_kit::model::SessionInfo;
@@ -135,7 +135,8 @@ pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -
 pub fn mention_sessions(host: &dyn MentionsHost) -> Vec<&SessionInfo> {
     let current = host.active_session_id();
     let server = host.server_key();
-    let mut all: Vec<&SessionInfo> = merged_roots(host.sessions(), host.mentions().found_sessions(&server))
+    let found = host.mentions().found_sessions_matching(&server, |a, b| host.same_peer_key(a, b));
+    let mut all: Vec<&SessionInfo> = merged_roots(host.sessions(), found)
         .into_iter()
         .filter(|s| Some(s.id.as_str()) != current && session_id_ok(&s.id))
         .collect();
@@ -165,17 +166,53 @@ pub fn recent_files_from_tabs(strip: &[String], active: Option<&str>) -> Vec<Str
 
 fn sessions_key_matches(
     key: &SessionsKey,
-    server: &ServerKey,
     route: Option<&str>,
     directory: &str,
     counts: (usize, usize, usize),
     stamp: ((u64, u64), (u64, u64), u64),
 ) -> bool {
-    key.server == *server
-        && key.route.as_deref() == route
+    key.route.as_deref() == route
         && key.directory == directory
         && key.counts == counts
         && key.stamp == stamp
+}
+
+fn sessions_key_eq(a: &SessionsKey, b: &SessionsKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+    same_peer(&a.server, &b.server) && sessions_key_matches(a, b.route.as_deref(), &b.directory, b.counts, b.stamp)
+}
+
+fn items_key_eq(a: &ItemsKey, b: &ItemsKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+    a.query == b.query
+        && sessions_key_eq(&a.sessions, &b.sessions, same_peer)
+        && a.files == b.files
+        && a.catalog == b.catalog
+        && a.context_stamp == b.context_stamp
+        && a.recent == b.recent
+        && a.attachments == b.attachments
+}
+
+fn search_matches_scope(host: &dyn MentionsHost, server: &ServerKey, directory: &str) -> bool {
+    let m = host.mentions();
+    m.search_server.as_ref().is_some_and(|s| host.same_peer_key(s, server))
+        && m.search_directory.as_deref() == Some(directory)
+}
+
+fn catalog_for<'a>(
+    host: &'a dyn MentionsHost,
+    server: &ServerKey,
+    directory: &str,
+) -> (&'a [Reference], &'a [crate::Skill], &'a [(String, String)]) {
+    let m = host.mentions();
+    if host.is_live() {
+        let same = |a: &ServerKey, b: &ServerKey| host.same_peer_key(a, b);
+        (
+            m.references_for_matching(server, directory, same),
+            m.skills_for_matching(server, directory, same),
+            m.agents_for_matching(server, directory, same),
+        )
+    } else {
+        (m.fixture_references(server), m.fixture_skills(server), m.fixture_agents(server))
+    }
 }
 
 fn build_sessions(host: &dyn MentionsHost, key: SessionsKey) -> Sessions {
@@ -205,8 +242,11 @@ fn recent_files(host: &dyn MentionsHost) -> Vec<String> {
 /// The server's latest file search, which stays listed until the next answers; in the fixture,
 /// its files as a search would find them (fuzzysort standing in for the server's), and none
 /// for a query the live search skips (`search::next_files`).
-fn searched_files(host: &dyn MentionsHost, query: &str) -> Vec<String> {
+fn searched_files(host: &dyn MentionsHost, server: &ServerKey, directory: &str, query: &str) -> Vec<String> {
     if host.is_live() {
+        if !search_matches_scope(host, server, directory) {
+            return Vec::new();
+        }
         let search = &host.mentions().search;
         if !matches!(search.files_root(), Some(search::FileRoot::Workspace)) {
             return Vec::new();
@@ -219,8 +259,8 @@ fn searched_files(host: &dyn MentionsHost, query: &str) -> Vec<String> {
     host.mentions().local_paths(query, FILE_LIMIT)
 }
 
-fn reference_files(host: &dyn MentionsHost, reference: &Reference, query: &str) -> Vec<Item> {
-    if !host.is_live() {
+fn reference_files(host: &dyn MentionsHost, server: &ServerKey, directory: &str, reference: &Reference, query: &str) -> Vec<Item> {
+    if !host.is_live() || !search_matches_scope(host, server, directory) {
         return Vec::new();
     }
     let search = &host.mentions().search;
@@ -246,9 +286,17 @@ fn reference_files(host: &dyn MentionsHost, reference: &Reference, query: &str) 
         .collect()
 }
 
-/// A row of the list as it last showed: a pick lands after the list has closed.
+/// A row of the list as it last showed for the active server and directory: a pick lands after the
+/// list has closed.
 pub fn shown_mention(host: &dyn MentionsHost, key: &str) -> Option<Item> {
-    host.mentions().cache.borrow().items.as_ref()?.1.iter().find(|i| i.key == key).cloned()
+    let server = host.server_key();
+    let directory = host.active_directory();
+    let cache = host.mentions().cache.borrow();
+    let (items_key, items) = cache.items.as_ref()?;
+    if !host.same_peer_key(&items_key.sessions.server, &server) || items_key.sessions.directory != directory {
+        return None;
+    }
+    items.iter().find(|i| i.key == key).cloned()
 }
 
 /// The popover's rows (`contextList`) shared via `Rc<[Item]>`, short-circuiting before
@@ -260,15 +308,20 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     let server = host.server_key();
     let route = host.active_session_id();
     let directory = host.active_directory();
-    let counts = (host.sessions().len(), m.found_sessions(&server).len(), stamp.tabs_len);
+    let same = |a: &ServerKey, b: &ServerKey| host.same_peer_key(a, b);
+    let counts = (host.sessions().len(), m.found_sessions_matching(&server, same).len(), stamp.tabs_len);
     let sessions_stamp = (stamp.sessions, stamp.projects, stamp.tabs_version);
     let (live_files, fixture_files) = if host.is_live() {
-        (Some((m.search.files_query(), m.search.files_root(), m.search.files().len())), None)
+        if search_matches_scope(host, &server, &directory) {
+            (Some((m.search.files_query(), m.search.files_root(), m.search.files().len())), None)
+        } else {
+            (Some(("", None, 0)), None)
+        }
     } else {
         (None, Some((m.paths_version(), m.file_index.len())))
     };
-    let refs = if host.is_live() { m.references_for(&server, &directory) } else { m.references(&server) };
-    let catalog = (refs.len(), m.skills(&server).len(), m.agents(&server).len());
+    let (refs, skills, agents) = catalog_for(host, &server, &directory);
+    let catalog = (refs.len(), skills.len(), agents.len());
     let context_stamp = host.context_stamp();
     let stamped = context_stamp != (0, 0, 0);
 
@@ -289,14 +342,15 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
             && k.context_stamp == context_stamp
             && k.catalog == catalog
             && files_match(&k.files)
-            && sessions_key_matches(&k.sessions, &server, route, &directory, counts, sessions_stamp)
+            && same(&k.sessions.server, &server)
+            && sessions_key_matches(&k.sessions, route, &directory, counts, sessions_stamp)
         {
             return Rc::clone(items);
         }
         let reused_recent = if stamped
             && let Some((k, _)) = &cache.items
             && k.context_stamp.0 == context_stamp.0
-            && k.sessions.server == server
+            && same(&k.sessions.server, &server)
             && k.sessions.route.as_deref() == route
         {
             Some(k.recent.clone())
@@ -306,6 +360,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
         let reused_attachments = if stamped
             && let Some((k, _)) = &cache.items
             && k.context_stamp.1 == context_stamp.1
+            && same(&k.sessions.server, &server)
             && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)
         {
             Some(k.attachments.clone())
@@ -341,12 +396,12 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     };
     let mut cache_ref = m.cache.borrow_mut();
     let cache = &mut *cache_ref;
-    if cache.sessions.as_ref().is_none_or(|s| s.key != sessions_key) {
+    if cache.sessions.as_ref().is_none_or(|s| !sessions_key_eq(&s.key, &sessions_key, same)) {
         cache.sessions = Some(build_sessions(host, sessions_key));
         cache.items = None;
     }
     if let Some((k, items)) = &cache.items
-        && *k == key
+        && items_key_eq(k, &key, same)
     {
         return Rc::clone(items);
     }
@@ -386,11 +441,11 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
 
 /// Everything but the sessions, filtered and grouped (`useFilteredList`'s `filterItems`).
 fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -> Vec<Item> {
-    let m = host.mentions();
     let server = &key.sessions.server;
-    let refs = if host.is_live() { m.references_for(server, &key.sessions.directory) } else { m.references(server) };
+    let directory = &key.sessions.directory;
+    let (refs, skills_list, agents_list) = catalog_for(host, server, directory);
     if let Some((reference, _)) = crate::nested_reference(&key.query, refs) {
-        return reference_files(host, reference, &key.query);
+        return reference_files(host, server, directory, reference, &key.query);
     }
     let references = refs.iter().map(|r| Item {
         key: format!("reference:{}", r.path),
@@ -400,7 +455,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         content: format!("@{}", r.name),
         recent: false,
     });
-    let skills = m.skills(server).iter().map(|s| Item {
+    let skills = skills_list.iter().map(|s| Item {
         key: format!("skill:{}", s.id),
         kind: Kind::Skill,
         label: format!("@{}", s.id),
@@ -408,7 +463,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         content: format!("@{}", s.id),
         recent: false,
     });
-    let agents = m.agents(server).iter().map(|(name, _)| Item {
+    let agents = agents_list.iter().map(|(name, _)| Item {
         key: format!("agent:{name}"),
         kind: Kind::Agent,
         label: format!("@{name}"),
@@ -426,7 +481,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
     };
     let recent = key.recent.iter().map(|p| file(p, true));
     let attached = key.attachments.iter().map(|(id, label, detail)| attachment_item(id, label, detail));
-    let searched: Vec<Item> = searched_files(host, &key.query).into_iter().filter(|p| !key.recent.contains(p)).map(|p| file(&p, false)).collect();
+    let searched: Vec<Item> = searched_files(host, server, directory, &key.query).into_iter().filter(|p| !key.recent.contains(p)).map(|p| file(&p, false)).collect();
     let all: Vec<Item> = attached.chain(references).chain(skills).chain(agents).chain(sessions).chain(recent).chain(searched).collect();
     let needle = key.query.to_lowercase();
     let mut items = if needle.is_empty() {
@@ -527,11 +582,16 @@ fn attachment_item(id: &str, label: &str, detail: &str) -> Item {
 }
 
 impl Cache {
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    pub(crate) fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.sessions.as_ref().is_some_and(|s| same_peer(&s.key.server, server))
+            || self.items.as_ref().is_some_and(|(k, _)| same_peer(&k.sessions.server, server))
+    }
+
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = 0usize;
         if let Some(s) = &self.sessions {
             total = total
-                .saturating_add(sessions_key_bytes(&s.key))
+                .saturating_add(sessions_key_bytes(&s.key, seen_bytes))
                 .saturating_add(s.rows.capacity().saturating_mul(size_of::<Session>()));
             for row in &s.rows {
                 total = total
@@ -543,7 +603,7 @@ impl Cache {
         if let Some((key, items)) = &self.items {
             total = total
                 .saturating_add(key.query.capacity())
-                .saturating_add(sessions_key_bytes(&key.sessions))
+                .saturating_add(sessions_key_bytes(&key.sessions, seen_bytes))
                 .saturating_add(key.files.estimated_bytes())
                 .saturating_add(key.recent.capacity().saturating_mul(size_of::<String>()))
                 .saturating_add(
@@ -573,9 +633,8 @@ impl Cache {
     }
 }
 
-fn sessions_key_bytes(key: &SessionsKey) -> usize {
-    key.route
-        .as_ref()
-        .map_or(0, String::capacity)
+fn sessions_key_bytes(key: &SessionsKey, seen_bytes: &mut HashSet<usize>) -> usize {
+    crate::bytes::server_key_bytes(&key.server, seen_bytes)
+        .saturating_add(key.route.as_ref().map_or(0, String::capacity))
         .saturating_add(key.directory.capacity())
 }

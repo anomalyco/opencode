@@ -47,6 +47,7 @@ pub(super) struct StripGateKey {
     sandboxes_ver: u64,
     checkout_ver: CellVer,
     running_ver: CellVer,
+    working_jobs: CellVer,
     inboxes_ver: CellVer,
     requests_ver: CellVer,
     pending_ver: CellVer,
@@ -59,7 +60,6 @@ pub(super) struct StripGateKey {
     sel_ver: Option<CellVer>,
     route_ver: CellVer,
     draft_stamp: (u64, bool),
-    routed_on_shelf: bool,
     settings_open: bool,
     vertical: bool,
     track_layout: bool,
@@ -121,7 +121,6 @@ pub(super) fn gate_key(
     s: &App,
     tabs_ver: u64,
     menu_owner_idx: Option<usize>,
-    routed_on_shelf: bool,
     settings_open: bool,
     vertical: bool,
     track_layout: bool,
@@ -156,6 +155,7 @@ pub(super) fn gate_key(
         sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         checkout_ver: cell_ver(s.checkout.tracked()),
         running_ver: cell_ver(&s.running),
+        working_jobs: slot_ver(s, &crate::subagents::WORKING_JOBS),
         inboxes_ver: cell_ver(&s.inboxes),
         requests_ver: cell_ver(&s.requests),
         pending_ver: cell_ver(&s.pending),
@@ -172,7 +172,6 @@ pub(super) fn gate_key(
         sel_ver: sel_on.then(|| slot_ver(s, &sidebar::selection::SIDEBAR_SELECTION)),
         route_ver: cell_ver(&s.route),
         draft_stamp: sidebar::pins::draft_stamp(s),
-        routed_on_shelf,
         settings_open,
         vertical,
         track_layout,
@@ -303,6 +302,7 @@ pub(super) fn subscribe_hit(s: &App, tabs_len: usize) {
     let _ = &*s.projects;
     let _ = s.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
     let _ = &*s.running;
+    let _ = s.kernel.slots.get(&crate::subagents::WORKING_JOBS);
     let _ = &*s.inboxes;
     let _ = &*s.requests;
     let _ = &*s.pending;

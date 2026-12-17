@@ -9,6 +9,7 @@ use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, meth
 use rune::{El, KeyEvent, Tx, col};
 use rune_psychoscript::NodeArgs;
 
+use super::super::commands::{CallerTarget, ToolScopeSnapshot, in_flight_caller_target};
 use super::super::cx::{self, Dep};
 use super::super::services::with_app;
 use super::{handle_field, p, set_str_field, vmx_of};
@@ -53,15 +54,15 @@ pub fn on_open_picker(app: &mut App, sid: &str, background: bool) {
     ws.narrow = ws.narrow.step(crate::files::narrow::NarrowFilesEvent::AllFiles);
 }
 
-fn capture_tool_scope(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
+fn capture_tool_scope(ctx: &HostCtx<'_>) -> ToolScopeSnapshot {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        super::super::commands::current_tool_scope(ctx)
+        super::super::commands::current_tool_scope_snapshot(ctx)
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;
-        (None, Vec::new())
+        ToolScopeSnapshot::default()
     }
 }
 
@@ -70,9 +71,28 @@ fn resolve_confined_session_path(
     what: &str,
     sid: &str,
     raw_path: &str,
-    tool_sid: &Option<Option<String>>,
-) -> JsResult<(String, String)> {
-    let dir = app.session(sid).map(|i| i.directory.clone()).unwrap_or_default();
+    scope: &ToolScopeSnapshot,
+) -> JsResult<(String, String, String)> {
+    let effective_sid = match &scope.target {
+        Some(Some(target)) => {
+            let caller = scope.caller.as_ref().and_then(Option::as_deref);
+            if sid != target.as_str() && Some(sid) != caller {
+                return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
+            }
+            target.as_str()
+        }
+        Some(None) => {
+            return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
+        }
+        None => match in_flight_caller_target(&scope.in_flight, sid) {
+            CallerTarget::Unique(target) => target,
+            CallerTarget::NoMatch => sid,
+            CallerTarget::Conflict => {
+                return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
+            }
+        },
+    };
+    let dir = app.session(effective_sid).map(|i| i.directory.clone()).unwrap_or_default();
     let Some(path) = crate::tool_open::relative(raw_path, &dir) else {
         return Err(JsError::runtime(format!("{what}: path '{raw_path}' is outside the session folder")));
     };
@@ -83,12 +103,7 @@ fn resolve_confined_session_path(
             return Err(JsError::runtime(format!("{what}: path '{path}' is outside the session folder")));
         }
     }
-    if let Some(caller_sid) = tool_sid.as_ref()
-        && caller_sid.as_deref() != Some(sid)
-    {
-        return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
-    }
-    Ok((dir, path))
+    Ok((effective_sid.to_owned(), dir, path))
 }
 
 /// Contract-bound body of `Workspace.OpenFile(sessionId, path, options?)`.
@@ -100,17 +115,18 @@ pub(crate) fn open_file_spec(
 ) -> JsResult<()> {
     let o = options.unwrap_or_default();
     let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
-    let (tool_sid, in_flight) = capture_tool_scope(ctx);
+    let scope = capture_tool_scope(ctx);
     let lines = o.start_line.map(|a| {
         let a = a.max(1) as u32;
         (a, o.end_line.map_or(a, |b| (b.max(1) as u32).max(a)))
     });
     let preview = o.preview == Some(true);
     with_app("Workspace.OpenFile", |app| {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
-        let (dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &tool_sid)?;
         let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_plugin(id));
-        let in_tool = tool_sid.is_some() || (!is_builtin && !in_flight.is_empty());
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+        let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope)?;
+        let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
+        let tool_sid = scope.target;
         // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
         // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
         // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2). When the session
@@ -259,6 +275,19 @@ fn is_closing_file_tab(app: &App, sid: &str, path: &str, tab_scoped: bool) -> bo
     )
 }
 
+fn matching_session<'a>(
+    app: &App,
+    files: &'a crate::files::FilesPane,
+    sid: &str,
+) -> Option<&'a crate::files::SessionFiles> {
+    let server_base = app.live_server_ref().map(|s| s.base.as_str());
+    let dir = app.session_untracked(sid).map(|i| i.directory.as_str());
+    files
+        .sessions
+        .get(sid)
+        .filter(|ws| crate::files::ops::script_binding_matches(ws, server_base, dir))
+}
+
 /// Queues `ensure_file_loaded` (and clears `script_loaded`) only when `ui.codeView` mounts an
 /// open, non-closing document, re-verifying inside `app.later` before loading.
 fn queue_doc_load_if_needed(
@@ -269,7 +298,7 @@ fn queue_doc_load_if_needed(
     path: &str,
     tab_scoped: bool,
 ) {
-    if path.is_empty() {
+    if path.is_empty() || app.live_server_ref().is_some_and(|s| s.base.trim_end_matches('/').is_empty()) {
         return;
     }
     // Hidden tabs evicted under `HIDDEN_DOC_BUDGET` reload via `touch_or_restore_doc`
@@ -282,22 +311,33 @@ fn queue_doc_load_if_needed(
         && doc.is_some_and(|d| d.content().is_loading())
         && !files.reads.running(sid, path)
         && !files.video_loading(sid, path);
-    let need_load = !evicted && (doc.is_none() || waiting || (known && files.reads.stale(sid, path)));
+    let has_loading_placeholder = !known
+        && ws.is_none()
+        && files.sessions.get(sid).is_some_and(|w| w.docs.get(path).is_some_and(|d| d.content().is_loading()));
+    let need_load = !evicted
+        && ((doc.is_none() && !has_loading_placeholder) || waiting || (known && files.reads.stale(sid, path)));
     if !(script_loaded || need_load) {
         return;
     }
     let (id, at) = (sid.to_owned(), path.to_owned());
+    let expected_base = app.live_server_ref().map(|s| s.base.clone());
+    let expected_key = expected_base.is_some().then(|| app.checkout.active_untracked().clone());
     app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-        if is_closing_file_tab(s, &id, &at, tab_scoped) {
+        let cur_base = s.live_server_ref().map(|srv| srv.base.as_str());
+        if cur_base != expected_base.as_deref()
+            || expected_key.as_ref().is_some_and(|k| !crate::servers::runtime::same_peer_key(k, s.checkout.active_untracked()))
+            || is_closing_file_tab(s, &id, &at, tab_scoped)
+        {
             return;
         }
         tx.instant();
+        let dir = s.session_untracked(&id).map(|i| i.directory.as_str());
         if s.kernel
             .slots
             .untracked(&crate::files::FILES)
             .sessions
             .get(&id)
-            .is_some_and(|ws| ws.is_script_loaded(&at))
+            .is_some_and(|ws| crate::files::ops::script_binding_matches(ws, cur_base, dir) && ws.is_script_loaded(&at))
             && let Some(ws) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&id)
         {
             ws.clear_script_loaded(&at);
@@ -334,9 +374,10 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let sid = arg_str(ctx, args, 0)?;
         let path = arg_str(ctx, args, 1)?;
         let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
-        let (tool_sid, _) = capture_tool_scope(ctx);
+        let scope = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
-            let (_, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &tool_sid)?;
+            let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;
+            let tool_sid = scope.target;
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_plugin(id));
                 if !is_builtin && tool_sid.is_none() && s.active_session_id() != Some(sid.as_str()) {
@@ -353,7 +394,7 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
 }
 
 fn session_doc<'a>(app: &'a App, sid: &str, path: &str) -> Option<&'a opencode_code_view::CodeDocState> {
-    app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).and_then(|w| w.docs.get(path))
+    matching_session(app, app.kernel.slots.get(&crate::files::FILES), sid).and_then(|w| w.docs.get(path))
 }
 
 fn read_doc<R>(
@@ -577,12 +618,11 @@ pub fn version(app: &App, session: &str) -> u64 {
     // line comments.
     crate::surfaces::files::code_pose_stamp(app, session).hash(&mut h);
     let active_comments = narrow_active_path(app, files, session).map(|path| {
-        let ver = app
-            .kernel
-            .slots
-            .get(&crate::line_comments::LINE_COMMENTS)
-            .file_version(session, crate::line_comments::Surface::Files, &path);
-        (path, ver)
+        let server = app.comment_server_for_session(session);
+        let ver = app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).file_version_matching(
+            &server, session, crate::line_comments::Surface::Files, &path, crate::servers::runtime::same_peer_key,
+        );
+        (path, server, ver)
     });
     active_comments.hash(&mut h);
     h.finish()
@@ -590,7 +630,7 @@ pub fn version(app: &App, session: &str) -> u64 {
 
 /// Whether `path` in `session` is ready and missing (`Dep::FilesMissing`).
 pub fn missing_version(app: &App, session: &str, path: &str) -> Option<(bool, bool)> {
-    let w = app.kernel.slots.get(&crate::files::FILES).sessions.get(session)?;
+    let w = matching_session(app, app.kernel.slots.get(&crate::files::FILES), session)?;
     if let Some(d) = w.docs.get(path) {
         Some((!d.content().is_loading(), d.content().is_missing()))
     } else if w.doc_evicted(path) {
@@ -628,7 +668,7 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
     )
         .hash(&mut h);
     let files = app.kernel.slots.get(&crate::files::FILES);
-    if let Some(w) = files.sessions.get(session) {
+    if let Some(w) = matching_session(app, files, session) {
         if let Some(d) = w.docs.get(path) {
             hash_doc_state(w, path, d, &mut h);
         }
@@ -655,11 +695,11 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
             files.stage_size.get().map(f32::to_bits).hash(&mut h);
         }
     }
-    app.kernel
-        .slots
-        .get(&crate::line_comments::LINE_COMMENTS)
-        .file_version(session, crate::line_comments::Surface::Files, path)
-        .hash(&mut h);
+    let server = app.comment_server_for_session(session);
+    server.hash(&mut h);
+    app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).file_version_matching(
+        &server, session, crate::line_comments::Surface::Files, path, crate::servers::runtime::same_peer_key,
+    ).hash(&mut h);
     h.finish()
 }
 
@@ -674,7 +714,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         cx::read(Dep::FilesDoc(sid.clone(), path.clone()));
         let closing = is_closing_file_tab(app, &sid, &path, tab_scoped);
         let files = app.kernel.slots.get(&crate::files::FILES);
-        let ws_opt = files.sessions.get(&sid);
+        let ws_opt = matching_session(app, files, &sid);
         if !closing {
             queue_doc_load_if_needed(app, files, ws_opt, &sid, &path, tab_scoped);
         } else if ws_opt.is_none_or(|w| {
@@ -694,8 +734,9 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         }
         let empty = crate::files::SessionFiles::default();
         let ws = ws_opt.unwrap_or(&empty);
+        let server = app.comment_server_for_session(&sid);
         let notes: std::rc::Rc<dyn crate::code_view::notes::LineNotes<App>> =
-            crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Files);
+            crate::line_comments::host::Notes::new(server, &sid, crate::line_comments::Surface::Files);
         Ok(col().key(format!("file-doc-{sid}-{path}")).w_full().grow(1.0).min_h(0.0).child(
             crate::files::viewer::code_area(app, &pal, &sid, ws, &path, true, Some(notes)),
         ))

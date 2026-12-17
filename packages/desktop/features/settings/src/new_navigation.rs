@@ -1,16 +1,14 @@
-//! New navigation experiment contract, persisted settings, and first-enable seeding
+//! Navigation settings (Tabs or the Sidebar list)
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
-use opencode_i18n::t;
 use serde_json::{Value, json};
 
-use crate::prefs::{Navigation, Organize, TabGrouping, named_enum};
+use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
-use crate::types::TabLayout;
 
-/// Whether this build offers the New navigation experiment (local, dev, and PR verification builds,
-/// matching `question_composer_available` in `prefs.rs` and `newNavigationAvailable` in `settings/model.tsx`).
-pub fn available() -> bool {
+/// Whether this build shows the sidebar's options menu (local, dev and PR builds). Elsewhere the
+/// sidebar is always its plain list: pinned sessions, then the rest newest first.
+pub fn options_available() -> bool {
     let channel = crate::build_channel();
     matches!(channel, "local" | "dev") || channel.starts_with("pr-")
 }
@@ -18,7 +16,7 @@ pub fn available() -> bool {
 named_enum! {
     NavMode {
         Tabs => "tabs", "navigation.setting.mode.tabs",
-        Sessions => "sessions", "navigation.setting.mode.sessions",
+        Sessions => "sessions", "rune.navigation.mode.sidebar",
     } default Tabs
 }
 
@@ -26,7 +24,7 @@ named_enum! {
     TabPosition {
         Top => "top", "navigation.setting.tabPosition.top",
         Side => "side", "navigation.setting.tabPosition.side",
-    } default Side
+    } default Top
 }
 
 named_enum! {
@@ -42,14 +40,14 @@ named_enum! {
 
 impl GroupBy {
     /// Group by choices to offer: Server only once there are two servers (`groupBysFor`, `opencode#69103`).
-    pub fn for_servers(servers: usize) -> Vec<Self> {
-        if servers > 1 { Self::ALL.to_vec() } else { vec![Self::None, Self::Status, Self::Project, Self::Date] }
+    /// The Group by choices the sidebar offers: one list, or grouped by status.
+    pub fn for_servers(_servers: usize) -> Vec<Self> {
+        vec![Self::None, Self::Status]
     }
 
-    /// Grouping the list uses: Server with one server reads as None, while the saved choice returns
-    /// once a second server appears (`effectiveGroupBy`, `opencode#69103`).
-    pub fn effective(self, servers: usize) -> Self {
-        if self == Self::Server && servers < 2 { Self::None } else { self }
+    /// Grouping the list uses: only Status groups; any other saved choice reads as None.
+    pub fn effective(self, _servers: usize) -> Self {
+        if self == Self::Status { Self::Status } else { Self::None }
     }
 }
 
@@ -59,47 +57,6 @@ named_enum! {
         Detailed => "detailed", "navigation.setting.rowDetails.detailed",
         Custom => "custom", "navigation.setting.rowDetails.custom",
     } default Compact
-}
-
-/// The days a Custom window can reach back, and its default (`SHOW_DAYS`, `opencode#69404`).
-pub const SHOW_DAYS_MIN: u16 = 1;
-pub const SHOW_DAYS_MAX: u16 = 365;
-pub const SHOW_DAYS_DEFAULT: u16 = 14;
-
-pub fn clamp_show_days(days: i64) -> u16 {
-    days.clamp(i64::from(SHOW_DAYS_MIN), i64::from(SHOW_DAYS_MAX)) as u16
-}
-
-fn parse_show_days(v: &Value) -> u16 {
-    if let Some(n) = v.as_i64() {
-        return clamp_show_days(n);
-    }
-    if let Some(f) = v.as_f64().filter(|x| x.is_finite()) {
-        return clamp_show_days(f.round() as i64);
-    }
-    SHOW_DAYS_DEFAULT
-}
-
-named_enum! {
-    /// Persisted `show`; legacy count values (`"5"`, `"10"`, `"30"`) read as `Week`.
-    ShowWindow {
-        Day => "day", "navigation.setting.show.day",
-        Week => "week", "navigation.setting.show.week",
-        Month => "month", "navigation.setting.show.month",
-        All => "all", "navigation.setting.show.all",
-        Custom => "custom", "navigation.setting.show.custom",
-    } default Week
-}
-
-impl ShowWindow {
-    /// Label shown in the List options menu: names Custom as `Last N days` (`view-menu.tsx`).
-    pub fn menu_label(self, show_days: u16) -> String {
-        if self == Self::Custom {
-            t!("navigation.setting.show.days", count = show_days)
-        } else {
-            self.label().to_owned()
-        }
-    }
 }
 
 named_enum! {
@@ -138,38 +95,37 @@ named_enum! {
 /// Persisted under `settings.v3` -> `navigation` (`NavigationSettings`, `model.ts:81-109`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationSettings {
-    pub enabled: bool,
-    pub seeded: bool,
     pub mode: NavMode,
     pub tab_position: TabPosition,
     pub group_by: GroupBy,
     pub row_details: RowDetails,
     pub row_layout: Option<RowLayout>,
-    pub show: ShowWindow,
-    pub show_days: u16,
+    /// Each row's second line names its project.
+    pub show_project: bool,
+    /// Each row's second line names its server, once more than one is connected.
+    pub show_server: bool,
     pub row_actions: Vec<RowAction>,
+    /// Subagents, archived sessions and the running shelf are always off: the menu no longer
+    /// offers them, so saved values are ignored.
     pub subagents: bool,
     pub archived: bool,
     pub running_at_bottom: bool,
     pub auto_archive: AutoArchive,
 }
 
-/// Rune departs from official's defaults (`model.ts` Tabs, `show: "week"`, Archive) on purpose:
-/// New navigation starts as the mobile apps' drawer (`opencode-mobile/ios/README.md` Sessions),
-/// one list of every session newest first under the sessions you pinned, so pins and their order
-/// read the same on desktop and phone.
+/// Desktop defaults to Top tabs (`Tabs` + `Top`), matching `TabLayout::Horizontal`, so
+/// brand-new users and users switching from Sidebar to Tabs land on top tabs unless they
+/// explicitly choose `Side` or `Sessions`.
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
-            seeded: false,
-            mode: NavMode::Sessions,
-            tab_position: TabPosition::Side,
+            mode: NavMode::Tabs,
+            tab_position: TabPosition::Top,
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
             row_layout: None,
-            show: ShowWindow::All,
-            show_days: SHOW_DAYS_DEFAULT,
+            show_project: false,
+            show_server: false,
             row_actions: vec![RowAction::Pin],
             subagents: false,
             archived: false,
@@ -180,14 +136,20 @@ impl Default for NavigationSettings {
 }
 
 impl NavigationSettings {
-    /// The mobile drawer's list (see `Default`), keeping the row layout someone already edited.
-    fn mobile(&self) -> Self {
-        Self { enabled: self.enabled, seeded: self.seeded, row_layout: self.row_layout.clone(), ..Self::default() }
+    /// Rows are always compact for now; the project and server second line replaces the
+    /// Detailed and Custom layouts.
+    /// The plain sidebar: no grouping and no second line.
+    /// Builds without the options menu always use it, whatever an earlier build saved.
+    fn plain(self) -> Self {
+        Self { group_by: GroupBy::None, show_project: false, show_server: false, ..self }
     }
-}
 
-impl NavigationSettings {
     pub fn shown_layout(&self) -> Option<RowLayout> {
+        None
+    }
+
+    #[allow(dead_code)]
+    fn legacy_layout(&self) -> Option<RowLayout> {
         match self.row_details {
             RowDetails::Compact => None,
             RowDetails::Detailed => Some(RowLayout::default()),
@@ -198,14 +160,12 @@ impl NavigationSettings {
     pub fn to_json(&self) -> Value {
         let actions: Vec<&str> = normalize_row_actions(&self.row_actions).into_iter().map(RowAction::name).collect();
         let mut obj = json!({
-            "enabled": self.enabled,
-            "seeded": self.seeded,
             "mode": self.mode.name(),
             "tabPosition": self.tab_position.name(),
             "groupBy": self.group_by.name(),
             "rowDetails": self.row_details.name(),
-            "show": self.show.name(),
-            "showDays": self.show_days,
+            "showProject": self.show_project,
+            "showServer": self.show_server,
             "rowActions": actions,
             "subagents": self.subagents,
             "archived": self.archived,
@@ -220,52 +180,29 @@ impl NavigationSettings {
 
     pub fn from_json(v: &Value) -> Self {
         let d = Self::default();
-        if !v.is_object() {
+        // Pre-#71934 builds persisted `enabled: false` alongside opt-in defaults
+        // (`mode: "sessions"`, `tabPosition: "side"`); treat those as unopted-in defaults.
+        if !v.is_object() || v["enabled"].as_bool() == Some(false) {
             return d;
         }
         let actions = v["rowActions"]
             .as_array()
             .map(|a| normalize_row_actions(&a.iter().filter_map(|x| RowAction::parse(x.as_str()?)).collect::<Vec<_>>()))
             .unwrap_or(d.row_actions);
-        Self {
-            enabled: v["enabled"].as_bool().unwrap_or(d.enabled),
-            seeded: v["seeded"].as_bool().unwrap_or(d.seeded),
+        let parsed = Self {
             mode: NavMode::parse(v["mode"].as_str()),
             tab_position: TabPosition::parse(v["tabPosition"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
+            show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
+            show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
-            show: ShowWindow::parse(v["show"].as_str()),
-            show_days: parse_show_days(&v["showDays"]),
             row_actions: actions,
-            subagents: v["subagents"].as_bool().unwrap_or(d.subagents),
-            archived: v["archived"].as_bool().unwrap_or(d.archived),
-            running_at_bottom: v["runningAtBottom"].as_bool().unwrap_or(d.running_at_bottom),
+            subagents: false,
+            archived: false,
+            running_at_bottom: false,
             auto_archive: AutoArchive::parse(v["autoArchive"].as_str()),
-        }
+        };
+        if options_available() { parsed } else { parsed.plain() }
     }
-}
-
-/// First-enable seeding from legacy sidebar settings (`seedNavigation`, `seed.ts:1-42`).
-///
-/// Differs from official on purpose: everyone starts on the mobile drawer's list
-/// (`NavigationSettings::mobile`), Desktop's default top tabs included, instead of official's
-/// per-sidebar mix. Only someone who picked Consolidated's tabs, an experiment of its own, keeps
-/// them; Settings › Layout › Tabs brings tabs back in one click.
-pub fn seed(
-    tab_layout: TabLayout,
-    sidebar_organize: Organize,
-    prototype_navigation: Navigation,
-    _prototype_grouping: TabGrouping,
-    current: &NavigationSettings,
-) -> NavigationSettings {
-    let mut next = current.clone();
-    next.enabled = true;
-    next.seeded = true;
-    if sidebar_organize.effective() == Organize::Consolidated && prototype_navigation == Navigation::Tabs {
-        next.mode = NavMode::Tabs;
-        next.tab_position = if tab_layout == TabLayout::Horizontal { TabPosition::Top } else { TabPosition::Side };
-        return next;
-    }
-    next.mobile()
 }

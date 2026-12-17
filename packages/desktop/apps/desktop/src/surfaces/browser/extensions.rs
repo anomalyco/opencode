@@ -520,9 +520,13 @@ pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
 
     let open_reqs: Vec<_> = app.workspace_panes.browser.host.drain_extension_open_requests().collect();
     for req in open_reqs {
-        if let Some(sid) = app.active_session_id().map(str::to_owned) {
+        let routed = match &*app.route {
+            crate::Route::Session { server, id } => Some((server.clone(), id.clone())),
+            _ => None,
+        };
+        if let Some(key) = routed {
             let tab_id = app.workspace_panes.browser.host.answer_extension_open_tab(req.request_id, &req.url, Vec::new());
-            app.workspace_panes.browser.session_tabs.entry(sid).or_default().push(tab_id);
+            app.workspace_panes.browser.session_tabs.entry(key).or_default().push(tab_id);
             changed = true;
         } else {
             app.workspace_panes.browser.host.cancel_extension_open_tab(req.request_id);

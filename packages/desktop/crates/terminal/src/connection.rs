@@ -67,6 +67,7 @@ pub(crate) enum Event {
     /// The pane's size, once its debounce settled (`size.changed`).
     SizeChanged(Size),
     SocketClosed,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SocketErrored,
 }
 

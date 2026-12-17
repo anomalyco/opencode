@@ -20,12 +20,6 @@ pub fn selection(host: &dyn ProjectsHost) -> Selection {
 
 /// The server Home shows: the selection's, else the app's own.
 pub fn server(host: &dyn ProjectsHost) -> ServerKey {
-    if host.project_navigation()
-        && let Some((key, _)) = &host.home_state().last_project
-        && host.home_state().servers.iter().any(|v| v.key == *key)
-    {
-        return key.clone();
-    }
     selection(host).server.unwrap_or_else(ServerKey::sidecar)
 }
 

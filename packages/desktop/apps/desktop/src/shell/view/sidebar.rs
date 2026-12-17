@@ -8,23 +8,13 @@ use super::*;
 use crate::layout_state::SidebarPeekState;
 use opencode_i18n::t;
 
-mod auto_sections;
-pub(crate) mod customized;
 mod dock;
 pub(crate) mod list_stamp;
-mod menu;
 mod peek_chrome;
-pub(crate) mod grouping;
 pub(crate) mod pinned_area;
-pub(crate) mod recent;
-pub(crate) mod recent_view;
 pub(crate) mod pins;
 pub(crate) mod rows;
-use rows::{block_transition, tab_transition};
-pub(crate) mod sections;
 pub(crate) mod selection;
-pub(crate) mod tab_groups;
-pub(crate) mod state;
 
 pub(crate) use dock::{dock_arming, docked_flight, toggle_dock};
 use peek_chrome::CORRIDOR;
@@ -273,8 +263,8 @@ pub(super) fn surface_width(s: &App) -> f32 {
     effective_w(s) + if s.peek_state().shown() { GAP_ROOM } else { 0.0 }
 }
 
-/// Narrow untracked `SessionInfo` stamp for the active sidebar surface: tab-only modes hash
-/// `sessions_lineage_version` plus open tabs (and pins when mounted), and list surfaces hash a
+/// Narrow untracked `SessionInfo` stamp for the active sidebar surface: Tabs hashes
+/// `sessions_lineage_version` plus open tabs and pins, and the Sidebar's list hashes a
 /// cached `(sessions_lineage_version, visible_row_digest)` with relative-age-bucketed `updated`
 /// timestamps so same-order streaming ticks on an already-top session never rebuild the sidebar.
 fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
@@ -283,18 +273,9 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
     }
     use crate::tabs::actions::NavSurface;
     match s.nav_surface() {
-        NavSurface::Narrow
-        | NavSurface::PlainTabs
-        | NavSurface::Sections
-        | NavSurface::TabGroups => (1, super::tab_strip::open_tabs_sessions_stamp(s, false), 0),
-        NavSurface::ConsolidatedTabs
-        | NavSurface::ConsolidatedSections
-        | NavSurface::NewNavTabs => (2, super::tab_strip::open_tabs_sessions_stamp(s, true), 0),
-        surface @ (NavSurface::Inbox
-        | NavSurface::Customize
-        | NavSurface::Recent
-        | NavSurface::ConsolidatedList
-        | NavSurface::NewNavSessions) => list_stamp::stamp(s, surface),
+        NavSurface::Narrow => (1, super::tab_strip::open_tabs_sessions_stamp(s, false), 0),
+        NavSurface::Tabs => (2, super::tab_strip::open_tabs_sessions_stamp(s, true), 0),
+        NavSurface::Sessions => list_stamp::stamp(s),
     }
 }
 
@@ -308,9 +289,9 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         crate::plugin_host::sidebar_surfaces_version(s, chrome().layout != crate::layout_state::TabLayout::Horizontal),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
         crate::keymap::overrides::version(),
-        sidebar_sessions_stamp(s),
+        (sidebar_sessions_stamp(s), s.kernel.slots.version(&crate::subagents::WORKING_JOBS)),
         s.browser_heard_stamp(),
-        super::inbox::restore_stamp(s),
+        if s.shows_sidebar() { crate::shell::navigation::drafts::drafts_restore_stamp(s) } else { 0 },
         (
             crate::servers::runtime::servers_semantic_digest(),
             crate::servers::runtime::snaps_digest(s),
@@ -325,8 +306,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         matches!(rune::Tracked::untracked(&s.route), Route::Automations),
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
-        ["tab-groups-scroll", "customize-scroll", "recent-scroll", "consolidated-scroll",
-            crate::tabs::sections::SCROLL_KEY, "inbox-scroll", "inbox-working-rows", "plugin-sidebar-footer-scroll"]
+        [crate::shell::navigation::list::SCROLL_KEY, "plugin-sidebar-footer-scroll"]
             .map(|key| opencode_ui::scroller::gutter(key) > 0.0),
     )
 }
@@ -342,7 +322,7 @@ fn contents_region(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
 /// share it, navigation actions, then the tabs (or the inbox).
 fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash::Hash) -> El {
     let chrome = chrome();
-    let show_actions = s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions;
+    let show_actions = s.nav_surface() != crate::tabs::actions::NavSurface::Sessions;
     let actions_el = show_actions.then(|| {
         let settings_open = s.settings_open();
         let route = rune::Tracked::untracked(&s.route);
@@ -393,9 +373,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             let sections = crate::plugin_host::sidebar_section_slots(s, p);
             (!sections.is_empty()).then(|| col().key("plugin-sidebar-sections").w_full().mt(10.0).gap(8.0).children(sections))
         })
-        .children(show_actions.then(|| {
-            if crate::tabs::groups::on(s) { tab_groups::controls(s, p) } else { el().key("tabs-gap").w_full().h(16.0) }
-        }))
+        .children(show_actions.then(|| el().key("tabs-gap").w_full().h(16.0)))
         // The history header reads sidebar_w to decide which buttons fit. Its resize must
         // not rebuild the session list, whose rows only need the new layout constraints.
         .child(rune::region_with("sidebar-list", inputs, || {
@@ -463,20 +441,9 @@ fn actions(p: &Pal, automations_open: bool, settings_open: bool) -> Vec<El> {
 fn list(s: &App, p: &Pal) -> El {
     use crate::tabs::actions::NavSurface;
     match s.nav_surface() {
-        // A switch crossfades the whole list, and the active session's tab flies into its card
-        // (`shell-active-{id}`), which landing the list's changes at once would keep from flying.
-        NavSurface::Inbox => super::inbox::inbox(s, p, (INSET_START, INSET_END)),
-        // Experimental › Organize vertical sidebar: side tabs alone (`titlebar.tsx:814-826`).
-        NavSurface::Customize => customized::customized(s, p),
-        NavSurface::Recent => recent::recent(s, p),
-        NavSurface::ConsolidatedList => recent::recent_consolidated(s, p),
-        NavSurface::ConsolidatedSections => sections::list(s, p, pinned_area::vertical(s, p, true)),
-        NavSurface::ConsolidatedTabs => pinned_area::side_tabs(s, p),
-        NavSurface::TabGroups => tab_groups::list(s, p),
-        NavSurface::Sections => sections::list(s, p, None),
-        NavSurface::NewNavSessions => crate::shell::navigation::list::view(s, p),
-        NavSurface::NewNavTabs => crate::shell::navigation::tabs::vertical(s, p),
-        NavSurface::Narrow | NavSurface::PlainTabs => tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
+        NavSurface::Sessions => crate::shell::navigation::list::view(s, p),
+        NavSurface::Tabs => crate::shell::navigation::tabs::vertical(s, p),
+        NavSurface::Narrow => tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
     }
 }
 

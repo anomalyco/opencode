@@ -106,7 +106,8 @@ pub fn ensure_workspace_ready(host: &mut dyn TerminalSurfaceHost, ws_key: &str, 
 /// the keyboard where it was.
 pub fn open_terminal_for_session(host: &mut dyn TerminalSurfaceHost, sid: &str, new_tab: bool) -> Option<String> {
     if waits_for_folder(host, sid) {
-        host.terminal_mut().asked = Some(side_ops::Asked::Open { session: sid.to_owned(), new_tab });
+        let server = server_id_str(host).to_owned();
+        host.terminal_mut().asked = Some(side_ops::Asked::Open { server, session: sid.to_owned(), new_tab });
         return None;
     }
     let mut out = None;
@@ -115,7 +116,8 @@ pub fn open_terminal_for_session(host: &mut dyn TerminalSurfaceHost, sid: &str, 
         persist::ensure_terminal_workspace_hydrated(h, &ws_key);
         // Which terminals it has isn't known yet: asked again when the server has listed them.
         if calls::listing(h, &ws_key) {
-            h.terminal_mut().asked = Some(side_ops::Asked::Open { session: sid.to_owned(), new_tab });
+            let server = server_id_str(h).to_owned();
+            h.terminal_mut().asked = Some(side_ops::Asked::Open { server, session: sid.to_owned(), new_tab });
             return;
         }
         // On a live server the new one's tab shows when the server has started it (`calls::After`).

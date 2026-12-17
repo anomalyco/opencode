@@ -6,6 +6,8 @@
 use rune::TextEdit;
 use rune::machine::{Attempt, Effects, Seq};
 
+use super::Pending;
+
 /// Where the editor stands when it replaced the Quote toolbar: the quoted text's line boxes,
 /// relative to the first text they cover (`ComposerQuoteAnchor`), so it follows its source.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,8 +51,20 @@ pub enum Comment {
     Open { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field },
     /// A direct send of the draft is in flight: the field is read-only and chip toggles do
     /// nothing until the send's result comes back (`SendResult`) for `prompt`, the id it went
-    /// out under.
-    Sending { key: u64, attempt: Attempt, draft: TextEdit, anchor: Option<Anchor>, field: Field, prompt: Option<String> },
+    /// out under. Once handed to the host, `item` holds the quote outside `Quotes::items` so
+    /// other sessions cannot display, remove, or persist it.
+    Sending {
+        key: u64,
+        attempt: Attempt,
+        draft: TextEdit,
+        anchor: Option<Anchor>,
+        field: Field,
+        prompt: Option<String>,
+        session: Option<String>,
+        server: Option<String>,
+        detached: bool,
+        item: Option<Box<Pending>>,
+    },
     /// The send didn't go: the draft stays, with an alert until the next edit.
     Failed { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field },
 }
@@ -62,7 +76,7 @@ pub enum Event {
     /// The draft changed (`draft.changed`).
     Edited,
     /// The draft goes out with the prompt (`send.requested`).
-    SendRequested,
+    SendRequested { session: Option<String>, server: Option<String> },
     /// The send went out under prompt id `prompt`; its result settles it.
     SendOut { attempt: Attempt, prompt: String },
     SendSettled { attempt: Attempt, sent: bool },
@@ -127,6 +141,48 @@ impl Comment {
     pub fn send(&self) -> Option<(Attempt, Option<&str>)> {
         match self {
             Comment::Sending { attempt, prompt, .. } => Some((*attempt, prompt.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// Owning `(session, server)` recorded when sending started, and whether a tab or server
+    /// switch detached the in-flight send from its originating composer.
+    pub fn sending_owner(&self) -> Option<(Option<&str>, Option<&str>, bool)> {
+        match self {
+            Comment::Sending { session, server, detached, .. } => {
+                Some((session.as_deref(), server.as_deref(), *detached))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_detached(&self) -> bool {
+        matches!(self, Comment::Sending { detached: true, .. })
+    }
+
+    pub fn detach(&mut self) {
+        if let Comment::Sending { detached, .. } = self {
+            *detached = true;
+        }
+    }
+
+    /// The in-flight quote held outside `Quotes::items` while `Comment::Sending` is active.
+    pub fn sending_item(&self) -> Option<&Pending> {
+        match self {
+            Comment::Sending { item, .. } => item.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_sending_item(&mut self, pending: Pending) {
+        if let Comment::Sending { item, .. } = self {
+            *item = Some(Box::new(pending));
+        }
+    }
+
+    pub(crate) fn take_sending_item(&mut self) -> Option<Pending> {
+        match self {
+            Comment::Sending { item, .. } => item.take().map(|p| *p),
             _ => None,
         }
     }
@@ -196,12 +252,23 @@ pub fn step(seq: &mut Seq, state: &mut Comment, event: Event) -> Effects<Effect>
             }
             Effects::none()
         }
-        Event::SendRequested => {
+        Event::SendRequested { session, server } => {
             let Some(e) = state.take() else { return Effects::none() };
             let attempt = seq.next();
             let comment = e.draft.text.trim().to_owned();
             let key = e.key;
-            *state = Comment::Sending { key, attempt, draft: e.draft, anchor: e.anchor, field: e.field, prompt: None };
+            *state = Comment::Sending {
+                key,
+                attempt,
+                draft: e.draft,
+                anchor: e.anchor,
+                field: e.field,
+                prompt: None,
+                session,
+                server,
+                detached: false,
+                item: None,
+            };
             Effects::one(Effect::Send { attempt, key, comment })
         }
         Event::SendOut { .. } | Event::SendSettled { .. } | Event::Retained(_) => Effects::none(),
@@ -227,7 +294,7 @@ pub fn token(draft: &TextEdit) -> Option<Token> {
     if a != b {
         return None;
     }
-    let caret = b.min(draft.text.len());
+    let caret = draft.text.floor_char_boundary(b.min(draft.text.len()));
     let before = &draft.text[..caret];
     let at = before.rfind('@')?;
     let query = &before[at + 1..];

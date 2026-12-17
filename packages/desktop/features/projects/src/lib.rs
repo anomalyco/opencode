@@ -13,7 +13,6 @@ pub mod host;
 pub mod import;
 pub mod jobs;
 pub mod remote_picker;
-pub mod sidebar;
 
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -55,10 +54,6 @@ pub struct ProjectsInner {
     pub organize_collapsed: bool,
     pub organize_expanded: HashSet<String>,
     pub organize_order: BTreeMap<String, Vec<String>>,
-    /// The Customize sidebar's view, filters and Show more counts (`sidebar-customized.tsx`).
-    pub customize: sidebar::Customize,
-    /// The Recent sidebar's pins and Show more count (`recent-sessions.tsx`).
-    pub recent: sidebar::Recent,
 }
 
 #[derive(Default)]

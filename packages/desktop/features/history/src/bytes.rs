@@ -184,7 +184,7 @@ impl RewindState {
     /// Approximate heap bytes owned by per-session rewind/take-back state machines and recalled
     /// refusal keys, deduplicating shared `Attachment` payloads against `seen_bytes`.
     pub fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
-        let mut total = hash_table_bytes::<String, rewind_m::SessionRevert<SavedDraft>>(
+        let mut total = hash_table_bytes::<(String, String), rewind_m::SessionRevert<SavedDraft>>(
             self.sessions.capacity(),
         )
         .saturating_add(
@@ -198,11 +198,13 @@ impl RewindState {
                 .saturating_add(s.capacity())
                 .saturating_add(m.capacity());
         }
-        for (sid, rev) in &self.sessions {
-            total = total.saturating_add(sid.capacity()).saturating_add(
-                rev.echoes_capacity()
-                    .saturating_mul(size_of::<Option<String>>()),
-            );
+        for ((srv, sid), rev) in &self.sessions {
+            total = total
+                .saturating_add(srv.capacity().saturating_add(sid.capacity()))
+                .saturating_add(
+                    rev.echoes_capacity()
+                        .saturating_mul(size_of::<Option<String>>()),
+                );
             for e in rev.echoes() {
                 total = total.saturating_add(opt_str_bytes(e.as_ref()));
             }

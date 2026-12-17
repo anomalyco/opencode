@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 
 use rune_kit::diff::DiffMode;
 
-use super::state::{review_totals, session_review, sources, status};
+use super::state::{live_review_base_of, review_totals, session_review, sources, status};
 use crate::App;
 use crate::code_view::ExpandMode;
 use crate::review::ChangeMode;
@@ -62,14 +62,15 @@ pub type DiffVersion = (u64, u64, u64, bool, bool, Option<usize>, Option<FindVer
 /// the active modes, sticky header, and find bar.
 pub fn version(app: &App, session: &str) -> DiffVersion {
     let review = app.kernel.slots.get(&crate::review::REVIEW);
-    let sr = review.sessions.get(session);
+    let sr = review.session_for(session, live_review_base_of(&app.source));
     // The find bar the diff draws over itself: open, its matches, its field.
     let find = sr.map(|sr| &sr.diffs).filter(|d| d.find_open()).map(|d| (d.find_count(), d.find_index(), d.find.input.text.clone(), d.find.input.focused));
+    let diff_mode = sr.map_or(review.diff_mode, |sr| sr.effective_diff_mode(review.diff_mode));
     (
         sr.map_or(0, |sr| sr.stamp),
         sr.map_or(0, |sr| sr.diffs.keys_rev()),
         sr.map_or(0, |sr| sr.diffs.rev()),
-        review.effective_diff_mode(session) == DiffMode::Split,
+        diff_mode == DiffMode::Split,
         review.expand_mode == ExpandMode::Expand,
         sr.and_then(|sr| sr.diffs.sticky_file()),
         find,
@@ -81,10 +82,12 @@ pub fn version(app: &App, session: &str) -> DiffVersion {
 pub fn view_version(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     version(app, session).hash(&mut h);
+    let server = app.comment_server_for_session(session);
+    server.hash(&mut h);
     app.kernel
         .slots
         .get(&crate::line_comments::LINE_COMMENTS)
-        .surface_version(session, crate::line_comments::Surface::Review)
+        .surface_version_matching(&server, session, crate::line_comments::Surface::Review, crate::servers::runtime::same_peer_key)
         .hash(&mut h);
     h.finish()
 }
@@ -101,10 +104,12 @@ pub fn narrow_version(app: &App, session: &str) -> u64 {
             (path, doc.keys_rev(), doc.rev()).hash(&mut h);
         }
     }
+    let server = app.comment_server_for_session(session);
+    server.hash(&mut h);
     app.kernel
         .slots
         .get(&crate::line_comments::LINE_COMMENTS)
-        .surface_version(session, crate::line_comments::Surface::Narrow)
+        .surface_version_matching(&server, session, crate::line_comments::Surface::Narrow, crate::servers::runtime::same_peer_key)
         .hash(&mut h);
     h.finish()
 }

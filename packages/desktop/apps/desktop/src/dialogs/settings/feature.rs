@@ -325,7 +325,7 @@ impl Feature<App> for SettingsFeature {
                 }),
         );
         use crate::tick::stage;
-        builder.schedule(stage::INGEST_LOCAL, "settings.search", |s, _, tx| search::poll(s, tx));
+        builder.schedule(stage::INGEST_LOCAL, "settings.search", |s, _, tx| search::poll(s, tx) | pages::models::poll(s, tx));
         builder.schedule(stage::INGEST_LOCAL, "settings.servers_unavailable", |s, _, tx| {
             pages::servers::unavailable::poll(s, tx);
             false

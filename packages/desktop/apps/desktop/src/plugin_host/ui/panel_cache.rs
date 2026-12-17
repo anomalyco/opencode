@@ -81,6 +81,10 @@ pub(crate) struct ListedKey {
 }
 
 impl ListedKey {
+    pub(crate) fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
     pub(crate) fn session(&self) -> &str {
         &self.session
     }

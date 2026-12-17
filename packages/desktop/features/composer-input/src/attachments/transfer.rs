@@ -474,24 +474,47 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     changed
 }
 
+fn take_same_draft(
+    host: &dyn AttachmentsHost,
+    attempt: Attempt,
+    run: Option<&UploadRun>,
+    aborted_same_draft: &mut Vec<(Attempt, bool)>,
+) -> bool {
+    if let Some(r) = run {
+        host.active_server() == r.server && host.draft_key() == r.draft
+    } else {
+        aborted_same_draft
+            .iter()
+            .position(|&(a, _)| a == attempt)
+            .is_some_and(|i| aborted_same_draft.swap_remove(i).1)
+    }
+}
+
 fn upload_effects(
     host: &mut dyn AttachmentsHost,
     effects: Effects<uploads::Effect>,
     mut done: Option<Result<PathAttachment, Option<Failed>>>,
     tx: &mut Tx,
 ) {
+    // Timeouts emit Abort right before Reject for the same attempt; remember whether each
+    // aborted run belonged to the active draft so Reject does not lose its scope once removed.
+    let mut aborted_same_draft: Vec<(Attempt, bool)> = Vec::new();
     for effect in effects {
         match effect {
             uploads::Effect::Run(_) => {}
             uploads::Effect::WakeAt(due) => tx.wake_at(due),
             uploads::Effect::Abort(attempt) => {
-                if let Some(run) = host.attach_mut().runner.runs.remove(&attempt) {
+                let run = host.attach_mut().runner.runs.remove(&attempt);
+                if let Some(run) = run {
+                    let same_draft = host.active_server() == run.server && host.draft_key() == run.draft;
+                    aborted_same_draft.push((attempt, same_draft));
                     run.stop.store(true, Ordering::Relaxed);
                     opencode_kit::client::Server::abort_upload(&run.tag);
                 }
             }
             uploads::Effect::Resolve(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
+                let same_draft = take_same_draft(host, attempt, run.as_ref(), &mut aborted_same_draft);
                 if let (Some(run), Some(Ok(r))) = (run, done.take()) {
                     if let UploadSource::Inline(bytes) = &*run.source {
                         // A switch back, removal or tab change wins over the outstanding copy.
@@ -506,11 +529,14 @@ fn upload_effects(
                 }
                 // The upload card gives way to the landed chip: only this commit, not the
                 // 20 Hz progress ticks above, needs the composer's grow and the lane's lift.
-                tx.animated();
-                tx.follow_edge();
+                if same_draft {
+                    tx.animated();
+                    tx.follow_edge();
+                }
             }
             uploads::Effect::Reject(attempt, why) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
+                let same_draft = take_same_draft(host, attempt, run.as_ref(), &mut aborted_same_draft);
                 let failed = match done.take() {
                     Some(Err(Some(f))) => Some(f),
                     _ => None,
@@ -529,7 +555,9 @@ fn upload_effects(
                 // Desktop's `onUploadError` toast: no action, gone after the region's 5 s.
                 host.toast_say(opencode_i18n::t!("prompt.toast.uploadFailed.title").into(), line);
                 tx.animated();
-                tx.follow_edge();
+                if same_draft {
+                    tx.follow_edge();
+                }
             }
         }
     }

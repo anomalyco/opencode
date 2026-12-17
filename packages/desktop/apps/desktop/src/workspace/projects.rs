@@ -24,7 +24,7 @@ impl ProjectsHost for App {
     crate::kernel::delegate_app_host_methods!(
         projects, projects_mut, project,
         sessions, sessions_mut_opt, session, session_active_ms,
-        is_home_route, settings_open, project_navigation,
+        is_home_route, settings_open,
         active_server, live_server_ref, server_health,
         can_write, is_stage, switch_server, write_server,
         storage_read_write_json, toast_fail, toast_say,
@@ -94,10 +94,6 @@ impl ProjectsHost for App {
             Route::Home | Route::Automations => None,
         };
         tab.map(crate::tabs::Tab::summary)
-    }
-
-    fn restore_project_tab_uid(&self) -> Option<String> {
-        self.restore_project_tab().map(crate::tabs::Tab::uid)
     }
 
     fn home_dir(&self) -> &str {
@@ -319,11 +315,15 @@ impl ProjectsHost for App {
         }
     }
 
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        Some(App::server_jobs_token(self))
+    }
+
     fn spawn_job(&mut self, job: ProjectsJob) {
         match job {
-            ProjectsJob::ImportSession { attempt, payload } => {
+            ProjectsJob::ImportSession { attempt, payload, token } => {
                 self.job(move |srv| {
-                    let reply = execute_import(srv, attempt, payload);
+                    let reply = execute_import(srv, attempt, payload, token);
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as crate::jobs::Apply
                 });
             }
@@ -489,12 +489,6 @@ impl App {
                 self.open_settings_page(crate::settings::pages::Page::Project(target, tab), tx);
             }
         }
-    }
-
-    /// Consolidated navigation under side tabs: the sidebar already lists sessions, so Home drops
-    /// its projects column and picks the project from the search field (`route.tsx`'s `projectScope`).
-    pub(crate) fn home_project_scope(&self) -> bool {
-        self.settings.navigation_prototype() && self.tab_layout() == crate::layout_state::TabLayout::Vertical
     }
 
     pub fn home_selected(&self) -> Option<&Project> {
