@@ -365,22 +365,30 @@ pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
         }
         SubagentReply::Stopped { scope, attempt, ok, reconcile } => {
             let same_server = host.same_server_scope(&scope, host.server_scope());
-            let matches_stop = host
-                .shells()
-                .activity
-                .stopping_entries
-                .get(&attempt)
-                .is_some_and(|(s, _)| host.same_server_scope(s, &scope));
-            if !matches_stop {
+            let matches_stop = match host.shells().activity.stopping_entries.get(&attempt) {
+                Some((s, _)) => {
+                    if !host.same_server_scope(s, &scope) {
+                        return;
+                    }
+                    true
+                }
+                None => false,
+            };
+            // After `StopTimedOut` evicts an attempt from `stopping_entries`, still allow a late
+            // reply on the currently checked-out server to surface failure toasts and reconcile
+            // subagent state, while dropping cross-server replies and skipping `StopSettled`.
+            if !matches_stop && !same_server {
                 return;
             }
             if same_server && host.active_route_matches_server() && ok {
                 capsule::stop_settled(host);
             }
-            if !ok {
+            if same_server && !ok {
                 host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), String::new());
             }
-            dispatch(host, Event::StopSettled { scope, attempt, stopped: ok, now });
+            if matches_stop {
+                dispatch(host, Event::StopSettled { scope, attempt, stopped: ok, now });
+            }
             if same_server && reconcile {
                 host.reconcile_subagent_stop();
             }
