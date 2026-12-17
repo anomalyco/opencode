@@ -232,10 +232,14 @@ pub fn linked<S: TimelineHost>(p: &Pal, body: &str, font: rune::TextStyle, ink: 
         let url = &body[r.clone()];
         t = t.link(Link::new(r.clone(), url).hover(LinkPaint::new().color(p.text).underline(p.text)).help(url));
     }
-    t.link_cursor(rune::Cursor::Default).on_link(|s: &mut S, url: &str, tx: &mut Tx| {
-        tx.instant();
-        s.open_link(url, tx);
-    })
+    t.link_cursor(rune::Cursor::Default)
+        .on_link(|s: &mut S, url: &str, tx: &mut Tx| {
+            tx.instant();
+            s.open_link(url, tx);
+        })
+        .on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| {
+            let _ = s.reply_link_menu(url, press, tx);
+        })
 }
 
 pub(crate) fn forget_viewable_sessions(session_ids: &[String]) {

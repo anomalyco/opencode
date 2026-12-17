@@ -423,22 +423,22 @@ fn find_tool_files<'a>(
 fn markdown_images(scope: &str, directory: Option<&str>, body: &str, out: &mut Vec<GalleryItem>) {
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut active: Vec<(String, String)> = Vec::new();
-    for event in pulldown_cmark::Parser::new_ext(body, crate::media::parse::md_options()) {
+    for event in crate::media::parse::markdown_parser(body) {
         match event {
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) => {
-                active.push((dest_url.into_string(), String::new()));
+            rune_markdown::Event::Start(rune_markdown::Tag::Image { dest_url, .. }) => {
+                active.push((dest_url.into_owned(), String::new()));
             }
-            pulldown_cmark::Event::Text(t) | pulldown_cmark::Event::Code(t) => {
+            rune_markdown::Event::Text(t) | rune_markdown::Event::Code(t) => {
                 if let Some((_, alt)) = active.last_mut() {
                     alt.push_str(&t);
                 }
             }
-            pulldown_cmark::Event::SoftBreak | pulldown_cmark::Event::HardBreak => {
+            rune_markdown::Event::SoftBreak | rune_markdown::Event::HardBreak => {
                 if let Some((_, alt)) = active.last_mut() {
                     alt.push(' ');
                 }
             }
-            pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Image) => {
+            rune_markdown::Event::End(rune_markdown::TagEnd::Image) => {
                 if let Some((src, alt)) = active.pop() {
                     let place = format!("{scope}:{src}:{alt}");
                     let nth = {

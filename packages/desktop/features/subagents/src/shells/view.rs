@@ -92,6 +92,12 @@ pub(crate) fn stop_on_delete(host: &mut dyn SubagentsHost, key: &str, kind: Kind
     true
 }
 
+/// Whether row `key` has a Stop in flight on the active server scope.
+fn is_stopping(host: &dyn SubagentsHost, key: &str) -> bool {
+    let scope = host.server_scope();
+    host.shells().activity.is_stopping_in(scope, key, |a, b| host.same_server_scope(a, b))
+}
+
 /// Whether row `key`'s Stop was pressed once in the last [`ARM_MS`] and asks to be pressed again.
 fn is_armed(host: &dyn SubagentsHost, key: &str) -> bool {
     host.shells().activity.armed.as_ref().is_some_and(|(k, at)| k == key && panel_clock(host) - at < ARM_MS)
@@ -148,7 +154,7 @@ pub(crate) fn panel_end_w(time_col_w: f32) -> f32 {
 /// column, with the Stop pill pinned to the same trailing edge under the pointer, while it asks,
 /// or while its Stop is out.
 pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
-    let stopping = host.shells().activity.stopping.contains_key(key);
+    let stopping = is_stopping(host, key);
     let armed = !stopping && is_armed(host, key);
     let stop = build_stop_button_shell(p, kind, stopping, armed);
     let stop = if stopping {
@@ -182,7 +188,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         let status = match phase {
             ScriptPhase::Ended(e) => build_script_ended_status(p, e),
             ScriptPhase::Running => {
-                let stopping = host.shells().activity.stopping.contains_key(&sc.id);
+                let stopping = is_stopping(host, &sc.id);
                 let stop = build_panel_stop_shell(p, stopping, stopping);
                 if stopping {
                     stop
@@ -217,7 +223,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     let status = match phase {
         Phase::Ended(e) => build_ended_status(p, e),
         phase => {
-            let stopping = host.shells().activity.stopping.contains_key(&sh.id);
+            let stopping = is_stopping(host, &sh.id);
             let disabled = stopping || phase != Phase::Running;
             let stop = build_panel_stop_shell(p, stopping, disabled);
             if disabled {

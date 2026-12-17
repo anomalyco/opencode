@@ -55,7 +55,7 @@ pub use preview::{
 };
 pub use state::{
     DraftText, Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions,
-    StorageNotice, WorkingPlacement, draft_key, organize_json, parse_organize,
+    StorageNotice, draft_key, organize_json, parse_organize,
 };
 pub use undo::{Kept as KeptUndo, flush_undo, poll_undo, undo_document};
 
@@ -128,14 +128,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
 
     let inbox_v = host.storage_json(GLOBAL, "sidebar.inbox").unwrap_or(Value::Null);
     let organize_v = host.storage_json(GLOBAL, "sidebar.organize").unwrap_or(Value::Null);
-    let view_v = host.storage_json(GLOBAL, "sidebar.view").unwrap_or(Value::Null);
-    let recent_v = host.storage_json(GLOBAL, "sidebar.recent").unwrap_or(Value::Null);
     let layout_v = host.storage_json(GLOBAL, "layout").unwrap_or(Value::Null);
     host.restore_mut().inbox = InboxUi::from_json(&inbox_v);
-    host.restore_mut().inbox_server_cutoffs = state::parse_inbox_server_cutoffs(&inbox_v);
     host.apply_organize(parse_organize(&organize_v));
-    host.restore_sidebar_view(&view_v);
-    host.restore_sidebar_recent(&recent_v);
 
     let saved = match doc.last_active_url.as_deref().and_then(route_from) {
         Some(Saved::Route(route)) => Some(route),
@@ -181,9 +176,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
                 if let RestoreRoute::Session { server: on, id } = &route
                     && (waiting || *on != own)
                     && !host.has_transcript(id)
-                    && preview::take_boot_preview(host, on, id)
+                    && let Some(used) = preview::take_boot_preview(host, on, id)
                 {
-                    let older = preview::older(host, id);
+                    let older = preview::older_on(host, &used, id);
                     host.set_cold_transcript(ColdTranscript { id: id.clone(), older });
                 }
                 host.set_route(route);
@@ -594,6 +589,16 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     };
     if key == host.restore().shown || host.stage_active() {
         if !host.stage_active() && host.restore().shown_server != next_server {
+            if let Some(id) = key.as_deref()
+                && !id.starts_with("draft_")
+            {
+                if host.restore().shown_server.is_some() {
+                    host.park_queue_edit(id);
+                }
+                host.restore_mut().shown_server = next_server;
+                host.resume_queue_edit(id);
+                return true;
+            }
             host.restore_mut().shown_server = next_server;
         }
         return false;

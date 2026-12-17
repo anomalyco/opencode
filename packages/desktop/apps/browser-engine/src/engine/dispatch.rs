@@ -8,6 +8,7 @@ use super::{EngineManager, emulation};
 use crate::handlers::{cef_mods, event_flag};
 use crate::keys::send_key;
 use crate::wire::{EngineMsg, HostMsg, PointerBtn};
+use crate::with_synthetic_current_event;
 
 fn mouse_event(x: f32, y: f32, mods: u8, held_buttons: u32) -> MouseEvent {
     MouseEvent {
@@ -100,7 +101,9 @@ impl EngineManager {
             HostMsg::MouseMove { tab_id, x, y, mods, leave } => {
                 if let Some(t) = self.tabs.get(&tab_id) {
                     let ev = mouse_event(x, y, mods, t.held_buttons);
-                    t.host.send_mouse_move_event(Some(&ev), i32::from(leave));
+                    with_synthetic_current_event(|| {
+                        t.host.send_mouse_move_event(Some(&ev), i32::from(leave));
+                    });
                 }
             }
             HostMsg::MouseButton { tab_id, x, y, button, up, clicks, mods } => {
@@ -139,14 +142,18 @@ impl EngineManager {
                         t.prompts.menu_suppressed.store(false, Ordering::Release);
                     }
                     let ev = mouse_event(x, y, mods, t.held_buttons);
-                    t.host.send_mouse_click_event(Some(&ev), btn, i32::from(up), clicks as i32);
+                    with_synthetic_current_event(|| {
+                        t.host.send_mouse_click_event(Some(&ev), btn, i32::from(up), clicks as i32);
+                    });
                 }
             }
             HostMsg::Wheel { tab_id, x, y, dx, dy, mods } => {
                 if let Some(t) = self.tabs.get(&tab_id) {
                     let ev = mouse_event(x, y, mods, t.held_buttons);
                     let (dx, dy) = crate::handlers::wheel_delta(dx, dy);
-                    t.host.send_mouse_wheel_event(Some(&ev), dx.round() as i32, dy.round() as i32);
+                    with_synthetic_current_event(|| {
+                        t.host.send_mouse_wheel_event(Some(&ev), dx.round() as i32, dy.round() as i32);
+                    });
                 }
             }
             HostMsg::Key { tab_id, down, text, named, mods } => {

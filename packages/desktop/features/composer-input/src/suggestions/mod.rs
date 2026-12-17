@@ -10,8 +10,6 @@ pub mod history;
 pub mod machine;
 pub mod popover;
 
-use std::cell::Cell;
-
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use session_view::composer::history::Entry;
 
@@ -26,9 +24,6 @@ pub struct Suggest {
     pub state: Popover,
     /// The search field of the commands menu and of the history list.
     pub search: TextEdit,
-    /// Latest sanitized `"composer"` height recorded during view build so keyboard handlers
-    /// (`open_history`, outside the view-build scope) can hold the composer's height.
-    composer_height: Cell<Option<f32>>,
 }
 
 /// Object-safe host boundary for the composer suggestion machine, keyboard routing, and history
@@ -197,9 +192,10 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         Effect::AddText(t) => host.composer_mut().insert(t),
         Effect::RemoveTextBefore(t) => {
             let composer = host.composer_mut();
-            let caret = composer.range().1;
+            let caret = composer.text.floor_char_boundary(composer.range().1.min(composer.text.len()));
             if composer.text[..caret].ends_with(t) {
-                composer.set_selection(caret - t.len(), caret);
+                let start = composer.text.floor_char_boundary(caret.saturating_sub(t.len()));
+                composer.set_selection(start, caret);
                 composer.insert("");
             }
         }
@@ -345,7 +341,7 @@ pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     let is_context_open = matches!(host.suggest().state, Popover::Context(_));
     let (context_match, command, directory) = {
         let composer = host.composer();
-        let caret = composer.range().1.min(composer.text.len());
+        let caret = composer.text.floor_char_boundary(composer.range().1.min(composer.text.len()));
         let before = &composer.text[..caret];
         let context_match: Option<&str> = mention_trigger(before, is_context_open)
             .filter(|(at, _)| !composer.pills().any(|(r, _)| r.start <= *at && *at < r.end))
@@ -426,7 +422,7 @@ pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
 
 /// ↑ and ↓ recall sent prompts (`history.step`); Shift+↑ on an empty draft opens the
 /// history list (`history.open`).
-pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let (up, down) = (ev.key == Key::Up, ev.key == Key::Down);
     if !(up || down) || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || !host.composer().focused || !host.has_composer() {
         return false;
@@ -465,20 +461,23 @@ pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
 }
 
 /// Shift+↑: the history list over an empty draft, its newest entry previewed.
-fn open_history(host: &mut dyn SuggestionsHost, tx: &mut Tx) -> bool {
+fn open_history<H: SuggestionsHost + 'static>(host: &mut H, tx: &mut Tx) -> bool {
     if host.suggest().state.is_open() || host.prompts().entries(host.shell_mode()).is_empty() || !host.composer().text.is_empty() {
         return false;
     }
-    let saved = {
+    // Hold the empty editor's height while previewing a prompt. Read it
+    // before this key commits so typing and sending need no feedback pass.
+    tx.read_layout("composer", |host: &mut H, rect, tx| {
         let composer = host.composer();
-        Saved { entry: Entry::of(composer), caret: composer.focus }
-    };
-    let s = host.suggest_mut();
-    let height = s.composer_height.get();
-    s.search = TextEdit::new("");
-    s.search.focused = true;
-    host.composer_mut().focused = false;
-    suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx)
+        let saved = Saved { entry: Entry::of(composer), caret: composer.focus };
+        let height = rect.map(|r| r[3].round()).filter(|h| h.is_finite() && *h > 0.0);
+        let s = host.suggest_mut();
+        s.search = TextEdit::new("");
+        s.search.focused = true;
+        host.composer_mut().focused = false;
+        suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx);
+    });
+    true
 }
 
 /// The + menu's Commands (`commands.open`).
@@ -492,7 +491,7 @@ pub fn open_commands(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 pub fn open_context(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     let needs_space = {
         let composer = host.composer();
-        let start = composer.range().0.min(composer.text.len());
+        let start = composer.text.floor_char_boundary(composer.range().0.min(composer.text.len()));
         composer.text[..start]
             .chars()
             .next_back()

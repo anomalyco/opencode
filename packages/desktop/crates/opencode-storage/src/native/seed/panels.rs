@@ -336,6 +336,23 @@ pub(super) fn canonicalize_tab_server(raw_tab: &mut Value) -> Option<(String, St
     old_tk.zip(new_tk).filter(|(a, b)| a != b)
 }
 
+/// Prefixes legacy Electron draft tab IDs (raw UUIDs) with `draft_` so Rune's
+/// `starts_with("draft_")` draft-vs-session checks match after cutover. Returns
+/// `Some((old_encoded_tab_key, new_encoded_tab_key))` when renamed.
+pub(super) fn normalize_draft_tab_id(raw_tab: &mut Value) -> Option<(String, String)> {
+    let obj = raw_tab.as_object_mut()?;
+    if obj.get("type").and_then(Value::as_str) != Some("draft") {
+        return None;
+    }
+    let old_id = obj.get("draftID").and_then(Value::as_str)?.to_owned();
+    if old_id.is_empty() || old_id.starts_with("draft_") {
+        return None;
+    }
+    let new_id = format!("draft_{old_id}");
+    obj.insert("draftID".into(), json!(new_id));
+    Some((format!("draft:{old_id}"), format!("draft:{new_id}")))
+}
+
 /// Applies `key_renames` (`old_encoded_tab_key -> new_encoded_tab_key`) across a JSON object map
 /// (`tabs.info`, `tabs.panes`, `tabs.groups.manualAssignments`).
 pub(super) fn remap_tab_key_object(raw: &str, renames: &HashMap<String, String>) -> String {
@@ -392,13 +409,14 @@ pub(super) fn resolve_last_active_url(
     stored_url_json: Option<&str>,
     tabs_recent_json: Option<&str>,
     surviving_tabs: &[Tab],
+    key_renames: &HashMap<String, String>,
 ) -> Option<String> {
-    if let Some(href) = leveldb_route.and_then(|raw| normalize_route(raw, surviving_tabs)) {
+    if let Some(href) = leveldb_route.and_then(|raw| normalize_route(raw, surviving_tabs, key_renames)) {
         return Some(json!(href).to_string());
     }
     if let Some(raw_json) = stored_url_json
         && let Ok(Value::String(raw)) = serde_json::from_str::<Value>(raw_json)
-        && let Some(href) = normalize_route(&raw, surviving_tabs)
+        && let Some(href) = normalize_route(&raw, surviving_tabs, key_renames)
     {
         return Some(json!(href).to_string());
     }
@@ -420,7 +438,7 @@ pub(super) fn resolve_last_active_url(
 /// Parses and validates an Electron route string, stripping any `#fragment` and verifying that
 /// referenced session/draft targets match a surviving tab (checking BOTH server and ID, including
 /// a routed child session).
-fn normalize_route(raw: &str, surviving_tabs: &[Tab]) -> Option<String> {
+fn normalize_route(raw: &str, surviving_tabs: &[Tab], key_renames: &HashMap<String, String>) -> Option<String> {
     let trimmed = raw.trim();
     let without_hash = trimmed.split('#').next().unwrap_or(trimmed);
     let parsed = Route::parse(without_hash)?;
@@ -429,10 +447,16 @@ fn normalize_route(raw: &str, surviving_tabs: &[Tab]) -> Option<String> {
         // `features/restore/src/lib.rs:86` maps bare `/settings` to Home; only accept explicit tab.
         Route::Settings(Some(_)) => Some(parsed.href()),
         Route::Settings(None) => None,
-        Route::Draft(id) => surviving_tabs
-            .iter()
-            .any(|t| matches!(t, Tab::Draft(d) if d.draft_id == *id))
-            .then(|| parsed.href()),
+        Route::Draft(id) => {
+            let target = key_renames
+                .get(&format!("draft:{id}"))
+                .and_then(|tk| tk.strip_prefix("draft:"))
+                .unwrap_or(id.as_str());
+            surviving_tabs
+                .iter()
+                .any(|t| matches!(t, Tab::Draft(d) if d.draft_id == target))
+                .then(|| Route::Draft(target.to_owned()).href())
+        }
         // `features/restore/src/lib.rs:141` checks `tabs.iter().any(|t| t.id == *id)` on the root tab ID.
         Route::Session { server, session_id } => surviving_tabs
             .iter()

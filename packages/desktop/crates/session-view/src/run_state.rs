@@ -39,8 +39,8 @@ pub enum LiveActivity {
     WaitingScript,
     /// The agent explicitly paused for a background job to finish.
     WaitingBackground,
-    /// The run waits on its foreground subagents: the step's last calls, or those still
-    /// running once the session's own run is over. A `background: true` launch never counts.
+    /// The run waits on its foreground subagents: the step's last calls. A `background: true`
+    /// launch never counts.
     WaitingSubagents { count: usize },
     /// The run waits on the user (a permission or a question).
     WaitingUser(Waiting),
@@ -165,7 +165,7 @@ pub(crate) fn thought_folded_in_group<S: TimelineHost>(s: &S, session: &str, det
     use crate::detail::{Category, Placement, notice_placement};
     use crate::turns::{Block, Entry, Step, all_thoughts, fold_with_flags, step_halted};
     use opencode_kit::model::NoticeKind;
-    if detail.placement(Category::Thinking) != Placement::Grouped || s.session_revert(session).is_some() || s.subagents_awaited(session) > 0 {
+    if detail.placement(Category::Thinking) != Placement::Grouped || s.session_revert(session).is_some() {
         return false;
     }
     let executing = s.is_session_executing(session);
@@ -233,12 +233,6 @@ fn step_activity<S: TimelineHost>(s: &S, session: &str, current: Option<&Assista
     // shows its countdown beside Working.
     if current.and_then(Assistant::retry).is_some() {
         return LiveActivity::Retrying;
-    }
-    // Once the session's own run has ended and only background subagents keep the subtree busy,
-    // its own steps are settled (`TimelineHost::subagents_awaited`).
-    let awaited = s.subagents_awaited(session);
-    if awaited > 0 {
-        return LiveActivity::WaitingSubagents { count: awaited };
     }
     if crate::working::thinking(s, session) {
         return LiveActivity::Thinking;

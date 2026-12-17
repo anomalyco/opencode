@@ -6,7 +6,7 @@ mod inner;
 
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col};
 
-use super::classic::{
+use super::shared::{
     CustomInputSpec, build_custom_input, dock_fade, max_dock_h, options_scroll, press_option,
     set_modality, wrap_body_card,
 };
@@ -114,7 +114,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                             );
                         }
                     })
-                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, true, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, tx))
             },
         );
         // Negative inline margins reach 6 pt from card edges (`question-answer-composer.css:93-105`).
@@ -176,7 +176,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         let btn = custom_mark_face(p, multi, custom_chosen, mark_shown, reduced);
         if live && mark_shown && has_text {
             btn.on_key(|s: &mut S, ev, tx| {
-                if enter(ev, SubmitKey::Enter) != Some(Enter::Submit) {
+                if enter(ev) != Some(Enter::Submit) {
                     return false;
                 }
                 if let Some(f) = asking(s) {
@@ -459,7 +459,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    handle_typed_enter(s, &f, tab, ev, SubmitKey::Enter, tx)
+    handle_typed_enter(s, &f, tab, ev, tx)
 }
 
 fn reveal_option(form_id: &str, tab: usize, i: usize, tx: &mut Tx) {

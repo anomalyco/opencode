@@ -131,7 +131,7 @@ impl Server {
     }
 
     pub(crate) fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
-        let url = format!("{}{path}", self.base);
+        let url = self.endpoint_url(path);
         let fail = |kind| WireError::new(method, path, kind);
         let a = self.agent();
         let sent = match (method, body) {

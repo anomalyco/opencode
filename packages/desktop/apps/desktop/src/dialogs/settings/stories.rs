@@ -2,11 +2,11 @@
 //! the button (it closes the page in the real app), R replays. And a scene per page
 //! (`--scene settings-<page>`), plus settings search and a shortcut being recorded.
 
-use rune::{El, col};
+use rune::{El, Tx, col};
 
 use super::pages::Page;
 use crate::App;
-use crate::layout_state::TabLayout;
+use crate::settings::new_navigation::{NavMode, TabPosition};
 use crate::palette::Pal;
 use crate::stories::{Trigger, replay};
 
@@ -19,19 +19,29 @@ fn view(s: &App, p: &Pal) -> El {
     col().key("settings-story").w(1056.0).h(640.0).fill(p.bg_base).child(crate::settings::page(s, p, (1056.0, 640.0)))
 }
 
-/// Settings › Interface layout over the whole window, at rest in top tabs: S and T switch to
-/// side tabs and back, and each tab flies between the titlebar and the sidebar under the page.
+/// Settings › Layout over the whole window, at rest in top tabs: S, T and L switch to side tabs,
+/// top tabs and the Sidebar, and each tab flies between the titlebar and the sidebar under the page.
 pub const LAYOUT_KEYS: &[Trigger] = &[
     replay(|s, _| {
         crate::open_scene(s);
         s.finish_stream();
-        s.settings.tab_layout = TabLayout::Horizontal;
-        *s.layout = crate::layout_state::Shell::at_rest(TabLayout::Horizontal);
+        s.settings.new_navigation.mode = NavMode::Tabs;
+        s.settings.new_navigation.tab_position = TabPosition::Top;
+        *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
         s.open_settings();
     }),
-    Trigger { key: 's', label: "Side tabs", run: |s, tx| s.set_tab_layout(TabLayout::Vertical, tx) },
-    Trigger { key: 't', label: "Top tabs", run: |s, tx| s.set_tab_layout(TabLayout::Horizontal, tx) },
+    Trigger { key: 's', label: "Side tabs", run: |s, tx| pick_layout(s, NavMode::Tabs, TabPosition::Side, tx) },
+    Trigger { key: 't', label: "Top tabs", run: |s, tx| pick_layout(s, NavMode::Tabs, TabPosition::Top, tx) },
+    Trigger { key: 'l', label: "Sidebar", run: |s, tx| pick_layout(s, NavMode::Sessions, TabPosition::Side, tx) },
 ];
+
+fn pick_layout(s: &mut App, mode: NavMode, tab_position: TabPosition, tx: &mut Tx) {
+    s.change_settings(|x| {
+        x.new_navigation.mode = mode;
+        x.new_navigation.tab_position = tab_position;
+    });
+    s.sync_tab_layout(tx);
+}
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story { path: "Settings/Page", scene: |s| crate::stories::stage(s, view), knobs: &[], keys: KEYS, variants: &[] },

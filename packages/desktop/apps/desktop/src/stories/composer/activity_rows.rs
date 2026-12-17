@@ -135,6 +135,7 @@ fn open(s: &mut App, play: &mut Play<App>) {
             message: "Allow running cargo bench -p scanner?".into(),
             input: Vec::new(),
             can_save: true,
+            automation: None,
             required: true,
         });
         let mut failed = Assistant {

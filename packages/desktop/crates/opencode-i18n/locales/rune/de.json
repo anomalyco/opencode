@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverprozess wurde unerwartet beendet",
   "rune.sidecar.startTimedOut": "Zeitüberschreitung beim Warten auf den Start des Hintergrunddienstes",
   "rune.sidecar.competing": "Eine andere OpenCode-Instanz konkurriert möglicherweise um den lokalen Hintergrunddienst.",
-  "rune.sidecar.retrying": "Start des lokalen Hintergrunddienstes wird erneut versucht (Versuch #{{attempt}}). Eine andere OpenCode-Instanz ersetzt ihn möglicherweise."
+  "rune.sidecar.retrying": "Start des lokalen Hintergrunddienstes wird erneut versucht (Versuch #{{attempt}}). Eine andere OpenCode-Instanz ersetzt ihn möglicherweise.",
+  "rune.settings.shortcuts.recordKeys": "Tasten aufnehmen",
+  "rune.settings.shortcuts.stopRecording": "Aufnahme stoppen"
 }

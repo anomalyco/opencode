@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Tiến trình máy chủ đã bị chấm dứt bất ngờ",
   "rune.sidecar.startTimedOut": "Hết thời gian chờ khởi động dịch vụ nền",
   "rune.sidecar.competing": "Một tiến trình OpenCode khác có thể đang tranh chấp dịch vụ nền cục bộ.",
-  "rune.sidecar.retrying": "Đang thử lại việc khởi động dịch vụ nền cục bộ (lần thử #{{attempt}}). Một tiến trình OpenCode khác có thể đang thay thế dịch vụ này."
+  "rune.sidecar.retrying": "Đang thử lại việc khởi động dịch vụ nền cục bộ (lần thử #{{attempt}}). Một tiến trình OpenCode khác có thể đang thay thế dịch vụ này.",
+  "rune.settings.shortcuts.recordKeys": "Ghi phím",
+  "rune.settings.shortcuts.stopRecording": "Dừng ghi"
 }

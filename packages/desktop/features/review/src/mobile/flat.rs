@@ -85,7 +85,8 @@ fn list_virtual<H: ReviewHost + 'static>(
     let build_sid = id.to_owned();
     let build_notes = notes.clone();
     let build_fn = move |s: &H, flat_idx: usize| -> El {
-        let Some(sr) = s.review().sessions.get(&build_sid) else {
+        let live_base = s.live_server().map(|srv| srv.base.as_str());
+        let Some(sr) = s.review().session_for(&build_sid, live_base) else {
             return el();
         };
         let Some(entry) = build_plan.resolve(flat_idx) else {
@@ -302,11 +303,8 @@ fn unwrapped_diff<H: ReviewHost + 'static>(
     touch: bool,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let doc = s
-        .review()
-        .sessions
-        .get(id)
-        .and_then(|sr| sr.narrow.diff(path));
+    let live_base = s.live_server().map(|srv| srv.base.as_str());
+    let doc = s.review().session_for(id, live_base).and_then(|sr| sr.narrow.diff(path));
     let body = doc.map(|d| {
         let total = row_count(d);
         let shown = unwrapped_row_limit(id, path).min(total);

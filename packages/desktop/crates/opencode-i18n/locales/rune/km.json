@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "ដំណើរការម៉ាស៊ីនមេត្រូវបានបញ្ចប់ដោយមិនបានរំពឹងទុក",
   "rune.sidecar.startTimedOut": "អស់ពេលរង់ចាំសេវាកម្មផ្ទៃខាងក្រោយចាប់ផ្តើម",
   "rune.sidecar.competing": "កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងប្រជែងប្រើសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីន។",
-  "rune.sidecar.retrying": "កំពុងព្យាយាមចាប់ផ្តើមសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីនឡើងវិញ (លើកទី {{attempt}})។ កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងជំនួសវា។"
+  "rune.sidecar.retrying": "កំពុងព្យាយាមចាប់ផ្តើមសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីនឡើងវិញ (លើកទី {{attempt}})។ កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងជំនួសវា។",
+  "rune.settings.shortcuts.recordKeys": "កត់ត្រាគ្រាប់ចុច",
+  "rune.settings.shortcuts.stopRecording": "បញ្ឈប់ការកត់ត្រា"
 }

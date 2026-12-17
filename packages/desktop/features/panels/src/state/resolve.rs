@@ -86,6 +86,18 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
     // `layout.tabs(panelKey)` beside `panelInput(view)` (`session-layout.ts`, `panels.tsx`).
     let session_id = host.panel_session_id()?.to_owned();
     let view_session = host.active_session_id()?.to_owned();
+    Some(resolve_side_region_for(host, session_id, view_session, true))
+}
+
+/// Resolves `session_id`'s strip and entries for `view_session` without touching the foreground
+/// region cache; when `include_launchers` is false, skips launcher enumeration and wide-mode
+/// queries so background lookups do not wake dormant plugins or inspect foreground menu state.
+pub(super) fn resolve_side_region_for(
+    host: &dyn PanelsHost,
+    session_id: String,
+    view_session: String,
+    include_launchers: bool,
+) -> ResolvedRegion {
     // A subagent whose own record a launch hasn't read yet works where its root does.
     let directory = host.session_directory(&view_session).or_else(|| host.session_directory(&session_id)).unwrap_or_default().to_owned();
     let project_id = host
@@ -119,7 +131,9 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
             project_id: &project_id,
             open_ids: &open_ids,
         };
-        launchers.extend(p.launcher_entries(host, &ctx).into_iter().map(|(desc, launch)| (p.plugin, desc, launch)));
+        if include_launchers {
+            launchers.extend(p.launcher_entries(host, &ctx).into_iter().map(|(desc, launch)| (p.plugin, desc, launch)));
+        }
         for tab in p.list(host, &ctx) {
             let key = panel_key(p.plugin, &tab.id);
             if !host.side_tab_on_active_server(&key) {
@@ -197,9 +211,9 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
         .as_deref()
         .and_then(|k| strip.iter().find(|e| e.key == k))
         .map_or(SessionPane::Side, |e| e.pane);
-    let wide = side_wide(host);
+    let wide = include_launchers && side_wide(host);
 
-    Some(ResolvedRegion {
+    ResolvedRegion {
         session_id,
         view_session,
         directory,
@@ -210,5 +224,5 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
         active_pane,
         wide,
         launchers,
-    })
+    }
 }

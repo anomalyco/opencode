@@ -18,29 +18,22 @@ const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
-const SHARED: [(&str, &str, &str); 33] = [
+const SHARED: [(&str, &str, &str); 26] = [
     ("showAgentPicker", "general", "showCustomAgents"),
     ("modelRoles", "general", "modelRoles"),
-    ("tabGroups", "general", "tabGroups"),
     ("foldUserMessages", "general", "foldUserMessages"),
-    ("questionComposer", "general", "questionComposer"),
     ("transcriptMedia", "general", "transcriptMedia"),
     ("modelPresets", "general", "modelPresets"),
     ("sharedSidePanel", "general", "sharedSidePanel"),
-    ("sidebarOrganize", "general", "sidebarOrganize"),
     ("mobileTitlebarPosition", "general", "mobileTitlebarPosition"),
     ("mobileDiffWrap", "general", "mobileDiffWrap"),
     ("followUpBehavior", "general", "followUpBehavior"),
-    ("questionSubmitKey", "general", "questionSubmitKey"),
     ("timelineDetail", "general", "timelineDetail"),
     ("timelineWidth", "general", "timelineWidth"),
     ("backgroundActivity", "general", "backgroundActivity"),
     ("showTurnDiffs", "general", "showTurnDiffs"),
     ("wrapCodeBlocks", "general", "wrapCodeBlocks"),
-    ("tabLayout", "appearance", "tabLayout"),
-    ("navigation", "appearance", "navigation"),
     ("newNavigation", "", "navigation"),
-    ("tabGrouping", "appearance", "tabGrouping"),
     ("reduceMotion", "appearance", "reduceMotion"),
     ("uiFont", "appearance", "sans"),
     ("codeFont", "appearance", "mono"),
@@ -61,12 +54,12 @@ pub fn load() -> Settings {
     let v3 = storage::read_json(GLOBAL, V3).filter(Value::is_object);
     let language = storage::read_json(GLOBAL, LANGUAGE);
     let before_split = rune.as_ref().is_some_and(|r| r.get("showAgentPicker").is_some());
-    // Earlier builds wrote `new_navigation`'s object into `appearance.navigation`; recover and rewrite once.
-    let corrupted_nav = v3
-        .as_ref()
-        .and_then(|v| v.get("appearance"))
-        .and_then(|a| a.get("navigation"))
-        .is_some_and(Value::is_object);
+    // Earlier builds wrote `new_navigation`'s object into `appearance.navigation`; recover it into
+    // `navigation` once when no navigation object exists there yet.
+    let corrupted_nav = v3.as_ref().is_some_and(|v| {
+        v.get("navigation").is_none_or(|n| !n.is_object())
+            && v.get("appearance").and_then(|a| a.get("navigation")).is_some_and(Value::is_object)
+    });
     let flat = match (before_split, rune, v3) {
         (true, Some(rune), _) => rune,
         (_, rune, v3) => flat(rune.unwrap_or_else(|| json!({})), v3.as_ref(), language.as_ref()),
@@ -84,6 +77,29 @@ pub fn save(settings: &Settings) {
     let mut rune = all.as_object().cloned().unwrap_or_default();
     storage::update_json(GLOBAL, V3, |v3| {
         for (flat, section, key) in SHARED {
+            if flat == "newNavigation" {
+                let _ = take(&mut rune, flat);
+                // Preserve the stored navigation object byte-for-byte when nothing in it changed
+                // (unrelated preference saves, including implied channel-default opt-in) and merge
+                // unknown/legacy keys when it did.
+                let stored = v3.get("navigation").filter(|v| v.is_object());
+                let existing = stored.or_else(|| {
+                    v3.get("appearance").and_then(|a| a.get("navigation")).filter(|v| v.is_object())
+                });
+                let unchanged = match (stored, existing) {
+                    (Some(stored), Some(_)) => {
+                        crate::new_navigation::NavigationSettings::from_json(stored) == settings.new_navigation
+                    }
+                    (None, None) => settings.new_navigation == crate::new_navigation::NavigationSettings::default(),
+                    _ => false,
+                };
+                if unchanged {
+                    continue;
+                }
+                let next = settings.new_navigation.merge_json(existing.and_then(Value::as_object));
+                v3.insert(key.to_owned(), next);
+                continue;
+            }
             let value = take(&mut rune, flat);
             let Some(value) = value.map(|v| shared_value(flat, v)) else { continue };
             let target = if section.is_empty() { &mut *v3 } else { object(v3, section) };
@@ -115,29 +131,69 @@ fn flat(mut rune: Value, v3: Option<&Value>, language: Option<&Value>) -> Value 
                 }
                 // Desktop's "" is its default font: the flat form's default is no name.
                 None if matches!(flat, "uiFont" | "codeFont") && value.as_str() == Some("") => {}
-                // Recover a `NavigationSettings` object an earlier build misplaced in `appearance.navigation`.
-                None if flat == "navigation" && value.is_object() => {
-                    map.insert("newNavigation".to_owned(), value.clone());
-                }
-                None if flat == "newNavigation" => {
-                    let active_or_seeded = |v: &Value| {
-                        v["enabled"].as_bool() == Some(true) || v["seeded"].as_bool() == Some(true)
-                    };
-                    let keep_recovered = map.get("newNavigation").is_some_and(|r| active_or_seeded(r) && !active_or_seeded(value));
-                    if value.is_object() && !keep_recovered {
-                        map.insert(flat.to_owned(), value.clone());
-                    }
-                }
+                None if flat == "newNavigation" && !value.is_object() => {}
                 None => {
                     map.insert(flat.to_owned(), value.clone());
                 }
             }
         }
     }
+    // Only derive navigation when no stored navigation object exists. Existing production or
+    // legacy experiment objects stay intact in storage (legacy `enabled: false` included), so
+    // unrelated saves and toggles never overwrite saved choices.
+    if map.get("newNavigation").and_then(Value::as_object).is_none()
+        && let Some(v3) = v3
+    {
+        let recovered = v3
+            .get("appearance")
+            .and_then(|a| a.get("navigation"))
+            .filter(|v| v.is_object());
+        let nav = recovered.cloned().or_else(|| legacy_navigation(v3));
+        if let Some(nav) = nav {
+            map.insert("newNavigation".to_owned(), nav);
+        }
+    }
     if let Some(locale) = language.and_then(|l| l["locale"].as_str()) {
         map.insert("language".to_owned(), json!(locale));
     }
     rune
+}
+
+/// Derives `navigation` from pre-#71934 `appearance.tabLayout` / `general.sidebarOrganize`
+/// when `navigation` is absent, non-object, or still carries `enabled: false` (matching
+/// `v2.5.1`'s `shell/navigation/seed.ts`).
+fn legacy_navigation(v3: &Value) -> Option<Value> {
+    // v2.5.1 reads an absent `tabLayout` as its default, `horizontal`.
+    let tab_layout = v3.get("appearance").and_then(|a| a.get("tabLayout")).and_then(Value::as_str).or(Some("horizontal"));
+    let proto_nav = v3.get("appearance").and_then(|a| a.get("navigation")).and_then(Value::as_str);
+    let organize = v3.get("general").and_then(|g| g.get("sidebarOrganize")).and_then(Value::as_str);
+    match organize {
+        Some("consolidated") if proto_nav == Some("tabs") => Some(json!({
+            "mode": "tabs",
+            "tabPosition": if tab_layout == Some("horizontal") { "top" } else { "side" },
+        })),
+        Some("consolidated") => Some(json!({ "mode": "sessions" })),
+        _ => match tab_layout {
+            Some("horizontal") => Some(json!({ "mode": "tabs", "tabPosition": "top" })),
+            Some("inbox") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "status",
+                "rowDetails": "detailed",
+                "rowActions": ["archive"],
+            })),
+            _ if organize == Some("recent") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "none",
+                "rowActions": [],
+            })),
+            _ if organize == Some("customize") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "project",
+            })),
+            Some("vertical") => Some(json!({ "mode": "tabs", "tabPosition": "side" })),
+            _ => None,
+        },
+    }
 }
 
 /// A flat key's value, taken out of `rune` (`a.b` reaches into `a`).

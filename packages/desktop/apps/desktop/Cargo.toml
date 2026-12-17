@@ -65,7 +65,6 @@ opencode-feature-session-menu = { path = "../../features/session-menu" }
 opencode-feature-settings = { path = "../../features/settings" }
 opencode-feature-subagents = { path = "../../features/subagents" }
 opencode-feature-switcher = { path = "../../features/switcher" }
-opencode-feature-tab-groups = { path = "../../features/tab-groups" }
 opencode-feature-terminal-surface = { path = "../../features/terminal-surface" }
 opencode-feature-timeline-extras = { path = "../../features/timeline-extras" }
 opencode-feature-tips = { path = "../../features/tips" }
@@ -88,7 +87,7 @@ rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
 # wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
 rune-register.workspace = true
-rune.workspace = true
+rune = { workspace = true, features = ["split"] }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 rune-perf-monitor = { workspace = true, optional = true }
 rune-theme-opencode.workspace = true
@@ -146,7 +145,7 @@ ureq-web = { path = "../../crates/ureq-web" }
 rqrr = { version = "0.11", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["EventTarget", "HtmlAudioElement", "HtmlMediaElement", "Performance", "Window"] }
+web-sys = { version = "0.3", features = ["EventTarget", "HtmlAudioElement", "HtmlMediaElement", "Performance", "Storage", "Window"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }

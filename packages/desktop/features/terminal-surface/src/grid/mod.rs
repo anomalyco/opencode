@@ -306,6 +306,8 @@ fn prepare_viewport(
         tab_id: tab.id.clone(),
         cell_w: layout.cell_w,
         cell_h: layout.cell_h,
+        cw_px: layout.cw_px,
+        ch_px: layout.ch_px,
         cols_cap: snap.cols.max(1),
         rows_cap: snap.rows.max(1),
         reports: snap.mouse_tracking,

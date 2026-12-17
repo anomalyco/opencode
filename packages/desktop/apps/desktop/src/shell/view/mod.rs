@@ -26,7 +26,6 @@ pub(crate) mod home;
 pub(crate) mod location;
 pub(crate) mod location_card;
 pub(crate) mod move_recovery;
-pub(crate) mod inbox;
 mod narrow;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
@@ -128,13 +127,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.set_render_tier(cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
-    if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
-        term.a11y_active.set(a11y_active);
-    }
+    crate::terminal::split::set_a11y_active(s, a11y_active);
     let full_screen = cx.is_full_screen();
-    if let Some(files) = s.kernel.slots.try_untracked(&crate::files::FILES) {
-        files.observe_window_full_screen(full_screen);
-    }
+    if let Some(m) = crate::files::split::ready_module(s) { (m.observe_window_full_screen)(s, full_screen); }
     let text_scale = sanitize_system_text_scale(cx.system_text_scale());
     SYSTEM_TEXT_SCALE.with(|slot| slot.set(text_scale));
     let zoom = effective_zoom(*s.zoom, text_scale);
@@ -234,7 +229,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     cx.mark_texts(crate::quote::marks(s));
     crate::icons::prepare(s, cx);
     crate::diagram::prepare(s);
-    crate::files::link_tip::prepare(s);
+    crate::files::split::prepare_link_tip(s);
     cx.reduced_motion(reduced);
     let mut inner = match *s.fixture_run.stage {
         Some(st) => {
@@ -268,7 +263,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             if !matches!(ev.key, rune::Key::Modifier { .. }) && !crate::keymap::Bind::TabClose.matches_tx(ev, tx) {
                 changed |= crate::panels::disarm_close_guard(s);
             }
-            s.inbox_focus.note_key(ev);
             crate::shell::navigation::note_key_preview(s, ev, tx);
             if !changed { tx.live_only(); }
             false
@@ -277,7 +271,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
                 | crate::key_sequence::disarm_leader(s, tx);
-            s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
@@ -309,7 +302,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 s.clear_hover_prefetch(tx);
                 crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
-                crate::tabs::sections::window_left(s, tx);
                 if s.kernel.slots.untracked(&crate::panels::SIDE).width_holds.iter().any(|h| !matches!(h, crate::panels::state::StripWidthHold::Released)) {
                     crate::panels::release_strip_width_holds(s);
                 }

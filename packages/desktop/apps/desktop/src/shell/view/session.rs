@@ -1,4 +1,4 @@
-mod host;
+pub(crate) mod host;
 pub(crate) mod pose;
 pub(crate) mod stamps;
 
@@ -133,9 +133,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let shown_extras = displayed.map(|shown| {
         (
             {
-                // A landed link check redraws its reply; a landed media check shows or drops a clip's tile.
-                let files = s.kernel.slots.untracked(&crate::files::FILES);
-                (files.reply_version(shown), files.reply_media_version(shown), crate::session::media::version(s, shown))
+                let (rv, rmv) = crate::files::split::ready_module(s).map_or((0, 0), |m| { let (a, b) = (m.reply_versions)(s, shown); (a.wrapping_add(1), b.wrapping_add(1)) });
+                (rv, rmv, crate::session::media::version(s, shown))
             },
             session_view::TimelineHost::script_file_version(s, shown),
             running_shells_stamp(s, shown),
@@ -144,6 +143,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
             s.session_executing(shown),
             session_view::TimelineHost::full_codemode(s, shown),
+            session_view::TimelineHost::mcp_apps_enabled(s, shown),
+            session_view::TimelineHost::mcp_apps_stamp(s, shown),
             fork_origin_stamp(s, shown),
         )
     });
@@ -221,7 +222,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         let native_pills_inputs = (
             (id, palette_key, locale_id, hover_none, settled_software, device_scale),
             (s.narrow(), s.layout.narrow.sm()),
-            (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage, crate::surfaces::automations::pill::stamp(s, id)),
+            (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
             (
                 rune::Tracked::id(&s.transcripts),
                 s.own_transcript_summary_version(id),
@@ -532,20 +533,17 @@ fn pills_region(
     if count > 0 { (count, vec![region_el], rev) } else { (0, Vec::new(), 0) }
 }
 
-/// The pills over the composer: the subagent capsule, then the session's automations still to
-/// run, then the todo pill.
+/// The pills over the composer: the subagent capsule, then the todo pill.
 fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     // Background activity's Hidden takes the running work's capsule away (`activity-chips.tsx`).
-    // The automations pill stays: it is the only sign that something will still wake the session.
     let capsule = (s.settings.background_activity != crate::settings::BackgroundActivity::Off).then(|| crate::subagents::capsule(s, p, id)).flatten();
     // The timeline's edge rises over their row first, so a pill fades in only once nothing is
     // under it, and goes at once so the edge can come back down (t1129).
     let enter = |pill: El| pill.transition(rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())).enter_delay(PILL_WAIT);
-    let automations = crate::surfaces::automations::pill::pill(s, p, id).map(|a| a.ml(if capsule.is_some() { crate::jump::GAP } else { 0.0 }));
-    let gap = if capsule.is_some() || automations.is_some() { crate::jump::GAP } else { 0.0 };
+    let gap = if capsule.is_some() { crate::jump::GAP } else { 0.0 };
     let todo = crate::todos::pill(s, p, id).map(|t| t.ml(gap));
     let plugin_pills = crate::plugin_host::pill_views(s, p, id);
-    let own_count = usize::from(capsule.is_some()) + usize::from(automations.is_some()) + usize::from(todo.is_some());
+    let own_count = usize::from(capsule.is_some()) + usize::from(todo.is_some());
     let total = own_count + plugin_pills.len();
     if total == 0 {
         return Vec::new();
@@ -553,9 +551,6 @@ fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     let mut out = Vec::with_capacity(total);
     if let Some(c) = capsule {
         out.push(enter(c));
-    }
-    if let Some(a) = automations {
-        out.push(enter(a));
     }
     if let Some(t) = todo {
         out.push(enter(t));

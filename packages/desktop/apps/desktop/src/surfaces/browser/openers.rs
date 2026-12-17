@@ -348,6 +348,7 @@ impl App {
     /// (`⇧⌘T`) history (used on permanent session deletion and cross-window tab tear-out so
     /// CEF renderer processes never leak and strips stay clean even for subagent keys).
     pub fn close_browser_tabs_for_session(&mut self, server: &ServerKey, sid: &str) {
+        crate::surfaces::mcp_apps::forget_session_on(self, server, sid);
         if self.workspace_panes.browser.session_tabs.is_empty() {
             return;
         }

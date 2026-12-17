@@ -16,7 +16,7 @@ use super::{
     side_stored_open,
 };
 
-pub use close::{close_side_tab, reopen_closed_side_tab};
+pub use close::{close_side_tab, close_side_tab_for_session, reopen_closed_side_tab};
 pub use place::{open_side_tab, open_side_tab_for_session, show_side_tab};
 
 /// Begins a background open (`BackgroundOpen::Active`) and snapshots current keyboard focus.
@@ -327,7 +327,6 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
             if returning { side.focus.blur(); }
         }
         if returning { host.blur_panel_fields(); }
-        tx.request_cold_trim();
         animate_if_panes_moved(host, was, tx);
         host.on_side_visibility_changed(tx);
         return;

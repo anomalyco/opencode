@@ -40,7 +40,11 @@ fn pending_requests_stamp(s: &App) -> u64 {
     if pending.is_empty() && requests.is_empty() {
         return 0;
     }
-    let perm_sent = s.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+    let perm_sent = s
+        .kernel
+        .slots
+        .untracked(&crate::permission::PERMISSION_SENT)
+        .for_server(s.checkout.active_untracked());
     let mut h = DefaultHasher::new();
     (
         1u8,
@@ -376,8 +380,6 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
             s.kernel.slots.cell_id(&crate::permission::PERMISSION_SENT),
             s.kernel.slots.version(&crate::permission::PERMISSION_SENT),
             pending_stamp,
-            s.settings.question_composer(),
-            s.settings.question_submit,
             std::mem::discriminant(&s.settings.follow_up),
         ),
         (

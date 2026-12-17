@@ -509,6 +509,20 @@ impl Server {
         self.call("PATCH", &format!("/api/credential/{}", encode_component(credential)), Some(json!({ "label": label }))).map(|_| ())
     }
 
+    pub fn mcp_app_resource(&self, server: &str, dir: Option<&str>, session_id: &str, uri: &str) -> Result<Value, String> {
+        let path = format!("/api/experimental/mcp/{}/app/resource{}", encode_component(server), location_query(dir));
+        let body = json!({"sessionID": session_id, "uri": uri});
+        // Only the app's own document bypasses interactive resource permissions.
+        let timeout = if uri.starts_with("ui://") { 30 } else { 1800 };
+        self.call_within("POST", &path, Some(body), Duration::from_secs(timeout)).map(|mut v| v["data"].take())
+    }
+
+    pub fn mcp_app_call(&self, server: &str, dir: Option<&str>, session_id: &str, name: &str, arguments: Value) -> Result<Value, String> {
+        let path = format!("/api/experimental/mcp/{}/app/call{}", encode_component(server), location_query(dir));
+        let body = json!({"sessionID": session_id, "name": name, "arguments": arguments});
+        self.call_within("POST", &path, Some(body), Duration::from_secs(1800)).map(|mut v| v["data"].take())
+    }
+
     pub fn mcp_servers(&self, dir: Option<&str>) -> Result<Vec<McpServer>, String> {
         self.call("GET", &format!("/api/mcp{}", location_query(dir)), None).map(|v| parse_mcp(&v))
     }

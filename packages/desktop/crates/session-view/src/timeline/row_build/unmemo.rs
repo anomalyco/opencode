@@ -249,7 +249,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
             build_planned: &|plan, range, live| {
                 spec.wrap(
                     s,
-                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade)
+                    turns::planned_group(s, p, &t.session, &spec.key, plan, &t.messages, range, live, fade)
                         .pt(pt),
                 )
             },

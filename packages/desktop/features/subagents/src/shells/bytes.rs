@@ -35,10 +35,14 @@ impl Shells {
             .heap_bytes()
             .saturating_add(self.running.capacity().saturating_mul(size_of::<Shell>()))
             .saturating_add(self.running.iter().fold(0usize, |a, sh| a.saturating_add(shell_bytes(sh))))
-            .saturating_add(self.listed.capacity().saturating_mul(size_of::<String>() + 1))
-            .saturating_add(self.listed.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+            .saturating_add(vec_strings_bytes(&self.running_scopes))
+            .saturating_add(self.listed.capacity().saturating_mul(size_of::<(String, String)>() + 1))
+            .saturating_add(self.listed.iter().fold(0usize, |a, (s, d)| a.saturating_add(s.capacity()).saturating_add(d.capacity())))
+            .saturating_add(self.activity.panel_scope.capacity())
             .saturating_add(self.activity.stopping.len().saturating_mul(size_of::<(String, u64)>()))
             .saturating_add(self.activity.stopping.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.activity.stopping_entries.len().saturating_mul(size_of::<(u64, (String, String))>()))
+            .saturating_add(self.activity.stopping_entries.values().fold(0usize, |a, (s, k)| a.saturating_add(s.capacity()).saturating_add(k.capacity())))
             .saturating_add(self.activity.armed.as_ref().map_or(0, |(k, _)| k.capacity()))
             .saturating_add(vec_strings_bytes(&self.work.subagents))
             .saturating_add(vec_strings_bytes(&self.work.jobs))
@@ -46,8 +50,14 @@ impl Shells {
             .saturating_add(self.timers.capacity().saturating_mul(size_of::<(i64, Due)>()));
 
         for (_, due) in &self.timers {
-            if let Due::FollowWait { id, .. } = due {
-                total = total.saturating_add(id.capacity());
+            match due {
+                Due::TailWait { scope, .. } => {
+                    total = total.saturating_add(scope.capacity());
+                }
+                Due::FollowWait { scope, id, .. } => {
+                    total = total.saturating_add(scope.capacity()).saturating_add(id.capacity());
+                }
+                Due::Machine { .. } => {}
             }
         }
 
@@ -98,7 +108,9 @@ impl Shells {
         if let Ok(synced) = self.follow_synced.try_borrow()
             && let Some(s) = synced.as_ref()
         {
-            total = total.saturating_add(s.shown.capacity().saturating_mul(size_of::<(String, String, bool)>()));
+            total = total
+                .saturating_add(s.scope.capacity())
+                .saturating_add(s.shown.capacity().saturating_mul(size_of::<(String, String, bool)>()));
             for (id, dir, _) in &s.shown {
                 total = total.saturating_add(id.capacity()).saturating_add(dir.capacity());
             }

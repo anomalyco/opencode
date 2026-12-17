@@ -1,4 +1,4 @@
-//! The connection in a browser. Requests are `credentials: 'omit'` `fetch`es (through `ureq_web`)
+//! The connection in a browser. Requests are `credentials: 'same-origin'` `fetch`es (through `ureq_web`)
 //! on `rune_core::task` fibers (plus settled prefetch adoption). The event stream is a streamed
 //! `fetch`, read asynchronously, so a quiet stream costs the page nothing. A page may call a
 //! server only when the server's CORS rules allow its origin (a local page on `http://localhost:*`
@@ -52,7 +52,7 @@ impl Server {
     pub fn start_gets(&self, paths: &[&str]) {
         let auth = self.auth.as_deref().map(|a| ("Authorization", a));
         for path in paths {
-            ureq_web::start_get(&format!("{}{path}", self.base), auth.as_slice());
+            ureq_web::start_get(&self.endpoint_url(path), auth.as_slice());
         }
     }
 
@@ -60,7 +60,7 @@ impl Server {
     /// at once, outside task work too (`ureq_web::started_in`).
     pub fn gets_in(&self, paths: &[&str]) -> bool {
         let auth = self.auth.as_deref().map(|a| ("Authorization", a));
-        let urls: Vec<String> = paths.iter().map(|path| format!("{}{path}", self.base)).collect();
+        let urls: Vec<String> = paths.iter().map(|path| self.endpoint_url(path)).collect();
         ureq_web::started_in(&urls, auth.as_slice())
     }
 
@@ -291,7 +291,7 @@ async fn events_inner(
     let connect_ms = CONNECT_TIMEOUT.as_millis() as u64;
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
-    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     init.set_signal(Some(&guard.abort().signal()));
     init.set_cache(web_sys::RequestCache::NoStore);
     init.set_redirect(web_sys::RequestRedirect::Manual);
@@ -301,7 +301,7 @@ async fn events_inner(
         headers.set("Authorization", a).ok();
     }
     init.set_headers(&headers);
-    let request = web_sys::Request::new_with_str_and_init(&format!("{}/api/event", server.base), &init).map_err(|_| page("bad request"))?;
+    let request = web_sys::Request::new_with_str_and_init(&server.endpoint_url("/api/event"), &init).map_err(|_| page("bad request"))?;
     let Some(remaining) = handshake_remaining(handshake_started, connect_ms) else {
         return Err(down(WireKind::TimedOut));
     };
@@ -613,12 +613,12 @@ async fn fetch_info_once(server: &Server, timeout: Duration) -> InfoAttempt {
     }
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
-    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     init.set_signal(Some(&abort.signal()));
     init.set_cache(web_sys::RequestCache::NoStore);
     init.set_redirect(web_sys::RequestRedirect::Manual);
     init.set_headers(&headers);
-    let url = format!("{}/api/info", server.base.trim_end_matches('/'));
+    let url = server.endpoint_url("/api/info");
     let Ok(request) = web_sys::Request::new_with_str_and_init(&url, &init) else { return unreach() };
     let resp = match with_idle(window.fetch_with_request(&request), timeout, &abort).await {
         Ok(v) => v,

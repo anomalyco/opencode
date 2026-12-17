@@ -108,10 +108,7 @@ fn resolve_fold_scan<S: TimelineHost>(
     } else {
         crate::fold::default_viewport()
     };
-    Fold {
-        viewport,
-        past: fold.past,
-    }
+    Fold { viewport }
 }
 
 fn resolve_fold<S: TimelineHost>(s: &S, session: &str, fold: Fold, src: &str) -> Fold {

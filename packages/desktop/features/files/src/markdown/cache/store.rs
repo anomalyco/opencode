@@ -73,11 +73,12 @@ impl CachedDoc {
         let raw_id = NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
         let slot_id = NonZeroU64::new(raw_id).unwrap_or(NonZeroU64::MIN);
         let slot = match plan {
-            DocPlan::Eager { headings, images } => PreparedDoc::Eager(EagerSlot {
+            DocPlan::Eager { headings, images, math } => PreparedDoc::Eager(EagerSlot {
                 slot_id,
                 properties,
                 headings,
                 images,
+                math,
             }),
             DocPlan::Virtual(doc) => PreparedDoc::Virtual(VirtualSlot {
                 slot_id,
@@ -300,6 +301,31 @@ fn with_cache_mut(f: impl FnOnce(&mut MdVirtualCache)) {
         .ok();
 }
 
+/// Returns the cached `has_math` flag for `(sid, path)` when `(keys_rev, doc_rev, raw_len)`
+/// matches a retained plan, without allocating or mutating LRU recency.
+pub(in crate::markdown) fn peek_math(
+    sid: &str,
+    path: &str,
+    keys_rev: u64,
+    doc_rev: u64,
+    raw_len: usize,
+) -> Option<bool> {
+    MD_VIRTUAL_CACHE
+        .try_with(|cell| {
+            let cache = cell.try_borrow().ok()?;
+            cache
+                .map
+                .iter()
+                .find(|((s, p), _)| s == sid && p == path)
+                .filter(|(_, e)| {
+                    e.keys_rev == keys_rev && e.doc_rev == doc_rev && e.raw_len == raw_len
+                })
+                .map(|(_, e)| e.slot.has_math())
+        })
+        .ok()
+        .flatten()
+}
+
 /// Resolves or builds the [`PreparedDoc`] for `(sid, path)` at `(keys_rev, doc_rev, raw_text.len())`,
 /// caching both `Virtual` and `Eager`/failed-verification plans so steady frames never re-run
 /// `frontmatter::split`, `parse_cached`, or `try_build_virtual`.
@@ -358,7 +384,7 @@ pub(crate) fn install_prebuilt_plan(
 ) {
     let properties = prebuilt.properties.map(Rc::<[Property]>::from);
     let plan = match prebuilt.plan {
-        RawDocPlan::Eager { headings, images } => DocPlan::Eager { headings: Rc::from(headings), images },
+        RawDocPlan::Eager { headings, images, math } => DocPlan::Eager { headings: Rc::from(headings), images, math },
         RawDocPlan::Virtual(mut vdoc) => {
             vdoc.pane_tag = pane_tag(sid, path);
             vdoc.keys_rev = keys_rev;

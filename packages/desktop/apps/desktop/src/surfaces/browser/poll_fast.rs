@@ -112,6 +112,7 @@ pub(crate) struct BrowserVersionStamp {
     cookies_counted: (Option<usize>, Option<usize>),
     github_pr_gen: u64,
     embeds: (u64, u64),
+    prompts: (u64, u64),
     flags: u8,
 }
 
@@ -370,6 +371,11 @@ pub(crate) fn browser_version_stamp(app: &App, github_pr_gen: u64, browser_edito
         cookies_counted: browser.cookies.counted(),
         github_pr_gen,
         embeds: slot(app, &crate::plugin_host::native::embeds::EMBEDS),
+        prompts: app
+            .kernel
+            .slots
+            .try_tracked(&super::prompts::BROWSER_PROMPTS)
+            .map_or((0, 0), cell),
         flags,
     }
 }
@@ -431,6 +437,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
     if app.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some()
         || !app.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty()
         || !crate::surfaces::files::pdf::is_empty(app)
+        || !crate::surfaces::mcp_apps::is_empty(app)
     {
         return false;
     }
@@ -527,6 +534,10 @@ fn is_live_tabs_poll_quiet(
     if prompts_need_tick {
         return false;
     }
+    let (viewports_need_sync, viewport_wake) = host.drawn_viewport_poll_or_wake(now);
+    if viewports_need_sync {
+        return false;
+    }
     let residency_wake = if (connected && host.engine_tab_hibernation()) || host.has_retained_hidden_surfaces() {
         let stamp = residency_wake_stamp(app, connected);
         match b.visibility.cache.residency_wake.get() {
@@ -536,6 +547,14 @@ fn is_live_tabs_poll_quiet(
     } else {
         None
     };
-    let earliest = [prompts_wake, filter_wake, residency_wake].into_iter().flatten().min();
+    let earliest = [prompts_wake, filter_wake, residency_wake, viewport_wake].into_iter().flatten().min();
     b.visibility.poll_wake.get().is_settled(now_clock, earliest)
+}
+
+/// Reconciles visible browser tab viewports whose quiet `drawn_rect_into` has rested under
+/// `Feedback::Quiet`, without bumping `Tracked` while idle or mid-spring.
+pub(super) fn reconcile_drawn_viewports(app: &mut App, now: Instant) {
+    if Tracked::untracked(&app.workspace_panes.browser).host.drawn_viewport_poll_or_wake(now).0 {
+        let _ = app.workspace_panes.browser.host.reconcile_drawn_viewports(now);
+    }
 }

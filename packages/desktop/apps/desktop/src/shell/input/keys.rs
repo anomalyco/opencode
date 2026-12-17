@@ -14,7 +14,6 @@ pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    s.inbox_focus.note_key(ev);
     // A key chord in progress, or one this key starts, takes the key before anything else
     // (`createAppKeymap` reads keys on the document, in the capture phase).
     if crate::key_sequence::window_key(s, ev, tx) {
@@ -63,7 +62,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// `Alt+Up/Down`, `Alt+Home`, `Mod+Alt+Left/Right`) win while caret/selection keys
 /// (`Shift+Arrow*`, `Arrow*`, `Home`/`End`, `PageUp`/`PageDown`, `Cmd/Ctrl+A/C`) reach Rune.
 pub(crate) fn timeline_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if tx.focused() != Some("timeline") || !is_caret_key(ev) {
+    if tx.focused() != Some("timeline") || !is_caret_key(ev, tx) {
         return false;
     }
     let perf_spans = crate::shell::perf::active_span_handle(s);
@@ -82,7 +81,7 @@ pub(crate) fn timeline_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     )
 }
 
-fn is_caret_key(ev: &KeyEvent) -> bool {
+fn is_caret_key(ev: &KeyEvent, tx: &Tx) -> bool {
     matches!(
         &ev.key,
         Key::Left
@@ -94,7 +93,8 @@ fn is_caret_key(ev: &KeyEvent) -> bool {
             | Key::PageUp
             | Key::PageDown
             | Key::Command('a' | 'c')
-    ) || matches!(ev.control_binding(), Some('a' | 'b' | 'e' | 'f' | 'p' | 'n'))
+    ) || (!tx.key_modifier_state().hyper() && !tx.key_modifier_state().xkb_meta() && ev.edit_command_on(tx.key_platform()) == Some('c'))
+        || matches!(ev.control_binding(), Some('a' | 'b' | 'e' | 'f' | 'p' | 'n'))
 }
 
 /// A popover can leave focus in an editor and decline a shortcut. That does

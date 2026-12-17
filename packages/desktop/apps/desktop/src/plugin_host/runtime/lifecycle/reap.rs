@@ -1,8 +1,8 @@
 //! Plugin surface reaping, transient UI cleanup, card-reload adoption, and dynamic `Tier::Package`
 //! plugin removal.
 
+use opencode_plugin_runtime::machines::LiveVm;
 use rune::Tx;
-use rune_psychoscript::Script;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::{dormant, poll_state, precompile};
@@ -86,14 +86,16 @@ pub(in crate::plugin_host::runtime) fn adopt_card_reload(
         half.made.borrow_mut().take();
         return;
     };
-    let vm = app.plugins.list[i].script().and_then(Script::vm_id);
+    let vm = app.plugins.list[i].script().and_then(LiveVm::vm_id);
     if !half.adopt(vm) {
+        services::composer_state::refresh_composer_text_observers(app);
         return;
     }
     finish_adopted(app, i, vm, tx.as_deref_mut());
     bump();
     rune::Tracked::touch(&app.plugins);
     crate::plugin_host::contrib::sync(app);
+    services::composer_state::refresh_composer_text_observers(app);
     if let Some(tx) = tx {
         tx.instant();
     }
@@ -130,6 +132,7 @@ pub(in crate::plugin_host::runtime) fn remove_package_plugin(app: &mut App, id: 
     crate::plugin_host::contrib::bump();
     bump();
     poll_state::mark_dirty(app);
+    services::composer_state::refresh_composer_text_observers(app);
     rune::Tracked::touch(&app.plugins);
     true
 }

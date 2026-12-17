@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "A szerverfolyamat váratlanul leállt",
   "rune.sidecar.startTimedOut": "Időtúllépés a háttérszolgáltatás indítására való várakozás közben",
   "rune.sidecar.competing": "Egy másik OpenCode-példány is versenghet a helyi háttérszolgáltatásért.",
-  "rune.sidecar.retrying": "A helyi háttérszolgáltatás indításának újrapróbálása ({{attempt}}. próbálkozás). Előfordulhat, hogy egy másik OpenCode-példány lecseréli."
+  "rune.sidecar.retrying": "A helyi háttérszolgáltatás indításának újrapróbálása ({{attempt}}. próbálkozás). Előfordulhat, hogy egy másik OpenCode-példány lecseréli.",
+  "rune.settings.shortcuts.recordKeys": "Billentyűk rögzítése",
+  "rune.settings.shortcuts.stopRecording": "Rögzítés leállítása"
 }

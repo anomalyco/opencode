@@ -1,5 +1,6 @@
 //! Desktop host adapter for `opencode-feature-panels` (`features/panels`).
 
+mod dispatch;
 mod fast_keys;
 mod focus;
 mod root_cache;
@@ -88,20 +89,22 @@ impl PanelsHost for App {
         fn command_chord(&self, id: &str) -> Option<Chord> = command_chord;
         fn command_strokes(&self, id: &str) -> Vec<Chord> = command_strokes;
     );
-    crate::kernel::forward_self_to!(crate::plugin_host::panels =>
+    crate::kernel::forward_self_to!(dispatch =>
         fn panel_providers(&self) -> Vec<PanelRegistration> = providers;
         fn panel_list(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> = list;
         fn panel_render(&self, p: &Pal, ctx: &PanelViewCtx<'_>) -> El = render;
         fn panel_is_wide(&self, plugin: &str) -> bool = wide;
         fn panel_launchers(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> = launchers;
-        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
-        fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
         fn panel_closed(&mut self, plugin: &str, session: &str, tab: &str, tx: &mut Tx) = closed;
         fn panel_closed_info(&self, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo = closed_info;
         fn panel_restore(&mut self, plugin: &str, session: &str, tab: &str, data: Option<&str>, tx: &mut Tx) -> bool = restore;
+        fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
+    );
+    crate::kernel::forward_self_to!(crate::plugin_host::panels =>
+        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
+        fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
         fn panel_tab_lead(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<El> = tab_lead;
         fn panel_tab_lead_stamp(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<u64> = tab_lead_stamp;
-        fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
     );
     crate::kernel::forward_self_to!(crate::plugin_host::native =>
         fn handle_panel_ime(&mut self, ime: &Ime) -> bool = on_ime;
@@ -233,10 +236,11 @@ impl PanelsHost for App {
                     self.kernel.slots.version(&SIDE),
                 )
             {
-                return sv;
+                return sv ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29);
             }
         }
         crate::plugin_host::surfaces_version(self)
+            ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29)
     }
 
     fn plugin_tooltip_version(&self) -> u64 {
@@ -251,6 +255,9 @@ impl PanelsHost for App {
     }
 
     fn ensure_panel_plugin(&mut self, plugin: &str) {
+        if plugin == crate::surfaces::mcp_apps::PLUGIN {
+            return;
+        }
         crate::plugin_host::ensure_plugin_running(self, plugin);
     }
 
@@ -288,42 +295,34 @@ impl PanelsHost for App {
             crate::surfaces::browser::rpc::on_user_selected_tab(self, tid);
         }
         if !key.starts_with("file:") {
-            self.kernel
-                .slots
-                .get_mut(&crate::files::FILES)
-                .filter
-                .focused = false;
+            crate::files::split::cancel_file_opens(self, None);
+            if let Some(m) = crate::files::split::ready_module(self) { let _ = (m.blur_files_filter)(self); }
         }
+        if key != crate::review::REVIEW_KEY { crate::files::split::cancel_review_opens(self); }
+        if !key.starts_with("terminal:") { crate::terminal::split::cancel_pending_opens(self, "Switched away from terminal"); }
     }
 
-    fn on_side_tab_closing(
-        &mut self,
-        session_id: &str,
-        key: &str,
-        pane: crate::panels::SessionPane,
-        tx: &mut Tx,
-    ) {
-        if let Some(tid) = key
-            .strip_prefix("browser:")
-            .and_then(|s| s.parse::<u64>().ok())
-        {
+    fn on_side_tab_closing(&mut self, session_id: &str, key: &str, pane: crate::panels::SessionPane, tx: &mut Tx) {
+        if let Some(tid) = key.strip_prefix("browser:").and_then(|s| s.parse::<u64>().ok()) {
             self.note_closing_browser_tab_viewport(pane, tid);
         }
         let root = self.panel_root(session_id).to_owned();
         let targets = [Some(session_id), (root != session_id).then_some(root.as_str())];
-        if let Some(path) = key
-            .strip_prefix("file:")
-            .and_then(crate::files::data::file_tab_path)
-        {
-            for sid in targets.into_iter().flatten() {
-                self.kernel.slots.get_mut(&crate::files::FILES).close_file_tab(sid, &path);
-                crate::surfaces::files::pdf::close_preview(self, sid, &path);
-                crate::files::watch::unwatch(self, sid, &path);
+        if let Some(tid) = key.strip_prefix("terminal:") {
+            crate::terminal::split::on_tab_closing(self, session_id, tid);
+        } else if key == crate::files::data::OPEN_TAB_KEY {
+            crate::files::split::cancel_file_opens(self, None);
+        }
+        if let Some(path) = key.strip_prefix("file:").and_then(crate::files::data::file_tab_path) {
+            crate::files::split::cancel_file_opens(self, Some(&path));
+            if let Some(m) = crate::files::split::ready_module(self) {
+                for sid in targets.into_iter().flatten() { (m.close_file_tab)(self, sid, &path); }
             }
             crate::shell::memory_reclaim::on_heavy_view_closed(self, tx);
             return;
         }
         if key == crate::review::REVIEW_KEY {
+            crate::files::split::cancel_review_opens(self);
             for sid in targets.into_iter().flatten() {
                 crate::shell::memory_reclaim::on_review_closed(self, sid, tx);
             }
@@ -346,6 +345,8 @@ impl PanelsHost for App {
     }
 
     fn on_side_visibility_changed(&mut self, tx: &mut Tx) {
+        if !self.side_open() { crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
+        if !self.side_open() && !self.bottom_open() { crate::terminal::split::cancel_pending_opens(self, "Terminal panel hidden"); }
         self.sync_visible_browser_tabs();
         trim_panel_root_cache(self, false);
         crate::shell::memory_reclaim::on_panel_visibility_changed(self, tx);

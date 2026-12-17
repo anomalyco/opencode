@@ -215,6 +215,30 @@ impl Windows {
         }
     }
 
+    /// True when any cached context window or active `Reader` state belongs to `server`.
+    pub(crate) fn has_server(&self, server: &opencode_kit::servers::ServerKey) -> bool {
+        self.map.keys().any(|k| same_server_str(k, server))
+            || matches!(
+                &self.reader,
+                Reader::Near { server: s, .. } | Reader::Landed { server: s, .. } if same_server_str(s, server)
+            )
+    }
+
+    /// Drops every cached context window for `server` and resets `reader` when it pointed there.
+    pub(crate) fn forget_server(&mut self, server: &opencode_kit::servers::ServerKey) {
+        self.map.retain(|k, _| !same_server_str(k, server));
+        if self.map.is_empty() && self.map.capacity() > 0 {
+            self.map.shrink_to_fit();
+        } else if self.map.capacity() > self.map.len().saturating_mul(2).max(8) {
+            self.map.shrink_to(self.map.len());
+        }
+        let (next, _) = self.reader.step(ReaderEvent::ForgetServer(server));
+        if next != self.reader {
+            self.reader = next;
+            self.last_near_top_ver.set(None);
+        }
+    }
+
     /// Approximate owned heap bytes retained across per-session Desktop context windows.
     #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
@@ -271,22 +295,39 @@ enum Reader {
 /// How long after Rune's page lands its report of the reader's place may take.
 const SETTLE: Duration = Duration::from_millis(300);
 
+enum ReaderEvent<'a> {
+    Poll { server: &'a str, near: &'a str, now: Instant },
+    Landed { server: &'a str, id: &'a str, at: Instant },
+    ForgetServer(&'a opencode_kit::servers::ServerKey),
+}
+
 impl Reader {
-    /// The reader's place at a poll (`server`: active server, `near`: the session whose top it
-    /// stands near, empty for none): the next state, and whether it is a new approach.
-    fn step(&self, server: &str, near: &str, now: Instant) -> (Reader, bool) {
-        match (self, near.is_empty()) {
-            (Reader::Landed { server: s, at, .. }, true) if s == server && now.duration_since(*at) < SETTLE => {
-                (self.clone(), false)
+    /// Explicit transition for [`Reader`]: returns the next state and whether a `Poll` started a
+    /// new approach of the timeline's top.
+    fn step(&self, event: ReaderEvent<'_>) -> (Reader, bool) {
+        match event {
+            ReaderEvent::Poll { server, near, now } => match (self, near.is_empty()) {
+                (Reader::Landed { server: s, at, .. }, true) if s == server && now.duration_since(*at) < SETTLE => {
+                    (self.clone(), false)
+                }
+                (_, true) => (Reader::Away, false),
+                (Reader::Near { server: s, id }, false) if s == server && id == near => (self.clone(), false),
+                (Reader::Landed { server: s, id, at }, false)
+                    if s == server && id == near && now.duration_since(*at) < SETTLE =>
+                {
+                    (Reader::Near { server: server.to_owned(), id: near.to_owned() }, false)
+                }
+                (_, false) => (Reader::Near { server: server.to_owned(), id: near.to_owned() }, true),
+            },
+            ReaderEvent::Landed { server, id, at } => {
+                (Reader::Landed { server: server.to_owned(), id: id.to_owned(), at }, false)
             }
-            (_, true) => (Reader::Away, false),
-            (Reader::Near { server: s, id }, false) if s == server && id == near => (self.clone(), false),
-            (Reader::Landed { server: s, id, at }, false)
-                if s == server && id == near && now.duration_since(*at) < SETTLE =>
-            {
-                (Reader::Near { server: server.to_owned(), id: near.to_owned() }, false)
-            }
-            (_, false) => (Reader::Near { server: server.to_owned(), id: near.to_owned() }, true),
+            ReaderEvent::ForgetServer(server) => match self {
+                Reader::Near { server: s, .. } | Reader::Landed { server: s, .. } if same_server_str(s, server) => {
+                    (Reader::Away, false)
+                }
+                _ => (self.clone(), false),
+            },
         }
     }
 }
@@ -381,7 +422,7 @@ impl App {
         let near = String::from(&*rune::Tracked::untracked(&self.pages).near_top());
         let (reader, approached) = rune::Tracked::untracked(&self.context_windows)
             .reader
-            .step(server_str(self), &near, Instant::now());
+            .step(ReaderEvent::Poll { server: server_str(self), near: &near, now: Instant::now() });
         if reader == rune::Tracked::untracked(&self.context_windows).reader {
             if !matches!(reader, Reader::Landed { .. }) {
                 rune::Tracked::untracked(&self.context_windows).last_near_top_ver.set(Some(near_key));
@@ -414,12 +455,16 @@ impl App {
         let server = self.checkout.active_untracked();
         if !matches!(
             rune::Tracked::untracked(&self.route),
-            crate::Route::Session { server: rsrv, id: rid } if rsrv == server && rid.as_str() == id
+            crate::Route::Session { server: rsrv, id: rid } if crate::servers::runtime::same_peer_key(rsrv, server) && rid.as_str() == id
         ) {
             return;
         }
-        let server = server.as_str().to_owned();
-        self.context_windows.reader = Reader::Landed { server, id: id.to_owned(), at: Instant::now() };
+        let (next, _) = self.context_windows.reader.step(ReaderEvent::Landed {
+            server: server.as_str(),
+            id,
+            at: Instant::now(),
+        });
+        self.context_windows.reader = next;
         self.context_windows.last_near_top_ver.set(None);
     }
 
@@ -441,6 +486,12 @@ impl App {
             .and_then(|m| m.get(id))
             .is_none_or(|w| w.holds(message))
     }
+}
+
+fn same_server_str(raw: &str, server: &opencode_kit::servers::ServerKey) -> bool {
+    raw == server.as_str()
+        || (cfg!(target_arch = "wasm32")
+            && crate::servers::runtime::same_peer_key(&opencode_kit::servers::ServerKey::new(raw), server))
 }
 
 fn server_str(app: &App) -> &str {

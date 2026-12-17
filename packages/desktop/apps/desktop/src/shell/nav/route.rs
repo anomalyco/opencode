@@ -10,6 +10,7 @@ impl crate::App {
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
         if *self.route != Route::Home || self.settings_open() || self.window.is_settings()
             || self.opening.is_some() || crate::launch::waiting(self)
+            || crate::storage::seed_deferred() || !crate::storage::is_ready()
             || (crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
         {
             return false;
@@ -29,30 +30,6 @@ impl crate::App {
             self.composer.focused = true;
         }
         true
-    }
-
-    /// Desktop's `shell/project-navigation.ts` (#64727): Customize's side tabs, with retired
-    /// Projects gone. All navigation entry points use the same
-    /// predicate, including when the vertical sidebar is collapsed.
-    pub(crate) fn project_navigation(&self) -> bool {
-        let width = self.layout.narrow.width();
-        !cfg!(target_arch = "wasm32")
-            && !self.narrow()
-            && (width == 0.0 || width >= 768.0)
-            && self.tab_layout() == crate::layout_state::TabLayout::Vertical
-            && self.settings.sidebar_organize.effective() == crate::settings::Organize::Customize
-    }
-
-    pub(crate) fn restore_project_tab(&self) -> Option<&crate::tabs::Tab> {
-        if *self.route == Route::Home
-            && !self.settings_open()
-            && self.kernel.slots.get(&crate::connect::CONNECT).take_skip_home_restore()
-        {
-            return None;
-        }
-        self.current_tab().and_then(|id| self.tab(&id))
-            .or_else(|| self.gestures.home_return_tab.as_ref().and_then(|id| self.tab(id)))
-            .or_else(|| self.tabs.last())
     }
 }
 

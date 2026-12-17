@@ -57,8 +57,8 @@ fn hash_plugin_slash_flags(app: &App, h: &mut std::hash::DefaultHasher) -> bool 
         }
         let asked = p.half.surface_version(Some(script));
         let answer = crate::plugin_host::cx::answer(app, asked, format!("command:{key}:enabled"), || {
-            script
-                .eval_fn(&f, &[])
+            crate::plugin_host::runtime::engine::ready(app)
+                .and_then(|eng| (eng.eval_fn)(script, &f, &[]))
                 .map_or(rune_psychoscript::Data::Nil, |d| rune_psychoscript::Data::Bool(data_truthy(&d)))
         });
         let enabled = match answer {
@@ -116,16 +116,18 @@ impl SlashHost for App {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         let route = rune::Tracked::untracked(&self.route);
+        let active_server = crate::servers::runtime::active(self);
         let (session_id, scope) = match route {
-            crate::Route::Session { id, .. } => (Some(id.as_str()), id.as_str()),
+            crate::Route::Session { server: route_server, id } => {
+                let sid = (!self.live()
+                    || crate::servers::runtime::same_peer_key(route_server, active_server))
+                    .then_some(id.as_str());
+                (sid, id.as_str())
+            }
             crate::Route::Draft(id) => (None, id.as_str()),
             _ => (None, session_view::pickers::DRAFT),
         };
-        let active_dir = match route {
-            crate::Route::Session { id, .. } => self.session_untracked(id).map_or("", |s| s.directory.as_str()),
-            _ => self.draft_dir(),
-        };
-        let active_server = crate::servers::runtime::active(self);
+        let active_dir = self.composer_directory();
         let picked_model = self.composer_ext.pickers.selections.get(scope).map(|s| &s.model);
         let session_meta = session_id.and_then(|id| self.session_untracked(id)).map(|s| {
             (s.parent.is_some(), s.revert(), s.model.as_deref(), s.agent.as_str())
@@ -136,7 +138,7 @@ impl SlashHost for App {
             opencode_i18n::locale().id(),
             session_id,
             active_server,
-            active_dir,
+            active_dir.as_str(),
             self.has_composer(),
             self.slash_is_live(),
             self.narrow(),

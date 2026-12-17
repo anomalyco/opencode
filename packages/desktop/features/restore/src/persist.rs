@@ -89,8 +89,8 @@ struct GlobalEntry {
 }
 
 /// Every window's shared rows (Desktop's global `layout` sidebar & `tabsSidebarWidth`,
-/// `sidebar.inbox`, `sidebar.organize`, `sidebar.view`, `sidebar.recent`).
-fn global_entries() -> [GlobalEntry; 6] {
+/// `sidebar.inbox`, `sidebar.organize`).
+fn global_entries() -> [GlobalEntry; 4] {
     [
         GlobalEntry {
             key: "layout.sidebar",
@@ -105,26 +105,12 @@ fn global_entries() -> [GlobalEntry; 6] {
         GlobalEntry {
             key: "sidebar.inbox",
             changed: |p, v| p.restore != v.restore,
-            build: |h| {
-                let r = h.restore();
-                r.inbox
-                    .to_json_with_cutoffs(r.inbox_server_cutoffs.as_ref())
-            },
+            build: |h| h.restore().inbox.to_json(),
         },
         GlobalEntry {
             key: "sidebar.organize",
             changed: |p, v| p.project_state != v.project_state,
             build: organize_json_of,
-        },
-        GlobalEntry {
-            key: "sidebar.view",
-            changed: |p, v| p.project_state != v.project_state,
-            build: |h| h.sidebar_view_json(),
-        },
-        GlobalEntry {
-            key: "sidebar.recent",
-            changed: |p, v| p.project_state != v.project_state,
-            build: |h| h.sidebar_recent_json(),
         },
     ]
 }
@@ -153,7 +139,7 @@ fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 9] {
     ]
 }
 
-fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
+fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 4] {
     global_entries().map(|e| (e.key, (e.build)(host)))
 }
 
@@ -202,7 +188,6 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         shown_stash.is_some(),
         host.closed_tabs_stamp(),
         r.inbox,
-        &r.inbox_server_cutoffs,
         r.drafts.len(),
         r.shown.as_deref(),
     )
@@ -219,8 +204,6 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         host.settings_open().then(|| host.settings_page_id()),
         host.side_stamp(),
         host.organize_collapsed(),
-        host.sidebar_recent_pins_stamp(),
-        host.sidebar_view_stamp(),
     )
         .hash(&mut h);
     host.browser_tabs_stamp().hash(&mut h);
@@ -429,35 +412,18 @@ fn flush_drafts_debounced(
     if prev.hydrated != v.hydrated {
         return;
     }
-    let full_dirty = full_drafts_changed(prev, *v)
-        && host.restore().full_drafts_ver.get() != Some(full_drafts_key(*v));
-    let active_dirty = composer_key(prev) != composer_key(*v);
-    if !full_dirty && !active_dirty {
-        let r = host.restore();
-        RouteDraftDebounce::reset(&r.route_draft_debounce);
-        r.reset_draft_debounce();
-        return;
-    }
-    let route_moved = prev_seen_route.is_some_and(|r| r != v.route);
-    let route_pending = host.restore().route_draft_debounce.get().is_pending();
-    if full_dirty && (route_moved || route_pending) {
+    let full_dirty = draft_dirty(host.restore(), prev, (v.parked_drafts, v.tabs, v.route, v.checkout), v.hydrated);
+    if !full_dirty {
+        if !step_active_draft_debounce(host.restore(), prev, composer_key(*v), now, || host.active_server(), tx) {
+            return;
+        }
+    } else if prev_seen_route.is_some_and(|r| r != v.route) || host.restore().route_draft_debounce.get().is_pending() {
         host.restore().reset_draft_debounce();
         let event = RouteDraftDebounceEvent::RouteDirty { route: v.route, composer: composer_key(*v), now };
         match step_cell(&host.restore().route_draft_debounce, event, RouteDraftDebounce::step) {
             RouteDraftDebounceEffect::Skip => return,
             RouteDraftDebounceEffect::WakeAt(at) => { tx.wake_at(at); return; }
             RouteDraftDebounceEffect::FlushNow => {}
-        }
-    } else if !full_dirty {
-        RouteDraftDebounce::reset(&host.restore().route_draft_debounce);
-        if !host.restore().draft_debounce.get().is_pending() {
-            *host.restore().pending_draft_server.borrow_mut() = Some(host.active_server());
-        }
-        let event = DraftPersistDebounceEvent::Dirty { composer: composer_key(*v), now };
-        match step_cell(&host.restore().draft_debounce, event, DraftPersistDebounce::step) {
-            DraftPersistDebounceEffect::Skip => return,
-            DraftPersistDebounceEffect::WakeAt(at) => { tx.wake_at_key(DRAFT_PERSIST_WAKE_KEY, at); return; }
-            DraftPersistDebounceEffect::FlushNow => {}
         }
     } else {
         let r = host.restore();
@@ -480,6 +446,42 @@ fn flush_drafts_debounced(
     r.full_drafts_ver.set(Some(full_drafts_key(*v)));
     r.versions.set(Some(prev));
     *persisted = Some(prev);
+}
+
+fn draft_dirty(r: &crate::Restore, prev: RestoreVersions, full: (u64, u64, u64, u64), hydrated: bool) -> bool {
+    (prev.parked_drafts, prev.tabs, prev.route, prev.checkout) != full
+        && r.full_drafts_ver.get() != Some((full.0, full.1, full.2, full.3, hydrated))
+}
+
+/// Steps `DraftPersistDebounce` when `!full_dirty`; returns `true` only on `FlushNow`
+/// (leaving `draft_debounce` pending until the caller flushes and resets it).
+fn step_active_draft_debounce(
+    r: &crate::Restore, prev: RestoreVersions, composer: (u64, u64, u64, u64),
+    now: f64, server: impl FnOnce() -> opencode_kit::servers::ServerKey, tx: &mut rune::Tx,
+) -> bool {
+    RouteDraftDebounce::reset(&r.route_draft_debounce);
+    if composer_key(prev) == composer { r.reset_draft_debounce(); return false; }
+    if !r.draft_debounce.get().is_pending() { *r.pending_draft_server.borrow_mut() = Some(server()); }
+    let mut state = r.draft_debounce.get();
+    match state.step(DraftPersistDebounceEvent::Dirty { composer, now }) {
+        DraftPersistDebounceEffect::Skip => { r.draft_debounce.set(state); false }
+        DraftPersistDebounceEffect::WakeAt(at) => { r.draft_debounce.set(state); tx.wake_at_key(DRAFT_PERSIST_WAKE_KEY, at); false }
+        DraftPersistDebounceEffect::FlushNow => { tx.cancel_wake(DRAFT_PERSIST_WAKE_KEY); true }
+    }
+}
+
+/// Arms `DraftPersistDebounce` for a retained same-route composer edit without polling.
+/// Returns `true` only when the 1.0 s max-wait ceiling elapsed (`draft_debounce` stays pending
+/// for [`flush_pending_active_draft`]); schedules a keyed next-frame wake on transition edge cases.
+pub fn arm_draft_persist(
+    r: &crate::Restore, composer: (u64, u64, u64, u64), full: (u64, u64, u64, u64),
+    server: &opencode_kit::servers::ServerKey, now: f64, tx: &mut rune::Tx,
+) -> bool {
+    let Some(prev) = r.versions.get().filter(|p| {
+        p.hydrated == r.hydrated() && now.is_finite()
+            && r.last_seen_route.get() == Some(full.2) && !draft_dirty(r, *p, full, p.hydrated)
+    }) else { tx.wake_after_key(DRAFT_PERSIST_WAKE_KEY, std::time::Duration::ZERO); return false; };
+    step_active_draft_debounce(r, prev, composer, now, || server.clone(), tx)
 }
 
 /// Scheduled per-frame persistence tick: debounces expensive layout/tab/`side`/`side.rest`

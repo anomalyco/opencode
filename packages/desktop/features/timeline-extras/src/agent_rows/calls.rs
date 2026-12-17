@@ -3,9 +3,65 @@
 //! ended, or when the next call to it began, whichever came first; a call cut short by the next
 //! is Steered.
 
-use opencode_kit::model::{Message, NoticeKind, Part, ToolStatus};
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
-use super::{AgentRowsHost, Run, State, answer, step_of_summary, steps_in, steps_of};
+use opencode_kit::model::{Assistant, Message, NoticeKind, Part, ToolStatus};
+
+use super::{AgentRowsHost, KEEP, Run, State, first_line, step_of_summary};
+
+trait PairKey {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl PairKey for (String, String) {
+    #[inline]
+    fn parts(&self) -> (&str, &str) { (self.0.as_str(), self.1.as_str()) }
+}
+
+impl PairKey for (&str, &str) {
+    #[inline]
+    fn parts(&self) -> (&str, &str) { (self.0, self.1) }
+}
+
+impl<'a> Borrow<dyn PairKey + 'a> for (String, String) {
+    #[inline]
+    fn borrow(&self) -> &(dyn PairKey + 'a) { self }
+}
+
+impl PartialEq for dyn PairKey + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+}
+
+impl Eq for dyn PairKey + '_ {}
+
+impl Hash for dyn PairKey + '_ {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+}
+
+#[inline]
+pub(super) fn get_scoped<'m, V>(m: &'m HashMap<(String, String), V>, scope: &str, id: &str) -> Option<&'m V> {
+    let key = (scope, id);
+    let lookup: &dyn PairKey = &key;
+    m.get(lookup)
+}
+
+#[inline]
+pub(super) fn has_scoped<V>(m: &HashMap<(String, String), V>, scope: &str, id: &str) -> bool {
+    let key = (scope, id);
+    let lookup: &dyn PairKey = &key;
+    m.contains_key(lookup)
+}
+
+#[inline]
+pub(super) fn remove_scoped<V>(m: &mut HashMap<(String, String), V>, scope: &str, id: &str) -> Option<V> {
+    let key = (scope, id);
+    let lookup: &dyn PairKey = &key;
+    m.remove(lookup)
+}
 
 /// Where one call's share of its child's work begins, and whether a later call followed it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +76,7 @@ pub struct Window {
 /// When each `subagent` or `task` call in `parent` that names `child` began, in order, by
 /// tool part id.
 pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> Vec<(&'a str, Option<i64>)> {
+    let scope = host.server_scope();
     let mut out = Vec::new();
     for m in host.transcript(parent).map_or(&[][..], |t| &t.messages[..]) {
         let Message::Assistant(a) = m else { continue };
@@ -29,7 +86,7 @@ pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> V
                 && !(t.status == ToolStatus::Error && t.payload.summary().meta_session_id().is_none())
                 && t.payload.summary().subagent_session() == Some(child)
             {
-                let began = t.payload.summary().ran().or_else(|| host.agent_rows().called.get(&*t.id).copied());
+                let began = t.payload.summary().ran().or_else(|| get_scoped(&host.agent_rows().called, scope, &t.id).copied());
                 out.push((&*t.id, began));
             }
         }
@@ -49,7 +106,7 @@ pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -
 /// How call `call` in `parent`, which started `child` or sent it more work, is going: only
 /// its own share of the child's work when other calls name the same child (`calls.rs`).
 pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Option<&str>, status: &ToolStatus) -> Run {
-    use super::{first_line, last_tool, run_clock, run_started};
+    use super::{run_clock, run_started};
     let window = child.and_then(|c| window(host, parent, call, c));
     if let (Some(c), Some(w)) = (child, &window)
         && let Some(next) = &w.next
@@ -60,7 +117,8 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
     let info = child.and_then(|c| host.session_info(c));
     // A recorded end belongs to this call unless a newer call woke the same child.
     // Raw Running is only a claim on the foreground step, not a second owner.
-    let ended = child.and_then(|c| host.agent_rows().ended_run(c));
+    let scope = host.server_scope();
+    let ended = child.and_then(|c| host.agent_rows().ended_run(scope, c));
     let waking = ended.is_some_and(|(at, _)| from.is_some_and(|start| at < start));
     let ended = ended.filter(|_| !waking);
     let last_idle = info.and_then(|i| i.idle.get()).filter(|at| {
@@ -89,7 +147,7 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
         State::Done
     };
     // Its steps start with its own call or the child's latest run, whichever came later.
-    let began = child.and_then(|c| host.agent_rows().began.get(c).copied());
+    let began = child.and_then(|c| get_scoped(&host.agent_rows().began, scope, c).copied());
     let since = from.max(began);
     let (steps, taken) = match child.and_then(|c| steps_in(host, c, since, None)).filter(|s| !s.0.is_empty()) {
         Some(s) => s,
@@ -116,10 +174,7 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
 pub fn earlier_run(host: &dyn AgentRowsHost, child: &str, w: &Window, next: &Option<i64>, status: &ToolStatus) -> Run {
     let to = *next;
     let inside = |t: i64| w.from.is_none_or(|f| t >= f) && to.is_none_or(|n| t < n);
-    let ended = host
-        .agent_rows()
-        .ends
-        .get(child)
+    let ended = get_scoped(&host.agent_rows().ends, host.server_scope(), child)
         .and_then(|e| e.iter().find(|e| inside(e.0)).copied())
         .or_else(|| finished(host, child, w.from, to));
     let (state, end) = match ended {
@@ -215,4 +270,55 @@ pub(super) fn find_shown_running_subagent<'a>(
 /// Whether `active_id` displays a running subagent row needing 1 Hz elapsed refreshes.
 pub fn has_shown_running_subagent_row(host: &dyn AgentRowsHost, active_id: &str) -> bool {
     find_shown_running_subagent(host, active_id, false).0.is_some()
+}
+
+/// `child`'s latest steps between `from` and `to` (either open), newest last, and how many
+/// came before them; None when we saw none.
+pub(crate) fn steps_in(host: &dyn AgentRowsHost, child: &str, from: Option<i64>, to: Option<i64>) -> Option<(Vec<String>, usize)> {
+    let log = get_scoped(&host.agent_rows().steps, host.server_scope(), child)?;
+    let mut ring: [&str; KEEP] = [""; KEEP];
+    let mut matched = 0usize;
+    for (at, step) in &log.list {
+        if from.is_none_or(|f| *at >= f) && to.is_none_or(|t| *at < t) {
+            ring[matched % KEEP] = step.as_str();
+            matched += 1;
+        }
+    }
+    // Steps the log let go of came before every step it kept: count them when the window
+    // reaches back past the newest of them.
+    let dropped = if log.dropped > 0 && from.is_none_or(|f| f <= log.dropped_at) { log.dropped } else { 0 };
+    let count = matched + if matched == 0 { 0 } else { dropped };
+    let n = matched.min(KEEP);
+    let start = matched - n;
+    let mut shown = Vec::with_capacity(n);
+    for i in start..matched {
+        shown.push(ring[i % KEEP].to_owned());
+    }
+    Some((shown, count - n))
+}
+
+/// The child's last tool call since `from`.
+fn last_tool(host: &dyn AgentRowsHost, child: &str, from: Option<i64>) -> Option<String> {
+    steps_of(host, child, from, None).find_map(|a| a.parts.iter().rev().find_map(tool_step))
+}
+
+/// The first line of the child's last answer between `from` and `to`.
+pub(crate) fn answer(host: &dyn AgentRowsHost, child: &str, from: Option<i64>, to: Option<i64>) -> Option<String> {
+    steps_of(host, child, from, to).find_map(|a| {
+        a.parts.iter().rev().find_map(|p| match p {
+            Part::Text { text } => text.with_str(first_line),
+            _ => None,
+        })
+    })
+}
+
+/// The child's steps that began between `from` and `to`, newest first: all of them when
+/// both are open.
+pub(crate) fn steps_of<'a>(host: &'a dyn AgentRowsHost, child: &str, from: Option<i64>, to: Option<i64>) -> impl Iterator<Item = &'a Assistant> {
+    let open = from.is_none() && to.is_none();
+    let messages = host.transcript(child).map_or(&[][..], |t| &t.messages[..]);
+    messages.iter().rev().filter_map(move |m| match m {
+        Message::Assistant(a) if open || (a.created > 0 && from.is_none_or(|f| a.created >= f) && to.is_none_or(|t| a.created < t)) => Some(a),
+        _ => None,
+    })
 }

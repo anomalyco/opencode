@@ -60,7 +60,7 @@ pub fn field_default(d: &Dialog) -> String {
 /// The providers a connection to `id` brings and their models, in the server's order.
 pub fn connection_groups(host: &dyn ConnectHost, id: &str) -> Vec<(ProviderInfo, Vec<Model>)> {
     let models = crate::connection_models(host, id);
-    let mut infos: Vec<ProviderInfo> = catalog::provider_infos(host, crate::connect_dir(host))
+    let mut infos: Vec<ProviderInfo> = catalog::dialog_provider_infos(host)
         .unwrap_or_default()
         .iter()
         .filter(|p| p.id == id || p.integration.as_deref() == Some(id))
@@ -386,7 +386,7 @@ fn build_no_models_layout(p: &Pal, pending: bool, open_again: Option<El>, refres
 
 #[inline(never)]
 fn claude_setup_info(s: &dyn ConnectHost, timed_out: bool) -> (Option<String>, bool, String) {
-    let problem = catalog::integration_of(s, crate::connect_dir(s), dialog::CLAUDE)
+    let problem = catalog::dialog_integration_of(s, dialog::CLAUDE)
         .and_then(|i| i.accounts().first().and_then(|a| a.status.clone()));
     let words = problem
         .as_ref()
@@ -441,7 +441,7 @@ fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: b
 
 fn trigger_claude_check(host: &mut dyn ConnectHost, tx: &mut Tx) {
     tx.instant();
-    let replacing = catalog::integration_of(host, crate::connect_dir(host), dialog::CLAUDE)
+    let replacing = catalog::dialog_integration_of(host, dialog::CLAUDE)
         .map(|i| i.accounts().iter().map(|a| a.id.clone()).collect())
         .unwrap_or_default();
     crate::connect_event(host, Event::ClaudeCheck { replacing }, tx);

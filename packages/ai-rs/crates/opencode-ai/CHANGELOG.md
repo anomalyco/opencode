@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Meta video:** Muse Video 2 (`muse-video-2.0`) generates video through `Meta::from_env().video(...)` on the `meta-video` API, with `MetaVideoOptions` for `previous_video`, `safety_identifier` and `moderation`. `start` and image references go to `reference_images`, video and audio references to `reference_videos` and `reference_audios`, and the result's `/videos/{id}/content` URL downloads with the API key. A host's reported `usage.cost`, such as OpenCode's inference, becomes the cost.
 - **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `TranscriptionTimestamps::Segment` or `TranscriptionTimestamps::Word`, requesting `verbose_json` and returning timed segments and words.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
 - **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.

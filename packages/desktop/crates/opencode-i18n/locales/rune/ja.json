@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "サーバープロセスが予期せず終了しました",
   "rune.sidecar.startTimedOut": "バックグラウンドサービスの起動待機がタイムアウトしました",
   "rune.sidecar.competing": "別の OpenCode インスタンスがローカルのバックグラウンドサービスをめぐって競合している可能性があります。",
-  "rune.sidecar.retrying": "ローカルのバックグラウンドサービスの起動を再試行しています（{{attempt}}回目）。別の OpenCode インスタンスが置き換えている可能性があります。"
+  "rune.sidecar.retrying": "ローカルのバックグラウンドサービスの起動を再試行しています（{{attempt}}回目）。別の OpenCode インスタンスが置き換えている可能性があります。",
+  "rune.settings.shortcuts.recordKeys": "キーを記録",
+  "rune.settings.shortcuts.stopRecording": "記録を停止"
 }

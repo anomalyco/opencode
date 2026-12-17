@@ -312,5 +312,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proces serwera zakończył się nieoczekiwanie",
   "rune.sidecar.startTimedOut": "Upłynął limit czasu oczekiwania na uruchomienie usługi w tle",
   "rune.sidecar.competing": "Inna instancja OpenCode może konkurować o lokalną usługę w tle.",
-  "rune.sidecar.retrying": "Ponawianie uruchamiania lokalnej usługi w tle (próba nr {{attempt}}). Inna instancja OpenCode może ją zastępować."
+  "rune.sidecar.retrying": "Ponawianie uruchamiania lokalnej usługi w tle (próba nr {{attempt}}). Inna instancja OpenCode może ją zastępować.",
+  "rune.settings.shortcuts.recordKeys": "Nagraj klawisze",
+  "rune.settings.shortcuts.stopRecording": "Zatrzymaj nagrywanie"
 }
