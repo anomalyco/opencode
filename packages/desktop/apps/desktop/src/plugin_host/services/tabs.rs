@@ -73,7 +73,9 @@ impl binding::Service for TabsHost {
             let (uid, session_id, draft_id) = match s.session_id.filter(|id| !id.is_empty()) {
                 Some(sid) => {
                     let root = peer_root_of(app, &server_key, &sid);
-                    (crate::tabs::session_uid(&server_key, &root), Some(sid), None)
+                    let uid = existing_session_tab(app, &server_key, &root)
+                        .map_or_else(|| crate::tabs::session_uid(&server_key, &root), Tab::uid);
+                    (uid, Some(sid), None)
                 }
                 None => {
                     let draft_id = crate::tabs::draft_id();
@@ -109,6 +111,15 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
+/// Returns an already-open session tab for `root` on `server` or an equivalent peer alias,
+/// preferring an exact `ServerKey` match when both exist.
+fn existing_session_tab<'a>(app: &'a App, server: &ServerKey, root: &str) -> Option<&'a Tab> {
+    app.tabs
+        .iter()
+        .find(|t| !t.is_draft() && t.id == root && t.server == *server)
+        .or_else(|| app.tabs.iter().find(|t| !t.is_draft() && t.id == root && same_peer_key(&t.server, server)))
+}
+
 fn tab_meta<'a>(app: &'a App, active_server: &ServerKey, tab: &'a Tab) -> (&'a str, &'a str) {
     if !tab.is_draft() && same_peer_key(&tab.server, active_server) && let Some(info) = app.session(&tab.id) {
         return (&info.title, &info.directory);
@@ -139,8 +150,8 @@ pub(crate) fn apply_open(app: &mut App, server: ServerKey, session_id: Option<St
             app.close_settings();
             crate::servers::runtime::switch(app, &server);
             let root = app.root_of(&sid).to_owned();
-            let uid = crate::tabs::session_uid(&server, &root);
-            if app.tab(&uid).is_some() && root == sid {
+            let existing_uid = existing_session_tab(app, &server, &root).map(Tab::uid);
+            if let Some(uid) = existing_uid.filter(|_| root == sid) {
                 app.select_tab(&uid, tx);
             } else {
                 app.open(&sid, tx);
@@ -150,14 +161,14 @@ pub(crate) fn apply_open(app: &mut App, server: ServerKey, session_id: Option<St
             if same_peer_key(&server, &active) {
                 let exists = {
                     let root = app.root_of(&sid);
-                    app.tabs.iter().any(|t| !t.is_draft() && t.id == root && same_peer_key(&t.server, &active))
+                    existing_session_tab(app, &active, root).is_some()
                 };
                 if !exists {
                     app.open_in_background(&sid);
                 }
             } else {
                 let root = peer_root_of(app, &server, &sid);
-                if !app.tabs.iter().any(|t| same_peer_key(&t.server, &server) && t.id == root && !t.is_draft()) {
+                if existing_session_tab(app, &server, &root).is_none() {
                     let (title, dir) = crate::servers::runtime::peer(&server)
                         .and_then(|peer| peer.with_data(|sessions, _, _| sessions.iter().find(|s| s.id == root).map(|s| (s.title.to_string(), s.directory.clone()))))
                         .flatten()

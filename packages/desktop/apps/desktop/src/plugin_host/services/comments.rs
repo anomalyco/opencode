@@ -1,5 +1,10 @@
 //! The `Comments` window-half service: unified read/write access to inline draft line comments
 //! stored in `features/annotations::line_comments` (`crate::line_comments::LINE_COMMENTS`).
+//!
+//! Same-turn in-flight tracking (`COMMENTS_BRIDGE`) and queued `Request::Comment*` actions carry
+//! `ServerKey` and check active-checkout and routed-server alignment via `same_peer_key`. The
+//! underlying `LINE_COMMENTS` backing store remains keyed by session ID and is tracked for
+//! server-scoped migration in a dedicated follow-up.
 
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
