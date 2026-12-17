@@ -520,6 +520,25 @@ pub fn user_file_mentions(id: &str) -> HashMap<usize, String> {
     }).collect()
 }
 
+/// Seeds `USER_FILES` for `id` from a cached preview or copy without downgrading an already-loaded
+/// entry. Previews omit inline bytes above `preview::INLINE_MAX` and drop file-mention offsets,
+/// so a late or concurrent preview decode must never overwrite live bytes parsed from the server
+/// or a local send echo (`opencode#72415`).
+pub(super) fn restore_user_files(id: &str, files: Vec<Attachment>) {
+    if files.is_empty() {
+        return;
+    }
+    let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(old) = store.get_mut(id)
+        && !old.files.is_empty()
+    {
+        old.phase = OrphanPhase::Live;
+        return;
+    }
+    store.insert(id.to_owned(), UserFileEntry { files: files.into(), mentions: Vec::new(), phase: OrphanPhase::Live });
+    extras_changed();
+}
+
 pub(super) fn store_user_files(id: &str, files: Vec<Attachment>, mentions: Vec<(usize, usize)>) {
     let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // A cached page and its refresh describe the same immutable prompt. Preserve the bytes'
