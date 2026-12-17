@@ -190,12 +190,14 @@ impl Quotes {
                     .saturating_add(anchor.as_ref().map_or(0, anchor_b))
                     .saturating_add(mention_b(&field.mention));
             }
-            machine::Comment::Sending { draft, anchor, field, prompt, .. } => {
+            machine::Comment::Sending { draft, anchor, field, prompt, session, server, .. } => {
                 total = total
                     .saturating_add(draft.text.capacity())
                     .saturating_add(anchor.as_ref().map_or(0, anchor_b))
                     .saturating_add(mention_b(&field.mention))
-                    .saturating_add(opt_cap(prompt));
+                    .saturating_add(opt_cap(prompt))
+                    .saturating_add(opt_cap(session))
+                    .saturating_add(opt_cap(server));
             }
         }
         let origin_b = |o: &Origin| match o {
@@ -283,17 +285,39 @@ impl Quotes {
         }
     }
 
+    fn sending_key(&self) -> Option<u64> {
+        match &self.comment {
+            machine::Comment::Sending { key, .. } => Some(*key),
+            _ => None,
+        }
+    }
+
     /// The comments to send, leaving the composer without them. A comment typed in the open
-    /// editor goes with its quote ([`Self::keep_typed`]).
+    /// editor goes with its quote ([`Self::keep_typed`]). Any item currently in
+    /// [`machine::Comment::Sending`] stays in place until its direct send settles.
     pub fn take(&mut self) -> Vec<PromptComment> {
         self.keep_typed();
+        if let Some(sending) = self.sending_key() {
+            let mut kept = Vec::new();
+            let mut taken = Vec::new();
+            for item in std::mem::take(&mut self.items) {
+                if item.key == sending {
+                    kept.push(item);
+                } else {
+                    taken.push(item.comment);
+                }
+            }
+            self.items = kept;
+            return taken;
+        }
         self.comment = machine::Comment::Closed;
         std::mem::take(&mut self.items).into_iter().map(|q| q.comment).collect()
     }
 
     /// The comments the next send carries, a comment typed in the open editor with its quote.
     pub fn quotes(&self) -> Vec<PromptComment> {
-        self.items.iter().map(|q| self.with_typed(q)).collect()
+        let sending = self.sending_key();
+        self.items.iter().filter(|q| sending != Some(q.key)).map(|q| self.with_typed(q)).collect()
     }
 
     /// What the open editor's draft says when it differs from its quote's saved comment: words
@@ -330,13 +354,17 @@ impl Quotes {
     }
 
     pub fn any(&self) -> bool {
-        !self.items.is_empty()
+        let sending = self.sending_key();
+        self.items.iter().any(|q| sending != Some(q.key))
     }
 
     /// Changes when the cards change: one added or removed, or a comment saved (its editor
     /// closes), for the draft's saved copy (`restore::draft_doc`).
     pub fn revision(&self) -> (usize, u64, Option<u64>) {
-        (self.items.len(), self.next, self.comment.key())
+        let sending = self.sending_key();
+        let count = self.items.iter().filter(|q| sending != Some(q.key)).count();
+        let open = self.comment.key().filter(|k| sending != Some(*k));
+        (count, self.next, open)
     }
 }
 
@@ -544,6 +572,9 @@ pub fn dismiss(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
 /// (`createTimelineQuoteHighlight`, `selectQuoteHighlightKey`).
 pub fn marks(host: &dyn QuoteHost) -> Vec<rune::TextMark> {
     let q = host.quotes();
+    if q.comment.sending() && !editor::same_sending_context(host, &q.comment) {
+        return Vec::new();
+    }
     let key = q.comment.key().filter(|_| host.quote_session().is_some());
     key.and_then(|k| q.items.iter().find(|item| item.key == k)).map(|item| item.source.clone()).unwrap_or_default()
 }

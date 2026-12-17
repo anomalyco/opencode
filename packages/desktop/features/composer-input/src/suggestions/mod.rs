@@ -197,9 +197,10 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         Effect::AddText(t) => host.composer_mut().insert(t),
         Effect::RemoveTextBefore(t) => {
             let composer = host.composer_mut();
-            let caret = composer.range().1;
+            let caret = composer.text.floor_char_boundary(composer.range().1.min(composer.text.len()));
             if composer.text[..caret].ends_with(t) {
-                composer.set_selection(caret - t.len(), caret);
+                let start = composer.text.floor_char_boundary(caret.saturating_sub(t.len()));
+                composer.set_selection(start, caret);
                 composer.insert("");
             }
         }
@@ -345,7 +346,7 @@ pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     let is_context_open = matches!(host.suggest().state, Popover::Context(_));
     let (context_match, command, directory) = {
         let composer = host.composer();
-        let caret = composer.range().1.min(composer.text.len());
+        let caret = composer.text.floor_char_boundary(composer.range().1.min(composer.text.len()));
         let before = &composer.text[..caret];
         let context_match: Option<&str> = mention_trigger(before, is_context_open)
             .filter(|(at, _)| !composer.pills().any(|(r, _)| r.start <= *at && *at < r.end))
@@ -492,7 +493,7 @@ pub fn open_commands(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 pub fn open_context(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     let needs_space = {
         let composer = host.composer();
-        let start = composer.range().0.min(composer.text.len());
+        let start = composer.text.floor_char_boundary(composer.range().0.min(composer.text.len()));
         composer.text[..start]
             .chars()
             .next_back()

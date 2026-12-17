@@ -50,7 +50,17 @@ pub enum Comment {
     /// A direct send of the draft is in flight: the field is read-only and chip toggles do
     /// nothing until the send's result comes back (`SendResult`) for `prompt`, the id it went
     /// out under.
-    Sending { key: u64, attempt: Attempt, draft: TextEdit, anchor: Option<Anchor>, field: Field, prompt: Option<String> },
+    Sending {
+        key: u64,
+        attempt: Attempt,
+        draft: TextEdit,
+        anchor: Option<Anchor>,
+        field: Field,
+        prompt: Option<String>,
+        session: Option<String>,
+        server: Option<String>,
+        detached: bool,
+    },
     /// The send didn't go: the draft stays, with an alert until the next edit.
     Failed { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field },
 }
@@ -62,7 +72,7 @@ pub enum Event {
     /// The draft changed (`draft.changed`).
     Edited,
     /// The draft goes out with the prompt (`send.requested`).
-    SendRequested,
+    SendRequested { session: Option<String>, server: Option<String> },
     /// The send went out under prompt id `prompt`; its result settles it.
     SendOut { attempt: Attempt, prompt: String },
     SendSettled { attempt: Attempt, sent: bool },
@@ -131,6 +141,27 @@ impl Comment {
         }
     }
 
+    /// Owning `(session, server)` recorded when sending started, and whether a tab or server
+    /// switch detached the in-flight send from its originating composer.
+    pub fn sending_owner(&self) -> Option<(Option<&str>, Option<&str>, bool)> {
+        match self {
+            Comment::Sending { session, server, detached, .. } => {
+                Some((session.as_deref(), server.as_deref(), *detached))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_detached(&self) -> bool {
+        matches!(self, Comment::Sending { detached: true, .. })
+    }
+
+    pub fn detach(&mut self) {
+        if let Comment::Sending { detached, .. } = self {
+            *detached = true;
+        }
+    }
+
     pub fn failed(&self) -> bool {
         matches!(self, Comment::Failed { .. })
     }
@@ -196,12 +227,22 @@ pub fn step(seq: &mut Seq, state: &mut Comment, event: Event) -> Effects<Effect>
             }
             Effects::none()
         }
-        Event::SendRequested => {
+        Event::SendRequested { session, server } => {
             let Some(e) = state.take() else { return Effects::none() };
             let attempt = seq.next();
             let comment = e.draft.text.trim().to_owned();
             let key = e.key;
-            *state = Comment::Sending { key, attempt, draft: e.draft, anchor: e.anchor, field: e.field, prompt: None };
+            *state = Comment::Sending {
+                key,
+                attempt,
+                draft: e.draft,
+                anchor: e.anchor,
+                field: e.field,
+                prompt: None,
+                session,
+                server,
+                detached: false,
+            };
             Effects::one(Effect::Send { attempt, key, comment })
         }
         Event::SendOut { .. } | Event::SendSettled { .. } | Event::Retained(_) => Effects::none(),
@@ -227,7 +268,7 @@ pub fn token(draft: &TextEdit) -> Option<Token> {
     if a != b {
         return None;
     }
-    let caret = b.min(draft.text.len());
+    let caret = draft.text.floor_char_boundary(b.min(draft.text.len()));
     let before = &draft.text[..caret];
     let at = before.rfind('@')?;
     let query = &before[at + 1..];

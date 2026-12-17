@@ -236,7 +236,11 @@ impl SendFailedHost for App {
     }
 
     fn is_session_here(&self, session: &str) -> bool {
-        *self.route == Route::here(session.to_owned())
+        matches!(
+            &*self.route,
+            Route::Session { server, id }
+                if id == session && crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self))
+        )
     }
 
     fn is_session_starting(&self, session: &str) -> bool {
@@ -333,7 +337,80 @@ impl SendFailedHost for App {
     }
 
     fn on_send_result(&mut self, id: &str, result: SendResult) {
+        let active_server = self.checkout.active_untracked().clone();
+        let in_flight = self.kernel.slots.try_untracked(&crate::quote::QUOTE).and_then(|q| {
+            let (_, prompt) = q.comment.send()?;
+            if prompt != Some(id) {
+                return None;
+            }
+            let key = q.comment.key()?;
+            let (owner_session, owner_server, detached) = q.comment.sending_owner()?;
+            let quote = (result == SendResult::Failed)
+                .then(|| q.items.iter().find(|i| i.key == key).map(|i| i.comment.clone()))
+                .flatten();
+            Some((
+                key,
+                owner_session.map(str::to_owned),
+                owner_server.map(str::to_owned),
+                detached,
+                quote,
+            ))
+        });
+        let Some((key, owner_session, owner_server, detached, failed_quote)) = in_flight else {
+            return;
+        };
+        if let Some(ref owner_srv) = owner_server
+            && !crate::servers::runtime::same_peer_key(
+                &opencode_kit::servers::ServerKey::new(owner_srv),
+                &active_server,
+            )
+        {
+            return;
+        }
+        let here = !detached && owner_session.as_deref().is_none_or(|sid| self.is_session_here(sid));
+        if !here && !detached {
+            self.kernel.slots.get_mut(&crate::quote::QUOTE).comment.detach();
+        }
         crate::quote::send_result(self, id, result);
+        let Some(quote) = failed_quote else {
+            return;
+        };
+        let still_held = self
+            .kernel
+            .slots
+            .try_untracked(&crate::quote::QUOTE)
+            .is_some_and(|q| q.items.iter().any(|i| i.key == key));
+        if still_held {
+            return;
+        }
+        let Some(session) = owner_session else {
+            return;
+        };
+        let session_exists = self.session_untracked(&session).is_some()
+            || rune::Tracked::untracked(&self.tabs).iter().any(|t| {
+                !t.is_draft()
+                    && t.id == session
+                    && crate::servers::runtime::same_peer_key(&t.server, &active_server)
+            });
+        if !session_exists || !crate::queue::owns_session_draft(self, &session) {
+            return;
+        }
+        if self.is_session_here(&session) {
+            let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
+            if !q.items.iter().any(|i| i.comment == quote) {
+                q.push(quote);
+            }
+        } else if !self.composer_holds(&session) {
+            let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
+            let parked = r.parked.entry(session.clone()).or_default();
+            if !parked.quotes.contains(&quote) {
+                parked.quotes.push(quote);
+                if !session.starts_with("draft_") && r.draft_owner(&session).is_none() {
+                    r.set_draft_owner(session, active_server);
+                }
+                r.note_parked_drafts_changed();
+            }
+        }
     }
 
     fn is_session_busy(&self, session: &str) -> bool {
