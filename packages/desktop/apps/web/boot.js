@@ -153,7 +153,7 @@ function safeGetItem(kind, key) {
   try { return safeStorage(kind)?.getItem(key) ?? null; } catch { return null; }
 }
 function safeSetItem(kind, key, value) {
-  try { safeStorage(kind)?.setItem(key, value); return true; } catch { return false; }
+  try { const s = safeStorage(kind); if (!s) return false; s.setItem(key, value); return true; } catch { return false; }
 }
 function safeRemoveItem(kind, key) {
   try { safeStorage(kind)?.removeItem(key); } catch {}
@@ -635,14 +635,15 @@ function startFirstReads(base, token) {
 const buildSuffix = PAGE.build ? `?v=${encodeURIComponent(PAGE.build)}` : '';
 const wasmUrl = `app_bg.wasm${buildSuffix}`;
 const appUrl = new URL(`app.js${buildSuffix}`, import.meta.url).href;
-const warmBuild = typeof PAGE.build === 'string' && PAGE.build ? PAGE.build : null;
+const warmKey = typeof PAGE.build === 'string' && PAGE.build ? `${WARM_CRASH_KEY}:${PAGE.build}` : null;
 let warmState = { kind: 'idle' };
-let warmSentinelOwned = false;
+let warmSentinelToken = null;
 function clearWarmSentinel() {
-  if (!warmSentinelOwned) return;
-  warmSentinelOwned = false;
+  if (!warmSentinelToken || !warmKey) return;
+  const token = warmSentinelToken;
+  warmSentinelToken = null;
   window.removeEventListener('pagehide', clearWarmSentinel);
-  safeRemoveItem('localStorage', WARM_CRASH_KEY);
+  if (safeGetItem('localStorage', warmKey) === token) safeRemoveItem('localStorage', warmKey);
 }
 function stopWarming() {
   if (warmState.kind === 'active') {
@@ -660,7 +661,7 @@ function startWarming(compiledPromise) {
     || (Array.isArray(uad?.brands) && uad.brands.some(b => /HeadlessChrome/i.test(b?.brand ?? '')));
   const enabled = !needsSlash && hasJspi && !!uad && !headless && params.get('warm') !== '0'
     && !(navigator.deviceMemory < 4) && cores >= 4
-    && (!warmBuild || safeGetItem('localStorage', WARM_CRASH_KEY) !== warmBuild);
+    && (!warmKey || safeGetItem('localStorage', warmKey) === null);
   if (!enabled) return;
   const count = Math.min(3, Math.max(1, (cores >> 1) - 1));
   const warmerUrl = new URL(`warm.js${buildSuffix}`, import.meta.url);
@@ -674,10 +675,11 @@ function startWarming(compiledPromise) {
       stopWarming();
       return;
     }
-    if (warmBuild) {
-      if (safeGetItem('localStorage', WARM_CRASH_KEY) === warmBuild) { stopWarming(); return; }
-      if (safeSetItem('localStorage', WARM_CRASH_KEY, warmBuild)) {
-        warmSentinelOwned = true;
+    if (warmKey) {
+      if (safeGetItem('localStorage', warmKey) !== null) { stopWarming(); return; }
+      const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      if (safeSetItem('localStorage', warmKey, token)) {
+        warmSentinelToken = token;
         window.addEventListener('pagehide', clearWarmSentinel, { once: true });
       }
     }
