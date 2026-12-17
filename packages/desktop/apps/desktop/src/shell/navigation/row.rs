@@ -12,6 +12,7 @@ use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actio
 use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
 use crate::App;
 use crate::session_menu::{Spot, Target};
+use crate::view::sidebar::section_head::{FADE, fade};
 use crate::view::{INSTANT, UI_MED};
 
 mod design;
@@ -147,13 +148,7 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
             .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
             .child(
                 // Draft rows match session rows: medium weight, muted idle and text selected.
-                text(title)
-                    .font(UI_MED)
-                    .color(if selected { p.text } else { p.muted })
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate()
+                fade(text(title).font(UI_MED).color(if selected { p.text } else { p.muted }).grow(1.0).shrink().min_w(0.0), UI_MED)
                     .dir(rune::Direction::Auto),
             )
     })
@@ -214,7 +209,7 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_dep
                         tx.instant();
                         super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
                     })
-                    .child(text(label).font(UI_MED).color(p.faint).truncate()),
+                    .child(fade(text(label).font(UI_MED).color(p.faint), UI_MED)),
             )
             .children(guides(p, nesting, more.depth, next_depth, 6.0))
     })
@@ -318,29 +313,25 @@ fn render_session_row(
             _ => p.muted,
         };
         let meta = if highlighted { p.muted } else { p.faint };
+        let title_font = if unread { UNREAD_TITLE } else { UI_MED };
         let lane = |hovered: bool| {
             // The server tag gives way to the actions on hover but keeps its room.
             let tag = server_label.as_deref().filter(|_| design == Design::Server).map(|name| {
                 let tag = server_tag(p, name);
                 if hovered { tag.opacity(0.0) } else { tag }
             });
-            row()
-                .w_full()
-                .h(design.lane_h())
-                .center_y()
-                .child(
-                    text(title.clone())
-                        .font(if unread { UNREAD_TITLE } else { UI_MED })
-                        .color(title_color)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate()
-                        .dir(rune::Direction::Auto),
-                )
-                .children(tag)
+            let label = text(title.clone()).font(title_font).color(title_color).grow(1.0).shrink().min_w(0.0).dir(rune::Direction::Auto);
+            // Under the actions the title keeps its full-width layout and fades out at the lane's
+            // end before them, as side tabs' rows do (`sections/row.rs`).
+            let title_el = if hovered && tag.is_none() {
+                row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y()
+                    .clip_fade_x_linear(0.0, FADE).child(label.truncate_fade_width(0.0).mr(-end_clear))
+            } else {
+                fade(label, title_font)
+            };
+            row().w_full().h(design.lane_h()).center_y().child(title_el).children(tag)
         };
-        // The title's lane: the actions overlay its end, so the title truncates left of them while
+        // The title's lane: the actions overlay its end, so the title fades out left of them while
         // the time and status columns stay put. On hover `rest` fades out under a copy inset by
         // `end_clear`, a zero-rebuild swap that never shifts the row.
         let space = el().key("space").grow(1.0).shrink().min_w(0.0).h(design.lane_h());
@@ -371,7 +362,7 @@ fn render_session_row(
             .children(age_label.as_deref().filter(|_| design.time_column()).map(|age| time_label(age, meta)))
             .child(el().key("nav-row-status").size(16.0, 16.0).center().children(mark));
         let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), meta);
-        let hidden = sr.hidden_until_reply.then(|| text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
+        let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));
         let stack = col().grow(1.0).shrink().min_w(0.0).gap(design.line_gap()).child(line1).children(line2).children(hidden);
         let leading = tile.then(|| {
             el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project_ref.as_deref(), &info.project_name))

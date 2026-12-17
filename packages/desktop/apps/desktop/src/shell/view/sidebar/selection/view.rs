@@ -87,7 +87,7 @@ pub(crate) fn bar(s: &App, p: &Pal) -> Option<El> {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .truncate_fade_width(super::super::section_head::FADE / COUNT_FONT.size),
         );
 
     if !info.archivable.is_empty() {

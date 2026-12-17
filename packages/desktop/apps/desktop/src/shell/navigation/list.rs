@@ -11,21 +11,20 @@ use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, GrowthSpec, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row::{Design, ROW_GAP, Shown, render_row, render_section_rows};
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
-use crate::view::sidebar::{GAP_ROOM, INSET_END, INSET_START};
+use crate::view::sidebar::{GAP_ROOM, INSET_END, INSET_START, section_head};
 use crate::{App, Route};
 use section::render_section_header;
 
 pub const SCROLL_KEY: &str = "nav-sessions-scroll";
 const SHELF_SCROLL_KEY: &str = "nav-running-shelf-scroll";
 
-const SECTION_HEAD: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0);
 /// How far the list's clip reaches into the sidebar's start padding (side tabs' sections reach as far).
 const GUTTER: f32 = 8.0;
 /// A 28 pt row (or a heading) and the gap above it; taller row designs give their own estimate.
@@ -319,7 +318,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         list
     };
 
-    // The clip reaches into the sidebar's start padding, where a section header's triangle hangs.
+    // The clip reaches into the sidebar's start padding, as side tabs' sections' does.
     let viewport = crate::view::sidebar::rows::bind_top_anchor(
         s,
         col().grow(1.0).shrink().min_h(0.0).ml(-GUTTER),
@@ -420,5 +419,5 @@ fn action_btn(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &'s
         .press(if pressed { Color::TRANSPARENT } else { p.pressed })
         .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(ink).group_color(p.text))
-        .child(text(label).font(UI).color(ink).group_color(p.text).truncate())
+        .child(section_head::fade(text(label).font(UI).color(ink).group_color(p.text), UI))
 }

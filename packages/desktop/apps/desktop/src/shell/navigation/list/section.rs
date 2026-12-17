@@ -11,8 +11,8 @@ use rune_theme_opencode::icons as ic;
 
 use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading, StatusBucket};
 use super::super::state_mut;
-use super::SECTION_HEAD;
 use crate::App;
+use crate::view::sidebar::section_head;
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
@@ -138,31 +138,26 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             HiddenMark::Unread => el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent),
             HiddenMark::Working => session_view::style::activity_ring_sized(p, 12.0),
         }));
-        // Classic Electron sidebar headings (SectionHeader / GroupHeader) are medium weight in text-muted.
-        let title_el = text(label.clone()).font(SECTION_HEAD).color(p.muted).shrink().min_w(0.0).truncate();
+        let title_el = section_head::label(label.clone(), p.muted, has_leading);
         // No chevron: a collapsed section shows how many sessions it holds in a badge after its name.
         let running_mark = (running_group && sec.collapsed && sec.running > 0)
             .then(|| el().key("count").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 14.0)));
-        let count_badge = |count: usize| {
-            el().key("count-badge").h(14.0).min_w(14.0).px(4.0).radius(7.0).fill(p.layer2).center().ml(2.0)
-                .child(text(count.to_string()).font(rune::TextStyle::new(10.0, 530.0).lh(10.0).features("\"tnum\"")).color(p.faint))
-        };
+        let count_badge = |count: usize| section_head::count_badge(p, count);
         let collapsed_count = (sec.collapsible && sec.collapsed).then(|| count_badge(sec.hidden_sessions.len() + sec.rows.len()));
-        let title_el = if has_leading { title_el.ml(4.0) } else { title_el };
         let mut hdr = row()
             .key(hdr_key.clone())
             .label(label.clone())
             .w_full()
-            .h(if tray { 32.0 } else { 24.0 })
+            .h(if tray { 32.0 } else { section_head::H })
             // The tray spans the sidebar's full width, so its header adds back the sidebar's insets.
-            .pl(8.0 + if tray { crate::view::sidebar::INSET_START } else { 0.0 })
+            .pl(section_head::PAD_START + if tray { crate::view::sidebar::INSET_START } else { 0.0 })
             // A row's status mark sits in a 16 pt box `ROW_END_PAD` from the edge; the header's marks
             // line up with it. With no mark, 2 pt centres the 24 pt options button on that column.
             .pr(if hidden_mark.is_some() || running_mark.is_some() { super::super::row_actions::ROW_END_PAD } else if options { 2.0 } else { 8.0 }
                 + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 })
-            .gap(4.0)
+            .gap(section_head::GAP)
             .center_y()
-            .radius(if tray { 0.0 } else { 4.0 });
+            .radius(if tray { 0.0 } else { section_head::RADIUS });
         // A header that can't fold (Group by Date's Today) is only its name (`SectionHeader`'s
         // fallback, `list.tsx`, `opencode#69418`).
         if sec.collapsible {
@@ -192,7 +187,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 .children(leading)
                 .child(title_el)
                 .child(spacer())
-                .child(text(running).font(SECTION_HEAD).color(p.faint))
+                .child(text(running).font(section_head::LABEL).color(p.faint))
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted))
                 .children(options.then(options_btn));
         } else {

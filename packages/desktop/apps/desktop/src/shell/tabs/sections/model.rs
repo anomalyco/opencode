@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 pub const ROW_H: f32 = 28.0;
 pub const REACH: f32 = 1.5;
 pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
-pub const HEAD_H: f32 = 26.0;
+/// A header's height: the sidebar's one header look (`view::sidebar::section_head::H`).
+pub const HEAD_H: f32 = crate::view::sidebar::section_head::H;
 pub const SECTION_GAP: f32 = 12.0;
 
 /// Settled section framing: 12 pt clear spacing around Whisper headers (#2707), shared by the

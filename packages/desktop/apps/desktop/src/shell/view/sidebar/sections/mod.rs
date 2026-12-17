@@ -1,5 +1,5 @@
-//! Side tab sections, drawn: one list of side tabs, some under quiet section headers
-//! ("Whisper headers": a label, no box) anywhere in it, set 12 pt clear of neighbouring sections
+//! Side tab sections, drawn: one list of side tabs, some under section headers (the sidebar's
+//! one header look, `section_head`) anywhere in it, set 12 pt clear of neighbouring sections
 //! and ungrouped tabs. With no sections it draws as the vertical `TabStrip` does (28 pt rows, 3 pt
 //! apart). Selected tabs wear a quiet neutral surface and inset ring, and while any are selected a
 //! small bar along the sidebar's foot counts them and offers Group (⌘G) and Clear.
@@ -24,8 +24,7 @@ use opencode_i18n::t;
 const BAR_ROOM: f32 = bar::H + 8.0;
 /// Top and bottom scroll-fade feather, matching vertical `TabStrip` (`TabOverflow::VERTICAL_DEFAULT`).
 const FADE: f32 = 16.0;
-/// How far the list's clip reaches into the sidebar's start padding: a header's triangle hangs
-/// there, before its label.
+/// How far the list's clip reaches into the sidebar's start padding (Recent's list reaches as far).
 const GUTTER: f32 = 8.0;
 /// Shared list geometry from `tabs::sections::model` so drawn rows and drag hit-testing stay locked.
 pub(super) use crate::tabs::sections::model::{HEAD_H, REACH, ROW_H, SLOT_H};
@@ -150,10 +149,11 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             .key("sections-options")
             .w_full()
             .h(HEAD_H)
-            .pl(8.0)
-            .pr(4.0)
+            .pl(super::section_head::PAD_START)
+            // 2 pt centres the 24 pt options button on the rows' status column, as on Recent's headers.
+            .pr(2.0)
             .center_y()
-            .child(text(t!("navigation.view.sessions")).font(header::LABEL).color(p.faint))
+            .child(super::section_head::label(t!("navigation.view.sessions").to_owned(), p.muted, false))
             .child(el().grow(1.0))
             .child(crate::shell::navigation::customize::button(s, p))
     });
