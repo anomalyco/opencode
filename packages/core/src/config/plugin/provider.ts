@@ -284,37 +284,64 @@ type RecordPatch = {
   readonly includeEncryptedReasoning?: boolean
 }
 
+const THINKING_CONFIG_REASONING: RecordPatch = {
+  keys: ["includeThoughts", "thinkingLevel", "thinkingBudget"],
+}
+
+const THINKING_REASONING: RecordPatch = {
+  keys: ["type", "display", "budgetTokens", "budget_tokens", "tokenBudget", "token_budget", "clear_thinking", "effort"],
+}
+
+const REASONING_OBJECT: RecordPatch = {
+  keys: ["enabled", "effort", "max_tokens"],
+}
+
+const REASONING_CONFIG_REASONING: RecordPatch = {
+  keys: ["type", "maxReasoningEffort", "budgetTokens"],
+}
+
 const BEDROCK_REASONING: RecordPatch = {
-  keys: ["thinking", "reasoning_effort", "reasoning", "reasoningConfig"],
-  nested: { output_config: { keys: ["effort"] } },
+  keys: ["reasoning_effort"],
+  nested: {
+    thinking: THINKING_REASONING,
+    reasoning: REASONING_OBJECT,
+    reasoningConfig: REASONING_CONFIG_REASONING,
+    output_config: { keys: ["effort"] },
+  },
 }
 
 const SETTINGS_REASONING: RecordPatch = {
   keys: [
-    "thinking",
     "effort",
     "reasoningEffort",
     "reasoningSummary",
-    "reasoning",
     "enableThinking",
     "thinkingBudget",
     "thinkingLevel",
     "thinkingSummaries",
-    "thinkingConfig",
   ],
   nested: {
+    thinking: THINKING_REASONING,
+    reasoning: REASONING_OBJECT,
+    thinkingConfig: THINKING_CONFIG_REASONING,
     generation_config: { keys: ["thinking_level"] },
     modelParams: {
-      keys: ["thinkingConfig", "reasoning_effort", "thinking"],
-      nested: { additionalModelRequestFields: BEDROCK_REASONING },
+      keys: ["reasoning_effort"],
+      nested: {
+        thinking: THINKING_REASONING,
+        thinkingConfig: THINKING_CONFIG_REASONING,
+        additionalModelRequestFields: BEDROCK_REASONING,
+      },
     },
   },
   includeEncryptedReasoning: true,
 }
 
 const BODY_REASONING: RecordPatch = {
-  keys: ["thinking", "reasoning", "reasoning_budget"],
+  keys: ["reasoning_budget"],
   nested: {
+    thinking: THINKING_REASONING,
+    reasoning: REASONING_OBJECT,
     chat_template_kwargs: {
       keys: ["thinking", "enable_thinking", "clear_thinking", "thinking_mode", "reasoning_effort"],
     },
@@ -473,7 +500,14 @@ function respell(
     if (!replacement) continue
     byID.delete(variant.id)
     const cloned = structuredClone(replacement) as MutableModel["variants"][number]
-    const settings = Provider.mergeOverlay(stripReasoning(variant.settings, SETTINGS_REASONING), cloned.settings)
+    const strippedSettings = stripReasoning(variant.settings, SETTINGS_REASONING)
+    const mergedSettings = Provider.mergeOverlay(strippedSettings, cloned.settings)
+    const settings =
+      mergedSettings && Array.isArray(strippedSettings?.include) && Array.isArray(cloned.settings?.include)
+        ? Provider.mergeOverlay(mergedSettings, {
+            include: Array.from(new Set([...strippedSettings.include, ...cloned.settings.include])),
+          })
+        : mergedSettings
     const headers = Provider.mergeHeaders(variant.headers, cloned.headers)
     const body = Provider.mergeOverlay(stripReasoning(variant.body, BODY_REASONING), cloned.body)
     output.push({
