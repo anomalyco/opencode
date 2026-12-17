@@ -7,15 +7,15 @@ use opencode_api::generated::{
     SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageCompaction,
 };
 use opencode_local::cli_config::{Grouping, Info, Verbosity};
-use opencode_ui::motion::Spinner;
-use opencode_ui::tool_info::{ToolKind, canonical_tool_name, tool_display_metadata};
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::tool_info::{ToolKind, canonical_tool_name, tool_metadata};
 use opentui::widget::Markdown;
 
 use opencode_store::MessageKey;
 
-use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, Spec};
+use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
-use opencode_ui::locale::duration;
+use opencode_tui_ui::locale::duration;
 
 use crate::prelude::*;
 
@@ -25,6 +25,9 @@ pub enum Kind {
     Reasoning,
     Exploration,
     Instructions,
+    /// Consecutive delegations at Low verbosity, one `→ Launched N agents` / `→ Script: …` line
+    /// instead of a count inside `+ N tools`.
+    Agents,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             Self::Reasoning => "reasoning",
             Self::Exploration => "exploration",
             Self::Instructions => "instructions",
+            Self::Agents => "agents",
         }
     }
 }
@@ -130,7 +134,10 @@ pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 pub struct Settings {
     pub grouping: Cell<bool>,
     pub verbosity: Cell<Verbosity>,
+    /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
+    /// The message that holds Find's current match. A compaction stays open while it does.
+    pub found: RefCell<Option<String>>,
 }
 
 impl Settings {
@@ -139,6 +146,7 @@ impl Settings {
             grouping: Cell::new(true),
             verbosity: Cell::new(DEFAULT_VERBOSITY),
             expanded: RefCell::default(),
+            found: RefCell::default(),
         });
         settings.read(info);
         settings
@@ -157,6 +165,17 @@ impl Settings {
         self.expanded.borrow().get(id).copied().unwrap_or(
             self.verbosity.get() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions),
         )
+    }
+
+    pub fn compaction_expanded(&self, id: &str) -> bool {
+        self.found.borrow().as_deref() == Some(id)
+            || self.expanded.borrow().get(id).copied().unwrap_or(self.verbosity.get() == Verbosity::High)
+    }
+
+    /// Keeps the reader's choice, which wins over Find's until it comes to another match.
+    pub fn set_expanded(&self, id: String, open: bool) {
+        self.found.borrow_mut().take_if(|found| *found == id);
+        self.expanded.borrow_mut().insert(id, open);
     }
 
     /// [`Self::expanded`] for a group ID, named only when the reader opened or closed some group.
@@ -249,7 +268,8 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
 }
 
 /// `partitionPending`: moves the exploration tools waiting on a permission request (by tool call ID) to the end
-/// of their group, keeping the order otherwise, and records the waiting rows of exploration and activity groups.
+/// of their group, keeping the order otherwise, and records the waiting rows of exploration, activity and agent
+/// groups, so a blocked `subagent` call shows outside a closed `→ Launched` line.
 pub fn partition_pending(specs: &mut [Spec], pending: &HashSet<&str>, index: Messages<'_>) {
     let blocked = |spec: &Spec| {
         matches!(spec, Spec::Part { message, part: part @ Part::Tool(_) }
@@ -257,7 +277,7 @@ pub fn partition_pending(specs: &mut [Spec], pending: &HashSet<&str>, index: Mes
     };
     for spec in specs {
         let Spec::Group(group) = spec else { continue };
-        if !matches!(group.kind, Kind::Exploration | Kind::Activity) {
+        if !matches!(group.kind, Kind::Exploration | Kind::Activity | Kind::Agents) {
             continue;
         }
         if group.kind == Kind::Exploration {
@@ -330,6 +350,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 kind,
                 Some(ToolKind::Read | ToolKind::Glob | ToolKind::Grep | ToolKind::WebFetch | ToolKind::WebSearch)
             );
+            let delegates = matches!(part, Part::Tool(_)) && tool(index, *message, part).is_some_and(delegation);
             let path: &[Kind] = match part {
                 Part::Text(_) => &[],
                 Part::Tool(_) if kind == Some(ToolKind::Question) => &[],
@@ -337,6 +358,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 Part::Reasoning(_) => &[Kind::Reasoning],
                 Part::Tool(_) if exploration && low => &[Kind::Activity, Kind::Exploration],
                 Part::Tool(_) if exploration => &[Kind::Exploration],
+                Part::Tool(_) if low && delegates => &[Kind::Agents],
                 Part::Tool(_) if low => &[Kind::Activity],
                 Part::Tool(_) => &[],
             };
@@ -344,6 +366,30 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
         }
         _ => (&[], true),
     }
+}
+
+/// A `subagent` call, or an `execute` whose script started sessions (`agent()`, `agent.start()`, `subagent`).
+pub(crate) fn delegation(tool: &SessionMessageAssistantTool) -> bool {
+    match ToolKind::of_ignore_ascii_case(&tool.name) {
+        ToolKind::Subagent => true,
+        ToolKind::Execute => script_counts(tool).0 + script_counts(tool).1 > 0,
+        _ => false,
+    }
+}
+
+/// An `execute`'s `agent()`, `agent.start()` and `llm()` calls (and `subagent` tool calls, as agents).
+fn script_counts(tool: &SessionMessageAssistantTool) -> (usize, usize, usize) {
+    let metadata = tool_metadata(&tool.state);
+    let Some(calls) = metadata.get("toolCalls").and_then(|calls| calls.as_array()) else { return (0, 0, 0) };
+    calls.iter().filter_map(|call| call.get("tool")?.as_str()).fold(
+        (0, 0, 0),
+        |(agents, workers, llm), name| match name {
+            "agent" | "subagent" | "task" => (agents + 1, workers, llm),
+            "agent.start" => (agents, workers + 1, llm),
+            "llm" => (agents, workers, llm + 1),
+            _ => (agents, workers, llm),
+        },
+    )
 }
 
 fn tool<'a>(index: Messages<'a>, message: MessageKey, part: &Part) -> Option<&'a SessionMessageAssistantTool> {
@@ -496,16 +542,19 @@ fn busy_label(item: &Activity<'_>) -> String {
 
 /// The finished nested calls of a code-mode `execute` (`executeCalls`, without the running ones).
 fn execute_calls(tool: &SessionMessageAssistantTool) -> Vec<String> {
-    let metadata = tool_display_metadata(&tool.state);
+    let metadata = tool_metadata(&tool.state);
     let Some(calls) = metadata.get("toolCalls").and_then(|calls| calls.as_array()) else { return Vec::new() };
     calls
         .iter()
         .filter_map(|call| {
             let tool = call.get("tool")?.as_str()?;
-            matches!(call.get("status")?.as_str()?, "completed" | "error").then(|| tool.to_owned())
+            matches!(call.get("status")?.as_str()?, "completed" | "error" | "interrupted").then(|| tool.to_owned())
         })
         .collect()
 }
+
+/// The cells before a group header's icon.
+const INDENT: u16 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -515,6 +564,7 @@ enum Mode {
 }
 
 /// A group row's view: its header, and its children while open or not grouped.
+#[derive(Clone)]
 pub struct GroupView(Rc<Inner>);
 
 struct Inner {
@@ -534,6 +584,8 @@ struct Inner {
     hover: Cell<bool>,
     /// The header that is mounted, so a hover only recolors it.
     painted: RefCell<Option<(Header, Painted)>>,
+    /// The header shows and the body below it is open.
+    open: Cell<bool>,
     children: RefCell<Vec<(ChildKey, Child)>>,
     outside_children: RefCell<Vec<(ChildKey, Child)>>,
     /// The latest thought's title (`latest`), kept while the next thought has none yet.
@@ -541,15 +593,15 @@ struct Inner {
 }
 
 #[derive(Clone, PartialEq)]
-struct Header {
-    icon: &'static str,
-    label: String,
-    spinner: bool,
-    color: HeaderColor,
+pub struct Header {
+    pub icon: &'static str,
+    pub label: String,
+    pub spinner: bool,
+    pub color: HeaderColor,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum HeaderColor {
+pub enum HeaderColor {
     Muted,
     Base,
     /// Finished reasoning: warning, dimmed unless hovered or open.
@@ -586,7 +638,7 @@ enum Child {
 
 impl GroupView {
     pub fn new(cx: &Context<'_>, level: usize) -> Self {
-        let header = View::new(cx.app).padding_edge(Edge::Left, 3);
+        let header = View::new(cx.app).padding_edge(Edge::Left, INDENT);
         let body = View::new(cx.app).column().shrink(0.0);
         let outside = View::new(cx.app).column().shrink(0.0);
         let root = View::new(cx.app).column().shrink(0.0).child(&header).child(&body).child(&outside);
@@ -604,6 +656,7 @@ impl GroupView {
             kind: Cell::default(),
             hover: Cell::new(false),
             painted: RefCell::default(),
+            open: Cell::new(false),
             children: RefCell::default(),
             outside_children: RefCell::default(),
             latest: RefCell::default(),
@@ -612,11 +665,17 @@ impl GroupView {
             if cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
                 return;
             }
-            let (Some((_, id)), Some(kind)) = (inner.id.borrow().clone(), inner.kind.get()) else { return };
+            let (Some((group, id)), Some(kind)) = (inner.id.borrow().clone(), inner.kind.get()) else { return };
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
-            inner.events.send(RowEvent::Toggled);
+            // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
+            let held = (kind == Kind::Activity).then_some(RowKey::Group(group));
+            inner.events.send(RowEvent::Toggled { held, closed: inner.body_rows() });
         }));
+        if level == 0 {
+            // Later than the header's, so both have this layout round's places.
+            inner.body.on_resize(bind!(inner, |inner, _, _| inner.events.send(RowEvent::Placed)));
+        }
         inner.header.on_hover(bind!(inner, |inner, _, hovered| {
             inner.hover.set(hovered);
             inner.paint_color();
@@ -626,6 +685,19 @@ impl GroupView {
 
     pub fn root(&self) -> &View {
         &self.0.root
+    }
+
+    /// The open group's header and where it is: its top and the bottom of its body, on screen.
+    pub fn open(&self) -> Option<Open> {
+        let inner = &self.0;
+        if !inner.open.get() {
+            return None;
+        }
+        let (group, name) = inner.id.borrow().clone()?;
+        let header = inner.painted.borrow().as_ref()?.0.clone();
+        let (top, body) = (inner.header.rect(), inner.body.rect());
+        let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
+        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: inner.body_rows() })
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -661,7 +733,9 @@ impl GroupView {
             Kind::Exploration => self.exploration(cx, group, completed, expanded, grouped, pending),
             Kind::Activity => self.activity(cx, group, completed, expanded, pending),
             Kind::Instructions => self.instructions(cx, group, expanded),
+            Kind::Agents => self.agents(cx, group, expanded, pending),
         };
+        inner.open.set(header.is_some() && mode.is_some());
         inner.paint(header);
         let children = mode.map_or(&[][..], |_| &group.children[..]);
         inner.body.margin_edge(Edge::Top, if group.kind == Kind::Activity && mode.is_some() { 1 } else { 0 });
@@ -811,6 +885,77 @@ impl GroupView {
         (Some(header), expanded.then_some(Mode::Normal))
     }
 
+    /// `→ Launched 3 agents  Background`, `→ Script: 50 agents, 40 llm`: one line for consecutive delegations.
+    /// The rows waiting on a permission show outside the line, so it neither counts nor spins for them.
+    fn agents(
+        &self,
+        cx: &Context<'_>,
+        group: &Group,
+        expanded: bool,
+        pending: &[Spec],
+    ) -> (Option<Header>, Option<Mode>) {
+        let tools: Vec<&SessionMessageAssistantTool> = group
+            .entries()
+            .into_iter()
+            .filter(|spec| !pending.contains(spec))
+            .filter_map(|spec| match spec {
+                Spec::Part { message, part } => match part.resolve(cx.assistant(*message)?)? {
+                    SessionMessageAssistantContentItem::Tool(tool) => Some(tool),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if tools.is_empty() {
+            return (None, None);
+        }
+        let launched =
+            tools.iter().filter(|tool| ToolKind::of_ignore_ascii_case(&tool.name) == ToolKind::Subagent).count();
+        let (agents, workers, llm) = tools
+            .iter()
+            .filter(|tool| ToolKind::of_ignore_ascii_case(&tool.name) == ToolKind::Execute)
+            .map(|tool| script_counts(tool))
+            .fold((0, 0, 0), |sum, counts| (sum.0 + counts.0, sum.1 + counts.1, sum.2 + counts.2));
+        let plural = |count: usize, noun: &str| format!("{count} {noun}{}", if count == 1 { "" } else { "s" });
+        let mut parts = Vec::new();
+        if launched > 0 {
+            parts.push(format!("Launched {}", plural(launched, "agent")));
+        }
+        if agents + workers + llm > 0 {
+            let counts: Vec<String> = [(agents, "agent"), (workers, "worker")]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, noun)| plural(count, noun))
+                .chain((llm > 0).then(|| format!("{llm} llm")))
+                .collect();
+            parts.push(format!("Script: {}", counts.join(", ")));
+        }
+        let running = |tool: &&SessionMessageAssistantTool| {
+            matches!(
+                tool.state,
+                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_)
+            )
+        };
+        // Detached: a subagent's call returned while its child still works.
+        let background = tools.iter().any(|tool| {
+            let metadata = tool_metadata(&tool.state);
+            let child = metadata.get("sessionID").or(metadata.get("sessionId")).and_then(Value::as_str);
+            !running(tool)
+                && child.is_some_and(|child| cx.state.status(child) == opencode_store::SessionStatus::Running)
+        });
+        let mut label = parts.join(" · ");
+        if background {
+            label.push_str("  Background");
+        }
+        let header = Header {
+            icon: if expanded { "−" } else { "→" },
+            label,
+            spinner: !expanded && tools.iter().any(running),
+            color: HeaderColor::Base,
+        };
+        (Some(header), expanded.then_some(Mode::Normal))
+    }
+
     fn instructions(&self, cx: &Context<'_>, group: &Group, expanded: bool) -> (Option<Header>, Option<Mode>) {
         let files = instruction_files(cx, &group.entries());
         let header = Header {
@@ -864,6 +1009,15 @@ fn instruction_files(cx: &Context<'_>, entries: &[&Spec]) -> usize {
 }
 
 impl Inner {
+    /// The rows below the header that the open body and its margin take, which closing the group takes away.
+    fn body_rows(&self) -> f32 {
+        if !self.open.get() {
+            return 0.0;
+        }
+        let (header, body) = (self.header.rect(), self.body.rect());
+        (body.screen_y - header.screen_y) as f32 + body.height - header.height
+    }
+
     fn paint(&self, header: Option<Header>) {
         self.header.visible(header.is_some());
         let Some(header) = header else {
@@ -871,46 +1025,11 @@ impl Inner {
             *self.painted.borrow_mut() = None;
             return;
         };
-        if self.painted.borrow().as_ref().is_some_and(|(painted, _)| *painted == header) {
-            self.paint_color();
-            return;
-        }
-        self.header.clear();
-        let fg = self.color(header.color);
-        let painted = if header.spinner {
-            let spinner = Spinner::new(&self.app).color(fg).label(header.label.clone());
-            self.header.add(&View::new(&self.app).row().child(&spinner));
-            Painted::Spinner(spinner)
-        } else {
-            let icon = Text::new(&self.app, header.icon).width(2).shrink(0.0).fg(fg);
-            let label = Text::new(&self.app, header.label.clone()).grow(1.0).fg(fg);
-            self.header.add(&View::new(&self.app).row().child(&icon).child(&label));
-            Painted::Done(vec![icon, label])
-        };
-        *self.painted.borrow_mut() = Some((header, painted));
-    }
-
-    fn color(&self, color: HeaderColor) -> Color {
-        let hover = self.hover.get();
-        match color {
-            HeaderColor::Muted if hover => self.theme.get().text.base,
-            HeaderColor::Muted => self.theme.get().text.muted,
-            HeaderColor::Base => self.theme.get().text.base,
-            HeaderColor::Warning { open } if hover || open => self.theme.get().text.feedback.warning.base,
-            HeaderColor::Warning { .. } => self.theme.get().text.feedback.warning.base.with_alpha(153),
-        }
+        paint_header(&self.app, &self.header, &self.painted, header, (&self.theme.get(), self.hover.get()), true);
     }
 
     fn paint_color(&self) {
-        let painted = self.painted.borrow();
-        let Some((header, painted)) = painted.as_ref() else { return };
-        let fg = self.color(header.color);
-        match painted {
-            Painted::Done(texts) => texts.iter().for_each(|text| {
-                text.fg(fg);
-            }),
-            Painted::Spinner(spinner) => spinner.set_color(fg),
-        }
+        recolor(&self.painted, &self.theme.get(), self.hover.get());
     }
 
     /// Mounts `nodes` in `target` in order, reusing the children in `store` that are still there, and leaves out
@@ -984,6 +1103,184 @@ impl Inner {
     }
 }
 
+/// Paints `header` into `view` for the hover state, unless `painted` holds it already, when only its color changes.
+/// With `fill` the label takes the rest of the row; without, it is as wide as its text.
+fn paint_header(
+    app: &App,
+    view: &View,
+    painted: &RefCell<Option<(Header, Painted)>>,
+    header: Header,
+    look: (&Theme, bool),
+    fill: bool,
+) {
+    if painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == header) {
+        return recolor(painted, look.0, look.1);
+    }
+    let fg = header_color(look.0, header.color, look.1);
+    view.clear();
+    let shown = if header.spinner {
+        let spinner = Spinner::new(app).color(fg).label(header.label.clone());
+        view.add(&View::new(app).row().child(&spinner));
+        Painted::Spinner(spinner)
+    } else {
+        let icon = Text::new(app, header.icon).width(2).shrink(0.0).fg(fg);
+        let label = Text::new(app, header.label.clone()).grow(if fill { 1.0 } else { 0.0 }).fg(fg);
+        view.add(&View::new(app).row().child(&icon).child(&label));
+        Painted::Done(vec![icon, label])
+    };
+    *painted.borrow_mut() = Some((header, shown));
+}
+
+/// Paints what `painted` holds again in its color for the hover state.
+fn recolor(painted: &RefCell<Option<(Header, Painted)>>, theme: &Theme, hover: bool) {
+    let painted = painted.borrow();
+    let Some((header, painted)) = painted.as_ref() else { return };
+    let fg = header_color(theme, header.color, hover);
+    match painted {
+        Painted::Done(texts) => texts.iter().for_each(|text| {
+            text.fg(fg);
+        }),
+        Painted::Spinner(spinner) => spinner.set_color(fg),
+    }
+}
+
+fn header_color(theme: &Theme, color: HeaderColor, hover: bool) -> Color {
+    match color {
+        HeaderColor::Muted if hover => theme.text.base,
+        HeaderColor::Muted => theme.text.muted,
+        HeaderColor::Base => theme.text.base,
+        HeaderColor::Warning { open } if hover || open => theme.text.feedback.warning.base,
+        HeaderColor::Warning { .. } => theme.text.feedback.warning.base.with_alpha(153),
+    }
+}
+
+/// `color`, opaque, so the row beneath the line does not show through. A theme that follows the terminal (`system`)
+/// can leave a surface transparent, and a transparent cell keeps the glyph under it; the line then takes the terminal's
+/// own background, which hides what is under it as a solid colour does.
+fn opaque(color: Color) -> Color {
+    if color.a == u8::MAX { color } else { Color::default_with(color.r, color.g, color.b) }
+}
+
+/// The pinned line's surface: raised above the rows, whose blocks sit on `raised.base`, and a step higher on hover.
+fn stuck_surface(theme: &Theme, hover: bool) -> Color {
+    opaque(if hover { theme.background.raised.max } else { theme.background.raised.high })
+}
+
+/// An open group's or compaction's header and where it is on screen ([`GroupView::open`]).
+pub struct Open {
+    pub row: RowKey,
+    /// What [`Settings::expanded`] keeps its state under.
+    pub name: String,
+    pub header: Header,
+    /// The header's top line, and where its icon starts.
+    pub top: f64,
+    pub x: f64,
+    /// The line after the body.
+    pub end: f64,
+    /// The rows the body takes with it when it closes.
+    pub closed: f32,
+}
+
+/// A one-line copy of an open group's header over the transcript's first line, while the real header is above the
+/// view and its body reaches into it. It paints what the header paints, on a raised surface with a rule after the
+/// label, so it reads as pinned above the rows; the whole line hovers as one.
+pub struct Stuck(Rc<StuckInner>);
+
+struct StuckInner {
+    app: App,
+    theme: Live,
+    root: View,
+    /// From the left edge to the icon, which lines the copy up with the header.
+    lead: View,
+    /// The header's icon and label.
+    line: View,
+    /// From the label to the right edge.
+    rule: View,
+    painted: RefCell<Option<(Header, Painted)>>,
+    hover: Cell<bool>,
+    row: Cell<Option<RowKey>>,
+    /// The icon's column, and whether a rule leads up to it, as on a compaction's line.
+    place: Cell<(f64, bool)>,
+}
+
+impl Stuck {
+    pub fn new(app: &App, theme: Live) -> Self {
+        let lead = View::new(app).height(1).shrink(0.0).margin_edge(Edge::Right, 1);
+        let line = View::new(app).shrink(0.0);
+        let rule = View::new(app).height(1).grow(1.0).margin_edge(Edge::Left, 1).border_sides(Sides::TOP);
+        let root = View::new(app)
+            .absolute()
+            .position(Edge::Top, 0)
+            .position(Edge::Left, 0)
+            .position(Edge::Right, 0)
+            .height(1)
+            .row()
+            .z_index(1)
+            .mouse_pointer(MousePointer::POINTER)
+            .visible(false)
+            .child(&lead)
+            .child(&line)
+            .child(&rule);
+        let inner = Rc::new(StuckInner {
+            app: app.clone(),
+            theme,
+            root,
+            lead,
+            line,
+            rule,
+            painted: RefCell::default(),
+            hover: Cell::new(false),
+            row: Cell::new(None),
+            place: Cell::new((-1.0, false)),
+        });
+        inner.root.on_hover(bind!(inner, |inner, _, hovered| {
+            inner.hover.set(hovered);
+            inner.root.bg(stuck_surface(&inner.theme.get(), hovered));
+            recolor(&inner.painted, &inner.theme.get(), hovered);
+        }));
+        let stuck = Self(inner);
+        stuck.restyle();
+        stuck
+    }
+
+    pub fn root(&self) -> &View {
+        &self.0.root
+    }
+
+    /// The row whose header the line shows.
+    pub fn row(&self) -> Option<RowKey> {
+        self.0.row.get()
+    }
+
+    /// Shows `open`'s header, its left edge `indent` cells into the line, or hides the line.
+    pub fn show(&self, open: Option<(Open, f64)>) {
+        let inner = &self.0;
+        inner.row.set(open.as_ref().map(|(open, _)| open.row));
+        inner.root.visible(open.is_some());
+        let Some((open, indent)) = open else { return };
+        let ruled = matches!(open.row, RowKey::Message(_));
+        if inner.place.replace((indent, ruled)) != (indent, ruled) {
+            let sides = if ruled { Sides::TOP } else { Sides::NONE };
+            inner.lead.width((indent - 1.0).max(0.0) as f32).border_sides(sides);
+        }
+        // A scroll calls this on every move; only a changed header paints.
+        if inner.painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == open.header) {
+            return;
+        }
+        let look = (&inner.theme.get(), inner.hover.get());
+        paint_header(&inner.app, &inner.line, &inner.painted, open.header, look, false);
+    }
+
+    pub fn restyle(&self) {
+        let inner = &self.0;
+        let theme = inner.theme.get();
+        inner.root.bg(stuck_surface(&theme, inner.hover.get()));
+        inner.lead.border_color(theme.border.base);
+        inner.rule.border_color(theme.border.base);
+        recolor(&inner.painted, &theme, inner.hover.get());
+    }
+}
+
 fn child_root(child: &Child) -> &View {
     match child {
         Child::Row(row) => &row.wrapper,
@@ -1003,7 +1300,7 @@ struct Thought {
 impl Thought {
     fn new(cx: &Context<'_>) -> Self {
         let markdown =
-            opencode_ui::markdown::view(cx.app, cx.theme, cx.thinking_syntax, cx.renderers, cx.conceal, true)
+            opencode_tui_ui::markdown::view(cx.app, cx.theme, cx.thinking_syntax, cx.renderers, cx.conceal, true)
                 .colors(thought_colors(cx.theme));
         let bar = View::new(cx.app)
             .border(BorderStyle::Heavy)
@@ -1017,7 +1314,7 @@ impl Thought {
 
     fn restyle(&self, cx: &Context<'_>) {
         self.bar.border_color(cx.theme.decrease(&cx.theme.background.raised.base, 1));
-        opencode_ui::markdown::restyle(&self.markdown, thought_colors(cx.theme), cx.thinking_syntax);
+        opencode_tui_ui::markdown::restyle(&self.markdown, cx.theme, thought_colors(cx.theme), cx.thinking_syntax);
     }
 
     fn update(&self, message: &SessionMessageAssistant, part: &SessionMessageAssistantReasoning, conceal: bool) {
@@ -1037,7 +1334,7 @@ impl Thought {
 }
 
 fn thought_colors(theme: &Theme) -> opentui::widget::MarkdownColors {
-    opentui::widget::MarkdownColors { text: theme.text.muted, ..opencode_ui::markdown::colors(theme) }
+    opentui::widget::MarkdownColors { text: theme.text.muted, ..opencode_tui_ui::markdown::colors(theme) }
 }
 
 #[cfg(test)]

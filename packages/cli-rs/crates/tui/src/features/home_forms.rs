@@ -41,12 +41,10 @@ impl HomeForms {
         let location = crate::features::location::home_target(tui);
         // A full sync (a reconnect) reads again: the store invalidated what it read before.
         if self.read.borrow().as_ref() != Some(&location) || changes.all() {
-            quiet(tui, tui.data.form_sync(GLOBAL, Some(&location)));
+            quiet(tui, tui.data.form_sync(&location));
             *self.read.borrow_mut() = Some(location.clone());
         }
-        let form = tui.data.read(|state| {
-            state.forms(GLOBAL, Some(&location)).and_then(|forms| forms.first().map(|form| (*form).clone()))
-        });
+        let form = tui.data.read(|state| state.forms(GLOBAL, Some(&location)).into_iter().next().cloned());
         let before = self.host.active();
         self.host.show(form.as_ref());
         before && !self.host.active()

@@ -1,5 +1,5 @@
 import type { ExperimentalSessionApi, SessionApi } from "@opencode/client/promise/api"
-import type { GenerationOptionsFields, Message, SystemPart } from "@opencode/ai/effect"
+import type { GenerationOptionsFields, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { PromptInput } from "@opencode/schema/prompt-input"
@@ -9,6 +9,7 @@ import type { SessionError } from "@opencode/schema/session-error"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { JsonSchema, Types } from "effect"
+import type { Message } from "../message.js"
 import type { ModelHooks } from "./registration.js"
 
 export interface SessionPrompt {
@@ -96,6 +97,7 @@ export interface SessionHttpRequest {
   readonly model: Model.Ref
   readonly kind: SessionRequestKind
   request: Request
+  response?: Response
 }
 
 export interface SessionHttpResponse {
@@ -204,6 +206,20 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/**
+ * Runs before each model step, ahead of the input that step delivers, and again right after a compaction inside a
+ * step. Experimental.
+ */
+export interface SessionStep {
+  readonly sessionID: Session.ID
+  /** The first step since new input started work after the session went idle. */
+  readonly first: boolean
+  /**
+   * Messages recorded in history before the step, sent to the model as user messages. They skip the inbox, so they
+   * never wake the Session or count as a prompt. Hidden from transcripts unless they have a `description`.
+   */
+  readonly messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>
+}
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
@@ -219,6 +235,7 @@ export interface SessionHooks {
   readonly "experimental.ws.send": SessionWebSocketSend
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
+  readonly "experimental.step": SessionStep
   readonly "experimental.idle": SessionIdle
 }
 
@@ -239,6 +256,7 @@ export type SessionDomain = Pick<
   | "update"
   | "move"
   | "context"
+  | "form"
 > &
   Pick<ExperimentalSessionApi, "wait" | "instructions"> & {
     readonly hook: ModelHooks<SessionHooks>

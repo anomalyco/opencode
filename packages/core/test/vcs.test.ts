@@ -10,7 +10,6 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Git } from "@opencode/core/git"
 import { Bus } from "@opencode/core/bus"
 import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { Location } from "@opencode/core/location"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -103,7 +102,7 @@ const provider = (input: Partial<VcsDefinition> = {}) =>
     ...input,
   }) satisfies VcsDefinition
 
-describe("Vcs", () => {
+describe.concurrent("Vcs", () => {
   it.live("routes initialization through the requested provider before a repository exists", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
@@ -715,7 +714,7 @@ describe("Vcs", () => {
             ),
           )
         })
-        const review = (scope: string) =>
+        const review = (scope: string, full = false) =>
           Effect.gen(function* () {
             const vcs = yield* Vcs.Service
             const context = host()
@@ -725,12 +724,12 @@ describe("Vcs", () => {
             })
             return {
               diff: yield* vcs.diff("working", { untracked: "folders" }),
-              all: yield* vcs.diff("working"),
-              status: yield* vcs.status(),
+              all: full ? yield* vcs.diff("working") : [],
+              status: full ? yield* vcs.status() : [],
             }
           }).pipe(provide(path.join(directory, scope), { git: true, worktree: directory }))
 
-        const root = yield* review(".")
+        const root = yield* review(".", true)
         expect(root.diff.map((row) => row.file)).toEqual(["keep.txt", "research/"])
         expect(root.diff[1]).toMatchObject({ status: "added", additions: 0, deletions: 0 })
         // Callers that do not ask for folders, such as the TUI and plugins, still get every file.
@@ -918,6 +917,26 @@ describe("Vcs", () => {
         const tight = yield* vcs.diff("working", { context: 1 })
         expect(tight[0].patch).toContain("line-9")
         expect(tight[0].patch).not.toContain("line-0")
+      }),
+    ),
+  )
+
+  it.live("emits a file once when changes are far apart", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const body = Array.from({ length: 200 }, (_, index) => `line-${index}`).join("\n") + "\n"
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "file.txt"), body)
+          await commitAll(directory, "initial")
+          await fs.writeFile(
+            path.join(directory, "file.txt"),
+            body.replace("line-20\n", "changed-20\n").replace("line-180\n", "changed-180\n"),
+          )
+        })
+        const vcs = yield* Vcs.Service
+        const diff = yield* vcs.diff("working")
+        expect(diff[0].patch.match(/^@@ /gm)).toHaveLength(1)
+        expect(diff[0]).toMatchObject({ additions: 2, deletions: 2 })
       }),
     ),
   )
@@ -1434,9 +1453,7 @@ describe("Vcs", () => {
                 ),
               ),
             ),
-            Environment.node.replace(
-              Layer.succeed(Environment.Service, Environment.local(EnvironmentUnavailable.spawner)),
-            ),
+            Environment.node.replace(Layer.succeed(Environment.Service, Environment.bare())),
           ],
         }),
       ),

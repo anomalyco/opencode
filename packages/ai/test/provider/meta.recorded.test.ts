@@ -1,12 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, LLMResponse, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
 
-const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
+const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-spark-1.3"
 const weather = ToolDefinition.make({
   name: "lookup_weather",
@@ -36,10 +36,10 @@ for (const api of ["responses", "chat"] as const) {
         () =>
           Effect.gen(function* () {
             const request = ai.request({
-              model: meta[api](modelID),
+              model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
               maxTokens: 1024,
-              providerOptions: {
+              native: {
                 reasoningEffort: effort,
                 ...(api === "responses" && effort === "high" ? { reasoningSummary: "auto" } : {}),
               },
@@ -65,15 +65,16 @@ for (const api of ["responses", "chat"] as const) {
               expect(compiled.body.store).toBeUndefined()
             }
 
-            const response = yield* LLMClient.generate(request)
+            const response = yield* generateResponse(request)
             expect(response.text.replaceAll(",", "").trim()).toBe("37887")
-            expect(response.finishReason.normalized).toBe("stop")
-            expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
+            expect(response.finish.reason).toBe("stop")
+            expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
             expectUsage(response)
+            expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
             if (api === "chat") expect(response.reasoning).toBe("")
             if (api === "responses") {
               const reasoning = response.message.content.find((part) => part.type === "reasoning")
-              expect(reasoning?.providerMetadata?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
+              expect(reasoning?.native?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
             }
           }),
         90_000,
@@ -86,23 +87,24 @@ for (const api of ["responses", "chat"] as const) {
       () =>
         Effect.gen(function* () {
           const request = ai.request({
-            model: meta[api](modelID),
+            model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
             prompt:
               "Look up the current weather in Paris using lookup_weather before answering. After receiving the result, report Paris's weather in one short sentence.",
             tools: [weather],
             toolChoice: "auto",
-            providerOptions: { reasoningEffort: "low" },
+            native: { reasoningEffort: "low" },
             maxTokens: 1024,
           })
           const compiled = yield* compileRequest(request)
           expect(compiled.body.tool_choice).toBe("auto")
           expect(compiled.body.tools).toHaveLength(1)
-          const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.normalized).toBe("tool-calls")
+          const first = yield* generateResponse(request)
+          expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(1)
           expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
-          expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+          expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
           expectUsage(first)
+          expect(first.usage?.reasoningTokens).toBeGreaterThan(0)
 
           const followUp = {
             ...request,
@@ -117,13 +119,13 @@ for (const api of ["responses", "chat"] as const) {
           const replay = yield* compileRequest(followUp)
           if (api === "responses") {
             const reasoning = first.message.content.find((part) => part.type === "reasoning")
-            expect(reasoning?.providerMetadata?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
+            expect(reasoning?.native?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
             expect(replay.body.input).toEqual(
               expect.arrayContaining([
                 expect.objectContaining({
                   type: "reasoning",
                   summary: [],
-                  encrypted_content: reasoning?.providerMetadata?.meta?.reasoningEncryptedContent,
+                  encrypted_content: reasoning?.native?.meta?.reasoningEncryptedContent,
                 }),
                 expect.objectContaining({
                   type: "function_call",
@@ -161,22 +163,15 @@ for (const api of ["responses", "chat"] as const) {
             )
           }
 
-          const second = yield* LLMClient.generate(followUp)
-          expect(second.finishReason.normalized).toBe("stop")
+          const second = yield* generateResponse(followUp)
+          expect(second.finish.reason).toBe("stop")
           expect(second.toolCalls).toHaveLength(0)
           expect(second.text).toContain("Paris")
           expect(second.text.toLowerCase()).toContain("sunny")
           expectUsage(second)
+          expect(second.usage?.reasoningTokens).toBeGreaterThan(0)
         }),
       90_000,
     )
   })
-}
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
-  expect(response.events.filter(LLMEvent.is.stepFinish)).toHaveLength(1)
 }

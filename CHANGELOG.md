@@ -2,6 +2,692 @@
 
 Release notes for OpenCode V2, newest first.
 
+## v2.6.0 — 2026-12-17
+
+### Highlights
+
+- **Goodbye Electron: Native Desktop and Web on Rune**: Up to 100× faster, as low as 40 MB CPU / 90 MB GPU in Windows Task Manager, and up to 40% smaller installers. We ditched Electron for Rust on Rune with fluid motion, zero Chromium at launch, automatic v2.5.1 migration, and the same app in your browser. ([#70567](https://github.com/anomalyco/opencode/pull/70567), [#70593](https://github.com/anomalyco/opencode/pull/70593))
+- **Experimental Psychoscript GUI Plugins**: Extend OpenCode Desktop with zero-build plain JavaScript (`.js`) plugins and a `plugin.toml` manifest, using the same contract our built-in browser, terminal, and review plugins run on. Install with `opencode plugin add`, approve permissions, and live-reload with `--plugin-hot`. ([#70596](https://github.com/anomalyco/opencode/pull/70596), [#70624](https://github.com/anomalyco/opencode/pull/70624))
+- **Automations Workbench and Live Edits**: Manage automations in a full-width workbench showing full scripts and arguments inline, and inspect a session's automations inside the **Details** side panel. Edit automations in place without losing history or state, and set an optional `timeout` now that the 30-second code cap is gone. ([#70829](https://github.com/anomalyco/opencode/pull/70829), [#69833](https://github.com/anomalyco/opencode/pull/69833), [#69595](https://github.com/anomalyco/opencode/pull/69595))
+- **Auto-Compaction Matches Official Providers**: Long sessions now compact before they grow slow and expensive. 1M-context Claude models auto-compact near 367k tokens (matching Anthropic's default instead of 850k), and direct OpenAI API keys cap GPT-6.1+ Sol and Terra at Codex's 500k window. Opt out anytime in config. ([#69198](https://github.com/anomalyco/opencode/pull/69198), [#70839](https://github.com/anomalyco/opencode/pull/70839))
+- **Two Levels of Subagents by Default**: Subagents can now delegate to their own subagents out of the box, with default nesting raised from 1 to 2 and `general` allowed to spawn child subagents. Local sessions can also create and message other sessions directly without enabling a flag. ([#70264](https://github.com/anomalyco/opencode/pull/70264), [#71503](https://github.com/anomalyco/opencode/pull/71503))
+- **Reworked Sidebar and Navigation**: Top tabs remain the default, and a streamlined **Navigation** layout now replaces the legacy sidebar and Inbox view. Switch between **Tabs** (Top or Side) and the new **Sidebar** list (**Pinned** and **Recent**) under **Settings → Preferences** (**Layout** and **Tab position**). ([#71934](https://github.com/anomalyco/opencode/pull/71934), [#71992](https://github.com/anomalyco/opencode/pull/71992))
+- **Tab Tear-Out and Reopen Closed Windows**: In **Tabs** mode, pull any tab off the strip into its own window or drop it into another window. Restore closed windows from the Undo toast, and reopen closed draft tabs (with attachments) for up to 7 days with `Cmd/Ctrl+Shift+T`. ([#70567](https://github.com/anomalyco/opencode/pull/70567))
+- **Richer Image Generation and Live Video Progress**: Pass up to 16 reference images (up from 8) plus `aspect` and `resolution` (`1K`, `2K`, `4K`) to `generate_image`, and keep every returned image instead of only the first. Active renders stream live progress in the TUI composer (`ctrl+d` to cancel) and Desktop's activity capsule. ([#71061](https://github.com/anomalyco/opencode/pull/71061), [#69772](https://github.com/anomalyco/opencode/pull/69772), [#71648](https://github.com/anomalyco/opencode/pull/71648), [#71654](https://github.com/anomalyco/opencode/pull/71654))
+- **GPT-6.3 Astra Prompt, Persistent Mode, and Cache Stats**: Use a dedicated system prompt for GPT-6.3 Astra everywhere, plus a `persistent` variant with deadline reminders on OpenAI API keys and ChatGPT or Codex sign-ins. Supported Chat Completions models keep prompt caches intact on updates, and the TUI shows live cache-hit rates and subagent spend. ([#70836](https://github.com/anomalyco/opencode/pull/70836), [#70824](https://github.com/anomalyco/opencode/pull/70824), [#71264](https://github.com/anomalyco/opencode/pull/71264))
+- **Browser Tab Mute Controls and Video Playback**: The built-in browser now runs in an isolated sandbox with H.264, AAC, and HEVC playback on macOS, Windows, and Linux, importing your Electron cookies on first start. Audible tabs show a speaker badge with one-click mute, and agent-opened pages start muted by default. ([#70734](https://github.com/anomalyco/opencode/pull/70734), [#71091](https://github.com/anomalyco/opencode/pull/71091))
+- **Smaller Delta Updates and AppImage Auto-Updates**: Desktop updates now apply verified binary deltas instead of re-downloading the full app each release. Writable Linux AppImages and unpacked `.tar.zst` installs update in place, Linux builds target `glibc 2.31`, and Nix gains a native desktop package. ([#70702](https://github.com/anomalyco/opencode/pull/70702), [#70588](https://github.com/anomalyco/opencode/pull/70588))
+- **MCP Server Skills, Gateways, and Company Sign-In**: Connected MCP servers now expose their own skills (`<server>:<skill>`) without a flag. LiteLLM, Kong AI Gateway, and company sign-in (`identities`) also ship on by default, alongside automatic model discovery for custom providers via `providers.<id>.discovery`. ([#69563](https://github.com/anomalyco/opencode/pull/69563), [#70003](https://github.com/anomalyco/opencode/pull/70003), [#70099](https://github.com/anomalyco/opencode/pull/70099), [#71655](https://github.com/anomalyco/opencode/pull/71655))
+
+### Breaking changes
+
+#### Desktop: GUI plugins move to Psychoscript ahead of stable
+
+OpenCode Desktop and the embedded Web UI now run on Rune instead of Electron and SolidJS. The `beta` desktop channel is retired; only **OpenCode** (`latest`) and **OpenCode Dev** (`dev`) publish. ([#70567](https://github.com/anomalyco/opencode/pull/70567), [#71136](https://github.com/anomalyco/opencode/pull/71136))
+
+- **GUI plugins moving to Psychoscript.** As GUI plugins approach their stable release, old Electron and legacy GUI plugins now run on Psychoscript instead of the Electron/SolidJS runtime, so existing GUI plugins will need an update (`server` and `tui` entrypoints keep working). We have no further plans to change the plugin runtime and plan to move GUI plugins to stable soon. Update imports from `@opencode/plugin/gui*` to `@opencode/plugin/gui-experimental/*` (note: `GET /api/plugin/gui` now returns local paths instead of `code`, so GUI plugins load from your local sidecar only). ([#70590](https://github.com/anomalyco/opencode/pull/70590), [#70591](https://github.com/anomalyco/opencode/pull/70591))
+- **Navigation layout and legacy views.** Top tabs remain the default, while the legacy sidebar, Inbox layout, old tab groups, and old organize/tab-grouping settings are removed. Switch between **Tabs** (Top or Side) and the new **Sidebar** list in **Settings → Preferences** (**Layout** and **Tab position**). ([#71934](https://github.com/anomalyco/opencode/pull/71934), [#71992](https://github.com/anomalyco/opencode/pull/71992))
+- **Web links open in your default browser.** Clicking a web link now opens your OS default browser instead of OpenCode's built-in browser, and **Settings → Browser → Open links in** is removed. Hold `Shift` while clicking—or right-click and choose **Open in OpenCode's browser**—to open a link inside OpenCode (plugin and agent opens still use the built-in browser). ([#71939](https://github.com/anomalyco/opencode/pull/71939))
+- **Platforms and browser download.** Desktop requires macOS 13.0+, Windows 10 1803+, or Linux `glibc 2.31+`. When `browser` is enabled, Desktop downloads a ~134–186 MB browser engine in the background shortly after launch (paused on metered or Low Power connections on Windows and macOS, not Linux); disable `browser` to skip it.
+- **Desktop environment variables.** `OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION`, `OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT`, `OPENCODE_DESKTOP_TEST_ROOT`, `OPENCODE_DESKTOP_USER_DATA`, `OPENCODE_DISABLE_EMBEDDED_WEB_UI`, and `OPENCODE_TEST_ONBOARDING` are removed. Use `OPENCODE_DISABLE_AUTOUPDATE` to opt out of updates and `OPENCODE_NO_LOCAL_SERVER` for remote-only mode. ([#71700](https://github.com/anomalyco/opencode/pull/71700))
+
+#### Web UI: newer browsers and cookie-free pairing are required
+
+- **Newer browsers required.** The embedded `opencode serve` Web UI requires WebAssembly JSPI: Chrome or Edge 137+, Firefox 153+, Safari 27+, or iOS/iPadOS 27+ (all iPhone and iPad browsers). WebGPU is optional.
+- **Re-pair browser sessions.** `opencode_session` cookies are no longer issued or accepted. `GET /auth/connect/:code` redirects browsers to `/#pair=<code>` without setting a cookie; API clients redeem with `Accept: application/json` and pass the token via `Authorization: Basic` (now enforcing `config.username`).
+- **Custom reverse-proxy cache rules.** Reverse proxies work out of the box. Just keep the server's `Cache-Control` (`no-cache`) and `ETag` headers intact instead of forcing `immutable` caching on `app.js` and `app_bg.wasm`.
+- **Desktop-only file previews.** In the embedded Web UI, Office and inline PDF previews are desktop-only for now (Desktop retains full support).
+
+#### Nix: CLI flake package temporarily omits the embedded Web UI
+
+Standard CLI builds (npm, Homebrew, AUR, the install script, and Desktop) still embed the Web UI. Only the Nix flake `opencode` package temporarily builds with `--skip-web-ui` until a dedicated Nix derivation compiles the Rust WebAssembly bundle (`packages/desktop/apps/web`). A native `packages.<system>.desktop` package (auto-updates disabled) replaces `nix/electron.nix`. ([#70588](https://github.com/anomalyco/opencode/pull/70588))
+
+#### Core: default behavior and config changes
+
+- **Claude and GPT context limits.** Claude models above 432k now cap at `432,000` tokens across all providers, including Claude Agent subscriptions, auto-compacting near `367,200` to match Anthropic's default for 1M models. On direct OpenAI API keys, GPT-6.1+ Sol and Terra cap at `500,000` input tokens (matching Codex's default; long-context API rates still apply above 272k), older Sol and Terra cap at `272,000`, and other metered GPT models cap at their first catalog price-tier increase. Opt out with `"-opencode.provider.claude-context-caps"` or `"-opencode.provider.openai-context-caps"` in `plugins`, or set `limit.context`. ([#69198](https://github.com/anomalyco/opencode/pull/69198), [#70839](https://github.com/anomalyco/opencode/pull/70839))
+- **Console workspace config.** `model`, `default_agent`, `compaction`, `tool_output`, `media`, `warming`, and `agents` sent by OpenCode Console now apply automatically (user and project config still override them). ([#71019](https://github.com/anomalyco/opencode/pull/71019))
+- **Timeouts.** Code automations no longer stop at 30 seconds by default; set an explicit `timeout` (for example `"30 seconds"`) where needed. Foreground `shell` tool calls cap their wait at 10 minutes before moving to the background. ([#69595](https://github.com/anomalyco/opencode/pull/69595), [#70287](https://github.com/anomalyco/opencode/pull/70287))
+- **Desktop settings, shortcuts, and TUI tabs.** **Default worktree destination** splits into **New sessions start in** and **Worktree**. On Windows and Linux, `Ctrl+G` is Find next (`Esc` stops a session) and `Alt+Home` opens Search sessions. TUI stores tabs and terminal selections per remote `--server` URL, so existing remote sessions start with fresh tabs. ([#70779](https://github.com/anomalyco/opencode/pull/70779), [#70890](https://github.com/anomalyco/opencode/pull/70890))
+- **Upgrades and CPU floor.** The updated Code Mode catalog causes a one-time prompt-cache miss on active sessions, and `tools.shell()` omits `shellID` and `pid`. SQLite migrations are forward-only, and the installer rejects Linux x64 CPUs missing `SSE4.2`+`POPCNT` and Intel Macs missing `AVX`. ([#70027](https://github.com/anomalyco/opencode/pull/70027))
+
+#### SDK: `@opencode/ai`, plugin host, and OpenTUI changes
+
+- **`@opencode/ai` (library consumers only).** Consolidated errors under `AIError.*`, removed `ai.object` structured output, renamed Effect layers, removed `@opencode/ai/internal` and `@opencode/ai/providers/openai-compatible-responses`, made `LanguageModel` type-only (moving `Provider` to `@opencode/ai`), restricted `ai.text` to plain input, defaulted string tool results to text, and changed `TextPart.make` to take an object. See `packages/ai/CHANGELOG.md`. ([#69774](https://github.com/anomalyco/opencode/pull/69774))
+- **Plugin host and OpenTUI.** `Host.Entrypoints.gui` is now `{ format: "psychoscript", manifest } | { format: "legacy-cjs", file }`. `@opentui/solid` removes unused `TextareaProps.onKeyPress` (use `onKeyDown`). ([#71349](https://github.com/anomalyco/opencode/pull/71349))
+
+### Core
+
+#### Improvements
+
+- Enable LiteLLM, Kong AI Gateway, and company sign-in (`identities`) by default, removing their experimental flags. ([#70003](https://github.com/anomalyco/opencode/pull/70003), [#70099](https://github.com/anomalyco/opencode/pull/70099))
+- Enable automatic model discovery for custom providers via `providers.<id>.discovery` (`openai`, `openrouter`, or `litellm`), with client certificate support and incremental updates. ([#71655](https://github.com/anomalyco/opencode/pull/71655))
+- Add experimental Portkey (`experimental.portkey`) and Bifrost (`experimental.bifrost`) gateway providers, off by default. ([#69096](https://github.com/anomalyco/opencode/pull/69096))
+- Read Windows managed config from Group Policy at `HKLM\SOFTWARE\Policies\opencode`, outranking `ProgramData` and user or project config. ([#69529](https://github.com/anomalyco/opencode/pull/69529))
+- Expand OpenCode Console workspace config to set `model`, `default_agent`, `compaction`, `tool_output`, `media`, `warming`, and `agents` (stripping remote `allow` and `request` rules), and revoke the Console refresh token on logout. ([#71019](https://github.com/anomalyco/opencode/pull/71019))
+- Enable MCP server skills (`<server>:<skill>`) by default and retry transient MCP resource read failures up to twice. ([#69563](https://github.com/anomalyco/opencode/pull/69563))
+- Match official provider context defaults: cap Claude models above 432k at `432,000` tokens across all providers (including Claude Agent subscriptions, auto-compacting near `367,200`), and cap direct OpenAI API keys at Codex's `500,000` input tokens for GPT-6.1+ Sol and Terra, `272,000` for older Sol and Terra, and the first catalog price-tier increase for other metered GPT models. ([#69198](https://github.com/anomalyco/opencode/pull/69198), [#70839](https://github.com/anomalyco/opencode/pull/70839))
+- Raise default subagent nesting depth from `1` to `2` (allowing `general` to spawn subagents), and enable `opencode.session.create` and `opencode.session.prompt` by default in local sessions. ([#70264](https://github.com/anomalyco/opencode/pull/70264), [#71503](https://github.com/anomalyco/opencode/pull/71503))
+- Upgrade Code Mode: default `execute` strips erasable TypeScript annotations automatically, preserves `ArrayBuffer` values and all standard typed arrays, exposes `sessionID`, and can call offered direct tools via `tools.<name>(...)`. When `codemode_repl` or `full_codemode` is enabled (off by default in releases), add a real `globalThis` and resume suspended scripts across future updates. ([#70955](https://github.com/anomalyco/opencode/pull/70955), [#71308](https://github.com/anomalyco/opencode/pull/71308))
+- Add a dedicated system prompt for GPT-6.3 Astra everywhere, plus a `persistent` variant with deadline reminders on OpenAI API keys and ChatGPT or Codex sign-ins (not OpenCode Zen or Console), and update prompts for Muse Ember and Kimi. ([#70836](https://github.com/anomalyco/opencode/pull/70836), [#70824](https://github.com/anomalyco/opencode/pull/70824))
+- Preserve prompt caches on mid-session updates for supported Chat Completions models such as DeepSeek V4.1-Flash and V4-Pro. ([#71264](https://github.com/anomalyco/opencode/pull/71264))
+- Expand `generate_image` to up to 16 reference images (up from 8) plus `aspect` and `resolution` (`1K`, `2K`, `4K`) while saving every returned image, and add live progress for video renders (including xAI video cancellation). ([#71061](https://github.com/anomalyco/opencode/pull/71061), [#69772](https://github.com/anomalyco/opencode/pull/69772))
+- Add experimental `POST /api/experimental/generate/speech` (xAI and OpenCode speech) and `POST /api/experimental/generate/transcription` (optional word or segment timestamps), plus custom and Console realtime voice providers. ([#70112](https://github.com/anomalyco/opencode/pull/70112), [#68726](https://github.com/anomalyco/opencode/pull/68726))
+- Add Meta Muse Video 2 (`muse-video-2.0`) video generation, Google Interactions and DeepInfra image generation, and inline audio and video input across OpenAI, Chat Completions, Mistral, Meta, Amazon Bedrock, and Cohere. ([#71956](https://github.com/anomalyco/opencode/pull/71956), [#69944](https://github.com/anomalyco/opencode/pull/69944), [#70188](https://github.com/anomalyco/opencode/pull/70188))
+- Add Perplexity (`perplexity`) as a web search provider when a Perplexity API key is connected via `/connect` or `PERPLEXITY_API_KEY` (not Perplexity Agent keys; searches bill to your connected key). Thanks [@andrewmadson-pplx](https://github.com/andrewmadson-pplx). ([#71435](https://github.com/anomalyco/opencode/pull/71435))
+- Add `automation.update` to edit automations in place without losing IDs or state, and replace the fixed 30-second code automation cap with an optional `timeout`. ([#69833](https://github.com/anomalyco/opencode/pull/69833), [#69595](https://github.com/anomalyco/opencode/pull/69595))
+- Improve project icon discovery (including `.icns` and Icon Composer SVGs) and show Google's Unpaid Services Terms during Google AI Ultra sign-in. ([#69569](https://github.com/anomalyco/opencode/pull/69569), [#69536](https://github.com/anomalyco/opencode/pull/69536))
+- Add opt-in experimental flags (off by default in releases): `idle_compaction`, `subagent_join`, `codemode_wait`, `codemode_shell_timeout`, `session_asset`, `media_blob`, and `identity_status`. ([#71266](https://github.com/anomalyco/opencode/pull/71266))
+- Update bundled `@opencode/pty` to `0.6.1`, freeing pipes and threads from exited commands. ([#70256](https://github.com/anomalyco/opencode/pull/70256))
+
+#### Bug fixes
+
+- **Security:** Strip custom headers when credentialed media downloads redirect to a different origin. ([#70088](https://github.com/anomalyco/opencode/pull/70088))
+- Drop provider-specific state (item IDs, encrypted reasoning, signatures) when continuing a session under a different account. ([#69851](https://github.com/anomalyco/opencode/pull/69851))
+- Skip automatic Git snapshotting when the workspace is `$HOME`, the filesystem root, or contains OpenCode's data directory, preventing hangs on dotfiles repos. ([#69455](https://github.com/anomalyco/opencode/pull/69455))
+- Pass company identity tokens to Azure and Vertex, keep Azure listed after sign-in, drop LiteLLM models on sign-out, update MCP sign-in on identity changes, and wait for plugins before CLI logout so revoke hooks run. ([#70208](https://github.com/anomalyco/opencode/pull/70208), [#70935](https://github.com/anomalyco/opencode/pull/70935))
+- Enable prompt caching for Claude on Microsoft Foundry (Azure), preserve caches on the final max-steps call, and fix cache pricing, markers on tool-call and media parts, and MCP schema ordering. ([#70548](https://github.com/anomalyco/opencode/pull/70548), [#70023](https://github.com/anomalyco/opencode/pull/70023))
+- Stream raw Open Responses reasoning deltas live, fixing delayed reasoning on vLLM, Alibaba, MiniMax, and Bedrock Mantle. Thanks [@xpc123](https://github.com/xpc123). ([#70344](https://github.com/anomalyco/opencode/pull/70344))
+- Keep Git diff context below Windows' 32-bit overflow so nearby hunk merges stop printing the entire file. Thanks [@Dexaroz](https://github.com/Dexaroz). ([#70516](https://github.com/anomalyco/opencode/pull/70516))
+- Stop claiming the automation leader lease when `automations: false` so disabled processes do not block due runs. Thanks [@S1lence13](https://github.com/S1lence13). ([#68839](https://github.com/anomalyco/opencode/pull/68839))
+- Send OpenCode's `User-Agent` header on all AI HTTP requests. Thanks [@markmcd](https://github.com/markmcd). ([#69058](https://github.com/anomalyco/opencode/pull/69058), [#69584](https://github.com/anomalyco/opencode/pull/69584))
+- Stop cancelling one `agent()` call in Code Mode from cancelling its siblings, list completed tool calls on script failure, and prefer structured MCP errors. ([#71173](https://github.com/anomalyco/opencode/pull/71173))
+- Stop retrying queued image and transcription jobs once polling starts (preventing double-billing), cancel queued jobs on abort, resume video jobs after restarts, match saved image extensions to MIME types, and improve Gemini, xAI, and MiniMax failure reporting. ([#70299](https://github.com/anomalyco/opencode/pull/70299), [#71647](https://github.com/anomalyco/opencode/pull/71647))
+- Stop truncating MCP tool descriptions at 2,048 characters, reconnect remote MCP servers returning `404` during restarts, keep text parts alongside media in `read_mcp_resource`, and prefix Claude Agent model labels with `Claude `. ([#71009](https://github.com/anomalyco/opencode/pull/71009), [#70207](https://github.com/anomalyco/opencode/pull/70207))
+- Fix provider edge cases: OpenRouter reasoning replay across tool calls, corrupt cached model catalog recovery, OpenAI subscription modalities, Google and Vertex error arrays, Cohere error and timeout streams, empty `tool_choice` on Responses routes, blank Bedrock text blocks, and speech `language` forwarding. ([#71261](https://github.com/anomalyco/opencode/pull/71261), [#70271](https://github.com/anomalyco/opencode/pull/70271))
+- Improve automation reliability: isolate stuck runs, notify owning sessions on auto-pause, move automations with their directory across projects, and skip reauthorization when trigger and action are unchanged. ([#68471](https://github.com/anomalyco/opencode/pull/68471))
+- Stop retrying permanent TLS certificate errors (hinting at `NODE_EXTRA_CA_CERTS`), fix `opencode run --session` waiting on unrelated child sessions, preserve V1 session history on upgrade, match equivalent Unicode in patch context, replace existing plugin versions on `plugin add`, and prefer local plugins in nested Git worktrees. ([#70010](https://github.com/anomalyco/opencode/pull/70010), [#70892](https://github.com/anomalyco/opencode/pull/70892))
+
+### TUI
+
+#### Improvements
+
+- Count and list running image and video jobs in the footer and composer (renaming **Scripts** to **Jobs**) with live progress and `ctrl+d` to cancel. ([#71648](https://github.com/anomalyco/opencode/pull/71648))
+- Show live prompt-cache hit rates and direct-child subagent spend across the sidebar, footers, **Subagents** tab, and tool rows. ([#71264](https://github.com/anomalyco/opencode/pull/71264))
+- Enable OpenCode Go limit, access-refusal, and balance notices by default, showing reset times, plan names, and next-step actions. ([#69619](https://github.com/anomalyco/opencode/pull/69619))
+- List Claude Agent ahead of API key under Anthropic in `/connect`, show full wrapped plan notices during OAuth sign-in, and wrap clipped skill descriptions below the Skills list. ([#70136](https://github.com/anomalyco/opencode/pull/70136), [#71404](https://github.com/anomalyco/opencode/pull/71404))
+- Upgrade OpenTUI to `0.9.18`, preventing WSLg clipboard crashes, improving focus reporting in Konsole, Zellij, and mosh, fixing Sixel images, reading terminal size when stdout is piped, and supporting `#` in project paths. ([#71349](https://github.com/anomalyco/opencode/pull/71349))
+- Add opt-in **Fold compactions** and **Terminal result badges** toggles under **Experiments**. ([#70462](https://github.com/anomalyco/opencode/pull/70462))
+
+#### Bug fixes
+
+- Keep pinned sessions and `<leader>1–9` slots beyond the first 50 sessions visible after restart. Thanks [@OpeOginni](https://github.com/OpeOginni). ([#71012](https://github.com/anomalyco/opencode/pull/71012))
+- Preserve stashed prompts across concurrent terminals and isolate tabs and terminal selections per remote `--server` URL. ([#70886](https://github.com/anomalyco/opencode/pull/70886))
+- Wait for the target session before mounting with `--continue`, page older prompts in the timeline dialog, and fall back to raw source instead of closing when Mermaid layout fails. ([#71300](https://github.com/anomalyco/opencode/pull/71300), [#71250](https://github.com/anomalyco/opencode/pull/71250))
+- Enter shell mode only when `!` is typed into an empty prompt, complete nested files in `@alias/` references, and preserve URL hostnames in collapsed `execute` calls. ([#71150](https://github.com/anomalyco/opencode/pull/71150))
+- Keep the `system` theme paste chip readable, keep the last valid `cli.json` on reload errors, show a loading state during gateway discovery, cancel OAuth when status polling fails, make the `ctrl+b` background hint appear and respond to clicks on running scripts, stop showing reset times on free-tier limits, auto-select region-allowed Go models after subscribing, and republish the theme JSON schemas on `opencode.ai`. ([#70223](https://github.com/anomalyco/opencode/pull/70223), [#69714](https://github.com/anomalyco/opencode/pull/69714), [#70967](https://github.com/anomalyco/opencode/pull/70967), [#70524](https://github.com/anomalyco/opencode/pull/70524))
+
+### Desktop
+
+#### Improvements
+
+- Rewrite OpenCode Desktop from scratch in Rust on Rune with native GPU (Metal, DX12, Vulkan) and CPU rendering, fluid motion and animations, as low as 40 MB of UI RAM on CPU rendering and 90 MB on GPU rendering as reported by Windows Task Manager (macOS Activity Monitor counts memory differently; excludes the separate `opencode` server process), up to 40% smaller installers, and no Chromium spawned at startup. Settings, tabs, drafts, panels, plugins, and servers migrate automatically from v2.5.1. ([#70567](https://github.com/anomalyco/opencode/pull/70567))
+- Embed the WebAssembly Rune Web app in `opencode serve` with cookie-free pairing, an in-app server connect screen, update toasts, offline recovery, video previews, and a mobile touch bar for the terminal. ([#70593](https://github.com/anomalyco/opencode/pull/70593))
+- Add experimental Psychoscript GUI plugins (`./gui-experimental` and `plugin.toml`, zero-build plain `.js`) from local sidecars with capability trust prompts, live hot reload (`--plugin-hot`), 19 contribution points, and 15 named slots (including `sidebar.footer`), using the same contract as built-in plugins. Open **View → Toggle Developer Tools** to access the **Plugin Inspector** and inline JS REPL. ([#70596](https://github.com/anomalyco/opencode/pull/70596), [#70624](https://github.com/anomalyco/opencode/pull/70624))
+- Upgrade Automations with a full-width workbench, full inline scripts and arguments, a session automations list in the **Details** side panel, and cleaner wake notices. ([#70829](https://github.com/anomalyco/opencode/pull/70829), [#71941](https://github.com/anomalyco/opencode/pull/71941))
+- Rework Desktop navigation around **Tabs** (Top default, or Side) and a streamlined **Sidebar** list (**Pinned** and **Recent** newest first) under **Settings → Preferences** (**Layout** and **Tab position**), with status dots on icons and animated rows. ([#71934](https://github.com/anomalyco/opencode/pull/71934), [#71992](https://github.com/anomalyco/opencode/pull/71992))
+- Move the built-in browser to an isolated, OS-sandboxed engine with H.264, AAC, and HEVC playback across macOS, Windows, and Linux, importing existing Electron cookies on first start. ([#70734](https://github.com/anomalyco/opencode/pull/70734))
+- Open clicked web links in your OS default browser by default, with `Shift`+click or a right-click menu (**Open link**, **Open in OpenCode's browser**, **Copy link**) to use the built-in browser. ([#71939](https://github.com/anomalyco/opencode/pull/71939))
+- Add speaker badges and one-click mute on browser tabs and sessions, plus **Settings → Browser → Sound** (agent-opened pages start muted by default). ([#71091](https://github.com/anomalyco/opencode/pull/71091))
+- Make permission prompts more compact with action buttons below scrollable commands and scripts, **Allow always** as primary when a saved rule applies (with **Allow once** in the menu), and name, schedule, and script rows for automations. ([#71526](https://github.com/anomalyco/opencode/pull/71526))
+- In **Tabs** mode, drag any tab off the strip into a new window or into another window. Restore closed windows (up to the last 10, including tabs, panes, and unsent drafts) from the 8-second Undo toast or **Reopen closed window**, and reopen closed draft tabs (with attachments) for up to 7 days with `Cmd/Ctrl+Shift+T`.
+- Open Desktop and Web straight into a restored tab or new draft, and open a new draft when closing the last tab (`Cmd+B` or `Alt+Home` opens Search sessions). Cache the last 30 viewed sessions for instant offline reading, including after a restart. ([#71475](https://github.com/anomalyco/opencode/pull/71475))
+- Add integrated local Hex voice dictation (`⇧⌘M` / `Ctrl+Shift+M`, toggle or hold-to-talk) with live text streaming above the composer and timeout recovery. The mic button stays hidden and the shortcut does nothing when Hex is missing; on Windows, an installed Hex auto-launches when clicked. ([#71204](https://github.com/anomalyco/opencode/pull/71204), [#71994](https://github.com/anomalyco/opencode/pull/71994))
+- Move Word, Excel, and PowerPoint previews to a lazy-downloaded native GPU renderer, add safe zero-script HTML previews, and replace the terminal emulator with native Ghostty-VT (configurable leader key, Side or Bottom placement, Option-as-Meta, and opt-in Windows shell command marks).
+- Add smaller binary delta updates, in-app updates for writable Linux AppImages and unpacked `.tar.zst` installs, Linux `glibc 2.31` compatibility, and a native Windows installer that swaps Electron in place. ([#70702](https://github.com/anomalyco/opencode/pull/70702))
+- Add the `packages.<system>.desktop` Nix flake package and fix Nix build and runtime packaging. Thanks [@jerome-benoit](https://github.com/jerome-benoit). ([#70588](https://github.com/anomalyco/opencode/pull/70588), [#70251](https://github.com/anomalyco/opencode/pull/70251))
+- Add **Settings → Notifications → Message previews** (on by default) to show single-line reply and error previews; turn it off to hide details and quick-allow buttons while screen-sharing. ([#70818](https://github.com/anomalyco/opencode/pull/70818))
+- Add **Settings → General → Close to system tray** on Windows (off by default). ([#71692](https://github.com/anomalyco/opencode/pull/71692))
+- Overhaul the **Context** panel with a proportional usage map, growth strip, source breakdown, raw-context viewer, and JSON export.
+- Render fenced `ui` code blocks in replies as themed, read-only layout mockups; disable the `rune-ui` plugin for raw code blocks.
+- Add **Settings → Appearance → Renderer** (`Automatic`, `GPU`, `CPU`), **Text rendering** modes (Windfoil default on Windows and Linux; CoreText antialiased default on macOS), and a **Cycle text rendering** command.
+- Open or reveal files from inline diffs, quote selected text from Markdown previews, click anywhere on images or Mermaid diagrams to open the lightbox, and adjust Files-panel video playback speed (`0.25×–2×`). ([#71845](https://github.com/anomalyco/opencode/pull/71845), [#71808](https://github.com/anomalyco/opencode/pull/71808))
+- Hover prompts for send time and **Copy** / **Fork** / **Undo**, follow "Forked from" links, spot unsent drafts in the sidebar, see what a session is waiting for, track running image and video jobs in the activity capsule, see results and errors first in Execute cards, and start Find at the first visible match (`⌘G` / `⌘⇧G`). ([#71514](https://github.com/anomalyco/opencode/pull/71514), [#71654](https://github.com/anomalyco/opencode/pull/71654))
+- Add `/cd`, `/pair`, and `/feedback` slash commands, inline audio paste, Markdown in user messages, mark as read/unread, back/forward history buttons, drag-to-reorder favorite models, send-without-scrolling (`Ctrl+Enter` on macOS, `Alt+Shift+Enter` elsewhere), `--no-local-server`, and `--read-only`. ([#71601](https://github.com/anomalyco/opencode/pull/71601))
+- Add **Smooth timeline** (on by default on hardware GPUs) and opt-in toggles under **Settings → Experimental**: **Styled menus** (on by default on macOS), **Snooze tabs**, **High-readability timeline**, **Timeline icon tiles**, **Find previews**, **Sources**, **Model favorites**, **Media in the timeline** (with `/media` and inline chat-video fullscreen when `session_asset` is also enabled), and project-less sessions (`no_project`). ([#71507](https://github.com/anomalyco/opencode/pull/71507), [#71430](https://github.com/anomalyco/opencode/pull/71430))
+- Note on experimental desktop items: the experimental MCP Apps plugin is not yet ported to Rune and will return soon, and **New Code Mode timeline** now defaults to on (still toggleable under **Settings → Experimental**).
+
+#### Bug fixes
+
+- Isolate multi-server state (tabs, drafts, terminals, MCP servers, browser tabs, review diffs, and composer secrets) per server, fix `*.localhost` and dual-stack routing, and redact credentials from server labels. ([#71910](https://github.com/anomalyco/opencode/pull/71910))
+- Disable desktop auto-updates on Nix installs and when `OPENCODE_DISABLE_AUTOUPDATE` is set, and add Nushell login-shell environment probing. ([#71700](https://github.com/anomalyco/opencode/pull/71700))
+- Keep sessions with running background scripts or non-persistent shells marked as active instead of idle. ([#67536](https://github.com/anomalyco/opencode/pull/67536))
+- Stop showing misleading reset times on free-tier limit messages. ([#70967](https://github.com/anomalyco/opencode/pull/70967))
+
+### SDK
+
+#### Improvements
+
+- Add generated client methods for `experimental.generate.speech`, `experimental.generate.transcription`, `experimental.automation.update`, `experimental.session.asset`, and `experimental.location.scratch`, plus optional `files` and `skills` on `session.generate`. ([#70112](https://github.com/anomalyco/opencode/pull/70112), [#71141](https://github.com/anomalyco/opencode/pull/71141))
+- Add `Api.make`, `await using` (`Symbol.asyncDispose`) on Promise clients, Effect `Duration.Input`, opt-in `async` tool calling, OpenAI `videoRead()`, and pooled WebSockets in `@opencode/ai`. ([#69747](https://github.com/anomalyco/opencode/pull/69747), [#69239](https://github.com/anomalyco/opencode/pull/69239))
+
+#### Bug fixes
+
+- Wait the full 11.5-second shutdown deadline before forcing a stop in `@opencode/client`, and add a troubleshooting link on unsupported-CPU crashes. ([#69720](https://github.com/anomalyco/opencode/pull/69720))
+- Send 20-second keepalive frames on idle persistent terminal WebSockets so reverse proxies do not drop quiet terminals, resolve voice discovery in the request's workspace location, and return `409 Conflict` from experimental `DELETE /api/experimental/blob/:blobID` while a blob is still referenced by a session. ([#70302](https://github.com/anomalyco/opencode/pull/70302), [#67909](https://github.com/anomalyco/opencode/pull/67909))
+
+### Extensions
+
+#### Improvements
+
+- Replace `@opencode/plugin/gui*` with Psychoscript authoring types under `@opencode/plugin/gui-experimental/*` and `plugin.toml` manifest support with GUI-only reloads; legacy GUI bundles log a warning while `server` and `tui` keep loading. ([#70590](https://github.com/anomalyco/opencode/pull/70590))
+- Add the `experimental.step` session hook, expose `experimental.generate.transcription` to Promise plugins, and add optional `notice` support to OAuth authorization results. ([#70824](https://github.com/anomalyco/opencode/pull/70824), [#68726](https://github.com/anomalyco/opencode/pull/68726))
+- Group the VS Code extension's commands under the `OpenCode` category in the Command Palette. ([#71396](https://github.com/anomalyco/opencode/pull/71396))
+
+#### Bug fixes
+
+- Translate `Session.NotFoundError` to the public error matching `isSessionNotFoundError` for Promise plugins, and forward `context.signal` to Promise tools. ([#70874](https://github.com/anomalyco/opencode/pull/70874))
+
+
+## v2.5.1 — 2026-12-09
+
+### Highlights
+
+- **Faster desktop tab strip**: The titlebar tab strip no longer does work per tab for every other tab, so windows with many open tabs stay responsive. ([#69411](https://github.com/anomalyco/opencode/pull/69411))
+- **Model picker follows other clients**: The composer's model and agent pickers update when another client changes the session's model or agent. ([#69482](https://github.com/anomalyco/opencode/pull/69482))
+
+### Core
+
+#### Improvements
+
+- Report Claude Agent plan limits as quota errors with their reset time instead of retrying them. ([#69369](https://github.com/anomalyco/opencode/pull/69369))
+- Keep MCP Apps `ui://` resources out of the model's resource list. ([#69443](https://github.com/anomalyco/opencode/pull/69443))
+
+#### Bug fixes
+
+- Finish OpenAI structured refusals as a content-filter result, so a refused step shows "Provider blocked the response" instead of ending as normal text. ([#69281](https://github.com/anomalyco/opencode/pull/69281))
+- Record interrupted Code Mode sub-calls separately from errors, and repair top-level calls against Code Mode's input schema. ([#68000](https://github.com/anomalyco/opencode/pull/68000), [#69414](https://github.com/anomalyco/opencode/pull/69414))
+- Retry the blob hash migration on the next start after a temporary file read error instead of dropping the file. ([#69195](https://github.com/anomalyco/opencode/pull/69195))
+- Only send a string `provider` setting to OpenAI-compatible hosts. ([#69248](https://github.com/anomalyco/opencode/pull/69248))
+- Fail cleanly on Windows when a `.cmd` or `.bat` command gets an argument with a line break (cross-spawn 7.1.2). ([#68515](https://github.com/anomalyco/opencode/pull/68515))
+
+### TUI
+
+#### Bug fixes
+
+- Cut reverts at the reverted message's place, so queued and steered prompts after it stay correct. ([#68219](https://github.com/anomalyco/opencode/pull/68219))
+
+### Desktop
+
+#### Bug fixes
+
+- Cut reverts at the reverted message's place, so queued and steered prompts after it stay correct. ([#68219](https://github.com/anomalyco/opencode/pull/68219))
+
+## v2.5.0 — 2026-12-09
+
+### Highlights
+
+- **One connection per remote MCP server**: Remote MCP servers now share one connection across all your open directories instead of opening one per directory, which with many directories open added up to hundreds of connections. Set `pool: false` on a server to opt out. ([#68977](https://github.com/anomalyco/opencode/pull/68977))
+- **Copilot Auto tiers**: Copilot Auto adds Efficiency, Balance and Intelligence variants, and models load for `COPILOT_GITHUB_TOKEN` connections. ([#63093](https://github.com/anomalyco/opencode/pull/63093), [#69152](https://github.com/anomalyco/opencode/pull/69152))
+- **Home search across the server**: Desktop Home search finds sessions by title across the whole server, not only the recent ones. ([#68892](https://github.com/anomalyco/opencode/pull/68892), [#69099](https://github.com/anomalyco/opencode/pull/69099))
+
+### Upgrade notes
+
+- **`plugin.use` policy is stricter.** It now checks what npm actually installs, so a Git or URL plugin needs an allow rule for its exact source (`github:acme/plugin`, `git+https://…`): wildcards such as `allow acme-*` no longer match Git or URL sources, and under `deny *` they're blocked. Aliases are checked as the real package (`x@npm:pkg` as `pkg`), and a spec npm can't parse is blocked whenever any `plugin.use` deny exists. ([#69172](https://github.com/anomalyco/opencode/pull/69172))
+
+### Core
+
+#### Improvements
+
+- Add Copilot Auto tier variants and stop advertising PDF input for Gemini on Copilot chat completions. ([#63093](https://github.com/anomalyco/opencode/pull/63093), [#69148](https://github.com/anomalyco/opencode/pull/69148))
+- Pool remote MCP servers that use the 2026-07-28 protocol across directories with the same config. Set `pool: false` on a server to keep one connection per directory. ([#68977](https://github.com/anomalyco/opencode/pull/68977))
+- Match non-ASCII words in Code Mode tool search, honor `redirect: "manual"` and `"error"` in Code Mode `fetch`, and shorten the `execute` description to fit under 2048 characters. ([#69020](https://github.com/anomalyco/opencode/pull/69020), [#69042](https://github.com/anomalyco/opencode/pull/69042), [#69169](https://github.com/anomalyco/opencode/pull/69169))
+
+#### Bug fixes
+
+- Load the Copilot model list for `COPILOT_GITHUB_TOKEN` connections. ([#69152](https://github.com/anomalyco/opencode/pull/69152))
+- Resolve managed config from the machine instead of the launch environment: Windows `ProgramData` on the system drive, and the macOS account name from the OS. ([#69132](https://github.com/anomalyco/opencode/pull/69132), [#69173](https://github.com/anomalyco/opencode/pull/69173))
+- Check `plugin.use` policy against what npm actually installs, including aliases, `..` paths and Git sources. ([#69172](https://github.com/anomalyco/opencode/pull/69172))
+- Start forks and reverts from the instruction state at their boundary, so a revert keeps its prompt cache. ([#69000](https://github.com/anomalyco/opencode/pull/69000))
+- Drop `temperature`, `top_p` and `top_k` for models that reject them, sign Bedrock requests with the provider's region, and send empty assistant content on Workers AI tool calls. ([#69016](https://github.com/anomalyco/opencode/pull/69016), [#69242](https://github.com/anomalyco/opencode/pull/69242), [#69017](https://github.com/anomalyco/opencode/pull/69017))
+- Treat Copilot's `user_request_timeout` as a request that is too large, so compaction shrinks it instead of retrying. ([#69149](https://github.com/anomalyco/opencode/pull/69149))
+- Report failed, cancelled and expired video jobs as clear failures, and read Google's `queued`, `idle`, `requires_action` and `budget_exceeded` video statuses. ([#69276](https://github.com/anomalyco/opencode/pull/69276), [#69300](https://github.com/anomalyco/opencode/pull/69300))
+
+### TUI
+
+#### Improvements
+
+- In the media viewer, `←`/`→` move between items and `⇧` plus the arrows seek 5 seconds or pan a zoomed image. Other app keys stay off while the viewer is open. ([#69107](https://github.com/anomalyco/opencode/pull/69107), [#69212](https://github.com/anomalyco/opencode/pull/69212))
+- Show where `artifact_publish` publishes in its permission prompt. ([#69153](https://github.com/anomalyco/opencode/pull/69153))
+
+#### Bug fixes
+
+- Save pasted images in prompt history to disk instead of inline. ([#69123](https://github.com/anomalyco/opencode/pull/69123), [#69213](https://github.com/anomalyco/opencode/pull/69213))
+
+### Desktop
+
+#### Improvements
+
+- Search sessions by title across the whole server from Home. ([#68892](https://github.com/anomalyco/opencode/pull/68892), [#69099](https://github.com/anomalyco/opencode/pull/69099))
+- Close a project from Settings → Workspaces. Closing a project there or from Home also closes its tabs. ([#69108](https://github.com/anomalyco/opencode/pull/69108), [#69113](https://github.com/anomalyco/opencode/pull/69113))
+
+#### Bug fixes
+
+- Keep Home search from clearing while server results load. ([#69099](https://github.com/anomalyco/opencode/pull/69099))
+- Show the touch composer's action bar only while writing, with Stop always reachable. ([#69175](https://github.com/anomalyco/opencode/pull/69175))
+- Leave Settings for another open tab or Home when the tab you came from was closed. ([#69108](https://github.com/anomalyco/opencode/pull/69108))
+
+### SDK
+
+#### Improvements
+
+- Paired sessions stay signed in until the server password changes. ([#69039](https://github.com/anomalyco/opencode/pull/69039))
+- Add the experimental `experimental.mcp.app.resource` and `experimental.mcp.app.call` endpoints, off unless `mcp_apps` is on. ([#68890](https://github.com/anomalyco/opencode/pull/68890))
+
+### Extensions
+
+#### Bug fixes
+
+- Make artifact provider retries safer: Vercel no longer decrypts env values to resume, and Cloudflare rejects bindings that map to the same resource name. ([#69154](https://github.com/anomalyco/opencode/pull/69154))
+
+## v2.4.6 — 2026-12-08
+
+### Highlights
+
+- **Audio and video file reading**: Read supported audio and video files directly with the `read` tool on Gemini native APIs (`generate-content` and `interactions`), with dedicated rolling media budgets and compaction size estimates. ([#68384](https://github.com/anomalyco/opencode/pull/68384), [#68388](https://github.com/anomalyco/opencode/pull/68388))
+- **Automatic media and payload recovery**: Sessions recover automatically when a provider rejects too many attachments or an oversized request body by trimming older inline media before falling back to compaction, and password-protected PDFs are caught before send. ([#68824](https://github.com/anomalyco/opencode/pull/68824), [#68911](https://github.com/anomalyco/opencode/pull/68911))
+- **Inline attachment mentions in Desktop**: Pasting an image in the composer inserts an `@filename` pill at the cursor, typing `@` lists current attachments with thumbnails, and `Alt+Click` on an attachment inserts a mention. ([#68157](https://github.com/anomalyco/opencode/pull/68157))
+- **Managed policy to disable remote access**: Enterprise admins can deny `experimental.server.pair` (`*`) to block pairing links, paired sessions, non-loopback requests, and remote tunnel startup while keeping local access working. ([#68919](https://github.com/anomalyco/opencode/pull/68919))
+
+### Core
+
+#### Improvements
+
+- Detect and read 15 supported audio and video formats inline on Gemini native routes (`generate-content` and `interactions`), with rolling budgets (60 MiB / 4 clips down to 30 MiB / 2 clips) and size-based compaction token estimates. ([#68384](https://github.com/anomalyco/opencode/pull/68384), [#68388](https://github.com/anomalyco/opencode/pull/68388), [#68645](https://github.com/anomalyco/opencode/pull/68645))
+- Add `experimental.server.pair` managed policy action to turn off server pairing, paired sessions, non-loopback HTTP requests, and remote tunnel startup. ([#68919](https://github.com/anomalyco/opencode/pull/68919))
+- Add the `classify` Code Mode tool when decision models are available, add `"decision"` to `opencode.models`, and enable `opencode.session.interrupt` without `full_codemode`. ([#68644](https://github.com/anomalyco/opencode/pull/68644), [#68976](https://github.com/anomalyco/opencode/pull/68976))
+- Upgrade the Code Mode JavaScript engine (`psychoscript`) from `0.11.0` to `0.15.0` and prepend a notice when `agent()` leaves a session's Code Mode guide. ([#68975](https://github.com/anomalyco/opencode/pull/68975), [#68959](https://github.com/anomalyco/opencode/pull/68959), [#68998](https://github.com/anomalyco/opencode/pull/68998))
+- Allow subagent prompt automations to set a target `model` (`providerID/modelID[#variant]`) and report live `running` status for active shell and code automation runs. ([#68503](https://github.com/anomalyco/opencode/pull/68503), [#68521](https://github.com/anomalyco/opencode/pull/68521))
+- Infer `http://` for loopback and `https://` for remote bare `--server` hosts, rejecting non-`http(s)` schemes at parse time. ([#68410](https://github.com/anomalyco/opencode/pull/68410))
+- Forward session goal changes to ACP clients via `session_info_update` metadata (`opencode/goal`). ([#68394](https://github.com/anomalyco/opencode/pull/68394))
+- Support `NPM_CONFIG_REGISTRY` and `npm_config_registry` with connect timeouts in the install script. ([#68993](https://github.com/anomalyco/opencode/pull/68993))
+- Sign bundled Windows `rg.exe` and `opencode-pty.exe` helpers during release builds and bump `@opentunnel/client` to `0.6.2`. ([#68760](https://github.com/anomalyco/opencode/pull/68760), [#68853](https://github.com/anomalyco/opencode/pull/68853))
+- Bundle `models.dev` catalogs (`anthropic`, `openai`, `opencode`) in `@opencode/ai`, cache version-fenced compiled gzipped snapshots in KV, and refresh the bundled catalog snapshot. ([#68242](https://github.com/anomalyco/opencode/pull/68242), [#68631](https://github.com/anomalyco/opencode/pull/68631), [#68583](https://github.com/anomalyco/opencode/pull/68583))
+- Read `GEMINI_API_KEY` and `GOOGLE_API_KEY` fallbacks for the Google provider in `@opencode/ai`. ([#68544](https://github.com/anomalyco/opencode/pull/68544))
+- Extend `@mention` attachment labeling and deduplication to PDF, audio, and video prompt attachments. ([#68157](https://github.com/anomalyco/opencode/pull/68157))
+- Speed up startup and hot paths across session search, message projection, MCP lazy-loading, `edit`, `html-markdown`, streaming video uploads, and push notifications. ([#68629](https://github.com/anomalyco/opencode/pull/68629), [#68632](https://github.com/anomalyco/opencode/pull/68632), [#68633](https://github.com/anomalyco/opencode/pull/68633), [#68637](https://github.com/anomalyco/opencode/pull/68637), [#68810](https://github.com/anomalyco/opencode/pull/68810))
+- Clarify parallel tool-call independence and multi-step Code Mode scripting in system prompts. ([#68947](https://github.com/anomalyco/opencode/pull/68947), [#68950](https://github.com/anomalyco/opencode/pull/68950))
+- Remove the experimental `model_speeds` flag, `/speed` and `/fast` commands, and speed selector. ([#68766](https://github.com/anomalyco/opencode/pull/68766))
+
+#### Bug fixes
+
+- Recover sessions automatically from provider media-count (`media-limit`) and payload-too-large rejections by learning route or session bounds with cache-preserving headroom and falling back to compaction when no media remains. ([#68824](https://github.com/anomalyco/opencode/pull/68824))
+- Replace password-protected PDFs with an error notice before sending them to providers so stored files do not fail subsequent turns, ignoring non-array `/ID` entries after the trailer. ([#68911](https://github.com/anomalyco/opencode/pull/68911), [#69022](https://github.com/anomalyco/opencode/pull/69022))
+- Sniff image magic bytes and validate inline base64 on tool outputs and outbound model requests to repair mislabeled image MIME types and reject empty, malformed, or non-image payloads. ([#69008](https://github.com/anomalyco/opencode/pull/69008))
+- Classify OpenCode Go 403 subscription refusals (paused, lapsed, ended) as `provider.go-access` instead of credential errors so ACP editors stop asking users to log in again and prompts are restored to the composer. ([#68522](https://github.com/anomalyco/opencode/pull/68522))
+- Replay OpenAI Responses `function_call` and `custom_tool_call` items with `status: "completed"` and preserve continuation chains when `max_output_tokens` changes value. ([#68992](https://github.com/anomalyco/opencode/pull/68992), [#68610](https://github.com/anomalyco/opencode/pull/68610))
+- Keep enabled `@ai-sdk/*` providers' own environment and settings instead of forcing keyless mode when no stored credential exists. ([#68585](https://github.com/anomalyco/opencode/pull/68585))
+- Arm workspace `keepWarm` alarms reliably, retry failed idle-scheduling callbacks, fence `saveBinding` by generation, and send EOF on remote stdin stream errors. ([#68809](https://github.com/anomalyco/opencode/pull/68809), [#68812](https://github.com/anomalyco/opencode/pull/68812))
+- Strip MIME parameters from MCP file results and classify stored media by bare MIME type. ([#68361](https://github.com/anomalyco/opencode/pull/68361), [#68390](https://github.com/anomalyco/opencode/pull/68390))
+- Connect to Dropbox MCP without the `?codemode` query parameter to avoid 429 rate limits. ([#68582](https://github.com/anomalyco/opencode/pull/68582))
+- Start a fresh session drain when a resume arrives while the previous execution is finishing cleanup. ([#68568](https://github.com/anomalyco/opencode/pull/68568))
+- Stamp compaction-hook native windows with the session's model instead of the compaction agent's model. ([#68836](https://github.com/anomalyco/opencode/pull/68836))
+- Strip `OSC7577_TOKEN` from child process environments at CLI startup. ([#68676](https://github.com/anomalyco/opencode/pull/68676))
+- Re-check video generation job status inside polling ticks and record cancellation before stopping active pollers. ([#68762](https://github.com/anomalyco/opencode/pull/68762))
+- Return a clear error when a code automation's return value exceeds the output byte limit. ([#68973](https://github.com/anomalyco/opencode/pull/68973))
+- Emit newly shown existing tools in Code Mode catalog updates. ([#68677](https://github.com/anomalyco/opencode/pull/68677))
+- Isolate `edit` return diffs from permission-hook metadata mutations and tolerate omitted metadata fields in Firecrawl and Parallel websearch responses. ([#68633](https://github.com/anomalyco/opencode/pull/68633), [#68638](https://github.com/anomalyco/opencode/pull/68638))
+- Retry Windows lock directory creation on transient `EPERM` during directory deletion, and harden local staged writes and `spawnToFile` redirection. ([#68770](https://github.com/anomalyco/opencode/pull/68770), [#68363](https://github.com/anomalyco/opencode/pull/68363))
+- Send an empty `description` for decision choice options that omit one, and tighten audio/video magic-byte checks to avoid UTF-16LE BOM false positives. ([#68743](https://github.com/anomalyco/opencode/pull/68743), [#68384](https://github.com/anomalyco/opencode/pull/68384))
+
+### TUI
+
+#### Improvements
+
+- Show OpenCode Go 5-hour, weekly, and monthly allowance windows in `/usage`. ([#68413](https://github.com/anomalyco/opencode/pull/68413))
+- List each slash command once in autocomplete while still matching and showing aliases when searched. ([#68880](https://github.com/anomalyco/opencode/pull/68880))
+- Add `prompt.hints` setting (`Input -> Shortcut hints`) to hide shortcut hints below the prompt. ([#68395](https://github.com/anomalyco/opencode/pull/68395))
+
+#### Bug fixes
+
+- Unmount off-screen transcript rows on terminal resize when scrolled away from the bottom to keep resizing fast. ([#68416](https://github.com/anomalyco/opencode/pull/68416))
+- Serialize and atomically write prompt history and stash files. ([#63056](https://github.com/anomalyco/opencode/pull/63056))
+
+### Desktop
+
+#### Improvements
+
+- Support `@`-mentioning attached prompt images and files, auto-inserting mentions on image paste and on `Alt+Click` of attachment tiles. ([#68157](https://github.com/anomalyco/opencode/pull/68157))
+- Replace the empty side-panel New tab view with a flat launcher stack and contextual `+` dropdown menu, moving Browser into the launcher menu (and removing the recently closed side tabs view). ([#68593](https://github.com/anomalyco/opencode/pull/68593))
+- Show OpenCode Go usage on the connected provider row in Settings and add the `/usage` slash command. ([#68413](https://github.com/anomalyco/opencode/pull/68413))
+- Display subagent provider logos with model and effort tooltips in the session activity pill, and prevent tooltips from flashing while scrolling under a stationary pointer. ([#68460](https://github.com/anomalyco/opencode/pull/68460))
+- Step through an agent reply's images with the left and right arrow keys in image preview. ([#68452](https://github.com/anomalyco/opencode/pull/68452))
+- Show live running status and poll every second after clicking "Run now" on a shell or code automation. ([#68521](https://github.com/anomalyco/opencode/pull/68521))
+- Pop Settings into a separate window with `mod+shift+,` instead of the header icon button. ([#67970](https://github.com/anomalyco/opencode/pull/67970))
+- Allow clicking the question dock header to fold or unfold it, with animated height transitions when switching questions. ([#68559](https://github.com/anomalyco/opencode/pull/68559))
+
+#### Bug fixes
+
+- Cache custom theme background colors in `localStorage` so startup avoids flashing the default background. ([#68561](https://github.com/anomalyco/opencode/pull/68561))
+- Preserve `#`, `?`, `%XX`, and `\` in remote machine file paths and clean up stream ticket expiry timers on disposal. ([#68381](https://github.com/anomalyco/opencode/pull/68381))
+
+### SDK
+
+#### Improvements
+
+- Add `@opencode/sdk/environment` and `@opencode/sdk/environment/effect` subpaths for custom `WorkspaceProvider`, `EnvironmentDriver`, and `WorkerTransport` integrations, and promote `Environment`, `Workspace`, and `Tool.RegistrationError` into `@opencode/schema`. ([#68443](https://github.com/anomalyco/opencode/pull/68443), [#68435](https://github.com/anomalyco/opencode/pull/68435))
+- Add `reconnectDelay` option to `createClientConnection` in `@opencode/client/solid`. ([#68428](https://github.com/anomalyco/opencode/pull/68428))
+
+#### Bug fixes
+
+- Filter RPC event subscriptions by event type upstream inside the shared event hub so unrelated events do not fill subscriber queues. ([#68027](https://github.com/anomalyco/opencode/pull/68027))
+- Cancel late-resolving response bodies when an embedded `OwnedFetch` request aborts early, and raise the minimum PTY handoff request timeout to 3 seconds. ([#68813](https://github.com/anomalyco/opencode/pull/68813), [#68168](https://github.com/anomalyco/opencode/pull/68168))
+
+### Extensions
+
+#### Bug fixes
+
+- Preserve rejected Promise errors from plugin OAuth `authorize` and `refresh` handlers instead of converting them into defects. ([#68827](https://github.com/anomalyco/opencode/pull/68827))
+- Keep `providerMetadata` compatibility alongside `native` on plugin session hook messages. ([#68531](https://github.com/anomalyco/opencode/pull/68531))
+
+
+## v2.4.5 — 2026-12-04
+
+### Highlights
+
+- **MCP Servers Survive Dropped Connections**: When an MCP server drops, its tools stay available and reconnect on the next call, and new sessions start with each server's saved tool list instead of waiting for it to connect. ([#67926](https://github.com/anomalyco/opencode/pull/67926), [#67899](https://github.com/anomalyco/opencode/pull/67899))
+- **New Question UI in Desktop**: Answer an agent's questions with a click, a number key or by typing your own answer, with Markdown in the question and answers checked before they're sent. Turn it off in Settings > Experimental. ([#68047](https://github.com/anomalyco/opencode/pull/68047))
+- **Run an Automation Now**: Click Run now next to Pause on an active timer automation in Desktop to run it right away. It counts as a normal run, and its schedule doesn't move. ([#68034](https://github.com/anomalyco/opencode/pull/68034))
+
+### Core
+
+#### Improvements
+
+- MCP servers stay usable through dropped connections: tools stay listed, the next call reconnects, failed first starts retry, and saved tool listings let new sessions start without waiting for slow servers. A server that's gone (a missing command, or a URL that answers 404 or 410) is dropped instead of retried. The `mcp_resilience` flag was removed. ([#67926](https://github.com/anomalyco/opencode/pull/67926), [#67899](https://github.com/anomalyco/opencode/pull/67899), [#67913](https://github.com/anomalyco/opencode/pull/67913), [#67896](https://github.com/anomalyco/opencode/pull/67896), [#68357](https://github.com/anomalyco/opencode/pull/68357))
+- With no default model configured, `opencode run` without `-m`, ACP and API clients that don't name a model now use the model of your most recent session, and a session keeps the model it last ran on. ([#68099](https://github.com/anomalyco/opencode/pull/68099))
+- Bundled ripgrep 16.0.0 with releases and put it on the shell tool's `PATH`. ([#66856](https://github.com/anomalyco/opencode/pull/66856))
+- Anthropic-compatible endpoints that stream thinking without a signature (GLM, DeepSeek and others) keep their thinking across turns. If an endpoint rejects it, OpenCode retries once without it, and the new `compatibility.requireSignature` setting forces either behavior. ([#68182](https://github.com/anomalyco/opencode/pull/68182), [#68062](https://github.com/anomalyco/opencode/pull/68062))
+- The Code Mode catalog now lists namespaces and pinned tools, and the model finds other tools with `search`. ([#68086](https://github.com/anomalyco/opencode/pull/68086))
+
+#### Bug fixes
+
+- Fixed several MCP reconnect and sign-in problems: "no valid session ID" replies, a 401 after a token refresh, a rejected early refresh signing you out, sign-ins from another process, stdio servers hanging on close, tool calls resent after a reconnect, and lost replies waiting for the deadline. ([#67897](https://github.com/anomalyco/opencode/pull/67897), [#67895](https://github.com/anomalyco/opencode/pull/67895), [#67997](https://github.com/anomalyco/opencode/pull/67997), [#67900](https://github.com/anomalyco/opencode/pull/67900), [#67902](https://github.com/anomalyco/opencode/pull/67902), [#67901](https://github.com/anomalyco/opencode/pull/67901), [#67991](https://github.com/anomalyco/opencode/pull/67991), [#68053](https://github.com/anomalyco/opencode/pull/68053), [#68068](https://github.com/anomalyco/opencode/pull/68068))
+- Declining a permission ends the turn cleanly, a failed tool call stops its parallel siblings, and interrupted or broken provider streams no longer leave steps open. ([#68079](https://github.com/anomalyco/opencode/pull/68079), [#68077](https://github.com/anomalyco/opencode/pull/68077), [#68075](https://github.com/anomalyco/opencode/pull/68075), [#68113](https://github.com/anomalyco/opencode/pull/68113))
+- Queued prompts stay queued when a restart resumes a turn, moving an idle session no longer wakes it, and deleting or moving a session cancels its pending forms and permission requests. ([#67880](https://github.com/anomalyco/opencode/pull/67880), [#68090](https://github.com/anomalyco/opencode/pull/68090), [#68080](https://github.com/anomalyco/opencode/pull/68080))
+- A session's summary is rebuilt after a revert, a manual rename survives title regeneration, and sessions loaded mid-stream show the text streamed so far. ([#68100](https://github.com/anomalyco/opencode/pull/68100), [#68122](https://github.com/anomalyco/opencode/pull/68122), [#68097](https://github.com/anomalyco/opencode/pull/68097))
+- The shell tool honors `cwd` as `workdir`, and the patch tool keeps a trailing blank line. ([#68184](https://github.com/anomalyco/opencode/pull/68184), [#68106](https://github.com/anomalyco/opencode/pull/68106))
+- Worktree refresh and removal work when the project checkout is gone, and a worktree whose start command fails is rolled back. ([#67891](https://github.com/anomalyco/opencode/pull/67891), [#68108](https://github.com/anomalyco/opencode/pull/68108))
+- OpenAI-compatible providers without a `baseURL` report a configuration error for image, embedding and decision models instead of sending your key to another host. ([#68174](https://github.com/anomalyco/opencode/pull/68174))
+- The automation scheduler survives storage failures. ([#68145](https://github.com/anomalyco/opencode/pull/68145))
+- A `.opencode` folder inside the global config directory (`~/.config/opencode/.opencode`) now loads. ([#68342](https://github.com/anomalyco/opencode/pull/68342))
+- Code Mode `// @input:` blocks accept loose spacing and unquoted or double-quoted tags instead of running their text as code. ([#68369](https://github.com/anomalyco/opencode/pull/68369))
+- SAP AI Core accepts both of its package names. Thanks @jerome-benoit. ([#67848](https://github.com/anomalyco/opencode/pull/67848))
+
+### TUI
+
+#### Improvements
+
+- `opencode` and `opencode mini` accept `-p` as a short form of `--prompt`. ([#68021](https://github.com/anomalyco/opencode/pull/68021))
+- `opencode api` streams responses as they arrive and stops cleanly when piped to `head`. ([#67856](https://github.com/anomalyco/opencode/pull/67856))
+- Mermaid diagrams fit the width of the markdown they're in. ([#68268](https://github.com/anomalyco/opencode/pull/68268))
+- Markdown math renders in replies: `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` as display math. Plugins can supply the inline renderer with `context.markdown.registerInlineMathRenderer`. ([#68341](https://github.com/anomalyco/opencode/pull/68341))
+
+#### Bug fixes
+
+- `@file#7` attaches only line 7. Use `@file#7-` for line 7 to the end of the file. ([#68332](https://github.com/anomalyco/opencode/pull/68332))
+- Redo removes the prompt text undo restored, a single Esc no longer arms the next run to interrupt, and Windows paths pasted in WSL attach the file. ([#68098](https://github.com/anomalyco/opencode/pull/68098), [#68085](https://github.com/anomalyco/opencode/pull/68085), [#68005](https://github.com/anomalyco/opencode/pull/68005))
+- `opencode serve --port` rejects out-of-range ports with a clear error. ([#67711](https://github.com/anomalyco/opencode/pull/67711))
+
+### Desktop
+
+#### Improvements
+
+- The New question UI is now on by default: answer with a click, a number key or by typing, with Markdown questions and answers checked before sending. Thanks @Pablo-aps. ([#68047](https://github.com/anomalyco/opencode/pull/68047), [#67999](https://github.com/anomalyco/opencode/pull/67999), [#67989](https://github.com/anomalyco/opencode/pull/67989), [#68026](https://github.com/anomalyco/opencode/pull/68026))
+- The model picker and provider settings show each OpenCode workspace provider under the name Console sends, in a flat list. ([#68180](https://github.com/anomalyco/opencode/pull/68180))
+- Run an automation now from the automations list, edit the pairing address when pairing a device, and see when a response was sent by hovering its duration. ([#68034](https://github.com/anomalyco/opencode/pull/68034), [#67733](https://github.com/anomalyco/opencode/pull/67733), [#67995](https://github.com/anomalyco/opencode/pull/67995))
+- Added a setting to turn off automatic update checks, and turned on smooth scrolling by default on Linux. ([#68277](https://github.com/anomalyco/opencode/pull/68277), [#68148](https://github.com/anomalyco/opencode/pull/68148))
+- Screen readers can use composer suggestions. ([#67958](https://github.com/anomalyco/opencode/pull/67958))
+- Corrected Korean translations and unified their terms. Thanks @hyungraekim-bagelcode. ([#67274](https://github.com/anomalyco/opencode/pull/67274))
+
+#### Bug fixes
+
+- Signing in to OpenCode no longer waits 10 seconds or says models are still loading. ([#68180](https://github.com/anomalyco/opencode/pull/68180), [#68183](https://github.com/anomalyco/opencode/pull/68183))
+- On Windows, a staged update is no longer unpacked on every start, and delta updates download correctly. ([#68288](https://github.com/anomalyco/opencode/pull/68288), [#68276](https://github.com/anomalyco/opencode/pull/68276))
+- Long permission lists scroll, and a new permission request no longer replaces the one on screen. ([#68043](https://github.com/anomalyco/opencode/pull/68043), [#68250](https://github.com/anomalyco/opencode/pull/68250), [#68139](https://github.com/anomalyco/opencode/pull/68139))
+- Rich text copied from Office apps pastes as text, the vertical tabs sidebar remembers its width, and the Inbox no longer loads archived sessions. ([#68197](https://github.com/anomalyco/opencode/pull/68197), [#68275](https://github.com/anomalyco/opencode/pull/68275), [#68171](https://github.com/anomalyco/opencode/pull/68171))
+- Catalog reads retry after a timeout, a session whose creation failed is cleaned up, and cron descriptions stay correct for partial-hour minute lists. ([#68102](https://github.com/anomalyco/opencode/pull/68102), [#68093](https://github.com/anomalyco/opencode/pull/68093), [#68052](https://github.com/anomalyco/opencode/pull/68052))
+
+### SDK
+
+#### Improvements
+
+- Server plugins can list, create, read, answer and cancel session forms through `session.form`. ([#67863](https://github.com/anomalyco/opencode/pull/67863))
+- Experimental: run a timer automation now with `client.experimental.automation.run`, and filter the blob list by mime type with `mime`. ([#68034](https://github.com/anomalyco/opencode/pull/68034), [#68315](https://github.com/anomalyco/opencode/pull/68315))
+- Experimental push callbacks accept any https relay. The SDK's `experimental.push.relays` option and `OPENCODE_EXPERIMENTAL_PUSH_RELAYS` were removed. ([#68153](https://github.com/anomalyco/opencode/pull/68153))
+
+#### Bug fixes
+
+- A duplicate permission request ID returns 409 Conflict instead of 500, and importing a session with existing message IDs returns 409. ([#68073](https://github.com/anomalyco/opencode/pull/68073), [#68074](https://github.com/anomalyco/opencode/pull/68074))
+- The client reports server startup failures even when a child process keeps stderr open. ([#68281](https://github.com/anomalyco/opencode/pull/68281))
+
+## v2.4.4 — 2026-12-02
+
+### Highlights
+
+- **Custom Model Responses in HTTP Hooks**: Plugins using the `session.http.request` hook can now set `event.response` to answer model HTTP requests directly, making custom gateways, mocks, and request interception straightforward. ([#67635](https://github.com/anomalyco/opencode/pull/67635))
+- **Pop-Out Settings and Swatch Theme Picker**: Pop Settings into its own window with live cross-window sync, and browse themes in a searchable popover with 5-color swatches and live preview. ([#67759](https://github.com/anomalyco/opencode/pull/67759), [#67752](https://github.com/anomalyco/opencode/pull/67752))
+- **Jump to Sessions by ID and Deep Links**: Paste a session ID into the Command Palette in Desktop or TUI to jump straight to any session across servers, or open sessions directly via `opencode://session/<id>` deep links. ([#67779](https://github.com/anomalyco/opencode/pull/67779), [#64180](https://github.com/anomalyco/opencode/pull/64180))
+### Core
+
+#### Improvements
+
+- Enabled each model's recommended API from `models.dev` by default and removed the `recommended_api` flag. ([#67250](https://github.com/anomalyco/opencode/pull/67250))
+- Added `experimental.tool.auto` and `experimental.permission.save` managed policy actions, with required prompts for unparseable shell commands when shell deny policies are active. ([#67687](https://github.com/anomalyco/opencode/pull/67687), [#67867](https://github.com/anomalyco/opencode/pull/67867))
+- Kept both the start and end of long shell output when truncating, renamed the shell result field `outputPath` to `fullOutputPath`, and stopped deleting saved shell output when old commands are evicted. ([#67159](https://github.com/anomalyco/opencode/pull/67159), [#67421](https://github.com/anomalyco/opencode/pull/67421), [#67666](https://github.com/anomalyco/opencode/pull/67666))
+- Filtered OpenRouter models using account preferences and loaded Sign in with ChatGPT models and speeds from the account's model list. ([#67375](https://github.com/anomalyco/opencode/pull/67375), [#67469](https://github.com/anomalyco/opencode/pull/67469))
+- Increased the default header timeout for Gemini and DeepSeek models to 10 minutes, and added OAuth token revocation when removing GitLab, xAI, and DigitalOcean sign-ins. ([#67243](https://github.com/anomalyco/opencode/pull/67243), [#67406](https://github.com/anomalyco/opencode/pull/67406))
+- Allowed `session.http.request` plugin hooks to answer model HTTP requests directly by setting `event.response`. Thanks @nv-nedelman-1. ([#67635](https://github.com/anomalyco/opencode/pull/67635))
+- Allowed versioned MCP skills to run without asking by default and included attached MCP clients in MCP instructions. ([#67384](https://github.com/anomalyco/opencode/pull/67384), [#67382](https://github.com/anomalyco/opencode/pull/67382))
+- Added `opencode machine update` for remote worker updates and tightened workspace sandbox confinement and per-OS path case-sensitivity. ([#67315](https://github.com/anomalyco/opencode/pull/67315), [#67202](https://github.com/anomalyco/opencode/pull/67202), [#67211](https://github.com/anomalyco/opencode/pull/67211), [#67632](https://github.com/anomalyco/opencode/pull/67632))
+- Updated bundled `ripgrep` to 15.2.0 and added SHA-256 content deduplication to the experimental Blob API. ([#67392](https://github.com/anomalyco/opencode/pull/67392), [#67016](https://github.com/anomalyco/opencode/pull/67016), [#67662](https://github.com/anomalyco/opencode/pull/67662))
+- Added experimental `mcp_resilience` and Code Mode durability and multi-turn worker improvements behind feature flags. ([#62756](https://github.com/anomalyco/opencode/pull/62756), [#67628](https://github.com/anomalyco/opencode/pull/67628), [#67411](https://github.com/anomalyco/opencode/pull/67411))
+
+#### Bug fixes
+
+- Kept assistant message token counts accurate to context size across Anthropic fallback and compaction turns while preserving billed cost accuracy. ([#67833](https://github.com/anomalyco/opencode/pull/67833), [#67758](https://github.com/anomalyco/opencode/pull/67758))
+- Retried in-flight MCP tool calls aborted when a concurrent request triggers a session-expiry reconnect. ([#67852](https://github.com/anomalyco/opencode/pull/67852))
+- Let retry hooks handle `content-filter` finishes and classified `sensitive_words_detected` responses as content-policy errors. Thanks @gsimone. ([#67757](https://github.com/anomalyco/opencode/pull/67757), [#67585](https://github.com/anomalyco/opencode/pull/67585))
+- Displayed Claude usage limit reset times in local time. ([#67876](https://github.com/anomalyco/opencode/pull/67876))
+- Serialized whole-file writes with concurrent edits, preserved permission denial reasons through tool error wrappers, and normalized tool errors replaced by `execute.after` hooks. ([#67091](https://github.com/anomalyco/opencode/pull/67091), [#67098](https://github.com/anomalyco/opencode/pull/67098), [#67223](https://github.com/anomalyco/opencode/pull/67223))
+- Stopped auto-unarchiving archived sessions when sending prompts, commands, skills, or shell calls, and recovered parent wakes after subagent reports. ([#67365](https://github.com/anomalyco/opencode/pull/67365), [#63416](https://github.com/anomalyco/opencode/pull/63416))
+- Fixed loopback URL detection for `localhost.`, unbracketed `::1`, and non-IPv4 `127.*` hostnames, canceled piped stdin waits on abort in `opencode run`, and allowed `blob:` media in the Web UI CSP. Thanks @AdemGhalleb and @richard-fairthorne. ([#67420](https://github.com/anomalyco/opencode/pull/67420), [#65910](https://github.com/anomalyco/opencode/pull/65910), [#64303](https://github.com/anomalyco/opencode/pull/64303))
+
+### TUI
+
+#### Improvements
+
+- Added session navigation by ID in the Command Palette and Session List. Thanks @gsimone. ([#67779](https://github.com/anomalyco/opencode/pull/67779))
+- Respected `metadata.required` approval policies in `autoaccept` mode and `opencode run --auto`. ([#67687](https://github.com/anomalyco/opencode/pull/67687), [#67867](https://github.com/anomalyco/opencode/pull/67867))
+
+#### Bug fixes
+
+- Reloaded textarea keybindings live when config changes without restarting TUI. Thanks @OpeOginni. ([#66127](https://github.com/anomalyco/opencode/pull/66127))
+
+### Desktop
+
+#### Improvements
+
+- Added usage badges in the composer model trigger, a dedicated Free section in the model picker, an OpenCode account switcher, a Go usage meter, and a sign-in-first OpenCode connect flow. ([#66845](https://github.com/anomalyco/opencode/pull/66845), [#66847](https://github.com/anomalyco/opencode/pull/66847), [#66848](https://github.com/anomalyco/opencode/pull/66848), [#66849](https://github.com/anomalyco/opencode/pull/66849), [#66850](https://github.com/anomalyco/opencode/pull/66850))
+- Added paintable drag-to-toggle for model visibility, bulk Enable all / Disable all menus on direct providers, and configurable title generation models in Settings. Thanks @gsimone. ([#67754](https://github.com/anomalyco/opencode/pull/67754), [#67756](https://github.com/anomalyco/opencode/pull/67756), [#67747](https://github.com/anomalyco/opencode/pull/67747))
+- Added pop-out Settings windows with cross-window sync, a redesigned theme picker with color swatches and live preview, and the ability to hide any server across tabs, inbox, and notifications. ([#67759](https://github.com/anomalyco/opencode/pull/67759), [#67752](https://github.com/anomalyco/opencode/pull/67752), [#67520](https://github.com/anomalyco/opencode/pull/67520))
+- Added unified cross-server Command Palette search with instant session-ID lookup, `opencode://session/<id>` deep links, a Regenerate title action, a "Full session" option at the top of `/fork`, and Close on pinned tab context menus. ([#67779](https://github.com/anomalyco/opencode/pull/67779), [#64180](https://github.com/anomalyco/opencode/pull/64180), [#67608](https://github.com/anomalyco/opencode/pull/67608), [#67748](https://github.com/anomalyco/opencode/pull/67748), [#67731](https://github.com/anomalyco/opencode/pull/67731), [#67499](https://github.com/anomalyco/opencode/pull/67499))
+- Redesigned the Automations tab inspector, added session links and GitHub PR status to Browser New Tab, showed relative folder paths in the file viewer toolbar, and updated OpenMono to 1.001. ([#67373](https://github.com/anomalyco/opencode/pull/67373), [#67580](https://github.com/anomalyco/opencode/pull/67580), [#67800](https://github.com/anomalyco/opencode/pull/67800), [#66907](https://github.com/anomalyco/opencode/pull/66907))
+
+#### Bug fixes
+
+- Disabled the touch composer on Desktop, ignored accidental Stop clicks within 400ms of Send, fell back to physical keys on non-Latin keyboard layouts, and kept floating surfaces clickable over desktop drag regions. ([#67612](https://github.com/anomalyco/opencode/pull/67612), [#67542](https://github.com/anomalyco/opencode/pull/67542), [#66179](https://github.com/anomalyco/opencode/pull/66179), [#67285](https://github.com/anomalyco/opencode/pull/67285))
+- Filtered hidden models out of Recent and Favorites, synced external archive events in Inbox, tracked inbox session cutoffs per server, and removed the 5-minute client timeout on `/btw`. ([#67756](https://github.com/anomalyco/opencode/pull/67756), [#67546](https://github.com/anomalyco/opencode/pull/67546), [#67442](https://github.com/anomalyco/opencode/pull/67442), [#67674](https://github.com/anomalyco/opencode/pull/67674))
+- Showed quote and note previews in the prompt queue, hid Allow always when a permission request cannot be saved, and fixed SSR rendering for selects and menus. ([#67544](https://github.com/anomalyco/opencode/pull/67544), [#67687](https://github.com/anomalyco/opencode/pull/67687), [#67330](https://github.com/anomalyco/opencode/pull/67330))
+
+### Extensions
+
+#### Bug fixes
+
+- Fixed VS Code line selection ranges so selections ending at column 0 of the next line do not include that trailing line. ([#67527](https://github.com/anomalyco/opencode/pull/67527))
+
+## v2.4.3 — 2026-11-29
+
+### Highlights
+
+- **Automations in Desktop**: Open **Automations** from the sidebar or Home to view scheduled and event-driven automations across your servers, see which session each one wakes, and pause, resume, or delete them. ([#66393](https://github.com/anomalyco/opencode/pull/66393), [#66899](https://github.com/anomalyco/opencode/pull/66899))
+- **11 New Themes and Contrast Calibration**: Desktop adds Modus, Alabaster, VS Code, Cyberdream, Poimandres, Oxocarbon, Sakura, Espresso, Witch Hazel, E-Ink, and Dune, and calibrates all 35 existing non-default themes for WCAG 2.2 contrast. ([#66521](https://github.com/anomalyco/opencode/pull/66521), [#66528](https://github.com/anomalyco/opencode/pull/66528), [#66531](https://github.com/anomalyco/opencode/pull/66531))
+- **OpenMono Default Font**: Code blocks and the built-in terminal in Desktop now use OpenMono with bundled Nerd Font icons by default. Existing custom font settings stay unchanged. ([#64797](https://github.com/anomalyco/opencode/pull/64797))
+
+### Core
+
+#### Improvements
+
+- Voice, embedding, and transcription models are now read from model config and Console settings instead of assuming hosted voice is always enabled. ([#66627](https://github.com/anomalyco/opencode/pull/66627))
+- Markdown agent files (`.opencode/agents/**/*.md` and `~/.config/opencode/agents/**/*.md`) now support an optional `name` frontmatter field to set the agent ID. ([#67051](https://github.com/anomalyco/opencode/pull/67051))
+- Request bodies sent to OpenCode endpoints are now gzip-compressed. ([#67053](https://github.com/anomalyco/opencode/pull/67053))
+- Claude Agent subagent processes now stop automatically once the subagent goes idle. ([#66229](https://github.com/anomalyco/opencode/pull/66229))
+- Mobile push notifications now include question, answer, error, and permission details. ([#66451](https://github.com/anomalyco/opencode/pull/66451))
+- Added MCP skills improvements, including per-version approval prompts when loading a skill from an MCP server. ([#66731](https://github.com/anomalyco/opencode/pull/66731))
+- Added `agent()` and `llm()` with optional JSON Schema output in Code Mode (behind the `codemode_agents` flag) and native Windows machine worker support (behind the `machines` flag). ([#66278](https://github.com/anomalyco/opencode/pull/66278), [#66912](https://github.com/anomalyco/opencode/pull/66912))
+
+#### Bug fixes
+
+- Improved built-in tools and Code Mode reliability: `read` now returns whole lines, `grep` windows long lines and caps output at 50 KB, `edit` replaces all matches in a single pass, and Code Mode reports failing tool calls and missing keys more clearly. ([#66927](https://github.com/anomalyco/opencode/pull/66927), [#67017](https://github.com/anomalyco/opencode/pull/67017), [#67060](https://github.com/anomalyco/opencode/pull/67060), [#66665](https://github.com/anomalyco/opencode/pull/66665), [#67075](https://github.com/anomalyco/opencode/pull/67075), [#66504](https://github.com/anomalyco/opencode/pull/66504), [#66647](https://github.com/anomalyco/opencode/pull/66647))
+- Fixed MCP OAuth, connection pooling, and error handling: refreshed tokens send granted scopes (fixing Entra), Google OAuth requests refresh tokens, HTTP 5xx probe errors fall back to legacy, pooled connections share across equivalent configs and stop leaked event streams on disconnect/removal, and local MCP stderr forwards to debug logs. ([#66636](https://github.com/anomalyco/opencode/pull/66636), [#66588](https://github.com/anomalyco/opencode/pull/66588), [#66914](https://github.com/anomalyco/opencode/pull/66914), [#66923](https://github.com/anomalyco/opencode/pull/66923), [#67164](https://github.com/anomalyco/opencode/pull/67164), [#66685](https://github.com/anomalyco/opencode/pull/66685))
+- Fixed a batch of ACP issues covering attachment MIME/encoding, model display names, command error messages, subagent cost totals, selection echoes, title updates, skill commands, and worktree `cwd` matching. ([#66631](https://github.com/anomalyco/opencode/pull/66631))
+- Fixed Claude Agent attachment handling (earlier-turn images, attachment filenames, and unreadable files) and ChatGPT multi-account OAuth registration. ([#66755](https://github.com/anomalyco/opencode/pull/66755), [#66756](https://github.com/anomalyco/opencode/pull/66756), [#66757](https://github.com/anomalyco/opencode/pull/66757), [#64945](https://github.com/anomalyco/opencode/pull/64945))
+- Fixed CLI and runtime edge cases: native PTY cleanup on shell exit, `opencode run`/`mini` using `process.cwd()` instead of `PWD`, unborn git repository project IDs, invalid `service.json` protection, empty `XDG_STATE_HOME` handling, and plugin directory watchers ignoring `node_modules` and `.git`. Thanks @JorgeRojas2712. ([#66720](https://github.com/anomalyco/opencode/pull/66720), [#67047](https://github.com/anomalyco/opencode/pull/67047), [#67144](https://github.com/anomalyco/opencode/pull/67144), [#66687](https://github.com/anomalyco/opencode/pull/66687), [#61288](https://github.com/anomalyco/opencode/pull/61288), [#66471](https://github.com/anomalyco/opencode/pull/66471))
+- Fixed provider handling across Copilot GPT (prompt cache on effort switch), Google Interactions, Z.AI, Tencent, Muse, OpenAI Responses, and random web search failover. ([#66648](https://github.com/anomalyco/opencode/pull/66648), [#67146](https://github.com/anomalyco/opencode/pull/67146), [#66643](https://github.com/anomalyco/opencode/pull/66643), [#66796](https://github.com/anomalyco/opencode/pull/66796), [#65028](https://github.com/anomalyco/opencode/pull/65028), [#66881](https://github.com/anomalyco/opencode/pull/66881))
+- Fixed watched status bursts waking sessions multiple times, nested permission metadata serialization, and session title regeneration ignoring the current title. ([#66332](https://github.com/anomalyco/opencode/pull/66332), [#66763](https://github.com/anomalyco/opencode/pull/66763), [#66391](https://github.com/anomalyco/opencode/pull/66391), [#67135](https://github.com/anomalyco/opencode/pull/67135))
+
+### TUI
+
+#### Improvements
+
+- Added **Find in session** behind the **Find in session** experiment (`experimental["session-find"]: true`): press `<leader>f`, `super+f`, or run `/find` to search loaded messages incrementally. ([#64870](https://github.com/anomalyco/opencode/pull/64870))
+- Text selections now render using theme colors (`text.selection` and `background.selection`), and provider lists now use the same ordering as Desktop and `opencode auth login`. ([#65776](https://github.com/anomalyco/opencode/pull/65776), [#66736](https://github.com/anomalyco/opencode/pull/66736))
+
+#### Bug fixes
+
+- Fixed three batches of TUI issues covering session list pinning and renaming, stashed input modes, pinned permission prompts, `"none"` in keybind arrays, "Jump to latest", Mermaid bold tags and unspaced edge labels, symlinked `cli.json` live reload, clickable bare URLs in user messages, unmatched leader sequences, and `opencode mini --replay-limit`, plus an empty slot-path hang. ([#66795](https://github.com/anomalyco/opencode/pull/66795), [#66813](https://github.com/anomalyco/opencode/pull/66813), [#66841](https://github.com/anomalyco/opencode/pull/66841), [#66863](https://github.com/anomalyco/opencode/pull/66863))
+
+### Desktop
+
+#### Improvements
+
+- Shipped the **Automations** view to all builds in the sidebar, titlebar, and Home. View each automation's schedule or event trigger, folder, creator, and target session, and pause, resume, or delete automations directly. ([#66393](https://github.com/anomalyco/opencode/pull/66393), [#66899](https://github.com/anomalyco/opencode/pull/66899), [#66900](https://github.com/anomalyco/opencode/pull/66900))
+- Added 11 new built-in themes (Modus, Alabaster, VS Code, Cyberdream, Poimandres, Oxocarbon, Sakura, Espresso, Witch Hazel, E-Ink, and Dune) and calibrated all 35 existing non-default themes for WCAG 2.2 contrast and elevation. ([#66521](https://github.com/anomalyco/opencode/pull/66521), [#66528](https://github.com/anomalyco/opencode/pull/66528), [#66531](https://github.com/anomalyco/opencode/pull/66531))
+- Bundled OpenMono (with Nerd Font icons) as the default monospace font for code and the built-in terminal. Saved font preferences are unchanged. ([#64797](https://github.com/anomalyco/opencode/pull/64797))
+- Added a first-quit notice explaining that OpenCode continues running in the background for active sessions, terminals, and MCP servers, along with a **Keep running in the background** toggle under **Settings > General**. ([#66499](https://github.com/anomalyco/opencode/pull/66499))
+- Added an opt-in **Install updates on quit** toggle (off by default) under **Settings > General > Updates**, and a **Smooth scrolling** toggle (off by default) under **Settings > General** on Linux. ([#66501](https://github.com/anomalyco/opencode/pull/66501), [#66622](https://github.com/anomalyco/opencode/pull/66622))
+- Added a browser address bar and recent pages list to the side panel's New tab view, a searchable model list after connecting a provider, and a **Copy** submenu on session menus (Session ID, Session title, Project ID). ([#66818](https://github.com/anomalyco/opencode/pull/66818), [#66608](https://github.com/anomalyco/opencode/pull/66608), [#66576](https://github.com/anomalyco/opencode/pull/66576))
+- Quotes, file-line comments, and page-element notes in sent user messages now render inline in the user bubble in every build, and the **New question UI** experiment now lets you answer custom responses from the composer. ([#66823](https://github.com/anomalyco/opencode/pull/66823), [#66825](https://github.com/anomalyco/opencode/pull/66825))
+
+#### Bug fixes
+
+- `opencode://open-project` and `opencode://new-session` links now ask for confirmation (including a preview of any pre-filled prompt) before opening a folder and reject relative paths, network shares, and control or bidirectional characters. ([#65803](https://github.com/anomalyco/opencode/pull/65803), [#67170](https://github.com/anomalyco/opencode/pull/67170))
+- Fixed images returned by tool calls not appearing in the session timeline, and fixed timeline layout issues (sticky file headers, grouped script output, truncated tool-group labels, subagent card spacing, and error card height). ([#66430](https://github.com/anomalyco/opencode/pull/66430), [#66519](https://github.com/anomalyco/opencode/pull/66519), [#66637](https://github.com/anomalyco/opencode/pull/66637), [#66638](https://github.com/anomalyco/opencode/pull/66638), [#66751](https://github.com/anomalyco/opencode/pull/66751), [#66821](https://github.com/anomalyco/opencode/pull/66821), [#66918](https://github.com/anomalyco/opencode/pull/66918), [#67006](https://github.com/anomalyco/opencode/pull/67006))
+- Fixed inbox sidebar navigation and focus stability, side-panel tab widths while closing tabs with the mouse, and Windows installer progress bar updates. ([#66558](https://github.com/anomalyco/opencode/pull/66558), [#66500](https://github.com/anomalyco/opencode/pull/66500), [#66547](https://github.com/anomalyco/opencode/pull/66547), [#66494](https://github.com/anomalyco/opencode/pull/66494), [#66496](https://github.com/anomalyco/opencode/pull/66496), [#66887](https://github.com/anomalyco/opencode/pull/66887), [#66506](https://github.com/anomalyco/opencode/pull/66506))
+- Fixed translation bugs across Turkish, Russian, Persian, Vietnamese, Ukrainian, Hungarian, Croatian, Icelandic, and Lithuanian (including native desktop menu labels and `shell`/`subagent` permission descriptions). Thanks @olcanaskar, @OrlovKS, @MiRHaDi, @dat-rd, @KPGVM, @ZXLyyds100, and @Wang-Zephyr. ([#66805](https://github.com/anomalyco/opencode/pull/66805))
+
+### SDK
+
+#### Improvements
+
+- `OpenCodeWorkerd` (`@opencode/sdk/workerd` and `@opencode/sdk/workerd/effect`) now exposes `fetch`, `password`, `cors`, `workspace`, machine-link WebSocket upgrades, Durable Object WebSocket hibernation handlers, and a host `imageResizer` hook, with demand-driven background timers so Durable Objects can hibernate. ([#67022](https://github.com/anomalyco/opencode/pull/67022), [#67023](https://github.com/anomalyco/opencode/pull/67023), [#67026](https://github.com/anomalyco/opencode/pull/67026), [#67037](https://github.com/anomalyco/opencode/pull/67037))
+
+#### Bug fixes
+
+- Treated an empty `XDG_STATE_HOME` environment variable as unset in `@opencode/client`, and fixed `@opencode/client/solid` dropping location-less catalog `*.updated` events. Thanks @JorgeRojas2712. ([#61288](https://github.com/anomalyco/opencode/pull/61288), [#66813](https://github.com/anomalyco/opencode/pull/66813))
+
+### Extensions
+
+#### Improvements
+
+- Tools can now invoke other registered tools through `context.tool.call(name, input)`, preserving input validation, hooks, and permission checks. ([#66919](https://github.com/anomalyco/opencode/pull/66919))
+
+#### Bug fixes
+
+- Fixed `session.update` in the plugin host silently ignoring the `archived` field. Thanks @LuckUVeryX. ([#61036](https://github.com/anomalyco/opencode/pull/61036))
+
+## v2.4.2 — 2026-11-25
+
+### Highlights
+
+- **GPT-6.2 System Prompt**: GPT-6.2 Sol and Astra, and the `gpt-latest` aliases, use a system prompt written for GPT-6.2. ([#66297](https://github.com/anomalyco/opencode/pull/66297))
+- **OpenCode Go Onboarding Fix**: After you connect OpenCode, the model picker lists OpenCode Go first. ([#66363](https://github.com/anomalyco/opencode/pull/66363))
+- **Esc Takes Back Your Last Message**: If the composer is empty, stopping a response with Esc before the model has written anything or called a tool removes your message and puts it back in the composer, images included, so you can edit it and send again. ([#65505](https://github.com/anomalyco/opencode/pull/65505))
+
+### Upgrade notes
+
+- **"Always allow" for a web fetch allows that site only.** It used to allow every URL. Approvals saved by earlier versions stay as they were. ([#66000](https://github.com/anomalyco/opencode/pull/66000))
+- **Automations keep running after a failed run.** A failed run is recorded and the next one runs on schedule. Automations still pause when the session that created them or their directory is gone, or when their setup is no longer valid. A shell command in an automation's code that runs past its timeout is now stopped and fails the call instead of moving to the background. ([#66422](https://github.com/anomalyco/opencode/pull/66422), [#65626](https://github.com/anomalyco/opencode/pull/65626))
+- **Sending to an archived session unarchives it.** This applies to messages, commands, skills and shell commands, including ones sent through the API. ([#66348](https://github.com/anomalyco/opencode/pull/66348))
+- **Plan mode's rules are in the system prompt.** Sessions already in Plan mode get the rules once more after upgrading. ([#63669](https://github.com/anomalyco/opencode/pull/63669))
+
+### Core
+
+#### Improvements
+
+- Added a system prompt for GPT-6.2. ([#66297](https://github.com/anomalyco/opencode/pull/66297))
+- Moving a session also moves its subagents. ([#66215](https://github.com/anomalyco/opencode/pull/66215))
+- The `report` skill checks the docs, searches for duplicate issues and includes the relevant log lines. ([#66290](https://github.com/anomalyco/opencode/pull/66290))
+- Cost estimates for service tiers that list their own prices use those prices, including their long-context rates. ([#65861](https://github.com/anomalyco/opencode/pull/65861), [#65984](https://github.com/anomalyco/opencode/pull/65984))
+
+#### Bug fixes
+
+- Fixed sign-in to MCP servers whose configured URL has a query string, such as the AWS MCP Server. ([#66036](https://github.com/anomalyco/opencode/pull/66036))
+- Fixed Plan mode re-adding its reminder after every compaction, which could keep a session running in a loop. ([#63669](https://github.com/anomalyco/opencode/pull/63669))
+- Fixed tools staying visible to the model when a blanket deny was followed by narrower denies. ([#65899](https://github.com/anomalyco/opencode/pull/65899))
+- Fixed PDFs with bytes before the `%PDF-` header not being read as PDFs. ([#65967](https://github.com/anomalyco/opencode/pull/65967))
+- Fixed branches whose names end in `/HEAD` missing from the branch list. ([#65904](https://github.com/anomalyco/opencode/pull/65904))
+- Fixed files added by a patch losing a trailing blank line. ([#66378](https://github.com/anomalyco/opencode/pull/66378))
+- Fixed moving a session to a `~\` path on Windows. ([#66269](https://github.com/anomalyco/opencode/pull/66269))
+- Fixed OpenAI custom tool calls failing as malformed on providers that end them only with the completed response. ([#65849](https://github.com/anomalyco/opencode/pull/65849))
+
+### TUI
+
+#### Improvements
+
+- The model picker stays responsive with large catalogs, such as OpenRouter's. ([#66370](https://github.com/anomalyco/opencode/pull/66370))
+- The goal dialog scrolls when the goal is long. ([#65906](https://github.com/anomalyco/opencode/pull/65906))
+- Updated OpenTUI to 0.9.9. ([#65919](https://github.com/anomalyco/opencode/pull/65919))
+
+#### Bug fixes
+
+- Fixed `/models` showing only free models when the TUI opened a session in another directory. ([#66424](https://github.com/anomalyco/opencode/pull/66424))
+- Fixed type-to-filter in Message Actions. ([#65903](https://github.com/anomalyco/opencode/pull/65903))
+- Fixed removing `theme` from config not switching back to the default theme. ([#65925](https://github.com/anomalyco/opencode/pull/65925))
+- Fixed quick successive settings changes overwriting each other. ([#65761](https://github.com/anomalyco/opencode/pull/65761))
+- Fixed the session list losing the selected row after a deletion. ([#65855](https://github.com/anomalyco/opencode/pull/65855))
+
+### Desktop
+
+#### Improvements
+
+- On macOS and Windows, desktop updates download only the parts of the app that changed instead of the full installer again. ([#66042](https://github.com/anomalyco/opencode/pull/66042))
+- Enter in the question dock moves to the next question and submits on the last one. Set **Submit question answers with** to Cmd/Ctrl+Enter in **Settings → Preferences** to keep the previous behavior. ([#66169](https://github.com/anomalyco/opencode/pull/66169))
+- To move the file tree to the right in the Files and Review panels, right-click its header and choose **Sidebar position → Right**. ([#66012](https://github.com/anomalyco/opencode/pull/66012))
+- `/rename` with no title generates a new title, and `/rename <title>` sets one. ([#66396](https://github.com/anomalyco/opencode/pull/66396))
+- Search sessions also finds archived sessions and shows them dimmed. ([#66356](https://github.com/anomalyco/opencode/pull/66356))
+- In the Inbox sidebar, you can pin sessions, open archived sessions in a collapsible section and choose where working sessions appear. Archived sessions waiting on you show under Needs attention. ([#65961](https://github.com/anomalyco/opencode/pull/65961), [#66327](https://github.com/anomalyco/opencode/pull/66327))
+- Cmd+Shift+S (Ctrl+Shift+S on Windows and Linux) unarchives the open session when it's archived. ([#66327](https://github.com/anomalyco/opencode/pull/66327))
+- Custom answers to questions can span several lines. ([#66169](https://github.com/anomalyco/opencode/pull/66169))
+- Subagent sessions show their parent session's side panel tabs. ([#65957](https://github.com/anomalyco/opencode/pull/65957))
+- Sessions in open tabs keep browser access after a restart or when an automation wakes them. ([#65969](https://github.com/anomalyco/opencode/pull/65969))
+
+#### Bug fixes
+
+- Fixed older messages you had loaded disappearing after a reconnect. ([#66035](https://github.com/anomalyco/opencode/pull/66035))
+- Fixed the timeline jumping while older history loads or a focused row scrolls out of view, and made scrolling in long sessions smoother. ([#66014](https://github.com/anomalyco/opencode/pull/66014), [#65921](https://github.com/anomalyco/opencode/pull/65921), [#66034](https://github.com/anomalyco/opencode/pull/66034), [#65631](https://github.com/anomalyco/opencode/pull/65631))
+- Fixed the background indicator flashing "1 shell" for each shell command a script runs. ([#66402](https://github.com/anomalyco/opencode/pull/66402))
+- Fixed screen readers skipping a reply while it's being written. ([#66120](https://github.com/anomalyco/opencode/pull/66120))
+- Fixed the app menu missing from the side tabs header on Linux. ([#65912](https://github.com/anomalyco/opencode/pull/65912))
+- Fixed the model list jumping when you unfavorite a model with the mouse. ([#65649](https://github.com/anomalyco/opencode/pull/65649))
+
+### SDK
+
+- `@opencode/sdk/workerd`: forward your Durable Object's `alarm()` to `opencode.alarm()` so idle remote workspaces suspend. ([#66183](https://github.com/anomalyco/opencode/pull/66183), [#66240](https://github.com/anomalyco/opencode/pull/66240))
+
+### Extensions
+
+- Promise plugin API calls honor `signal`. Aborting rejects the call. ([#65980](https://github.com/anomalyco/opencode/pull/65980))
+- Plugins can give an agent `instructions` that apply while that agent is selected, without busting the prompt cache. Switching agents or changing the instructions mid-session sends an update instead of rewriting the system prompt. ([#63669](https://github.com/anomalyco/opencode/pull/63669))
+
 ## v2.4.1 — 2026-11-23
 
 ### Highlights

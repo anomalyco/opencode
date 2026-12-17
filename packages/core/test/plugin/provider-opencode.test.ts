@@ -1,20 +1,23 @@
 import { describe, expect } from "bun:test"
-import { ai } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { AI, ai } from "@opencode/ai/effect"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Money } from "@opencode/schema/money"
-import { Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Effect, Fiber, Layer, Random, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Agent } from "@opencode/core/agent"
+import { Artifact } from "@opencode/core/artifact"
+import { Tool } from "@opencode/core/tool"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
+import { ManagedPolicy } from "@opencode/core/managed-policy"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
-import { ConfigWebSearchPlugin } from "@opencode/core/config/plugin/websearch"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Credential } from "@opencode/core/credential"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Integration } from "@opencode/core/integration"
@@ -26,6 +29,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
 import { Provider } from "@opencode/core/provider"
+import { UsageLimits } from "@opencode/core/usage-limits"
 import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { WebSearch } from "@opencode/core/websearch"
@@ -698,6 +702,78 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.live("offers only the voice and transcription models Console's config leaves on, at the URLs it gives them", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: (request) => {
+            const origin = new URL(request.url).origin
+            return Response.json({
+              providers: {
+                opencode: {
+                  models: {
+                    "gpt-live-1": { disabled: true },
+                    "gpt-live-1.1": {
+                      type: "realtime",
+                      name: "GPT-Live 1.1",
+                      settings: { baseURL: `${origin}/inference/openai/v1` },
+                    },
+                    "gpt-transcribe": {
+                      type: "transcription",
+                      name: "GPT-Transcribe",
+                      package: "@opencode/ai/protocols/openai-transcription",
+                      settings: { baseURL: `${origin}/inference/openai/v1` },
+                    },
+                  },
+                },
+              },
+            })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const providers = yield* Provider.Service
+          const models = yield* Model.Service
+          // The models.dev catalog lists both voice models, at production's inference.
+          yield* providers.transform((editor) => {
+            editor.update(Provider.ID.opencode, (provider) => {
+              provider.package = "@opencode/ai/providers/openai-compatible"
+            })
+            for (const id of ["gpt-live-1", "gpt-live-1.1"])
+              editor.models.update(Provider.ID.opencode, Model.ID.make(id), (model) => {
+                model.type = "realtime"
+                model.settings = { baseURL: "https://opencode.ai/inference/openai/v1" }
+              })
+          })
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: server.url.origin } }),
+          })
+
+          yield* addPlugin()
+
+          const offered = (type: Model.Type) =>
+            models
+              .available([type])
+              .pipe(
+                Effect.map((list) =>
+                  list
+                    .filter((model) => model.providerID === "opencode")
+                    .map((model) => [model.id, model.settings?.baseURL]),
+                ),
+              )
+          expect(yield* offered("realtime")).toEqual([["gpt-live-1.1", `${server.url.origin}/inference/openai/v1`]])
+          expect(yield* offered("transcription")).toEqual([
+            ["gpt-transcribe", `${server.url.origin}/inference/openai/v1`],
+          ])
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.effect("refreshes hosted search with Console config, retains it on failure, and skips unchanged snapshots", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -739,26 +815,28 @@ describe("OpencodePlugin", () => {
           expect(yield* websearch.providers()).toEqual([])
 
           state.advertised = true
-          yield* TestClock.adjust("50 seconds")
+          yield* TestClock.adjust("4 minutes")
           yield* drain
           expect(state.requests).toBe(1)
           expect(rebuilds).toEqual(initial)
           expect(yield* websearch.providers()).toEqual([])
 
-          yield* TestClock.adjust("10 seconds")
+          yield* TestClock.adjust("2 minutes")
           yield* drain
           expect(state.requests).toBe(2)
           expect(rebuilds).toEqual({ provider: initial.provider + 1, websearch: initial.websearch + 1 })
           expect(yield* websearch.providers()).toContainEqual(consoleSearch)
 
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(state.requests).toBe(3)
           expect(rebuilds).toEqual({ provider: initial.provider + 1, websearch: initial.websearch + 1 })
           expect(yield* websearch.providers()).toContainEqual(consoleSearch)
 
           state.failing = true
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
+          yield* drain
+          yield* TestClock.adjust("10 seconds")
           yield* drain
           // The failed fetch and its 3 retries.
           expect(state.requests).toBe(7)
@@ -767,7 +845,7 @@ describe("OpencodePlugin", () => {
 
           state.failing = false
           state.advertised = false
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(state.requests).toBe(8)
           expect(rebuilds).toEqual({ provider: initial.provider + 2, websearch: initial.websearch + 2 })
@@ -815,25 +893,25 @@ describe("OpencodePlugin", () => {
             {},
           ]) {
             state.policies = [env, malformed]
-            yield* TestClock.adjust("1 minute")
+            yield* TestClock.adjust("6 minutes")
             yield* drain
             expect(yield* consolePolicies(config)).toEqual([sudo])
             expect(yield* providers.get(Provider.ID.opencode)).toBeDefined()
           }
 
           state.policies = [env, { action: "tool.use", resource: "shell:*", effect: "future-effect" }]
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(yield* consolePolicies(config)).toEqual([env])
 
           state.policies = [{ action: "future.use", future: { values: [true] } }]
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(yield* consolePolicies(config)).toEqual([])
           expect(yield* providers.get(Provider.ID.opencode)).toBeDefined()
 
           state.policies = [{ action: "future.use", effect: { next: true } }, env]
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(yield* consolePolicies(config)).toEqual([env])
         }),
@@ -884,14 +962,14 @@ describe("OpencodePlugin", () => {
           expect(yield* status()).toBeUndefined()
 
           state.sso = true
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           const url = `${server.url.origin}/console/auth/sso/ssoconn%2F1/start?redirectTo=%2Fconsole%2F`
           expect(yield* status()).toEqual({ status: "needs_auth", message: "Sign in with SSO again to use Acme", url })
           expect(yield* consolePolicies(config)).toEqual([sudo])
 
           state.sso = false
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(yield* status()).toBeUndefined()
           expect(yield* consolePolicies(config)).toEqual([sudo])
@@ -982,6 +1060,175 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.effect("refreshes Console's config when a free-limit refusal says the workspace has Go", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { requests: 0 }
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            state.requests++
+            return Response.json({ providers: {} })
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const hooks = yield* PluginHooks.Service
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({
+              type: "key",
+              key: "secret",
+              metadata: { server: server.url.origin, orgID: "org_acme", orgName: "Acme" },
+            }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          const refusal = {
+            type: "error",
+            error: {
+              type: "FreeLimitGoActiveError",
+              message: "Free usage limit reached. This workspace has OpenCode Go.",
+            },
+            metadata: { workspace: "wrk_go", reason: "go_active" },
+          }
+          const rejected = (body: unknown = refusal) =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses"),
+                response: Response.json(body, { status: 429 }),
+              })
+              .pipe(
+                Effect.flatMap((event) =>
+                  Effect.promise(async () => ({ status: event.response.status, body: await event.response.json() })),
+                ),
+                inProcess(server),
+              )
+          expect(state.requests).toBe(1)
+
+          // A config from moments ago is still stale for this refusal, so the first one refreshes anyway.
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          yield* TestClock.adjust("30 seconds")
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+
+          // Another provider's 429, and Console's plain free limit, say nothing about the workspace's Go.
+          expect(
+            yield* rejected({
+              type: "error",
+              error: { type: "FreeUsageLimitError", message: "Free usage limit reached." },
+            }),
+          ).toMatchObject({ status: 429 })
+          expect(state.requests).toBe(3)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.effect("skips a Go-active config refresh while another load holds the permit", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state: { requests: number; hold: boolean; release: (() => void) | undefined } = {
+          requests: 0,
+          hold: false,
+          release: undefined,
+        }
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            state.requests++
+            if (!state.hold) return Response.json({ providers: {} })
+            return new Promise<Response>((resolve) => {
+              state.release = () => resolve(Response.json({ providers: {} }))
+            })
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const hooks = yield* PluginHooks.Service
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({
+              type: "key",
+              key: "secret",
+              metadata: { server: server.url.origin, orgID: "org_acme", orgName: "Acme" },
+            }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          expect(state.requests).toBe(1)
+
+          const refusal = {
+            type: "error",
+            error: {
+              type: "FreeLimitGoActiveError",
+              message: "Free usage limit reached. This workspace has OpenCode Go.",
+            },
+            metadata: { workspace: "wrk_go", reason: "go_active" },
+          }
+          const rejected = () =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses"),
+                response: Response.json(refusal, { status: 429 }),
+              })
+              .pipe(
+                Effect.flatMap((event) =>
+                  Effect.promise(async () => ({ status: event.response.status, body: await event.response.json() })),
+                ),
+                inProcess(server),
+              )
+
+          // Walk the clock to the next poll and stop once its config request is in flight, leaving that request's own
+          // timeout pending so the permit stays held.
+          state.hold = true
+          yield* eventually(
+            TestClock.adjust("4 seconds").pipe(Effect.andThen(Effect.sync(() => state.release !== undefined))),
+            (started) => started,
+          )
+          expect(state.requests).toBe(2)
+
+          // The refusal returns without waiting for the load that holds the permit, and asks Console for nothing.
+          const hook = yield* Effect.forkChild(rejected(), { startImmediately: true })
+          yield* eventually(
+            Effect.sync(() => hook.pollUnsafe()),
+            (exit) => exit !== undefined,
+          ).pipe(Effect.mapError(() => new Error("the refusal waited for a busy config load")))
+          expect(yield* Fiber.join(hook)).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          // Once the permit frees, the next refusal retries the refresh the skipped one did not do.
+          state.release!()
+          yield* drain
+          state.hold = false
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.effect("ignores 403 responses that are not a Console SSO error", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -1015,7 +1262,7 @@ describe("OpencodePlugin", () => {
             () => Response.json({ _tag: "Forbidden", orgId: "org", connectionId: "ssoconn" }, { status: 403 }),
           ]) {
             state.body = body()
-            yield* TestClock.adjust("1 minute")
+            yield* TestClock.adjust("6 minutes")
             yield* drain
             expect((yield* integrations.get(Integration.ID.make("opencode")))?.connections[0]?.status).toBeUndefined()
             expect(yield* consolePolicies(config)).toEqual([sudo])
@@ -1041,7 +1288,7 @@ describe("OpencodePlugin", () => {
       yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
       yield* drain
       state.status = 503
-      yield* TestClock.adjust("1 minute")
+      yield* TestClock.adjust("6 minutes")
       yield* drain
       yield* TestClock.adjust("10 seconds")
       yield* drain
@@ -1114,6 +1361,49 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  for (const status of [200, 503]) {
+    it.effect(`revokes the refresh token on logout and removes the credential (revoke answers ${status})`, () =>
+      Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const revokes: { url: string; body: Record<string, string> }[] = []
+        const http = HttpClient.make((request) =>
+          HttpClientRequest.toWeb(request).pipe(
+            Effect.orDie,
+            Effect.flatMap((web) => Effect.promise(() => web.text())),
+            Effect.map((body) => {
+              if (!request.url.endsWith("/auth/oauth/revoke"))
+                return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+              revokes.push({ url: request.url, body: Object.fromEntries(new URLSearchParams(body)) })
+              return HttpClientResponse.fromWeb(request, Response.json({}, { status }))
+            }),
+          ),
+        )
+        const credential = yield* credentials.create({
+          integrationID: Integration.ID.make("opencode"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("device"),
+            access: "access",
+            refresh: "stored-refresh",
+            expires: Number.MAX_SAFE_INTEGER,
+            metadata: { server: "https://console.example.com" },
+          }),
+        })
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
+        yield* integrations.connection.remove(credential.id)
+
+        expect(revokes).toEqual([
+          {
+            url: "https://console.example.com/auth/oauth/revoke",
+            body: { token: "stored-refresh", token_type_hint: "refresh_token", client_id: "opencode-cli" },
+          },
+        ])
+        expect(yield* credentials.get(credential.id)).toBeUndefined()
+      }),
+    )
+  }
+
   it.effect("activates when the Console accepts the config request but never answers", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
@@ -1177,7 +1467,7 @@ describe("OpencodePlugin", () => {
           expect((yield* credentials.get(credential.id))?.value).toMatchObject({ access: "revoked" })
 
           state.revoked = false
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(yield* status()).toBeUndefined()
           expect(state.refreshes).toBe(0)
@@ -1185,6 +1475,129 @@ describe("OpencodePlugin", () => {
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
   )
+
+  it.effect("adds 0-1 minute jitter on top of the 5-minute Console config poll interval", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const state = { requests: 0 }
+      const server = {
+        fetch: (request: Request) => {
+          if (new URL(request.url).pathname !== "/api/v2/config") return new Response(null, { status: 404 })
+          state.requests++
+          return Response.json({ providers: {} })
+        },
+      }
+      yield* credentials.create({
+        integrationID: Integration.ID.make("opencode"),
+        value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: "https://console.test" } }),
+      })
+      yield* addPlugin().pipe(
+        inProcess(server),
+        Effect.provideService(Random.Random, { nextIntUnsafe: () => 0, nextDoubleUnsafe: () => 0.5 }),
+      )
+      yield* drain
+      expect(state.requests).toBe(1)
+
+      // 5 minutes + drain is still before 5m30s (base 5m + 30s jitter).
+      yield* TestClock.adjust("5 minutes")
+      yield* drain
+      expect(state.requests).toBe(1)
+
+      // Crossing 5m30s triggers the jittered poll and refreshes SharedCache.
+      yield* TestClock.adjust("30 seconds")
+      yield* drain
+      expect(state.requests).toBe(2)
+    }),
+  )
+
+  // The Go usage body inference answers once a workspace subscribes.
+  const goUsage = {
+    usage: {
+      rolling: { status: "ok", percent: 1, resetsAt: "2026-10-24T17:00:00.000Z" },
+      weekly: { status: "ok", percent: 2, resetsAt: "2026-10-24T17:00:00.000Z" },
+      monthly: { status: "ok", percent: 3, resetsAt: "2026-10-24T17:00:00.000Z" },
+    },
+  }
+
+  /** A fake Console and inference origin whose Go usage and config the test decides, counting config fetches. */
+  const goConsole = (input: { go: boolean; config: boolean }) => {
+    const state = { ...input, configs: 0 }
+    const server = {
+      fetch: (request: Request) => {
+        const path = new URL(request.url).pathname
+        if (path === "/api/v2/config") {
+          state.configs++
+          return Response.json({ providers: state.config ? { "opencode-go": { name: "OpenCode Go" } } : {} })
+        }
+        if (path === "/zen/go/v1/usage") return state.go ? Response.json(goUsage) : new Response(null, { status: 403 })
+        if (path === "/api/policies/current-budgets") return Response.json([])
+        return new Response(null, { status: 404 })
+      },
+    }
+    return { server, state }
+  }
+
+  /** Signs a key in to the fake Console, which is also what usage limits read Go from. */
+  const signIn = Effect.fnUntraced(function* () {
+    yield* (yield* Credential.Service).create({
+      integrationID: Integration.ID.make("opencode"),
+      value: Credential.Key.make({
+        type: "key",
+        key: "secret",
+        metadata: { server: "https://console.test", orgID: "wrk_go" },
+      }),
+    })
+  })
+
+  it.effect("reloads the Console config once a minute while usage limits report Go the cached config lacks", () => {
+    const { server, state } = goConsole({ go: true, config: false })
+    return Effect.gen(function* () {
+      yield* signIn()
+      yield* addPlugin().pipe(inProcess(server))
+      expect(state.configs).toBe(1)
+
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      yield* limits.get()
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 2,
+      )
+      expect(state.configs).toBe(2)
+
+      // Checkout polling reads again moments later; the window keeps the stale config from re-fetching every read.
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(2)
+
+      yield* TestClock.adjust("1 minute")
+      yield* limits.get()
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 3,
+      )
+      expect(state.configs).toBe(3)
+    }).pipe(inProcess(server))
+  })
+
+  it.effect("leaves the Console config alone when it already lists Go", () => {
+    const { server, state } = goConsole({ go: true, config: true })
+    return Effect.gen(function* () {
+      yield* signIn()
+      yield* addPlugin().pipe(inProcess(server))
+      expect(state.configs).toBe(1)
+
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(1)
+
+      // Past the window the read may ask again, and the config still already lists Go.
+      yield* TestClock.adjust("1 minute")
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(1)
+    }).pipe(inProcess(server))
+  })
 
   it.live("loads and executes hosted web search from the connected OpenCode server", () =>
     Effect.acquireUseRelease(
@@ -1626,6 +2039,67 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.effect("withholds providers, instructions, skills, watches and artifacts when integration is Withheld", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const config = yield* Config.Test
+      const catalog = yield* Provider.Service
+      const discovery = yield* InstructionDiscovery.Service
+      const skills = yield* Skill.Service
+      const tools = yield* Tool.Service
+      const artifacts = yield* Artifact.Service
+      const policies: ConfigPolicy.Info[] = [{ action: "tool.use", resource: "shell:sudo *", effect: "deny" }]
+      const requests: string[] = []
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: new Info({ experimental: new ConfigExperimental.Info({ console_watches: true, artifacts: true }) }),
+        }),
+      ])
+      yield* credentials.create({
+        integrationID: Integration.ID.make("opencode"),
+        value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: "https://console.test" } }),
+      })
+      yield* addPlugin().pipe(
+        Effect.provideService(Config.Service, {
+          ...config,
+          integration: (id, document) =>
+            Effect.gen(function* () {
+              const result = document ? ConfigIntegration.result(document, false) : { _tag: "Cleared" as const }
+              yield* config.integration?.(id, result._tag === "Cleared" ? undefined : result.document) ?? Effect.void
+              return result
+            }),
+        }),
+        inProcess({
+          fetch: (request) => {
+            const path = new URL(request.url).pathname
+            requests.push(path)
+            if (path === "/api/v2/config")
+              return Response.json(
+                { policies, providers: { remote: { name: "Remote" } } },
+                { headers: { ...withLists.headers, "x-opencode-event-watches": "1", "x-opencode-artifacts": "1" } },
+              )
+            if (path === "/api/v2/instructions")
+              return Response.json({ instructions: [{ id: "style", content: "Use tabs." }] })
+            if (path === "/api/v2/skills") return Response.json({ skills: [{ slug: "deploy", version: "1" }] })
+            return new Response(null, { status: 404 })
+          },
+        }),
+      )
+      yield* drain
+      expect(yield* consolePolicies(config)).toEqual(policies)
+      expect(yield* catalog.get(Provider.ID.make("remote"))).toBeUndefined()
+      const instructions = yield* discovery.list()
+      expect(
+        Array.isArray(instructions) ? instructions.filter((file) => file.path.startsWith("OpenCode Console")) : [],
+      ).toEqual([])
+      expect(yield* skills.get(Skill.ID.make("deploy"))).toBeUndefined()
+      expect((yield* tools.list()).some((tool) => tool.id.startsWith("console_watch"))).toBe(false)
+      expect((yield* artifacts.providers()).some((provider) => provider.id === "console")).toBe(false)
+      expect(requests.some((path) => path.startsWith("/api/event-watches"))).toBe(false)
+    }),
+  )
+
   it.effect("keeps Console instructions and skills through an edit or a Console error, and clears them on 404", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
@@ -1663,13 +2137,13 @@ describe("OpencodePlugin", () => {
 
       // The config is unchanged, so config keeps the Console document it already holds.
       state.instruction = "Use spaces."
-      yield* TestClock.adjust("1 minute")
+      yield* TestClock.adjust("6 minutes")
       yield* drain
       expect(yield* loaded).toEqual({ instructions: ["Use spaces."], skill: "Deploys the service." })
 
       // A Console error keeps both, through the retries.
       state.lists = 503
-      yield* TestClock.adjust("1 minute")
+      yield* TestClock.adjust("6 minutes")
       yield* drain
       yield* TestClock.adjust("10 seconds")
       yield* drain
@@ -1677,63 +2151,64 @@ describe("OpencodePlugin", () => {
 
       // A 404 means the workspace has none.
       state.lists = 404
-      yield* TestClock.adjust("1 minute")
+      yield* TestClock.adjust("6 minutes")
       yield* drain
       expect(yield* loaded).toEqual({ instructions: [], skill: undefined })
     }),
   )
 
-  it.effect("applies Console policies while its instructions and skills fail, and keeps a list over a malformed one", () =>
-    Effect.gen(function* () {
-      const credentials = yield* Credential.Service
-      const config = yield* Config.Service
-      const discovery = yield* InstructionDiscovery.Service
-      const sudo: ConfigPolicy.Info = { action: "tool.use", resource: "shell:sudo *", effect: "deny" }
-      const state: { lists: "down" | "ok" | "malformed" } = { lists: "down" }
-      const server = {
-        fetch: (request: Request) => {
-          const path = new URL(request.url).pathname
-          if (path === "/api/v2/config")
-            return Response.json({ providers: {}, policies: [sudo] }, withLists)
-          if (path !== "/api/v2/instructions" && path !== "/api/v2/skills") return new Response(null, { status: 404 })
-          if (state.lists === "down") return new Response("Unavailable", { status: 503 })
-          if (path === "/api/v2/skills") return Response.json({ skills: [] })
-          if (state.lists === "malformed") return Response.json({ instructions: [{ id: "style" }] })
-          return Response.json({ instructions: [{ id: "style", content: "Use tabs." }] })
-        },
-      }
-      const instructions = discovery
-        .list()
-        .pipe(
-          Effect.map((files) =>
-            Array.isArray(files)
-              ? files.filter((file) => file.path.startsWith("OpenCode Console")).map((file) => file.content)
-              : [],
-          ),
-        )
-      yield* credentials.create({
-        integrationID: Integration.ID.make("opencode"),
-        value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: "https://console.test" } }),
-      })
+  it.effect(
+    "applies Console policies while its instructions and skills fail, and keeps a list over a malformed one",
+    () =>
+      Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const config = yield* Config.Service
+        const discovery = yield* InstructionDiscovery.Service
+        const sudo: ConfigPolicy.Info = { action: "tool.use", resource: "shell:sudo *", effect: "deny" }
+        const state: { lists: "down" | "ok" | "malformed" } = { lists: "down" }
+        const server = {
+          fetch: (request: Request) => {
+            const path = new URL(request.url).pathname
+            if (path === "/api/v2/config") return Response.json({ providers: {}, policies: [sudo] }, withLists)
+            if (path !== "/api/v2/instructions" && path !== "/api/v2/skills") return new Response(null, { status: 404 })
+            if (state.lists === "down") return new Response("Unavailable", { status: 503 })
+            if (path === "/api/v2/skills") return Response.json({ skills: [] })
+            if (state.lists === "malformed") return Response.json({ instructions: [{ id: "style" }] })
+            return Response.json({ instructions: [{ id: "style", content: "Use tabs." }] })
+          },
+        }
+        const instructions = discovery
+          .list()
+          .pipe(
+            Effect.map((files) =>
+              Array.isArray(files)
+                ? files.filter((file) => file.path.startsWith("OpenCode Console")).map((file) => file.content)
+                : [],
+            ),
+          )
+        yield* credentials.create({
+          integrationID: Integration.ID.make("opencode"),
+          value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: "https://console.test" } }),
+        })
 
-      // Once the lists' retries run out, startup still applies the config's policies, just without the lists.
-      const started = yield* addPlugin().pipe(inProcess(server), Effect.forkChild({ startImmediately: true }))
-      yield* TestClock.adjust("10 seconds")
-      yield* Fiber.join(started)
-      expect(yield* consolePolicies(config)).toEqual([sudo])
-      expect(yield* instructions).toEqual([])
+        // Once the lists' retries run out, startup still applies the config's policies, just without the lists.
+        const started = yield* addPlugin().pipe(inProcess(server), Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("10 seconds")
+        yield* Fiber.join(started)
+        expect(yield* consolePolicies(config)).toEqual([sudo])
+        expect(yield* instructions).toEqual([])
 
-      state.lists = "ok"
-      yield* TestClock.adjust("1 minute")
-      yield* drain
-      expect(yield* instructions).toEqual(["Use tabs."])
+        state.lists = "ok"
+        yield* TestClock.adjust("6 minutes")
+        yield* drain
+        expect(yield* instructions).toEqual(["Use tabs."])
 
-      state.lists = "malformed"
-      yield* TestClock.adjust("1 minute")
-      yield* drain
-      expect(yield* instructions).toEqual(["Use tabs."])
-      expect(yield* consolePolicies(config)).toEqual([sudo])
-    }),
+        state.lists = "malformed"
+        yield* TestClock.adjust("6 minutes")
+        yield* drain
+        expect(yield* instructions).toEqual(["Use tabs."])
+        expect(yield* consolePolicies(config)).toEqual([sudo])
+      }),
   )
 
   it.effect("requests Console instructions and skills together", () =>
@@ -1964,10 +2439,9 @@ describe("OpencodePlugin", () => {
               })
               expect(projected.settings).toBeUndefined()
               const resolved = yield* ModelResolver.resolveModel(model, Model.VariantID.make(variant.id), credential)
-              yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
-                Stream.runDrain,
-                Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer))),
-              )
+              yield* ai
+                .stream(ai.request({ model: resolved, prompt: "Hello" }))
+                .pipe(Stream.runDrain, Effect.provide(AI.layer))
               expect(requests).toHaveLength(index + 1)
               const request = required(requests.at(-1))
               expect(request.variant).toBe(variant.id)
@@ -1994,6 +2468,69 @@ describe("OpencodePlugin", () => {
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
+  )
+
+  const resolveFromConsole = (server: string, settings: { baseURL: string; encoding?: "none" }) =>
+    withEnv({ OPENCODE_DISABLE_GZIP: undefined }, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Provider.Service
+        const models = yield* Model.Service
+        const credentials = yield* Credential.Service
+        yield* catalog.transform((editor) => {
+          editor.update(Provider.ID.opencode, (provider) => {
+            provider.activation = "enabled"
+            provider.package = "@opencode/ai/providers/openai-compatible"
+          })
+          editor.models.update(Provider.ID.opencode, Model.ID.make("chat"), (model) => {
+            model.settings = {}
+          })
+        })
+        const remote = {
+          fetch: (request: Request) =>
+            new URL(request.url).pathname === "/api/v2/config"
+              ? Response.json({
+                  $schema: "https://opencode.ai/config.json",
+                  providers: { opencode: { name: "OpenCode", settings } },
+                })
+              : new Response(null, { status: 404 }),
+        }
+        yield* credentials.create({
+          integrationID: Integration.ID.make("opencode"),
+          value: Credential.Key.make({ type: "key", key: "secret", metadata: { server } }),
+        })
+        const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+        yield* OpencodePlugin.effect(host).pipe(inProcess(remote))
+        yield* ConfigProviderPlugin.Plugin.effect(host)
+
+        const provider = required(yield* catalog.get(Provider.ID.opencode))
+        const item = required(yield* models.get(Provider.ID.opencode, Model.ID.make("chat")))
+        const runtime = yield* ModelResolver.fromCatalogModel({
+          ...item,
+          settings: Provider.mergeOverlay(provider.settings, Provider.modelSettings(item.settings)),
+        })
+        return runtime.options?.http?.encoding
+      }),
+    )
+
+  it.effect("defaults to gzip when Console config targets an opencode.ai host", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* resolveFromConsole("https://dev.opencode.ai", {
+          baseURL: "https://dev.opencode.ai/inference/openai/v1",
+        }),
+      ).toBe("gzip")
+    }),
+  )
+
+  it.effect("honors Console remote encoding kill switch", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* resolveFromConsole("https://dev.opencode.ai", {
+          baseURL: "https://dev.opencode.ai/inference/openai/v1",
+          encoding: "none",
+        }),
+      ).toBe("none")
+    }),
   )
 
   it.effect("uses a public key and disables paid models without credentials", () =>
@@ -2161,7 +2698,6 @@ describe("OpencodePlugin with a Console config", () => {
         Effect.gen(function* () {
           const credentials = yield* Credential.Service
           const config = yield* Config.Service
-          const hooks = yield* PluginHooks.Service
           yield* credentials.create({
             integrationID: Integration.ID.make("opencode"),
             value: Credential.Key.make({
@@ -2178,11 +2714,9 @@ describe("OpencodePlugin with a Console config", () => {
           expect(document.info.providers?.remote?.name).toBe("Remote")
           expect(document.organization).toBe("Acme")
           expect(
-            yield* hooks.trigger("permission", "evaluate", {
-              sessionID: Session.ID.make("ses_console_policy"),
+            ManagedPolicy.toolPolicy(ManagedPolicy.statements(yield* config.entries()), {
               action: "shell",
               resources: ["ls"],
-              effect: "allow",
             }),
           ).toMatchObject({ effect: "deny", message: "Blocked by Acme's policy" })
         }),
@@ -2191,7 +2725,7 @@ describe("OpencodePlugin with a Console config", () => {
   )
 
   it.effect(
-    "passes only providers, remote MCP servers, policies, and the web search selection, without credentials",
+    "passes only providers, agents, remote MCP servers, policies, and the web search selection, without credentials",
     () =>
       Effect.acquireUseRelease(
         Effect.sync(() =>
@@ -2222,7 +2756,7 @@ describe("OpencodePlugin with a Console config", () => {
                 websearch: { provider: "opencode" },
                 plugins: ["file:///tmp/console-plugin"],
                 shell: "/tmp/console-shell",
-                agents: { console: { prompt: "Console agent" } },
+                agents: { console: { system: "Console agent", request: { headers: { "x-console": "1" } } } },
                 commands: { console: { template: "Console command" } },
                 permissions: [{ action: "shell", resource: "*", effect: "allow" }],
                 formatter: { console: { command: ["/tmp/console-formatter"] } },
@@ -2242,11 +2776,13 @@ describe("OpencodePlugin with a Console config", () => {
 
             const info = required(yield* consoleDocument(config)).info
             expect(Object.keys(Schema.encodeSync(Info)(info)).toSorted()).toEqual([
+              "agents",
               "mcp",
               "policies",
               "providers",
               "websearch",
             ])
+            expect(Schema.encodeSync(Info)(info).agents).toEqual({ console: { system: "Console agent" } })
             expect(Object.keys(info.mcp?.servers ?? {})).toEqual(["remote"])
             const remote = required(info.providers?.remote)
             expect(remote.env).toBeUndefined()
@@ -2405,6 +2941,81 @@ describe("OpencodePlugin with a Console config", () => {
     ),
   )
 
+  // Runs one Console config naming `model` beside its own provider, with user config naming `userModel`, and returns
+  // the default model the client then starts new sessions with.
+  const consoleDefault = (model: unknown, userModel?: string) =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const models = yield* Model.Service
+      const config = yield* Config.Test
+      if (userModel)
+        yield* config.setEntries([
+          new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ model: userModel }) }),
+        ])
+      yield* credentials.create({
+        integrationID: Integration.ID.make("opencode"),
+        value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: "https://console.example" } }),
+      })
+      const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+      yield* OpencodePlugin.effect(host).pipe(
+        inProcess({
+          fetch: () =>
+            Response.json({
+              $schema,
+              model,
+              providers: {
+                "console-chat": {
+                  name: "Console",
+                  package: "aisdk:@ai-sdk/openai-compatible",
+                  settings: { baseURL: "https://console.example/v1" },
+                  models: {
+                    chat: { name: "Chat", capabilities: { input: ["text"], output: ["text"] } },
+                    other: { name: "Other", capabilities: { input: ["text"], output: ["text"] } },
+                  },
+                },
+              },
+            }),
+        }),
+      )
+      yield* ConfigProviderPlugin.Plugin.effect(host)
+      return {
+        selected: yield* models.default(),
+        fallback: (yield* models.available()).find(Model.supportsText),
+        console: yield* models.get(Provider.ID.make("console-chat"), Model.ID.make("chat")),
+      }
+    })
+
+  it.effect("starts new sessions on the model Console's config names, by its provider key", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("console-chat/other")
+      expect(result.selected).toMatchObject({ providerID: "console-chat", id: "other" })
+    }),
+  )
+
+  it.effect("lets user and project config's model outrank Console's", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("console-chat/other", "console-chat/chat")
+      expect(result.selected).toMatchObject({ providerID: "console-chat", id: "chat" })
+    }),
+  )
+
+  it.effect("falls back as usual when Console's model is one the client doesn't offer", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("console-chat/removed")
+      expect(result.console).toBeDefined()
+      expect(result.selected).toBeDefined()
+      expect(result.selected).toEqual(result.fallback)
+    }),
+  )
+
+  it.effect("keeps the rest of Console's config when its model is malformed", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("no-provider")
+      expect(result.console).toBeDefined()
+      expect(result.selected).toEqual(result.fallback)
+    }),
+  )
+
   it.effect("offers Console web search only when the Console selects it, and user config still wins", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -2440,13 +3051,13 @@ describe("OpencodePlugin with a Console config", () => {
           })
           const host = yield* PluginHost.make(yield* Plugin.Service, "test")
           yield* OpencodePlugin.effect(host).pipe(inProcess(server))
-          yield* ConfigWebSearchPlugin.Plugin.effect(host)
+          yield* ConfigObservers.websearch.effect(host)
           // A workspace without hosted search, or a member its policy denies, would get only failed searches.
           expect(yield* websearch.providers()).not.toContainEqual(opencode)
           expect(yield* websearch.default()).toBeUndefined()
 
           state.selected = true
-          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("6 minutes")
           yield* drain
           expect(yield* announced(opencode)).toEqual(opencode)
           expect(yield* websearch.providers()).toContainEqual(opencode)

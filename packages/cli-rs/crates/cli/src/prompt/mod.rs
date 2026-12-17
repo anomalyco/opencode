@@ -57,7 +57,7 @@ type Validate<'a, V> = Box<dyn Fn(&V) -> Option<String> + 'a>;
 /// Strips terminal escape sequences and controls from untrusted text before styling it.
 fn clean(text: impl Into<String>) -> String {
     let text: String = text.into();
-    opencode_ui::terminal_text(&text).into_owned()
+    opencode_tui_ui::terminal_text(&text).into_owned()
 }
 
 /// Whether stdin and stdout are both terminals.

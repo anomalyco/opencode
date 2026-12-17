@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "metadata": {
+    "model": "gemini-3.5-flash-lite",
+    "tags": [
+      "prefix:opencode",
+      "provider:opencode",
+      "protocol:interactions"
+    ],
+    "name": "opencode/answers-over-interactions",
+    "recordedAt": "2026-12-04T10:21:47.499Z"
+  },
+  "interactions": [
+    {
+      "transport": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://opencode.ai/inference/google/v1beta/interactions",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"gemini-3.5-flash-lite\",\"input\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with exactly one word: hello\"}]}],\"stream\":true,\"store\":false,\"generation_config\":{\"max_output_tokens\":1024}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": "event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"object\":\"interaction\",\"model\":\"gemini-3.5-flash-lite\"}}\n\nevent: interaction.status_update\ndata: {\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\"}\n\nevent: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}\n\nevent: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought_signature\",\"signature\":\"EqMBCqABAVjVB3tYRDvOQpq10fSN5tOmDdSKgPHs7cS1VUc+YWQM0YE0PY1RKsPHEaP9m+a2xM8CjNWzI7MJlfzsigCfb6SVVTN3YGzAOOhBNES9rYyZ7V4t5BxKXJdedtYJb4iAnnFsiGD0JiEsMlY3R5jJlnGr1j4nCYpejNYVn5HVF+d1qkS6iMHAHYD+AUUk7CivHkDhJi4RBCeBdHDbQLm2OA==\"}}\n\nevent: step.stop\ndata: {\"event_type\":\"step.stop\",\"index\":0}\n\nevent: step.start\ndata: {\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\"}}\n\nevent: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"Hello\"}}\n\nevent: step.stop\ndata: {\"event_type\":\"step.stop\",\"index\":1}\n\nevent: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"object\":\"interaction\",\"status\":\"completed\",\"created\":\"2026-12-04T10:21:47Z\",\"updated\":\"2026-12-04T10:21:47Z\",\"service_tier\":\"standard\",\"model\":\"gemini-3.5-flash-lite\",\"usage\":{\"total_tokens\":9,\"total_input_tokens\":8,\"initial_input_tokens\":8,\"input_tokens_by_modality\":[{\"modality\":\"text\",\"tokens\":8}],\"total_cached_tokens\":0,\"total_output_tokens\":1,\"total_tool_use_tokens\":0,\"total_thought_tokens\":0,\"cost\":0.0000049,\"opencode\":{\"billing_source\":\"balance\",\"list_cost\":0.0000049,\"tokens\":{\"input\":8,\"output\":1,\"reasoning\":0,\"cache_read\":0,\"cache_write_5m\":0,\"cache_write_1h\":0}}}}}\n\nevent: done\ndata: [DONE]\n\n"
+      }
+    }
+  ]
+}

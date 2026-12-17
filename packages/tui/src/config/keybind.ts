@@ -119,6 +119,8 @@ export const Definitions = {
   "session.tab.close": keybind("<leader>w", "Close current session tab"),
   "session.tab.reopen": keybind("ctrl+shift+t", "Reopen last closed session tab"),
   "session.timeline": keybind("<leader>g", "Show session timeline"),
+  "session.find": keybind("<leader>f,super+f", "Find in session"),
+  "session.media.view": keybind("<leader>i", "View session media"),
   "session.fork": keybind("none", "Fork session from message"),
   "session.rename": keybind("ctrl+r", "Rename session"),
   "session.delete": keybind("ctrl+d", "Delete session"),
@@ -177,8 +179,6 @@ export const Definitions = {
   "agent.cycle.reverse": keybind("none", "Previous agent"),
   "variant.cycle": keybind("ctrl+t", "Cycle model variants"),
   "variant.list": keybind("none", "List model variants"),
-  "speed.cycle": keybind("none", "Cycle model speeds"),
-  "speed.list": keybind("none", "List model speeds"),
 
   "session.page.up": keybind("pageup,ctrl+alt+b,kppageup", "Scroll messages up by one page"),
   "session.page.down": keybind("pagedown,ctrl+alt+f,kppagedown", "Scroll messages down by one page"),
@@ -306,6 +306,10 @@ export const Definitions = {
   "which-key.page.down": keybind("ctrl+alt+pagedown", "Page which-key down"),
   "which-key.home": keybind("ctrl+alt+home", "Jump to first which-key binding"),
   "which-key.end": keybind("ctrl+alt+end", "Jump to last which-key binding"),
+
+  "media.pip.toggle": keybind("<leader>p", "Play or pause the picture-in-picture video"),
+  "media.pip.expand": keybind("<leader>o", "Open the picture-in-picture video in the media viewer"),
+  "media.pip.close": keybind("none", "Close the picture-in-picture video"),
 } satisfies Record<string, Definition>
 
 type KeybindName = keyof typeof Definitions
@@ -348,10 +352,11 @@ export function parse(keybinds: KeybindOverrides): Keybinds {
   const invalid = unknownKeys(keybinds)
   if (invalid.length) throw new Error(`Unrecognized keybind${invalid.length === 1 ? "" : "s"}: ${invalid.join(", ")}`)
   return Object.fromEntries(
-    Object.entries(Definitions).map(([name, item]) => [
-      name,
-      decodeBindingValue(keybinds[name as KeybindName] ?? item.default),
-    ]),
+    Object.entries(Definitions).map(([name, item]) => {
+      const value = decodeBindingValue(keybinds[name as KeybindName] ?? item.default)
+      // "none" inside an array disables that entry instead of becoming the key sequence n-o-n-e.
+      return [name, Array.isArray(value) ? value.filter((entry) => entry !== "none") : value]
+    }),
   ) as Keybinds
 }
 

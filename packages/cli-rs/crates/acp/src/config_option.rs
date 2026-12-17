@@ -1,5 +1,4 @@
 use opencode_api::generated::{ModelInfo, ModelRef, ProviderID};
-use opencode_api::js::locale_compare;
 use opencode_util::json_object;
 use serde_json::{Value, json};
 
@@ -38,8 +37,9 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
     let variants: Vec<String> = find_model(&catalog.models, &model)
         .map(|item| item.variants.iter().map(|variant| variant.id.clone()).collect())
         .unwrap_or_default();
+    // Grouped by provider; inside a provider the server's order, newest first (deviation C11-acp-model-order).
     let mut models: Vec<&ModelInfo> = catalog.models.iter().collect();
-    models.sort_by(|a, b| a.provider_id.0.cmp(&b.provider_id.0).then_with(|| locale_compare(&a.name, &b.name)));
+    models.sort_by(|a, b| a.provider_id.0.cmp(&b.provider_id.0));
     let mut options = vec![json!({
         "id": "model",
         "name": "Model",
@@ -50,7 +50,11 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
             .iter()
             .map(|item| json!({
                 "value": advertised(&item.provider_id.0, &item.id),
-                "name": format!("{}/{}", item.provider_id.0, item.name),
+                "name": format!(
+                    "{} / {}",
+                    catalog.provider_names.get(&item.provider_id).map_or(item.provider_id.0.as_str(), String::as_str),
+                    item.name,
+                ),
             }))
             .collect::<Vec<_>>(),
     })];
@@ -105,6 +109,12 @@ pub fn available_commands(catalog: &Catalog) -> Vec<Value> {
         .chain(
             BUILTIN_COMMANDS.iter().map(|(name, description, _)| json!({ "name": name, "description": description })),
         )
+        .chain(catalog.skills.iter().map(|skill| {
+            json!({
+                "name": skill.id.0,
+                "description": skill.description.clone().unwrap_or_default(),
+            })
+        }))
         .collect()
 }
 

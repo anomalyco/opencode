@@ -1,0 +1,462 @@
+//! Off-thread local-sidecar `/api/plugin` + `/api/plugin/gui` fetching, required home-directory
+//! scoping, `sources::read` snapshot loading, provenance formatting, and stateless deterministic
+//! ID collision resolution over the complete fetched set.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use opencode_kit::client::PluginEndpoint;
+use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
+use opencode_plugin_runtime::sidecar_gui::{SidecarGuiContent, SidecarGuiEntry};
+use opencode_plugin_spec::Manifest;
+use rune_psychoscript::LogLevel;
+
+use super::super::sources;
+use crate::plugin_host::{Origin, Tier, console, tasks};
+
+pub(super) struct FetchedPackage {
+    pub(super) entry: SidecarGuiEntry,
+    pub(super) found: sources::Found,
+}
+
+pub(super) enum FetchOutcome {
+    Fetched {
+        attempt: u64,
+        sidecar_gen: u64,
+        packages: Vec<FetchedPackage>,
+    },
+    Unsupported {
+        attempt: u64,
+        sidecar_gen: u64,
+    },
+    Failed {
+        attempt: u64,
+        sidecar_gen: u64,
+        error: String,
+    },
+}
+
+/// Resolved, immutable snapshot of one `Tier::Package` plugin after deterministic collision
+/// resolution across the full sidecar inventory.
+#[derive(Clone)]
+pub(super) struct PackageSnapshot {
+    pub(super) server_id: String,
+    pub(super) manifest: Manifest,
+    pub(super) origin: Origin,
+    pub(super) error: Option<String>,
+    pub(super) hash: Option<String>,
+    pub(super) options: Arc<serde_json::Value>,
+    pub(super) provenance: String,
+}
+
+impl PackageSnapshot {
+    pub(super) fn into_found(&self) -> sources::Found {
+        sources::Found {
+            manifest: self.manifest.clone(),
+            origin: self.origin.clone(),
+            tier: Tier::Package,
+            error: self.error.clone(),
+            hash: self.hash.clone(),
+            options: Some((*self.options).clone()),
+            provenance: Some(self.provenance.clone()),
+        }
+    }
+
+    pub(super) fn same_content(&self, other: &Self) -> bool {
+        self.server_id == other.server_id
+            && self.provenance == other.provenance
+            && self.error == other.error
+            && self.hash == other.hash
+            && self.origin.dir() == other.origin.dir()
+            && self.manifest.id == other.manifest.id
+            && self.manifest.version == other.manifest.version
+            && self.manifest.entry == other.manifest.entry
+            && self.manifest.app == other.manifest.app
+            && self.manifest.capabilities == other.manifest.capabilities
+            && *self.options == *other.options
+    }
+
+    pub(super) fn only_options_changed(&self, other: &Self) -> bool {
+        self.server_id == other.server_id
+            && self.error == other.error
+            && self.error.is_none()
+            && self.hash == other.hash
+            && self.origin.dir() == other.origin.dir()
+            && self.manifest.id == other.manifest.id
+            && self.manifest.version == other.manifest.version
+            && self.manifest.entry == other.manifest.entry
+            && self.manifest.app == other.manifest.app
+            && self.manifest.capabilities == other.manifest.capabilities
+            && *self.options != *other.options
+    }
+}
+
+static PENDING_FLAG: AtomicBool = AtomicBool::new(false);
+static PENDING_OUTCOMES: OnceLock<Mutex<Vec<FetchOutcome>>> = OnceLock::new();
+
+fn outcomes_queue() -> &'static Mutex<Vec<FetchOutcome>> {
+    PENDING_OUTCOMES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+#[inline]
+pub(super) fn has_pending_outcomes() -> bool {
+    PENDING_FLAG.load(Ordering::Acquire)
+}
+
+fn push_outcome(outcome: FetchOutcome, waker: Option<&rune::Waker>) {
+    {
+        let mut q = outcomes_queue().lock().unwrap_or_else(|e| e.into_inner());
+        q.push(outcome);
+        PENDING_FLAG.store(true, Ordering::Release);
+    }
+    if let Some(w) = waker {
+        w();
+    }
+    crate::windows::wake_all_windows();
+}
+
+pub(super) fn take_outcomes() -> Vec<FetchOutcome> {
+    if !PENDING_FLAG.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let mut q = outcomes_queue().lock().unwrap_or_else(|e| e.into_inner());
+    let out = std::mem::take(&mut *q);
+    PENDING_FLAG.store(false, Ordering::Release);
+    out
+}
+
+/// Resolves a required absolute user home directory for global-only sidecar discovery.
+/// Returns `None` if unavailable so discovery never falls back to an unscoped `dir: None`
+/// request that could leak an adopted daemon's working-directory `.opencode/opencode.json`.
+pub(super) fn require_home_dir() -> Option<String> {
+    let home = crate::dirs::home();
+    let trimmed = home.trim();
+    if trimmed.is_empty() || !Path::new(trimmed).is_absolute() {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+pub(super) fn spawn_fetch(
+    server: opencode_kit::client::Server,
+    home_dir: String,
+    attempt: u64,
+    sidecar_gen: u64,
+    waker: Option<rune::Waker>,
+) {
+    tasks::run(move || {
+        let outcome = fetch_on_worker(&server, &home_dir, attempt, sidecar_gen);
+        push_outcome(outcome, waker.as_ref());
+    });
+}
+
+fn fetch_on_worker(
+    server: &opencode_kit::client::Server,
+    home_dir: &str,
+    attempt: u64,
+    sidecar_gen: u64,
+) -> FetchOutcome {
+    let plugins = match server.list_plugins(Some(home_dir)) {
+        Ok(PluginEndpoint::Supported(list)) => list,
+        Ok(PluginEndpoint::Unsupported) => {
+            return FetchOutcome::Unsupported {
+                attempt,
+                sidecar_gen,
+            };
+        }
+        Err(err) => {
+            return FetchOutcome::Failed {
+                attempt,
+                sidecar_gen,
+                error: err.to_string(),
+            };
+        }
+    };
+    let mut candidates: Vec<(String, String)> = plugins
+        .iter()
+        .filter(|p| p.features.gui && matches!(p.state, PluginState::Active))
+        .filter_map(|p| {
+            let id = p.id.as_deref().filter(|s| !s.is_empty())?;
+            Some((id.to_owned(), format_provenance(p, id)))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates.dedup_by(|a, b| a.0 == b.0);
+
+    let mut packages = Vec::with_capacity(candidates.len());
+    for (server_id, provenance) in candidates {
+        match server.plugin_gui(Some(home_dir), &server_id) {
+            Ok(PluginEndpoint::Unsupported) => {
+                return FetchOutcome::Unsupported {
+                    attempt,
+                    sidecar_gen,
+                };
+            }
+            Ok(PluginEndpoint::Supported(None)) => {
+                // 404 PluginNotFoundError: removed mid-flight or unsupported (e.g. legacy .cjs).
+                continue;
+            }
+            Ok(PluginEndpoint::Supported(Some(desc))) => {
+                let found = read_package_folder(
+                    &server_id,
+                    &provenance,
+                    Path::new(&desc.directory),
+                    &desc.options,
+                );
+                let content = match &found.error {
+                    Some(err) => SidecarGuiContent::Unreadable { error: err.clone() },
+                    None => SidecarGuiContent::Ready {
+                        manifest_id: found.manifest.id.clone(),
+                        content_hash: found
+                            .hash
+                            .clone()
+                            .unwrap_or_else(|| found.origin.content_hash()),
+                    },
+                };
+                packages.push(FetchedPackage {
+                    entry: SidecarGuiEntry {
+                        server_id,
+                        provenance,
+                        directory: desc.directory,
+                        manifest: desc.manifest,
+                        revision: desc.revision,
+                        options: desc.options,
+                        content,
+                    },
+                    found,
+                });
+            }
+            Err(err) => {
+                return FetchOutcome::Failed {
+                    attempt,
+                    sidecar_gen,
+                    error: format!("GET /api/plugin/gui ({server_id}): {err}"),
+                };
+            }
+        }
+    }
+    FetchOutcome::Fetched {
+        attempt,
+        sidecar_gen,
+        packages,
+    }
+}
+
+fn format_provenance(info: &PluginInfo, server_id: &str) -> String {
+    match &info.source {
+        PluginSource::Package {
+            target, version, ..
+        } => {
+            let base = if target.is_empty() { server_id } else { target.as_str() };
+            match version.as_deref().filter(|v| !v.is_empty()) {
+                Some(v) if !base.ends_with(&format!("@{v}")) => format!("{base}@{v}"),
+                _ => base.to_owned(),
+            }
+        }
+        PluginSource::Local { path } if !path.is_empty() => format!("{server_id} ({path})"),
+        _ => server_id.to_owned(),
+    }
+}
+
+fn read_package_folder(
+    server_id: &str,
+    provenance: &str,
+    dir: &Path,
+    options: &serde_json::Value,
+) -> sources::Found {
+    if let Some(mut found) = opencode_plugin_runtime::sources::read(Tier::Package, dir) {
+        if found.error.is_none() && found.tier.needs_trust() {
+            found.hash = Some(found.origin.content_hash());
+        }
+        found.options = Some(options.clone());
+        found.provenance = Some(provenance.to_owned());
+        return found;
+    }
+    sources::Found {
+        manifest: opencode_plugin_runtime::sources::placeholder_manifest(
+            &sanitize_id(server_id),
+            server_id,
+        ),
+        origin: Origin::Dir {
+            dir: dir.to_owned(),
+            files: Arc::from([]),
+        },
+        tier: Tier::Package,
+        error: Some("plugin.toml is missing in ./gui-experimental directory".to_owned()),
+        hash: None,
+        options: Some(options.clone()),
+        provenance: Some(provenance.to_owned()),
+    }
+}
+
+fn sanitize_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() || !trimmed.starts_with(|c: char| c.is_ascii_lowercase()) {
+        format!("pkg-{trimmed}")
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+const MAX_MANIFEST_ID_LEN: usize = 64;
+
+fn alloc_refusal_id(
+    server_id: &str,
+    claimed_real: &BTreeMap<String, String>,
+    reserved_refusals: &mut BTreeSet<String>,
+) -> String {
+    let prefix = "pkg-conflict-";
+    let slug = sanitize_id(server_id);
+    let max_slug = MAX_MANIFEST_ID_LEN - prefix.len();
+    let trimmed_slug = slug
+        .chars()
+        .take(max_slug)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned();
+    let base = if trimmed_slug.is_empty() {
+        format!("{prefix}plugin")
+    } else {
+        format!("{prefix}{trimmed_slug}")
+    };
+    let is_free = |cand: &str, real: &BTreeMap<String, String>, refused: &BTreeSet<String>| {
+        !real.contains_key(cand)
+            && !refused.contains(cand)
+            && cand != "opencode"
+            && !sources::builtin_ids().any(|b| b == cand)
+    };
+    if is_free(&base, claimed_real, reserved_refusals) {
+        reserved_refusals.insert(base.clone());
+        return base;
+    }
+    for n in 2usize.. {
+        let suffix = format!("-{n}");
+        let keep = MAX_MANIFEST_ID_LEN.saturating_sub(suffix.len());
+        let stem = base
+            .chars()
+            .take(keep)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .to_owned();
+        let candidate = format!("{stem}{suffix}");
+        if is_free(&candidate, claimed_real, reserved_refusals) {
+            reserved_refusals.insert(candidate.clone());
+            return candidate;
+        }
+    }
+    base
+}
+
+/// Resolves plugin ID ownership deterministically from the complete current fetched set in
+/// sorted `server_id` order (completely independent of discovery history).
+///
+/// Pass 1 reserves every valid real manifest ID across the complete inventory; Pass 2 allocates
+/// unique refusal IDs (strictly within the 64-byte manifest ID limit) against that full reserved
+/// set and previously allocated refusal IDs so a later valid package can never collide with or
+/// overwrite an earlier refusal ID.
+pub(super) fn resolve_packages(
+    fetched: &BTreeMap<String, FetchedPackage>,
+    log_conflicts: bool,
+) -> BTreeMap<String, PackageSnapshot> {
+    // Pass 1: reserve every valid, non-builtin real manifest ID across the entire set.
+    let mut claimed_real: BTreeMap<String, String> = BTreeMap::new();
+    for (server_id, pkg) in fetched {
+        if pkg.found.error.is_some() {
+            continue;
+        }
+        let raw_id = pkg.found.manifest.id.as_str();
+        if raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id) {
+            continue;
+        }
+        claimed_real
+            .entry(raw_id.to_owned())
+            .or_insert_with(|| server_id.clone());
+    }
+
+    // Pass 2: build resolved entries and allocate conflict-free refusal IDs against `claimed_real`.
+    let mut reserved_refusals: BTreeSet<String> = BTreeSet::new();
+    let mut resolved: BTreeMap<String, PackageSnapshot> = BTreeMap::new();
+
+    for (server_id, pkg) in fetched {
+        let found = &pkg.found;
+        let entry = &pkg.entry;
+        let raw_id = found.manifest.id.as_str();
+        let is_builtin = raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id);
+
+        let (plugin_id, manifest, error, hash) = if let Some(ref read_err) = found.error {
+            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let mut m = found.manifest.clone();
+            m.id = cid.clone();
+            (cid, m, Some(read_err.clone()), None)
+        } else if is_builtin {
+            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let msg = format!(
+                "Package {} declared id {:?}, which conflicts with a built-in plugin",
+                entry.provenance, raw_id
+            );
+            if log_conflicts {
+                console::push(&cid, LogLevel::Error, &msg);
+            }
+            let mut m = found.manifest.clone();
+            m.id = cid.clone();
+            (cid, m, Some(msg), None)
+        } else if let Some(owner) = claimed_real
+            .get(raw_id)
+            .filter(|owner| owner.as_str() != server_id.as_str())
+        {
+            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let msg = format!(
+                "Package {} declared duplicate id {:?} (already claimed by {owner})",
+                entry.provenance, raw_id
+            );
+            if log_conflicts {
+                console::push(&cid, LogLevel::Error, &msg);
+            }
+            let mut m = found.manifest.clone();
+            m.id = cid.clone();
+            (cid, m, Some(msg), None)
+        } else {
+            (
+                raw_id.to_owned(),
+                found.manifest.clone(),
+                None,
+                found.hash.clone(),
+            )
+        };
+
+        let options = Arc::new(
+            found
+                .options
+                .clone()
+                .unwrap_or_else(|| serde_json::Value::Object(Default::default())),
+        );
+        let provenance = found
+            .provenance
+            .clone()
+            .unwrap_or_else(|| entry.provenance.clone());
+        resolved.insert(
+            plugin_id,
+            PackageSnapshot {
+                server_id: server_id.clone(),
+                manifest,
+                origin: found.origin.clone(),
+                error,
+                hash,
+                options,
+                provenance,
+            },
+        );
+    }
+
+    resolved
+}

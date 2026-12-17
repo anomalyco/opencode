@@ -2,10 +2,10 @@
 
 use opencode_plugin::abi;
 use opencode_plugin::node::{self, Act};
-use opencode_ui::alert::AlertProps;
-use opencode_ui::confirm::ConfirmProps;
-use opencode_ui::dialog::{self, DIALOG_INSET, DialogCx, FooterAction, FooterProps, HeaderProps, MODAL_MODE};
-use opencode_ui::prompt::{PromptProps, prompt};
+use opencode_tui_ui::alert::AlertProps;
+use opencode_tui_ui::confirm::ConfirmProps;
+use opencode_tui_ui::dialog::{self, DIALOG_INSET, DialogCx, FooterAction, FooterProps, HeaderProps, MODAL_MODE};
+use opencode_tui_ui::prompt::{PromptProps, prompt};
 
 use crate::features::session_links::{self, Links};
 use crate::prelude::*;
@@ -165,7 +165,7 @@ fn ask(tui: &Tui, owner: Owner, asked: abi::Prompt) {
                 let description = description.clone().map(|text| {
                     Rc::new(move |cx: &DialogCx| {
                         Text::new(&cx.app, &*text).fg(cx.theme.text.muted).max_height(DESCRIPTION_ROWS).as_any()
-                    }) as opencode_ui::prompt::Description
+                    }) as opencode_tui_ui::prompt::Description
                 });
                 let (view, _) = prompt(
                     cx,
@@ -198,7 +198,7 @@ pub struct Picker {
     key: String,
     owner: RefCell<Owner>,
     shown: RefCell<abi::Select>,
-    handle: RefCell<Option<opencode_ui::select::Select<String>>>,
+    handle: RefCell<Option<opencode_tui_ui::select::Select<String>>>,
 }
 
 fn pick(tui: &Tui, owner: Owner, select: abi::Select) {
@@ -232,7 +232,7 @@ fn pick(tui: &Tui, owner: Owner, select: abi::Select) {
                 *picker.shown.borrow_mut() = select;
                 *picker.owner.borrow_mut() = owner.clone();
                 *tui.reads.owner.borrow_mut() = Some(owner);
-                let theme = opencode_ui::theme::Theme::clone(&tui.page());
+                let theme = opencode_tui_ui::theme::Theme::clone(&tui.page());
                 // The footer draws again only if what it shows changed, so a press on it is not lost to a rebuild.
                 handle.set_options(options(&theme, &picker.shown.borrow()));
                 tui.app.request_redraw();
@@ -299,7 +299,7 @@ fn list(tui: &Tui, owner: Owner, select: abi::Select, kept: Option<(String, Opti
                     let view: Rc<dyn Fn() -> AnyWidget> = Rc::new(move || {
                         let span = empty.upgrade().and_then(|picker| picker.shown.borrow().empty.clone());
                         let text = span.map(|span| styled(&app, &theme, &span)).unwrap_or_else(|| Text::new(&app, ""));
-                        View::new(&app).padding_x(opencode_ui::dialog::DIALOG_LIST_INSET).child(&text).as_any()
+                        View::new(&app).padding_x(opencode_tui_ui::dialog::DIALOG_LIST_INSET).child(&text).as_any()
                     });
                     props.empty_view = Some(view.clone());
                     props.no_match_view = Some(view);
@@ -318,7 +318,7 @@ fn list(tui: &Tui, owner: Owner, select: abi::Select, kept: Option<(String, Opti
                             shown.options.iter().filter(|option| !option.disabled).cloned().collect();
                         let host = super::host::host(&tui);
                         let values = tui.plugins.search(&*host, &owner.0, &name, query, &enabled);
-                        let theme = opencode_ui::theme::Theme::clone(&tui.page());
+                        let theme = opencode_tui_ui::theme::Theme::clone(&tui.page());
                         let rows = options(&theme, &shown);
                         values
                             .unwrap_or_default()
@@ -336,7 +336,7 @@ fn list(tui: &Tui, owner: Owner, select: abi::Select, kept: Option<(String, Opti
                 props.actions = actions(&tui, &picker);
                 props.actions.push(toggle(&tui, &picker));
                 props.bindings = binds(&tui, &picker);
-                let (view, handle) = opencode_ui::select::select(cx, props);
+                let (view, handle) = opencode_tui_ui::select::select(cx, props);
                 *picker.handle.borrow_mut() = Some(handle.clone());
                 if let Some((filter, selected)) = kept.borrow_mut().take() {
                     handle.set_filter(&filter);
@@ -356,7 +356,7 @@ fn list(tui: &Tui, owner: Owner, select: abi::Select, kept: Option<(String, Opti
 }
 
 /// A text of `span` in `theme`, its color `text.base` unless it names one.
-fn styled(app: &App, theme: &opencode_ui::theme::Theme, span: &abi::Span) -> Text {
+fn styled(app: &App, theme: &opencode_tui_ui::theme::Theme, span: &abi::Span) -> Text {
     let fg = span.fg.as_ref().and_then(|fg| node::color_of(theme, fg)).unwrap_or(theme.text.base);
     Text::new(app, span.text.clone()).fg(fg)
 }
@@ -385,8 +385,8 @@ fn query(tui: &Tui, picker: &Rc<Picker>) -> Rc<dyn Fn(&str)> {
     }))
 }
 
-fn toggle(tui: &Tui, picker: &Rc<Picker>) -> opencode_ui::select::SelectAction<String> {
-    use opencode_ui::select::{Group, SelectAction};
+fn toggle(tui: &Tui, picker: &Rc<Picker>) -> opencode_tui_ui::select::SelectAction<String> {
+    use opencode_tui_ui::select::{Group, SelectAction};
     let target = {
         let (tui, picker) = (tui.weak(), Rc::downgrade(picker));
         move |option: Option<&SelectOption<String>>| -> Option<(opencode_plugin::Entry, Toggle, String)> {
@@ -519,7 +519,7 @@ impl Picker {
                 Some(Err(error)) => tui.toasts.error(error),
                 Some(Ok(())) => {}
             }
-            tui.navigate(Route::clone(&tui.route()));
+            tui.remount_route();
             // Read hints from the current registry; the plugin supplies its own rows.
             if let Some(handle) = picker.handle.borrow().clone() {
                 handle.refresh_footer();
@@ -558,7 +558,7 @@ fn toggled(tui: &Tui, caller: &str, name: &str) -> Option<(opencode_plugin::Entr
     (entry.source != opencode_plugin::Source::Configured).then(|| (entry.clone(), Toggle::Switch(entry.active)))
 }
 
-fn options(theme: &opencode_ui::theme::Theme, select: &abi::Select) -> Vec<SelectOption<String>> {
+fn options(theme: &opencode_tui_ui::theme::Theme, select: &abi::Select) -> Vec<SelectOption<String>> {
     select
         .options
         .iter()
@@ -570,11 +570,11 @@ fn options(theme: &opencode_ui::theme::Theme, select: &abi::Select) -> Vec<Selec
             item.disabled = option.disabled;
             item.search_text = option.search_text.clone();
             item.footer_color = option.footer_color.as_ref().and_then(|color| node::color_of(theme, color));
-            item.gutter = option.gutter.as_ref().map(|gutter| -> opencode_ui::select::Gutter {
+            item.gutter = option.gutter.as_ref().map(|gutter| -> opencode_tui_ui::select::Gutter {
                 match gutter {
-                    abi::Gutter::Spinner => {
-                        Rc::new(|app: &App, color: Color| opencode_ui::motion::Spinner::new(app).color(color).as_any())
-                    }
+                    abi::Gutter::Spinner => Rc::new(|app: &App, color: Color| {
+                        opencode_tui_ui::motion::Spinner::new(app).color(color).as_any()
+                    }),
                     abi::Gutter::Span(span) => {
                         let (text, fg) = (span.text.clone(), span.fg.as_ref().and_then(|fg| node::color_of(theme, fg)));
                         Rc::new(move |app: &App, color: Color| {
@@ -590,8 +590,8 @@ fn options(theme: &opencode_ui::theme::Theme, select: &abi::Select) -> Vec<Selec
 
 /// The select's footer actions on the selected row. Each reads its title, the rows it hides on, whether it is disabled
 /// and what it runs from the select as last shown, so a select shown again with only those changed stays in place.
-fn actions(tui: &Tui, picker: &Rc<Picker>) -> Vec<opencode_ui::select::SelectAction<String>> {
-    use opencode_ui::select::{ActionRun, Group, SelectAction};
+fn actions(tui: &Tui, picker: &Rc<Picker>) -> Vec<opencode_tui_ui::select::SelectAction<String>> {
+    use opencode_tui_ui::select::{ActionRun, Group, SelectAction};
     let shown = picker.shown.borrow().clone();
     shown
         .actions
@@ -633,10 +633,9 @@ fn actions(tui: &Tui, picker: &Rc<Picker>) -> Vec<opencode_ui::select::SelectAct
             });
             // A keybind name the config knows takes only the config's keys, so the user's `none` turns it off; `key`
             // is for a name of the plugin's own.
-            let known = action
-                .command
-                .as_deref()
-                .is_some_and(|name| opencode_ui::keymap::DEFINITIONS.iter().any(|definition| definition.name == name));
+            let known = action.command.as_deref().is_some_and(|name| {
+                opencode_tui_ui::keymap::DEFINITIONS.iter().any(|definition| definition.name == name)
+            });
             item.bind = if known { None } else { action.key.clone() };
             item.group = Some(group);
             let disabled = read.clone();
@@ -767,7 +766,7 @@ fn ask_yes(tui: &Tui, owner: Owner, confirm: abi::Confirm) {
                     let (owner, action) = (answered.clone(), confirm.action.clone());
                     Rc::new(bind!(weak, |tui| run(&tui, &owner, &action, Some(value))))
                 };
-                opencode_ui::confirm::confirm(
+                opencode_tui_ui::confirm::confirm(
                     cx,
                     ConfirmProps {
                         title: confirm.title.clone(),
@@ -800,7 +799,7 @@ fn tell(tui: &Tui, owner: Owner, alert: abi::Alert) {
             }
         });
         tui.dialogs.replace(
-            move |cx| opencode_ui::alert::alert(cx, props.clone()),
+            move |cx| opencode_tui_ui::alert::alert(cx, props.clone()),
             Some(on_close),
             DialogOptions::new(size),
         )
@@ -1347,7 +1346,7 @@ impl Live {
                     return tui.markdown(text).as_any();
                 }
                 let renderers = super::host::code_blocks(tui);
-                let markdown = super::host::markdown_with(tui, &renderers);
+                let markdown = super::host::markdown_in(tui, &self.cx.theme, &renderers);
                 links.borrow_mut().push(session_links::attach(tui, &markdown, &renderers));
                 markdown.set_markdown(text).as_any()
             },

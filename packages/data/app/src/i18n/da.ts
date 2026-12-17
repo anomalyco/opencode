@@ -1,3 +1,5 @@
+import type { Key } from "../i18n"
+
 export const dict = {
   "app.title": "Ranglister for brug af AI-modeller | OpenCode Data",
   "app.description":
@@ -12,6 +14,9 @@ export const dict = {
   "nav.cacheRatio": "Cacheandel",
   "nav.marketShare": "Markedsandel",
   "nav.geoBreakdown": "Geografisk opdeling",
+  "nav.benchmarks": "Benchmarks",
+  "nav.modelSpeed": "Modelhastighed",
+  "nav.speed": "Hastighed",
   "nav.overview": "Overblik",
   "nav.usage": "Brug",
   "nav.users": "Brugere",
@@ -108,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Ingen modelrækker matchede dette interval.",
   "home.marketChart": "Markedsandel efter modelforfatter",
   "home.noData": "Ingen data",
+  "home.showAll": "Vis alle {{count}}",
+  "home.showTop": "Vis top {{count}}",
   "home.geoTitle": "Geografisk opdeling",
   "home.noGeoTitle": "Ingen geodata",
   "home.noGeoDescription": "Ingen georækker matchede dette interval.",
@@ -125,6 +132,29 @@ export const dict = {
   "home.noSessionCostTitle": "Ingen sessionsomkostningsdata",
   "home.noSessionCostDescription": "Ingen modelrækker med sessioner matchede dette produkt.",
   "home.costSession": "Omkostning/session",
+  "home.newModelsTitle": "Nye modeller",
+  "home.newModelsDescription": "Den største lancering de seneste 30 dage.",
+  "home.retentionDescription": "Andel brugere, der vender tilbage ugen efter.",
+  "home.noRetentionTitle": "Ingen fastholdelsesdata",
+  "home.noRetentionDescription": "Fastholdelse vises, når der foreligger en fuld uge med tilbagevendende brug.",
+  "home.comparisonsTitle": "Modelsammenligninger",
+  "home.comparisonsDescription": "Populære modelpar fra ranglisten.",
+  "table.rank": "Rang",
+  "newModels.releasedBy": "{{author}}, udgivet {{date}}",
+  "newModels.released": "Udgivet {{date}}",
+  "newModels.free": "Gratis på OpenCode",
+  "newModels.tokensSinceLaunch": "tokens siden lancering",
+  "newModels.usersTried": "brugere har prøvet den",
+  "newModels.alsoNew": "Også nye",
+  "newModels.dailyUsage": "Daglig brug af {{model}}",
+  "retention.marker": "Fastholdelse",
+  "retention.rate": "Andel",
+  "retention.eligible": "Kvalificerede",
+  "retention.aria": "{{model}}, ugentlig fastholdelse på {{rate}}, {{users}} kvalificerede brugeruger",
+  "compare.detail.topTwo": "De to øverste efter seneste brug",
+  "compare.detail.leaderChallenger": "Fører mod udfordrer",
+  "compare.detail.adjacent": "Nabopar på ranglisten",
+  "compare.detail.topAlternative": "Alternativ til topmodellen",
   "lab.title": "{{lab}} AI-modelbrug og ranglister | OpenCode Data",
   "lab.description":
     "Sammenlign {{lab}}-modeller brugt i OpenCode, inklusive tokenbrug, modelranglister, kontekstvinduer, udgivelsesdatoer, omkostninger og modelspecifikke data.",
@@ -245,6 +275,9 @@ export const dict = {
     "Sessionsomkostning er den gennemsnitlige omkostning pr. OpenCode-session. Tokenpriser er listepriser fra OpenCode-modelkataloget.",
   "methodology.retentionLabel": "Fastholdelse",
   "methodology.retention": "Andelen af en models brugere i én uge, der bruger den igen ugen efter.",
+  "methodology.benchmarksLabel": "Benchmarks",
+  "methodology.benchmarks":
+    "Offentliggjorte scorer fra models.dev-kataloget, matchet til en enkelt benchmark-version pr. visning.",
   "methodology.citeLabel": "Kildehenvisning",
   "methodology.cite":
     "Angiv OpenCode Data (opencode.ai/data) som kilde sammen med opdateringstidspunktet, der vises øverst på siden.",
@@ -287,6 +320,39 @@ export const dict = {
   "share.tokenCost.stat": "pr. 1M output-tokens for {{name}}",
   "share.cache.headline": "{{name}} leverede {{ratio}} af sine input-tokens fra cachen",
   "share.cache.stat": "af input-tokens for {{name}} kom fra cachen",
+  "share.weights.open": "Åbne vægte",
+  "share.weights.closed": "Lukkede vægte",
+  "share.benchmarks.headline": "{{name}} fører på {{benchmark}} med {{score}}",
+  "share.benchmarks.headline.open": "{{name}} fører blandt modellerne med åbne vægte på {{benchmark}} med {{score}}",
+  "share.benchmarks.headline.closed": "{{name}} fører blandt de lukkede modeller på {{benchmark}} med {{score}}",
+  "share.benchmarks.stat": "på {{benchmark}} for {{name}}",
+  "share.speed.tps.range": "Output-tokens pr. sekund",
+  "share.speed.tps.headline": "{{name}} er den hurtigste model på OpenCode med {{value}}",
+  "share.speed.tps.headline.open": "{{name}} er den hurtigste model med åbne vægte på OpenCode med {{value}}",
+  "share.speed.tps.headline.closed": "{{name}} er den hurtigste lukkede model på OpenCode med {{value}}",
+  "share.speed.tps.stat": "outputhastighed for {{name}}",
+  "share.speed.ttft.range": "Tid til første token",
+  "share.speed.ttft.headline": "{{name}} har den korteste tid til første token på OpenCode med {{value}}",
+  "share.speed.ttft.headline.open":
+    "{{name}} har den korteste tid til første token blandt modellerne med åbne vægte med {{value}}",
+  "share.speed.ttft.headline.closed":
+    "{{name}} har den korteste tid til første token blandt de lukkede modeller med {{value}}",
+  "share.speed.ttft.stat": "til første token for {{name}}",
+  "share.benchmarks.place": "{{name}} placerer sig som #{{rank}} på {{benchmark}} med {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} placerer sig som #{{rank}} blandt modellerne med åbne vægte på {{benchmark}} med {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} placerer sig som #{{rank}} blandt de lukkede modeller på {{benchmark}} med {{score}}",
+  "share.speed.tps.place": "{{name}} placerer sig som #{{rank}} for outputhastighed på OpenCode med {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} placerer sig som #{{rank}} for outputhastighed blandt modellerne med åbne vægte med {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} placerer sig som #{{rank}} for outputhastighed blandt de lukkede modeller med {{value}}",
+  "share.speed.ttft.place": "{{name}} placerer sig som #{{rank}} for tid til første token på OpenCode med {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} placerer sig som #{{rank}} for tid til første token blandt modellerne med åbne vægte med {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} placerer sig som #{{rank}} for tid til første token blandt de lukkede modeller med {{value}}",
   "share.market.headline": "{{lab}} leverede {{share}} af OpenCode-tokens {{when}}",
   "share.market.stat": "af OpenCode-tokens gik til {{lab}}-modeller, {{when}}",
   "share.geo.headline": "{{country}} sendte flest OpenCode-tokens de seneste 2 måneder, {{share}} af det samlede antal",
@@ -302,7 +368,7 @@ export const dict = {
   "share.comparison.cache": "Input fra cache",
   "share.card.outro": "Den største inferens\ni verden",
   "share.card.tokens": "Tokens",
-  "share.card.versus": "vs",
+  "share.card.versus": "mod",
   "share.card.updated": "Opdateret {{date}}",
   "share.embed.missing": "Denne indlejring findes ikke.",
   "share.embed.open": "{{title}} på OpenCode Data",
@@ -321,6 +387,8 @@ export const dict = {
   "share.lead": "Fremhæv",
   "share.lead.top": "Topmodel",
   "share.lead.total": "I alt",
+  "share.highlight": "Fremhævet",
+  "share.highlight.leader": "Førende",
   "share.chart": "Diagram",
   "share.chart.bars": "Søjler",
   "share.chart.race": "Kapløb",
@@ -339,9 +407,6 @@ export const dict = {
   "share.style.dark": "Mørk",
   "share.style.light": "Lys",
   "share.style.top": "Top",
-  "share.data": "Data",
-  "share.data.live": "Live-data",
-  "share.data.fixed": "Faste data",
   "share.music": "Musik",
   "share.music.none": "Ingen musik",
   "share.music.mute": "Slå musik fra",
@@ -373,4 +438,4 @@ export const dict = {
   "share.calendar.previous": "Forrige måned",
   "share.calendar.next": "Næste måned",
   "share.calendar.wholeRange": "Hele perioden",
-} as const
+} satisfies Record<Key, string>

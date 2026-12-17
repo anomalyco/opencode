@@ -1,7 +1,7 @@
 // MS1 end to end: a new session from home, one prompt, a streamed reply with one shell call that asks for
 // permission, the permission allowed with a click, and the final reply.
 import { HOME_PLACEHOLDER } from "../../lib/app"
-import { defineSim } from "../../sim/scenario"
+import { defineSim, started } from "../../sim/scenario"
 
 export default defineSim({
   permissions: [{ action: "shell", resource: "*", effect: "ask" }],
@@ -22,6 +22,7 @@ export default defineSim({
     { items: [{ type: "textDelta", text: "The command printed hello." }] },
   ],
   steps: [
+    ...started("Simulated Model"),
     // The model line shows once the catalogs have loaded. The TS TUI drops an Enter before that; Rust holds it
     // (P02-early-enter), so the wait keeps both sides comparable.
     {

@@ -1,7 +1,7 @@
 import { Generate } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
-import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   VideoNotFoundError,
   InvalidRequestError,
@@ -70,6 +70,37 @@ export const GenerateGroup = HttpApiGroup.make("server.generate")
       }),
     ),
   )
+  // Its success is the audio's bytes, streamed with the format's media type as the provider makes them.
+  .add(
+    HttpApiEndpoint.post("generate.speech", "/api/experimental/generate/speech", {
+      payload: Generate.SpeechRequest,
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: errors,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.speech",
+        summary: "Generate speech",
+        description:
+          "Speak text with a speech model using the server's base configuration and stream the audio back as the provider makes it, with the format's media type, such as audio/mpeg for mp3. Stateless: nothing is stored.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("generate.transcription", "/api/experimental/generate/transcription", {
+      payload: Generate.TranscriptionRequest,
+      success: Schema.Struct({ data: Generate.TranscriptionResult }).annotate({
+        identifier: "GenerateTranscriptionResponse",
+      }),
+      error: errors,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.transcription",
+        summary: "Transcribe audio",
+        description:
+          "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model using the server's base configuration and return the text. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
   .add(
     HttpApiEndpoint.post("generate.video.create", "/api/experimental/generate/video", {
       payload: Generate.VideoRequest,
@@ -80,7 +111,7 @@ export const GenerateGroup = HttpApiGroup.make("server.generate")
         identifier: "experimental.generate.video.create",
         summary: "Create a video generation",
         description:
-          "Submit a video job to a video model using the server's base configuration and return its ID once the provider accepted it. The server polls the job and stores the finished videos as blobs; read the job with GET /api/experimental/generate/video/:id and the video with GET /api/experimental/blob/:id. Experimental: may change without compatibility guarantees.",
+          "Submit a video job to a video model using the server's base configuration and return its ID once the provider accepted it. The server polls the job and stores the finished videos as blobs; read the job with GET /api/experimental/generate/video/:id and the video with GET /api/experimental/blob/:blobID/content. Experimental: may change without compatibility guarantees.",
       }),
     ),
   )

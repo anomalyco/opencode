@@ -1,13 +1,13 @@
 export * as InstructionState from "./instruction-state.js"
 
-import { and, eq, gte, inArray, sql } from "drizzle-orm"
+import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import type { Database } from "../database/database.js"
 import type { Bus } from "../bus.js"
 import { Instructions } from "../instructions/index.js"
 import { SessionEvent } from "./event.js"
 import { SessionSchema } from "./schema.js"
-import { InstructionBlobTable, InstructionStateTable } from "./sql.js"
+import { InstructionBlobTable, InstructionStateTable, SessionMessageTable } from "./sql.js"
 
 type DatabaseService = Database.Interface["db"]
 
@@ -103,20 +103,22 @@ export const apply = Effect.fn("InstructionState.apply")(function* (
     .pipe(Effect.orDie)
 })
 
+/** Starts an epoch at `seq` with `values` as its baseline, already advanced to `folded` when given. */
 export const initialize = Effect.fn("InstructionState.initialize")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   seq: number,
   values: Instructions.Values,
+  folded?: { readonly throughSeq: number; readonly current: Instructions.Values },
 ) {
   yield* db
     .insert(InstructionStateTable)
     .values({
       session_id: sessionID,
       epoch_start: seq,
-      through_seq: seq,
+      through_seq: folded?.throughSeq ?? seq,
       initial_values: values,
-      current_values: values,
+      current_values: folded?.current ?? values,
     })
     .onConflictDoNothing()
     .run()
@@ -141,20 +143,70 @@ export const advanceEpoch = Effect.fn("InstructionState.advanceEpoch")(function*
 })
 
 /**
- * Clears the fold only when a committed revert removed an update or the epoch start. Otherwise the
- * fold still matches the surviving history, and keeping its baseline keeps the prompt cache.
+ * After a committed revert removed messages from `boundary` on, folds only the surviving updates, keeping the
+ * baseline and so the prompt cache. Clears the state when the revert removed the epoch start or the surviving
+ * updates can't be rebuilt, so the next step starts a fresh baseline.
  */
 export const rewind = Effect.fn("InstructionState.rewind")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   boundary: number,
 ) {
+  const state = yield* find(db, sessionID)
+  if (!state || state.through_seq < boundary) return
+  const kept = yield* at(db, sessionID, boundary - 1)
+  if (!kept)
+    return yield* db
+      .delete(InstructionStateTable)
+      .where(eq(InstructionStateTable.session_id, sessionID))
+      .run()
+      .pipe(Effect.orDie)
   yield* db
-    .delete(InstructionStateTable)
-    .where(and(eq(InstructionStateTable.session_id, sessionID), gte(InstructionStateTable.through_seq, boundary)))
+    .update(InstructionStateTable)
+    .set({ through_seq: kept.throughSeq, current_values: kept.current })
+    .where(eq(InstructionStateTable.session_id, sessionID))
     .run()
     .pipe(Effect.orDie)
 })
+
+/**
+ * The state the model was given through message `seq`: the epoch baseline plus the deltas of the update notices
+ * up to it. Undefined when `seq` is before the epoch start or a notice predates recorded deltas.
+ */
+export const at = Effect.fn("InstructionState.at")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  seq: number,
+) {
+  const state = yield* find(db, sessionID)
+  if (!state || seq < state.epoch_start) return undefined
+  const epoch = { epochStart: state.epoch_start, initial: state.initial_values }
+  if (seq >= state.through_seq) return { ...epoch, throughSeq: state.through_seq, current: state.current_values }
+  const notices = yield* db
+    .select({ seq: SessionMessageTable.seq, data: SessionMessageTable.data })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "system"),
+        gte(SessionMessageTable.seq, state.epoch_start),
+        lte(SessionMessageTable.seq, seq),
+        sql`json_extract(${SessionMessageTable.data}, '$.metadata.notice') = 'instructions'`,
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  const deltas = notices.map((notice) => decodeDelta(notice.data.metadata?.instructionDelta))
+  if (!deltas.every(Option.isSome)) return undefined
+  return {
+    ...epoch,
+    throughSeq: notices.at(-1)?.seq ?? state.epoch_start,
+    current: deltas.reduce((values, delta) => Instructions.applyHashDelta(values, delta.value), state.initial_values),
+  }
+})
+
+const decodeDelta = Schema.decodeUnknownOption(Instructions.Delta)
 
 /** Renders the epoch baseline shown at the start of every model request. */
 export const initial = Effect.fn("InstructionState.initial")(function* (

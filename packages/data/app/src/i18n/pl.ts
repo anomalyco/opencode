@@ -1,3 +1,5 @@
+import type { Key } from "../i18n"
+
 export const dict = {
   "app.title": "Rankingi użycia modeli AI | OpenCode Data",
   "app.description":
@@ -12,6 +14,9 @@ export const dict = {
   "nav.cacheRatio": "Współczynnik cache",
   "nav.marketShare": "Udział w rynku",
   "nav.geoBreakdown": "Podział geograficzny",
+  "nav.benchmarks": "Benchmarki",
+  "nav.modelSpeed": "Szybkość modeli",
+  "nav.speed": "Szybkość",
   "nav.overview": "Przegląd",
   "nav.usage": "Użycie",
   "nav.users": "Użytkownicy",
@@ -107,6 +112,8 @@ export const dict = {
   "home.noMarketDescription": "Żadne wiersze modeli nie pasowały do tego zakresu.",
   "home.marketChart": "Udział w rynku według autora modelu",
   "home.noData": "Brak danych",
+  "home.showAll": "Pokaż wszystkie ({{count}})",
+  "home.showTop": "Pokaż top {{count}}",
   "home.geoTitle": "Podział geograficzny",
   "home.noGeoTitle": "Brak danych geograficznych",
   "home.noGeoDescription": "Żadne wiersze geograficzne nie pasowały do tego zakresu.",
@@ -124,6 +131,29 @@ export const dict = {
   "home.noSessionCostTitle": "Brak danych kosztu sesji",
   "home.noSessionCostDescription": "Żadne wiersze modeli z sesjami nie pasowały do tego produktu.",
   "home.costSession": "Koszt/sesja",
+  "home.newModelsTitle": "Nowe modele",
+  "home.newModelsDescription": "Największa premiera z ostatnich 30 dni.",
+  "home.retentionDescription": "Użytkownicy z danego tygodnia, którzy wracają w kolejnym.",
+  "home.noRetentionTitle": "Brak danych retencji",
+  "home.noRetentionDescription": "Dane retencji pojawią się, gdy będzie dostępny pełny tydzień powrotu.",
+  "home.comparisonsTitle": "Porównania modeli",
+  "home.comparisonsDescription": "Popularne pary modeli z rankingu.",
+  "table.rank": "Pozycja",
+  "newModels.releasedBy": "{{author}}, wydano {{date}}",
+  "newModels.released": "Wydano {{date}}",
+  "newModels.free": "Bezpłatny w OpenCode",
+  "newModels.tokensSinceLaunch": "tokenów od premiery",
+  "newModels.usersTried": "użytkowników wypróbowało",
+  "newModels.alsoNew": "Także nowe",
+  "newModels.dailyUsage": "Dzienne użycie modelu {{model}}",
+  "retention.marker": "Retencja",
+  "retention.rate": "Odsetek",
+  "retention.eligible": "Kwalifikujące się",
+  "retention.aria": "{{model}}, {{rate}} tygodniowej retencji, {{users}} kwalifikujących się tygodni użytkowników",
+  "compare.detail.topTwo": "Dwa najlepsze według ostatniego użycia",
+  "compare.detail.leaderChallenger": "Lider kontra pretendent",
+  "compare.detail.adjacent": "Sąsiednia para w rankingu",
+  "compare.detail.topAlternative": "Alternatywa dla najlepszego modelu",
   "lab.title": "Użycie i rankingi modeli AI {{lab}} | OpenCode Data",
   "lab.description":
     "Porównaj modele {{lab}} używane w OpenCode, w tym użycie tokenów, rankingi modeli, okna kontekstu, daty wydań, koszty i dane specyficzne dla modeli.",
@@ -248,6 +278,9 @@ export const dict = {
   "methodology.retentionLabel": "Retencja",
   "methodology.retention":
     "Odsetek użytkowników modelu w danym tygodniu, którzy ponownie korzystają z niego w kolejnym tygodniu.",
+  "methodology.benchmarksLabel": "Benchmarki",
+  "methodology.benchmarks":
+    "Opublikowane wyniki z katalogu models.dev, dopasowane do jednej wersji benchmarku w każdym widoku.",
   "methodology.citeLabel": "Cytowanie",
   "methodology.cite": "Cytując, podaj OpenCode Data (opencode.ai/data) oraz czas aktualizacji widoczny u góry strony.",
   "share.title.retention": "Retencja tygodniowa",
@@ -292,6 +325,41 @@ export const dict = {
   "share.tokenCost.stat": "za 1 mln tokenów wyjściowych dla {{name}}",
   "share.cache.headline": "{{name}}: {{ratio}} tokenów wejściowych pochodziło z cache",
   "share.cache.stat": "tokenów wejściowych {{name}} pochodziło z cache",
+  "share.weights.open": "Otwarte wagi",
+  "share.weights.closed": "Zamknięte wagi",
+  "share.benchmarks.headline": "{{name}} prowadzi w {{benchmark}} z wynikiem {{score}}",
+  "share.benchmarks.headline.open":
+    "{{name}} prowadzi wśród modeli z otwartymi wagami w {{benchmark}} z wynikiem {{score}}",
+  "share.benchmarks.headline.closed": "{{name}} prowadzi wśród modeli zamkniętych w {{benchmark}} z wynikiem {{score}}",
+  "share.benchmarks.stat": "w {{benchmark}} dla {{name}}",
+  "share.speed.tps.range": "Tokeny wyjściowe na sekundę",
+  "share.speed.tps.headline": "{{name}} to najszybszy model w OpenCode: {{value}}",
+  "share.speed.tps.headline.open": "{{name}} to najszybszy model z otwartymi wagami w OpenCode: {{value}}",
+  "share.speed.tps.headline.closed": "{{name}} to najszybszy zamknięty model w OpenCode: {{value}}",
+  "share.speed.tps.stat": "szybkość wyjścia dla {{name}}",
+  "share.speed.ttft.range": "Czas do pierwszego tokena",
+  "share.speed.ttft.headline": "{{name}} ma najkrótszy czas do pierwszego tokena w OpenCode: {{value}}",
+  "share.speed.ttft.headline.open":
+    "{{name}} ma najkrótszy czas do pierwszego tokena wśród modeli z otwartymi wagami: {{value}}",
+  "share.speed.ttft.headline.closed":
+    "{{name}} ma najkrótszy czas do pierwszego tokena wśród modeli zamkniętych: {{value}}",
+  "share.speed.ttft.stat": "do pierwszego tokena dla {{name}}",
+  "share.benchmarks.place": "{{name}} zajmuje miejsce #{{rank}} w {{benchmark}} z wynikiem {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} zajmuje miejsce #{{rank}} wśród modeli z otwartymi wagami w {{benchmark}} z wynikiem {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} zajmuje miejsce #{{rank}} wśród modeli zamkniętych w {{benchmark}} z wynikiem {{score}}",
+  "share.speed.tps.place": "{{name}} zajmuje miejsce #{{rank}} pod względem szybkości wyjścia w OpenCode: {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem szybkości wyjścia wśród modeli z otwartymi wagami: {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem szybkości wyjścia wśród modeli zamkniętych: {{value}}",
+  "share.speed.ttft.place":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem czasu do pierwszego tokena w OpenCode: {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem czasu do pierwszego tokena wśród modeli z otwartymi wagami: {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem czasu do pierwszego tokena wśród modeli zamkniętych: {{value}}",
   "share.market.headline": "Na {{lab}} przypadło {{share}} tokenów OpenCode {{when}}",
   "share.market.stat": "tokenów OpenCode trafiło do modeli {{lab}}, {{when}}",
   "share.geo.headline": "{{country}}: najwięcej tokenów OpenCode w ciągu ostatnich 2 miesięcy, {{share}} całości",
@@ -307,7 +375,7 @@ export const dict = {
   "share.comparison.cache": "Wejście z cache",
   "share.card.outro": "Największa inferencja\nna świecie",
   "share.card.tokens": "Tokeny",
-  "share.card.versus": "vs",
+  "share.card.versus": "kontra",
   "share.card.updated": "Zaktualizowano {{date}}",
   "share.embed.missing": "Ten embed nie istnieje.",
   "share.embed.open": "{{title}} w OpenCode Data",
@@ -326,6 +394,8 @@ export const dict = {
   "share.lead": "Wyróżnij",
   "share.lead.top": "Najlepszy model",
   "share.lead.total": "Suma",
+  "share.highlight": "Wyróżnienie",
+  "share.highlight.leader": "Lider",
   "share.chart": "Wykres",
   "share.chart.bars": "Słupki",
   "share.chart.race": "Wyścig",
@@ -344,9 +414,6 @@ export const dict = {
   "share.style.dark": "Ciemny",
   "share.style.light": "Jasny",
   "share.style.top": "Top",
-  "share.data": "Dane",
-  "share.data.live": "Dane na żywo",
-  "share.data.fixed": "Stałe dane",
   "share.music": "Muzyka",
   "share.music.none": "Bez muzyki",
   "share.music.mute": "Wycisz muzykę",
@@ -378,4 +445,4 @@ export const dict = {
   "share.calendar.previous": "Poprzedni miesiąc",
   "share.calendar.next": "Następny miesiąc",
   "share.calendar.wholeRange": "Cały zakres",
-} as const
+} satisfies Record<Key, string>

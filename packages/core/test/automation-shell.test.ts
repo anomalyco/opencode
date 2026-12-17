@@ -16,6 +16,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionInboxTable } from "@opencode/core/session/sql"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Tool } from "@opencode/schema/tool"
+import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { eq } from "drizzle-orm"
 import { Clock, Effect, Fiber, Layer, Schedule } from "effect"
@@ -101,6 +102,102 @@ it.live("approves the fixed command once and records a failed exit without wakin
       lastOutput: expect.stringMatching(/^Exit code: 7\s+automation-output/),
     })
     expect(yield* database.db.select().from(SessionInboxTable).all()).toEqual([])
+  }),
+)
+
+it.live("reports a manual shell run as running until its command exits", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "slow",
+      sessionID: session.id,
+      trigger,
+      // `sleep 1` works in both POSIX shells and PowerShell.
+      action: { type: "shell", command: "sleep 1; echo slow-done" },
+    })
+    expect(created.running).toBeUndefined()
+
+    // runNow returns once the command launches, while it still runs.
+    expect(yield* automations.runNow(created.id)).toMatchObject({ runCount: 1, running: true })
+    expect((yield* automations.list()).find((row) => row.id === created.id)?.running).toBe(true)
+
+    const finished = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(finished).toMatchObject({ lastOutcome: "fired", lastOutput: expect.stringContaining("slow-done") })
+
+    // A command past the automation's timeout is stopped and fails the run; the next run still goes ahead.
+    const limited = yield* automations.create({
+      name: "limited",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "sleep 30; echo late" },
+      timeout: "1 second",
+    })
+    expect(limited.timeout).toBe("1 second")
+    yield* automations.runNow(limited.id)
+    const stopped = yield* automations
+      .get(limited.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(stopped).toMatchObject({
+      status: "active",
+      runCount: 1,
+      lastOutcome: "failed",
+      lastOutput: "Timed out after 1 second",
+    })
+    expect(yield* automations.runNow(limited.id)).toMatchObject({ runCount: 2, running: true })
+  }),
+)
+
+it.live("pauses a command whose session becomes confined to a workspace environment", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ automations: true })))
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "confined",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "echo should-not-run" },
+    })
+
+    // This fixture does not run the session inbox. Project the move directly.
+    const bus = yield* Bus.Service
+    yield* bus.publish(SessionEvent.Moved, {
+      sessionID: session.id,
+      location: { directory, workspaceID: Workspace.ID.make("wrk_automation_shell") },
+      projectID: session.projectID,
+    })
+
+    const database = yield* Database.Service
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: yield* Clock.currentTimeMillis })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+    yield* automations.tick
+    expect(yield* automations.get(created.id)).toMatchObject({
+      status: "paused",
+      runCount: 0,
+      lastOutput: "The session that authorized this command runs in a workspace environment",
+    })
   }),
 )
 

@@ -1,7 +1,7 @@
 //! Jump to, revert, copy, or fork from a user message.
 
 use opencode_api::generated::{SessionMessageAssistantContentItem, SessionMessageID, SessionRevertStageInput};
-use opencode_ui::dialog::Dialogs;
+use opencode_tui_ui::dialog::Dialogs;
 
 use crate::prelude::*;
 
@@ -58,7 +58,7 @@ fn revert(tui: &Tui, dialogs: &Dialogs, session: &SessionID, message: &str) {
         async move { client.session_revert_stage(&input).await },
         bind!(weak, |tui, _, result| {
             match (result, restored) {
-                (Ok(_), Some(prompt)) => crate::routes::session::actions::append_prompt(&tui, &session, prompt),
+                (Ok(_), Some(prompt)) => crate::routes::session::actions::append_prompt(&tui, &session, prompt, true),
                 (Ok(_), None) => {}
                 (Err(error), _) => tui
                     .toasts

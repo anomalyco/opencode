@@ -96,7 +96,7 @@ export default function Home() {
     siteSettings.consoleLayout === "block" && siteSettings.consoleSection !== "off"
       ? "panel"
       : siteSettings.consoleSection
-  const content = createMemo(() => homeContent(i18n.t, language.route))
+  const content = createMemo(() => homeContent(i18n.t, language.route, language.consoleRoute))
   // Its own meta description (140–155 characters). Until a locale translates it, the locale keeps
   // the tagline and hero subtitle it already has in its language.
   const description = () =>
@@ -233,8 +233,10 @@ export default function Home() {
           card width): here, ahead of the hero, as the carousel's own copy of these rules only arrives
           with the carousel, and the hero would otherwise resize once it has painted. */}
       <style>{carouselCss()}</style>
-      {/* Production keeps the announcement off (Settings › Announcement), so only development renders it. */}
-      {import.meta.env.DEV && <Announcement />}
+      {/* Rendered while the default settings keep it on: production folds settings to their defaults, so a
+          later "off" leaves it out of the build, as it was before. The development server always renders
+          it, and data-home-announcement opens and closes it. */}
+      {(import.meta.env.DEV || siteSettings.homeAnnouncement === "on") && <Announcement />}
       <section
         data-component="hero"
         data-section="hero"
@@ -325,7 +327,8 @@ export default function Home() {
             {/* The sentence before the docs link is editable in Design mode; the link always ends it. */}
             <span data-design-copy="home.what.lead">
               {designCopy("home.what.lead", String(content().what.lead[0]).trim())}
-            </span>{" "}
+            </span>
+            {sentenceGap(designCopy("home.what.lead", String(content().what.lead[0]).trim()))}
             <Rich value={content().what.lead.slice(1)} />
           </p>
           <Show when={import.meta.env.DEV || siteSettings.providerLogos !== "none"}>
@@ -534,6 +537,11 @@ function Announcement() {
     return index < 0 ? undefined : announcementText()[index]
   }
   const shown = () => (local() ? `${local()!.text} ${local()!.link}` : message())
+  // The chosen announcement's shorter phone line, when it has one (announcement.ts).
+  const phone = () => {
+    const entry = item()
+    return entry && "phone" in entry ? entry.phone : undefined
+  }
 
   return (
     <aside
@@ -558,7 +566,14 @@ function Announcement() {
               <Show when={item()} fallback={message()}>
                 {(entry) => (
                   <a href={language.route(entry().href)}>
-                    {shown()}
+                    <Show when={phone()} fallback={shown()}>
+                      {(short) => (
+                        <>
+                          <span data-slot="full">{shown()}</span>
+                          <span data-slot="phone">{short()}</span>
+                        </>
+                      )}
+                    </Show>
                     <ChevronRight />
                   </a>
                 )}
@@ -955,7 +970,9 @@ function stripTags(html: string) {
 function GetStarted() {
   const i18n = useI18n()
   const language = useLanguage()
-  const content = createMemo(() => localize(language.locale(), "getStarted", getStarted(language.route)))
+  const content = createMemo(() =>
+    localize(language.locale(), "getStarted", getStarted(language.route, language.consoleRoute)),
+  )
   // On a phone or tablet, Download is that device's app; on a computer, the desktop build.
   const platform = useDevicePlatform()
   const downloadSlug = () => (isMobile(platform()) ? "mobile" : "desktop")
@@ -1188,7 +1205,7 @@ function BringYourOwnSubs() {
   const [tab, setTab] = createSignal<"yours" | "ours">("yours")
   const yours = () => <ToolGrid items={subs().yours.items} label={subs().yours.label} iconTiles />
   const providers = () => <ToolGrid items={subs().providers} label={i18n.t("home.byos.providersLabel")} iconTiles />
-  const goHref = () => subs().plansHref
+  const goHref = () => language.consoleRoute(subs().plansHref)
   const select = (next: "yours" | "ours", focus?: boolean) => {
     setTab(next)
     if (focus) document.getElementById(`byos-tab-${next}`)?.focus()
@@ -1206,7 +1223,8 @@ function BringYourOwnSubs() {
       <h2 data-slot="label">{subs().title}</h2>
       <div data-slot="body">
         <p data-slot="lead">
-          <span data-design-copy="home.byos.headline">{designCopy("home.byos.headline", subs().headline)}</span>{" "}
+          <span data-design-copy="home.byos.headline">{designCopy("home.byos.headline", subs().headline)}</span>
+          {sentenceGap(designCopy("home.byos.headline", subs().headline))}
           <span data-design-copy="home.byos.line">
             <Rich
               value={linkPhrases(

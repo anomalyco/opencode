@@ -35,15 +35,18 @@ pub fn text(tui: &Tui) -> Option<String> {
                     .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| crate::features::session_links::display_label(None, child))
             });
-            Some((opencode_ui::select::truncate(&title, 50), id))
+            Some((opencode_tui_ui::select::truncate(&title, 50), id))
         }
         _ => None,
     };
     let session = session.as_ref().map(|(title, id)| (title.as_str(), id.0.as_str()));
     let updated = tui.epilogue.updated_version.borrow().clone();
-    // Use this client's executable name so the hint reopens it.
-    let cli_name = std::env::var("OPENCODE_CLI_NAME").unwrap_or_else(|_| "opencode-native".to_owned());
-    render(session, updated.as_deref(), &cli_name)
+    render(session, updated.as_deref(), &cli_name())
+}
+
+/// This client's executable name, so a command made with it reopens this client.
+pub(super) fn cli_name() -> String {
+    std::env::var("OPENCODE_CLI_NAME").unwrap_or_else(|_| "opencode-native".to_owned())
 }
 
 /// Print the exit text after terminal restoration. Windows console output needs escape processing enabled until the
@@ -104,7 +107,7 @@ fn render(session: Option<(&str, &str)>, updated: Option<&str>, cli: &str) -> Op
         lines.push(String::new());
     }
     if let Some((title, id)) = session {
-        lines.push(row("Session", &opencode_ui::terminal_text(title)));
+        lines.push(row("Session", &opencode_tui_ui::terminal_text(title)));
         lines.push(row("Continue", &format!("{cli} -s {id}")));
         lines.push(String::new());
     }

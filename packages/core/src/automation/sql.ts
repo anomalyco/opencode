@@ -30,6 +30,8 @@ export const AutomationTable = sqliteTable(
     last_message_id: text().$type<SessionMessage.ID>(),
     last_outcome: text().$type<Automation.Outcome>(),
     last_output: text(),
+    /** The run time limit as given, a duration string. Null means no limit. */
+    timeout: text(),
     /** The loop leaves a due row alone until then, e.g. while its location has automations turned off. */
     retry_at: integer(),
     /** Code action state persisted across runs. */
@@ -45,6 +47,8 @@ export const AutomationTable = sqliteTable(
     index("automation_project_idx").on(table.project_id),
     index("automation_session_idx").on(table.session_id),
     // Active watches have no due time; both they and timers belong in the scheduler's index.
-    index("automation_active_idx").on(table.next_due_at).where(sql`${table.status} = 'active'`),
+    index("automation_active_idx")
+      .on(table.next_due_at)
+      .where(sql`${table.status} = 'active'`),
   ],
 )

@@ -1,0 +1,4 @@
+# A legacy Luau plugin: the loader routes this directory to its Luau carrier, so check:plugin-types skips it
+# rather than refusing a script entry it will never load.
+id = "test.script.luau"
+contract = "2.0"

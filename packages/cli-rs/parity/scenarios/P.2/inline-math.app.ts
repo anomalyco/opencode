@@ -1,6 +1,6 @@
 // Markdown math in an assistant message: inline `$…$` and `\(…\)`, display `$$…$$` and `\[…\]`, a `latex` fence,
-// and dollars that are not math. TS draws only the fence as math and the rest as text; Rust draws the math too
-// (`parity/deviations/P2-latex-inline.md`). The fence and the dollars that are not math are equal.
+// and dollars that are not math. Both draw the math (TS since #68341), and the inline rows are equal. TS's second blank
+// row above each of the three formulas (F16) moves the rows, and the fence's radical differs (`P2-latex-opentui-tex`).
 import { assistant, defineApp, session, user } from "../../lib/app"
 
 const text = [
@@ -25,10 +25,10 @@ export default defineApp({
     {
       checkpoint: "open",
       until: "run echo $HOME.",
-      // TS's second blank row above the fence scrolls the transcript up a row (F16).
+      // TS's second blank row above each formula scrolls the transcript up a row (F16).
       deviation: [
-        { file: "P2-latex-inline", cells: 191 },
-        { file: "F16-plugin-fence-margin", cells: 262 },
+        { file: "F16-plugin-fence-margin", cells: 397 },
+        { file: "P2-latex-opentui-tex", cells: 2 },
       ],
     },
   ],

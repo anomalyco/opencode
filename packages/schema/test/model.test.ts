@@ -44,6 +44,7 @@ describe("Model.Compatibility", () => {
         maxTokensField: "max_completion_tokens",
         requireFinishReason: false,
         requireAssistantAfterTool: true,
+        requireSignature: false,
       }),
     ).toEqual({
       reasoningField: "vendor_reasoning",
@@ -51,6 +52,7 @@ describe("Model.Compatibility", () => {
       maxTokensField: "max_completion_tokens",
       requireFinishReason: false,
       requireAssistantAfterTool: true,
+      requireSignature: false,
     })
   })
 
@@ -92,6 +94,24 @@ describe("Model.Info", () => {
     const model = Model.Info.default(Provider.ID.make("custom"), Model.ID.make("gpt-5.6"))
 
     expect(model.limit).toEqual({ context: 200_000, output: 32_000 })
+  })
+
+  test("omits undefined realtime fields when encoded", () => {
+    expect(
+      Schema.encodeSync(Model.Realtime)({
+        protocol: "openai-realtime",
+        transports: undefined,
+        auth: undefined,
+      }),
+    ).toEqual({ protocol: "openai-realtime" })
+    expect(
+      Schema.decodeUnknownSync(Model.Realtime)({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "none",
+      }),
+    ).toEqual({ protocol: "openai-realtime", transports: ["websocket"], auth: "none" })
+    expect(() => Schema.decodeUnknownSync(Model.RealtimeAuth)("invalid")).toThrow()
   })
 })
 

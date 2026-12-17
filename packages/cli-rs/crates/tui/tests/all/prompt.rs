@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use opencode_api::generated::SessionID;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+use opencode_tui::dialogs::settings;
 use opencode_tui::{Deps, Route};
 use opentui::prelude::*;
 use serde_json::{Value, json};
@@ -337,6 +338,66 @@ fn history_steps_through_submitted_prompts_and_is_written_as_typescript_writes_i
     assert_eq!(setup.textarea().text(), "one\ntwo");
 }
 
+/// With history unbound, Down still moves through a multi-line prompt before it opens the subagent picker (#64301).
+#[test]
+fn down_moves_through_a_multiline_prompt_when_history_is_unbound() {
+    let setup = Setup::new(session_route());
+    setup.ready();
+    settings::update(&setup.tui, |draft| {
+        settings::set_path(draft, &["keybinds", "prompt.history.next"], json!("none"));
+        settings::set_path(draft, &["keybinds", "prompt.history.previous"], json!("none"));
+    });
+    setup.wait("history unbound", || setup.tui.keymap.shortcut("prompt.history.next").is_none());
+    let textarea = setup.textarea();
+    setup.app.type_text("one");
+    setup.app.press("shift+return");
+    setup.app.type_text("two");
+    setup.app.press("shift+return");
+    setup.app.type_text("three");
+    textarea.set_cursor_offset(0);
+
+    setup.app.press("down");
+    assert_eq!(textarea.cursor_offset(), "one\n".len() as u32);
+    setup.app.press("down");
+    assert_eq!(textarea.cursor_offset(), "one\ntwo\n".len() as u32);
+    assert!(setup.app.app().focused().is_some_and(|widget| widget.id() == textarea.id()));
+    setup.app.press("down");
+    setup.wait("the subagent picker", || setup.app.text().contains("No subagents in this family yet"));
+}
+
+#[test]
+fn popping_a_stashed_shell_draft_restores_shell_mode() {
+    let setup = Setup::new(session_route());
+    setup.ready();
+    setup.app.type_text("!echo pen");
+    setup.wait_for("Shell");
+    setup.tui.keymap.dispatch("prompt.stash", None);
+    setup.wait_gone("echo pen");
+    setup.wait_gone("Shell");
+    assert_eq!(setup.textarea().text(), "");
+
+    setup.tui.keymap.dispatch("prompt.stash.pop", None);
+    setup.wait_for("Shell");
+    assert_eq!(setup.textarea().text(), "echo pen");
+}
+
+#[test]
+fn selecting_a_stashed_shell_draft_from_the_stash_list_restores_shell_mode() {
+    let setup = Setup::new(session_route());
+    setup.ready();
+    setup.app.type_text("!echo pen");
+    setup.wait_for("Shell");
+    setup.tui.keymap.dispatch("prompt.stash", None);
+    setup.wait_gone("echo pen");
+    setup.wait_gone("Shell");
+
+    setup.tui.keymap.dispatch("prompt.stash.list", None);
+    setup.wait_for("echo pen");
+    setup.app.press("return");
+    setup.wait_for("Shell");
+    assert_eq!(setup.textarea().text(), "echo pen");
+}
+
 #[test]
 fn down_past_the_newest_entry_restores_the_draft_text_and_shell_mode() {
     let setup = Setup::new(session_route());
@@ -385,6 +446,10 @@ fn shell_mode_runs_the_command_and_its_keys_leave_it() {
     setup.wait_for("Build");
     setup.app.type_text("a!");
     assert_eq!(setup.textarea().text(), "a!");
+    // A `!` at the start of a prompt with text stays in it (#71150).
+    setup.app.press("ctrl+a");
+    setup.app.type_text("!");
+    assert_eq!(setup.textarea().text(), "!a!");
     setup.app.press("ctrl+c");
     assert_eq!(setup.textarea().text(), "");
 
@@ -447,6 +512,17 @@ fn escape_twice_interrupts_a_running_session() {
     setup.ready();
     setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
     setup.wait_for("esc interrupt");
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Idle);
+    setup.wait_gone("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
+    setup.wait_for("esc interrupt");
+
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
+    setup.tui.keymap.dispatch("prompt.clear", None);
+    assert!(setup.app.text().contains("esc interrupt"), "{}", setup.app.text());
     setup.app.press("escape");
     setup.wait_for("esc again to interrupt");
     assert!(setup.requests("POST", "/interrupt").is_empty());
@@ -647,7 +723,6 @@ fn interrupt_undo_harness(
         ("GET", "/api/session/active") => (200, json!({ "data": { "ses_interrupt_undo": { "type": "running" } } })),
         ("GET", p) if p == format!("/api/session/{id}") => (200, json!({ "data": session })),
         ("GET", p) if p == format!("/api/session/{id}/inbox") => (200, json!({ "data": pending })),
-        ("GET", p) if p == format!("/api/session/{id}/permission") => (200, json!({ "data": [] })),
         ("GET", p) if p == format!("/api/session/{id}/message") => (200, json!({ "data": [reply, ask], "cursor": {} })),
         ("POST", p) if p == format!("/api/session/{id}/interrupt") => (200, json!({ "interrupted": interrupted })),
         ("POST", p) if p == format!("/api/experimental/session/{id}/wait") => (204, Value::Null),
@@ -778,5 +853,33 @@ fn interrupting_after_answer_with_draft_with_pending_or_already_stopping_only_in
         h.app.wait_until(Duration::from_millis(100), || false);
         assert_eq!(interrupt_calls(&log).into_iter().map(|(k, _)| k).collect::<Vec<_>>(), vec![interrupt]);
         assert_eq!(h.app.text().matches("Reword this prompt").count(), 1);
+    }
+}
+
+#[test]
+fn an_unavailable_model_submits_only_when_its_provider_uses_an_identity() {
+    let provider =
+        |name, extra| support::merge(json!({ "id": "p", "name": name, "activation": "auto", "package": "p" }), extra);
+    for (name, extra, submits) in
+        [("LiteLLM", json!({ "experimental": { "identity": "acme" } }), true), ("Demo", json!({}), false)]
+    {
+        let setup = Setup::serving(
+            support::session_route("ses_a"),
+            vec![
+                ("/api/model", list("/project", json!([]))),
+                ("/api/provider", list("/project", json!([provider(name, extra)]))),
+            ],
+            90,
+        );
+        setup.wait_for_all(&["m (unavailable)", name]);
+        setup.app.type_text("hello");
+        setup.app.press("return");
+        if submits {
+            setup.wait_request("POST", "/api/session/ses_a/prompt", 1);
+            assert!(!setup.app.text().contains("Model unavailable"));
+        } else {
+            setup.wait_for("Model unavailable");
+            assert!(setup.requests("POST", "/api/session/ses_a/prompt").is_empty());
+        }
     }
 }
