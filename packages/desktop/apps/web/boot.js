@@ -131,6 +131,7 @@ const initialUrlAuth = needsSlash ? { pairCode: null, directToken: null } : extr
 const SIGNIN_KEY = 'opencode-rune.signin';
 const SESSION_TOKEN_KEY = 'opencode-rune.session-token';
 const WASM_MISMATCH_KEY = 'opencode-rune.wasm-mismatch-reload';
+const WARM_CRASH_KEY = 'opencode-rune.warm-pending';
 const LEGACY_SW_CACHE_RE = /^rune-v2-[0-9a-f]{12}$/;
 const REDEEM_TIMEOUT_MS = 10000;
 const REDEEM_MAX_BYTES = 65536;
@@ -152,7 +153,7 @@ function safeGetItem(kind, key) {
   try { return safeStorage(kind)?.getItem(key) ?? null; } catch { return null; }
 }
 function safeSetItem(kind, key, value) {
-  try { safeStorage(kind)?.setItem(key, value); return true; } catch { return false; }
+  try { const s = safeStorage(kind); if (!s) return false; s.setItem(key, value); return true; } catch { return false; }
 }
 function safeRemoveItem(kind, key) {
   try { safeStorage(kind)?.removeItem(key); } catch {}
@@ -634,16 +635,41 @@ function startFirstReads(base, token) {
 const buildSuffix = PAGE.build ? `?v=${encodeURIComponent(PAGE.build)}` : '';
 const wasmUrl = `app_bg.wasm${buildSuffix}`;
 const appUrl = new URL(`app.js${buildSuffix}`, import.meta.url).href;
+const warmPrefix = typeof PAGE.build === 'string' && PAGE.build ? `${WARM_CRASH_KEY}:${PAGE.build}:` : null;
 let warmState = { kind: 'idle' };
+let warmSentinelKey = null;
+function hasWarmSentinel(prefix) {
+  try {
+    const s = safeStorage('localStorage');
+    if (!s) return false;
+    for (let i = 0; i < s.length; i++) if (s.key(i)?.startsWith(prefix)) return true;
+  } catch {}
+  return false;
+}
+function clearWarmSentinel() {
+  if (!warmSentinelKey) return;
+  const key = warmSentinelKey;
+  warmSentinelKey = null;
+  window.removeEventListener('pagehide', clearWarmSentinel);
+  safeRemoveItem('localStorage', key);
+}
 function stopWarming() {
-  if (warmState.kind !== 'active') { warmState = { kind: 'stopped' }; return; }
-  for (const t of warmState.timers) clearInterval(t);
-  for (const w of warmState.workers) { w.onmessage = null; w.onerror = null; w.terminate(); }
+  if (warmState.kind === 'active') {
+    for (const t of warmState.timers) clearInterval(t);
+    for (const w of warmState.workers) { w.onmessage = null; w.onerror = null; w.terminate(); }
+  }
   warmState = { kind: 'stopped' };
+  clearWarmSentinel();
 }
 function startWarming(compiledPromise) {
   const cores = navigator.hardwareConcurrency ?? 2;
-  const enabled = !needsSlash && hasJspi && !!navigator.userAgentData && !(navigator.deviceMemory < 4) && cores >= 4;
+  const uad = navigator.userAgentData;
+  const headless = !!navigator.webdriver
+    || /HeadlessChrome/i.test(navigator.userAgent ?? '')
+    || (Array.isArray(uad?.brands) && uad.brands.some(b => /HeadlessChrome/i.test(b?.brand ?? '')));
+  const enabled = !needsSlash && hasJspi && !!uad && !headless && params.get('warm') !== '0'
+    && !(navigator.deviceMemory < 4) && cores >= 4
+    && (!warmPrefix || !hasWarmSentinel(warmPrefix));
   if (!enabled) return;
   const count = Math.min(3, Math.max(1, (cores >> 1) - 1));
   const warmerUrl = new URL(`warm.js${buildSuffix}`, import.meta.url);
@@ -657,6 +683,14 @@ function startWarming(compiledPromise) {
       stopWarming();
       return;
     }
+    if (warmPrefix) {
+      if (hasWarmSentinel(warmPrefix)) { stopWarming(); return; }
+      const key = warmPrefix + (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      if (safeSetItem('localStorage', key, '1')) {
+        warmSentinelKey = key;
+        window.addEventListener('pagehide', clearWarmSentinel, { once: true });
+      }
+    }
     const state = warmState;
     const run = (worker, lane, after = -1) => {
       if (warmState !== state) { worker.terminate(); return; }
@@ -665,7 +699,7 @@ function startWarming(compiledPromise) {
       const finish = () => {
         clearInterval(watch); state.timers.delete(watch);
         worker.onmessage = null; worker.onerror = null; worker.terminate(); state.workers.delete(worker);
-        if (warmState === state && state.workers.size === 0) warmState = { kind: 'stopped' };
+        if (warmState === state && state.workers.size === 0) { warmState = { kind: 'stopped' }; clearWarmSentinel(); }
       };
       const watch = setInterval(() => {
         if (warmState !== state) { clearInterval(watch); return; }
