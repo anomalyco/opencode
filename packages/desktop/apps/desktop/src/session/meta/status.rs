@@ -283,7 +283,12 @@ impl App {
             },
         };
         if !form {
-            let perm_sent = sent.get_or_insert_with(|| self.kernel.slots.get(&crate::permission::PERMISSION_SENT));
+            let perm_sent = sent.get_or_insert_with(|| {
+                self.kernel
+                    .slots
+                    .get(&crate::permission::PERMISSION_SENT)
+                    .for_server(self.checkout.active_untracked())
+            });
             if perm_sent.busy(id) || (self.auto_accepts(session) && !required) {
                 return None;
             }

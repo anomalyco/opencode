@@ -210,9 +210,11 @@ impl NotificationsHost for App {
 
     fn is_known_live_server(&self, server: &ServerKey) -> bool {
         let is_sidecar = same_peer_key(server, &ServerKey::sidecar());
+        if is_sidecar && crate::servers::local_server_disabled() {
+            return false;
+        }
         let listed = crate::servers::runtime::listed();
-        let known = (is_sidecar && !crate::servers::local_server_disabled())
-            || listed.iter().any(|s| same_peer_key(&s.key, server) && !s.signed_out);
+        let known = is_sidecar || listed.iter().any(|s| same_peer_key(&s.key, server) && !s.signed_out);
         known
             && !crate::servers::runtime::signed_out(server)
             && !listed.iter().any(|s| same_peer_key(&s.key, server) && s.signed_out)
@@ -280,13 +282,7 @@ impl NotificationsHost for App {
     }
 
     fn open_session_from_notification(&mut self, server: &ServerKey, session_id: &str, tx: &mut Tx) {
-        let listed = crate::servers::runtime::listed();
-        let known = same_peer_key(server, &ServerKey::sidecar())
-            || listed.iter().any(|s| same_peer_key(&s.key, server));
-        if !known
-            || crate::servers::runtime::signed_out(server)
-            || listed.iter().any(|s| same_peer_key(&s.key, server) && s.signed_out)
-        {
+        if !self.is_known_live_server(server) {
             return;
         }
         self.close_settings();
@@ -493,7 +489,11 @@ impl App {
         if self.requests.is_empty() {
             return false;
         }
-        let sent = self.kernel.slots.get(&crate::permission::PERMISSION_SENT);
+        let sent = self
+            .kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked());
         self.requests.iter().any(|(session, req_id)| {
             if session.as_str() != session_id {
                 return false;

@@ -195,30 +195,32 @@ pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> 
             return Outcome::Open;
         }
         let now = host.clock();
-        if now.is_finite() {
-            let stamp = now.to_string();
-            let read_at = clock_info(click, READ_AT);
-            let read_due = tries == 0
-                || read_at.is_none_or(|prev| now >= prev && now - prev >= READ_INTERVAL_SECS - CLOCK_EPS);
-            if read_due {
-                host.read_requests_on(&server, &session);
-                set_info(click, READ_AT, stamp.clone());
-            } else if read_at.is_some_and(|prev| now < prev) {
+        if !now.is_finite() {
+            return Outcome::Open;
+        }
+        let stamp = now.to_string();
+        let read_at = clock_info(click, READ_AT);
+        let tried_at = clock_info(click, TRIED_AT);
+        let read_back = read_at.is_some_and(|prev| now < prev);
+        let try_back = tried_at.is_some_and(|prev| now < prev);
+        if read_back || try_back {
+            if read_back {
                 set_info(click, READ_AT, stamp.clone());
             }
-            let tried_at = clock_info(click, TRIED_AT);
-            let try_due = tries == 0
-                || tried_at.is_none_or(|prev| now < prev || now - prev >= TRY_INTERVAL_SECS - CLOCK_EPS);
-            if try_due {
-                set_info(click, TRIED, (tries + 1).to_string());
+            if try_back {
                 set_info(click, TRIED_AT, stamp);
             }
-        } else {
-            click.info.retain(|(k, _)| k != TRIED_AT && k != READ_AT);
-            if tries % 5 == 0 {
-                host.read_requests_on(&server, &session);
-            }
+            return Outcome::Wait;
+        }
+        let read_due = tries == 0 || read_at.is_none_or(|prev| now - prev >= READ_INTERVAL_SECS - CLOCK_EPS);
+        if read_due {
+            host.read_requests_on(&server, &session);
+            set_info(click, READ_AT, stamp.clone());
+        }
+        let try_due = tries == 0 || tried_at.is_none_or(|prev| now - prev >= TRY_INTERVAL_SECS - CLOCK_EPS);
+        if try_due {
             set_info(click, TRIED, (tries + 1).to_string());
+            set_info(click, TRIED_AT, stamp);
         }
         return Outcome::Wait;
     }

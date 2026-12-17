@@ -576,11 +576,7 @@ impl App {
                     .slots
                     .get_mut(&crate::question::QUESTION)
                     .forget(rid);
-                self.kernel
-                    .slots
-                    .get_mut(&crate::permission::PERMISSION_SENT)
-                    .0
-                    .remove(rid);
+                self.remove_permission_sent(rid);
                 false
             }
             _ => false,

@@ -298,7 +298,11 @@ fn collect_server<'a>(
     let mut requests_by_id: FxHashMap<&str, (bool, bool)> = FxHashMap::default();
     let mut family_attention_ids: FxHashSet<&str> = FxHashSet::default();
     if !snap.requests.is_empty() {
-        let sent = s.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+        let sent = s
+            .kernel
+            .slots
+            .untracked(&crate::permission::PERMISSION_SENT)
+            .for_server(snap.server);
         for (session, req_id) in snap.requests {
             let (form, required) = match snap.pending.iter().find(|p| p.id() == req_id) {
                 Some(Pending::Form { .. }) => (true, false),
