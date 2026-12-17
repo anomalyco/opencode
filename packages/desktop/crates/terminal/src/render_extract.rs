@@ -11,12 +11,14 @@ use crate::ffi::{
     GHOSTTY_MODE_ANY_MOUSE, GHOSTTY_MODE_BRACKETED_PASTE, GHOSTTY_MODE_FOCUS_EVENT,
     GHOSTTY_MODE_SGR_PIXELS_MOUSE, GhosttyRenderStateColors,
 };
+use crate::ghostty::HyperlinkRead;
 use crate::ghostty::render::{RowView, StyleColor};
 use crate::grapheme::Grapheme;
 use crate::theme::Rgb;
 use crate::types::{
-    BgSpan, CellFlags, CursorShape, CursorSnapshot, RenderedCell, ScrollbarSnapshot, TerminalRow,
-    TerminalSnapshot, UnderlineKind,
+    BgSpan, CellFlags, CursorShape, CursorSnapshot, GridPoint, HyperlinkSpan, HyperlinkView,
+    MAX_HYPERLINK_BYTES, MAX_HYPERLINK_SPANS, MAX_HYPERLINK_URIS, RenderedCell, ScrollbarSnapshot,
+    TerminalRow, TerminalSnapshot, UnderlineKind,
 };
 
 /// Off-screen extracted rows cached while actively scrolled into history (4-10 viewports; trimmed on idle).
@@ -43,6 +45,7 @@ struct ExtractedMeta {
     content_hash: u64,
     wrapped: bool,
     ascii_1to1: bool,
+    has_hyperlinks: bool,
 }
 
 /// O(1) lookup of a row with `id` in the previous viewport slice: probes `row_idx` in place,
@@ -151,6 +154,7 @@ impl VtCore {
                             && e.content_hash == extracted.content_hash
                             && e.wrapped == extracted.wrapped
                             && e.ascii_1to1 == extracted.ascii_1to1
+                            && e.has_hyperlinks == extracted.has_hyperlinks
                             && e.cells.as_ref() == self.cells_scratch.as_slice()
                             && e.bg_spans.as_ref() == self.bg_scratch.as_slice()
                             && e.text.as_ref() == self.text_scratch.as_str()
@@ -162,6 +166,7 @@ impl VtCore {
                             content_hash: extracted.content_hash,
                             wrapped: extracted.wrapped,
                             ascii_1to1: extracted.ascii_1to1,
+                            has_hyperlinks: extracted.has_hyperlinks,
                             cells: Box::from(self.cells_scratch.as_slice()),
                             bg_spans: Box::from(self.bg_scratch.as_slice()),
                             text: Box::from(self.text_scratch.as_str()),
@@ -274,6 +279,7 @@ impl VtCore {
                 })
                 .collect()
         };
+        let hyperlinks = self.extract_hyperlinks(&screen_rows, meta.rows);
         let cursor_color = if meta.colors.cursor_has_value {
             Rgb::from_ffi(meta.colors.cursor)
         } else {
@@ -316,8 +322,106 @@ impl VtCore {
             bell_count: self.cb().bell_count,
             find,
             marks,
+            hyperlinks,
             written: self.written,
         })
+    }
+
+    /// Collects deduplicated, run-length-merged OSC 8 hyperlinks across the current viewport.
+    ///
+    /// Returns `None` with zero allocations or FFI calls when no visible row contains a hyperlink.
+    fn extract_hyperlinks(
+        &self,
+        screen_rows: &[Arc<TerminalRow>],
+        rows: u16,
+    ) -> Option<Arc<HyperlinkView>> {
+        if !screen_rows.iter().any(|r| r.has_hyperlinks) {
+            return None;
+        }
+        let mut uris: Vec<Arc<str>> = Vec::new();
+        let mut uri_index: rune_core::HashMap<Arc<str>, u32> = rune_core::HashMap::default();
+        let mut spans: Vec<HyperlinkSpan> = Vec::new();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut total_bytes = 0usize;
+        let mut truncated = false;
+
+        'rows: for (row_idx, row) in screen_rows.iter().enumerate() {
+            if !row.has_hyperlinks {
+                continue;
+            }
+            let Ok(row_u16) = u16::try_from(row_idx) else {
+                truncated = true;
+                break;
+            };
+            if row_u16 >= rows {
+                truncated = true;
+                break;
+            }
+            for (col_idx, cell) in row.cells.iter().enumerate() {
+                if !cell.flags.contains(CellFlags::HYPERLINK) {
+                    continue;
+                }
+                let Ok(col_u16) = u16::try_from(col_idx) else {
+                    truncated = true;
+                    break;
+                };
+                let uri = match self
+                    .term
+                    .grid_ref(GridPoint::Viewport { col: col_u16, row: row_u16 })
+                    .map_or(HyperlinkRead::None, |r| r.hyperlink_uri_into(&mut buf))
+                {
+                    HyperlinkRead::None => continue,
+                    HyperlinkRead::TooLong => {
+                        truncated = true;
+                        continue;
+                    }
+                    HyperlinkRead::Uri(u) => u,
+                };
+                if let Some(last) = spans.last_mut()
+                    && last.row == row_u16
+                    && last.end.checked_add(1) == Some(col_u16)
+                    && &*uris[last.uri as usize] == uri
+                {
+                    last.end = col_u16;
+                    continue;
+                }
+                if spans.len() >= MAX_HYPERLINK_SPANS {
+                    truncated = true;
+                    break 'rows;
+                }
+                let uri_id = if let Some(&id) = uri_index.get(uri) {
+                    id
+                } else {
+                    let Some(next_bytes) = total_bytes.checked_add(uri.len()) else {
+                        truncated = true;
+                        continue;
+                    };
+                    if uris.len() >= MAX_HYPERLINK_URIS || next_bytes > MAX_HYPERLINK_BYTES {
+                        truncated = true;
+                        continue;
+                    }
+                    let Ok(id) = u32::try_from(uris.len()) else {
+                        truncated = true;
+                        continue;
+                    };
+                    let arc: Arc<str> = Arc::from(uri);
+                    uri_index.insert(Arc::clone(&arc), id);
+                    uris.push(arc);
+                    total_bytes = next_bytes;
+                    id
+                };
+                spans.push(HyperlinkSpan { row: row_u16, start: col_u16, end: col_u16, uri: uri_id });
+            }
+        }
+
+        if spans.is_empty() && !truncated {
+            return None;
+        }
+        Some(Arc::new(HyperlinkView {
+            uris: uris.into_boxed_slice(),
+            spans: spans.into_boxed_slice(),
+            truncated,
+        }))
     }
 }
 
@@ -377,6 +481,7 @@ fn extract_row(
     let mut used_cells = 0usize;
     let mut used_text_len = 0usize;
     let mut ascii_1to1 = true;
+    let mut has_hyperlinks = false;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mix = |h: &mut u64, v: u64| {
         *h = (*h ^ v).wrapping_mul(0x0100_0000_01b3);
@@ -402,6 +507,7 @@ fn extract_row(
         }
         if summary.has_hyperlink {
             flags.0 |= CellFlags::HYPERLINK.0;
+            has_hyperlinks = true;
         }
 
         if summary.has_styling {
@@ -551,6 +657,7 @@ fn extract_row(
         content_hash: hash,
         wrapped: header.wrapped,
         ascii_1to1,
+        has_hyperlinks,
     }
 }
 

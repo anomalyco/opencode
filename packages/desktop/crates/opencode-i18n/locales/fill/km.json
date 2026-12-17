@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "ពុម្ពអក្សរកូដ និងស្ថានីយ។ វាត្រូវបានបង្កើតឡើងនៅលើ Iosevka។",
   "settings.appearance.theme.clear": "សម្អាតតម្រង",
   "settings.appearance.theme.search": "ស្វែងរកស្បែក",
-  "settings.experimental.row.modelPresets.description": "ប្តូរម៉ូដែល កម្រិតខិតខំ និងល្បឿនពីម៉ឺនុយចំណូលចិត្តតែមួយ ដែលដាក់ជាក្រុមតាមអ្នកផ្តល់សេវាដែលអ្នកបង់ប្រាក់",
-  "settings.experimental.row.modelPresets.title": "ម៉ូដែលចំណូលចិត្ត",
   "settings.experimental.row.modelRoles.description": "កំណត់ម៉ូដែលជាក់លាក់សម្រាប់ភ្នាក់ងាររង និងកិច្ចការផ្ទៃខាងក្រោយនៅលើទំព័រតួនាទីដាច់ដោយឡែក",
   "settings.experimental.row.modelRoles.title": "តួនាទីម៉ូដែល",
   "settings.experimental.row.newCodeModeTimeline.description": "បង្ហាញស្គ្រីប Code Mode ជាជួរដេកបន្ទាត់ពេលវេលាដើម នៅពេលបើកបន្ទាត់ពេលវេលាថ្មី",

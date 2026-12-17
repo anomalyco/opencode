@@ -356,6 +356,13 @@ impl OwnedTerminal {
     }
 }
 
+/// Result of reading a cell's OSC 8 hyperlink URI into a caller-owned scratch buffer.
+pub(crate) enum HyperlinkRead<'a> {
+    None,
+    TooLong,
+    Uri(&'a str),
+}
+
 /// Untracked `GhosttyGridRef` borrowed from a specific [`OwnedTerminal`]. Carrying `term` prevents
 /// mutating the terminal while live and prevents passing a ref obtained from one terminal into
 /// another.
@@ -396,6 +403,30 @@ impl GridRef<'_> {
         }
         buf.truncate(len);
         String::from_utf8(buf).ok()
+    }
+
+    pub(crate) fn hyperlink_uri_into<'a>(&self, buf: &'a mut Vec<u8>) -> HyperlinkRead<'a> {
+        if buf.len() < 512 {
+            buf.resize(512, 0);
+        }
+        let (rc, mut len) = self.read_hyperlink_into(buf);
+        if rc == GHOSTTY_OUT_OF_SPACE && len > buf.len() {
+            if len > crate::types::MAX_HYPERLINK_URI_BYTES {
+                return HyperlinkRead::TooLong;
+            }
+            buf.resize(len, 0);
+            let (rc2, len2) = self.read_hyperlink_into(buf);
+            if rc2 != GHOSTTY_SUCCESS || len2 == 0 || len2 > buf.len() {
+                return HyperlinkRead::None;
+            }
+            len = len2;
+        } else if rc != GHOSTTY_SUCCESS || len == 0 || len > buf.len() {
+            return HyperlinkRead::None;
+        }
+        match std::str::from_utf8(&buf[..len]) {
+            Ok(s) => HyperlinkRead::Uri(s),
+            Err(_) => HyperlinkRead::None,
+        }
     }
 
     fn read_hyperlink_into(&self, dst: &mut [u8]) -> (GhosttyResult, usize) {

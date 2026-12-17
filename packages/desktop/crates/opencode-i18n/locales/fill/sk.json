@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Písmo na kód a terminál založené na písme Iosevka.",
   "settings.appearance.theme.clear": "Zrušiť filter",
   "settings.appearance.theme.search": "Hľadať motívy",
-  "settings.experimental.row.modelPresets.description": "Meňte model, mieru úsilia a rýchlosť v jednej ponuke obľúbených predvolieb zoradených do skupín podľa toho, komu platíte",
-  "settings.experimental.row.modelPresets.title": "Obľúbené predvoľby modelov",
   "settings.experimental.row.modelRoles.description": "Na samostatnej stránke Roly priraďte konkrétne modely podagentom a úlohám na pozadí",
   "settings.experimental.row.modelRoles.title": "Roly modelov",
   "settings.experimental.row.newCodeModeTimeline.description": "Keď je zapnutá nová časová os, zobrazujte kroky skriptov režimu kódu priamo ako samostatné položky na časovej osi",

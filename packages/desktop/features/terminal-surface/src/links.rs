@@ -518,7 +518,17 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
             .get(usize::from(row))
             .and_then(|r| r.cells.get(usize::from(col)))
             .is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK));
-        let osc8 = linked.then(|| t.session.hyperlink_at(col, row)).flatten();
+        let osc8 = linked
+            .then(|| {
+                snap.hyperlink_at(col, row).map(str::to_owned).or_else(|| {
+                    snap.hyperlinks
+                        .as_ref()
+                        .is_some_and(|h| h.truncated)
+                        .then(|| t.session.hyperlink_at(col, row))
+                        .flatten()
+                })
+            })
+            .flatten();
         let osc8_visible = osc8.as_ref().map(|_| {
             let Some(row_data) = snap.screen_rows.get(usize::from(row)) else {
                 return String::new();

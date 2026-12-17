@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Koodi- ja terminalifont. Loodud Iosevka põhjal.",
   "settings.appearance.theme.clear": "Tühjenda filter",
   "settings.appearance.theme.search": "Otsi teemasid",
-  "settings.experimental.row.modelPresets.description": "Vaheta mudelit, pingutust ja kiirust ühest lemmikute menüüst, rühmitatuna selle järgi, kellele maksad",
-  "settings.experimental.row.modelPresets.title": "Lemmikmudelid",
   "settings.experimental.row.modelRoles.description": "Määra alamagentidele ja taustaülesannetele kindlad mudelid eraldi lehel „Rollid”",
   "settings.experimental.row.modelRoles.title": "Mudelite rollid",
   "settings.experimental.row.newCodeModeTimeline.description": "Kuva koodirežiimi skriptid otse loomulike ajajoone ridadena, kui „Uus ajajoon” on lubatud",

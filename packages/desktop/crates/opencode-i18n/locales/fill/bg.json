@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Шрифтът за код и терминал. Изграден е върху Iosevka.",
   "settings.appearance.theme.clear": "Изчистване на филтъра",
   "settings.appearance.theme.search": "Търсене на теми",
-  "settings.experimental.row.modelPresets.description": "Превключване на модел, усилие и скорост от едно меню с любими, групирани според това на кого плащате",
-  "settings.experimental.row.modelPresets.title": "Любими модели",
   "settings.experimental.row.modelRoles.description": "Задаване на конкретни модели за подагенти и фонови задачи в отделна страница „Роли“",
   "settings.experimental.row.modelRoles.title": "Роли на моделите",
   "settings.experimental.row.newCodeModeTimeline.description": "Разгъване на скриптовете от режим на код във вградени редове в хронологията, когато „Нова хронология“ е включена",

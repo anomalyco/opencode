@@ -1062,8 +1062,6 @@
   "settings.about.notices.openMono": "A kód és a terminál betűtípusa. Az Iosevka alapjaira épül.",
   "settings.appearance.theme.clear": "Szűrő törlése",
   "settings.appearance.theme.search": "Témák keresése",
-  "settings.experimental.row.modelPresets.description": "Modell, erőfeszítés és sebesség váltása egyetlen kedvencek menüből, aszerint csoportosítva, kinek fizetsz",
-  "settings.experimental.row.modelPresets.title": "Kedvenc modellek",
   "settings.experimental.row.modelRoles.description": "Adott modellek hozzárendelése alügynökökhöz és háttérfeladatokhoz egy külön Szerepkörök oldalon",
   "settings.experimental.row.modelRoles.title": "Modellszerepkörök",
   "settings.experimental.row.newCodeModeTimeline.description": "A Kód mód szkriptjeinek kibontása natív idővonalsorokká, ha az Új idővonal engedélyezve van",

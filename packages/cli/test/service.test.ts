@@ -8,6 +8,7 @@ import { Clock, Deferred, Duration, Effect, FileSystem, Queue, Schedule, Schema 
 import { NetAddress } from "effect/net"
 import { TestClock } from "effect/testing"
 import fs from "node:fs/promises"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -251,7 +252,7 @@ test("saved service environment cannot move the registration's state directory",
   }
 })
 
-test.skipIf(process.platform === "win32" || !Bun.which("lsof"))("port owner names the listening process", async () => {
+test.skipIf(process.platform !== "win32" && !Bun.which("lsof"))("port owner names the listening process", async () => {
   using listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   using wildcard = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => new Response() })
   const describe = (port: number | undefined, hostname?: string) =>
@@ -281,7 +282,54 @@ test.skipIf(process.platform === "win32")("port owner gives up on a lookup that 
   }
 })
 
-test.skipIf(process.platform === "win32")("port owner is unknown for a free port", async () => {
+// Windows refuses a bind inside one of its excluded port ranges with EACCES. It often excludes these HTTP.sys ports.
+const reservedPort =
+  process.platform === "win32"
+    ? (
+        await Promise.all(
+          [5357, 5985, 47001].map(
+            (port) =>
+              new Promise<number | undefined>((resolve) => {
+                const server = net.createServer()
+                server.once("error", (error: NodeJS.ErrnoException) =>
+                  resolve(error.code === "EACCES" ? port : undefined),
+                )
+                server.listen(port, "127.0.0.1", () => server.close(() => resolve(undefined)))
+              }),
+          ),
+        )
+      ).find((port) => port !== undefined)
+    : undefined
+
+test.skipIf(reservedPort === undefined)("port owner names the range Windows reserves a port in", async () => {
+  const port = reservedPort ?? 0
+  const run = <A>(effect: Effect.Effect<A, never, AppProcess.Service>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(LayerNode.compile(AppProcess.node))))
+  const range = await run(PortOwner.reserved(port, "127.0.0.1"))
+  expect(range).toBeDefined()
+  const [start, end = start] = (range ?? "").split("-").map(Number)
+  expect(start).toBeLessThanOrEqual(port)
+  expect(end).toBeGreaterThanOrEqual(port)
+  using listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
+  expect(await run(PortOwner.reserved(listener.port ?? 0, "127.0.0.1"))).toBeUndefined()
+})
+
+test.skipIf(process.platform !== "win32")("port owner remedy names the OpenCode process to end on Windows", () => {
+  expect(PortOwner.remedy("PID 20788 (opencode-cli.exe)")).toContain("taskkill /PID 20788 /F")
+  expect(PortOwner.remedy("PID 20788 (opencode-cli.exe)")).toStartWith("It is likely an OpenCode process")
+  expect(PortOwner.remedy("PID 20788 (bun.exe)")).toStartWith("If it is an OpenCode process")
+  expect(PortOwner.remedy("PID 20788 (bun.exe)")).toContain("taskkill /PID 20788 /F")
+  expect(PortOwner.remedy("PID 20788")).toStartWith("If it is an OpenCode process")
+  expect(PortOwner.remedy("PID 20788")).toContain("taskkill /PID 20788 /F")
+  expect(PortOwner.remedy(undefined)).toContain("opencode-cli.exe or bun.exe in Task Manager")
+  expect(PortOwner.remedy("PID 4 (System)")).toBe(
+    "Configure another port with `opencode service set port <port>` and start the service again.",
+  )
+  for (const owner of [undefined, "PID 20788", "PID 20788 (opencode-cli.exe)", "PID 20788 (bun.exe)"])
+    expect(PortOwner.remedy(owner)).toContain("opencode service set port <port>")
+})
+
+test("port owner is unknown for a free port", async () => {
   const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   const port = free.port ?? 0
   free.stop(true)

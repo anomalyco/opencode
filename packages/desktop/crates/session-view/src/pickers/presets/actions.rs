@@ -1,4 +1,4 @@
-//! Mutating actions for the experimental model preset menu
+//! Mutating actions for the model preset menu
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
 use rune::Tx;

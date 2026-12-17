@@ -1062,8 +1062,6 @@
   "settings.about.notices.openMono": "Kodo ir terminalo šriftas. Sukurtas Iosevka pagrindu.",
   "settings.appearance.theme.clear": "Išvalyti filtrą",
   "settings.appearance.theme.search": "Ieškoti temų",
-  "settings.experimental.row.modelPresets.description": "Perjungti modelį, pastangų lygį ir greitį viename mėgstamiausiųjų meniu, sugrupuotame pagal tai, kam mokate",
-  "settings.experimental.row.modelPresets.title": "Mėgstamiausi modeliai",
   "settings.experimental.row.modelRoles.description": "Priskirti konkrečius modelius subagentams ir foninėms užduotims atskirame puslapyje „Vaidmenys“",
   "settings.experimental.row.modelRoles.title": "Modelių vaidmenys",
   "settings.experimental.row.newCodeModeTimeline.description": "Išskleisti kodo režimo scenarijus į savąsias laiko juostos eilutes, kai įjungta „Nauja laiko juosta“",

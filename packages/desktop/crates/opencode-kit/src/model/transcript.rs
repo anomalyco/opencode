@@ -592,7 +592,7 @@ impl Transcript {
                 self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
                 if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
-                let pushed_idle = ending && self.apply_idle(d);
+                let pushed_idle = ending && self.apply_idle(d, ty == "session.execution.failed");
                 let mut low = pushed_idle.then_some(before);
                 if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
                     if ending { a.shrink_settled(); }

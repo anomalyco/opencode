@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "კოდისა და ტერმინალის შრიფტი. აგებულია Iosevka-ზე.",
   "settings.appearance.theme.clear": "ფილტრის გასუფთავება",
   "settings.appearance.theme.search": "თემების ძებნა",
-  "settings.experimental.row.modelPresets.description": "გადართეთ მოდელი, ძალისხმევა და სიჩქარე ფავორიტების ერთი მენიუდან, დაჯგუფებული იმის მიხედვით, ვის უხდით",
-  "settings.experimental.row.modelPresets.title": "ფავორიტი მოდელები",
   "settings.experimental.row.modelRoles.description": "მიანიჭეთ კონკრეტული მოდელები ქვეაგენტებსა და ფონურ დავალებებს როლების ცალკე გვერდზე",
   "settings.experimental.row.modelRoles.title": "მოდელის როლები",
   "settings.experimental.row.newCodeModeTimeline.description": "გაშალეთ Code Mode სკრიპტები დროის ხაზის ჩაშენებულ რიგებად, როცა ახალი დროის ხაზი ჩართულია",

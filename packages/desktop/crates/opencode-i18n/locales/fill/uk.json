@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Шрифт для коду та термінала. Створений на основі Iosevka.",
   "settings.appearance.theme.clear": "Очистити фільтр",
   "settings.appearance.theme.search": "Пошук тем",
-  "settings.experimental.row.modelPresets.description": "Перемикайте модель, рівень зусиль і швидкість з одного меню обраних, згрупованих за тим, кому ви платите",
-  "settings.experimental.row.modelPresets.title": "Обрані моделі",
   "settings.experimental.row.modelRoles.description": "Призначайте конкретні моделі субагентам і фоновим завданням на окремій сторінці «Ролі»",
   "settings.experimental.row.modelRoles.title": "Ролі моделей",
   "settings.experimental.row.newCodeModeTimeline.description": "Розгортає скрипти режиму коду в нативні рядки хронології, коли ввімкнено опцію «Нова хронологія»",

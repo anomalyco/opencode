@@ -1,4 +1,4 @@
-//! Experimental model preset menu with speeds and offers (`packages/app/src/providers/models/presets.ts`,
+//! Model preset menu with speeds and offers (`packages/app/src/providers/models/presets.ts`,
 //! `speed.ts`, `preset-store.ts`, `preset-menu.tsx`, `opencode#69456`).
 
 pub mod actions;
@@ -502,21 +502,30 @@ pub fn format_factor(factor: f64) -> String {
     }
 }
 
-/// Formats an offer pill label (`offerLabel` in `preset-menu.tsx`).
-pub fn offer_label(offer: &Offer) -> String {
-    let date = offer.until.as_deref().and_then(format_until_date);
-    let percent = (offer.off * 100.0).round() as i64;
+/// The short offer stays beside the provider in the model list.
+pub(super) fn short_offer_label(offer: &Offer) -> String {
     if offer.free {
-        match date {
-            Some(date) => opencode_i18n::t!("model.presets.offer.freeUntil", date = date),
-            None => opencode_i18n::t!("model.presets.offer.free").to_owned(),
-        }
+        opencode_i18n::t!("model.presets.offer.free").to_owned()
     } else {
-        match date {
-            Some(date) => opencode_i18n::t!("model.presets.offer.offUntil", percent = percent, date = date),
-            None => opencode_i18n::t!("model.presets.offer.off", percent = percent),
-        }
+        let percent = (offer.off * 100.0).round() as i64;
+        opencode_i18n::t!("model.presets.offer.off", percent = percent)
     }
+}
+
+/// Keep the end date available on hover without repeating permanent offers.
+pub(super) fn dated_offer_label(offer: &Offer) -> Option<String> {
+    let date = format_until_date(offer.until.as_deref()?)?;
+    Some(if offer.free {
+        opencode_i18n::t!("model.presets.offer.freeUntil", date = date)
+    } else {
+        let percent = (offer.off * 100.0).round() as i64;
+        opencode_i18n::t!("model.presets.offer.offUntil", percent = percent, date = date)
+    })
+}
+
+/// The speed menu has room for the full price and date.
+pub fn offer_label(offer: &Offer) -> String {
+    dated_offer_label(offer).unwrap_or_else(|| short_offer_label(offer))
 }
 
 fn format_until_date(until: &str) -> Option<String> {

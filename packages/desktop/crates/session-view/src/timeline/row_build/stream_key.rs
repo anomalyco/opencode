@@ -9,7 +9,7 @@ use std::rc::Rc;
 use opencode_kit::model::{Message, TextAppendProof, Transcript};
 use rune_kit::markdown::StreamSourceKey;
 
-use super::super::row_height::{TextScan, reply_facts, text_scan, text_scan_prefix};
+use super::super::row_height::{TextScan, text_scan, text_scan_prefix, thought_facts};
 use crate::TimelineHost;
 use crate::style::ThoughtStreamMeta;
 
@@ -120,7 +120,8 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
         proof,
     );
     let facts = (streaming && paced_allowed)
-        .then(|| reply_facts(shown_body, stream_key.map(|k| k.epoch)));
+        .then(|| thought_facts(shown_body, stream_key.map(|k| k.epoch)));
+    let (release_floor, trim) = facts.map_or((false, None), |f| (f.release_floor, Some(f.trim)));
     (
         scan,
         ThoughtStreamMeta {
@@ -128,8 +129,8 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
             hints: Some(scan.markdown_hints()),
             paced,
             reveal,
-            release_floor: facts.as_ref().is_some_and(|f| f.release_floor),
-            trim: facts.map_or(0.0, |f| f.trim),
+            release_floor,
+            trim,
         },
     )
 }

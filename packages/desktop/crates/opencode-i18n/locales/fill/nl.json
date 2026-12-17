@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Het code- en terminallettertype. Het is gebaseerd op Iosevka.",
   "settings.appearance.theme.clear": "Filter wissen",
   "settings.appearance.theme.search": "Thema's zoeken",
-  "settings.experimental.row.modelPresets.description": "Wissel tussen model, inspanningsniveau en snelheid via één menu met favorieten, gegroepeerd op aanbieder",
-  "settings.experimental.row.modelPresets.title": "Modelfavorieten",
   "settings.experimental.row.modelRoles.description": "Wijs specifieke modellen toe aan subagents en achtergrondtaken op een speciale pagina voor rollen",
   "settings.experimental.row.modelRoles.title": "Modelrollen",
   "settings.experimental.row.newCodeModeTimeline.description": "Zet Code Mode-scripts om in native tijdlijnrijen wanneer de nieuwe tijdlijn is ingeschakeld",

@@ -408,7 +408,7 @@ pub(super) fn memo_thought_row(
                         meta.paced,
                         meta.reveal.to_bits(),
                         meta.release_floor,
-                        meta.trim.to_bits(),
+                        meta.trim.map(f32::to_bits),
                         took_ms,
                         started,
                     )
@@ -427,7 +427,7 @@ pub(super) fn memo_thought_row(
     };
     let row_streaming = live && paced_allowed && streaming_meta.is_some();
     let release_floor = streaming_meta.is_some_and(|m| m.release_floor);
-    let adaptive = streaming_meta.is_some_and(|m| m.trim > 0.0) && !release_floor;
+    let adaptive = streaming_meta.is_some_and(|m| m.trim.is_some_and(|t| t > 0.0)) && !release_floor;
     let room = if row_streaming { (hooks.stream_room)() } else { 0.0 };
     let copied = (open || shutting).then(|| (hooks.copied)());
     let ver_hash = hash::hash_thought_ver(hash::ThoughtVerInputs {

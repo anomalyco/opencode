@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Skriftin til kotu og endastøð. Hon er grundað á Iosevka.",
   "settings.appearance.theme.clear": "Nullstilla síu",
   "settings.appearance.theme.search": "Leita eftir sniðevnum",
-  "settings.experimental.row.modelPresets.description": "Skift fyrimynd, arbeiðsorku og ferð í einum vali við yndisfyrimyndum, bólkaðum eftir veitaranum, tú rindar",
-  "settings.experimental.row.modelPresets.title": "Yndisfyrimyndir",
   "settings.experimental.row.modelRoles.description": "Vel ávísar fyrimyndir til undiragentar og bakgrundsuppgávur á síðuni „Leiklutir“",
   "settings.experimental.row.modelRoles.title": "Leiklutir hjá fyrimyndum",
   "settings.experimental.row.newCodeModeTimeline.description": "Vís skript í kotuhami sum vanligar reglur á tíðarlinjuni, tá ið „Nýggj tíðarlinja“ er virkin",

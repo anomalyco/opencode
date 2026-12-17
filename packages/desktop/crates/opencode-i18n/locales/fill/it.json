@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Il font per codice e terminale. È basato su Iosevka.",
   "settings.appearance.theme.clear": "Cancella filtro",
   "settings.appearance.theme.search": "Cerca temi",
-  "settings.experimental.row.modelPresets.description": "Cambia modello, livello di ragionamento e velocità da un unico menu di preferiti, raggruppati in base al fornitore a cui paghi",
-  "settings.experimental.row.modelPresets.title": "Modelli preferiti",
   "settings.experimental.row.modelRoles.description": "Assegna modelli specifici agli agenti secondari e alle attività in background in una pagina dedicata ai ruoli",
   "settings.experimental.row.modelRoles.title": "Ruoli dei modelli",
   "settings.experimental.row.newCodeModeTimeline.description": "Visualizza gli script di Code Mode come righe native nella cronologia quando è attiva la nuova cronologia",

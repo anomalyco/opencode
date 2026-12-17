@@ -74,7 +74,7 @@ fn catalog() -> (Value, Value) {
         model("deepseek-v3-free", "opencode", "DeepSeek V3 Free", "deepseek", 0.0, THREE),
         model("big-pickle", "opencode", "Big Pickle", "pickle", 0.0, NONE),
         model("flint-1.1-free", "opencode", "Flint 1.1 Free", "flint", 0.0, NONE),
-        model("nimbus-3-free", "opencode", "Nimbus 3 Free", "nimbus", 0.0, NONE),
+        model("nimbus-3-free", "opencode", "Nimbus 3 (Free)", "nimbus", 0.0, NONE),
         model("quartz-mini-free", "opencode", "Quartz Mini Free", "quartz", 0.0, NONE),
         model("ember-2-free", "opencode", "Ember 2 Free", "ember", 0.0, NONE),
         model("tundra-free", "opencode", "Tundra Free", "tundra", 0.0, NONE),
@@ -98,7 +98,7 @@ fn catalog() -> (Value, Value) {
         { "id": "console-deepseek", "name": "Anomaly / DeepSeek", "integrationID": "opencode" },
         { "id": "console-fireworks-ai", "name": "Anomaly / Fireworks AI", "integrationID": "opencode" },
         { "id": "console-google", "name": "Anomaly / Google", "integrationID": "opencode" },
-        { "id": "console-manhattan-glm", "name": "Anomaly / Manhattan GLM-4.5", "integrationID": "opencode" },
+        { "id": "console-manhattan-glm", "name": "Anomaly / Manhattan GLM-4.5 Dedicated Capacity", "integrationID": "opencode" },
         { "id": "console-z-ai", "name": "Anomaly / Z.AI", "integrationID": "opencode" },
     ]);
     (models, providers)
@@ -110,7 +110,6 @@ fn preset(provider: &str, id: &str, variant: &str) -> Preset {
 
 fn seed(s: &mut App) {
     s.finish_stream();
-    s.settings.model_presets = Some(true);
     let (models, providers) = catalog();
     let pk = &mut s.composer_ext.pickers;
     pk.load_live(&models, &json!([{ "id": "build" }]));
@@ -118,6 +117,13 @@ fn seed(s: &mut App) {
     pk.prefs = Default::default();
     pk.presets_store = Default::default();
     let variant = *s.fixture_run.variant;
+    // Same model, different saved efforts. Leave Air and Turbo unset, as on first use.
+    if variant != 2 {
+        pk.prefs.set_variant("opencode:glm-4.5", "high");
+        pk.prefs.set_variant("console-fireworks-ai:glm-4p5", "low");
+        pk.prefs.set_variant("console-manhattan-glm:glm-4.5", "max");
+        pk.prefs.set_variant("console-z-ai:glm-4.5", "high");
+    }
     let haiku = preset("claude-agent", "haiku", "high");
     let console_opus = preset("opencode", "claude-opus-4-1", "high");
     let favorites: Vec<Preset> = match variant {

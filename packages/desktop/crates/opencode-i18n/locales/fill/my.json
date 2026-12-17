@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "ကုဒ်နှင့် တာမီနယ်ဖောင့်ဖြစ်ပြီး Iosevka အပေါ် အခြေခံတည်ဆောက်ထားပါသည်။",
   "settings.appearance.theme.clear": "စစ်ထုတ်မှု ရှင်းရန်",
   "settings.appearance.theme.search": "အပြင်အဆင်များ ရှာဖွေရန်",
-  "settings.experimental.row.modelPresets.description": "ငွေပေးချေသည့် ဝန်ဆောင်မှုအလိုက် စုစည်းထားသော အကြိုက်ဆုံးမီနူးတစ်ခုတည်းမှ မော်ဒယ်၊ အားထုတ်မှုနှင့် အမြန်နှုန်းတို့ကို ပြောင်းလဲပါ",
-  "settings.experimental.row.modelPresets.title": "အကြိုက်ဆုံး မော်ဒယ်များ",
   "settings.experimental.row.modelRoles.description": "သီးသန့် အခန်းကဏ္ဍများ စာမျက်နှာတွင် အေးဂျင့်ခွဲများနှင့် နောက်ခံလုပ်ငန်းများအတွက် သတ်မှတ်မော်ဒယ်များ ခွဲဝေသတ်မှတ်ပါ",
   "settings.experimental.row.modelRoles.title": "မော်ဒယ် အခန်းကဏ္ဍများ",
   "settings.experimental.row.newCodeModeTimeline.description": "အချိန်ဇယားအသစ်ကို ဖွင့်ထားသည့်အခါ Code Mode စကရစ်များကို မူရင်းအချိန်ဇယား အတန်းများအဖြစ် ပြသပါ",

@@ -54,6 +54,8 @@ export interface Interface {
     sessionID: SessionSchema.ID,
     wake?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
   ) => Effect.Effect<void>
+  /** Rechecks every held subagent report after blocking inbox work is cancelled. */
+  readonly recheckSubagentReports?: () => Effect.Effect<void>
   /** Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart. */
   readonly restoreHeldSubagent?: (sessionID: SessionSchema.ID, afterSeq?: number) => Effect.Effect<void>
   /** Stops a cancelled idle held subagent's tree and optionally delivers its cancelled report. */
@@ -289,6 +291,7 @@ export const layer = Layer.effect(
               : Effect.logWarning("Failed to recheck held subagent", { sessionID, cause }).pipe(Effect.asVoid),
           ),
         ),
+      recheckSubagentReports: () => subagentReport.recheckAll(),
       restoreHeldSubagent: (sessionID, afterSeq) => subagentReport.restoreHeld(sessionID, afterSeq),
       cancelIdleSubagent: (sessionID, stop, options) =>
         subagentReport.cancelIdle(sessionID, stop, options.report).pipe(

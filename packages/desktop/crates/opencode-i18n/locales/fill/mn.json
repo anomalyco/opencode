@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Код болон терминалын фонт. Iosevka дээр суурилан бүтээгдсэн.",
   "settings.appearance.theme.clear": "Шүүлтүүр цэвэрлэх",
   "settings.appearance.theme.search": "Өнгөний загвар хайх",
-  "settings.experimental.row.modelPresets.description": "Төлбөр төлдөг үйлчилгээгээр бүлэглэсэн дуртай загваруудын нэг цэснээс загвар, хүчин чармайлт, хурдыг солих",
-  "settings.experimental.row.modelPresets.title": "Дуртай загварууд",
   "settings.experimental.row.modelRoles.description": "Тусгай \"Үүрэг\" хуудаснаас дэд агент болон арын ажлуудад тодорхой загвар оноох",
   "settings.experimental.row.modelRoles.title": "Загварын үүрэг",
   "settings.experimental.row.newCodeModeTimeline.description": "\"Шинэ цагийн шугам\" идэвхтэй үед Code Mode скриптүүдийг цагийн шугамын үндсэн мөр болгон дэлгэж харуулах",

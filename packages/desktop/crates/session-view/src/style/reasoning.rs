@@ -16,9 +16,9 @@ use crate::palette::Pal;
 
 /// A thought's Markdown: 13/20 at the body weight (`message-part.css:677-682`), stepping up to
 /// 13.5/21.5 in High-readability mode.
-pub(super) const THOUGHT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
+pub(crate) const THOUGHT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 
-pub(super) fn thought_font() -> TextStyle {
+pub(crate) fn thought_font() -> TextStyle {
     if opencode_ui::readability::active() {
         TextStyle::new(13.5, 430.0)
             .lh(21.5)
@@ -50,7 +50,7 @@ pub(crate) struct ThoughtStreamMeta {
     pub(crate) paced: Option<usize>,
     pub(crate) reveal: f32,
     pub(crate) release_floor: bool,
-    pub(crate) trim: f32,
+    pub(crate) trim: Option<f32>,
 }
 
 /// A thought in a tool group, as Desktop's `AssistantReasoningContent` (`message-content.tsx`)
@@ -309,6 +309,16 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     top_offset: f32,
 ) -> El {
     let animate = streaming_motion(s);
+    let last_idx = match parts {
+        [_] => Some(0),
+        _ => parts
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, part)| part.streaming || !part.body.is_blank())
+            .map(|(i, _)| i),
+    };
+    let last_trim = std::cell::Cell::new(0.0_f32);
     let md = |i: usize, part: &ThoughtPart| {
         let style = outline::thought_markdown_style(p);
         // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
@@ -327,6 +337,12 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
         } else {
             body_cow.as_ref()
         };
+        if last_idx == Some(i) {
+            let trim = meta
+                .trim
+                .unwrap_or_else(|| crate::timeline::rhythm::thought_bottom_trim_body(body_str));
+            last_trim.set(trim);
+        }
         let part_scope = format!("{fold_row}-{key}-{i}");
         if part.streaming
             && let Some(split_el) = try_render_reasoning_split(
@@ -373,6 +389,8 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
                 .map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(i, part))),
         ),
     };
+    let trim = last_trim.get();
+    let body = if trim > 0.0 { body.mb(-trim) } else { body };
     let section = nested_collapsible(
         p,
         NESTED_GAP,

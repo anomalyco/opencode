@@ -1188,8 +1188,6 @@
   "settings.about.notices.openMono": "ކޯޑު އަދި ޓާމިނަލް ފޮންޓް. މިއީ Iosevka ގެ މައްޗަށް ބިނާކޮށްފައިވާ ފޮންޓެކެވެ.",
   "settings.appearance.theme.clear": "ފިލްޓަރ ސާފުކޮށްލާ",
   "settings.appearance.theme.search": "ތީމްތައް ހޯދާ",
-  "settings.experimental.row.modelPresets.description": "ފައިސާ ދައްކާ ފަރާތްތަކުން ގްރޫޕްކޮށްފައިވާ އެއް ފޭވަރިޓްސް މެނޫއަކުން މޮޑެލް އާއި އެފަރޓް އަދި ސްޕީޑް ބަދަލުކުރޭ",
-  "settings.experimental.row.modelPresets.title": "މޮޑެލް ފޭވަރިޓްސް",
   "settings.experimental.row.modelRoles.description": "ޚާއްޞަ ރޯލްސް ޕޭޖަކުން ސަބްއޭޖެންޓުތަކަށާއި ބެކްގްރައުންޑް މަސައްކަތްތަކަށް ވަކި މޮޑެލްތަކެއް ކަނޑައަޅާ",
   "settings.experimental.row.modelRoles.title": "މޮޑެލް ރޯލްތައް",
   "settings.experimental.row.newCodeModeTimeline.description": "އައު ޓައިމްލައިން އެނޭބަލްކޮށްފައިވާއިރު Code Mode ސްކްރިޕްޓްތައް ނޭޓިވް ޓައިމްލައިން ރޯތަކަކަށް ފްލެޓަންކޮށްލާ",

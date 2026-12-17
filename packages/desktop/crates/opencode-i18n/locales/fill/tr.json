@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Kod ve terminal yazı tipi. Iosevka üzerine kuruludur.",
   "settings.appearance.theme.clear": "Filtreyi temizle",
   "settings.appearance.theme.search": "Temalarda ara",
-  "settings.experimental.row.modelPresets.description": "Ödeme yaptığınız sağlayıcıya göre gruplanmış tek bir favoriler menüsünden model, çaba ve hız değiştirin",
-  "settings.experimental.row.modelPresets.title": "Model favorileri",
   "settings.experimental.row.modelRoles.description": "Özel Roller sayfasında alt ajanlara ve arka plan görevlerine belirli modeller atayın",
   "settings.experimental.row.modelRoles.title": "Model rolleri",
   "settings.experimental.row.newCodeModeTimeline.description": "Yeni zaman çizelgesi etkinken Code Mode betiklerini yerel zaman çizelgesi satırlarına düzleştirin",

@@ -654,6 +654,7 @@ pub fn park_shown_draft(host: &mut dyn RestoreHost) {
     }
     let (key, shown_server) = {
         let r = host.restore_mut();
+        r.shown_unhydrated = None;
         (r.shown.take(), r.shown_server.take())
     };
     let Some(key) = key else { return };
@@ -673,8 +674,9 @@ pub fn park_shown_draft(host: &mut dyn RestoreHost) {
 pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
     let (dropped, shown_server) = {
         let r = host.restore();
-        if r.shown.is_some() || r.shown_server.is_some() {
+        if r.shown.is_some() || r.shown_server.is_some() || r.shown_unhydrated.is_some() {
             let r = host.restore_mut();
+            r.shown_unhydrated = None;
             (r.shown.take(), r.shown_server.take())
         } else {
             (None, None)

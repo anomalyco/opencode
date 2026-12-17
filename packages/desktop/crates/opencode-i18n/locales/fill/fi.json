@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Koodissa ja päätteessä käytettävä fontti. Perustuu Iosevkaan.",
   "settings.appearance.theme.clear": "Tyhjennä suodatin",
   "settings.appearance.theme.search": "Hae teemoja",
-  "settings.experimental.row.modelPresets.description": "Vaihda mallia, päättelyn tasoa ja nopeutta samasta suosikkivalikosta, jossa suosikit on ryhmitelty maksunsaajan mukaan",
-  "settings.experimental.row.modelPresets.title": "Mallisuosikit",
   "settings.experimental.row.modelRoles.description": "Määritä aliagenteille ja taustatehtäville omat mallit Roolit-sivulla",
   "settings.experimental.row.modelRoles.title": "Malliroolit",
   "settings.experimental.row.newCodeModeTimeline.description": "Näytä kooditilan skriptit tavallisina aikajanan riveinä, kun uusi aikajana on käytössä",

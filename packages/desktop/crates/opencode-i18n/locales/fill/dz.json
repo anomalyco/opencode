@@ -1223,8 +1223,6 @@
   "settings.about.notices.openMono": "ཨང་རྟགས་དང་ཊར་མི་ནཱལ་གྱི་ཡིག་གཟུགས། འདི་ Iosevka ལུ་གཞི་བཞག་སྟེ་བཟོ་ཡོདཔ།",
   "settings.appearance.theme.clear": "ཚགས་མ་བསལ་གཏང་",
   "settings.appearance.theme.search": "བརྗོད་དོན་ཚུ་འཚོལ་ཞིབ་འབད་",
-  "settings.experimental.row.modelPresets.description": "ཁྱོད་ཀྱིས་དངུལ་སྤྲོད་མི་ལྟར་དུ་སྡེ་ཚན་བཟོ་ཡོད་པའི་དགའ་མི་དཀར་ཆག་གཅིག་ལས་དཔེ་ཚད་དང་འབད་རྩོལ་ དེ་ལས་མགྱོགས་ཚད་ཚུ་སོར་གཏང་",
-  "settings.experimental.row.modelPresets.title": "དགའ་མི་དཔེ་ཚད་ཚུ་",
   "settings.experimental.row.modelRoles.description": "དམིགས་བསལ་ལས་འགན་ཤོག་ལེབ་གུ་ཡན་ལག་ལས་ཚབ་དང་རྒྱབ་གཞིའི་ལཱ་ཚུ་ལུ་དཔེ་ཚད་དམིགས་བསལ་ཚུ་སྤྲོད་",
   "settings.experimental.row.modelRoles.title": "དཔེ་ཚད་ཀྱི་ལས་འགན་ཚུ་",
   "settings.experimental.row.newCodeModeTimeline.description": "དུས་ཐིག་གསརཔ་ལྕོགས་ཅན་བཟོ་བའི་སྐབས་ Code Mode ཡིག་ཚུགས་ཚུ་རང་བཞིན་དུས་ཐིག་གྲལ་ཐིག་ནང་ལེབ་ཏེམ་བཟོ་",

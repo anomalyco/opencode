@@ -1512,8 +1512,6 @@
   "settings.appearance.theme.search": "테마 검색",
   "settings.experimental.row.foldUserMessages.description": "12줄이 넘는 내 메시지를 '더 읽기' 버튼 뒤로 접습니다",
   "settings.experimental.row.foldUserMessages.title": "긴 메시지 접기",
-  "settings.experimental.row.modelPresets.description": "결제 대상별로 그룹화된 하나의 즐겨찾기 메뉴에서 모델, 추론 강도, 속도를 전환합니다.",
-  "settings.experimental.row.modelPresets.title": "모델 즐겨찾기",
   "settings.experimental.row.modelRoles.description": "전용 역할 페이지에서 서브에이전트와 백그라운드 작업에 특정 모델을 할당합니다.",
   "settings.experimental.row.modelRoles.title": "모델 역할",
   "settings.experimental.row.newCodeModeTimeline.description": "새 타임라인이 활성화되어 있을 때 Code Mode 스크립트를 기본 타임라인 행으로 펼쳐서 표시합니다.",

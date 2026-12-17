@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Pisava za kodo in terminal. Temelji na pisavi Iosevka.",
   "settings.appearance.theme.clear": "Počisti filter",
   "settings.appearance.theme.search": "Išči teme",
-  "settings.experimental.row.modelPresets.description": "Preklapljajte med modelom, naporom in hitrostjo v enem meniju priljubljenih, združenih glede na to, komu plačujete",
-  "settings.experimental.row.modelPresets.title": "Priljubljeni modeli",
   "settings.experimental.row.modelRoles.description": "Dodelite določene modele podagentom in opravilom v ozadju na namenski strani Vloge",
   "settings.experimental.row.modelRoles.title": "Vloge modelov",
   "settings.experimental.row.newCodeModeTimeline.description": "Splošči skripte načina kode v izvorne vrstice časovnice, ko je omogočena Nova časovnica",

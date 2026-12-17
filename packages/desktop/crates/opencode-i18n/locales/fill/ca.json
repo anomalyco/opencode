@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "La tipografia per al codi i el terminal. Està basada en Iosevka.",
   "settings.appearance.theme.clear": "Esborra el filtre",
   "settings.appearance.theme.search": "Cerca temes",
-  "settings.experimental.row.modelPresets.description": "Canvia de model, nivell d'esforç i velocitat des d'un únic menú de preferits, agrupats segons a qui pagues",
-  "settings.experimental.row.modelPresets.title": "Models preferits",
   "settings.experimental.row.modelRoles.description": "Assigna models específics als subagents i a les tasques en segon pla en una pàgina de rols dedicada",
   "settings.experimental.row.modelRoles.title": "Rols dels models",
   "settings.experimental.row.newCodeModeTimeline.description": "Converteix els scripts del Mode de codi en files natives de la cronologia quan «Nova cronologia» està activada",

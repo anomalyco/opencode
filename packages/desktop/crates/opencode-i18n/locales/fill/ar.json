@@ -1557,8 +1557,6 @@
   "settings.appearance.theme.search": "البحث في السمات",
   "settings.experimental.row.foldUserMessages.description": "طي رسائلك التي تتجاوز 12 سطرًا خلف زر «اقرأ المزيد»",
   "settings.experimental.row.foldUserMessages.title": "طي الرسائل الطويلة",
-  "settings.experimental.row.modelPresets.description": "تبديل النموذج ومستوى الجهد والسرعة من قائمة واحدة للمفضلة، مُجمَّعة حسب الجهة التي تدفع لها",
-  "settings.experimental.row.modelPresets.title": "النماذج المفضلة",
   "settings.experimental.row.modelRoles.description": "تعيين نماذج محددة للوكلاء الفرعيين ومهام الخلفية في صفحة مخصصة للأدوار",
   "settings.experimental.row.modelRoles.title": "أدوار النماذج",
   "settings.experimental.row.newCodeModeTimeline.description": "تسطيح نصوص Code Mode البرمجية إلى صفوف أصلية في المخطط الزمني عند تفعيل المخطط الزمني الجديد",
