@@ -10,8 +10,6 @@ pub mod history;
 pub mod machine;
 pub mod popover;
 
-use std::cell::Cell;
-
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use session_view::composer::history::Entry;
 
@@ -26,9 +24,6 @@ pub struct Suggest {
     pub state: Popover,
     /// The search field of the commands menu and of the history list.
     pub search: TextEdit,
-    /// Latest sanitized `"composer"` height recorded during view build so keyboard handlers
-    /// (`open_history`, outside the view-build scope) can hold the composer's height.
-    composer_height: Cell<Option<f32>>,
 }
 
 /// Object-safe host boundary for the composer suggestion machine, keyboard routing, and history
@@ -427,7 +422,7 @@ pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
 
 /// ↑ and ↓ recall sent prompts (`history.step`); Shift+↑ on an empty draft opens the
 /// history list (`history.open`).
-pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let (up, down) = (ev.key == Key::Up, ev.key == Key::Down);
     if !(up || down) || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || !host.composer().focused || !host.has_composer() {
         return false;
@@ -466,20 +461,23 @@ pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
 }
 
 /// Shift+↑: the history list over an empty draft, its newest entry previewed.
-fn open_history(host: &mut dyn SuggestionsHost, tx: &mut Tx) -> bool {
+fn open_history<H: SuggestionsHost + 'static>(host: &mut H, tx: &mut Tx) -> bool {
     if host.suggest().state.is_open() || host.prompts().entries(host.shell_mode()).is_empty() || !host.composer().text.is_empty() {
         return false;
     }
-    let saved = {
+    // Hold the empty editor's height while previewing a prompt. Read it
+    // before this key commits so typing and sending need no feedback pass.
+    tx.read_layout("composer", |host: &mut H, rect, tx| {
         let composer = host.composer();
-        Saved { entry: Entry::of(composer), caret: composer.focus }
-    };
-    let s = host.suggest_mut();
-    let height = s.composer_height.get();
-    s.search = TextEdit::new("");
-    s.search.focused = true;
-    host.composer_mut().focused = false;
-    suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx)
+        let saved = Saved { entry: Entry::of(composer), caret: composer.focus };
+        let height = rect.map(|r| r[3].round()).filter(|h| h.is_finite() && *h > 0.0);
+        let s = host.suggest_mut();
+        s.search = TextEdit::new("");
+        s.search.focused = true;
+        host.composer_mut().focused = false;
+        suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx);
+    });
+    true
 }
 
 /// The + menu's Commands (`commands.open`).
