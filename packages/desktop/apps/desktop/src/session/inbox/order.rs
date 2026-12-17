@@ -53,7 +53,8 @@ pub struct Shown {
     pub server: ServerKey,
     pub id: String,
     pub directory: String,
-    pub working: bool,
+    /// Cache the age origin so the clock never rescans jobs for each row on each frame.
+    pub working_since: opencode_kit::model::OptTimestamp,
     /// Its card's key (`ib-` and `Entry::key`), made once per reading.
     pub key: String,
 }
@@ -185,7 +186,13 @@ pub fn inbox_successor(keys: &[String], key: &str, available: impl Fn(&str) -> b
 }
 
 fn shown(e: &Entry<'_>) -> Shown {
-    Shown { server: e.server.clone(), id: e.session.id.to_string(), directory: e.session.directory.clone(), working: e.status == crate::inbox_model::InboxStatus::Working, key: format!("ib-{}", e.key()) }
+    Shown {
+        server: e.server.clone(),
+        id: e.session.id.to_string(),
+        directory: e.session.directory.clone(),
+        working_since: opencode_kit::model::OptTimestamp::from_option(e.since.filter(|_| e.status == crate::inbox_model::InboxStatus::Working)),
+        key: format!("ib-{}", e.key()),
+    }
 }
 
 thread_local! {
@@ -540,6 +547,7 @@ impl App {
             crate::session_cost::sessions_structural_version(self),
             Tracked::version(&self.recent_page),
             Tracked::version(&self.running),
+            self.kernel.slots.version(&crate::subagents::WORKING_JOBS),
             Tracked::version(&self.requests),
             Tracked::version(&self.pending),
             self.kernel.slots.version(&crate::permission::PERMISSION_SENT),

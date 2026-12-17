@@ -445,6 +445,7 @@ impl Checkout {
                 (Tracked::id(&half.source), Tracked::version(&half.source)),
                 (Tracked::id(&half.closed), Tracked::version(&half.closed)),
                 Tracked::untracked(&half.branches).version(),
+                s.working_jobs_version(key),
                 (Tracked::id(&half.new_worktree), Tracked::version(&half.new_worktree)),
                 cells,
             )

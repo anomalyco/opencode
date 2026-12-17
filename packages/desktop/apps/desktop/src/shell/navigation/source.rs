@@ -245,7 +245,9 @@ fn collect_server<'a>(
         Route::Session { server, id } if server == snap.server => Some(id.as_str()),
         _ => None,
     };
-    let need_index = !snap.running.is_empty()
+    let mut working_jobs = s.working_jobs_on(snap.server).peekable();
+    let need_index = working_jobs.peek().is_some()
+        || !snap.running.is_empty()
         || !snap.inboxes.is_empty()
         || !snap.pending.is_empty()
         || !snap.requests.is_empty()
@@ -267,6 +269,8 @@ fn collect_server<'a>(
         FxHashMap::with_capacity_and_hasher(snap.running.len(), Default::default());
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
+    let starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
+    busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(index.root_of(rid));
@@ -386,7 +390,11 @@ fn collect_server<'a>(
         };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
-        let run_since = (st == Status::Working).then_some(info.updated);
+        let run_since = (st == Status::Working).then(|| {
+            crate::inbox_model::working_since(info)
+                .or_else(|| starts.get(info.id.as_str()).copied().flatten())
+                .unwrap_or(info.updated)
+        });
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
         let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id);

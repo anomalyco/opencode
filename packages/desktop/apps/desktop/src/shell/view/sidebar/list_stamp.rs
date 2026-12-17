@@ -70,6 +70,7 @@ struct CacheKey {
     other_servers_hash: Option<u64>,
     pins_ver: (u64, u64),
     running_ver: (u64, u64),
+    working_jobs: u64,
     requests_ver: (u64, u64),
     pending_ver: (u64, u64),
     inboxes_ver: (u64, u64),
@@ -168,6 +169,9 @@ fn refresh_parked_nav_bounds(
                         cur = sessions.iter().find(|i| i.id == parent);
                     }
                 };
+                for job in s.working_jobs_on(key) {
+                    push_chain(&job.session_id, &mut out.working_updated);
+                }
                 for rid in running {
                     push_chain(rid, &mut out.working_updated);
                 }
@@ -323,6 +327,7 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         other_servers_hash,
         pins_ver,
         running_ver: (Tracked::id(&s.running), Tracked::version(&s.running)),
+        working_jobs: s.kernel.slots.version(&crate::subagents::WORKING_JOBS),
         requests_ver: (Tracked::id(&s.requests), Tracked::version(&s.requests)),
         pending_ver: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         inboxes_ver: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
@@ -420,7 +425,7 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         }
 
         let mut h = DefaultHasher::new();
-        (lineage, key.surface, include_subagents, recent_asc, other_servers_hash, cache.order.len()).hash(&mut h);
+        (lineage, key.surface, include_subagents, recent_asc, other_servers_hash, cache.order.len(), key.working_jobs).hash(&mut h);
         let cutoff_1d = now_min.saturating_sub(DAY_MS);
         let cutoff_7d = now_min.saturating_sub(7 * DAY_MS);
         let cutoff_30d = now_min.saturating_sub(30 * DAY_MS);
@@ -533,6 +538,7 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
             let working_iter = running
                 .iter()
                 .map(String::as_str)
+                .chain(s.working_jobs_on(here).map(|j| j.session_id.as_str()))
                 .chain(
                     inboxes
                         .iter()

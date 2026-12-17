@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 
 use opencode_kit::client::{JobEndpoint, Server};
-use opencode_kit::model::{Assistant, JobInfo, JobKind, JobListQuery, JobTracker, Message, Part, ToolStatus};
+use opencode_kit::model::{Assistant, JobInfo, JobKind, JobListScope, JobTracker, Message, Part, ToolStatus};
 use rune::Tx;
 use serde_json::Value;
 
@@ -65,8 +65,8 @@ pub enum SubagentRequest {
     ReadFollowOutput { id: String, directory: String, generation: u64, attempt: u64, cursor: u64 },
     LoadEnded { id: String, directory: String, attempt: u64 },
     Stop { attempt: u64, target: StopTarget },
-    /// Running jobs of `session`'s tree (`GET /api/experimental/job`).
-    ListJobs { attempt: u64, session: String },
+    /// Running jobs on the server or in one session tree.
+    ListJobs { attempt: u64, scope: JobListScope },
 }
 
 /// What a Stop ends.
@@ -210,6 +210,7 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
     // A shell whose call ended while it runs has a running job (`background.ts:196-199`,
     // anomalyco/opencode#66402): the script no longer holds it.
     let moved: HashSet<&str> = jobs::running(host)
+        .filter(|j| j.session_id == id)
         .filter_map(|j| match &j.kind {
             JobKind::Shell { shell_id, .. } => Some(shell_id.as_str()),
             _ => None,
@@ -426,8 +427,8 @@ pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply 
             };
             SubagentReply::Stopped { attempt, ok, reconcile }
         }
-        SubagentRequest::ListJobs { attempt, session } => {
-            let result = match srv.list_jobs(&JobListQuery::running_tree(session)) {
+        SubagentRequest::ListJobs { attempt, scope } => {
+            let result = match srv.list_jobs(&scope.query()) {
                 Ok(JobEndpoint::Supported(jobs)) => JobListReply::Supported(jobs),
                 Ok(JobEndpoint::Unsupported) => JobListReply::Unsupported,
                 Err(_) => JobListReply::Failed,
@@ -484,9 +485,10 @@ pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> b
 
 fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
     let (sv, rv, iv) = (host.shells_version()?, host.running_sessions_version()?, host.session_infos_version()?);
-    let active = host.active_session_id();
-    let sh = host.shells();
-    let has_bg = sh.has_running_work() || active.is_some_and(|s| sh.running.iter().any(|r| r.session == s)) || jobs::running(host).next().is_some();
+    let (active, sh) = (host.active_session_id(), host.shells());
+    let has_bg = sh.has_running_work() || active.is_some_and(|s| {
+        sh.running.iter().any(|r| r.session == s) || jobs::owned_by(host, s).next().is_some()
+    });
     let tv = match (has_bg, active) { (true, Some(s)) => Some(host.transcript_tools_version(s)?), _ => None };
     Some((host.host_cache_id(), host.background_activity_enabled(), sv, rv, iv, tv))
 }

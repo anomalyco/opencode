@@ -6,7 +6,8 @@ use std::collections::HashSet;
 
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Prompt, Write};
-use opencode_kit::model::{SessionInfo, Transcript};
+use opencode_kit::model::{JobInfo, JobTracker, SessionInfo, Transcript};
+use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune_knobs::Knobs;
 
@@ -15,6 +16,8 @@ use crate::keymap::Bind;
 use crate::{App, Source};
 
 pub(crate) static SHELLS: Slot<Shells> = Slot::new();
+/// List views subscribe here instead of following shell output and job progress.
+pub(crate) static WORKING_JOBS: Slot<u64> = Slot::new();
 /// Whole-second elapsed-time clock for the open activity panel, isolated from [`SHELLS`] so
 /// 1-second ticks dirty only the open activity overlay, never the timeline or capsule (`ours.md` §3.2).
 pub(crate) static ACTIVITY_CLOCK: Slot<Option<i64>> = Slot::new();
@@ -170,6 +173,20 @@ impl SubagentsHost for App {
 
     fn shells_mut(&mut self) -> &mut Shells {
         self.kernel.slots.get_mut(&SHELLS)
+    }
+
+    fn working_jobs_changed(&mut self) {
+        self.bump_working_jobs();
+        // Info replies continue up the parent chain, just as for /session/active.
+        let mut missing: Vec<_> = self.running_jobs_untracked()
+            .filter(|job| job.is_working_background() && !job.session_id.is_empty())
+            .filter_map(|job| self.missing_ancestor(&job.session_id))
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        for id in missing {
+            self.fetch_info(&id);
+        }
     }
 
     fn host_cache_id(&self) -> (u64, u64, u64) {
@@ -362,10 +379,44 @@ impl SubagentsHost for App {
 }
 
 impl App {
+    fn bump_working_jobs(&mut self) {
+        let version = self.kernel.slots.get_mut(&WORKING_JOBS);
+        *version = version.wrapping_add(1);
+    }
+
+    /// A replaced server half drops its reply channel. Drop its hydration state too.
+    pub(crate) fn forget_server_jobs(&mut self, key: &ServerKey) {
+        if let Some(tracker) = self.kernel.slots.get_mut(&SHELLS).jobs.remove(key.as_str())
+            && tracker.running().any(|job| job.is_working_background())
+        {
+            self.bump_working_jobs();
+        }
+    }
+
+    fn job_tracker_on(&self, server: &ServerKey) -> Option<&JobTracker> {
+        let scope = if matches!(rune::Tracked::untracked(&self.source), Source::Fixture)
+            && server == self.checkout.active_untracked()
+        {
+            ""
+        } else {
+            server.as_str()
+        };
+        self.kernel.slots.untracked(&SHELLS).jobs.get(scope)
+    }
+
+    pub(crate) fn working_jobs_version(&self, server: &ServerKey) -> u64 {
+        self.job_tracker_on(server).map_or(0, JobTracker::working_version)
+    }
+
+    pub(crate) fn working_jobs_on(&self, server: &ServerKey) -> impl Iterator<Item = &JobInfo> {
+        self.job_tracker_on(server).into_iter().flat_map(JobTracker::running)
+            .filter(|job| job.is_working_background())
+    }
+
     /// Timeline memos stamp only the jobs referenced by the displayed session.
-    pub(crate) fn running_jobs_untracked(&self) -> impl Iterator<Item = &opencode_kit::model::JobInfo> {
-        self.kernel.slots.untracked(&SHELLS).jobs.get(SubagentsHost::server_scope(self))
-            .into_iter().flat_map(opencode_kit::model::JobTracker::running)
+    pub(crate) fn running_jobs_untracked(&self) -> impl Iterator<Item = &JobInfo> {
+        self.job_tracker_on(self.checkout.active_untracked())
+            .into_iter().flat_map(JobTracker::running)
     }
 
     /// Whether `id` is `ancestor` or a session below it.
@@ -445,6 +496,7 @@ impl Feature<App> for SubagentsFeature {
             .after("escape.tool_step"),
         );
         builder.register_slot(&SHELLS);
+        builder.register_slot(&WORKING_JOBS);
         builder.register_slot(&ACTIVITY_CLOCK);
         builder.register_slot(&SUBAGENT_FAILURES);
         builder.register_slot(&POLL_STAMP);

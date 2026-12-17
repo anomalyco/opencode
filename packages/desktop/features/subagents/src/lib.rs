@@ -67,6 +67,9 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// Background shells state (tracked write — callers only invoke when mutating).
     fn shells_mut(&mut self) -> &mut Shells;
 
+    /// Invalidate session lists and resolve missing owners after a change to working jobs.
+    fn working_jobs_changed(&mut self);
+
     /// Metadata for session `id`, if loaded.
     fn session_info(&self, id: &str) -> Option<&SessionInfo>;
     /// All loaded session metadata (used by [`child_of`] to resolve unnamed subagent calls).
