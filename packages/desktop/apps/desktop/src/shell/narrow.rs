@@ -31,6 +31,16 @@ fn make_narrow_tab(s: &App, t: &crate::tabs::Tab, current: Option<&str>) -> Narr
     NarrowTab { uid: t.uid(), title, is_draft: t.is_draft(), has_draft, status: mark }
 }
 
+/// Collapses `wasm32` aliases of the sidecar peer onto [`ServerKey::SIDECAR`] so `route_key`
+/// stays identical across equivalent sidecar aliases without closing drawers.
+fn canonical_route_server(key: &ServerKey) -> &str {
+    #[cfg(target_arch = "wasm32")]
+    if !key.is_sidecar() && same_peer_key(key, &ServerKey::sidecar()) {
+        return ServerKey::SIDECAR;
+    }
+    key.as_str()
+}
+
 impl NarrowHost for App {
     fn narrow_state(&self) -> &Narrow {
         &self.layout.narrow
@@ -61,13 +71,13 @@ impl NarrowHost for App {
     }
 
     fn route_key(&self) -> String {
-        let srv = self.checkout.active_untracked().as_str();
+        let srv = canonical_route_server(self.checkout.active_untracked());
         match rune::Tracked::untracked(&self.route) {
             Route::Home => format!("{}:{}:h", srv.len(), srv),
             Route::Automations => format!("{}:{}:a", srv.len(), srv),
             Route::Draft(id) => format!("{}:{}:d:{id}", srv.len(), srv),
             Route::Session { server, id } => {
-                let rsrv = server.as_str();
+                let rsrv = canonical_route_server(server);
                 format!("{}:{}:s:{}:{}:{id}", srv.len(), srv, rsrv.len(), rsrv)
             }
         }

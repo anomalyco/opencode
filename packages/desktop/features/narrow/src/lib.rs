@@ -263,6 +263,18 @@ pub fn settle(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     !crossed.is_empty()
 }
 
+/// Expires a pending view once its deadline passes, borrowing mutably only when due.
+fn expire_pending(host: &mut dyn NarrowHost, now: f64) {
+    let pending_due = matches!(host.narrow_state().view, View::Pending { due_at, .. } if now + 1e-9 >= due_at);
+    if pending_due {
+        let narrow = host.narrow_state_mut();
+        let view = std::mem::take(&mut narrow.view);
+        let (view, _) = view.step(ViewEvent::Tick { now });
+        narrow.view = view;
+        narrow.pending_wake.set(None);
+    }
+}
+
 /// Deliver a route change with the navigation that caused it. Remembering the route is
 /// bookkeeping, not a change to what the shell draws.
 pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
@@ -275,6 +287,10 @@ pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     let prev_server = host.narrow_state().routed_server.replace(Some(server.clone()));
     if prev_server.as_deref().is_some_and(|prev| !host.same_server_key(prev, &server)) {
         host.narrow_state().reading.replace(None);
+    }
+    if matches!(host.narrow_state().view, View::Pending { .. }) {
+        let now = host.clock();
+        expire_pending(host, now);
     }
     let routed = host.active_session_id().map(str::to_owned);
     let view = !matches!(host.narrow_state().view, View::Conversation);
@@ -313,16 +329,11 @@ pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
     }
     let mut changed = settle(host, tx);
     host.sync_narrow_review_wrap();
-    changed |= follow_route(host, tx);
     // The clock moves only a pending view and a drawer sliding out: polls borrow the shell to
-    // write only then, so regions that read it stay reused.
-    let pending_due = matches!(host.narrow_state().view, View::Pending { due_at, .. } if now + 1e-9 >= due_at);
-    if pending_due {
-        let narrow = host.narrow_state_mut();
-        let view = std::mem::take(&mut narrow.view);
-        let (view, _) = view.step(ViewEvent::Tick { now });
-        narrow.view = view;
-    }
+    // write only then, so regions that read it stay reused. Expire a due pending view before
+    // `follow_route` so a matching route arriving at or after `due_at` cannot promote it.
+    expire_pending(host, now);
+    changed |= follow_route(host, tx);
     let cur_tabs_drawer = host.narrow_state().tabs;
     if let TabsDrawer::ClosingToSettings { attempt, due_at } = cur_tabs_drawer
         && now + 1e-9 >= due_at
