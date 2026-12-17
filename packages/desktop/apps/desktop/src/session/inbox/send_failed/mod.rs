@@ -345,18 +345,24 @@ impl SendFailedHost for App {
             }
             let key = q.comment.key()?;
             let (owner_session, owner_server, detached) = q.comment.sending_owner()?;
-            let quote = (result == SendResult::Failed)
-                .then(|| q.items.iter().find(|i| i.key == key).map(|i| i.comment.clone()))
+            let item = (result == SendResult::Failed)
+                .then(|| {
+                    q.comment
+                        .sending_item()
+                        .filter(|i| i.key == key)
+                        .or_else(|| q.items.iter().find(|i| i.key == key))
+                        .cloned()
+                })
                 .flatten();
             Some((
                 key,
                 owner_session.map(str::to_owned),
                 owner_server.map(str::to_owned),
                 detached,
-                quote,
+                item,
             ))
         });
-        let Some((key, owner_session, owner_server, detached, failed_quote)) = in_flight else {
+        let Some((key, owner_session, owner_server, detached, failed_item)) = in_flight else {
             return;
         };
         if let Some(ref owner_srv) = owner_server
@@ -368,11 +374,50 @@ impl SendFailedHost for App {
             return;
         }
         let here = !detached && owner_session.as_deref().is_none_or(|sid| self.is_session_here(sid));
+        if result != SendResult::Failed {
+            if !here && !detached {
+                self.kernel.slots.get_mut(&crate::quote::QUOTE).comment.detach();
+            }
+            crate::quote::send_result(self, id, result);
+            return;
+        }
+        // Verify draft ownership and restore eligibility before settling so a same-ID session on
+        // another server never loses the original quote or deletes its failed outbox prompt.
+        let can_keep_or_restore = failed_item.is_some()
+            && match owner_session.as_deref() {
+                Some(session) => {
+                    if !crate::queue::owns_session_draft(self, session) {
+                        false
+                    } else if here {
+                        true
+                    } else {
+                        let session_exists = self.session_untracked(session).is_some()
+                            || rune::Tracked::untracked(&self.tabs).iter().any(|t| {
+                                !t.is_draft()
+                                    && t.id == session
+                                    && crate::servers::runtime::same_peer_key(&t.server, &active_server)
+                            });
+                        session_exists && (self.is_session_here(session) || !self.composer_holds(session))
+                    }
+                }
+                None => here && self.active_session_id().is_none(),
+            };
+        if !can_keep_or_restore {
+            let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
+            if q.comment.send().and_then(|(_, p)| p) == Some(id) && q.comment.key() == Some(key) {
+                q.comment = crate::quote::comment::Comment::Closed;
+            }
+            return;
+        }
+        let outbox_restored = self
+            .unsent()
+            .get(id)
+            .is_some_and(|s| matches!(s.phase, Phase::Failed { restored: true, .. }));
         if !here && !detached {
             self.kernel.slots.get_mut(&crate::quote::QUOTE).comment.detach();
         }
         crate::quote::send_result(self, id, result);
-        let Some(quote) = failed_quote else {
+        let Some(item) = failed_item else {
             return;
         };
         let still_held = self
@@ -381,30 +426,27 @@ impl SendFailedHost for App {
             .try_untracked(&crate::quote::QUOTE)
             .is_some_and(|q| q.items.iter().any(|i| i.key == key));
         if still_held {
+            if outbox_restored {
+                let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
+                if let Some(pos) = q.items.iter().position(|i| i.key != key && i.comment == item.comment) {
+                    q.items.remove(pos);
+                }
+            }
             return;
         }
         let Some(session) = owner_session else {
             return;
         };
-        let session_exists = self.session_untracked(&session).is_some()
-            || rune::Tracked::untracked(&self.tabs).iter().any(|t| {
-                !t.is_draft()
-                    && t.id == session
-                    && crate::servers::runtime::same_peer_key(&t.server, &active_server)
-            });
-        if !session_exists || !crate::queue::owns_session_draft(self, &session) {
-            return;
-        }
         if self.is_session_here(&session) {
             let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-            if !q.items.iter().any(|i| i.comment == quote) {
-                q.push(quote);
+            if !q.items.iter().any(|i| i.comment == item.comment) {
+                q.push_from(item.comment, item.source);
             }
         } else if !self.composer_holds(&session) {
             let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
             let parked = r.parked.entry(session.clone()).or_default();
-            if !parked.quotes.contains(&quote) {
-                parked.quotes.push(quote);
+            if !parked.quotes.contains(&item.comment) {
+                parked.quotes.push(item.comment);
                 if !session.starts_with("draft_") && r.draft_owner(&session).is_none() {
                     r.set_draft_owner(session, active_server);
                 }

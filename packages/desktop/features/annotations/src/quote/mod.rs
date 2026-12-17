@@ -152,8 +152,7 @@ impl Quotes {
             .saturating_add(self.more.capacity().saturating_mul(size_of::<String>() + 1))
             .saturating_add(self.more.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
             .saturating_add(self.spare.text.capacity());
-        for item in &self.items {
-            total = total.saturating_add(marks_b(&item.source));
+        let item_b = |item: &Pending| {
             let c_bytes = match &item.comment {
                 PromptComment::Quote(q) => q
                     .text
@@ -179,7 +178,10 @@ impl Quotes {
                     .saturating_add(opt_cap(&n.live_subject))
                     .saturating_add(opt_cap(&n.live_href)),
             };
-            total = total.saturating_add(c_bytes);
+            marks_b(&item.source).saturating_add(c_bytes)
+        };
+        for item in &self.items {
+            total = total.saturating_add(item_b(item));
         }
         match &self.comment {
             machine::Comment::Closed => {}
@@ -190,14 +192,15 @@ impl Quotes {
                     .saturating_add(anchor.as_ref().map_or(0, anchor_b))
                     .saturating_add(mention_b(&field.mention));
             }
-            machine::Comment::Sending { draft, anchor, field, prompt, session, server, .. } => {
+            machine::Comment::Sending { draft, anchor, field, prompt, session, server, item, .. } => {
                 total = total
                     .saturating_add(draft.text.capacity())
                     .saturating_add(anchor.as_ref().map_or(0, anchor_b))
                     .saturating_add(mention_b(&field.mention))
                     .saturating_add(opt_cap(prompt))
                     .saturating_add(opt_cap(session))
-                    .saturating_add(opt_cap(server));
+                    .saturating_add(opt_cap(server))
+                    .saturating_add(item.as_deref().map_or(0, |p| size_of::<Pending>().saturating_add(item_b(p))));
             }
         }
         let origin_b = |o: &Origin| match o {
@@ -292,25 +295,46 @@ impl Quotes {
         }
     }
 
+    pub(crate) fn item(&self, key: u64) -> Option<&Pending> {
+        self.items
+            .iter()
+            .find(|q| q.key == key)
+            .or_else(|| self.comment.sending_item().filter(|q| q.key == key))
+    }
+
+    /// Moves `key` out of `items` into the active [`machine::Comment::Sending`] state so direct
+    /// readers of `items` cannot display, remove, or persist an in-flight quote across tab or
+    /// server switches.
+    pub(crate) fn stash_sending(&mut self, key: u64) {
+        if self.sending_key() != Some(key) || self.comment.sending_item().is_some() {
+            return;
+        }
+        if let Some(pos) = self.items.iter().position(|q| q.key == key) {
+            let item = self.items.remove(pos);
+            self.comment.set_sending_item(item);
+        }
+    }
+
+    /// Re-inserts a previously stashed [`Pending`] quote in `key` order when not already present.
+    pub(crate) fn restore_item(&mut self, item: Pending) {
+        if !self.items.iter().any(|q| q.key == item.key) {
+            let at = self.items.iter().position(|q| q.key > item.key).unwrap_or(self.items.len());
+            self.items.insert(at, item);
+        }
+    }
+
     /// The comments to send, leaving the composer without them. A comment typed in the open
     /// editor goes with its quote ([`Self::keep_typed`]). Any item currently in
-    /// [`machine::Comment::Sending`] stays in place until its direct send settles.
+    /// [`machine::Comment::Sending`] is moved out of `items` into `comment` so `items` never
+    /// retains an in-flight quote across tab or server switches.
     pub fn take(&mut self) -> Vec<PromptComment> {
         self.keep_typed();
         if let Some(sending) = self.sending_key() {
-            let mut kept = Vec::new();
-            let mut taken = Vec::new();
-            for item in std::mem::take(&mut self.items) {
-                if item.key == sending {
-                    kept.push(item);
-                } else {
-                    taken.push(item.comment);
-                }
-            }
-            self.items = kept;
-            return taken;
+            self.stash_sending(sending);
+            self.items.retain(|q| q.key != sending);
+        } else {
+            self.comment = machine::Comment::Closed;
         }
-        self.comment = machine::Comment::Closed;
         std::mem::take(&mut self.items).into_iter().map(|q| q.comment).collect()
     }
 
@@ -576,7 +600,7 @@ pub fn marks(host: &dyn QuoteHost) -> Vec<rune::TextMark> {
         return Vec::new();
     }
     let key = q.comment.key().filter(|_| host.quote_session().is_some());
-    key.and_then(|k| q.items.iter().find(|item| item.key == k)).map(|item| item.source.clone()).unwrap_or_default()
+    key.and_then(|k| q.item(k)).map(|item| item.source.clone()).unwrap_or_default()
 }
 
 /// Typing in the composer leaves the timeline's selection behind, as a page's selection moves

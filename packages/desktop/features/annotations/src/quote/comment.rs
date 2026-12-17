@@ -6,6 +6,8 @@
 use rune::TextEdit;
 use rune::machine::{Attempt, Effects, Seq};
 
+use super::Pending;
+
 /// Where the editor stands when it replaced the Quote toolbar: the quoted text's line boxes,
 /// relative to the first text they cover (`ComposerQuoteAnchor`), so it follows its source.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +51,8 @@ pub enum Comment {
     Open { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field },
     /// A direct send of the draft is in flight: the field is read-only and chip toggles do
     /// nothing until the send's result comes back (`SendResult`) for `prompt`, the id it went
-    /// out under.
+    /// out under. Once handed to the host, `item` holds the quote outside `Quotes::items` so
+    /// other sessions cannot display, remove, or persist it.
     Sending {
         key: u64,
         attempt: Attempt,
@@ -60,6 +63,7 @@ pub enum Comment {
         session: Option<String>,
         server: Option<String>,
         detached: bool,
+        item: Option<Box<Pending>>,
     },
     /// The send didn't go: the draft stays, with an alert until the next edit.
     Failed { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field },
@@ -162,6 +166,27 @@ impl Comment {
         }
     }
 
+    /// The in-flight quote held outside `Quotes::items` while `Comment::Sending` is active.
+    pub fn sending_item(&self) -> Option<&Pending> {
+        match self {
+            Comment::Sending { item, .. } => item.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_sending_item(&mut self, pending: Pending) {
+        if let Comment::Sending { item, .. } = self {
+            *item = Some(Box::new(pending));
+        }
+    }
+
+    pub(crate) fn take_sending_item(&mut self) -> Option<Pending> {
+        match self {
+            Comment::Sending { item, .. } => item.take().map(|p| *p),
+            _ => None,
+        }
+    }
+
     pub fn failed(&self) -> bool {
         matches!(self, Comment::Failed { .. })
     }
@@ -242,6 +267,7 @@ pub fn step(seq: &mut Seq, state: &mut Comment, event: Event) -> Effects<Effect>
                 session,
                 server,
                 detached: false,
+                item: None,
             };
             Effects::one(Effect::Send { attempt, key, comment })
         }

@@ -46,7 +46,7 @@ fn step_comment(host: &mut dyn QuoteHost, event: Event) -> rune::machine::Effect
 }
 
 fn find_quote(host: &dyn QuoteHost, key: u64) -> Option<&opencode_kit::model::Quote> {
-    host.quotes().items.iter().find(|q| q.key == key).and_then(|q| q.quote())
+    host.quotes().item(key).and_then(|q| q.quote())
 }
 
 fn set_quote_comment(host: &mut dyn QuoteHost, key: u64, comment: String) {
@@ -143,11 +143,12 @@ fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
             Some(None) => Some(SendResult::Accepted),
             Some(Some(id)) => {
                 step_comment(host, Event::SendOut { attempt, prompt: id.clone() });
+                host.quotes_mut().stash_sending(key);
                 host.quote_send_result(&id)
             }
         };
         if let Some(result) = result {
-            settle(host, attempt, result);
+            settle(host, attempt, result, false);
         }
     }
 }
@@ -157,13 +158,14 @@ pub fn send_result(host: &mut dyn QuoteHost, id: &str, result: SendResult) {
     if let Some((attempt, Some(prompt))) = host.quotes().comment.send()
         && prompt == id
     {
-        settle(host, attempt, result);
+        settle(host, attempt, result, true);
     }
 }
 
 /// The send settles (`send.settled`): it went, so its quote leaves the composer; or it failed,
-/// and the failed prompt goes too, so only the editor's send can try it again.
-fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: SendResult) {
+/// and the failed prompt goes too when the quote can stay in place (or the caller verified it can
+/// re-attach or park the quote for its owner).
+fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: SendResult, delete_detached_failed: bool) {
     let (key, prompt, stay) = {
         let q = host.quotes();
         let Some((cur_attempt, prompt)) = q.comment.send() else {
@@ -178,14 +180,23 @@ fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: Sen
         (key, prompt.map(str::to_owned), same_sending_context(host, &q.comment))
     };
     let sent = result != SendResult::Failed;
+    let stashed = host.quotes_mut().comment.take_sending_item();
     step_comment(host, Event::SendSettled { attempt, sent });
     if sent {
         host.quotes_mut().remove(key);
     } else {
-        if !stay {
+        let delete_prompt = if stay {
+            if let Some(item) = stashed {
+                host.quotes_mut().restore_item(item);
+            }
+            true
+        } else {
             host.quotes_mut().remove(key);
-        }
-        if let Some(id) = prompt {
+            delete_detached_failed
+        };
+        if delete_prompt
+            && let Some(id) = prompt
+        {
             host.delete_failed_quote_prompt(&id);
         }
     }
@@ -252,7 +263,7 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
     }
     let missing = {
         let q = host.quotes();
-        q.comment.key().is_some_and(|k| !q.items.iter().any(|item| item.key == k))
+        q.comment.key().is_some_and(|k| q.item(k).is_none())
     };
     if missing {
         let q = host.quotes_mut();
@@ -345,7 +356,7 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
         return None;
     }
     let key = q.comment.key()?;
-    let quote = q.items.iter().find(|item| item.key == key)?.quote()?;
+    let quote = q.item(key)?.quote()?;
     let draft = q.comment.draft()?;
     let f = q.comment.field()?;
     let sending = q.comment.sending();
