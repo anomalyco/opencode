@@ -31,7 +31,7 @@ pub enum ProjectSeed {
     /// reconciles in memory without writing to `opencode.global.dat`.
     Cached(SavedProjects),
     /// Authoritative live server inventory (`apply_first` / live boot): reconciles and persists
-    /// healed `usedProjectIDs` when persistence is enabled.
+    /// healed `usedProjectIDs` for concrete `LegacyWorktrees` matches when persistence is enabled.
     Live(SavedProjects),
 }
 
@@ -47,8 +47,9 @@ enum SeedSource {
     /// Migrated V1 `server.projects[scope][].worktree` entries matched live server projects.
     LegacyWorktrees,
     /// Non-empty persisted `usedProjectIDs` or legacy `server.projects` matched zero live server
-    /// projects (e.g. stale V1 SHA-1 IDs after V1->V2 upgrade): recovered from open tabs and
-    /// loaded sessions, excluding `closedProjectIDs`.
+    /// projects (e.g. stale V1 SHA-1 IDs after V1->V2 upgrade): recovered in memory from open tabs
+    /// and loaded sessions (excluding `closedProjectIDs`), retaining unresolved persisted IDs
+    /// without overwriting saved storage on boot.
     StaleFallback,
     /// Genuinely fresh profile with no persisted `usedProjectIDs` and no legacy worktrees:
     /// Home starts empty (`opencode#13626`, `opencode#60570`).
@@ -56,10 +57,12 @@ enum SeedSource {
 }
 
 impl SeedSource {
-    /// Whether reconciling from this source healed missing or stale `usedProjectIDs` and should
-    /// be persisted on authoritative live boot so subsequent reloads stay healed.
+    /// Whether reconciling from this source should persist `usedProjectIDs` on authoritative live
+    /// boot. Only concrete `LegacyWorktrees` matches persist automatically; `StaleFallback` stays
+    /// in memory only so an incomplete first `/api/project` or a deleted/re-rooted project does
+    /// not permanently overwrite the user's saved list with every project that has a session.
     fn should_persist(self) -> bool {
-        matches!(self, Self::LegacyWorktrees | Self::StaleFallback)
+        matches!(self, Self::LegacyWorktrees)
     }
 }
 
@@ -270,14 +273,17 @@ fn reconcile(host: &dyn ProjectsHost, seed: &ProjectSeed, closed: &ClosedIndex<'
     }
 
     // 4. Non-empty persisted `usedProjectIDs` had stale/unmatched IDs, or legacy `server.projects`
-    //    existed without explicit closed history: recover projects that own open tabs or loaded
-    //    sessions (excluding `closedProjectIDs`), never dumping unrelated server projects.
+    //    existed without explicit closed history: recover in memory from projects that own open
+    //    tabs or loaded sessions (excluding `closedProjectIDs`), keeping unresolved persisted IDs
+    //    first so a later boot or full `/api/project` list (even after a touch/hide save) still
+    //    matches them.
     let needs_stale_recovery = persisted_stale_count > 0
         || (has_legacy && !persisted_non_empty && (saved.used_ids.is_none() || closed.is_empty()));
     if needs_stale_recovery {
         let recovered = recover_from_tabs_and_sessions(host, closed, false);
         if !recovered.is_empty() {
-            return Reconciled { source: SeedSource::StaleFallback, used: recovered };
+            push_unique(&mut persisted_seen, &mut persisted_unclosed, recovered);
+            return Reconciled { source: SeedSource::StaleFallback, used: persisted_unclosed };
         }
     }
 
