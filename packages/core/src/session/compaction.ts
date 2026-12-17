@@ -98,8 +98,8 @@ type Preparation = {
 type IdleWindow = { readonly id: SessionMessage.ID; readonly start: number; readonly expires: number }
 
 export interface Interface extends State.Transformable<Editor> {
-  /** Check the model pair before loading history or resolving a summary writer. */
-  readonly switching: (selection: SessionContext.Selection) => Effect.Effect<boolean>
+  /** The last successful model when automatic switch compaction is enabled. */
+  readonly previousModel: (session: SessionSchema.Info) => Effect.Effect<Model.Ref | undefined>
   /** Take a ready idle summary before promoting the next prompt. */
   readonly resume: <E>(
     sessionID: SessionSchema.ID,
@@ -432,11 +432,9 @@ export const layer = Layer.effect(
       )
     })
 
-    const switching = Effect.fnUntraced(function* (selection: SessionContext.Selection) {
-      if (!state.get().auto || !selection.model || selection.session.parentID) return false
-      if (!(yield* flags.enabled("model_switch_compaction"))) return false
-      const from = yield* store.lastModel(selection.session.id, "successful")
-      return !!from && (from.providerID !== selection.model.providerID || from.id !== selection.model.id)
+    const previousModel = Effect.fnUntraced(function* (session: SessionSchema.Info) {
+      if (!state.get().auto || session.parentID || !(yield* flags.enabled("model_switch_compaction"))) return
+      return yield* store.lastModel(session.id, "successful")
     })
 
     const onSwitch = Effect.fnUntraced(function* (
@@ -464,8 +462,14 @@ export const layer = Layer.effect(
         calculateCeiling(context.model.limit, settings.buffer),
         previous ? calculateCeiling(previous.limit, settings.buffer) : Infinity,
       )
-      if ((!last.tokens || TokenUsage.total(last.tokens) < ceiling) && !due(context, ceiling))
-        return { status: "skipped" }
+      if (!last.tokens || TokenUsage.total(last.tokens) < ceiling) {
+        // Counts after a skipped native checkpoint cover the compressed window. Even a
+        // model on the same provider may have to replay the entire transcript instead.
+        const latest = yield* SessionHistory.latestCompaction(db, context.session.id, "latest")
+        const expanded = latest && latest.id !== context.messages[0]?.id
+        if (expanded ? total(estimatePrompt(context, "expanded")) < ceiling : !due(context, ceiling))
+          return { status: "skipped" }
+      }
 
       const sessionID = context.session.id
       yield* bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto" })
@@ -1210,7 +1214,7 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
-      switching,
+      previousModel,
       resume,
     })
   }),
@@ -1399,8 +1403,11 @@ const total = (estimate: Estimate) => estimate.measured + estimate.estimated
 export const estimateContext = (context: SessionContext.Loaded) => total(estimatePrompt(context))
 
 /** The size of the prompt `context` sends. */
-export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
-  const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
+export const estimatePrompt = (context: SessionContext.Loaded, history?: "expanded"): Estimate => {
+  const anchorIndex =
+    history === "expanded"
+      ? -1
+      : context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
   const anchor = context.messages[anchorIndex]
   const base = transcript(context, context.messages.slice(Math.max(0, anchorIndex)))
   // TODO: Pass compaction history the runner has already shaped. This and `recentUserMessages` repeat the

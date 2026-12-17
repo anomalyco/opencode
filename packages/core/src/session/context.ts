@@ -50,7 +50,8 @@ import type { AttachmentPaths } from "./runner/to-llm-message.js"
 import { SubagentDepth } from "./subagent-depth.js"
 
 export interface Selection {
-  readonly model?: Pick<Model.Info, "providerID" | "id">
+  /** Reuse a destination already resolved for the pre-delivery compaction check. */
+  readonly resolved?: SessionRunnerModel.Resolved
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
@@ -252,7 +253,6 @@ const layer = Layer.effect(
       )
       return {
         session,
-        model: selected?.info,
         agent: { ...agent, info: agent.info },
         // Ordered from most to least shared across sessions so the baseline stays a reusable
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
@@ -285,7 +285,8 @@ const layer = Layer.effect(
     })
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
-      const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
+      const model =
+        selection.resolved ?? (yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id }))
       const history = yield* SessionHistory.entriesForRunner(db, selection.session.id, selection.instructions, model)
       const messages = history.entries.map((entry) => entry.message)
       return {

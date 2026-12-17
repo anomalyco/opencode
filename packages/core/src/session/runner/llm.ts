@@ -218,13 +218,25 @@ const layer = Layer.effect(
               }
               const ready = yield* restore(
                 Effect.gen(function* () {
-                  const selected = yield* selectContext(sessionID)
+                  const selection = yield* selectContext(sessionID)
+                  // Resolve before promotion so an unavailable destination leaves the prompt pending.
+                  // Compare the actual route, including any model changes made by a plugin.
+                  const previous = pending._tag === "Promote" && (yield* compaction.previousModel(selection.session))
+                  const resolved =
+                    previous &&
+                    (yield* context.resolveModel(selection.session, { kind: "primary", agent: selection.agent.id }))
+                  const selected = resolved ? { ...selection, resolved } : selection
                   if (
                     pending._tag === "Promote" &&
-                    pending.items.some((item) => item.type === "user") &&
-                    (yield* compaction.switching(selected))
+                    previous &&
+                    resolved &&
+                    (previous.providerID !== resolved.ref.providerID || previous.id !== resolved.ref.id)
                   ) {
-                    const result = yield* inbox.compact(sessionID, pending.items, compactBeforeDelivery(selected))
+                    const result = yield* inbox.compact(
+                      sessionID,
+                      pending.items,
+                      compactBeforeDelivery(selected, resolved),
+                    )
                     if (!result) return undefined
                     if (result.status === "completed") {
                       mediaLimits.clearSession(sessionID)
@@ -295,14 +307,14 @@ const layer = Layer.effect(
 
     const compactBeforeDelivery = Effect.fn("SessionRunner.compactBeforeDelivery")(function* (
       destination: SessionContext.Selection,
+      target: SessionContext.Loaded["model"],
     ) {
       const sessionID = destination.session.id
       // Preview before admitting the destination's instruction changes. Tools and encrypted
       // windows belong to the writer's model and credential, even when it is a fallback.
       const preview = Effect.fnUntraced(function* (writer?: SessionContext.Loaded["model"]) {
         const selected = writer ? yield* context.select(sessionID, writer.ref) : destination
-        const model =
-          writer ?? (yield* context.resolveModel(selected.session, { kind: "primary", agent: selected.agent.id }))
+        const model = writer ?? target
         const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
         return {
           session: selected.session,

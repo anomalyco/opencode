@@ -2498,7 +2498,7 @@ describe("SessionExecution interrupt continuation", () => {
       yield* execution.interrupt(sessionID, { resume: true })
       yield* execution.awaitIdle(sessionID)
       expect(drains).toEqual([sessionID])
-      expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([{ id: item.id, delivery: "queue" }])
+      expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([{ id: item.id, delivery: "steer" }])
     }),
   )
 
