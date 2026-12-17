@@ -81,13 +81,22 @@ impl Generating {
         self.active.iter().any(|e| &e.server == server && e.session == session)
     }
 
-    /// Earliest timeout or post-refresh settle deadline across in-flight items, if any.
+    /// Earliest timeout or post-refresh settle deadline across in-flight items, if any
+    /// (`NaN` if any entry has a non-finite deadline so callers expire it immediately).
     pub fn next_due(&self) -> Option<f64> {
-        self.active
+        let mut earliest: Option<f64> = None;
+        for due in self
+            .active
             .iter()
             .map(|e| e.deadline)
             .chain(self.pending_refresh.iter().map(|p| p.settle_at))
-            .reduce(f64::min)
+        {
+            if !due.is_finite() {
+                return Some(f64::NAN);
+            }
+            earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+        }
+        earliest
     }
 
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
@@ -152,7 +161,7 @@ impl Generating {
                 let mut effects = Vec::new();
                 let mut idx = 0;
                 while idx < self.active.len() {
-                    if now >= self.active[idx].deadline {
+                    if !now.is_finite() || !self.active[idx].deadline.is_finite() || now >= self.active[idx].deadline {
                         let entry = self.active.remove(idx);
                         let settle_at = now + REFRESH_SETTLE_SECS;
                         effects.push(Effect::Refresh {
@@ -172,7 +181,7 @@ impl Generating {
                 }
                 let mut p = 0;
                 while p < self.pending_refresh.len() {
-                    if now >= self.pending_refresh[p].settle_at {
+                    if !now.is_finite() || !self.pending_refresh[p].settle_at.is_finite() || now >= self.pending_refresh[p].settle_at {
                         let item = self.pending_refresh.remove(p);
                         effects.push(Effect::CheckRefreshed {
                             server: item.server,
@@ -184,13 +193,7 @@ impl Generating {
                         p += 1;
                     }
                 }
-                let next_due = self
-                    .active
-                    .iter()
-                    .map(|e| e.deadline)
-                    .chain(self.pending_refresh.iter().map(|p| p.settle_at))
-                    .reduce(f64::min);
-                if let Some(due) = next_due {
+                if let Some(due) = self.next_due().filter(|d| d.is_finite()) {
                     effects.push(Effect::WakeAt((due * 1000.0) as u64));
                 }
                 effects
@@ -284,7 +287,7 @@ pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
     let Some(due) = host.menus().generating.next_due() else {
         return false;
     };
-    if due.is_finite() && now + 1e-9 < due {
+    if now.is_finite() && due.is_finite() && now + 1e-9 < due {
         if let Ok(delay) = std::time::Duration::try_from_secs_f64((due - now).max(0.05)) {
             tx.wake_after(delay);
         }
@@ -325,9 +328,11 @@ pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
                 }
             }
             Effect::WakeAt(due_ms) => {
-                let wait = ((due_ms as f64) / 1000.0 - now).max(0.05);
-                if let Ok(delay) = std::time::Duration::try_from_secs_f64(wait) {
-                    tx.wake_after(delay);
+                if now.is_finite() {
+                    let wait = ((due_ms as f64) / 1000.0 - now).max(0.05);
+                    if let Ok(delay) = std::time::Duration::try_from_secs_f64(wait) {
+                        tx.wake_after(delay);
+                    }
                 }
             }
         }
