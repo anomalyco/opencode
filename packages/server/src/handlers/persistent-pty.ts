@@ -4,7 +4,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Plugin } from "@opencode/core/plugin/service"
 import { PtyTicket } from "@opencode/core/pty/ticket"
-import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
 import { ShellSelect } from "@opencode/core/shell/select"
 import {
   ForbiddenError,
@@ -17,7 +17,6 @@ import {
   PTY_CONNECT_TOKEN_HEADER,
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
-import path from "node:path"
 import { Cause, Effect, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -61,6 +60,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const auth = yield* ServerAuth.Config
     const pty = yield* PersistentPty.Service
     const locations = yield* LocationServiceMap.Service
+    const sessions = yield* Session.Service
     const signal = yield* ServerHandoff.Service
     const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
@@ -145,17 +145,15 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.create",
         Effect.fnUntraced(function* (ctx) {
+          const session = yield* sessions
+            .get(ctx.params.sessionID)
+            .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
           return {
             data: yield* pty
               .create(ctx.params.sessionID, {
                 command:
                   ctx.payload.command ??
-                  (yield* configuredShell(
-                    locations,
-                    ctx.payload.cwd
-                      ? Location.Ref.make({ directory: AbsolutePath.make(path.resolve(ctx.payload.cwd)) })
-                      : requestRef(ctx.request),
-                  )),
+                  (yield* configuredShell(locations, session?.location ?? requestRef(ctx.request))),
                 args: ctx.payload.args,
                 cwd: ctx.payload.cwd,
                 title: ctx.payload.title,
