@@ -16,7 +16,8 @@ use self::frame::{
 };
 pub(crate) use self::slot::SLOT_EPS;
 use self::slot::{SlotAxis, SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot};
-use super::{pane_box, split_handle};
+use super::pane::side_pane_box;
+use super::split_handle;
 use crate::SessionPane;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
@@ -157,7 +158,11 @@ pub fn side_region<H: PanelsHost + 'static>(
             );
             let bottom_corners = open.bottom_corners;
             // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
+            // Retained `review`/`file` bodies hash every input in `open.body_inputs` outside the
+            // region; pause direct `Tracked` recording so toggle-only `SIDE` reads (including
+            // inside plugin panel render wrappers) cannot invalidate the retained region.
             let body = rune::region_with(body_key, open.body_inputs, || {
+                let _paused = (!open.active_follows_open).then(rune::tracked::Paused::new);
                 let inner = match open.reg.as_deref() {
                     Some(reg) => region_body(
                         host,
@@ -172,7 +177,12 @@ pub fn side_region<H: PanelsHost + 'static>(
                         open.pose_target,
                         open.held,
                         (open.cs_key.as_deref(), open.csp_key.as_deref()),
-                        (open.pane_visible, prep.in_strip, open.unlisted),
+                        (
+                            open.pane_visible,
+                            open.body_in_strip,
+                            open.unlisted,
+                            open.active_follows_open,
+                        ),
                     ),
                     None => empty_side_body(),
                 };
@@ -208,7 +218,7 @@ pub fn story_card<H: PanelsHost + 'static>(host: &H, p: &Pal, width: f32, height
         prep.pose_target,
         prep.held,
         (prep.cs_key.as_deref(), prep.csp_key.as_deref()),
-        prep.flags,
+        (prep.flags.0, prep.flags.1, prep.flags.2, true),
     );
     finish_story_card(
         p,
@@ -233,9 +243,9 @@ fn region_body<H: PanelsHost + 'static>(
     pose_target: Option<(SessionPane, crate::menus::PosePaneTarget)>,
     held: (Option<&ResolvedEntry>, Option<&ResolvedEntry>),
     compact: (Option<&str>, Option<&str>),
-    flags: (bool, bool, bool),
+    flags: (bool, bool, bool, bool),
 ) -> El {
-    let (pane_visible, in_strip, unlisted) = flags;
+    let (pane_visible, in_strip, unlisted, track_focus) = flags;
     let prep = prepare_region_body(host, panes.len(), col_h, body_col_h, ratio, pose_target);
     let body = empty_side_body().on_background_press(|s: &mut H| focus_side_body(s));
     let mut pane_els: [Option<El>; 2] = [None, None];
@@ -245,7 +255,7 @@ fn region_body<H: PanelsHost + 'static>(
         } else {
             (held.0, compact.0)
         };
-        pane_els[idx] = Some(pane_box(
+        pane_els[idx] = Some(side_pane_box(
             host,
             p,
             reg,
@@ -256,6 +266,7 @@ fn region_body<H: PanelsHost + 'static>(
             pane_held,
             pane_compact,
             (idx == 0, pane_visible, in_strip, unlisted),
+            track_focus,
         ));
     }
     let handle = (panes.len() > 1).then(|| split_handle::<H>(col_h, prep.split_h, prep.anchor_h));

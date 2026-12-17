@@ -215,6 +215,8 @@ pub(super) struct OpenSideBodyPrep<'a> {
     pub body_col_h: f32,
     pub ratio: f32,
     pub pane_visible: bool,
+    pub body_in_strip: bool,
+    pub active_follows_open: bool,
     pub unlisted: bool,
     pub bottom_corners: Option<[f32; 2]>,
     pub body_inputs: u64,
@@ -416,6 +418,8 @@ pub(super) fn prepare_open_side_body<'a>(
         body_col_h,
         ratio,
         pane_visible,
+        body_in_strip,
+        active_follows_open,
         unlisted,
         bottom_corners,
         body_inputs: h.finish(),
@@ -652,7 +656,7 @@ pub(super) fn prepare_region_body(
     ratio: f32,
     pose_target: Option<(SessionPane, crate::menus::PosePaneTarget)>,
 ) -> RegionBodyPrep {
-    let side = host.side();
+    let side = host.side_untracked();
     let split_dragging = side.split_resize.dragging();
     let bottom_dragging = side.bottom_resize.dragging();
     let live_split = split_dragging || bottom_dragging;
@@ -709,7 +713,7 @@ pub(super) fn assemble_region_body(
     pane_els: [Option<El>; 2],
     handle: Option<El>,
 ) -> El {
-    let side = host.side();
+    let side = host.side_untracked();
     for (idx, pane_el) in pane_els.into_iter().enumerate() {
         let Some(pane_el) = pane_el else { continue };
         // The lower pane takes its height from the split, under a 1 px `border-base` rule.
