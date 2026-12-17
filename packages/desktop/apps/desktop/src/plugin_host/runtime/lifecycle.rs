@@ -219,7 +219,46 @@ pub fn reload_plugin(app: &mut App, i: usize) {
 
 /// Reloads plugin `i` from its files now (`prepared`, when the watcher compiled them), keeping
 /// hot state. A failed compile or setup keeps the running VM; a failed plugin starts again.
+/// Reloads a trusted running `Tier::Package` plugin in place while its SHA-256 digest still
+/// matches `expected_hash`, preserving `ctx.BindHotState`. Falls back to full sidecar teardown
+/// when the digest changed on disk concurrently so SHA-256 re-trust is never bypassed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn reload_package_same_digest(app: &mut App, i: usize, expected_hash: String) {
+    let Some(p) = app.plugins.list.get(i) else { return };
+    if p.tier != crate::plugin_host::Tier::Package || !p.running() || !p.trust.allows() {
+        return;
+    }
+    let origin_dir = p.origin.dir().map(std::path::Path::to_path_buf);
+    let half_instance = p.half.instance_id;
+    let (origin, manifest, id, deliver) = (p.origin.clone(), p.manifest.clone(), p.manifest.id.clone(), app.deliverer());
+    tasks::run(move || {
+        let prepared = hot::prepare(&origin, &manifest);
+        deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
+            let Some(i) = app.plugins.list.iter().position(|p| {
+                p.manifest.id == id
+                    && p.tier == crate::plugin_host::Tier::Package
+                    && p.half.instance_id == half_instance
+                    && p.running()
+                    && p.trust.allows()
+                    && p.origin.dir() == origin_dir.as_deref()
+            }) else {
+                return;
+            };
+            match prepared {
+                Ok(prep) if prep.hash == expected_hash => reload_inner(app, i, Some(prep), true),
+                Ok(_) => super::sidecar::request_package_reload(app, &id, origin_dir),
+                Err(e) => console::push(&id, LogLevel::Error, &e),
+            }
+            tx.instant();
+        }));
+    });
+}
+
 pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
+    reload_inner(app, i, prepared, false);
+}
+
+fn reload_inner(app: &mut App, i: usize, prepared: Option<hot::Prepared>, allow_package_in_place: bool) {
     let p = &app.plugins.list[i];
     if !p.running() && !matches!(p.life, Life::Errored { .. }) {
         return;
@@ -228,7 +267,8 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     if matches!(p.life, Life::Errored { .. }) && super::psbc_web::has_pack(&p.manifest.id) {
         return drive(app, i, LifeEvent::Reload);
     }
-    if p.tier == crate::plugin_host::Tier::Package {
+    services::app_meta::invalidate_local_options();
+    if p.tier == crate::plugin_host::Tier::Package && !allow_package_in_place {
         let id = p.manifest.id.clone();
         let dir = p.origin.dir().map(std::path::Path::to_path_buf);
         super::sidecar::request_package_reload(app, &id, dir);
@@ -311,6 +351,15 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
             half.adopt(vm);
             reap::finish_adopted(app, i, vm, None);
             console::reloaded(&id, report);
+            let reload_app = (crate::flag("--plugin-hot")
+                || app.plugins.list[i].tier == crate::plugin_host::Tier::Dev
+                || cfg!(debug_assertions))
+                && app.plugins.list[i].manifest.app.is_some()
+                && super::app_half::runs(&id);
+            if reload_app {
+                super::app_half::stop(&id);
+                let _ = start::start_app_half(app, &id);
+            }
             Ok(())
         }
         Err(e) => {
@@ -476,6 +525,10 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
                 && let Some(eng) = engine::ready(app)
             {
                 post_c |= (eng.poll_watcher)(app);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                post_c |= super::boot::poll_root_watcher(app);
             }
             (img_c, media_c, post_c, audio_lv, video_c, embed_m)
         });

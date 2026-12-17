@@ -423,22 +423,74 @@ impl svc_bindings::links::Service for LinksHost {
     }
 }
 
+/// Non-destructive host navigation, picker, and session UI commands permitted without arguments
+/// from unprivileged (`User` / `Package`) plugins. IDs match registered `CommandEntry` and
+/// built-in plugin command IDs exactly.
+fn is_safe_public_command(id: &str) -> bool {
+    matches!(
+        id,
+        "session.compact"
+            | "session.new"
+            | "session.undo"
+            | "session.redo"
+            | "session.fork"
+            | "session.jumpToMessage"
+            | "prompt.stop"
+            | "message.previous"
+            | "message.next"
+            | "model"
+            | "variant"
+            | "agent"
+            | "agent-back"
+            | "focus"
+            | "commands"
+            | "sessions"
+            | "quick.open"
+            | "file.open"
+            | "settings"
+            | "settings.openWindow"
+            | "home"
+            | "back"
+            | "forward"
+            | "sidebar"
+            | "side"
+            | "find"
+            | "next-tab"
+            | "previous-tab"
+            | "next-unread"
+            | "previous-unread"
+            | "reopen-tab"
+            | "zoom-in"
+            | "zoom-out"
+            | "zoom-reset"
+            | "automations.open"
+            | "select-project"
+            | "session.location.select"
+            | "session.branch.choose"
+            | "review.open"
+            | "terminal.toggle"
+            | "file.browse"
+            | "details.toggle"
+            | "media.open"
+    )
+}
+
 struct CommandsHost(Rc<crate::plugin_host::plugin::Half>);
 
 impl svc_bindings::commands::Service for CommandsHost {
     fn run(&self, _ctx: &mut HostCtx<'_>, id: String, input: Option<String>) -> JsResult<bool> {
         if !opencode_plugin_runtime::capabilities::is_privileged_tier(self.0.tier) {
-            // Non-privileged plugins may only run their own contributed commands so they cannot
-            // escalate privileges through built-in plugins or kernel commands.
             let own = self.0.contribs.borrow().commands.iter().any(|c| c.key == id);
-            if !own {
+            if own {
+                cx::ask(&self.0.id, Request::RunCommand { id, input });
+                return Ok(true);
+            }
+            if !(input.is_none() && is_safe_public_command(&id)) {
                 return Err(super::JsError::runtime(format!(
-                    "Commands.Run: plugin {:?} may only run its own commands (denied {id:?})",
+                    "Commands.Run: plugin {:?} may only run its own commands or allowlisted non-destructive UI commands without input (denied {id:?})",
                     self.0.id
                 )));
             }
-            cx::ask(&self.0.id, Request::RunCommand { id, input });
-            return Ok(true);
         }
         let known = with_app("Commands.Run", |app| {
             let builtin = app.kernel.commands.iter_with_chords().any(|(c, _)| c.id == id);

@@ -147,8 +147,51 @@ mod imp {
         },
     }
 
-    fn inspect_sidecar_target() -> SidecarTarget {
-        let stamp = crate::servers::runtime::sidecar_stamp();
+    fn local_project_dirs_hash(app: &App) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        if let Some(home) = app.kernel.slots.try_untracked(&crate::projects::HOME_STATE) {
+            for sv in &home.servers {
+                if !sv.key.is_sidecar() {
+                    continue;
+                }
+                for proj in &sv.projects {
+                    proj.directory.hash(&mut h);
+                }
+            }
+        }
+        h.finish()
+    }
+
+    fn local_project_dirs(app: &App, home_dir: &str) -> Vec<String> {
+        let mut dirs = Vec::new();
+        if let Some(home) = app.kernel.slots.try_untracked(&crate::projects::HOME_STATE) {
+            for sv in &home.servers {
+                if !sv.key.is_sidecar() {
+                    continue;
+                }
+                for proj in &sv.projects {
+                    let d = proj.directory.trim();
+                    if !d.is_empty() && d != home_dir && std::path::Path::new(d).is_absolute() {
+                        dirs.push(d.to_owned());
+                    }
+                }
+            }
+        }
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    fn scope_stamp(app: &App) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (crate::servers::runtime::sidecar_stamp(), local_project_dirs_hash(app)).hash(&mut h);
+        h.finish()
+    }
+
+    fn inspect_sidecar_target(app: &App) -> SidecarTarget {
+        let stamp = scope_stamp(app);
         if !crate::servers::runtime::is_local_sidecar(&ServerKey::sidecar()) {
             return SidecarTarget::Unavailable {
                 stamp,
@@ -187,7 +230,7 @@ mod imp {
         let Some(slot) = app.kernel.slots.try_untracked(&SIDECAR_GUI_SYNC) else {
             return false;
         };
-        let stamp = crate::servers::runtime::sidecar_stamp();
+        let stamp = scope_stamp(app);
         let ms = now_ms();
         COORD.with_borrow(|c| {
             c.dir_watcher.as_ref().is_some_and(DirResyncWatcher::has_dirty)
@@ -433,7 +476,7 @@ mod imp {
         }
 
         // 2. Drive the explicit machine from the current sidecar & home-directory observation.
-        match inspect_sidecar_target() {
+        match inspect_sidecar_target(app) {
             SidecarTarget::Eligible { stamp, .. } => {
                 let effects = COORD.with_borrow_mut(|c| {
                     c.machine
@@ -487,10 +530,13 @@ mod imp {
                 SidecarGuiEffect::StartFetch {
                     attempt,
                     sidecar_gen,
-                } => match inspect_sidecar_target() {
+                } => match inspect_sidecar_target(app) {
                     SidecarTarget::Eligible {
                         server, home_dir, ..
-                    } => spawn_fetch(server, home_dir, attempt, sidecar_gen, app.plugins.waker.clone()),
+                    } => {
+                        let projects = local_project_dirs(app, &home_dir);
+                        spawn_fetch(server, home_dir, projects, attempt, sidecar_gen, app.plugins.waker.clone());
+                    }
                     SidecarTarget::Unavailable { stamp, reason } => {
                         let follow = COORD.with_borrow_mut(|c| {
                             c.machine
@@ -623,6 +669,7 @@ mod imp {
             }
         });
 
+        crate::plugin_host::services::app_meta::invalidate_local_options();
         let mut changed = false;
 
         for id in &removed_ids {
@@ -648,7 +695,17 @@ mod imp {
                             Trust::Unknown { .. } | Trust::Deferred { .. }
                         )
                 });
-            if skip_teardown {
+            // Same-digest reload or options-only update on a trusted running package preserves
+            // `BindHotState` by reloading in place inside `reconcile_window_packages`.
+            let preserve_hot = !r.now_refused
+                && (r.only_options || r.forced_reload)
+                && app_half::find(&r.id).is_none_or(|a| a.half.tier != Tier::Package)
+                && app.plugins.find(&r.id).is_some_and(|idx| {
+                    app.plugins.list[idx].tier == Tier::Package
+                        && app.plugins.list[idx].running()
+                        && app.plugins.list[idx].trust.allows()
+                });
+            if skip_teardown || preserve_hot {
                 continue;
             }
             // Coordinate package-only teardown once across every live window without mutating

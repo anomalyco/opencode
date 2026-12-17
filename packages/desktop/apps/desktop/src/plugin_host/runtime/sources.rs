@@ -265,7 +265,8 @@ pub fn builtin_by_id(id: &str) -> Option<Found> {
 /// The plugins in folders, highest tier first: `--plugin-dir`, then the overrides, then the
 /// installed ones; each that asks for trust with its files' SHA-256. Reads the disk, so it runs
 /// off the app's thread.
-pub fn folders() -> Vec<Found> {
+/// Ordered plugin scan roots from highest priority to lowest (deduplicated by canonical path).
+pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
     #[cfg(target_arch = "wasm32")]
     {
         Vec::new()
@@ -273,18 +274,64 @@ pub fn folders() -> Vec<Found> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut tiers = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut push = |tier: Tier, dir: PathBuf| {
+            let key = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            if seen.insert((tier, key)) {
+                tiers.push((tier, dir));
+            }
+        };
         if let Some(dir) = crate::arg("--plugin-dir") {
-            tiers.push((Tier::Dev, PathBuf::from(dir)));
+            push(Tier::Dev, PathBuf::from(dir));
         }
         if let Some(config) = crate::dirs::config() {
-            tiers.push((Tier::Override, config.join("plugins-override")));
+            push(Tier::Override, config.join("plugins-override"));
         }
         if let Some(data) = crate::dirs::data() {
-            tiers.push((Tier::User, data.join("plugins")));
+            push(Tier::User, data.join("plugins"));
+            if let Some(parent) = data.parent() {
+                push(Tier::User, parent.join("rune-opencode").join("plugins"));
+            }
         }
-        let mut found: Vec<Found> = tiers.iter().flat_map(|(tier, dir)| opencode_plugin_runtime::sources::scan(*tier, dir)).collect();
-        for f in found.iter_mut().filter(|f| f.tier.needs_trust()) {
-            f.hash = Some(f.origin.content_hash());
+        if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            push(Tier::User, PathBuf::from(cfg_dir).join("plugins"));
+        } else {
+            let home = crate::dirs::home();
+            if !home.is_empty() {
+                push(Tier::User, PathBuf::from(home).join(".config").join("opencode").join("plugins"));
+            }
+        }
+        tiers
+    }
+}
+
+pub fn folders() -> Vec<Found> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Vec::new()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let tiers = scan_roots();
+        let mut seen_dirs = std::collections::BTreeSet::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        for (tier, root) in tiers {
+            for mut item in opencode_plugin_runtime::sources::scan(tier, &root) {
+                if let Some(dir) = item.origin.dir() {
+                    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+                    if !seen_dirs.insert((tier, canon)) {
+                        continue;
+                    }
+                }
+                if !seen_ids.insert(item.manifest.id.clone()) {
+                    continue;
+                }
+                if item.tier.needs_trust() {
+                    item.hash = Some(item.origin.content_hash());
+                }
+                found.push(item);
+            }
         }
         found
     }

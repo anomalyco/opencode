@@ -369,7 +369,26 @@ struct ServerOptions {
 
 static SERVER_OPTIONS: OnceLock<Mutex<ServerOptions>> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]
-static LOCAL_OPTIONS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+#[derive(Default)]
+struct CachedLocalOptions {
+    stamp: u64,
+    values: BTreeMap<String, Value>,
+    dirty: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static LOCAL_OPTIONS: Mutex<Option<CachedLocalOptions>> = Mutex::new(None);
+
+/// Marks cached local `opencode.json` plugin options stale so the next read re-checks file mtimes.
+pub fn invalidate_local_options() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.as_mut() {
+            cached.dirty = true;
+        }
+    }
+}
 
 fn collect_config_options(config: &Value) -> BTreeMap<String, Value> {
     let docs = config.as_array().or_else(|| config["data"].as_array());
@@ -438,11 +457,21 @@ pub fn update_from_config_str(content_id: u64, raw: &str) {
 pub fn plugin_options(plugin_id: &str) -> Value {
     let mut merged = Map::new();
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(local) = LOCAL_OPTIONS.get_or_init(load_all_local_options).get(plugin_id)
-        && let Some(obj) = local.as_object()
     {
-        // `merged` is still empty: one `Map` clone keeps `preserve_order` key order exactly.
-        merged.clone_from(obj);
+        let mut guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let need_check = guard.as_ref().is_none_or(|c| c.dirty);
+        if need_check {
+            let stamp = local_options_stamp();
+            let reload = guard.as_ref().is_none_or(|c| c.stamp != stamp);
+            if reload {
+                *guard = Some(CachedLocalOptions { stamp, values: load_all_local_options(), dirty: false });
+            } else if let Some(c) = guard.as_mut() {
+                c.dirty = false;
+            }
+        }
+        if let Some(obj) = guard.as_ref().and_then(|c| c.values.get(plugin_id)).and_then(Value::as_object) {
+            merged.clone_from(obj);
+        }
     }
     if let Some(store) = SERVER_OPTIONS.get() {
         let guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -504,7 +533,7 @@ fn merge_into(out: &mut BTreeMap<String, Value>, id: &str, val: &Value) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_all_local_options() -> BTreeMap<String, Value> {
+fn local_option_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         dirs.push(PathBuf::from(cfg_dir));
@@ -516,8 +545,37 @@ fn load_all_local_options() -> BTreeMap<String, Value> {
     if let Some(cfg) = crate::dirs::config() {
         dirs.push(cfg);
     }
+    dirs
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_options_stamp() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    for dir in local_option_dirs() {
+        for name in ["opencode.json", "opencode.jsonc"] {
+            let path = dir.join(name);
+            path.hash(&mut h);
+            if let Ok(meta) = std::fs::metadata(&path) {
+                true.hash(&mut h);
+                meta.len().hash(&mut h);
+                if let Ok(mtime) = meta.modified()
+                    && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                {
+                    (dur.as_secs(), dur.subsec_nanos()).hash(&mut h);
+                }
+            } else {
+                false.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_all_local_options() -> BTreeMap<String, Value> {
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
-    for dir in dirs {
+    for dir in local_option_dirs() {
         for name in ["opencode.json", "opencode.jsonc"] {
             let path = dir.join(name);
             let Ok(raw) = std::fs::read_to_string(&path) else { continue };

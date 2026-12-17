@@ -180,7 +180,7 @@ The OpenCode server this window works with: the server of the session or draft i
 | `.IsLive` | `() => boolean` | The window works with a live server rather than an offline fixture. Since 1.5. |
 | `.CanWrite` | `() => boolean` | The app may change things on it. |
 | `.PairAsync` | `(options?: ServerRequestOptions) => Promise<PairingCode \| null>` | Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null \| undefined` on failure. Async (`Promise`). Since 1.15. Requires capability: `"server-write"`. |
-| `.RpcAsync` | `(rpcId: string, method: string, input?: any, options?: ServerRequestOptions) => Promise<ServerResponse>` | Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async (`Promise`). Since 1.15. Requires capability: `"server-write"`. |
+| `.RpcAsync` | `(rpcId: string, method: string, input?: any, options?: ServerRequestOptions) => Promise<ServerResponse>` | Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Also satisfied by `server-write`. Async (`Promise`). Since 1.15. Requires capability: `"server-rpc"`. |
 | `.Connected` | `Signal<[boolean]>` | Fires as its event connection goes up or down. |
 
 ### Servers
@@ -1830,6 +1830,7 @@ A privileged host capability a plugin requests in `plugin.toml` (`capabilities =
 | `"microphone"` | Capture audio from the system microphone (`Audio.StartCaptureAsync`). Since 1.20. |
 | `"clipboard-read"` | Read content from the system clipboard (`System.ClipboardImageAsync`). Since 1.20. |
 | `"power"` | Prevent the display or system from sleeping (`Power`). Since 1.20. |
+| `"server-rpc"` | Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility. Since 1.22. |
 
 ## Types
 

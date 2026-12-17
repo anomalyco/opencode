@@ -16,7 +16,7 @@ impl CapabilitySet {
     pub const EMPTY: Self = Self(0);
 
     /// Every capability defined by the host contract.
-    pub const ALL: Self = Self((1u16 << 12) - 1);
+    pub const ALL: Self = Self((1u16 << 13) - 1);
 
     const fn bit(cap: Capability) -> u16 {
         match cap {
@@ -32,6 +32,7 @@ impl CapabilitySet {
             Capability::Microphone => 1 << 9,
             Capability::ClipboardRead => 1 << 10,
             Capability::Power => 1 << 11,
+            Capability::ServerRpc => 1 << 12,
         }
     }
 
@@ -138,6 +139,7 @@ pub const fn i18n_key(cap: Capability) -> &'static str {
         Capability::Microphone => "rune.plugins.trust.capabilities.microphone",
         Capability::ClipboardRead => "rune.plugins.trust.capabilities.clipboardRead",
         Capability::Power => "rune.plugins.trust.capabilities.power",
+        Capability::ServerRpc => "rune.plugins.trust.capabilities.serverRpc",
     }
 }
 
@@ -156,6 +158,7 @@ pub const fn label(cap: Capability) -> &'static str {
         Capability::Microphone => "Record audio from your microphone",
         Capability::ClipboardRead => "Read content from your clipboard",
         Capability::Power => "Keep the display or system awake",
+        Capability::ServerRpc => "Call server plugin RPC methods",
     }
 }
 

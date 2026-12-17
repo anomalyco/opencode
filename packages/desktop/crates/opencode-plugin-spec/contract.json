@@ -582,7 +582,8 @@
       { "value": "windows", "since": "1.20", "doc": "Register and control auxiliary plugin windows (`ctx.AddWindow`, `Windows`)." },
       { "value": "microphone", "since": "1.20", "doc": "Capture audio from the system microphone (`Audio.StartCaptureAsync`)." },
       { "value": "clipboard-read", "since": "1.20", "doc": "Read content from the system clipboard (`System.ClipboardImageAsync`)." },
-      { "value": "power", "since": "1.20", "doc": "Prevent the display or system from sleeping (`Power`)." }
+      { "value": "power", "since": "1.20", "doc": "Prevent the display or system from sleeping (`Power`)." },
+      { "value": "server-rpc", "since": "1.22", "doc": "Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility." }
     ] }
   ],
   "types": [
@@ -2707,7 +2708,7 @@
       { "name": "IsLive", "kind": "method", "sig": "() -> boolean", "since": "1.5", "doc": "The window works with a live server rather than an offline fixture." },
       { "name": "CanWrite", "kind": "method", "sig": "() -> boolean", "doc": "The app may change things on it." },
       { "name": "PairAsync", "kind": "method", "sig": "(options: ServerRequestOptions?) -> PairingCode?", "yields": true, "capability": "server-write", "since": "1.15", "doc": "Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure." },
-      { "name": "RpcAsync", "kind": "method", "sig": "(rpcId: string, method: string, input: any?, options: ServerRequestOptions?) -> ServerResponse", "yields": true, "capability": "server-write", "since": "1.15", "doc": "Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`)." },
+      { "name": "RpcAsync", "kind": "method", "sig": "(rpcId: string, method: string, input: any?, options: ServerRequestOptions?) -> ServerResponse", "yields": true, "capability": "server-rpc", "since": "1.15", "doc": "Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Also satisfied by `server-write`." },
       { "name": "Connected", "kind": "signal", "payload": "boolean", "doc": "Fires as its event connection goes up or down." }
     ] },
     { "name": "Servers", "halves": ["window", "app"], "rust": true, "doc": "The servers the app lists.", "members": [

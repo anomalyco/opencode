@@ -313,7 +313,7 @@ type ResolvedPanelPane = "side" | "split" | "bottom";
 type PerfChartKind = "histogram" | "alloc" | "tapeH" | "tapeV" | "stageRing" | "memorySpark" | "memorySparkMini";
 
 /** A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use. */
-type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power";
+type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power" | "server-rpc";
 
 // Opaque host types -------------------------------------------------------------------------------
 
@@ -10150,8 +10150,8 @@ interface ServerService {
      */
     PairAsync(options?: ServerRequestOptions): Promise<PairingCode | null>;
     /**
-     * Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability server-write
+     * Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Also satisfied by `server-write`. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability server-rpc
      * @since 1.15
      */
     RpcAsync<T = any, TInput = any>(rpcId: string, method: string, input?: TInput, options?: ServerRequestOptions): Promise<ServerResponse<T>>;

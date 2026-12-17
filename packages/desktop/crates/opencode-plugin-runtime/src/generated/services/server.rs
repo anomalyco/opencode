@@ -58,7 +58,7 @@ pub trait Service: 'static {
     fn can_write(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
     /// Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure.
     fn pair_async(&self, ctx: &mut HostCtx<'_>, options: Option<spec::ServerRequestOptions>, done: TypedCompleter<Option<spec::PairingCode>>) -> JsResult<()>;
-    /// Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`).
+    /// Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Also satisfied by `server-write`.
     fn rpc_async(&self, ctx: &mut HostCtx<'_>, rpc_id: String, method: String, input: Option<Val>, options: Option<spec::ServerRequestOptions>, done: TypedCompleter<spec::ServerResponse>) -> JsResult<()>;
 }
 

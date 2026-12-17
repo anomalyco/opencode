@@ -1,18 +1,55 @@
-//! Hot-reload folder watcher setup for live non-package plugins.
+//! Hot-reload folder watcher for live non-package plugins plus parent plugin root discovery
+//! (`--plugin-hot` / debug builds) so newly added or fixed `plugin.toml` folders adopt on save.
+
+use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
+
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_plugin_runtime::hot::DirResyncWatcher;
 
 use crate::App;
 use crate::plugin_host::runtime::hot;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::runtime::sources;
 use crate::plugin_host::{Life, Tier};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::{services, tasks};
+
+/// Per-window watcher state over parent plugin root directories (`--plugin-hot` / debug).
+#[derive(Default)]
+pub struct PluginRootWatcher {
+    #[cfg(not(target_arch = "wasm32"))]
+    roots: Vec<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    watcher: Option<DirResyncWatcher>,
+    #[cfg(not(target_arch = "wasm32"))]
+    scanning: bool,
+}
+
+/// Kernel state slot for parent plugin-root directory watching (zero `struct App` fields).
+pub static PLUGIN_ROOT_WATCHER: opencode_kernel::Slot<PluginRootWatcher> =
+    opencode_kernel::Slot::new();
+
+fn hot_enabled() -> bool {
+    crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())
+}
 
 /// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
 /// non-package owner of each plugin ID (`Tier::Package` directories—including failed reads—are
-/// watched by the coordinator's resync-only watcher in `runtime::sidecar`).
+/// watched by the coordinator's resync-only watcher in `runtime::sidecar`), and refreshes parent
+/// plugin-root directory watching for newly added or previously `Refused` folders.
 pub(in crate::plugin_host::runtime) fn refresh_watcher(app: &mut App) {
-    if !(crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())) {
+    if !hot_enabled() {
         app.plugins.watcher = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) {
+            slot.watcher = None;
+            slot.roots.clear();
+        }
         return;
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut dirs = Vec::new();
     for p in &app.plugins.list {
         if matches!(p.life, Life::Refused(_)) {
@@ -29,4 +66,91 @@ pub(in crate::plugin_host::runtime) fn refresh_watcher(app: &mut App) {
         }
     }
     app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    refresh_root_watcher(app);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn refresh_root_watcher(app: &mut App) {
+    let mut roots: Vec<PathBuf> = sources::scan_roots()
+        .into_iter()
+        .map(|(_, dir)| dir)
+        .filter(|dir| !dir.join("plugin.toml").is_file() && dir.is_dir())
+        .collect();
+    roots.sort();
+    roots.dedup();
+    let waker = app.plugins.waker.clone();
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) else {
+        return;
+    };
+    if slot.roots == roots && slot.watcher.is_some() {
+        return;
+    }
+    slot.roots = roots.clone();
+    slot.watcher = waker.and_then(|w| DirResyncWatcher::spawn(roots, Some(w)));
+}
+
+/// Polls parent plugin-root watcher; when dirty, schedules an off-thread rescan to pick up
+/// newly dropped plugin folders or previously `Refused` folders whose manifest was fixed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plugin_host::runtime) fn poll_root_watcher(app: &mut App) -> bool {
+    let dirty = app
+        .kernel
+        .slots
+        .try_untracked(&PLUGIN_ROOT_WATCHER)
+        .is_some_and(|s| !s.scanning && s.watcher.as_ref().is_some_and(DirResyncWatcher::has_dirty));
+    if !dirty {
+        return false;
+    }
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) else {
+        return false;
+    };
+    if !slot.watcher.as_ref().is_some_and(DirResyncWatcher::take_dirty) || slot.scanning {
+        return false;
+    }
+    slot.scanning = true;
+    services::app_meta::invalidate_local_options();
+    let deliver = app.deliverer();
+    tasks::run(move || {
+        let found = sources::folders();
+        deliver(Box::new(move |app: &mut App, tx: &mut rune::Tx| {
+            if let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) {
+                slot.scanning = false;
+            }
+            if adopt_rescanned(app, found) {
+                refresh_watcher(app);
+                tx.instant();
+            }
+        }));
+    });
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn adopt_rescanned(app: &mut App, found: Vec<sources::Found>) -> bool {
+    let mut changed = false;
+    for candidate in found {
+        let id = candidate.manifest.id.as_str();
+        let cand_dir = candidate.origin.dir().map(Path::to_path_buf);
+        let existing_idx = app.plugins.list.iter().position(|p| p.manifest.id == id);
+        let should_adopt = match existing_idx {
+            None => true,
+            Some(i) => {
+                let cur = &app.plugins.list[i];
+                matches!(cur.life, Life::Refused(_))
+                    && cur.tier == candidate.tier
+                    && cur.origin.dir() == cand_dir.as_deref()
+                    && candidate.error.is_none()
+            }
+        };
+        if !should_adopt {
+            continue;
+        }
+        if let Some(i) = existing_idx {
+            app.plugins.list.remove(i);
+        }
+        super::adopt_one(app, candidate, None, None);
+        changed = true;
+    }
+    changed
 }

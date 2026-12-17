@@ -1192,5 +1192,7 @@ string_enum! {
         ClipboardRead = "clipboard-read",
         /// Prevent the display or system from sleeping (`Power`).
         Power = "power",
+        /// Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility.
+        ServerRpc = "server-rpc",
     }
 }

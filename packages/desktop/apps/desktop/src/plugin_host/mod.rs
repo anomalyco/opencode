@@ -372,6 +372,11 @@ impl PluginHost {
         self.list.iter().any(|p| p.half.is_builtin(id) && p.running())
     }
 
+    /// Whether `id` is a live bundled built-in plugin or its explicit `plugins-override/` replacement.
+    pub fn is_builtin_or_override_plugin(&self, id: &str) -> bool {
+        self.list.iter().any(|p| p.half.is_builtin_or_override(id) && p.running())
+    }
+
     /// Whether plugin enabled/disabled overrides have been loaded from storage (or the boot packet).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn records_known(&self) -> bool {

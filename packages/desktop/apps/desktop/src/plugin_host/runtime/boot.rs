@@ -6,6 +6,9 @@ mod later;
 mod page_later;
 mod watch;
 
+pub(crate) use watch::PLUGIN_ROOT_WATCHER;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use watch::poll_root_watcher;
 pub(super) use watch::refresh_watcher;
 
 pub use later::{ensure_plugin_running, has_more_mobile_views, wake_narrow_tab_panels};

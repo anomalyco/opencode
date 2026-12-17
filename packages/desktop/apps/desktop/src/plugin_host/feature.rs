@@ -190,6 +190,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&services::app_meta::WINDOW_VISIBILITY);
         #[cfg(not(target_arch = "wasm32"))]
         builder.register_slot(&runtime::lifecycle::WINDOW_DISPOSE);
+        builder.register_slot(&runtime::boot::PLUGIN_ROOT_WATCHER);
         builder.register_slot(&runtime::lifecycle::BADGE_SCOPE_STAMP);
         builder.register_slot(&runtime::poll_state::PLUGIN_POLL_STATE);
         builder.register_slot(&runtime::sidecar::SIDECAR_GUI_SYNC);
