@@ -247,10 +247,17 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         harness_log::open_url(tx, url);
     }
     /// Routes a web or app-scheme link clicked in chat or a rendered file through browser URL
-    /// policy and `Settings > Browser` (`Open links in`).
+    /// policy.
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
         let _ = (sid, from_file);
         self.open_external(url, tx);
+    }
+
+    /// Opens the link menu for web link `url` right-clicked in a rendered file; false, with no
+    /// menu, when the host has none for it.
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        let _ = (url, press, tx);
+        false
     }
 
     /// Whether opening files in external local apps is available on this host.

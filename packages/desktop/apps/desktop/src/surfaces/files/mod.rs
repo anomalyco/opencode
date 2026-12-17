@@ -216,6 +216,10 @@ impl FilesHost for App {
             .filter(|v| !v.is_null())
     }
 
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        reply::web_menu(self, url, crate::surfaces::browser::links::LinkSource::FileViewer, press, tx)
+    }
+
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
         let source = if from_file {
             crate::surfaces::browser::links::LinkSource::FileViewer
