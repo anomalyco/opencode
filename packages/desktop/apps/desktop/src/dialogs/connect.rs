@@ -381,15 +381,18 @@ impl App {
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }
 
     /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags,
-    /// limit panels, viewed state, missing-location checks, composer secrets, start directory,
-    /// turn diffs, and context windows) when `key`'s connection is removed or replaced in
-    /// `servers::runtime::refit`.
+    /// limit panels, missing-location checks, and start directory) when `key`'s connection is
+    /// replaced in `servers::runtime::refit`. Preserves viewed state, unsent composer secrets,
+    /// turn diffs, and context windows while the server's tabs and open reading stay intact.
     pub(crate) fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str) {
         self.forget_server_state(key, old_base, false, &mut Tx::default());
     }
 
     /// Unified server cache teardown shared by connection replacement (`refit`) and permanent
-    /// removal (`remove_server_tabs`). Open MCP sheets resync only when `!permanent`.
+    /// removal (`remove_server_tabs`). Open MCP sheets resync only when `!permanent`; viewed state
+    /// (`VIEWING` and `REPORTS`), composer secrets, turn diffs, and context windows are cleared
+    /// only when `permanent` so `refit` (`peer::keep_reading`) keeps unsent secret chips, retry
+    /// state, and still-open session views intact.
     pub(crate) fn forget_server_state(&mut self, key: &ServerKey, old_base: &str, permanent: bool, tx: &mut Tx) {
         if let Some(catalogs) = self.kernel.slots.try_get_mut(&CATALOGS) {
             catalogs.invalidate(key, None);
@@ -445,15 +448,17 @@ impl App {
         crate::notifications::forget_server(self, key);
         crate::free_limit::forget_server(self, key);
         crate::go_limit::forget_server(self, key);
-        crate::session_viewed::forget_server(self, key);
         crate::location_missing::forget_server(self, key);
-        crate::session::composer::secrets::forget_server(self, key);
         crate::start_location::forget_server(self, key);
-        if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
-            self.turn_diffs.forget_server(key);
-        }
-        if rune::Tracked::untracked(&self.context_windows).has_server(key) {
-            self.context_windows.forget_server(key);
+        if permanent {
+            crate::session_viewed::forget_server(self, key);
+            crate::session::composer::secrets::forget_server(self, key);
+            if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
+                self.turn_diffs.forget_server(key);
+            }
+            if rune::Tracked::untracked(&self.context_windows).has_server(key) {
+                self.context_windows.forget_server(key);
+            }
         }
         if !old_base.is_empty() {
             crate::terminal::invalidate_terminal_shell(self, Some(old_base));
