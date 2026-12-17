@@ -133,11 +133,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         return Some(bar.leading(toggle).build(&crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
-    let settings = nav_button(p, "nav-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, s.settings_open())
-        .help(t!("sidebar.settings")).help_keys(crate::keymap::Bind::Settings.keycaps())
-        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
     let nav = row().key("titlebar-nav").gap(2.0).mr(-2.0).center_y()
-        .child(home_button(s, p)).child(search_button(p)).child(automations_button(s, p)).child(settings);
+        .child(home_button(s, p)).child(search_button(p)).child(automations_button(s, p));
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
     let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s, p);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
