@@ -3,6 +3,20 @@
 //! third-party, dev/override, and unknown future command on the live JS path.
 
 use crate::App;
+use crate::keymap::Section;
+
+/// Maps a plugin manifest/registration command section onto the host keymap section.
+pub fn section(s: opencode_plugin_spec::CommandSection) -> Section {
+    use opencode_plugin_spec::CommandSection as C;
+    match s {
+        C::General => Section::General,
+        C::Session => Section::Session,
+        C::Navigation => Section::Navigation,
+        C::Model => Section::Models,
+        C::Terminal => Section::Terminal,
+        C::Prompt => Section::Prompt,
+    }
+}
 
 /// Single source of truth for dormant bundled command predicates evaluated natively in Rust so
 /// `handles_flag` and `evaluate` can never drift.

@@ -119,7 +119,7 @@ if (-not $NoBuild) {
           if ($line.StartsWith('{') -and $line.Contains('"build-script-executed"') -and $line.Contains('opencode-desktop')) {
             try {
               $msg = $line | ConvertFrom-Json
-              if ($msg.reason -eq 'build-script-executed' -and $msg.out_dir -and ([string]$msg.out_dir -match '[/\\]opencode-desktop-[0-9a-f]+[/\\]out$')) {
+              if ($msg.reason -eq 'build-script-executed' -and $msg.out_dir -and ([string]$msg.out_dir -match '[/\\]wasm32-unknown-unknown[/\\][^/\\]+[/\\]build[/\\]opencode-desktop-[0-9a-f]+[/\\]out$')) {
                 $script:opencodeDesktopOutDir = [string]$msg.out_dir
               }
             } catch {}
@@ -513,38 +513,136 @@ if (-not $NoBuild) {
   & $js (Join-Path $PSScriptRoot 'web-icons.mjs') $runeThemeDir (Join-Path $next 'icons')
   if ($LASTEXITCODE) { throw "web-icons failed ($LASTEXITCODE)" }
   # Lazy-fetched built-in plugin `.psbcpack` bytecode bundles emitted by `apps/desktop/build.rs`.
-  $webPluginsDir = $null
-  if (-not [string]::IsNullOrWhiteSpace($script:opencodeDesktopOutDir)) {
-    $candidate = Join-Path $script:opencodeDesktopOutDir 'web-plugins'
-    if (Test-Path -LiteralPath (Join-Path $candidate 'index.json') -PathType Leaf) {
-      $webPluginsDir = $candidate
+  # Normal builds require the exact `OUT_DIR` emitted by Cargo's JSON stream and persist a
+  # SHA-256-bound sidecar beside `$wasm`; `-SkipCargo` requires that exact matching sidecar.
+  $wasmSha256 = (Get-FileHash -LiteralPath $wasm -Algorithm SHA256).Hash.ToLowerInvariant()
+  $wasmSidecar = "$wasm.web-plugins.json"
+  if ($SkipCargo) {
+    if (-not (Test-Path -LiteralPath $wasmSidecar -PathType Leaf)) {
+      throw "Missing web plugin build sidecar '$wasmSidecar' for -SkipCargo (rebuild without -SkipCargo so plugins/*.psbcpack stay bound to $wasm)."
     }
+    $sidecar = Get-Content -Raw -LiteralPath $wasmSidecar | ConvertFrom-Json
+    $sidecarSha = [string]$sidecar.wasm_sha256
+    if ($sidecarSha -ne $wasmSha256) {
+      throw "Stale web plugin build sidecar '$wasmSidecar' (expected opencode_web.wasm SHA-256 $sidecarSha, got $wasmSha256); rebuild without -SkipCargo."
+    }
+    $resolvedDesktopOutDir = [string]$sidecar.out_dir
+    if ([string]::IsNullOrWhiteSpace($resolvedDesktopOutDir)) {
+      throw "Invalid web plugin build sidecar '$wasmSidecar': missing out_dir."
+    }
+  } else {
+    if ([string]::IsNullOrWhiteSpace($script:opencodeDesktopOutDir)) {
+      throw 'Cargo build did not emit a wasm32 build-script-executed out_dir for opencode-desktop; cannot stage plugins/*.psbcpack safely.'
+    }
+    $resolvedDesktopOutDir = $script:opencodeDesktopOutDir
   }
-  if (-not $webPluginsDir) {
-    $buildRoot = Join-Path $meta.target_directory "wasm32-unknown-unknown/$buildProfile/build"
-    $newestIndex = Get-ChildItem -Path (Join-Path $buildRoot 'opencode-desktop-*/out/web-plugins/index.json') -File -ErrorAction SilentlyContinue |
-      Sort-Object LastWriteTimeUtc -Descending |
-      Select-Object -First 1
-    if ($newestIndex) { $webPluginsDir = $newestIndex.DirectoryName }
-  }
-  if (-not $webPluginsDir) {
-    throw "Missing web plugin bytecode packs (web-plugins/index.json) under $($meta.target_directory)/wasm32-unknown-unknown/$buildProfile/build (rebuild without -SkipCargo)."
-  }
+  $webPluginsDir = Join-Path $resolvedDesktopOutDir 'web-plugins'
   $pluginIndexPath = Join-Path $webPluginsDir 'index.json'
+  $jsBuiltinsPath = Join-Path $resolvedDesktopOutDir 'js_builtins.rs'
+  if (-not (Test-Path -LiteralPath $pluginIndexPath -PathType Leaf)) {
+    throw "Missing web plugin bytecode pack index at '$pluginIndexPath' (rebuild without -SkipCargo)."
+  }
+  if (-not (Test-Path -LiteralPath $jsBuiltinsPath -PathType Leaf)) {
+    throw "Missing generated js_builtins.rs at '$jsBuiltinsPath' (rebuild without -SkipCargo)."
+  }
+  if (-not $SkipCargo) {
+    $sidecarJson = ([ordered]@{ wasm_sha256 = $wasmSha256; out_dir = $resolvedDesktopOutDir } | ConvertTo-Json -Compress)
+    [System.IO.File]::WriteAllText($wasmSidecar, $sidecarJson + "`n", [System.Text.UTF8Encoding]::new($false))
+  }
   $pluginIndex = @(Get-Content -Raw -LiteralPath $pluginIndexPath | ConvertFrom-Json)
   if ($pluginIndex.Count -eq 0) {
     throw "web plugin bytecode pack index is empty: $pluginIndexPath"
   }
   $pluginsOut = Join-Path $next 'plugins'
+  Remove-Item -Recurse -Force $pluginsOut -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $pluginsOut | Out-Null
   foreach ($entry in $pluginIndex) {
     $packFile = [string]$entry.file
+    if ([string]::IsNullOrWhiteSpace($packFile) -or $packFile -match '[/\\]' -or -not $packFile.EndsWith('.psbcpack')) {
+      throw "Invalid web plugin bytecode pack filename '$packFile' in $pluginIndexPath"
+    }
     $packSrc = Join-Path $webPluginsDir $packFile
-    if (-not $packFile.EndsWith('.psbcpack') -or -not (Test-Path -LiteralPath $packSrc -PathType Leaf) -or (Get-Item -LiteralPath $packSrc).Length -le 0) {
-      throw "Missing or empty web plugin bytecode pack '$packFile' listed in $pluginIndexPath"
+    if (-not (Test-Path -LiteralPath $packSrc -PathType Leaf)) {
+      throw "Missing web plugin bytecode pack '$packFile' listed in $pluginIndexPath"
     }
     Copy-Item -LiteralPath $packSrc -Destination (Join-Path $pluginsOut $packFile)
   }
+  $verifyPacksScript = @'
+const fs = require('node:fs'), p = require('node:path');
+const [stagedDir, indexPath, builtinsPath] = process.argv.slice(1);
+const MAX_PACK_BYTES = 4 * 1024 * 1024;
+const MAX_PACK_MODULES = 1024;
+const FNV_OFFSET = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x0100000001b3n;
+const MASK64 = 0xffffffffffffffffn;
+const fail = (msg) => { console.error('web plugin packs verify failed: ' + msg); process.exit(1); };
+const fnv64 = (buf) => {
+  let h = FNV_OFFSET;
+  for (let i = 0; i < buf.length; i++) h = ((h ^ BigInt(buf[i])) * FNV_PRIME) & MASK64;
+  return h.toString(16).padStart(16, '0');
+};
+const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+if (!Array.isArray(index) || index.length === 0) fail('index.json must be a non-empty array');
+const builtins = fs.readFileSync(builtinsPath, 'utf8');
+const blockMatch = builtins.match(/pub static PSBC_PACKS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\r?\n\];/);
+if (!blockMatch) fail('PSBC_PACKS not found in ' + builtinsPath);
+const embedded = new Map();
+for (const m of blockMatch[1].matchAll(/\("([^"]+)",\s*"([0-9a-f]{16})"\)/g)) {
+  if (embedded.has(m[1])) fail('duplicate PSBC_PACKS entry: ' + m[1]);
+  embedded.set(m[1], m[2]);
+}
+const expectedFiles = new Set();
+const seenIds = new Set();
+for (const entry of index) {
+  if (!entry || typeof entry.id !== 'string' || typeof entry.file !== 'string' || typeof entry.hash !== 'string') {
+    fail('malformed index.json entry');
+  }
+  if (!/^[0-9a-f]{16}$/.test(entry.hash)) fail('invalid hash for ' + entry.id + ': ' + entry.hash);
+  if (!entry.file.endsWith('.psbcpack') || entry.file.includes('/') || entry.file.includes('\\')) {
+    fail('invalid file name for ' + entry.id + ': ' + entry.file);
+  }
+  if (seenIds.has(entry.id)) fail('duplicate index.json id: ' + entry.id);
+  seenIds.add(entry.id);
+  if (embedded.get(entry.id) !== entry.hash) {
+    fail('index.json hash mismatch vs PSBC_PACKS for ' + entry.id + ' (index=' + entry.hash + ', psbc_packs=' + embedded.get(entry.id) + ')');
+  }
+  expectedFiles.add(entry.file);
+  const full = p.join(stagedDir, entry.file);
+  if (!fs.existsSync(full)) fail('missing staged pack: ' + entry.file);
+  const buf = fs.readFileSync(full);
+  if (buf.length < 12 || buf.length > MAX_PACK_BYTES) fail(entry.file + ' size out of bounds: ' + buf.length);
+  if (buf.subarray(0, 4).toString('ascii') !== 'PSBP') fail(entry.file + ' bad magic');
+  const version = buf.readUInt32LE(4);
+  if (version !== 1) fail(entry.file + ' unsupported version ' + version);
+  const count = buf.readUInt32LE(8);
+  if (count > MAX_PACK_MODULES) fail(entry.file + ' module count exceeds ' + MAX_PACK_MODULES + ': ' + count);
+  let pos = 12;
+  for (let i = 0; i < count; i++) {
+    if (pos + 4 > buf.length) fail(entry.file + ' truncated path_len');
+    const plen = buf.readUInt32LE(pos); pos += 4;
+    if (pos + plen > buf.length) fail(entry.file + ' truncated path');
+    pos += plen;
+    if (pos + 4 > buf.length) fail(entry.file + ' truncated psbc_len');
+    const blen = buf.readUInt32LE(pos); pos += 4;
+    if (pos + blen > buf.length) fail(entry.file + ' truncated psbc');
+    pos += blen;
+  }
+  if (pos !== buf.length) fail(entry.file + ' has trailing bytes');
+  const actual = fnv64(buf);
+  if (actual !== entry.hash) fail(entry.file + ' FNV-1a mismatch (expected=' + entry.hash + ', actual=' + actual + ')');
+}
+if (embedded.size !== seenIds.size) {
+  fail('PSBC_PACKS count (' + embedded.size + ') != index.json count (' + seenIds.size + ')');
+}
+const actualFiles = fs.readdirSync(stagedDir).sort();
+for (const f of actualFiles) {
+  if (!expectedFiles.has(f)) fail('unexpected extra file in staged plugins/: ' + f);
+}
+if (actualFiles.length !== expectedFiles.size) fail('staged file count mismatch');
+console.log('web plugin packs: verified ' + actualFiles.length + ' files against index.json and PSBC_PACKS');
+'@
+  & $js -e $verifyPacksScript $pluginsOut $pluginIndexPath $jsBuiltinsPath
+  if ($LASTEXITCODE) { throw "web plugin packs verification failed ($LASTEXITCODE)" }
   # The page (with its external CSP scripts, the build's id and English messages) and its service worker.
   $pageArgs = @($next)
   if ($Playground) { $pageArgs += '--playground' }

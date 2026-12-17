@@ -29,12 +29,20 @@ use crate::shell::perf::spans;
 pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
     let sleeping = matches!(event, LifeEvent::Sleep);
     let start_failed = matches!(event, LifeEvent::StartFailed(_, _));
+    #[cfg(target_arch = "wasm32")]
+    let was_loading = matches!(app.plugins.list[i].life, Life::Loading);
     let life = std::mem::replace(&mut app.plugins.list[i].life, Life::Discovered);
     let (life, effects) = life.step(event);
     app.plugins.list[i].life = life;
     if start_failed {
         let id = app.plugins.list[i].manifest.id.clone();
         app.plugins.clear_model_badges(&id, None);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if was_loading && !matches!(app.plugins.list[i].life, Life::Loading | Life::Running(_)) {
+        let id = app.plugins.list[i].manifest.id.clone();
+        let reason = if start_failed { "plugin failed to load" } else { "plugin stopped loading" };
+        super::psbc_web::cancel_loading(app, &id, reason);
     }
     for effect in effects {
         match effect {
@@ -59,17 +67,18 @@ fn start(app: &mut App, i: usize) {
         let needs_pack = super::psbc_web::needs_pack(app, i);
         if needs_store || needs_pack {
             let id = app.plugins.list[i].manifest.id.clone();
+            let activation_gen = super::psbc_web::begin_load(app, &id);
             if needs_store {
                 let sid = id.clone();
                 stores::load(app, vec![id.clone()], false, move |app, tx| {
-                    super::psbc_web::on_async_ready(app, &sid, None, tx, start_loaded);
+                    super::psbc_web::on_async_ready(app, &sid, activation_gen, None, tx, start_loaded);
                 });
             }
             if needs_pack {
                 let (pid, deliver) = (id.clone(), app.deliverer());
                 let _ = super::psbc_web::ensure_loaded(&id, move |res| {
                     deliver(Box::new(move |app, tx| {
-                        super::psbc_web::on_async_ready(app, &pid, res.err(), tx, start_loaded);
+                        super::psbc_web::on_async_ready(app, &pid, activation_gen, res.err(), tx, start_loaded);
                     }));
                 });
             }
@@ -380,6 +389,11 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
             });
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        None if super::psbc_web::has_pack(&p.manifest.id) => match super::psbc_web::prepare_reload(&p.origin, &p.manifest) {
+            Ok(prep) => prep,
+            Err(e) => return console::push(&p.manifest.id, LogLevel::Error, &e),
+        },
         None => match hot::prepare(&p.origin, &p.manifest) {
             Ok(prep) => prep,
             Err(e) => return console::push(&p.manifest.id, LogLevel::Error, &e),

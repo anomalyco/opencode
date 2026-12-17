@@ -15,11 +15,19 @@
 
 const PSBP_MAGIC: &[u8; 4] = b"PSBP";
 const PSBP_VERSION: u32 = 1;
+/// Must stay in sync with `psbc_web::MAX_PACK_BYTES` (4 MiB) and `MAX_PACK_MODULES` (1,024).
+const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PACK_MODULES: usize = 1024;
 
 fn pack_wasm_plugin_psbc(id: &str, psbc_files: &[(&str, std::path::PathBuf)]) -> (Vec<u8>, String) {
     let mut sorted: Vec<(&str, &std::path::Path)> =
         psbc_files.iter().map(|(rel, path)| (*rel, path.as_path())).collect();
     sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    assert!(
+        sorted.len() <= MAX_PACK_MODULES,
+        "plugin {id} has {} modules, exceeding MAX_PACK_MODULES ({MAX_PACK_MODULES})",
+        sorted.len()
+    );
 
     let count = u32::try_from(sorted.len())
         .unwrap_or_else(|_| panic!("plugin {id} exceeds u32 module count"));
@@ -41,6 +49,11 @@ fn pack_wasm_plugin_psbc(id: &str, psbc_files: &[(&str, std::path::PathBuf)]) ->
         pack.extend_from_slice(&bytes);
     }
 
+    assert!(
+        pack.len() <= MAX_PACK_BYTES,
+        "plugin {id} pack is {} bytes, exceeding MAX_PACK_BYTES ({MAX_PACK_BYTES})",
+        pack.len()
+    );
     let hash = format!("{:016x}", fnv1a_64_update(FNV1A_64_OFFSET, &pack));
     (pack, hash)
 }

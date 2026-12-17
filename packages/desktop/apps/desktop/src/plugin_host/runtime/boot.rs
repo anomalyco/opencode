@@ -712,6 +712,8 @@ pub(super) fn adopt_one(
     };
     let i = match replaces {
         Some(i) => {
+            #[cfg(target_arch = "wasm32")]
+            super::psbc_web::cancel_loading(app, &id, "plugin replaced");
             dormant::forget(app, &id);
             drive(app, i, LifeEvent::Disable);
             app_half::stop(&id);
