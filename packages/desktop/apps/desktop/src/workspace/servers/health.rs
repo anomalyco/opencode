@@ -669,23 +669,15 @@ fn server_from_local(svc: opencode_kit::local_service::LocalService) -> opencode
 
 /// Resolves the managed local sidecar target without adopting an outdated daemon or dead `:4096`.
 #[cfg(not(target_arch = "wasm32"))]
-fn managed_sidecar_candidate(
-    default: &opencode_kit::client::Server,
-    sidecar_gen: u64,
-    skip_unreachable: bool,
-) -> Option<opencode_kit::client::Server> {
+fn managed_sidecar_candidate(sidecar_gen: u64, skip_unreachable: bool) -> Option<opencode_kit::client::Server> {
     if sidecar_gen > 0 && let Some(published) = super::sidecar::current() {
         return (!skip_unreachable || published.reachable()).then_some(published);
     }
-    let candidate = super::sidecar::registration_file_cached().map_or_else(
-        || Some(opencode_kit::local_service::discover_local_server(default)),
-        |file| {
-            opencode_kit::local_service::read_local_service_from(&[file])
-                .map(server_from_local)
-                .filter(|c| !skip_unreachable || c.reachable())
-        },
-    );
-    candidate.filter(super::sidecar::head_start_matches)
+    let file = super::sidecar::registration_file_cached()?;
+    opencode_kit::local_service::read_local_service_from(&[file])
+        .map(server_from_local)
+        .filter(|c| !skip_unreachable || c.reachable())
+        .filter(super::sidecar::head_start_matches)
 }
 
 /// Runs `checkServerHealth` on a worker thread and fetches `/api/location` once on first healthy
@@ -718,7 +710,7 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         let managed = discover_sidecar && super::sidecar::managed();
         let unversioned_idle = managed && super::sidecar::bundled_probe_version().is_none() && !super::sidecar::is_starting();
         let (mut server, mut accepted) = if managed {
-            managed_sidecar_candidate(&server, sidecar_gen, unversioned_idle).map_or_else(|| (server, false), |c| (c, true))
+            managed_sidecar_candidate(sidecar_gen, unversioned_idle).map_or_else(|| (server, false), |c| (c, true))
         } else if discover_sidecar {
             (opencode_kit::local_service::discover_local_server(&server), true)
         } else {
