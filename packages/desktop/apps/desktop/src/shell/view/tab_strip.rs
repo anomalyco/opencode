@@ -192,11 +192,12 @@ pub(crate) fn tab_strip_filtered(
     strip(s, p, key, orientation, viewport, trailing, indices, false, sections, true)
 }
 
-/// A side strip of only the tabs at `indices` (in `s.tabs`), as the Customize sidebar's sections
-/// draw theirs (`verticalTabStrip(…, grouped)`, `sidebar-customized.tsx`). A drag reorders them
-/// among themselves; `hide_avatars` drops their project avatars under a project's header.
-pub(crate) fn section_strip(s: &App, p: &Pal, key: &str, indices: &[usize], hide_avatars: bool) -> El {
-    strip(s, p, key, TabOrientation::Vertical, None, None, indices, hide_avatars, Sections::default(), false)
+/// A vertical side strip of `indices` (in `s.tabs`) partitioned by optional `sections` breaks
+/// (e.g. manual group headers and the ungrouped-tabs barrier). Keeping every section in one
+/// `TabStrip` lets all side tabs share `App.gestures.tab_drag` without sibling drag-state
+/// reconciliation cancelling drags; `TabStrip` prevents drags from crossing break boundaries.
+pub(crate) fn grouped_strip(s: &App, p: &Pal, key: &str, indices: &[usize], sections: Sections) -> El {
+    strip(s, p, key, TabOrientation::Vertical, None, None, indices, false, sections, false)
 }
 
 /// Precomputed per-tab display face, status, menu target, and routing flags shared between
