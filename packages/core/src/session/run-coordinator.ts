@@ -5,6 +5,8 @@ import { Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
 import type { Promotable } from "./inbox.js"
 
 /** Serializes execution for each key while allowing different keys to run concurrently. */
+type ExecutionScope<E> = (work: Effect.Effect<void, E>) => Effect.Effect<void, E>
+
 export interface Coordinator<Key, E, Reason = never> {
   /** Snapshots keys with an execution owned by this coordinator. */
   readonly active: Effect.Effect<ReadonlySet<Key>>
@@ -18,7 +20,10 @@ export interface Coordinator<Key, E, Reason = never> {
    * Starts an execution while idle, or joins the active execution and returns its exit.
    * `continued` starts it inside an interrupted turn instead of at fresh work.
    */
-  readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
+  readonly run: (
+    key: Key,
+    options?: { readonly continued?: boolean; readonly scope?: ExecutionScope<E> },
+  ) => Effect.Effect<void, E>
   /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
   readonly wake: (key: Key, scope?: Promotable) => Effect.Effect<void>
   /**
@@ -64,6 +69,7 @@ type Execution<E, Reason> = {
  */
 export const make = <Key, E, Reason = never>(options: {
   readonly drain: (key: Key, force: boolean, scope: Promotable, continued: boolean) => Effect.Effect<void, E>
+  readonly scope?: (key: Key, force: boolean, promotable: Promotable) => ExecutionScope<E>
   /** Runs once when a process-local busy period begins, before its first drain. */
   readonly started?: (key: Key) => Effect.Effect<void>
   /**
@@ -94,7 +100,13 @@ export const make = <Key, E, Reason = never>(options: {
         ),
       )
 
-    const start = (key: Key, force: boolean, scope: Promotable, continued = false) => {
+    const start = (
+      key: Key,
+      force: boolean,
+      scope: Promotable,
+      continued = false,
+      wrap = options.scope?.(key, force, scope),
+    ) => {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
         scope,
@@ -104,15 +116,17 @@ export const make = <Key, E, Reason = never>(options: {
       // The leading yield lets `owner` be assigned before the drain can settle, and keeps
       // failing self-waking executions from growing the stack across successor starts.
       // Drains start one tick after wake; callers observe progress through events or run.
+      const work = Effect.uninterruptible(options.started?.(key) ?? Effect.void).pipe(
+        Effect.andThen(loop(key, execution, force, continued)),
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            execution.owner = undefined
+          }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
+        ),
+      )
       execution.owner = fork(
         Effect.yieldNow.pipe(
-          Effect.andThen(Effect.uninterruptible(options.started?.(key) ?? Effect.void)),
-          Effect.andThen(loop(key, execution, force, continued)),
-          Effect.onExit((exit) =>
-            Effect.sync(() => {
-              execution.owner = undefined
-            }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
-          ),
+          Effect.andThen(wrap ? wrap(work) : work),
           Effect.onExit((exit) => Effect.sync(() => settle(key, execution, exit))),
           Effect.exit,
           Effect.asVoid,
@@ -131,7 +145,10 @@ export const make = <Key, E, Reason = never>(options: {
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
 
-    const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
+    const run = (
+      key: Key,
+      runOptions?: { readonly continued?: boolean; readonly scope?: ExecutionScope<E> },
+    ): Effect.Effect<void, E> =>
       Effect.suspend(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
@@ -142,7 +159,7 @@ export const make = <Key, E, Reason = never>(options: {
             return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions)))
           return Deferred.await(execution.done)
         }
-        return Deferred.await(start(key, true, "input", runOptions?.continued).done)
+        return Deferred.await(start(key, true, "input", runOptions?.continued, runOptions?.scope).done)
       })
 
     const wake = (key: Key, scope: Promotable = "input") =>
@@ -199,10 +216,7 @@ export const make = <Key, E, Reason = never>(options: {
     )
 
     const activeNonStopping = Effect.sync(
-      () =>
-        new Set(
-          [...executions.entries()].flatMap(([key, execution]) => (execution.stopping ? [] : [key])),
-        ),
+      () => new Set([...executions.entries()].flatMap(([key, execution]) => (execution.stopping ? [] : [key]))),
     )
 
     return {

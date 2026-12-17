@@ -4,6 +4,8 @@ import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
+import { Database } from "../../database/database.js"
+import { ExecutionLease } from "../execution/lease.js"
 import { Bus } from "../../bus.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
@@ -74,6 +76,7 @@ const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not
 /** Captures Location-scoped dependencies without introducing another service or execution loop. */
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
+  const db = (yield* Database.Service).db
   const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
@@ -142,8 +145,15 @@ export const make = Effect.gen(function* () {
     // A local execution starts only after its Tool.Called publication completes.
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
-    const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
-      Stream.provideContext(input.prepared.context ?? Context.empty()),
+    const providerStream = Stream.unwrap(
+      ExecutionLease.checkCurrent(db).pipe(
+        Effect.as(
+          llm
+            .stream(input.prepared.request, input.prepared.options)
+            .pipe(Stream.provideContext(input.prepared.context ?? Context.empty())),
+        ),
+      ),
+    ).pipe(
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {

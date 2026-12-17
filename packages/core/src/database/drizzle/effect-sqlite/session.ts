@@ -1,5 +1,6 @@
 /* oxlint-disable */
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
+import { WriteFence } from "../../write-fence.js"
 import { BeginTransaction, type SqlClient } from "effect/sql/SqlClient"
 import type { SqlError } from "effect/sql/SqlError"
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
@@ -68,13 +69,22 @@ export class EffectSQLiteSession extends SQLiteEffectSession<EffectSQLiteQueryEf
 
   private execute(query: Query, params: unknown[], method: SQLiteExecuteMethod | "values") {
     const statement = this.client.unsafe(query.sql, params)
-    if (method === "values") return statement.values.pipe(Effect.withTracerEnabled(false))
-    if (method === "get")
-      return statement.withoutTransform.pipe(
-        Effect.map((rows) => rows[0]),
-        Effect.withTracerEnabled(false),
-      )
-    return statement.withoutTransform.pipe(Effect.withTracerEnabled(false))
+    const read =
+      method === "values"
+        ? statement.values
+        : method === "get"
+          ? statement.withoutTransform.pipe(Effect.map((rows) => rows[0]))
+          : statement.withoutTransform
+    const execute = read.pipe(Effect.withTracerEnabled(false))
+    if (/^\s*select\b/i.test(query.sql)) return execute
+    return Effect.gen({ self: this }, function* () {
+      const fence = yield* WriteFence
+      if (!fence) return yield* execute
+      const checked = fence(this.client).pipe(Effect.andThen(execute))
+      // Under an existing transaction the check and the statement share its connection and snapshot.
+      const transaction = yield* Effect.serviceOption(this.client.transactionService)
+      return yield* Option.isSome(transaction) ? checked : this.client.withTransaction(checked)
+    })
   }
 
   // The client's own withTransaction serializes sibling savepoints on the transaction's connection, waits for that

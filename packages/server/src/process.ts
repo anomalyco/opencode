@@ -303,9 +303,7 @@ function dispatch(
     const ticket =
       url !== undefined &&
       ((request.method === "GET" &&
-        (hasPtyConnectTicketURL(url) ||
-          hasPersistentPtyConnectTicketURL(url) ||
-          hasMcpClientTicketURL(url))) ||
+        (hasPtyConnectTicketURL(url) || hasPersistentPtyConnectTicketURL(url) || hasMcpClientTicketURL(url))) ||
         ((request.method === "GET" || request.method === "HEAD") && hasMachineFileTicketURL(url)))
     if (
       !(url !== undefined && isPairingConnectURL(url)) &&
@@ -371,7 +369,7 @@ function unavailable(status: Status.State) {
  * graceful restarts and unclean deaths alike — no shutdown hook participates.
  */
 const installRestartContinuity = Effect.fnUntraced(function* (context: Context.Context<SessionRestart.Service>) {
-  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
+  yield* Context.get(context, SessionRestart.Service).run.pipe(
     Effect.provideContext(context),
     withoutParentSpan,
     Effect.forkScoped,
