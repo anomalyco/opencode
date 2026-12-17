@@ -4,11 +4,14 @@
 #![forbid(unsafe_code)]
 #![allow(non_camel_case_types, dead_code)]
 
+#[cfg_attr(terminal_wasm_guest, path = "ffi/input.rs")]
 mod input;
+#[cfg_attr(terminal_wasm_guest, path = "ffi/render.rs")]
 mod render;
 
 use std::ffi::{c_int, c_void};
 
+#[cfg(any(not(target_arch = "wasm32"), terminal_wasm_guest))]
 pub use crate::ffi_fns::*;
 pub use input::*;
 pub use render::*;

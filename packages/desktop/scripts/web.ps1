@@ -432,6 +432,57 @@ if (-not $NoBuild) {
       Copy-Item -LiteralPath $spellBuilt -Destination $spellOut
     }
   }
+  $terminalOut = Join-Path $next 'terminal.wasm'
+  if (-not [string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
+    if (-not (Test-Path -LiteralPath $env:TERMINAL_WASM -PathType Leaf)) { throw "TERMINAL_WASM '$($env:TERMINAL_WASM)' not found." }
+    Copy-Item -LiteralPath $env:TERMINAL_WASM -Destination $terminalOut
+  } else {
+    $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
+    if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
+    $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
+    $terminalBuilt = Join-Path $terminalTarget 'wasm32-unknown-unknown/release/terminal_wasm.wasm'
+    if ($SkipCargo) {
+      if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) {
+        throw "Missing prebuilt terminal-wasm module for -SkipCargo: $terminalBuilt (rebuild without -SkipCargo or set TERMINAL_WASM)"
+      }
+    } else {
+      $prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
+      $prevRustflags = $env:RUSTFLAGS
+      $prevWasmRustflags = $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS
+      try {
+        $rootNorm = $root.TrimEnd('\', '/')
+        $env:RUSTFLAGS = $null
+        $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
+        $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join [char]0x1f
+        & $runCargo @wrap build --locked --release --target wasm32-unknown-unknown --manifest-path $terminalManifest --target-dir $terminalTarget
+        if ($LASTEXITCODE) { throw "cargo build (terminal-wasm) failed ($LASTEXITCODE)" }
+      } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
+        $env:RUSTFLAGS = $prevRustflags
+        $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $prevWasmRustflags
+      }
+    }
+    if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) { throw "Missing compiled terminal-wasm module: $terminalBuilt" }
+    if (-not $Dev -and $wasmOpt) {
+      # terminal-wasm compiles with `strip = true`, so omit `-g` even when `-Names` is passed.
+      $terminalOptArgs = @(
+        '-Oz', '--converge',
+        '--enable-bulk-memory',
+        '--enable-nontrapping-float-to-int',
+        '--enable-sign-ext',
+        '--enable-mutable-globals',
+        '--enable-reference-types',
+        '--enable-multivalue',
+        '--enable-extended-const',
+        '-o', $terminalOut,
+        $terminalBuilt
+      )
+      & $wasmOpt @terminalOptArgs
+      if ($LASTEXITCODE) { throw "wasm-opt (terminal.wasm) failed ($LASTEXITCODE)" }
+    } else {
+      Copy-Item -LiteralPath $terminalBuilt -Destination $terminalOut
+    }
+  }
   # The sound effects the page plays when they're asked for (apps/desktop/src/workspace/system/sounds.rs).
   Copy-Item -Recurse (Join-Path $root 'apps/desktop/assets/sounds') (Join-Path $next 'sounds')
   # What a phone's Home Screen reads: the web app manifest and the app's icons (`apps/web/pwa`).
@@ -532,6 +583,8 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
     $mermaidBrBytes = & $sizeOf (Join-Path $next 'mermaid.wasm.br')
     $spellRawBytes = & $sizeOf (Join-Path $next 'spell.wasm')
     $spellBrBytes = & $sizeOf (Join-Path $next 'spell.wasm.br')
+    $terminalRawBytes = & $sizeOf (Join-Path $next 'terminal.wasm')
+    $terminalBrBytes = & $sizeOf (Join-Path $next 'terminal.wasm.br')
     $eagerFontFiles = @('InterVariable.woff2', 'OpenMono-Regular.woff2', 'OpenMono-Bold.woff2')
     [int64]$eagerWoff2Bytes = 0
     foreach ($f in $eagerFontFiles) { $eagerWoff2Bytes += & $sizeOf (Join-Path $next "fonts/$f") }
@@ -578,13 +631,16 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
         ('| `mermaid.wasm` (raw) | {0} | - |' -f (& $fmtSize $mermaidRawBytes)),
         ('| `mermaid.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $mermaidBrBytes)),
         ('| `spell.wasm` (raw) | {0} | - |' -f (& $fmtSize $spellRawBytes)),
-        ('| `spell.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $spellBrBytes))
+        ('| `spell.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $spellBrBytes)),
+        ('| `terminal.wasm` (raw) | {0} | - |' -f (& $fmtSize $terminalRawBytes)),
+        ('| `terminal.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $terminalBrBytes))
       )
     } else {
       $summaryLines += @(
         ('| `highlights.wasm` (raw) | {0} | - |' -f (& $fmtSize $highlightsRawBytes)),
         ('| `mermaid.wasm` (raw) | {0} | - |' -f (& $fmtSize $mermaidRawBytes)),
-        ('| `spell.wasm` (raw) | {0} | - |' -f (& $fmtSize $spellRawBytes))
+        ('| `spell.wasm` (raw) | {0} | - |' -f (& $fmtSize $spellRawBytes)),
+        ('| `terminal.wasm` (raw) | {0} | - |' -f (& $fmtSize $terminalRawBytes))
       )
     }
     $iconLabel = if ($emitBrotli) { 'icons/*.json.br' } else { 'icons/*.json' }

@@ -223,6 +223,7 @@ describe("web UI", () => {
               "/highlights.wasm",
               "/mermaid.wasm",
               "/spell.wasm",
+              "/terminal.wasm",
               "/boot.js",
               "/warm.js",
               "/manifest.webmanifest",
