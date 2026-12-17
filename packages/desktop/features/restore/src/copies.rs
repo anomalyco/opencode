@@ -55,7 +55,7 @@ const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_636f_7079)
 type CopyKey = (ServerKey, String);
 type PayloadSig = (usize, u64);
 type ArrivedCopy = (ServerKey, String, Vec<Message>, Option<PayloadSig>);
-type EncodedCopy = (ServerKey, String, u64, Vec<u8>);
+type EncodedCopy = (ServerKey, String, u64, u64, Vec<u8>);
 
 fn copy_key(host: &dyn RestoreHost, server: &ServerKey, id: &str) -> CopyKey {
     (host.normalize_peer_key(server), id.to_owned())
@@ -74,6 +74,7 @@ fn copy_set_bytes(set: &HashSet<CopyKey>) -> usize {
 /// Pre-encoded `v7` compressed copy waiting out [`COPY_COOLDOWN_SECS`] before hitting SQLite.
 struct DeferredCopy {
     stamp: u64,
+    seq: u64,
     bytes: Vec<u8>,
     sig: PayloadSig,
     /// Monotonic `host.clock()` deadline; preserved across in-cooldown replacements so continuous
@@ -83,8 +84,8 @@ struct DeferredCopy {
 
 #[derive(Default)]
 pub struct Copies {
-    /// What each `(server, session)`'s copy was last written to (or read from) storage from.
-    written: HashMap<CopyKey, u64>,
+    /// What each `(server, session)`'s copy was last written to (or read from) storage from `(stamp, seq)`.
+    written: HashMap<CopyKey, (u64, u64)>,
     /// `(len, hash)` of the last v7 payload persisted to or read from storage per `(server,
     /// session)`, used to skip rewriting byte-identical copies. Never updated for deferred-only
     /// buffered payloads.
@@ -102,10 +103,12 @@ pub struct Copies {
     dirty_departed: RefCell<VecDeque<CopyKey>>,
     /// Last cooldown/preview wake timestamp armed via `tx.wake_at_key`.
     armed_wake: Cell<Option<f64>>,
-    /// Newest stamp queued for background encoding per `(server, session)` (prevents duplicate
-    /// spawns, drops stale worker output superseded by a newer stamp or sync write, and lets
-    /// synchronous close/quit flush unlanded non-active workers).
-    pending: HashMap<CopyKey, u64>,
+    /// Newest `(stamp, seq)` queued for background encoding per `(server, session)` (prevents
+    /// duplicate spawns, drops stale worker output superseded by a newer stamp or sync write, and
+    /// lets synchronous close/quit flush unlanded non-active workers).
+    pending: HashMap<CopyKey, (u64, u64)>,
+    /// Monotonic sequence ordering queued encodes against canonical writes/deferrals across alias collapse.
+    next_seq: u64,
     /// Reads the storage thread answered: the server, the session, its decoded messages (none
     /// when it had no copy), and the raw v7 payload signature, for the window's next poll.
     arrived: Arc<Mutex<Vec<ArrivedCopy>>>,
@@ -124,6 +127,11 @@ pub struct Copies {
 }
 
 impl Copies {
+    fn bump_seq(&mut self) -> u64 { self.next_seq = self.next_seq.wrapping_add(1).max(1); self.next_seq }
+    fn latest_stored_seq(&self, key: &CopyKey) -> u64 {
+        self.written.get(key).map_or(0, |e| e.1).max(self.deferred.get(key).map_or(0, |e| e.seq))
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -371,7 +379,8 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
         if entry.0 == server && let Some(sig) = sig {
             copies.written_sig.insert(entry.clone(), sig);
         }
-        copies.written.insert(entry, stamp);
+        let seq = copies.written.get(&entry).map_or(0, |prev| prev.1);
+        copies.written.insert(entry, (stamp, seq));
         host.on_copy_received(&id);
         host.settle_timeline_jump(tx);
         changed = true;
@@ -403,14 +412,14 @@ pub(crate) fn track_shown(
 pub(crate) fn copy_due(host: &dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, sync: bool) -> bool {
     let entry = copy_key(host, server, id);
     let copies = &host.restore().copies;
-    if copies.written.get(&entry) == Some(&stamp) {
+    if copies.written.get(&entry).is_some_and(|prev| prev.0 == stamp) {
         return false;
     }
     if !sync {
         if copies.deferred.get(&entry).is_some_and(|d| d.stamp == stamp) {
             return false;
         }
-        if copies.pending.get(&entry) == Some(&stamp) {
+        if copies.pending.get(&entry).is_some_and(|prev| prev.0 == stamp) {
             return false;
         }
     }
@@ -422,22 +431,35 @@ pub(crate) fn encode_slice(messages: &[Message]) -> &[Message] {
     &messages[messages.len().saturating_sub(MESSAGES)..]
 }
 
+fn clear_alias_pending(host: &mut dyn RestoreHost, canonical: &ServerKey, id: &str, up_to_seq: u64) {
+    let stale: Vec<CopyKey> = {
+        let pending = &host.restore().copies.pending;
+        if pending.is_empty() { return; }
+        pending.iter()
+            .filter(|((s, i), (_, seq))| i.as_str() == id && s != canonical && *seq <= up_to_seq && host.same_peer_key(s, canonical))
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    if !stale.is_empty() {
+        let pending = &mut host.restore_mut().copies.pending;
+        for k in stale { pending.remove(&k); }
+    }
+}
+
 /// Encodes `messages` on a background worker thread and queues the compressed `v7` bytes for
 /// [`flush_encoded`].
-pub(crate) fn queue_encode(
-    host: &mut dyn RestoreHost,
-    server: ServerKey,
-    id: String,
-    stamp: u64,
-    messages: Vec<Message>,
-) {
-    let server = host.normalize_peer_key(&server);
+pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Vec<Message>) {
+    let norm = host.normalize_peer_key(&server);
+    clear_alias_pending(host, &norm, &id, u64::MAX);
     let wake = host.waker();
-    let (encoded, has_encoded) = {
+    let (seq, encoded, has_encoded) = {
         let copies = &mut host.restore_mut().copies;
-        copies.pending.insert((server.clone(), id.clone()), stamp);
-        (copies.encoded.clone(), copies.has_encoded.clone())
+        if norm != server { copies.pending.remove(&(server, id.clone())); }
+        let seq = copies.bump_seq();
+        copies.pending.insert((norm.clone(), id.clone()), (stamp, seq));
+        (seq, copies.encoded.clone(), copies.has_encoded.clone())
     };
+    let server = norm;
     host.run_background(Box::new(move || {
         rune::marks::mark("state.copy.encode");
         let bytes = encode(&messages);
@@ -445,7 +467,7 @@ pub(crate) fn queue_encode(
         encoded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((server, id, stamp, bytes));
+            .push((server, id, stamp, seq, bytes));
         has_encoded.store(true, Ordering::Release);
         if let Some(w) = wake {
             w();
@@ -463,15 +485,29 @@ pub(crate) fn flush_encoded(host: &mut dyn RestoreHost, force: bool) {
     let ready = std::mem::take(
         &mut *host.restore().copies.encoded.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
     );
-    for (server, id, stamp, bytes) in ready {
+    for (server, id, stamp, seq, bytes) in ready {
         let entry = copy_key(host, &server, &id);
-        if host.restore().copies.pending.get(&entry) == Some(&stamp) {
-            store_or_defer(host, &entry.0, &id, stamp, bytes, force);
-        } else if entry.0 != server {
-            let raw = (server, id);
-            if host.restore().copies.pending.get(&raw) == Some(&stamp) {
+        let canonical = host.restore().copies.pending.get(&entry).copied();
+        if entry.0 == server {
+            if canonical == Some((stamp, seq)) { store_or_defer_with_seq(host, &entry.0, &id, stamp, bytes, force, Some(seq)); }
+            continue;
+        }
+        let raw = (server, id);
+        if let Some(cur) = canonical {
+            if host.restore().copies.pending.contains_key(&raw) { host.restore_mut().copies.pending.remove(&raw); }
+            if cur == (stamp, seq) { store_or_defer_with_seq(host, &entry.0, &raw.1, stamp, bytes, force, Some(seq)); }
+            continue;
+        }
+        let (raw_pending, stored_seq) = {
+            let copies = &host.restore().copies;
+            (copies.pending.get(&raw).copied(), copies.latest_stored_seq(&entry))
+        };
+        if let Some((r_stamp, r_seq)) = raw_pending {
+            if stored_seq >= r_seq {
                 host.restore_mut().copies.pending.remove(&raw);
-                store_or_defer(host, &entry.0, &raw.1, stamp, bytes, force);
+            } else if (r_stamp, r_seq) == (stamp, seq) {
+                host.restore_mut().copies.pending.remove(&raw);
+                store_or_defer_with_seq(host, &entry.0, &raw.1, stamp, bytes, force, Some(seq));
             }
         }
     }
@@ -488,7 +524,7 @@ pub(crate) fn flush_deferred_session(host: &mut dyn RestoreHost, server: &Server
     }
     if let Some(entry) = host.restore_mut().copies.deferred.remove(&entry_key) {
         let clock = host.clock();
-        write_to_storage(host, &entry_key.0, id, entry.stamp, entry.bytes, entry.sig, clock);
+        write_to_storage(host, &entry_key.0, id, (entry.stamp, entry.seq), entry.bytes, entry.sig, clock);
     }
 }
 
@@ -523,7 +559,7 @@ pub(crate) fn flush_due_deferred(
     }
     for k in due {
         if let Some(entry) = host.restore_mut().copies.deferred.remove(&k) {
-            write_to_storage(host, &k.0, &k.1, entry.stamp, entry.bytes, entry.sig, clock);
+            write_to_storage(host, &k.0, &k.1, (entry.stamp, entry.seq), entry.bytes, entry.sig, clock);
         }
     }
     if host.restore().copies.deferred.is_empty() && host.restore().copies.deferred.capacity() > 0 {
@@ -535,16 +571,19 @@ pub(crate) fn flush_due_deferred(
 /// is no longer shown (e.g. tab closed or switched mid-encode), it has not been written yet, or
 /// its [`COPY_COOLDOWN_SECS`] cooldown has elapsed. Otherwise buffers the compressed bytes in
 /// `deferred`, preserving the existing cooldown deadline and enforcing memory caps.
-pub(crate) fn store_or_defer(
-    host: &mut dyn RestoreHost,
-    server: &ServerKey,
-    id: &str,
-    stamp: u64,
-    bytes: Vec<u8>,
-    force: bool,
-) {
+pub(crate) fn store_or_defer(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, bytes: Vec<u8>, force: bool) {
+    store_or_defer_with_seq(host, server, id, stamp, bytes, force, None);
+}
+
+fn store_or_defer_with_seq(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, bytes: Vec<u8>, force: bool, seq: Option<u64>) {
     let entry = copy_key(host, server, id);
     let norm = entry.0.clone();
+    let clear_limit = seq.unwrap_or(u64::MAX);
+    clear_alias_pending(host, &norm, id, clear_limit);
+    if norm != *server && !host.restore().copies.pending.is_empty() {
+        let raw = (server.clone(), id.to_owned());
+        if host.restore().copies.pending.get(&raw).is_some_and(|prev| prev.1 <= clear_limit) { host.restore_mut().copies.pending.remove(&raw); }
+    }
     let sig = crate::preview::payload_sig(norm.as_str(), &bytes);
     let clock = host.clock();
     let is_shown = host
@@ -566,9 +605,10 @@ pub(crate) fn store_or_defer(
 
     if host.restore().copies.written_sig.get(&entry) == Some(&sig) {
         let copies = &mut host.restore_mut().copies;
+        let seq = seq.unwrap_or_else(|| copies.bump_seq());
         copies.pending.remove(&entry);
         copies.deferred.remove(&entry);
-        copies.written.insert(entry, stamp);
+        copies.written.insert(entry, (stamp, seq));
         prune_maps(host, &norm, id);
         // Intentionally skip bumping `rune.copies/index` on byte-identical payloads to avoid an
         // extra 16 KiB SQLite page write on unchanged revisits (matching the `written` fast path).
@@ -578,20 +618,23 @@ pub(crate) fn store_or_defer(
     if let Some(deadline) = cooldown_deadline {
         {
             let copies = &mut host.restore_mut().copies;
+            let seq = seq.unwrap_or_else(|| copies.bump_seq());
             copies.pending.remove(&entry);
             let until = copies.deferred.get(&entry).map_or(deadline, |prev| prev.until.min(deadline));
-            copies.deferred.insert(entry, DeferredCopy { stamp, bytes, sig, until });
+            copies.deferred.insert(entry, DeferredCopy { stamp, seq, bytes, sig, until });
         }
         enforce_deferred_budget(host, &norm, id);
         return;
     }
 
-    {
+    let seq = {
         let copies = &mut host.restore_mut().copies;
+        let seq = seq.unwrap_or_else(|| copies.bump_seq());
         copies.pending.remove(&entry);
         copies.deferred.remove(&entry);
-    }
-    write_to_storage(host, &norm, id, stamp, bytes, sig, clock);
+        seq
+    };
+    write_to_storage(host, &norm, id, (stamp, seq), bytes, sig, clock);
 }
 
 fn enforce_deferred_budget(host: &mut dyn RestoreHost, prefer_server: &ServerKey, prefer_id: &str) {
@@ -614,7 +657,7 @@ fn enforce_deferred_budget(host: &mut dyn RestoreHost, prefer_server: &ServerKey
         let Some(k) = evict_key else { break };
         if let Some(entry) = host.restore_mut().copies.deferred.remove(&k) {
             let clock = host.clock();
-            write_to_storage(host, &k.0, &k.1, entry.stamp, entry.bytes, entry.sig, clock);
+            write_to_storage(host, &k.0, &k.1, (entry.stamp, entry.seq), entry.bytes, entry.sig, clock);
         }
     }
 }
@@ -676,7 +719,7 @@ fn write_to_storage(
     host: &mut dyn RestoreHost,
     server: &ServerKey,
     id: &str,
-    stamp: u64,
+    stamp: (u64, u64),
     bytes: Vec<u8>,
     sig: PayloadSig,
     clock: f64,
