@@ -424,10 +424,12 @@ pub fn text_width(viewport: f32, quotes: bool) -> f32 {
     if quotes {
         return 342.0 - 24.0;
     }
+    (row_width(viewport) * 0.82).min(crate::style::bubble_max()) - 24.0
+}
+
+pub(crate) fn row_width(viewport: f32) -> f32 {
     let vp = if viewport.is_finite() { viewport } else { default_viewport() };
-    let max_w = crate::style::content_w().max(0.0);
-    let row = (vp - crate::style::sides()).clamp(0.0, max_w);
-    (row * 0.82).min(crate::style::bubble_max()) - 24.0
+    (vp - crate::style::sides()).clamp(0.0, crate::style::content_w().max(0.0))
 }
 
 /// The size of prompt `text` wrapped at `width`, laid out as the bubble draws it: a long word
@@ -442,9 +444,14 @@ fn measure_bubble(text: &str, width: f32, dark: bool) -> (f32, f32) {
 
 /// Submission runs outside view construction. Readable mode uses different
 /// weights in light and dark, so only fly text that fits in either palette.
-pub(crate) fn fits_one_line(text: &str, width: f32) -> bool {
-    let fits = |dark| measure_bubble(text, width, dark).1 <= crate::style::bubble_font(dark).line_px() + 0.5;
-    fits(true) && (!opencode_ui::readability::active() || fits(false))
+pub(crate) fn one_line_bubble(text: &str, width: f32) -> Option<f32> {
+    let measure = |dark| {
+        let (w, h) = measure_bubble(text, width, dark);
+        (w <= width && h <= crate::style::bubble_font(dark).line_px() + 0.5).then_some(w)
+    };
+    let w = measure(true)?;
+    let widest = if opencode_ui::readability::active() { w.max(measure(false)?) } else { w };
+    Some(widest + 24.0)
 }
 
 /// Single-pass plain-text fold check returning `(line_count, capped_height)` without shaping
