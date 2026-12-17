@@ -382,7 +382,7 @@ fn active_resize_axes(app: &App, pane: SessionPane, mobile: bool) -> (bool, bool
     if mobile {
         return (false, false);
     }
-    let side = app.kernel.slots.get(&crate::panels::SIDE);
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
     let sidebar_dragging = is_sidebar_dragging(app);
     match pane {
         SessionPane::Side | SessionPane::Split => (
@@ -460,6 +460,7 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let compact = if !ctx.mobile {
         let tab_key = crate::panels::panel_key(ctx.plugin, &ctx.tab.id);
         let root = app.panel_root(ctx.session_id);
+        let _paused = rune::tracked::Paused::new();
         crate::panels::width::active_compact_in_pane(app, ctx.pane)
             .is_some_and(|(sid, key)| sid == root && key == tab_key)
     } else {

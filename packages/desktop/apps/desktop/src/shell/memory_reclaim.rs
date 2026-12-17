@@ -382,8 +382,33 @@ pub(crate) fn on_review_closed(s: &mut App, session_id: &str, tx: &mut rune::Tx)
     on_heavy_view_closed(s, tx);
 }
 
-/// Event-driven cold trim when hiding a side/bottom panel or switching tabs unmounts an actually
-/// visible Files, Code View, or Review surface.
+fn review_selected_in_mounted_side(s: &App) -> bool {
+    use crate::panels::{SIDE, SessionPane, SessionTabs};
+    if s.narrow() || s.settings_open() || !s.side_mounted() {
+        return false;
+    }
+    let Some(reg) = s.resolve_side_region() else {
+        return false;
+    };
+    let sid = reg.session_id.as_str();
+    let empty = SessionTabs::default();
+    let stored = s
+        .kernel
+        .slots
+        .try_untracked(&SIDE)
+        .and_then(|side| side.sessions.get(sid))
+        .map_or(&empty, |st| &st.tab_state.tabs);
+    [SessionPane::Side, SessionPane::Split].into_iter().any(|pane| {
+        reg.pane_active(pane, stored).is_some_and(|key| {
+            key == crate::review::REVIEW_KEY && s.shown_new_tab(sid, pane, Some(&key)).is_none()
+        })
+    })
+}
+
+/// Event-driven cold trim when hiding a side/bottom panel or switching tabs hides an actually
+/// visible Files, Code View, or Review surface. Skips immediate reclaim only when Review remains
+/// the selected tab of a mounted `Side`/`Split` pane (where `trim::note_review_visibility` starts
+/// its 30 s cooling window); Files/Code View and closed `Bottom` panes still reclaim immediately.
 pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
     let (files_vis, review_vis) = (s.files_visible(), s.review_surface_visible());
     let prev = s
@@ -410,9 +435,14 @@ pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
                 .is_some_and(crate::review::ReviewPane::has_heavy_diffs),
         )
     };
+    let files_hid = !files_vis && prev_files;
+    let review_hid = !review_vis && prev_review;
     trim::note_review_visibility(s, review_vis);
-    if (!files_vis && prev_files) || (!review_vis && prev_review) {
-        reclaim_after_view_close(s, tx, files_vis, review_vis);
+    if files_hid || review_hid {
+        let review_retained = !review_vis && review_selected_in_mounted_side(s);
+        if files_hid || (review_hid && !review_retained) {
+            reclaim_after_view_close(s, tx, files_vis, review_vis || review_retained);
+        }
     }
 }
 

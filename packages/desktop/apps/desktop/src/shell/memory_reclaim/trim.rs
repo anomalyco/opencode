@@ -9,12 +9,13 @@ use super::maintenance::SweepMode;
 use crate::review::{ReviewSweepContext, ReviewSweepMode};
 use crate::{App, Route, Source};
 
-/// Cooling window (`30 s`, matching one active sweep interval) before `SweepMode::Active` releases
-/// the active session's heavy Review diffs while Review is closed.
+/// Cooling window (`30 s`, matching one active sweep interval) before `SweepMode::Active` or
+/// `SweepMode::FullRest` releases the active session's heavy Review diffs while Review is closed.
 const CLOSED_REVIEW_COOL_SECS: f64 = 30.0;
 
-/// Explicit state machine gating active-session heavy-diff release on closed-panel `Active` sweeps
-/// (`Maintenance` and `FullRest` release immediately whenever Review is closed on a live server).
+/// Explicit state machine gating active-session heavy-diff release on closed-panel `Active` and
+/// `FullRest` sweeps (`Maintenance` — and `wasm32` `HiddenRest` — release immediately whenever
+/// Review is closed on a live server).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum ClosedReviewState {
     #[default]
@@ -40,7 +41,7 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
             *state = ClosedReviewState::Open;
             ReviewSweepMode::ClosedPinned
         }
-        (_, ClosedReviewEvent::Sweep { mode: SweepMode::Maintenance | SweepMode::FullRest, seq, .. }) => {
+        (_, ClosedReviewEvent::Sweep { mode: SweepMode::Maintenance, seq, .. }) => {
             *state = ClosedReviewState::Cooled { seq };
             ReviewSweepMode::ClosedRelease
         }
@@ -49,13 +50,16 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
             *state = ClosedReviewState::Cooled { seq };
             ReviewSweepMode::ClosedRelease
         }
-        (ClosedReviewState::Open, ClosedReviewEvent::Sweep { now, mode: SweepMode::Active, seq }) => {
+        (
+            ClosedReviewState::Open,
+            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq },
+        ) => {
             *state = ClosedReviewState::Cooling { since: now, seq };
             ReviewSweepMode::ClosedPinned
         }
         (
             ClosedReviewState::Cooling { since, seq: prev_seq },
-            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active, seq },
+            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq },
         ) => {
             if seq != prev_seq {
                 *state = ClosedReviewState::Cooling { since: now, seq };
@@ -69,7 +73,7 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
         }
         (
             ClosedReviewState::Cooled { seq: prev_seq },
-            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active, seq },
+            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq },
         ) => {
             if seq != prev_seq {
                 *state = ClosedReviewState::Cooling { since: now, seq };
