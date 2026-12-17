@@ -27,6 +27,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Split-Path $PSScriptRoot -Parent)).Path.TrimEnd('\', '/')
 $features = if ($Office -or $env:OPENCODE_DEV_OFFICE -eq '1') { 'knobs,office' } else { 'knobs' }
+# Keep build-time plugin embedding available when an env override requires it (matches dev.sh).
+$buildChannel = $env:OPENCODE_RUNE_BUILD_CHANNEL
+if ($env:OPENCODE_RUNE_EMBED_PLUGINS -eq '1' -or $env:OPENCODE_RUNE_PACKAGED -eq '1' -or (-not [string]::IsNullOrEmpty($buildChannel) -and $buildChannel -cne 'local')) {
+  $features = "$features,embed-plugins"
+}
 $useSccache = $Sccache -or $env:OPENCODE_DEV_SCCACHE -eq '1'
 
 $cargoArgs = @('run', '--profile', 'dev-fast', '-p', 'opencode-desktop', '--no-default-features', '--features', $features)

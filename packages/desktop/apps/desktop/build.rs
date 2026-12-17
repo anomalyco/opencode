@@ -249,80 +249,253 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
+/// Parser state while scanning `Cargo.toml` for `[workspace.dependencies]`'s `rune` revision.
+enum ScanState {
+    OtherSection,
+    WorkspaceDeps,
+    WorkspaceDepsRune,
+    /// Inside `rune = { ... }`, tracking nested `{}` / `[]` depth inside the outer inline table
+    /// (`braces == 0 && brackets == 0` is directly at `rune`'s top-level keys).
+    RuneInlineTable { braces: usize, brackets: usize, at_key: bool },
+    /// Inside a multiline `{}` or `[]` value of another entry, skipping until all delimiters close.
+    SkippingValue { braces: usize, brackets: usize, return_to_rune: bool },
+}
+
+enum InlineStep<'a> {
+    Found(&'a str),
+    Closed,
+    Open { braces: usize, brackets: usize, at_key: bool },
+    Invalid,
+}
+
+enum RevField<'a> {
+    NotRev,
+    Found(&'a str),
+    Invalid,
+}
+
+/// Matches a bare, double-quoted, or single-quoted TOML key equal to `key`, returning the slice
+/// immediately following it (ensuring bare keys stop at a non-key byte).
+fn strip_toml_key<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    if let Some(rest) = s.strip_prefix('"').and_then(|r| r.strip_prefix(key)).and_then(|r| r.strip_prefix('"')) {
+        Some(rest)
+    } else if let Some(rest) = s.strip_prefix('\'').and_then(|r| r.strip_prefix(key)).and_then(|r| r.strip_prefix('\'')) {
+        Some(rest)
+    } else {
+        let rest = s.strip_prefix(key)?;
+        let is_key_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        (!rest.as_bytes().first().copied().is_some_and(is_key_byte)).then_some(rest)
+    }
+}
+
+/// Classifies a `[...]` table header (supporting bare and single/double-quoted key segments).
+fn classify_toml_section(hdr: &str) -> ScanState {
+    let Some(rest) = strip_toml_key(hdr.trim(), "workspace")
+        .and_then(|r| r.trim_start().strip_prefix('.'))
+        .and_then(|r| strip_toml_key(r.trim_start(), "dependencies"))
+        .map(str::trim_start)
+    else {
+        return ScanState::OtherSection;
+    };
+    if rest.is_empty() {
+        ScanState::WorkspaceDeps
+    } else if rest
+        .strip_prefix('.')
+        .and_then(|r| strip_toml_key(r.trim_start(), "rune"))
+        .is_some_and(|r| r.trim().is_empty())
+    {
+        ScanState::WorkspaceDepsRune
+    } else {
+        ScanState::OtherSection
+    }
+}
+
+/// Reads a single- or double-quoted TOML string value immediately after `=`.
+fn read_toml_str_rhs(after_eq: &str) -> Option<&str> {
+    let rhs = after_eq.trim_start();
+    let first = rhs.as_bytes().first().copied()?;
+    if !matches!(first, b'"' | b'\'') {
+        return None;
+    }
+    let end = scan_toml_quote(rhs.as_bytes(), 0)?;
+    Some(rhs[1..end].trim())
+}
+
+/// Parses a `rev = "..."` / `"rev" = "..."` / `'rev' = '...'` assignment at the start of `s`.
+fn parse_rev_assignment(s: &str) -> RevField<'_> {
+    let Some(after_eq) = strip_toml_key(s, "rev").and_then(|r| r.trim_start().strip_prefix('=')) else {
+        return RevField::NotRev;
+    };
+    read_toml_str_rhs(after_eq).map_or(RevField::Invalid, RevField::Found)
+}
+
+/// Updates `{}` and `[]` nesting depth across a comment-stripped line, skipping quoted strings.
+fn advance_delimiters(s: &str, mut braces: usize, mut brackets: usize) -> (usize, usize) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let Some(end) = scan_toml_quote(bytes, i) else {
+                    return (braces, brackets);
+                };
+                i = end + 1;
+            }
+            b'{' => {
+                braces += 1;
+                i += 1;
+            }
+            b'}' => {
+                braces = braces.saturating_sub(1);
+                i += 1;
+            }
+            b'[' => {
+                brackets += 1;
+                i += 1;
+            }
+            b']' => {
+                brackets = brackets.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (braces, brackets)
+}
+
+/// Scans one comment-stripped line inside `rune = { ... }`, returning the extracted `rev` if found
+/// at top level or the updated delimiter state for subsequent lines of a multiline inline table.
+fn scan_rune_inline(body: &str, mut braces: usize, mut brackets: usize, mut at_key: bool) -> InlineStep<'_> {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if braces == 0 && brackets == 0 && at_key && matches!(b, b'r' | b'"' | b'\'') {
+            match parse_rev_assignment(&body[i..]) {
+                RevField::Found(rev) => return InlineStep::Found(rev),
+                RevField::Invalid => return InlineStep::Invalid,
+                RevField::NotRev => {}
+            }
+        }
+        match b {
+            b'"' | b'\'' => {
+                let Some(end) = scan_toml_quote(bytes, i) else {
+                    return InlineStep::Invalid;
+                };
+                i = end + 1;
+                if braces == 0 && brackets == 0 {
+                    at_key = false;
+                }
+                continue;
+            }
+            b'{' => {
+                braces += 1;
+                at_key = false;
+            }
+            b'}' => {
+                if braces == 0 {
+                    return if brackets == 0 { InlineStep::Closed } else { InlineStep::Invalid };
+                }
+                braces -= 1;
+            }
+            b'[' => {
+                brackets += 1;
+                at_key = false;
+            }
+            b']' => {
+                if brackets == 0 {
+                    return InlineStep::Invalid;
+                }
+                brackets -= 1;
+            }
+            b',' if braces == 0 && brackets == 0 => at_key = true,
+            b' ' | b'\t' if braces == 0 && brackets == 0 => {}
+            _ if braces == 0 && brackets == 0 => at_key = false,
+            _ => {}
+        }
+        i += 1;
+    }
+    InlineStep::Open { braces, brackets, at_key }
+}
+
 /// Extracts `rev = "..."` or `rev = '...'` from `[workspace.dependencies]`'s `rune` entry
-/// (`rune = { ... }`, `rune.rev = "..."`, or `[workspace.dependencies.rune]`).
+/// (single- or multiline `rune = { ... }`, `rune.rev = "..."`, or `[workspace.dependencies.rune]`,
+/// with bare or single/double-quoted keys).
 fn parse_workspace_rune_rev(src: &str) -> Option<&str> {
-    let mut section = "";
+    let mut state = ScanState::OtherSection;
     for raw in src.lines() {
         let line = strip_toml_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
-        if let Some(hdr) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = hdr.trim();
-            continue;
-        }
-        let body = if section == "workspace.dependencies.rune" {
-            line
-        } else if section == "workspace.dependencies" {
-            let Some(rest) = line.strip_prefix("rune") else {
-                continue;
-            };
-            let trimmed = rest.trim_start();
-            if let Some(dotted) = trimmed.strip_prefix('.') {
-                dotted.trim_start()
-            } else if let Some(inner) = trimmed.strip_prefix('=').and_then(|s| s.trim_start().strip_prefix('{')) {
-                inner
-            } else {
-                continue;
-            }
-        } else {
-            continue;
-        };
-        if let Some(rev) = extract_toml_rev(body) {
-            return Some(rev);
-        }
-    }
-    None
-}
-
-/// Extracts a top-level `rev = "..."` or `rev = '...'` string value from a comment-stripped TOML
-/// inline-table body or assignment line, skipping quoted strings and nested brackets/braces.
-fn extract_toml_rev(body: &str) -> Option<&str> {
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    let mut depth = 0usize;
-    let mut at_boundary = true;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match b {
-            b'"' | b'\'' => {
-                i = scan_toml_quote(bytes, i)? + 1;
-                at_boundary = false;
-                continue;
-            }
-            b'[' | b'{' => depth += 1,
-            b']' | b'}' => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-            }
-            b'r' if depth == 0 && at_boundary && bytes[i..].starts_with(b"rev") => {
-                if let Some(rhs) = body[i + 3..].trim_start().strip_prefix('=') {
-                    let rhs = rhs.trim_start();
-                    let first = rhs.as_bytes().first().copied()?;
-                    if !matches!(first, b'"' | b'\'') {
-                        return None;
+        match state {
+            ScanState::RuneInlineTable { braces, brackets, at_key } => {
+                match scan_rune_inline(line, braces, brackets, at_key) {
+                    InlineStep::Found(rev) => return Some(rev),
+                    InlineStep::Invalid => return None,
+                    InlineStep::Closed => state = ScanState::WorkspaceDeps,
+                    InlineStep::Open { braces, brackets, at_key } => {
+                        state = ScanState::RuneInlineTable { braces, brackets, at_key };
                     }
-                    let end = scan_toml_quote(rhs.as_bytes(), 0)?;
-                    return Some(rhs[1..end].trim());
                 }
             }
-            _ => {}
+            ScanState::SkippingValue { braces, brackets, return_to_rune } => {
+                let (braces, brackets) = advance_delimiters(line, braces, brackets);
+                state = if braces == 0 && brackets == 0 {
+                    if return_to_rune { ScanState::WorkspaceDepsRune } else { ScanState::WorkspaceDeps }
+                } else {
+                    ScanState::SkippingValue { braces, brackets, return_to_rune }
+                };
+            }
+            ScanState::OtherSection | ScanState::WorkspaceDeps | ScanState::WorkspaceDepsRune => {
+                if let Some(hdr) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    state = classify_toml_section(hdr);
+                    continue;
+                }
+                match state {
+                    ScanState::WorkspaceDepsRune => {
+                        match parse_rev_assignment(line) {
+                            RevField::Found(rev) => return Some(rev),
+                            RevField::Invalid => return None,
+                            RevField::NotRev => {}
+                        }
+                        let (braces, brackets) = advance_delimiters(line, 0, 0);
+                        if braces > 0 || brackets > 0 {
+                            state = ScanState::SkippingValue { braces, brackets, return_to_rune: true };
+                        }
+                    }
+                    ScanState::WorkspaceDeps => {
+                        if let Some(rest) = strip_toml_key(line, "rune") {
+                            let trimmed = rest.trim_start();
+                            if let Some(dotted) = trimmed.strip_prefix('.') {
+                                match parse_rev_assignment(dotted.trim_start()) {
+                                    RevField::Found(rev) => return Some(rev),
+                                    RevField::Invalid => return None,
+                                    RevField::NotRev => {}
+                                }
+                            } else if let Some(inner) =
+                                trimmed.strip_prefix('=').and_then(|s| s.trim_start().strip_prefix('{'))
+                            {
+                                match scan_rune_inline(inner, 0, 0, true) {
+                                    InlineStep::Found(rev) => return Some(rev),
+                                    InlineStep::Invalid => return None,
+                                    InlineStep::Closed => continue,
+                                    InlineStep::Open { braces, brackets, at_key } => {
+                                        state = ScanState::RuneInlineTable { braces, brackets, at_key };
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        let (braces, brackets) = advance_delimiters(line, 0, 0);
+                        if braces > 0 || brackets > 0 {
+                            state = ScanState::SkippingValue { braces, brackets, return_to_rune: false };
+                        }
+                    }
+                    ScanState::OtherSection | ScanState::RuneInlineTable { .. } | ScanState::SkippingValue { .. } => {}
+                }
+            }
         }
-        at_boundary = matches!(b, b' ' | b'\t' | b',' | b'{');
-        i += 1;
     }
     None
 }
