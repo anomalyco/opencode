@@ -53,7 +53,7 @@ pub fn visible_uids(s: &App) -> Vec<String> {
 /// Scrolls `nav-sessions-scroll` to reveal newly created/activated draft `draft_id` when New
 /// navigation's Sessions list is active.
 pub fn reveal_draft(s: &App, draft_id: &str, tx: &mut Tx) {
-    if s.nav_surface() == crate::tabs::actions::NavSurface::NewNavSessions {
+    if s.nav_surface() == crate::tabs::actions::NavSurface::Sessions {
         tx.scroll_into_view_in(SCROLL_KEY, format!("nav-vdraft-{draft_id}"));
     }
 }
@@ -62,7 +62,7 @@ pub fn reveal_draft(s: &App, draft_id: &str, tx: &mut Tx) {
 /// `key` when New navigation's Sessions list is active, expanding the group so the group name
 /// and newly grouped session are immediately visible.
 pub fn reveal_in_group(s: &mut App, key: &str, group_id: &str, tx: &mut Tx) {
-    if s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions {
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
         return;
     }
     let sec_id = format!("group:{group_id}");

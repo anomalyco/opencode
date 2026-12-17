@@ -98,12 +98,7 @@ fn compute_stamp(s: &dyn SettingsHost) -> (IndexStamp, IndexInputs) {
     let locale = opencode_i18n::locale().id();
     let overrides_ver = overrides::version();
     let cfg = s.settings();
-    let new_nav = cfg.new_navigation_enabled();
-    let proto = !new_nav && cfg.navigation_prototype();
-    let settings_bits = u8::from(cfg.model_roles())
-        | (u8::from(new_nav) << 1)
-        | (u8::from(proto) << 2)
-        | (u8::from(cfg.new_navigation.mode != NavMode::Tabs) << 3);
+    let settings_bits = u8::from(cfg.model_roles()) | (u8::from(cfg.new_navigation.mode != NavMode::Tabs) << 3);
 
     let mut vh = DefaultHasher::new();
     for row in crate::preferences::all() {

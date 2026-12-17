@@ -1,11 +1,10 @@
-//! Navigation settings (Tabs or the Sidebar list) and the one-time seeding from the legacy sidebar
+//! Navigation settings (Tabs or the Sidebar list)
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
 use serde_json::{Value, json};
 
-use crate::prefs::{Navigation, Organize, TabGrouping, named_enum};
+use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
-use crate::types::TabLayout;
 
 named_enum! {
     NavMode {
@@ -89,7 +88,6 @@ named_enum! {
 /// Persisted under `settings.v3` -> `navigation` (`NavigationSettings`, `model.ts:81-109`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationSettings {
-    pub seeded: bool,
     pub mode: NavMode,
     pub tab_position: TabPosition,
     pub group_by: GroupBy,
@@ -113,7 +111,6 @@ pub struct NavigationSettings {
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
-            seeded: false,
             mode: NavMode::Sessions,
             tab_position: TabPosition::Side,
             group_by: GroupBy::None,
@@ -127,13 +124,6 @@ impl Default for NavigationSettings {
             running_at_bottom: false,
             auto_archive: AutoArchive::Never,
         }
-    }
-}
-
-impl NavigationSettings {
-    /// The mobile drawer's list (see `Default`), keeping the row layout someone already edited.
-    fn mobile(&self) -> Self {
-        Self { seeded: self.seeded, row_layout: self.row_layout.clone(), ..Self::default() }
     }
 }
 
@@ -156,7 +146,6 @@ impl NavigationSettings {
     pub fn to_json(&self) -> Value {
         let actions: Vec<&str> = normalize_row_actions(&self.row_actions).into_iter().map(RowAction::name).collect();
         let mut obj = json!({
-            "seeded": self.seeded,
             "mode": self.mode.name(),
             "tabPosition": self.tab_position.name(),
             "groupBy": self.group_by.name(),
@@ -185,7 +174,6 @@ impl NavigationSettings {
             .map(|a| normalize_row_actions(&a.iter().filter_map(|x| RowAction::parse(x.as_str()?)).collect::<Vec<_>>()))
             .unwrap_or(d.row_actions);
         Self {
-            seeded: v["seeded"].as_bool().unwrap_or(d.seeded),
             mode: NavMode::parse(v["mode"].as_str()),
             tab_position: TabPosition::parse(v["tabPosition"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
@@ -200,28 +188,4 @@ impl NavigationSettings {
             auto_archive: AutoArchive::parse(v["autoArchive"].as_str()),
         }
     }
-}
-
-/// One-time seeding from legacy sidebar settings on the first launch without them
-/// (`seedNavigation`, `seed.ts:1-42`).
-///
-/// Differs from official on purpose: everyone starts on the Sidebar list
-/// (`NavigationSettings::mobile`), Desktop's default top tabs included, instead of official's
-/// per-sidebar mix. Only someone who picked Consolidated's tabs, an experiment of its own, keeps
-/// them; Settings › Layout › Tabs brings tabs back in one click.
-pub fn seed(
-    tab_layout: TabLayout,
-    sidebar_organize: Organize,
-    prototype_navigation: Navigation,
-    _prototype_grouping: TabGrouping,
-    current: &NavigationSettings,
-) -> NavigationSettings {
-    let mut next = current.clone();
-    next.seeded = true;
-    if sidebar_organize.effective() == Organize::Consolidated && prototype_navigation == Navigation::Tabs {
-        next.mode = NavMode::Tabs;
-        next.tab_position = if tab_layout == TabLayout::Horizontal { TabPosition::Top } else { TabPosition::Side };
-        return next;
-    }
-    next.mobile()
 }

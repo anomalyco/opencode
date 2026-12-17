@@ -4,12 +4,13 @@
 
 pub mod archive;
 pub mod customize;
+pub mod drafts;
 pub mod groups;
 pub mod hide;
 pub mod layout_editor;
 pub mod list;
-pub mod migrate;
 pub mod model;
+mod rename;
 pub(crate) mod pin_drag;
 mod row;
 mod row_actions;
@@ -397,7 +398,6 @@ impl Feature<App> for NewNavigationFeature {
         builder.register_slot(&NEW_NAV);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
-        builder.register_slot(&crate::view::sidebar::customized::CUSTOMIZE_VIEW_CACHE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
@@ -594,7 +594,7 @@ fn read_cache_stamp(s: &App) -> NavCacheStamp {
     NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
-            sessions: crate::view::sidebar::list_stamp::stamp(s, crate::tabs::actions::NavSurface::NewNavSessions),
+            sessions: crate::view::sidebar::list_stamp::stamp(s),
             projects: tracked(&s.projects),
             running: tracked(&s.running),
             requests: tracked(&s.requests),
@@ -613,7 +613,7 @@ fn read_cache_stamp(s: &App) -> NavCacheStamp {
             permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
             menus: slot(s, &crate::session_menu::MENUS),
             new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
-            draft_stamp: crate::view::inbox::drafts_restore_stamp(s),
+            draft_stamp: drafts::drafts_restore_stamp(s),
             servers_ver: crate::servers::version(),
             servers_runtime_ver: crate::servers::runtime::version(),
             servers_health_ver: crate::servers::health::version(),

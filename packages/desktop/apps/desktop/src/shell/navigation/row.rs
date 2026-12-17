@@ -97,7 +97,7 @@ fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, pos: usize, size: usize) -> 
         let id = d.draft.id.as_ref().to_owned();
         return wrap.retained(&slot.sidebar_draft_region, move |s: &App, cx: &mut rune::Cx<App>| {
             let p = &crate::view::WindowPalette::sync_retained(s, cx);
-            let title = crate::tabs::draft_title(crate::view::inbox::draft_text_untracked(s, &id));
+            let title = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &id));
             crate::view::note_draft_title_rendered(s, &id);
             render_draft_row_inner(p, &uid, &id, title, true, pos, size)
         });

@@ -1,10 +1,10 @@
-//! Consolidated navigation's pinned area (`packages/app/src/shell/titlebar/pinned-area.tsx`,
-//! `pinned-area.css`, #64668): loose pinned sessions and accordion-collapsible colored pin groups,
-//! rendered vertically in side tabs / List and horizontally as icon-only pinned tabs in top tabs.
+//! Tabs mode's pinned area (`packages/app/src/shell/titlebar/pinned-area.tsx`, `pinned-area.css`,
+//! #64668): loose pinned sessions and accordion-collapsible colored pin groups, rendered vertically
+//! in side tabs and horizontally as icon-only pinned tabs in top tabs.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use rune_kit::shell::{TabItemStatus, TabOrientation};
+use rune_kit::shell::TabItemStatus;
 
 use super::*;
 use crate::popup::{self, Item, Menu, MenuButton as _};
@@ -56,47 +56,6 @@ fn hidden_dot(p: &Pal, mark: HiddenMark) -> El {
     el().key("group-mark").pin(None, Some(-3.0), Some(-3.0), None).child(status_dot(p, dot, DOT_BADGE))
 }
 
-/// Consolidated side tabs: pinned area above, divider, then unpinned open tabs, in their groups
-/// under Settings › Group tabs (`titlebar.tsx:708-729`).
-pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
-    let area = vertical(s, p, true);
-    let groups = crate::tabs::auto_groups::groups(s);
-    if area.is_none() && groups.is_none() {
-        return crate::view::tab_strip::tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None);
-    }
-    let rest: Vec<usize> = match groups {
-        Some(_) => vec![],
-        None => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t)).map(|(i, _)| i).collect(),
-    };
-    let mut content = col().key("consolidated-content").w_full().children(area);
-    if let Some(groups) = groups {
-        content = content.child(super::auto_sections::sections(s, p, &groups));
-    } else if !rest.is_empty() {
-        let tabs_h = rune::memo::layout_with("tabs-list", |r| r[3]).unwrap_or(rest.len() as f32 * 30.0);
-        let strip = col()
-            .key("consolidated-tabs")
-            .w_full()
-            .h(tabs_h)
-            .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                tx.live_only();
-                s.strip_laid_out(r);
-            })
-            .child(crate::view::tab_strip::section_strip(s, p, "tabs", &rest, false));
-        content = content.child(strip);
-    }
-    let viewport = col()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
-            s.preview_scroll_wheel(tx);
-            false
-        })
-        .on_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::Consolidated));
-    let scroll = session_view::scroller::scroller("consolidated-scroll").build::<App>(p, viewport, content);
-    col().key("consolidated").w_full().grow(1.0).shrink().min_h(0.0).child(scroll)
-}
-
 /// Allocation-free check matching [`pins::visible_items`]: whether any pinned item belongs to a
 /// non-hidden server (subscribes to `PINS` and server visibility identically).
 fn has_visible_items(s: &App) -> bool {
@@ -106,7 +65,7 @@ fn has_visible_items(s: &App) -> bool {
     })
 }
 
-/// Vertical `PinnedArea` for side tabs (`divider = true`) and Consolidated List (`divider = false`).
+/// Vertical `PinnedArea` for side tabs, with a divider below it when `divider`.
 pub(crate) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
     if !has_visible_items(s) {
         return None;
@@ -127,7 +86,7 @@ struct VerticalPinCtx<'a> {
     menu_on: Option<&'a Target>,
 }
 
-/// Vertical `PinnedArea` using a caller-supplied `nav_order` (shared with `recent_consolidated`).
+/// Vertical `PinnedArea` using a caller-supplied `nav_order`.
 pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[String]) -> Option<El> {
     if !has_visible_items(s) {
         return None;
@@ -175,7 +134,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
 /// Horizontal `PinnedArea` for top tabs (`pinned-area.tsx`, `orientation="horizontal"`):
 /// leading divider, icon-only pinned sessions and outlined groups, trailing divider.
 pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
-    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) || !has_visible_items(s) {
+    if !has_visible_items(s) {
         return None;
     }
     let items = pins::visible_items(s);
@@ -650,12 +609,11 @@ fn open_group_menu(s: &mut App, group_id: &str, at: rune::PopupAnchor, align: ru
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn seed_consolidated_scene(s: &mut App, side: bool) {
+fn seed_tabs_scene(s: &mut App, side: bool) {
     crate::scenes::open_scene(s);
     s.finish_stream();
-    if side { crate::scenes::side_tabs(s); } else { s.settings.tab_layout = crate::layout_state::TabLayout::Horizontal; }
-    s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
-    s.settings.navigation = crate::settings::Navigation::Tabs;
+    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
+    s.settings.new_navigation.tab_position = if side { crate::settings::new_navigation::TabPosition::Side } else { crate::settings::new_navigation::TabPosition::Top };
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
     let server = crate::servers::runtime::active(s).clone();
     let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();
@@ -666,8 +624,8 @@ fn seed_consolidated_scene(s: &mut App, side: bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    // Consolidated Tabs: one loose pinned session + one colored pin group (2 sessions), side tabs.
-    ("sidebar-consolidated", |s| seed_consolidated_scene(s, true)),
-    // Consolidated Tabs in Top tabs with horizontal pinned area & group outline.
-    ("top-consolidated", |s| seed_consolidated_scene(s, false)),
+    // Tabs at the side: one loose pinned session + one colored pin group (2 sessions).
+    ("tabs-pins-side", |s| seed_tabs_scene(s, true)),
+    // Tabs at the top with the horizontal pinned area & group outline.
+    ("tabs-pins-top", |s| seed_tabs_scene(s, false)),
 ]);

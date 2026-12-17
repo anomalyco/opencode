@@ -397,12 +397,6 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
         |a| a.query.focused,
         |a| a.query.focused = false,
     );
-    changed |= blur_slot(
-        s,
-        &crate::tabs::groups::TAB_GROUPS,
-        |tg| tg.filter.focused,
-        |tg| tg.filter.focused = false,
-    );
     if crate::plugin_host::field_focused(s) {
         crate::plugin_host::blur_fields(s);
         changed = true;

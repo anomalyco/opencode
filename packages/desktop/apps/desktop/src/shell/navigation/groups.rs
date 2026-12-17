@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent};
+use super::rename::{Rename, RenameEffect, RenameEvent};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
@@ -321,14 +321,14 @@ fn surface_active(s: &App) -> bool {
         && !s.settings_open()
         && !s.window.is_settings()
         && !s.kernel.overlays.has_kind(opencode_kernel::OverlayKind::Dialog)
-        && matches!(s.nav_surface(), NavSurface::NewNavSessions | NavSurface::NewNavTabs)
+        && matches!(s.nav_surface(), NavSurface::Sessions | NavSurface::Tabs)
 }
 
 fn group_rendered(s: &App, doc: &GroupsDoc, group_id: &str) -> bool {
     if !doc.groups.iter().any(|g| g.id == group_id) {
         return false;
     }
-    if s.nav_surface() != crate::tabs::actions::NavSurface::NewNavTabs {
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Tabs {
         return true;
     }
     let mut key = String::new();
@@ -533,10 +533,10 @@ fn reveal_grouped(s: &mut App, key: &str, group_id: &str, tx: &mut Tx) {
         collapsed.remove(&format!("tabgroup:{group_id}"));
     }
     match s.nav_surface() {
-        crate::tabs::actions::NavSurface::NewNavSessions => {
+        crate::tabs::actions::NavSurface::Sessions => {
             super::list::reveal_in_group(s, key, group_id, tx);
         }
-        crate::tabs::actions::NavSurface::NewNavTabs
+        crate::tabs::actions::NavSurface::Tabs
             if s.settings.new_navigation.tab_position
                 == opencode_feature_settings::new_navigation::TabPosition::Side =>
         {

@@ -562,9 +562,6 @@ pub(super) fn prune_window_tables(
     }
     trim::prune_files(s, mode);
     trim::trim_turn_diffs(s, mode);
-    if let Some(age_regions) = s.kernel.slots.try_untracked(&crate::shell::view::inbox::AGE_REGIONS) {
-        age_regions.trim();
-    }
     opencode_code_view::sweep_syntax_pool(full_rest);
 }
 

@@ -722,7 +722,7 @@ pub fn run_native() {
             let wake = launch::inbox_waker(handle.clone());
             let browser = launch::browser_waker(handle.clone());
             handle.update_if(move |s, tx| {
-                s.hydrate_deferred_launch(tx);
+                s.hydrate_deferred_launch();
                 storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 s.workspace_panes.browser.host.set_message_waker(browser);

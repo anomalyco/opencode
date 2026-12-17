@@ -132,34 +132,13 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         return Some(bar.leading(toggle).build(&crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
-    let proto = s.settings.navigation_prototype();
     let settings = nav_button(p, "nav-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, s.settings_open())
         .help(t!("sidebar.settings")).help_keys(crate::keymap::Bind::Settings.keycaps())
         .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
     let nav = row().key("titlebar-nav").gap(2.0).mr(-2.0).center_y()
         .child(search_button(p)).child(automations_button(s, p)).child(settings);
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
-    // Under Settings › Group tabs each project's or server's tabs stand together, the tabs with
-    // no project after them (`grouped.horizontal()`, `titlebar.tsx:922`), a 16 × 1 divider
-    // between two groups (`tab-strip.tsx:1060-1068`).
-    let (visible_indices, sections) = if s.settings.new_navigation_enabled() {
-        crate::shell::navigation::tabs::horizontal_strip_indices(s, p)
-    } else {
-        let mut sections = super::tab_strip::Sections::default();
-        let visible_indices: Vec<usize> = match crate::tabs::auto_groups::groups(s) {
-            Some(groups) => groups.iter().filter(|g| !g.tabs.is_empty()).fold(vec![], |mut shown, g| {
-                if !shown.is_empty() {
-                    let line = el().key("auto-group-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
-                    sections.push_break(format!("divider-{}", g.key), shown.len(), line, 1.0);
-                }
-                shown.extend(&g.tabs);
-                shown
-            }),
-            None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
-            None => (0..s.tabs.len()).filter(|&i| s.tab_in_strip(&s.tabs[i])).collect(),
-        };
-        (visible_indices, sections)
-    };
+    let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s, p);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
     // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;
     // reject negative widths, and keep width 0 as `Some(0.0)` so tabs shrink instead of jumping to full width.

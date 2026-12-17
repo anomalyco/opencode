@@ -109,11 +109,8 @@ pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
     }
 }
 
-/// Periodic New navigation housekeeping: resurfaces replied hidden sessions and runs auto-archive.
+/// Periodic navigation housekeeping: resurfaces replied hidden sessions and runs auto-archive.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    if !s.settings.new_navigation_enabled() {
-        return false;
-    }
     let mut changed = super::hide::prune_replied(s);
     let setting = s.settings.new_navigation.auto_archive;
     if setting == AutoArchive::Never || !s.persists() {

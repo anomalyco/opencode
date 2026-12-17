@@ -1,7 +1,7 @@
 //! Pure projection engine for New navigation's Sessions list
 //! (`packages/app/src/shell/navigation/view.ts`, `opencode#67793`).
 
-mod dates;
+pub(crate) mod dates;
 mod family;
 mod sections;
 

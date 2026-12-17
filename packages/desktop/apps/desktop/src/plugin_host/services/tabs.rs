@@ -71,13 +71,6 @@ impl binding::Service for TabsHost {
             let (uid, session_id, draft_id) = match s.session_id.filter(|id| !id.is_empty()) {
                 Some(sid) => {
                     let root = if server_key == *active { app.root_of(&sid).to_owned() } else { peer_root_of(&server_key, &sid) };
-                    // Inbox layout does not create background session tabs.
-                    if !focus
-                        && app.tab_layout() == crate::layout_state::TabLayout::Inbox
-                        && !app.tabs.iter().any(|t| t.is(&server_key, &root) && !t.is_draft())
-                    {
-                        return Ok(None);
-                    }
                     (crate::tabs::session_uid(&server_key, &root), Some(sid), None)
                 }
                 None => {
@@ -154,7 +147,7 @@ pub(crate) fn apply_open(app: &mut App, server: ServerKey, session_id: Option<St
             let active = crate::servers::runtime::active(app).clone();
             if server == active {
                 app.open_in_background(&sid);
-            } else if app.tab_layout() != crate::layout_state::TabLayout::Inbox {
+            } else {
                 let root = peer_root_of(&server, &sid);
                 if !app.tabs.iter().any(|t| t.is(&server, &root) && !t.is_draft()) {
                     let (title, dir) = crate::servers::runtime::peer(&server)

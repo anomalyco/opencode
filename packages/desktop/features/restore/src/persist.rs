@@ -89,8 +89,8 @@ struct GlobalEntry {
 }
 
 /// Every window's shared rows (Desktop's global `layout` sidebar & `tabsSidebarWidth`,
-/// `sidebar.inbox`, `sidebar.organize`, `sidebar.view`, `sidebar.recent`).
-fn global_entries() -> [GlobalEntry; 6] {
+/// `sidebar.inbox`, `sidebar.organize`).
+fn global_entries() -> [GlobalEntry; 4] {
     [
         GlobalEntry {
             key: "layout.sidebar",
@@ -105,26 +105,12 @@ fn global_entries() -> [GlobalEntry; 6] {
         GlobalEntry {
             key: "sidebar.inbox",
             changed: |p, v| p.restore != v.restore,
-            build: |h| {
-                let r = h.restore();
-                r.inbox
-                    .to_json_with_cutoffs(r.inbox_server_cutoffs.as_ref())
-            },
+            build: |h| h.restore().inbox.to_json(),
         },
         GlobalEntry {
             key: "sidebar.organize",
             changed: |p, v| p.project_state != v.project_state,
             build: organize_json_of,
-        },
-        GlobalEntry {
-            key: "sidebar.view",
-            changed: |p, v| p.project_state != v.project_state,
-            build: |h| h.sidebar_view_json(),
-        },
-        GlobalEntry {
-            key: "sidebar.recent",
-            changed: |p, v| p.project_state != v.project_state,
-            build: |h| h.sidebar_recent_json(),
         },
     ]
 }
@@ -153,7 +139,7 @@ fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 9] {
     ]
 }
 
-fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
+fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 4] {
     global_entries().map(|e| (e.key, (e.build)(host)))
 }
 
@@ -202,7 +188,6 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         shown_stash.is_some(),
         host.closed_tabs_stamp(),
         r.inbox,
-        &r.inbox_server_cutoffs,
         r.drafts.len(),
         r.shown.as_deref(),
     )
@@ -219,8 +204,6 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         host.settings_open().then(|| host.settings_page_id()),
         host.side_stamp(),
         host.organize_collapsed(),
-        host.sidebar_recent_pins_stamp(),
-        host.sidebar_view_stamp(),
     )
         .hash(&mut h);
     host.browser_tabs_stamp().hash(&mut h);

@@ -232,21 +232,16 @@ impl NotificationsHost for App {
         self.close_settings();
         crate::servers::runtime::switch(self, server);
         self.open(session_id, tx);
-        if self.settings.new_navigation_enabled() {
-            if self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions {
-                let target = if self.settings.new_navigation.subagents
-                    && !self.session(session_id).is_some_and(|i| crate::view::is_automation(&i.title))
-                {
-                    session_id
-                } else {
-                    self.root_of(session_id)
-                };
-                let key = crate::tabs::session_uid(server, target);
-                crate::shell::navigation::list::reveal(self, &key, tx);
-            }
-        } else if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
-            let key = crate::tabs::session_uid(server, self.root_of(session_id));
-            crate::view::inbox::reveal(self, &key, tx);
+        if self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions {
+            let target = if self.settings.new_navigation.subagents
+                && !self.session(session_id).is_some_and(|i| crate::view::is_automation(&i.title))
+            {
+                session_id
+            } else {
+                self.root_of(session_id)
+            };
+            let key = crate::tabs::session_uid(server, target);
+            crate::shell::navigation::list::reveal(self, &key, tx);
         }
     }
 
@@ -314,15 +309,12 @@ impl App {
     /// Display title for `session_id` on the active server when this window should play sounds,
     /// post system notifications, or announce background updates for it (`None` when untracked).
     ///
-    /// - Tabbed layouts (`Top`, `Side` tab layouts, and New navigation `Tabs`): requires an open
-    ///   non-draft tab on the active server (matching `sessionIDHasOpenTab` in official
-    ///   `packages/app/src/shell/notifications/notification.tsx`).
-    /// - List-based navigation layouts (`Inbox`, `Organize::Recent`, `Consolidated` + `List`, and
-    ///   New navigation `Sessions`, via [`App::uses_drafts_section`]): the sidebar lists sessions
-    ///   rather than a tab strip, so eligible sessions are the currently routed session on the
-    ///   active server, listed root sessions (non-archived non-automation, pinned, or archived
-    ///   roots shown in New navigation or waiting on a pending request outside `Organize::Recent`),
-    ///   and visible child sessions in New navigation `Sessions` when subagents are shown.
+    /// - Tabs: requires an open non-draft tab on the active server (matching `sessionIDHasOpenTab`
+    ///   in official `packages/app/src/shell/notifications/notification.tsx`).
+    /// - Sidebar (via [`App::uses_drafts_section`]): the sidebar lists sessions rather than a tab
+    ///   strip, so eligible sessions are the currently routed session on the active server, listed
+    ///   root sessions (non-archived non-automation, pinned, archived roots shown, or waiting on a
+    ///   pending request), and visible child sessions when subagents are shown.
     pub(crate) fn session_alert_title(&self, session_id: &str) -> Option<String> {
         let server = crate::servers::runtime::active(self);
         if !self.uses_drafts_section() {
@@ -341,8 +333,7 @@ impl App {
             return Some(info.map_or_else(String::new, |s| s.title.to_string()));
         }
         let info = info?;
-        let is_new_nav_sessions = self.settings.new_navigation_enabled()
-            && self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions;
+        let is_new_nav_sessions = self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions;
         if info.parent.is_some() {
             if !is_new_nav_sessions
                 || !self.settings.new_navigation.subagents
@@ -377,41 +368,20 @@ impl App {
             self.session_alert_title(root_id)?;
             return Some(info.title.to_string());
         }
-        let is_inbox = !self.settings.new_navigation_enabled()
-            && self.tab_layout() == crate::layout_state::TabLayout::Inbox;
-        let is_recent = !self.settings.new_navigation_enabled()
-            && self.tab_layout() == crate::layout_state::TabLayout::Vertical
-            && self.settings.sidebar_organize.effective() == crate::settings::Organize::Recent;
-        let hidden = !is_inbox && crate::session_menu::preferences::hidden(server, &info.id);
-        let is_pinned = if is_recent {
-            !info.is_archived()
-                && !hidden
-                && self
-                    .project_state
-                    .recent
-                    .pins
-                    .iter()
-                    .any(|k| k.split_once('\0') == Some((server.as_str(), info.id.as_str())))
-        } else {
-            crate::tabs::pins::state(self)
-                .doc
-                .is_pinned(&crate::tabs::pins::PinRef::new(server.clone(), info.id.clone()))
-        };
+        let hidden = crate::session_menu::preferences::hidden(server, &info.id);
+        let is_pinned = crate::tabs::pins::state(self)
+            .doc
+            .is_pinned(&crate::tabs::pins::PinRef::new(server.clone(), info.id.clone()));
         if is_pinned {
             return Some(info.title.to_string());
         }
         if hidden || crate::view::is_automation(&info.title) {
             return None;
         }
-        if info.is_archived() {
-            if is_recent {
+        if info.is_archived() && !(is_new_nav_sessions && self.settings.new_navigation.archived) {
+            let (permission, form) = self.family_requests(&info.id);
+            if permission.is_none() && form.is_none() {
                 return None;
-            }
-            if !(is_new_nav_sessions && self.settings.new_navigation.archived) {
-                let (permission, form) = self.family_requests(&info.id);
-                if permission.is_none() && form.is_none() {
-                    return None;
-                }
             }
         }
         Some(info.title.to_string())
@@ -437,9 +407,7 @@ impl App {
         })
     }
 
-    /// Whether this window tracks `root_session_id` in a list-based navigation layout (`Inbox`,
-    /// `Organize::Recent`, `Consolidated` + `List`, or New navigation `Sessions`) across listed
-    /// servers (used when waiting on pending requests for an actionable toast button click).
+    /// Whether this window tracks `root_session_id` in the Sidebar's list across listed servers (used when waiting on pending requests for an actionable toast button click).
     #[cfg(not(target_arch = "wasm32"))]
     fn session_list_has_root(&self, root_session_id: &str) -> bool {
         if self.live() && crate::launch::waiting(self) {
@@ -461,9 +429,7 @@ impl App {
         {
             return true;
         }
-        (self.sidebar_inbox.has_other_servers()
-            && self.inbox_entries().iter().any(|e| e.session.id == root_session_id))
-            || self.sidebar_inbox.archives.iter().any(|(server, archive)| {
+        self.sidebar_inbox.archives.iter().any(|(server, archive)| {
                 !crate::servers::registry::is_hidden(self, server)
                     && archive.list.iter().any(|a| a.id == root_session_id)
             })
