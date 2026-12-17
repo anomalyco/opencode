@@ -146,26 +146,37 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     let live_key = format!("opencode.tabs.live.{hash:016x}");
     let last_key = format!("browserLastWindow.{hash:016x}");
     let hist_key = format!("browserWindowHistory.{hash:016x}");
-    let migrated_legacy = super::legacy_web::maybe_migrate_legacy_browser_window(&base_id, canonical_server, hash);
     let now = js_sys::Date::now() as i64;
     let instance_id = new_id();
     let live = read_live_tabs(&live_key, now);
     let ss_existing = js_storage_get("sessionStorage", &ss_key).filter(|s| !s.is_empty());
+    // Skip migrating into `base_id` (and omit the marker) while `base_id` is owned by another
+    // live tab (including a duplicated tab carrying `base_id` in `sessionStorage`) so migration
+    // runs once `base_id` is uncontested without clobbering live state.
+    let migrated_legacy = if !live.contains_key(&base_id) {
+        super::legacy_web::maybe_migrate_legacy_browser_window(&base_id, canonical_server, hash)
+    } else {
+        false
+    };
 
     // 1. Reload of this exact tab (and not a Duplicate Tab whose window ID is still live elsewhere).
     if let Some(ref existing) = ss_existing
         && !live.contains_key(existing)
     {
         let mut target = existing.clone();
-        if migrated_legacy
-            && existing != &base_id
-            && !super::legacy_web::rows_have_tabs(&crate::storage::window_rows(existing))
-        {
-            if !live.contains_key(&base_id) {
-                js_storage_set("sessionStorage", &ss_key, &base_id);
-                target = base_id;
-            } else {
-                copy_window_rows(existing, crate::storage::window_rows(&base_id));
+        if migrated_legacy && existing != &base_id {
+            let existing_rows = crate::storage::window_rows(existing);
+            if !super::legacy_web::rows_have_tabs(&existing_rows) {
+                if !live.contains_key(&base_id) && !super::legacy_web::rows_have_protected_data(&existing_rows) {
+                    js_storage_set("sessionStorage", &ss_key, &base_id);
+                    target = base_id;
+                } else {
+                    super::legacy_web::copy_missing_window_rows(
+                        existing,
+                        &existing_rows,
+                        crate::storage::window_rows(&base_id),
+                    );
+                }
             }
         }
         claim_live_tab(&live_key, &target, &instance_id, now);
