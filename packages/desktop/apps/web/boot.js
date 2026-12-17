@@ -402,9 +402,9 @@ function dispatchLocale(event) {
     } else if (fx === 'refresh') {
       if (statusState.kind === 'loading' || (statusState.kind === 'error' && statusState.key)) setStatus(statusState);
     } else if (fx === 'fetch') {
-      fetch(`i18n/${state.id}.json`, { credentials: 'omit' })
+      fetch(`i18n/${state.id}.json`, { credentials: 'same-origin', redirect: 'manual' })
         .then(async r => {
-          if (!r.ok) { dispatchLocale({ type: 'fail' }); return; }
+          if (r.type === 'opaqueredirect' || !r.ok) { dispatchLocale({ type: 'fail' }); return; }
           const raw = await r.text();
           dispatchLocale({ type: 'ok', raw, parsed: JSON.parse(raw) });
         })
@@ -421,7 +421,7 @@ let resolveLocale = null;
 dispatchLocale({ type: 'start', promise: new Promise(r => { resolveLocale = r; }), resolve: resolveLocale });
 if (!needsSlash) setStatus(hasJspi ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsJspi' });
 
-// ── Zero-cookie explicit token storage & candidate/verified state machine ────────────────────
+// ── Explicit token storage & candidate/verified state machine (same-origin credentials pass) ─
 const folder = location.pathname.replace(/[^/]*$/, '') || '/';
 function clearLegacyCookies() {
   const secure = location.protocol === 'https:' ? '; Secure' : '';
@@ -567,7 +567,7 @@ async function redeemPairingCode(base, code) {
     const r = await fetch(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      credentials: 'omit',
+      credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'manual',
       signal: ctrl.signal,
@@ -616,7 +616,7 @@ function startFirstReads(base, token) {
     const controller = new AbortController();
     firstReadControllers.push(controller);
     const entry = { auth, controller, promise: null, done: undefined };
-    entry.promise = fetch(url, { headers, credentials: 'omit', cache: 'no-store', redirect: 'manual', signal: controller.signal }).then(async r => {
+    entry.promise = fetch(url, { headers, credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: controller.signal }).then(async r => {
       const isRedirect = r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400);
       if ((isRedirect || r.status === 401 || r.status === 403) && window.opencodeStarted === map) {
         map.delete(url);

@@ -1,4 +1,4 @@
-//! The connection in a browser. Requests are `credentials: 'omit'` `fetch`es (through `ureq_web`)
+//! The connection in a browser. Requests are `credentials: 'same-origin'` `fetch`es (through `ureq_web`)
 //! on `rune_core::task` fibers (plus settled prefetch adoption). The event stream is a streamed
 //! `fetch`, read asynchronously, so a quiet stream costs the page nothing. A page may call a
 //! server only when the server's CORS rules allow its origin (a local page on `http://localhost:*`
@@ -291,7 +291,7 @@ async fn events_inner(
     let connect_ms = CONNECT_TIMEOUT.as_millis() as u64;
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
-    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     init.set_signal(Some(&guard.abort().signal()));
     init.set_cache(web_sys::RequestCache::NoStore);
     init.set_redirect(web_sys::RequestRedirect::Manual);
@@ -613,7 +613,7 @@ async fn fetch_info_once(server: &Server, timeout: Duration) -> InfoAttempt {
     }
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
-    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     init.set_signal(Some(&abort.signal()));
     init.set_cache(web_sys::RequestCache::NoStore);
     init.set_redirect(web_sys::RequestRedirect::Manual);

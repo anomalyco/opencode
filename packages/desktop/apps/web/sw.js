@@ -283,8 +283,8 @@ function spaTargetUrl(url, path) {
 
 async function fetchVerifiedIndex(isUpgrade) {
   const attempt = async (bust, cacheMode) => {
-    const response = await fetch(assetFetchUrl('', bust), { cache: cacheMode, credentials: 'omit' });
-    if (!response.ok) throw new Error(`install fetch failed (${response.status}): index`);
+    const response = await fetch(assetFetchUrl('', bust), { cache: cacheMode, credentials: 'same-origin', redirect: 'manual' });
+    if (response.type === 'opaqueredirect' || !response.ok) throw new Error(`install fetch failed (${response.status || 302}): index`);
     return verifyAndWrapIndexResponse(response);
   };
   try {
@@ -357,7 +357,7 @@ self.addEventListener('install', event => {
     // Always start from a clean slate if a prior install attempt failed or was killed mid-write.
     await caches.delete(targetCacheName);
     const cache = await caches.open(targetCacheName);
-    const fetchOpts = { cache: isUpgrade ? 'reload' : 'no-cache', credentials: 'omit' };
+    const fetchOpts = { cache: isUpgrade ? 'reload' : 'no-cache', credentials: 'same-origin', redirect: 'manual' };
     // Fetch and SHA-256 verify every build-coupled `SHELL` file AND `app_bg.wasm?v=${BUILD}`.
     // On first install, `fetch(WASM_URL)` reuses the byte-0 `<link rel="preload">` HTTP cache
     // with zero double download; on upgrades, `cache: 'reload'` guarantees fresh bytes. Wait
@@ -372,15 +372,15 @@ self.addEventListener('install', event => {
         }
         const key = new URL(path, scope);
         const response = await fetch(assetFetchUrl(path, isUpgrade), fetchOpts);
-        if (!response.ok) throw new Error(`install fetch failed (${response.status}): ${path}`);
+        if (response.type === 'opaqueredirect' || !response.ok) throw new Error(`install fetch failed (${response.status || 302}): ${path}`);
         const verified = await verifyAndWrapResponse(path, response);
         await cache.put(key, verified);
       }),
       (async () => {
         const response = isUpgrade
-          ? await fetch(WASM_URL, { cache: 'reload', credentials: 'omit' })
+          ? await fetch(WASM_URL, { cache: 'reload', credentials: 'same-origin', redirect: 'manual' })
           : await fetch(WASM_URL);
-        if (!response.ok) throw new Error(`install fetch failed (${response.status}): app_bg.wasm`);
+        if (response.type === 'opaqueredirect' || !response.ok) throw new Error(`install fetch failed (${response.status || 302}): app_bg.wasm`);
         const verified = await verifyAndWrapResponse('app_bg.wasm', response);
         await cache.put(WASM_KEY, verified);
       })(),
@@ -402,7 +402,10 @@ self.addEventListener('install', event => {
       const url = new URL(path, scope);
       if (await cache.match(url)) return;
       const cached = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
-      if (cached?.ok) await cache.put(url, cached).catch(() => {});
+      const ct = (cached?.headers.get('content-type') || '').toLowerCase();
+      if (cached?.ok && cached.type === 'basic' && !cached.redirected && !ct.includes('text/html')) {
+        await cache.put(url, cached).catch(() => {});
+      }
     }));
     // Mark the cache complete only after every verified write has succeeded.
     await cache.put(COMPLETE_KEY, new Response(BUILD, { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
@@ -527,8 +530,8 @@ self.addEventListener('fetch', event => {
         : isVersionedAsset(path)
           ? assetFetchUrl(path, true)
           : request;
-    const response = await fetch(fetchTarget, { cache: 'no-cache', credentials: 'omit' });
-    if (!response.ok) return response;
+    const response = await fetch(fetchTarget, { cache: 'no-cache', credentials: 'same-origin', redirect: 'manual' });
+    if (response.type === 'opaqueredirect' || !response.ok) return response;
     if (SPLIT_CHUNK_RE.test(digestPath) && !DIGESTS[digestPath]) return response;
     if (isIndex || DIGESTS[digestPath]) {
       try {
@@ -552,8 +555,13 @@ self.addEventListener('fetch', event => {
         });
       }
     }
-    const copy = response.clone();
-    writePromise = cache.put(key, copy).catch(() => {});
+    // Never cache redirected, non-basic, or unexpected HTML responses (e.g. a forward-auth
+    // 200 OK login page) into non-digested asset slots.
+    const ct = (response.headers.get('content-type') || '').toLowerCase();
+    if (response.type === 'basic' && !response.redirected && !ct.includes('text/html')) {
+      const copy = response.clone();
+      writePromise = cache.put(key, copy).catch(() => {});
+    }
     return response;
   })();
   // Register both `respondWith` and `waitUntil` synchronously during dispatch (WebKit throws
