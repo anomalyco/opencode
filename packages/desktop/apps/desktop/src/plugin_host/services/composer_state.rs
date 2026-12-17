@@ -277,6 +277,18 @@ fn compute_composer_text_observers(plugins: &crate::plugin_host::PluginHost) -> 
                     && p.half.adopted_vm.get() == e.vm
                     && p.half.contribs.borrow().titlebar_items.iter().any(|ti| ti.key == *k)
             })
+    }) || plugins.command_answers.borrow().iter().any(|(k, a)| {
+        a.reads().contains(&Dep::ComposerText)
+            && a.vm().is_some()
+            && k.strip_prefix("command:")
+                .and_then(|r| r.rsplit_once(':'))
+                .is_some_and(|(cmd_key, _)| {
+                    plugins.running().any(|(_, p)| {
+                        is_live(p)
+                            && p.half.adopted_vm.get() == a.vm()
+                            && p.half.contribs.borrow().commands.iter().any(|c| c.key == cmd_key)
+                    })
+                })
     })
 }
 

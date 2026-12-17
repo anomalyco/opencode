@@ -238,7 +238,7 @@ impl PluginHostFeature {
                 if command_answers.len() > MAX_COMMAND_ANSWERS {
                     command_answers.clear();
                 }
-                pruned |= command_answers.len() != before;
+                if command_answers.len() != before { pruned = true; observers_changed = true; }
             }
             shrink_map_slack(&mut command_answers);
         }

@@ -374,6 +374,11 @@ pub(crate) struct Answer {
     value: rune_psychoscript::Data,
 }
 
+impl Answer {
+    pub(crate) fn vm(&self) -> Option<u64> { self.asked.0 }
+    pub(crate) fn reads(&self) -> &[Dep] { &self.reads }
+}
+
 /// A plugin function's answer that the host reads as it lists things (a command's `enabled`, a
 /// panel's `enabled`), from `ask`, which calls into `script`. It is answered from the last call
 /// under `key` while the script hasn't run since and nothing that call read changed, so a list
@@ -386,7 +391,11 @@ pub fn answer(app: &App, asked: (Option<u64>, u64, u64), key: String, ask: impl 
     }
     let (value, reads) = recording(|| enter(app, ask));
     let read = stamp(app, &reads);
-    app.plugins.command_answers.borrow_mut().insert(key, Answer { asked, reads, read, value: value.clone() });
+    let touches_composer_text = reads.contains(&Dep::ComposerText);
+    let prev = app.plugins.command_answers.borrow_mut().insert(key, Answer { asked, reads, read, value: value.clone() });
+    if touches_composer_text || prev.is_some_and(|a| a.reads.contains(&Dep::ComposerText)) {
+        crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
+    }
     value
 }
 
