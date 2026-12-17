@@ -78,14 +78,14 @@ enum AttachReady {
 enum ReadyStep {
     Ready,
     Suspended,
-    Failed(SessionStatus),
+    Failed((SessionStatus, bool)),
     Wait(Option<Duration>),
 }
 
 impl AttachReady {
     fn step(&mut self, ws: PageWsPhase, overflowed: bool, module: LoadStatus) -> ReadyStep {
         if module == LoadStatus::Failed {
-            return ReadyStep::Failed(SessionStatus::Failed(ENGINE_LOAD_FAILED.into()));
+            return ReadyStep::Failed((SessionStatus::Failed(ENGINE_LOAD_FAILED.into()), false));
         }
         if ws == PageWsPhase::Suspended {
             return ReadyStep::Suspended;
@@ -351,7 +351,7 @@ async fn wait_while_suspended(
 }
 
 enum FetchOutcome {
-    Ready(Result<(PersistentPtySnapshot, String), SessionStatus>),
+    Ready(Result<(PersistentPtySnapshot, String), (SessionStatus, bool)>),
     Stale,
     Shutdown,
 }
@@ -551,9 +551,9 @@ pub(crate) fn start(
             let Some(mut worker) = Worker::new(&config, &snapshot, &shared, &waker, &id) else {
                 control.borrow_mut().clear_active_socket();
                 drop(socket);
-                return finish(&shared, &waker, SessionStatus::Failed(ENGINE_LOAD_FAILED.into()));
+                return finish(&shared, &waker, (SessionStatus::Failed(ENGINE_LOAD_FAILED.into()), false));
             };
-            finish(&shared, &waker, SessionStatus::Connected);
+            finish(&shared, &waker, (SessionStatus::Connected, false));
             if let Flow::End(status) = buffered.replay_into(&mut worker, &mut socket) {
                 control.borrow_mut().clear_active_socket();
                 drop(socket);
