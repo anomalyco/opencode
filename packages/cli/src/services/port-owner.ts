@@ -47,6 +47,20 @@ export const reserved = Effect.fnUntraced(function* (
   return range[1] === range[2] ? range[1] : `${range[1]}-${range[2]}`
 })
 
+// What to do about a port the service can't bind. On Windows the usual holder is an OpenCode server that stopped
+// responding, so a new service can't take it over; name the process to end, since few users know about taskkill.
+export function remedy(owner: string | undefined) {
+  const holder = owner?.match(/^PID (\d+) \((.+)\)$/)
+  if (process.platform !== "win32" || (holder && !/^(opencode.*|bun)\.exe$/i.test(holder[2])))
+    return "Configure another port with `opencode service set port <port>` and start the service again."
+  const configure = "configure another port with `opencode service set port <port>`. Then start the service again."
+  if (!holder)
+    return `If an OpenCode process stopped responding, end opencode.exe, opencode-cli.exe or bun.exe in Task Manager's Details tab, or ${configure}`
+  const end = `end it in Task Manager's Details tab or with \`taskkill /PID ${holder[1]} /F\``
+  if (holder[2].toLowerCase() === "bun.exe")
+    return `If it is an OpenCode process that stopped responding, ${end}; otherwise ${configure}`
+  return `It is likely an OpenCode process that stopped responding: ${end}, or ${configure}`
+}
 const run = Effect.fnUntraced(function* (command: string, args: ReadonlyArray<string>, timeout: Duration.Input) {
   const appProcess = yield* AppProcess.Service
   return yield* appProcess
