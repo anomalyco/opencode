@@ -56,6 +56,7 @@ import { createStore, produce, reconcile } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { dispatch } from "./events"
+import { createRows } from "./rows"
 import { createStream, type PartChange } from "./stream"
 import * as transcript from "./transcript"
 import { omitFileData } from "./transcript"
@@ -762,6 +763,16 @@ export function createData(config: CreateDataInput) {
     reading: (sessionID) => messageReads.has(sessionID),
     messageIDs: (sessionID) => messageIndex.get(sessionID),
   })
+  const rows = createRows({
+    message,
+    loaded: (sessionID) => store.session.message[sessionID] !== undefined,
+    removePending,
+    observeCompaction: (sessionID, inputID) => compacting.get(sessionID)?.observed.add(inputID),
+    fallbackCompaction: (sessionID, id) => {
+      const read = messageReads.get(sessionID)
+      if (read) read.fallback ??= id
+    },
+  })
 
   function index(sessionID: string) {
     const existing = messageIndex.get(sessionID)
@@ -943,7 +954,7 @@ export function createData(config: CreateDataInput) {
       if ((compactionSeq.get(event.data.sessionID) ?? -1) >= event.durable.seq) return
       compactionSeq.set(event.data.sessionID, event.durable.seq)
     }
-    if (dispatch(stream.handlers, event)) return
+    if (dispatch(stream.handlers, event) || dispatch(rows, event)) return
     switch (event.type) {
       case "server.connected": {
         const updates = new Map<string, DataSessionStatus | undefined>()
@@ -1217,40 +1228,6 @@ export function createData(config: CreateDataInput) {
           time: { created: event.created },
         })
         return
-      case "session.synthetic":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "synthetic",
-          text: event.data.text,
-          description: event.data.description,
-          metadata: event.data.metadata,
-          time: { created: event.created },
-        })
-        return
-      case "session.shell.started":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "shell",
-          shellID: event.data.shell.id,
-          command: event.data.shell.command,
-          status: event.data.shell.status,
-          exit: event.data.shell.exit,
-          metadata:
-            event.data.shell.metadata.background === true ? { ...event.metadata, background: true } : event.metadata,
-          time: { created: event.created },
-        })
-        return
-      case "session.shell.ended":
-        if (!store.session.message[event.data.sessionID]) return
-        message.update(event.data.sessionID, (draft) => {
-          const match = message.shell(draft, event.data.shell.id)
-          if (!match) return
-          match.status = event.data.shell.status
-          match.exit = event.data.shell.exit
-          match.output = event.data.output
-          match.time.completed = event.created
-        })
-        return
       case "session.execution.started":
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
@@ -1258,20 +1235,6 @@ export function createData(config: CreateDataInput) {
         result.session.invalidate(event.data.sessionID)
         refresh(() => result.session.sync(event.data.sessionID))
         return
-      case "session.compaction.started": {
-        if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        const id = event.data.inputID ?? SessionMessage.ID.fromEvent(event.id)
-        message.insert(event.data.sessionID, {
-          id,
-          type: "compaction",
-          status: "running",
-          reason: event.data.reason,
-          summary: "",
-          time: { created: event.created },
-        })
-        if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
-        return
-      }
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted":
@@ -1362,76 +1325,6 @@ export function createData(config: CreateDataInput) {
         })
         sync.invalidate(`session.message:${event.data.sessionID}`)
         refresh(() => result.session.message.sync(event.data.sessionID))
-        return
-      case "session.compaction.delta":
-        if (!store.session.message[event.data.sessionID]) return
-        message.update(event.data.sessionID, (draft) => {
-          const current = message.compaction(draft)
-          if (current?.status === "running") current.summary += event.data.text
-        })
-        return
-      case "session.compaction.ended":
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
-          const current = draft[position]
-          const id = current?.id ?? SessionMessage.ID.fromEvent(event.id)
-          message.changed(event.data.sessionID, id)
-          if (current?.type === "compaction") {
-            Object.assign(current, {
-              status: "completed",
-              reason: event.data.reason,
-              model: event.data.model,
-              credentialID: event.data.credentialID,
-              native: event.data.native,
-              summary: event.data.text,
-              cost: event.data.cost,
-              tokens: event.data.tokens,
-            })
-            return
-          }
-          const read = messageReads.get(event.data.sessionID)
-          if (read) read.fallback ??= id
-          message.append(draft, index, {
-            id,
-            type: "compaction",
-            status: "completed",
-            reason: event.data.reason,
-            model: event.data.model,
-            credentialID: event.data.credentialID,
-            native: event.data.native,
-            summary: event.data.text,
-            cost: event.data.cost,
-            tokens: event.data.tokens,
-            time: { created: event.created },
-          })
-        })
-        return
-      case "session.compaction.failed":
-        if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
-          const current = draft[position]
-          const failed: Extract<SessionMessageInfo, { type: "compaction"; status: "failed" }> = {
-            id: current?.id ?? event.data.inputID ?? SessionMessage.ID.fromEvent(event.id),
-            type: "compaction",
-            status: "failed",
-            reason: event.data.reason,
-            error: event.data.error,
-            metadata: current?.type === "compaction" ? current.metadata : event.metadata,
-            cost: event.data.cost,
-            tokens: event.data.tokens,
-            time: current?.type === "compaction" ? current.time : { created: event.created },
-          }
-          message.changed(event.data.sessionID, failed.id)
-          if (current?.type === "compaction") {
-            draft[position] = failed
-            return
-          }
-          const read = messageReads.get(event.data.sessionID)
-          if (read && !event.data.inputID) read.fallback ??= failed.id
-          message.append(draft, index, failed)
-        })
-        if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "permission.asked":
         if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
