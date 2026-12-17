@@ -497,7 +497,7 @@ impl SwitcherHost for App {
     }
 
     fn local_workspace_files(&self, session_id: &str, query: &str, limit: usize) -> Vec<String> {
-        self.kernel.slots.get(&crate::files::FILES).sessions.get(session_id).map(|w| w.local_files(query, limit)).unwrap_or_default()
+        crate::files::split::ready_module(self).map_or_else(Vec::new, |m| (m.local_workspace_files)(self, session_id, query, limit))
     }
 
     fn fixture_find(&self) -> Option<(Vec<String>, Option<f64>)> {

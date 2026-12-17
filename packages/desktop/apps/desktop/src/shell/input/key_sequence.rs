@@ -292,7 +292,7 @@ fn dispatch_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
 }
 
 fn dispatch_leader_candidate(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::terminal::dispatch_terminal_leader_chrome(s, ev, tx)
+    crate::terminal::split::dispatch_leader_chrome(s, ev, tx)
         || super::keys::on_key_from_leader(s, ev, tx)
 }
 

@@ -1,4 +1,4 @@
-mod host;
+pub(crate) mod host;
 pub(crate) mod pose;
 pub(crate) mod stamps;
 
@@ -133,9 +133,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let shown_extras = displayed.map(|shown| {
         (
             {
-                // A landed link check redraws its reply; a landed media check shows or drops a clip's tile.
-                let files = s.kernel.slots.untracked(&crate::files::FILES);
-                (files.reply_version(shown), files.reply_media_version(shown), crate::session::media::version(s, shown))
+                let (rv, rmv) = crate::files::split::ready_module(s).map_or((0, 0), |m| { let (a, b) = (m.reply_versions)(s, shown); (a.wrapping_add(1), b.wrapping_add(1)) });
+                (rv, rmv, crate::session::media::version(s, shown))
             },
             session_view::TimelineHost::script_file_version(s, shown),
             running_shells_stamp(s, shown),

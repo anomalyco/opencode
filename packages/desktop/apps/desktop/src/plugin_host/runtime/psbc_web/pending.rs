@@ -140,6 +140,10 @@ impl PendingQueues {
         (generation, abandoned)
     }
 
+    pub(super) fn generation_of(&self, id: &str) -> Option<u64> {
+        self.queues.get(id).map(|q| q.generation)
+    }
+
     pub(super) fn matches_generation(&self, id: &str, generation: u64) -> bool {
         self.queues.get(id).is_some_and(|q| q.generation == generation)
     }
@@ -178,9 +182,13 @@ fn enqueue_for_loading(app: &mut App, plugin: &str, action: PendingAction) -> Op
     if !is_loading_plugin(app, plugin) {
         return Some(action);
     }
+    let user_action = !matches!(action, PendingAction::Mcp { .. });
     match app.plugins.pending_wakes.push(plugin, action) {
         Ok(evicted) => {
             app.plugins.sleep_after_record.remove(plugin);
+            if user_action {
+                super::super::engine::mark_explicit(app);
+            }
             if let Some(evicted) = evicted {
                 cancel_single_action(app, evicted, "too many pending plugin actions");
             }

@@ -133,11 +133,30 @@ pub fn ensure_plugin_running(app: &mut App, id: &str) -> bool {
         if app.plugins.list[i].running() {
             return true;
         }
-        return matches!(app.plugins.list[i].life, Life::Dormant)
-            && dormant::wake(app, id, dormant::Why::Use);
+        if matches!(app.plugins.list[i].life, Life::Loading) {
+            super::super::engine::mark_explicit(app);
+            return false;
+        }
+        if matches!(app.plugins.list[i].life, Life::Dormant) {
+            return dormant::wake(app, id, dormant::Why::Use);
+        }
+        if matches!(app.plugins.list[i].life, Life::Errored { script: None, .. }) {
+            super::super::engine::mark_explicit(app);
+            crate::plugin_host::drive(app, i, crate::plugin_host::LifeEvent::Load);
+            return app.plugins.list[i].running();
+        }
+        return false;
     }
-    adopt_later_id(app, id)
-        && app.plugins.find(id).is_some_and(|i| app.plugins.list[i].running())
+    if !adopt_later_id(app, id) {
+        return false;
+    }
+    let Some(i) = app.plugins.find(id) else {
+        return false;
+    };
+    if matches!(app.plugins.list[i].life, Life::Loading) {
+        super::super::engine::mark_explicit(app);
+    }
+    app.plugins.list[i].running()
 }
 
 /// Adopts queued plugin `id` from `later` immediately when its enabled/trust records are known.

@@ -112,6 +112,7 @@ pub(crate) struct BrowserVersionStamp {
     cookies_counted: (Option<usize>, Option<usize>),
     github_pr_gen: u64,
     embeds: (u64, u64),
+    prompts: (u64, u64),
     flags: u8,
 }
 
@@ -370,6 +371,11 @@ pub(crate) fn browser_version_stamp(app: &App, github_pr_gen: u64, browser_edito
         cookies_counted: browser.cookies.counted(),
         github_pr_gen,
         embeds: slot(app, &crate::plugin_host::native::embeds::EMBEDS),
+        prompts: app
+            .kernel
+            .slots
+            .try_tracked(&super::prompts::BROWSER_PROMPTS)
+            .map_or((0, 0), cell),
         flags,
     }
 }

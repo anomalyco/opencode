@@ -128,6 +128,13 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     .filter(|d| !starts.has_rollback(d) && (!keep_child || open_here.as_deref() != Some(d.as_str())))
                     .cloned()
                     .collect();
+                // Keep the missing child route open, but forget its deleted session's group and rank.
+                if keep_child && s.settings.new_navigation.enabled
+                    && let Some(child) = open_here.as_ref()
+                    && !starts.has_rollback(child)
+                {
+                    crate::shell::navigation::groups::prune_deleted(s, &server, std::slice::from_ref(child));
+                }
                 pruned = s.prune_deleted_session_tabs(&server, &to_prune, tx);
                 moved = pruned && open_deleted && !keep_child;
                 let mark_missing = !pruned || keep_child;
@@ -201,7 +208,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::back(s);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             // Terminals that failed under the old connection attach again (`server.connected`).
-            s.kernel.slots.get_mut(&crate::terminal::TERMINAL).connections += 1;
+            crate::terminal::split::note_server_connected(s);
             s.pump_outbox();
             crate::session_viewed::connected(s);
             s.stream_back();
@@ -219,8 +226,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             // A restarted server forgets its file watches (`server.connected` in Desktop), and a
             // change made meanwhile went unreported.
-            crate::files::watch::connected(s);
-            crate::files::watch::reread(s);
+            if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, true); }
         }
         // The first open: the link was never down, but the health poll can stand down now.
         Incoming::Opened => {
@@ -231,7 +237,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             crate::start_location::ask(s);
             s.reconnected_starts(tx);
-            crate::files::watch::connected(s);
+            if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, false); }
             #[cfg(not(target_arch = "wasm32"))]
             crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
         }

@@ -115,7 +115,7 @@ pub fn set_inbox_wake(s: &mut App, wake: Waker) {
     s.launch.inbox_wake = Some(wake);
 }
 pub fn terminal_flush() {
-    crate::terminal::persist::flush();
+    crate::terminal::flush_persisted();
 }
 pub fn nav_index(s: &App) -> usize {
     s.nav.index()
@@ -175,6 +175,7 @@ fn any_settings_focused(sp: &crate::settings::pages::State) -> bool {
         || sp.projects.filter.focused
         || sp.project.name.focused
         || sp.project.startup.focused
+        || sp.nav_show_days.focused
         || sp.secrets.editor.as_ref().is_some_and(|ed| ed.name.focused || ed.value.focused)
 }
 
@@ -187,6 +188,7 @@ fn blur_settings_inputs(sp: &mut crate::settings::pages::State) {
     sp.projects.filter.focused = false;
     sp.project.name.focused = false;
     sp.project.startup.focused = false;
+    sp.nav_show_days.focused = false;
     sp.secrets.blur();
 }
 
@@ -221,6 +223,9 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
         |sg| sg.search.focused,
         |sg| sg.search.focused = false,
     );
+    if s.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).is_some_and(|sp| sp.nav_show_days.focused) {
+        crate::settings::pages::sidebar_nav::commit_show_days_on_leave(s);
+    }
     changed |= blur_slot(
         s,
         &crate::settings::SETTINGS_PAGES,
@@ -341,36 +346,8 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
         |f| f.search.focused,
         |f| f.search.focused = false,
     );
-    changed |= blur_slot(
-        s,
-        &crate::files::FILES,
-        |f| {
-            f.filter.focused
-                || f.sessions.values().any(|sf| sf.docs.values().any(|doc| doc.find_input.focused))
-        },
-        |f| {
-            f.filter.focused = false;
-            for sf in f.sessions.values_mut() {
-                for doc in sf.docs.values_mut() {
-                    doc.find_input.focused = false;
-                }
-            }
-        },
-    );
-    changed |= blur_slot(
-        s,
-        &crate::terminal::TERMINAL,
-        |t| t.workspaces.values().any(|ws| ws.tabs.iter().any(|tab| tab.find.as_ref().is_some_and(|e| e.focused))),
-        |t| {
-            for ws in t.workspaces.values_mut() {
-                for tab in &mut ws.tabs {
-                    if let Some(find) = &mut tab.find {
-                        find.focused = false;
-                    }
-                }
-            }
-        },
-    );
+    changed |= crate::files::split::ready_module(s).is_some_and(|m| (m.blur_files_find)(s));
+    changed |= crate::terminal::split::blur_find(s);
     changed |= blur_slot(
         s,
         &crate::question::QUESTION,

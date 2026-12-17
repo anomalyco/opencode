@@ -93,9 +93,14 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn tabs(&self) -> Vec<TabSummary> {
         Vec::new()
     }
-    /// The tabs the strip shows, in its order: what Close other tabs and Close tabs below act on
-    /// (official's `visibleTabs`, `shell/titlebar/tab-strip.tsx:946-954`). Every open tab by
-    /// default.
+    /// Open window tabs in the displayed order across the whole window, including pinned tabs.
+    /// Fallback for tab commands when the target is not in `strip_tabs`. Every open tab by default.
+    fn displayed_tabs(&self) -> Vec<TabSummary> {
+        self.tabs()
+    }
+    /// The tabs the strip shows, in displayed order: what Close other tabs and Close tabs due
+    /// below/right act on (official's `visibleTabs`, `shell/titlebar/tab-strip.tsx:946-954`).
+    /// Every open tab by default.
     fn strip_tabs(&self) -> Vec<TabSummary> {
         self.tabs()
     }

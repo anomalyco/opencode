@@ -71,6 +71,7 @@ pub enum Bind {
     SessionNext,
     UnseenPrev,
     UnseenNext,
+    NextAttention,
     JumpToMessage,
     MessagePrev,
     MessageNext,
@@ -237,6 +238,8 @@ fn table() -> Vec<Binding> {
         row(SessionNext, "session.next", key!("command.session.next"), Session, on("alt+down")),
         row(UnseenPrev, "session.previous.unseen", key!("command.session.previous.unseen"), Session, on("shift+alt+up")),
         row(UnseenNext, "session.next.unseen", key!("command.session.next.unseen"), Session, on("shift+alt+down")),
+        // `model.ts` `NEXT_ATTENTION_COMMAND`: skips unread rows; approval/question only.
+        row(NextAttention, "session.next.attention", key!("command.session.next.attention"), Session, on("alt+j")),
         // `use-session-commands.tsx:674-681`.
         row(JumpToMessage, "session.jumpToMessage", key!("dialog.jump.title"), Session, on("mod+alt+g")),
         // `use-session-commands.tsx:636-653`.
@@ -290,7 +293,7 @@ fn table() -> Vec<Binding> {
         hidden(PaneTabPrev, "file.tab.prev", key!("rune.command.file.tab.previous"), Navigation, on("mod+shift+[")),
         hidden(PaneTabNext, "file.tab.next", key!("rune.command.file.tab.next"), Navigation, on("mod+shift+]")),
         hidden(TreeToggle, "fileTree.toggle", key!("ui.sessionReviewV2.toggleSidebar"), Session, on("mod+\\")),
-        hidden(CopySelection, "edit.copy", key!("ui.message.copy"), General, on("mod+c")),
+        hidden(CopySelection, "edit.copy", key!("ui.message.copy"), General, on("mod+c").on(Windows, "mod+c, ctrl+insert").on(Linux, "mod+c, ctrl+insert")),
         // The terminal's own keys (`terminal-key-event.ts`, `terminal.tsx`): ⌘ chords on macOS;
         // on Windows, Ctrl+V also pastes (matching Windows Terminal, VS Code, and Edit › Paste);
         // on Linux, Ctrl belongs to the shell, so copy and paste add Shift.

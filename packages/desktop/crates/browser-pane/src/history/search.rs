@@ -155,7 +155,13 @@ pub fn match_quality(query: &Query, text: &str) -> u8 {
         let starts_here = at > 0 && text.as_bytes()[at - 1] == 1;
         let starts_word = match &term.start {
             None => false,
-            Some(start_pat) => starts_here || text[at + 1..].contains(start_pat.as_str()),
+            Some(start_pat) => {
+                starts_here || {
+                    let mut rest = text[at..].chars();
+                    rest.next();
+                    rest.as_str().contains(start_pat.as_str())
+                }
+            }
         };
         if !starts_word {
             quality = INSIDE;

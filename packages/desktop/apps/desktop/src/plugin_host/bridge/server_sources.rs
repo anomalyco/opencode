@@ -8,7 +8,7 @@ use opencode_plugin_runtime::js::{Data, JsError, JsFn, JsResult, Val};
 use opencode_plugin_runtime::server_sources::{Registry, ServerRec};
 use opencode_plugin_spec::ServerEntry;
 use rune::Tx;
-use rune_psychoscript::Script;
+use opencode_plugin_runtime::machines::LiveVm;
 
 use crate::App;
 
@@ -119,8 +119,8 @@ pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &m
     });
     if let Some((i, f)) = window {
         crate::plugin_host::dormant::note_in_use(app, &plugin);
-        if let Some(script) = app.plugins.list[i].script() {
-            super::cx::enter(app, || run(script, &f, &rec.id, settle, tx));
+        if let (Some(eng), Some(script)) = (crate::plugin_host::runtime::engine::ready(app), app.plugins.list[i].script()) {
+            super::cx::enter(app, || (eng.run_server_source)(script, &f, &rec.id, settle, tx));
         }
         super::requests::carry_out(app, tx);
         return true;
@@ -131,7 +131,9 @@ pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &m
             return None;
         }
         let f = source_fn(&a.half, &rec.source, name)?;
-        super::cx::enter(app, || run(&a.script, &f, &rec.id, settle.take(), tx));
+        if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+            super::cx::enter(app, || (eng.run_server_source)(&*a.script, &f, &rec.id, settle.take(), tx));
+        }
         Some(())
     });
     super::requests::carry_out(app, tx);
@@ -159,7 +161,8 @@ impl Drop for SettleOnDrop {
 }
 
 /// Spawns `f(id)`; with `settle`, catches throws and awaits Promises, telling it what came back.
-fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx) {
+pub(in crate::plugin_host) fn run_impl(script: &dyn LiveVm, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx) {
+    let Some(script) = crate::plugin_host::runtime::engine::as_script(script) else { return };
     let Some(settle) = settle else {
         script.spawn_fn(f, &[Data::String(id.to_owned())], Some(tx)).ok();
         return;

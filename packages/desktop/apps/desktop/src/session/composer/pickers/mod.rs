@@ -238,7 +238,7 @@ impl PickerHost for App {
         }
     }
     fn picker_open_unpaid(&mut self, tx: &mut Tx) -> bool {
-        crate::connect::unpaid::open(self, tx);
+        crate::connect::open_unpaid(self, tx);
         true
     }
     fn picker_projects(&self) -> Vec<Item> {

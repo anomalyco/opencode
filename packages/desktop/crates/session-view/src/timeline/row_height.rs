@@ -224,8 +224,6 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: Layo
         let fold_user = s.fold_user_messages();
         let user_md = crate::user_markdown::enabled();
         let quotes = quote_open_stamp(expanded, id)?;
-        // `fold::is_past` only selects the click-to-collapse scroll anchor (`fold::toggle`),
-        // never rendered height; `row_build` still keys its row memo on it.
         let (viewport, md_shape) = if fold_user || user_md {
             let scan = crate::user_markdown::scan_prose(text);
             let viewport = if fold_user && crate::fold::needs_viewport_scan(scan, text.len()) {

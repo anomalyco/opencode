@@ -14,7 +14,7 @@ use terminal::{
     SelectionOp,
 };
 
-use super::{PAD_X, PAD_Y, SCROLLBAR_W, edge, hover_cache};
+use super::{SCROLLBAR_W, edge, hover_cache};
 use crate::mount::{EdgeScroll, TextDrag};
 use crate::{HoverLink, TerminalSurfaceHost, links, menu, ops, side_ops};
 
@@ -27,6 +27,8 @@ pub(super) struct ViewportInput {
     pub tab_id: String,
     pub cell_w: f32,
     pub cell_h: f32,
+    pub cw_px: u32,
+    pub ch_px: u32,
     pub cols_cap: u16,
     pub rows_cap: u16,
     pub reports: bool,
@@ -44,6 +46,30 @@ pub(super) struct ViewportInput {
 impl ViewportInput {
     fn cell(&self, x: f32, y: f32) -> (f32, f32, u16, u16) {
         super::cell::cell_at(x, y, self.origin, (self.cell_w, self.cell_h), (self.cols_cap, self.rows_cap))
+    }
+
+    /// Maps logical text-origin `(lx, ly)` and clamped `(col, row)` into the physical cell-pixel
+    /// space `libghostty-vt`'s mouse encoder uses (`cb.size.{cell_width, cell_height}`).
+    fn mouse_px(&self, lx: f32, ly: f32, col: u16, row: u16) -> (f32, f32) {
+        let cw = self.cw_px.max(1) as f32;
+        let ch = self.ch_px.max(1) as f32;
+        if self.sgr_pixels {
+            let max_x = (f32::from(self.cols_cap) * cw).next_down().max(0.0);
+            let max_y = (f32::from(self.rows_cap) * ch).next_down().max(0.0);
+            let x = if lx.is_finite() && self.cell_w.is_finite() && self.cell_w > 0.0 {
+                ((lx / self.cell_w) * cw).clamp(0.0, max_x)
+            } else {
+                0.0
+            };
+            let y = if ly.is_finite() && self.cell_h.is_finite() && self.cell_h > 0.0 {
+                ((ly / self.cell_h) * ch).clamp(0.0, max_y)
+            } else {
+                0.0
+            };
+            (x, y)
+        } else {
+            ((f32::from(col) + 0.5) * cw, (f32::from(row) + 0.5) * ch)
+        }
     }
 }
 
@@ -184,11 +210,12 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     _ => MouseBtn::Left,
                 },
             };
+            let (x_px, y_px) = input.mouse_px(lx, ly, col, row);
             match d.phase {
                 Phase::Down | Phase::Move => t.drag.set(TextDrag::Reporting {
                     button,
-                    x_bits: lx.to_bits(),
-                    y_bits: ly.to_bits(),
+                    x_bits: x_px.to_bits(),
+                    y_bits: y_px.to_bits(),
                 }),
                 Phase::Up => t.drag.set(TextDrag::Idle),
             }
@@ -208,8 +235,8 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 t.session.send_mouse(MouseInput {
                     kind,
                     button,
-                    x_px: lx,
-                    y_px: ly,
+                    x_px,
+                    y_px,
                     shift: mods.shift,
                     ctrl: mods.ctrl,
                     alt: mods.alt,
@@ -376,11 +403,13 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
     if snap.mouse_tracking && !ev.mods.shift {
         if ev.dy.abs() >= 0.5 {
             let btn = if ev.dy > 0.0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
+            let (lx, ly, col, row) = input.cell(ev.x, ev.y);
+            let (x_px, y_px) = input.mouse_px(lx, ly, col, row);
             t.session.send_mouse(MouseInput {
                 kind: MouseKind::Press,
                 button: btn,
-                x_px: (ev.x - PAD_X).max(0.0),
-                y_px: (ev.y - PAD_Y).max(0.0),
+                x_px,
+                y_px,
                 shift: ev.mods.shift,
                 ctrl: ev.mods.ctrl,
                 alt: ev.mods.alt,
@@ -455,11 +484,12 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
                 }
                 t.retained.last_mouse_cell.set(Some(key));
             }
+            let (x_px, y_px) = input.mouse_px(lx, ly, col, row);
             t.session.send_mouse(MouseInput {
                 kind: MouseKind::Move,
                 button: MouseBtn::None,
-                x_px: lx,
-                y_px: ly,
+                x_px,
+                y_px,
                 shift: false,
                 ctrl: mods.ctrl,
                 alt: mods.alt,

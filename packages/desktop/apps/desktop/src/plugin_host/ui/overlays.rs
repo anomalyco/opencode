@@ -13,6 +13,10 @@ use crate::plugin_host::{Flyout, FlyoutEvent, Overlay, requests};
 
 /// The open plugin popover and the scrim under it that closes it.
 pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.popover_view)(app, p))
+}
+
+pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
     let (plugin, id, data) = match &app.plugins.overlay {
         Overlay::Closed => return Vec::new(),
         Overlay::Popover { plugin, id, data, .. } | Overlay::PillMenu { plugin, id, data, .. } => (plugin, id, data),
@@ -226,6 +230,10 @@ fn dialog_view(app: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
 /// Renders the open plugin dialog only when its declared [`opencode_plugin_spec::DialogLayer`]
 /// matches `target`.
 pub fn dialog_view_in(app: &App, p: &Pal, cx: &rune::Cx<App>, target: opencode_plugin_spec::DialogLayer) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.dialog_view_in)(app, p, cx, target))
+}
+
+pub(in crate::plugin_host) fn dialog_view_in_impl(app: &App, p: &Pal, cx: &rune::Cx<App>, target: opencode_plugin_spec::DialogLayer) -> Vec<El> {
     if dialog_layer(app) != Some(target) {
         return Vec::new();
     }

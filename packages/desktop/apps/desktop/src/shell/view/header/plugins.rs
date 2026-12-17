@@ -52,7 +52,7 @@ fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) ->
     }
     if let Some(p) = plugins.list.iter().find(|p| p.manifest.id == id) {
         let eligible_tier = matches!(p.tier, Tier::Bundled | Tier::Dev);
-        let active_life = p.life.listed() || matches!(p.life, Life::Loading);
+        let active_life = p.life.listed() || matches!(p.life, Life::Loading | Life::Errored { script: None, .. });
         let has_header_slot = || {
             p.half.contribs.borrow().slots.iter().any(|sl| sl.spec.at == SlotName::SessionHeader)
         };

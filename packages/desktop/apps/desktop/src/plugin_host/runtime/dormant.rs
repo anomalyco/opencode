@@ -163,7 +163,7 @@ pub fn note_started(app: &mut App, i: usize) {
     let Some(hash) = super::sources::files_hash(&p.manifest.id, &p.origin, p.tier) else { return };
     let id = p.manifest.id.clone();
     let app_half = super::app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
-    let vm = p.script().and_then(rune_psychoscript::Script::vm_id);
+    let vm = p.script().and_then(opencode_plugin_runtime::machines::LiveVm::vm_id);
     let mut signals: Vec<String> = vm
         .and_then(|v| {
             p.half.signals.borrow().get(&v).map(|m| {
@@ -295,10 +295,9 @@ pub(super) fn debug_held(id: &str) -> bool {
 
 /// Starts plugin `id` now, for `why`, if it's dormant; true when it was and runs now.
 pub fn wake(app: &mut App, id: &str, why: Why) -> bool {
-    if debug_held(id) {
-        return false;
-    }
+    if debug_held(id) || (why != Why::Use && super::engine::is_failed(app)) { return false; }
     let Some(i) = app.plugins.find(id).filter(|&i| matches!(app.plugins.list[i].life, Life::Dormant)) else { return false };
+    if why == Why::Use { super::engine::mark_explicit(app); }
     #[cfg(debug_assertions)]
     let started = rune::time::Instant::now();
     let asleep = app.plugins.dormant.asleep.remove(id).unwrap_or_default();
@@ -460,9 +459,7 @@ pub fn want_now(app: &App, id: &str) {
 /// Whether asking dormant plugin `id` to start at `to` moves it.
 fn wants(app: &App, id: &str, to: Wait) -> bool {
     // The debug plugin's slot is its bar, which draws nothing while it's hidden.
-    if id == "debug" && !super::first_screen::debug_bar_shown() {
-        return false;
-    }
+    if (id == "debug" && !super::first_screen::debug_bar_shown()) || super::engine::is_failed(app) { return false; }
     let plugins = rune::Tracked::untracked(&app.plugins);
     plugins.dormant.asleep.get(id).is_some_and(|a| a.wait < to)
         || (to >= Wait::Next && plugins.is_deferred(id))
@@ -542,6 +539,7 @@ pub fn wake_for_route(app: &mut App, session: &str) {
 /// A session row was hovered or highlighted: what a session's screen draws starts ahead of the
 /// click, one per turn ([`poll`]).
 pub fn near_session(app: &App, session: &str) {
+    if super::engine::is_failed(app) { return; }
     let mut asked = app.plugins.dormant.asked.borrow_mut();
     for id in for_session(app, session, true) {
         push_once(&mut asked, &id, Wait::Next);
@@ -551,6 +549,7 @@ pub fn near_session(app: &App, session: &str) {
 /// The sleeping plugins with a composer pill start from the next turn, one per turn: a launch
 /// leaves them out of its first frame (`first_screen`). True when one was asked for.
 pub fn want_pills(app: &App) -> bool {
+    if super::engine::is_failed(app) { return false; }
     let mut asked = app.plugins.dormant.asked.borrow_mut();
     let session = app.active_session_id();
     let ids: Vec<&String> = app
@@ -596,6 +595,7 @@ pub use super::poll_state::DormantReadiness;
 /// Untracked readiness query so `Wait::Idle` plugins waiting on `idle::AFTER` (or deferred while
 /// `input_waiting`) arm a single keyed wake without defeating `PluginPollState::Quiescent`.
 pub fn readiness(app: &App, input_waiting: bool) -> DormantReadiness {
+    if super::engine::is_failed(app) { return DormantReadiness::Idle; }
     if super::boot::has_ready_asked(app) { return DormantReadiness::ReadyNow; }
     let d = &rune::Tracked::untracked(&app.plugins).dormant;
     let needs_surface = super::dormant_sweep::has_shown_dormant_settings(app)
@@ -621,9 +621,7 @@ pub(crate) fn sync_idle_wake(app: &App, readiness: DormantReadiness, tx: &mut Tx
 
 fn kick_precompiles(app: &App, wait: Wait, now: rune::time::Instant) {
     let slots = super::precompile::available_slots(app);
-    if slots == 0 {
-        return;
-    }
+    if slots == 0 { return; }
     let to_start: Vec<String> = rune::Tracked::untracked(&app.plugins)
         .dormant
         .asleep
@@ -719,6 +717,7 @@ fn step_wait(app: &mut App, tx: &mut Tx, wait: Wait, why: Why, now: rune::time::
 /// turn, none while input waits; a near one once ready (or after its fallback deadline), others
 /// once quiet for [`crate::idle::AFTER`].
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    if super::engine::is_failed(app) { let _ = sync_idle_wake(app, DormantReadiness::Idle, tx); return false; }
     // Borrowed untracked so taking an empty queue or re-hovering never marks `app.plugins` dirty.
     let asked = {
         let mut q = rune::Tracked::untracked(&app.plugins).dormant.asked.borrow_mut();

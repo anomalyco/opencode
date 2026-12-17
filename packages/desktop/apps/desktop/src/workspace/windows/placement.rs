@@ -10,6 +10,8 @@
 
 use rune::Display;
 use rune::WindowPlacement;
+#[cfg(target_os = "linux")]
+use rune::{NativeDisplayId, WindowGeometry};
 
 use super::store::Frame;
 
@@ -39,14 +41,34 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
     /// Opened as `mode` at `normal` (what it was saved with; none for a new window), not read yet.
-    Opening { mode: Mode, normal: Option<Normal> },
+    Opening {
+        mode: Mode,
+        normal: Option<Normal>,
+        /// Saved restored content size in desktop pixels, retained when `x`/`y` are absent (Wayland).
+        #[cfg(target_os = "linux")]
+        size: Option<(u32, u32)>,
+        /// Display bounds paired with the saved restored size, for Wayland scale recovery on reopen.
+        #[cfg(target_os = "linux")]
+        display: Option<[i32; 4]>,
+    },
+    /// Read on a backend without global window positions (Wayland): shown as `mode`, restoring to
+    /// `size` (desktop pixels) paired with `display`.
+    #[cfg(target_os = "linux")]
+    Sized { mode: Mode, size: (u32, u32), display: Option<[i32; 4]> },
     /// Read: shown as `mode` on `display`, restoring to `normal`.
     Placed { mode: Mode, normal: Normal, display: Option<[i32; 4]> },
 }
 
 impl Default for Placement {
     fn default() -> Self {
-        Placement::Opening { mode: Mode::Restored, normal: None }
+        Placement::Opening {
+            mode: Mode::Restored,
+            normal: None,
+            #[cfg(target_os = "linux")]
+            size: None,
+            #[cfg(target_os = "linux")]
+            display: None,
+        }
     }
 }
 
@@ -60,7 +82,14 @@ impl Placement {
             (false, false) => Mode::Restored,
         };
         let normal = f.x.zip(f.y).map(|position| Normal { position, size: (f.width, f.height) });
-        Placement::Opening { mode, normal }
+        Placement::Opening {
+            mode,
+            normal,
+            #[cfg(target_os = "linux")]
+            size: (f.width > 0 && f.height > 0).then_some((f.width, f.height)),
+            #[cfg(target_os = "linux")]
+            display: f.display,
+        }
     }
 
     /// The window was read at `p`. A minimized window changes nothing: it opens again as it
@@ -70,7 +99,9 @@ impl Placement {
             return (self, None);
         }
         let (was, before) = match self {
-            Placement::Opening { mode, normal } => (mode, normal),
+            Placement::Opening { mode, normal, .. } => (mode, normal),
+            #[cfg(target_os = "linux")]
+            Placement::Sized { mode, .. } => (mode, None),
             Placement::Placed { mode, normal, .. } => (mode, Some(normal)),
         };
         let current = (p.content_size.0 > 0 && p.content_size.1 > 0)
@@ -103,22 +134,196 @@ impl Placement {
         (next, Some(next.frame()))
     }
 
+    /// Updates window state from `App::on_window_geometry` on Wayland, where `App::on_placement`
+    /// never fires because global coordinates are unavailable. Never overwrites a `Placed` state
+    /// (X11/Windows/macOS), ignores unmapped samples before the window enters an output (such as
+    /// the initial creation sample before `xdg_surface.configure` and `wl_surface.enter`), and
+    /// preserves the last restored content size and paired display while maximized or full screen.
+    #[cfg(target_os = "linux")]
+    pub fn step_geometry(self, g: WindowGeometry, current_display: Option<[i32; 4]>) -> (Placement, Option<Frame>) {
+        if !g.has_output {
+            return (self, None);
+        }
+        let (was, before) = match self {
+            Placement::Opening { mode, size, display, .. } => (mode, size.map(|s| (s, display))),
+            Placement::Sized { mode, size, display } => (mode, Some((size, display))),
+            Placement::Placed { .. } => return (self, None),
+        };
+        let current = (g.physical_size.0 > 0 && g.physical_size.1 > 0).then_some((g.physical_size, current_display));
+        let (mode, (size, display)) = match (g.full_screen, g.maximized) {
+            (true, _) => {
+                let Some(restored) = before.or(current) else { return (self, None) };
+                (Mode::FullScreen { maximized: was_maximized(was) }, restored)
+            }
+            (false, true) => {
+                let Some(restored) = before.or(current) else { return (self, None) };
+                (Mode::Maximized, restored)
+            }
+            (false, false) => {
+                let Some(restored) = current else { return (self, None) };
+                (Mode::Restored, restored)
+            }
+        };
+        let next = Placement::Sized { mode, size, display };
+        (next, Some(next.frame()))
+    }
+
     fn frame(self) -> Frame {
-        let Placement::Placed { mode, normal, display } = self else { return Frame::default() };
-        Frame {
-            x: Some(normal.position.0),
-            y: Some(normal.position.1),
-            width: normal.size.0,
-            height: normal.size.1,
-            maximized: was_maximized(mode),
-            full_screen: matches!(mode, Mode::FullScreen { .. }),
-            display,
+        match self {
+            Placement::Opening { .. } => Frame::default(),
+            #[cfg(target_os = "linux")]
+            Placement::Sized { mode, size, display } => Frame {
+                x: None,
+                y: None,
+                width: size.0,
+                height: size.1,
+                maximized: was_maximized(mode),
+                full_screen: matches!(mode, Mode::FullScreen { .. }),
+                display,
+            },
+            Placement::Placed { mode, normal, display } => Frame {
+                x: Some(normal.position.0),
+                y: Some(normal.position.1),
+                width: normal.size.0,
+                height: normal.size.1,
+                maximized: was_maximized(mode),
+                full_screen: matches!(mode, Mode::FullScreen { .. }),
+                display,
+            },
         }
     }
 }
 
 fn was_maximized(mode: Mode) -> bool {
     matches!(mode, Mode::Maximized | Mode::FullScreen { maximized: true })
+}
+
+/// Whether the active Linux display server is Wayland, where `App::on_placement` never fires and
+/// `xdg_toplevel` creation sizes are interpreted in logical points rather than physical pixels.
+#[cfg(target_os = "linux")]
+pub(super) fn is_wayland_displays(displays: &[Display]) -> bool {
+    if displays.iter().any(|d| matches!(d.native_id(), Some(NativeDisplayId::Wayland(_)))) {
+        return true;
+    }
+    if displays
+        .iter()
+        .any(|d| matches!(d.native_id(), Some(NativeDisplayId::X11Crtc(_) | NativeDisplayId::X11Output(_))))
+    {
+        return false;
+    }
+    let backend = rune::env::var("RUNE_UNIX_BACKEND").or_else(|| rune::env::var("WINIT_UNIX_BACKEND"));
+    match backend.as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("x11") => false,
+        Some(v) if v.eq_ignore_ascii_case("wayland") => true,
+        _ => rune::env::var("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()),
+    }
+}
+
+/// Always `false` outside Linux.
+#[cfg(not(target_os = "linux"))]
+#[inline]
+pub(super) fn is_wayland_displays(_displays: &[Display]) -> bool {
+    false
+}
+
+/// Denominator for encoding a Wayland window scale factor into a position-less `Frame.display`
+/// sentinel (`lcm(120, 100) = 600` represents every `wp_fractional_scale_v1` `n/120` step and
+/// every integer percentage without rounding error).
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_DENOM: i32 = 600;
+/// Negative `width`/`height` marker distinguishing an encoded Wayland scale
+/// `[numerator, WAYLAND_SCALE_DENOM, -1, -1]` from real display bounds (strictly positive
+/// `width`/`height`) and defaulted empty JSON `displayBounds: {}` (`0, 0`).
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_TAG: i32 = -1;
+/// Defensive bounds for a Wayland window scale factor when converting saved physical pixels
+/// back to logical points.
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_MIN: f64 = 0.25;
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_MAX: f64 = 16.0;
+
+#[cfg(target_os = "linux")]
+fn normalize_wayland_scale(scale: f64) -> Option<f64> {
+    (scale.is_finite() && scale > 0.0).then(|| scale.clamp(WAYLAND_SCALE_MIN, WAYLAND_SCALE_MAX))
+}
+
+/// Encodes a Wayland window scale factor into a position-less `Frame.display` sentinel without
+/// altering the `WindowFrame` SQLite schema, boot packet, or JSON shape.
+///
+/// Preserves exact fractional scales (for example `1.25` from `wp_fractional_scale_v1`) even when
+/// launch display metadata (`wl_output`) exposes only an integer scale (for example `2.0`), or
+/// when a display's scale or presence changes between restarts.
+#[cfg(target_os = "linux")]
+pub(super) fn encode_wayland_scale(scale: f64) -> Option<[i32; 4]> {
+    let clamped = normalize_wayland_scale(scale)?;
+    let num = (clamped * f64::from(WAYLAND_SCALE_DENOM)).round();
+    if !num.is_finite() || num < 1.0 || num > f64::from(i32::MAX) {
+        return None;
+    }
+    Some([num as i32, WAYLAND_SCALE_DENOM, WAYLAND_SCALE_TAG, WAYLAND_SCALE_TAG])
+}
+
+/// Decodes the exact Wayland scale factor encoded by [`encode_wayland_scale`] on a position-less
+/// frame (`x` and `y` both `None`).
+#[cfg(target_os = "linux")]
+fn wayland_frame_scale(f: &Frame) -> Option<f64> {
+    if f.x.is_some() || f.y.is_some() {
+        return None;
+    }
+    let d = f.display?;
+    if d[2] != WAYLAND_SCALE_TAG || d[3] != WAYLAND_SCALE_TAG || d[1] != WAYLAND_SCALE_DENOM || d[0] <= 0 {
+        return None;
+    }
+    let scale = f64::from(d[0]) / f64::from(d[1]);
+    (scale.is_finite() && (WAYLAND_SCALE_MIN..=WAYLAND_SCALE_MAX).contains(&scale)).then_some(scale)
+}
+
+/// Converts a stored desktop-pixel frame size into logical points for Wayland window creation.
+///
+/// Rune's Wayland backend converts initial `WindowAttributes::inner_size` with `to_logical(1.0)`,
+/// so passing `WindowOptions::physical_size` directly on HiDPI displays would multiply the window
+/// size by its scale factor on every launch. Prefers an exact scale embedded in a position-less
+/// Wayland frame over `fallback_scale`, validating and clamping non-finite or non-positive scales.
+#[cfg(target_os = "linux")]
+fn wayland_logical_size(f: &Frame, fallback_scale: f32) -> Option<(f32, f32)> {
+    if f.width == 0 || f.height == 0 {
+        return None;
+    }
+    let scale = wayland_frame_scale(f).or_else(|| normalize_wayland_scale(f64::from(fallback_scale))).unwrap_or(1.0);
+    Some((
+        (f64::from(f.width) / scale).round().max(1.0) as f32,
+        (f64::from(f.height) / scale).round().max(1.0) as f32,
+    ))
+}
+
+/// Seeds Wayland opening `scale` and `app_size` from `f`, keeping full `f64` scale precision
+/// when converting the stored physical dimensions back to logical points.
+#[cfg(target_os = "linux")]
+pub(super) fn apply_wayland_opening_size(f: &Frame, scale: &mut f32, app_size: &mut (f32, f32)) {
+    if let Some(saved_scale) = wayland_frame_scale(f) {
+        *scale = saved_scale as f32;
+    }
+    if let Some(size) = wayland_logical_size(f, *scale) {
+        *app_size = size;
+    }
+}
+
+/// Applies an opening `frame` to `spec`. On Wayland, leaves `position` and `physical_size` unset
+/// so the logical `AppSpec::size` seeded by the caller is used directly.
+pub(super) fn apply_frame(
+    mut spec: rune::WindowSpec<crate::App>,
+    frame: Option<Frame>,
+    wayland: bool,
+) -> rune::WindowSpec<crate::App> {
+    if let Some(f) = frame {
+        if !wayland {
+            spec.options.position = f.x.zip(f.y);
+            spec.options.physical_size = Some((f.width, f.height));
+        }
+        spec = spec.maximized(f.maximized).full_screen(f.full_screen);
+    }
+    spec
 }
 
 /// Converts a window frame seeded from Electron (`BrowserWindow.getBounds()` logical DIPs) into

@@ -545,7 +545,7 @@ pub fn switch(s: &mut App, key: &ServerKey) {
     if *key == s.checkout.slot.active || !s.live() { return; }
     crate::plugin_host::dormant::bump_goal_epoch(s);
     s.pages.set_active(None); snap::snap(s); peer::leave(s);
-    swap_to(s, key, true); set_current(key); peer::enter(s);
+    swap_to(s, key, true); set_current(key); peer::enter(s); crate::surfaces::split::on_server_switch(s);
     if matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
         crate::subagents::jobs::list_all(s);
     }

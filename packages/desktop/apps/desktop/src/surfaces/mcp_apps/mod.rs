@@ -57,7 +57,7 @@ mod native {
         panel_tab_on_active_server, panel_version,
     };
     pub use super::poll::poll;
-    
+
     pub(super) const MAX_ENTRIES: usize = 64;
     pub(super) const MAX_LIVE_TABS: usize = 16;
     const MAX_PENDING_ENSURE: usize = 64;

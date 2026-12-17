@@ -3,8 +3,9 @@
 pub use opencode_feature_files::*;
 
 pub(crate) mod pdf;
-mod pose;
+pub(crate) mod pose;
 pub(crate) mod reply;
+pub(crate) mod split;
 
 pub(crate) use self::pose::{
     code_pose_stamp, html_pose_doc_stamp, narrow_owns_pose, pane_pose_bottom_corners,
@@ -29,6 +30,15 @@ use crate::panels::SessionPane;
 use crate::{App, Route, Source};
 
 pub(crate) static FILES: Slot<FilesPane> = Slot::new();
+
+/// Resolves a session's directory (falling back to `draft_dir`) without coercing `App` to `&dyn FilesHost`.
+pub(crate) fn app_link_directory(app: &App, sid: &str) -> String {
+    app.session_untracked(sid)
+        .map(|s| s.directory.as_str())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| app.draft_dir())
+        .to_owned()
+}
 
 impl FilesHost for App {
     crate::kernel::impl_app_slot_methods!(FILES => get: files, untracked: files_untracked, mut: files_mut, touch: touch_files -> FilesPane);
@@ -586,24 +596,37 @@ impl Feature<App> for FilesFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&split::WORKSPACE_CODE_SPLIT);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&FILES);
         builder.register_slot(&pdf::PDF_PREVIEWS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.files.video")
                 .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
-                    video::fullscreen_overlay(s, &p, cx)
+                    split::ready_module(s).map_or_else(Vec::new, |m| {
+                        (m.render_video_overlay)(s, &crate::palette::pal(s.dark(cx)), cx)
+                    })
                 })
                 .above("overlay.tool_details")
-                .with_key(|s, ev, tx| video::fullscreen_key(s, ev, tx)),
+                .with_key(|s, ev, tx| split::ready_module(s).is_some_and(|m| (m.key_video_overlay)(s, ev, tx))),
         );
-        builder.add_setup("files.waker", |s, w| s.kernel.slots.get_mut(&FILES).set_waker(w));
+        builder.add_setup("files.split_waker", |s, w| {
+            rune::split::set_stale_build_waker(w.clone());
+            s.kernel.slots.get_or_default_mut_untracked(&split::WORKSPACE_CODE_SPLIT).set_waker(w.clone());
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            split::init_eager(s, w);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let _ = w;
+        });
         // Precaution: reads `active_session_id()`, which `jobs.poll` closures may mutate.
         builder
             .schedule(crate::tick::stage::INGEST_PAGES, "files.reply_links", |s, _, tx| {
-                poll_reply_links(s, tx)
+                split::ready_module(s).is_some_and(|m| (m.poll_reply_links)(s, tx))
             })
             .after("jobs.poll");
+        builder
+            .schedule(crate::tick::stage::REACT_PANELS, "files.split", |s, _, tx| split::poll(s, tx))
+            .after("panels.poll");
         // Known/precaution: `files.poll` (`finish_file_link`) can open a side tab mutating
         // `panels::SIDE`, while `review.poll` reads `side_open()` (`should_refresh_on_poll`).
         builder

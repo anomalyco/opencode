@@ -127,13 +127,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.set_render_tier(cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
-    if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
-        term.a11y_active.set(a11y_active);
-    }
+    crate::terminal::split::set_a11y_active(s, a11y_active);
     let full_screen = cx.is_full_screen();
-    if let Some(files) = s.kernel.slots.try_untracked(&crate::files::FILES) {
-        files.observe_window_full_screen(full_screen);
-    }
+    if let Some(m) = crate::files::split::ready_module(s) { (m.observe_window_full_screen)(s, full_screen); }
     let text_scale = sanitize_system_text_scale(cx.system_text_scale());
     SYSTEM_TEXT_SCALE.with(|slot| slot.set(text_scale));
     let zoom = effective_zoom(*s.zoom, text_scale);
@@ -233,7 +229,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     cx.mark_texts(crate::quote::marks(s));
     crate::icons::prepare(s, cx);
     crate::diagram::prepare(s);
-    crate::files::link_tip::prepare(s);
+    crate::files::split::prepare_link_tip(s);
     cx.reduced_motion(reduced);
     let mut inner = match *s.fixture_run.stage {
         Some(st) => {

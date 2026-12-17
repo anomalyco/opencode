@@ -89,20 +89,22 @@ enum Store {
     ModelPrefs = 1,
     ModelPresets = 2,
     Pins = 3,
-    NavGroups = 4,
-    NavSubagents = 5,
-    OpenIn = 6,
-    WrapPrefs = 7,
-    PanelSidebar = 8,
-    PromptHistory = 9,
+    NavSections = 4,
+    NavGroups = 5,
+    NavSubagents = 6,
+    OpenIn = 7,
+    WrapPrefs = 8,
+    PanelSidebar = 9,
+    PromptHistory = 10,
 }
 
 impl Store {
-    const ALL: [Store; 10] = [
+    const ALL: [Store; 11] = [
         Self::BootPreviews,
         Self::ModelPrefs,
         Self::ModelPresets,
         Self::Pins,
+        Self::NavSections,
         Self::NavGroups,
         Self::NavSubagents,
         Self::OpenIn,
@@ -111,7 +113,7 @@ impl Store {
         Self::PromptHistory,
     ];
 
-    const LAYOUT: [Store; 3] = [Self::Pins, Self::NavGroups, Self::NavSubagents];
+    const LAYOUT: [Store; 4] = [Self::NavSections, Self::Pins, Self::NavGroups, Self::NavSubagents];
 }
 
 struct LaunchHydration {
@@ -183,12 +185,12 @@ fn hydrate_store(s: &mut App, store: Store) {
             s.composer_ext.pickers.clear_items_cache();
         }
         Store::Pins => crate::tabs::pins::restore(s),
+        Store::NavSections => crate::shell::navigation::section_state::restore(s),
         Store::NavGroups => crate::shell::navigation::groups::restore(s),
         Store::NavSubagents => crate::shell::navigation::subagents::restore(s),
         Store::OpenIn => s.load_open_in(),
         Store::WrapPrefs => {
-            let wrap = crate::files::markdown::WrapPrefs::load(s);
-            s.kernel.slots.get_mut(&crate::files::FILES).wrap = wrap;
+            if let Some(m) = crate::files::split::ready_module(s) { (m.reload_wrap_prefs)(s); }
         }
         Store::PanelSidebar => {
             *s.workspace_panes.panel_sidebar =
@@ -256,7 +258,9 @@ pub(crate) fn hydrate_or_defer_launch(
     // Navigation stores: pins and groups show on Frame 0 in either layout.
     let need_nav_subagents =
         !is_settings && (eager_layout || crate::shell::navigation::subagents::enabled(s));
+    // Section state loads before groups so group restore prunes orphaned group keys in it.
     load_or_defer(s, Store::Pins, !is_settings);
+    load_or_defer(s, Store::NavSections, !is_settings);
     load_or_defer(s, Store::NavGroups, !is_settings);
     load_or_defer(s, Store::NavSubagents, need_nav_subagents);
 

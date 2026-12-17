@@ -160,6 +160,46 @@ pub fn absolute(directory: &str, path: &str) -> String {
     format!("{}/{path}", directory.trim_end_matches(SEPARATORS))
 }
 
+/// Joins `path` under `directory` using `directory`'s own separator (`\` for backslash-formatted
+/// Windows paths or bare drive roots, otherwise `/`). When `\` is chosen, `/` inside `path` is
+/// converted to `\`; on POSIX directories, `path` is kept verbatim so literal backslashes stay
+/// intact. Returns `path` unchanged when already absolute or `directory` is empty, and `directory`
+/// (with trailing non-root separators trimmed) when `path` is empty.
+pub fn join(directory: &str, path: &str) -> String {
+    if is_absolute(path) || directory.is_empty() {
+        return path.to_owned();
+    }
+    let use_backslash = !directory.starts_with('/')
+        && (directory.as_bytes().contains(&b'\\') || (windows(directory) && !directory.as_bytes().contains(&b'/')));
+    let trimmed = if use_backslash {
+        trim(directory)
+    } else {
+        let t = directory.trim_end_matches('/');
+        let root = root_len(directory);
+        if t.len() < root { &directory[..root] } else { t }
+    };
+    if path.is_empty() {
+        return trimmed.to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len() + 1 + path.len());
+    out.push_str(trimmed);
+    let has_sep = if use_backslash { trimmed.ends_with(SEPARATORS) } else { trimmed.ends_with('/') };
+    if !has_sep {
+        out.push(if use_backslash { '\\' } else { '/' });
+    }
+    if use_backslash {
+        for (i, seg) in path.split('/').enumerate() {
+            if i > 0 {
+                out.push('\\');
+            }
+            out.push_str(seg);
+        }
+    } else {
+        out.push_str(path);
+    }
+    out
+}
+
 /// `encodeFilePath`: each segment percent-encoded as `encodeURIComponent` does, `/` kept, and
 /// a Windows drive rooted (`/C:/…`), for a `file://` URI.
 pub fn encode_path(path: &str) -> String {
