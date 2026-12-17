@@ -5,10 +5,80 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use rune::{El, col};
 
+use opencode_kit::servers::ServerKey;
+
 use super::{header, page};
 use crate::host::SettingsHost;
+use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
 use crate::{Settings, list};
+
+/// Explicit save state machine for the server-backed `mcp_apps` toggle.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum McpAppsState {
+    #[default]
+    Idle,
+    Saving {
+        server: ServerKey,
+        optimistic: bool,
+    },
+}
+
+pub enum McpAppsEvent {
+    Toggle { server: ServerKey, value: bool },
+    Saved { server: ServerKey },
+}
+
+pub fn step_mcp_apps(state: &mut McpAppsState, event: McpAppsEvent) {
+    match event {
+        McpAppsEvent::Toggle { server, value } => {
+            *state = McpAppsState::Saving { server, optimistic: value };
+        }
+        McpAppsEvent::Saved { server } => {
+            if matches!(state, McpAppsState::Saving { server: s, .. } if *s == server) {
+                *state = McpAppsState::Idle;
+            }
+        }
+    }
+}
+
+/// MCP Apps run on native desktop only, when the active server can be configured.
+pub fn mcp_apps_visible(s: &dyn SettingsHost) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.can_write() && s.mcp_apps_flag(&s.active_server_key()).is_some()
+    }
+}
+
+fn mcp_apps_checked(s: &dyn SettingsHost, server: &ServerKey) -> bool {
+    if let McpAppsState::Saving { server: saving, optimistic } = &s.settings_pages().mcp_apps
+        && *saving == *server
+    {
+        return *optimistic;
+    }
+    s.mcp_apps_flag(server) == Some(true)
+}
+
+fn toggle_mcp_apps(host: &mut dyn SettingsHost) {
+    if !host.can_write() {
+        return;
+    }
+    let server = host.active_server_key();
+    let next = !mcp_apps_checked(host, &server);
+    step_mcp_apps(
+        &mut host.settings_pages_mut().mcp_apps,
+        McpAppsEvent::Toggle { server: server.clone(), value: next },
+    );
+    host.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::SetMcpApps { key: server, value: next },
+    });
+}
 
 /// The one list is a way to show the preset menu, so its switch shows with Model favorites on.
 fn model_presets_list_visible(st: &Settings, _: &dyn SettingsHost) -> bool {
@@ -45,7 +115,22 @@ pub const PREFERENCES: &[PreferenceRow] = &[
 ];
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let rows = preferences::render_rows(s, p, PREFERENCES);
+    let mut rows = preferences::render_rows(s, p, PREFERENCES);
+    if mcp_apps_visible(s) {
+        let server = s.active_server_key();
+        let checked = mcp_apps_checked(s, &server);
+        let control = crate::switch(p, "mcp-apps-switch", checked)
+            .on_press(|host: &mut H| toggle_mcp_apps(host));
+        let row = crate::setting(
+            p,
+            "settings-mcp-apps",
+            t!("rune.settings.experimental.row.mcpApps.title"),
+            t!("rune.settings.experimental.row.mcpApps.description"),
+            control,
+        );
+        let insert_at = usize::from(rows.first().is_some_and(|(k, _)| *k == "settings-question-composer"));
+        rows.insert(insert_at, ("settings-mcp-apps", row));
+    }
     let developer = s.developer_section(p).map(|section| super::revealable(s, p, "record-glitches", 0.0, section));
     let body = col()
         .w_full()

@@ -48,6 +48,7 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
 pub(crate) fn files_has_pending_work(s: &App) -> bool {
     opencode_code_view::any_pending_docs()
         || crate::surfaces::files::pdf::has_pending_work(s)
+        || crate::surfaces::mcp_apps::has_pending_work(s)
         || s.kernel
             .slots
             .try_tracked(&crate::files::FILES)
@@ -116,7 +117,8 @@ pub(crate) fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
             slot_ver(sl, &crate::tab_hints::TAB_HINTS),
             slot_ver(sl, &crate::line_comments::LINE_COMMENTS),
             slot_ver(sl, &crate::quote::QUOTE),
-            slot_ver(sl, &crate::project_switcher::PROJECT_SWITCHER),
+            slot_ver(sl, &crate::project_switcher::PROJECT_SWITCHER)
+                ^ slot_ver(sl, &crate::surfaces::mcp_apps::MCP_APPS).rotate_left(13),
         ],
         epochs: [
             s.checkout.version(),

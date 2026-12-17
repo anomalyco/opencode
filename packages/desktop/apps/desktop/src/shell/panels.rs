@@ -1,5 +1,6 @@
 //! Desktop host adapter for `opencode-feature-panels` (`features/panels`).
 
+mod dispatch;
 mod fast_keys;
 mod focus;
 mod root_cache;
@@ -88,20 +89,22 @@ impl PanelsHost for App {
         fn command_chord(&self, id: &str) -> Option<Chord> = command_chord;
         fn command_strokes(&self, id: &str) -> Vec<Chord> = command_strokes;
     );
-    crate::kernel::forward_self_to!(crate::plugin_host::panels =>
+    crate::kernel::forward_self_to!(dispatch =>
         fn panel_providers(&self) -> Vec<PanelRegistration> = providers;
         fn panel_list(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> = list;
         fn panel_render(&self, p: &Pal, ctx: &PanelViewCtx<'_>) -> El = render;
         fn panel_is_wide(&self, plugin: &str) -> bool = wide;
         fn panel_launchers(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> = launchers;
-        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
-        fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
         fn panel_closed(&mut self, plugin: &str, session: &str, tab: &str, tx: &mut Tx) = closed;
         fn panel_closed_info(&self, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo = closed_info;
         fn panel_restore(&mut self, plugin: &str, session: &str, tab: &str, data: Option<&str>, tx: &mut Tx) -> bool = restore;
+        fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
+    );
+    crate::kernel::forward_self_to!(crate::plugin_host::panels =>
+        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
+        fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
         fn panel_tab_lead(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<El> = tab_lead;
         fn panel_tab_lead_stamp(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<u64> = tab_lead_stamp;
-        fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
     );
     crate::kernel::forward_self_to!(crate::plugin_host::native =>
         fn handle_panel_ime(&mut self, ime: &Ime) -> bool = on_ime;
@@ -233,10 +236,11 @@ impl PanelsHost for App {
                     self.kernel.slots.version(&SIDE),
                 )
             {
-                return sv;
+                return sv ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29);
             }
         }
         crate::plugin_host::surfaces_version(self)
+            ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29)
     }
 
     fn plugin_tooltip_version(&self) -> u64 {
@@ -251,6 +255,9 @@ impl PanelsHost for App {
     }
 
     fn ensure_panel_plugin(&mut self, plugin: &str) {
+        if plugin == crate::surfaces::mcp_apps::PLUGIN {
+            return;
+        }
         crate::plugin_host::ensure_plugin_running(self, plugin);
     }
 

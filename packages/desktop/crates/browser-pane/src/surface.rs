@@ -140,7 +140,7 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
     access: fn(&mut S) -> &mut BrowserHost,
     target: OsrTarget<S>,
 ) -> El {
-    wire_osr_pointer_and_keys_inner(node, surface, None, tab_id, z, None, access, target)
+    wire_osr_pointer_and_keys_inner(node, surface, None, tab_id, z, None, access, target, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -153,6 +153,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
     read: Option<fn(&S) -> &BrowserHost>,
     access: fn(&mut S) -> &mut BrowserHost,
     target: OsrTarget<S>,
+    capture_wheel: bool,
 ) -> El {
     let is_popup = matches!(target, OsrTarget::Popup);
     frame::draw(node, surface)
@@ -241,6 +242,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
             }
         })
         .on_wheel(move |s: &mut S, w: WheelEvent, tx| {
+            if !capture_wheel { return false; }
             let step_dir = {
                 let host: &BrowserHost = match read {
                     Some(r) => r(s),
@@ -489,7 +491,7 @@ impl BrowserHost {
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
     ) -> El {
-        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, None, access, pressed)
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, None, access, pressed, true)
     }
 
     /// Like [`Self::surface_el`], using read-only `read` on pointer move, hover, wheel, drag move,
@@ -507,7 +509,17 @@ impl BrowserHost {
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
     ) -> El {
-        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed)
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed, true)
+    }
+
+    /// Embedded pages shorter than their scroll container may leave wheel input to their parent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface_el_with_read_and_wheel<S: 'static>(
+        &self, key: impl Into<String>, surface_id: u64, tab_id: u64, scale: f32, view_zoom: f32,
+        read: fn(&S) -> &BrowserHost, access: fn(&mut S) -> &mut BrowserHost, pressed: fn(&mut S, u64),
+        capture_wheel: bool,
+    ) -> El {
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed, capture_wheel)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -521,6 +533,7 @@ impl BrowserHost {
         read: Option<fn(&S) -> &BrowserHost>,
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
+        capture_wheel: bool,
     ) -> El {
         let z = view_zoom.max(0.01);
         if retarget_hovered_surface(self, surface_id, tab_id)
@@ -560,6 +573,7 @@ impl BrowserHost {
             read,
             access,
             OsrTarget::Tab { pressed },
+            capture_wheel,
         )
             .on_focus_change(move |s: &mut S, focused: bool, _tx| {
                 access(s).set_surface_ime_focused(&focus_key, tab_id, focused);
