@@ -254,12 +254,8 @@ pub(super) fn read_macos_keychain_candidates(
     allow_service_only_fallback: bool,
 ) -> Result<Vec<u8>, (Option<i32>, &'static str)> {
     let mut last_err: (Option<i32>, &'static str) = (None, "none");
-    let mut saw_not_found = false;
-    let mut seen_services: Vec<&str> = Vec::new();
+    let mut not_found_services: Vec<&str> = Vec::new();
     for &(service, account) in candidates {
-        if !seen_services.contains(&service) {
-            seen_services.push(service);
-        }
         let lookup = if allow_ui {
             macos_keychain::read_generic_password_interactive(service, Some(account))
         } else {
@@ -268,15 +264,17 @@ pub(super) fn read_macos_keychain_candidates(
         match lookup {
             macos_keychain::KeychainLookup::Found(password) => return Ok(password),
             macos_keychain::KeychainLookup::NotFound(status) => {
-                saw_not_found = true;
+                if !not_found_services.contains(&service) {
+                    not_found_services.push(service);
+                }
                 last_err = (Some(status), "sec_item");
             }
             macos_keychain::KeychainLookup::Blocked { status, stage } => return Err((status, stage)),
-            macos_keychain::KeychainLookup::Other(status) => last_err = (Some(status), "sec_item"),
+            macos_keychain::KeychainLookup::Failed(status) => last_err = (status, "sec_item"),
         }
     }
-    if allow_service_only_fallback && saw_not_found {
-        for service in seen_services {
+    if allow_service_only_fallback {
+        for service in not_found_services {
             let lookup = if allow_ui {
                 macos_keychain::read_generic_password_interactive(service, None)
             } else {
@@ -285,9 +283,8 @@ pub(super) fn read_macos_keychain_candidates(
             match lookup {
                 macos_keychain::KeychainLookup::Found(password) => return Ok(password),
                 macos_keychain::KeychainLookup::Blocked { status, stage } => return Err((status, stage)),
-                macos_keychain::KeychainLookup::NotFound(status) | macos_keychain::KeychainLookup::Other(status) => {
-                    last_err = (Some(status), "sec_item");
-                }
+                macos_keychain::KeychainLookup::NotFound(status) => last_err = (Some(status), "sec_item"),
+                macos_keychain::KeychainLookup::Failed(status) => last_err = (status, "sec_item"),
             }
         }
     }
@@ -461,7 +458,7 @@ mod macos_keychain {
         Found(Vec<u8>),
         NotFound(OSStatus),
         Blocked { status: Option<OSStatus>, stage: &'static str },
-        Other(OSStatus),
+        Failed(Option<OSStatus>),
     }
 
     /// Queries the macOS file-based login Keychain interactively for `(service, account)`,
@@ -477,27 +474,25 @@ mod macos_keychain {
     /// `kSecUseAuthenticationUIFail` so macOS never presents a dialog.
     pub fn get_generic_password(service: &str, account: Option<&str>, allow_ui: bool) -> KeychainLookup {
         let _lock = KEYCHAIN_SILENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _ui_guard = if allow_ui {
-            // Best-effort enable legacy UI prompts; still invoke SecItemCopyMatching with Allow if
-            // the deprecated setter fails.
-            UserInteractionGuard::set(true).ok()
-        } else {
-            let guard = match UserInteractionGuard::set(false) {
-                Ok(g) => g,
-                Err(status) => return KeychainLookup::Blocked { status: Some(status), stage: "suppress_failed" },
-            };
-            if let Err(status) = check_default_keychain_unlocked() {
-                return KeychainLookup::Blocked { status: Some(status), stage: "keychain_locked" };
+        let _ui_guard = match UserInteractionGuard::set(allow_ui) {
+            Ok(guard) => guard,
+            Err(status) => {
+                let stage = if allow_ui { "allow_ui_failed" } else { "suppress_failed" };
+                return KeychainLookup::Blocked { status: Some(status), stage };
             }
-            Some(guard)
         };
+        if !allow_ui
+            && let Err(status) = check_default_keychain_unlocked()
+        {
+            return KeychainLookup::Blocked { status: Some(status), stage: "keychain_locked" };
+        }
         let Some(cf_service) = cf_string(service) else {
-            return KeychainLookup::NotFound(ERR_SEC_ITEM_NOT_FOUND);
+            return KeychainLookup::Failed(None);
         };
         let cf_account = match account {
             Some(acc) => match cf_string(acc) {
                 Some(cf) => Some(cf),
-                None => return KeychainLookup::NotFound(ERR_SEC_ITEM_NOT_FOUND),
+                None => return KeychainLookup::Failed(None),
             },
             None => None,
         };
@@ -538,7 +533,7 @@ mod macos_keychain {
             ))
         };
         let Some(query) = query else {
-            return KeychainLookup::NotFound(ERR_SEC_ITEM_NOT_FOUND);
+            return KeychainLookup::Failed(None);
         };
         let mut out: CFTypeRef = ptr::null();
         // SAFETY: `query` is a valid non-null `CFDictionaryRef` and `out` is a valid out-pointer.
@@ -551,27 +546,27 @@ mod macos_keychain {
             return KeychainLookup::NotFound(status);
         }
         if status != ERR_SEC_SUCCESS {
-            return KeychainLookup::Other(status);
+            return KeychainLookup::Failed(Some(status));
         }
         let Some(result) = result else {
-            return KeychainLookup::NotFound(ERR_SEC_ITEM_NOT_FOUND);
+            return KeychainLookup::Failed(None);
         };
         // SAFETY: `result` is a non-null CoreFoundation object returned by `SecItemCopyMatching`;
         // we verify its type ID equals `CFDataGetTypeID()` and guard zero/null pointers before
         // copying its bytes.
         unsafe {
             if CFGetTypeID(result.as_ptr()) != CFDataGetTypeID() {
-                return KeychainLookup::NotFound(ERR_SEC_ITEM_NOT_FOUND);
+                return KeychainLookup::Failed(None);
             }
             let Ok(byte_len) = usize::try_from(CFDataGetLength(result.as_ptr())) else {
-                return KeychainLookup::NotFound(ERR_SEC_ITEM_NOT_FOUND);
+                return KeychainLookup::Failed(None);
             };
             if byte_len == 0 {
                 return KeychainLookup::Found(Vec::new());
             }
             let ptr = CFDataGetBytePtr(result.as_ptr());
             if ptr.is_null() {
-                return KeychainLookup::NotFound(ERR_SEC_ITEM_NOT_FOUND);
+                return KeychainLookup::Failed(None);
             }
             KeychainLookup::Found(std::slice::from_raw_parts(ptr, byte_len).to_vec())
         }

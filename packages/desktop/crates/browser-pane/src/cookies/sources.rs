@@ -406,6 +406,12 @@ pub fn read_source_cookies_with_status(
     }
 }
 
+/// Returns the static canonical id when `source_id` matches a known browser source definition,
+/// or `"unknown"` so diagnostic logs never record raw caller-supplied strings.
+pub fn canonical_source_id(source_id: &str) -> &'static str {
+    definitions().into_iter().find(|d| d.id == source_id).map_or("unknown", |d| d.id)
+}
+
 fn locate_one(source_id: &str, profile_id: &str) -> Option<(Definition, LocatedProfile)> {
     let def = definitions().into_iter().find(|d| d.id == source_id)?;
     let target = locate_profiles(&def)

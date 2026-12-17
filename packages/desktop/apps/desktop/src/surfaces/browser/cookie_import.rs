@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use browser_pane::cookies::database::SnapshotScratch;
 use browser_pane::cookies::format::{chunk_for_wire, prepare_for_import};
-use browser_pane::cookies::sources::{list_source_sites, read_source_cookies_with_status};
+use browser_pane::cookies::sources::{canonical_source_id, list_source_sites, read_source_cookies_with_status};
 use browser_pane::cookies::{CookieRead, ImportFailure, ProfileEvent, SiteList, SiteListOrder, read_cookie_file};
 use browser_pane::protocol::WireCookie;
 use rune::time::Instant;
@@ -35,7 +35,7 @@ const BATCH_BYTES: usize = 2 * 1024 * 1024;
 /// A picker title longer than this is cut.
 const MAX_TITLE: usize = 200;
 
-type ReadErr = (ImportFailure, Option<i32>);
+type ReadErr = (ImportFailure, Option<i32>, Option<&'static str>);
 type Read = Result<CookieRead, ReadErr>;
 type PreparedRead = Result<PreparedImport, ReadErr>;
 
@@ -196,8 +196,6 @@ pub struct CookieImport {
     stage: CookieImportStage,
     /// Another browser's sign-ins (its read failures keep their own names), not a file.
     browser: bool,
-    /// Non-secret source browser id when importing from another browser (for diagnostics logging).
-    source_id: Option<String>,
     imported: u32,
     failed: u32,
     deadline: Instant,
@@ -256,7 +254,7 @@ impl App {
                 Err(_) => return done.complete(failure("read")),
             };
             // Reading and parsing up to 32 MiB happens off the UI thread.
-            s.start_import_worker("browser-cookie-file", false, None, "read", done, move || read_cookie_file(&path).map_err(|e| (e, None)));
+            s.start_import_worker("browser-cookie-file", false, "read", done, move || read_cookie_file(&path).map_err(|e| (e, None, None)));
         });
     }
 
@@ -264,7 +262,6 @@ impl App {
         &mut self,
         thread_name: &'static str,
         browser: bool,
-        source_id: Option<String>,
         spawn_err: &'static str,
         done: Completer,
         work: impl FnOnce() -> Read + Send + 'static,
@@ -311,7 +308,6 @@ impl App {
             done,
             stage: CookieImportStage::Reading(slot),
             browser,
-            source_id,
             imported: 0,
             failed: 0,
             deadline: Instant::now() + ANSWER_TIMEOUT,
@@ -325,10 +321,10 @@ impl App {
     /// `done` gets what a file import's does, with `error` one of `key`, `access`, `locked`, `read`,
     /// `storage`, `busy`, `failed`.
     pub(crate) fn start_browser_import(&mut self, source: String, profile: String, sites: Option<Vec<String>>, done: Completer) {
-        let log_source = source.clone();
-        self.start_import_worker("browser-signin-import", true, Some(log_source), "failed", done, move || {
+        self.start_import_worker("browser-signin-import", true, "failed", done, move || {
             let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
             read_source_cookies_with_status(&source, &profile, &scratch, sites.as_deref())
+                .map_err(|(err, os_status)| (err, os_status, Some(canonical_source_id(&source))))
         });
     }
 
@@ -652,10 +648,9 @@ impl App {
                         waiting: HashSet::new(),
                     };
                 }
-                Some(Err((f, os_status))) => {
+                Some(Err((f, os_status, source))) => {
                     let why = if job.browser { browser_reason(f) } else { reason(f) };
-                    if let Some(src) = job.source_id.as_deref() {
-                        let source: String = src.chars().filter(|c| !c.is_control()).take(64).collect();
+                    if let Some(source) = source {
                         super::rpc::diag_log::log_page_event(
                             persists, "warn", "browser cookie import failed", None,
                             serde_json::json!({ "source": source, "reason": why, "os_status": os_status }),
