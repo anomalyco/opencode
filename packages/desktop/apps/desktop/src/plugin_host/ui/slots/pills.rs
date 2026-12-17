@@ -50,8 +50,8 @@ fn view_stamp(app: &App, half: &Half, script: &Script, scope_ep: u64, extra: u64
     hash_of(&(half.surface_version(Some(script)), scope_ep, extra, stamp_surface_deps(app, plugins, deps)))
 }
 
-/// Whether `entry` in `pill_answers` is still fresh for `pl`'s adopted VM on `directory`,
-/// matching [`cached_composer_pill`]'s exact cache key.
+/// Whether `entry` in `pill_answers` is still fresh for `pl`'s adopted VM on the active server and
+/// `directory`, matching [`cached_composer_pill`]'s exact cache key.
 pub(crate) fn composer_pill_fresh(
     app: &App,
     pl: &Plugin,
@@ -61,8 +61,9 @@ pub(crate) fn composer_pill_fresh(
     let Some(script) = pl.adopted_script() else {
         return false;
     };
+    let dir_h = hash_of(&(crate::servers::runtime::active(app).as_str(), directory));
     entry.vm == script.vm_id()
-        && entry.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), hash_of(&directory), &entry.deps)
+        && entry.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &entry.deps)
 }
 
 /// Titlebar items: each plugin's dependency-memoized `show()` answer as a
@@ -189,8 +190,9 @@ pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
     (!items.is_empty()).then(|| col().key("vertical-tabs-footer").mt(8.0).w_full().items_start().children(items))
 }
 
-/// Returns `(version, view)` for composer pill `key` on `(session, directory)`, running `show()`
-/// only when the plugin's `surface_version`, `epoch()`, `directory`, or a recorded `cx::Dep` moved.
+/// Returns `(version, view)` for composer pill `key` on `(active server, session, directory)`,
+/// running `show()` only when the plugin's `surface_version`, `epoch()`, active server,
+/// `directory`, or a recorded `cx::Dep` moved.
 pub(in crate::plugin_host::ui) fn cached_composer_pill(
     app: &App,
     pl: &Plugin,
@@ -202,7 +204,7 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
 ) -> Option<(u64, opencode_plugin_spec::ComposerPillView)> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let vm = script.vm_id();
-    let dir_h = hash_of(&directory);
+    let dir_h = hash_of(&(crate::servers::runtime::active(app).as_str(), directory));
     let hit = plugins
         .pill_answers
         .borrow()
@@ -249,7 +251,32 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
     if !sync_answer_vms!(app, plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
         return Vec::new();
     }
-    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
+    let active_server = crate::servers::runtime::active(app);
+    let on_active = !app.live()
+        || !matches!(
+            &*app.route,
+            crate::Route::Session { server, .. }
+                if !crate::servers::runtime::same_peer_key(server, active_server)
+        );
+    let directory = if on_active {
+        app.session_untracked(session)
+            .map(|s| s.directory.as_str())
+            .filter(|d| !d.is_empty())
+            .or_else(|| {
+                app.tabs
+                    .iter()
+                    .find(|t| {
+                        !t.is_draft()
+                            && t.id == session
+                            && crate::servers::runtime::same_peer_key(&t.server, active_server)
+                    })
+                    .map(|t| t.directory.as_str())
+                    .filter(|d| !d.is_empty())
+            })
+            .unwrap_or("")
+    } else {
+        ""
+    };
     let mut out = Vec::new();
     for (i, pl) in plugins.listed() {
         let c = pl.half.contribs.borrow();
