@@ -58,6 +58,7 @@ describe("built-in web search providers", () => {
       }),
     )
   })
+
   ;[WebSearchExa.Plugin, WebSearchParallel.Plugin, WebSearchFirecrawl.Plugin, WebSearchTinyFish.Plugin].forEach(
     (plugin) => {
       it.effect(`reports MCP tool errors from ${plugin.id} instead of empty results`, () =>
@@ -72,9 +73,7 @@ describe("built-in web search providers", () => {
           )
           const integrations = yield* Integration.Service
           const websearch = yield* WebSearch.Service
-          yield* plugin.effect(
-            host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
-          )
+          yield* plugin.effect(host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }))
           const [provider] = yield* websearch.providers()
           const error = yield* websearch.query({ query: "limited", providerID: provider?.id }).pipe(Effect.flip)
           expect(error).toBeInstanceOf(WebSearch.RequestError)
@@ -97,9 +96,7 @@ describe("built-in web search providers", () => {
       )
       const integrations = yield* Integration.Service
       const websearch = yield* WebSearch.Service
-      yield* WebSearchExa.Plugin.effect(
-        host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
-      )
+      yield* WebSearchExa.Plugin.effect(host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }))
       const error = yield* websearch.query({ query: "failed", providerID: WebSearch.ID.make("exa") }).pipe(Effect.flip)
       expect(error).toBeInstanceOf(WebSearch.RequestError)
       if (!(error instanceof WebSearch.RequestError)) return
@@ -475,6 +472,7 @@ describe("built-in web search providers", () => {
       }),
     ),
   )
+
   ;[
     Credential.External.make({ type: "external", methodID: Integration.MethodID.make("sso") }),
     Credential.Key.make({ type: "key", key: "" }),
