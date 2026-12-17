@@ -91,7 +91,7 @@ impl ProjectsHost for App {
                     .iter()
                     .find(|t| t.id == root && !t.is_draft() && t.server == *server)
             }
-            Route::Home | Route::Automations => None,
+            Route::Landing | Route::Home | Route::Automations => None,
         };
         tab.map(crate::tabs::Tab::summary)
     }
@@ -110,7 +110,7 @@ impl ProjectsHost for App {
 
     fn current_route(&self) -> KitRoute {
         match &*self.route {
-            Route::Home | Route::Automations => KitRoute::Home,
+            Route::Landing | Route::Home | Route::Automations => KitRoute::Home,
             Route::Draft(id) => KitRoute::Draft(id.clone()),
             Route::Session { server, id } => KitRoute::Session { server: server.clone(), session_id: id.clone() },
         }
@@ -268,6 +268,7 @@ impl ProjectsHost for App {
     }
 
     fn open_draft_in(&mut self, server: &ServerKey, directory: &str, tx: &mut Tx) {
+        self.close_settings();
         let dir = clean_dir(directory);
         if let Route::Draft(id) = &*self.route
             && let Some(index) = self.tabs.iter().position(|t| t.id == *id)

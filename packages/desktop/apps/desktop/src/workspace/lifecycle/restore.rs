@@ -187,12 +187,15 @@ pub(crate) fn wrap_persist_waker(app: &App, waker: Option<rune::Waker>) -> Optio
 
 /// The draft key for a desktop [`Route`]: a session's id, or a draft tab's.
 pub fn draft_key(route: &Route) -> Option<String> {
-    match route { Route::Session { id, .. } | Route::Draft(id) => Some(id.clone()), Route::Home | Route::Automations => None }
+    match route {
+        Route::Session { id, .. } | Route::Draft(id) => Some(id.clone()),
+        Route::Landing | Route::Home | Route::Automations => None,
+    }
 }
 
 fn to_restore_route(route: &Route) -> RestoreRoute {
     match route {
-        Route::Home | Route::Automations => RestoreRoute::Home,
+        Route::Landing | Route::Home | Route::Automations => RestoreRoute::Home,
         Route::Draft(id) => RestoreRoute::Draft(id.clone()),
         Route::Session { server, id } => RestoreRoute::Session { server: server.clone(), id: id.clone() },
     }
@@ -200,7 +203,9 @@ fn to_restore_route(route: &Route) -> RestoreRoute {
 
 fn from_restore_route(route: RestoreRoute) -> Route {
     match route {
-        RestoreRoute::Home => Route::Home,
+        // A persisted Home route resolves through Landing so startup still opens a restored
+        // tab or draft instead of an empty window.
+        RestoreRoute::Home => Route::Landing,
         RestoreRoute::Draft(id) => Route::Draft(id),
         RestoreRoute::Session { server, id } => Route::Session { server, id },
     }
@@ -294,7 +299,7 @@ impl RestoreHost for App {
     fn hash_route(&self, state: &mut dyn Hasher) {
         let mut state = state;
         match &*self.route {
-            Route::Home | Route::Automations => 0u8.hash(&mut state),
+            Route::Landing | Route::Home | Route::Automations => 0u8.hash(&mut state),
             Route::Session { server, id } => (1u8, server, id.as_str()).hash(&mut state),
             Route::Draft(id) => (2u8, id.as_str()).hash(&mut state),
         }

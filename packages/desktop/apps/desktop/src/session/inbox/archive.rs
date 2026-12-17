@@ -43,7 +43,7 @@ impl App {
             crate::tabs::strip_motion::close(self, uid, tx);
         } else {
             if archive_current {
-                self.go_home(tx);
+                self.go_landing(tx);
             }
             let routed_family = matches!(&*self.route, Route::Session { server, id: rid }
                 if *server == here

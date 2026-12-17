@@ -193,6 +193,7 @@ rune_register::register!(SCENE_LIST: Scene = [
     // Home with Tabs at the side, its compact project scope picker and ProviderTip.
     ("home-tabs", |s| {
         side_tabs(s);
+        s.settings.session_browser = crate::settings::SessionBrowser::Home;
         *s.route = crate::Route::Home;
     }),
     // Top tabs past what the titlebar holds: they shrink to icons, then scroll.

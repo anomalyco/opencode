@@ -150,7 +150,7 @@ fn resolve_selected_with(
         {
             Some(format!("draft:{id}"))
         }
-        Route::Session { .. } | Route::Draft(_) | Route::Home | Route::Automations => None,
+        Route::Session { .. } | Route::Draft(_) | Route::Landing | Route::Home | Route::Automations => None,
     }
 }
 

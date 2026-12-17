@@ -247,7 +247,7 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     let server = s.checkout.active_untracked();
     let draft = match rune::Tracked::untracked(&s.route) {
         Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
-        Route::Home | Route::Automations => None,
+        Route::Landing | Route::Home | Route::Automations => None,
     };
     let mut scoped_uploads = attach.upload_cards_for(server, draft).peekable();
     let has_own_attach = !attach.files.is_empty() || !attach.paths.is_empty() || !attach.context.is_empty();

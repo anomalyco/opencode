@@ -113,6 +113,12 @@ impl Worktree {
 }
 
 choice! {
+    /// Where the top bar and sidebar's session entry opens (`general.sessionBrowser`): Search's
+    /// session dialog, or Home listing projects and sessions.
+    SessionBrowser { Search => "search", "rune.settings.sessionBrowser.search", Home => "home", "rune.settings.sessionBrowser.home" } default Search
+}
+
+choice! {
     /// What Enter does while the agent works (`general.followUpBehavior`); the alternate chord does
     /// the other.
     FollowUp { Queue => "queue", "settings.general.row.followUpBehavior.queue", Steer => "steer", "settings.general.row.followUpBehavior.steer" } default Steer

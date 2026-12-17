@@ -27,7 +27,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let strip = s.nav.places().into_iter().enumerate().fold(row().gap(6.0).px(16.0).py(12.0), |strip, (i, place)| {
         let here = i == s.nav.index();
         let name = match &place.route {
-            Route::Home => "Home".to_owned(),
+            Route::Landing | Route::Home => "Home".to_owned(),
             Route::Automations => "Automations".to_owned(),
             Route::Draft(_) => "New session".to_owned(),
             Route::Session { id, .. } => s.session(id).map_or_else(|| id.clone(), |x| x.title.chars().take(18).collect()),

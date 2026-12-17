@@ -39,7 +39,7 @@ fn warm_mru_tabs(
 fn active_opening_from(s: &App) -> Option<SessionKey> {
     match &Tracked::untracked(&s.opening).as_ref()?.from {
         Route::Session { server, id } => Some((server.clone(), id.clone())),
-        Route::Draft(_) | Route::Home | Route::Automations => None,
+        Route::Draft(_) | Route::Landing | Route::Home | Route::Automations => None,
     }
 }
 

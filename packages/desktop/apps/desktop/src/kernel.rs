@@ -117,7 +117,7 @@ macro_rules! delegate_app_host_methods {
     (@one is_stage) => { fn is_stage(&self) -> bool { self.fixture_run.stage.is_some() } };
     (@one is_story_stage) => { fn is_story_stage(&self) -> bool { self.fixture_run.stage.is_some() } };
     (@one is_home) => { fn is_home(&self) -> bool { *self.route == crate::Route::Home } };
-    (@one is_home_route) => { fn is_home_route(&self) -> bool { *self.route == crate::Route::Home } };
+    (@one is_home_route) => { fn is_home_route(&self) -> bool { matches!(*self.route, crate::Route::Home | crate::Route::Landing) } };
     (@one active_server) => { fn active_server(&self) -> opencode_kit::servers::ServerKey { crate::servers::runtime::active(self).clone() } };
     (@one switch_server) => { fn switch_server(&mut self, key: &opencode_kit::servers::ServerKey) { crate::servers::runtime::switch(self, key); } };
     (@one server_health) => { fn server_health(&self, key: &opencode_kit::servers::ServerKey) -> Option<opencode_servers::health::Health> { crate::servers::health::get(key) } };

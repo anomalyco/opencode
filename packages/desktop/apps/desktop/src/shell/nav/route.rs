@@ -5,10 +5,75 @@
 use opencode_kit::servers::ServerKey;
 
 impl crate::App {
-    /// Home is still the persisted fallback for an empty window. Resolve it after
-    /// restore and first-launch onboarding have had a chance to choose a tab.
+    /// Whether the Session browser preference makes Home a reachable page (`general.sessionBrowser`).
+    pub(crate) fn uses_home_browser(&self) -> bool {
+        self.settings.session_browser == crate::settings::SessionBrowser::Home
+    }
+
+    /// Explicit Home when Session browser is Home; in Search mode Home is unreachable and the
+    /// entry point opens session search instead.
+    pub(crate) fn open_home(&mut self, tx: &mut rune::Tx) {
+        if !self.uses_home_browser() {
+            self.open_session_search(tx);
+            return;
+        }
+        self.enter_home(tx);
+    }
+
+    /// Enters the explicit Home page, remembering the open tab to return to and closing Settings.
+    pub(crate) fn enter_home(&mut self, tx: &mut rune::Tx) {
+        self.clear_header_launch();
+        if *self.route != Route::Home && let Some(cur) = self.current_tab() {
+            *self.gestures.home_return_tab = Some(cur);
+        }
+        self.close_settings();
+        *self.opening = None;
+        *self.route = Route::Home;
+        tx.settle();
+    }
+
+    /// Leaves the current page for the empty Landing state; the shell resolves it to the
+    /// restored tab or a new draft (or connection recovery when no server can start a session).
+    pub(crate) fn go_landing(&mut self, tx: &mut rune::Tx) {
+        self.clear_header_launch();
+        self.close_settings();
+        *self.opening = None;
+        *self.route = Route::Landing;
+        tx.settle();
+    }
+
+    /// Shows Home where the app has one: explicit Home when Session browser is Home, otherwise
+    /// the empty Landing state so the shell opens a session instead.
+    pub(crate) fn go_home(&mut self, tx: &mut rune::Tx) {
+        if self.uses_home_browser() {
+            self.enter_home(tx);
+        } else {
+            self.go_landing(tx);
+        }
+    }
+
+    /// Reconciles the active route after Session browser changes: switching from Home to Search
+    /// leaves explicit Home for Landing, so a restored tab or draft opens once Settings closes.
+    pub(crate) fn sync_session_browser(&mut self, tx: &mut rune::Tx) {
+        if self.uses_home_browser() {
+            return;
+        }
+        self.forget_home_history();
+        if *self.route != Route::Home {
+            return;
+        }
+        self.clear_header_launch();
+        *self.opening = None;
+        *self.route = Route::Landing;
+        let _ = self.resolve_landing(tx);
+        tx.settle();
+    }
+
+    /// Resolves the empty Landing page after restore and first-launch onboarding have had a
+    /// chance to choose a tab: opens the last visible tab or a fresh draft, unless no server can
+    /// start a session yet (connection recovery shows instead).
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
-        if *self.route != Route::Home || self.settings_open() || self.window.is_settings()
+        if *self.route != Route::Landing || self.settings_open() || self.window.is_settings()
             || self.opening.is_some() || crate::launch::waiting(self)
             || crate::storage::seed_deferred() || !crate::storage::is_ready()
             || (crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
@@ -35,8 +100,11 @@ impl crate::App {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Route {
-    /// Empty window, including restored legacy Home routes and server setup.
+    /// Empty window before the shell resolves the next tab: startup, restored legacy Home routes,
+    /// a closed/archived/deleted/torn last tab, and server setup.
     #[default]
+    Landing,
+    /// Explicitly opened Home (`general.sessionBrowser = home`).
     Home,
     /// Automations screen (`/automations`, opencode#66393).
     Automations,
@@ -67,7 +135,7 @@ impl Route {
     pub fn server(&self) -> Option<&ServerKey> {
         match self {
             Route::Session { server, .. } => Some(server),
-            Route::Home | Route::Automations | Route::Draft(_) => None,
+            Route::Landing | Route::Home | Route::Automations | Route::Draft(_) => None,
         }
     }
 }

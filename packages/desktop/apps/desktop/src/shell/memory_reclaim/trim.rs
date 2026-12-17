@@ -529,7 +529,7 @@ fn trim_catalog(s: &App, mode: SweepMode) {
 
 fn trim_home_project_sessions(s: &mut App, mode: SweepMode) {
     if !mode.is_rest_or_maintenance()
-        || matches!(Tracked::untracked(&s.route), Route::Home)
+        || matches!(Tracked::untracked(&s.route), Route::Landing | Route::Home)
     {
         return;
     }

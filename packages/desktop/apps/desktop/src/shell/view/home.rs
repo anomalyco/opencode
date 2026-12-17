@@ -27,9 +27,9 @@ enum Tier {
     /// Under 768: the projects as a dropdown above the sessions.
     Narrow,
     /// 768 to 1023: the projects column has no room beside the sessions, so the picker is in
-    /// the search field (`route.tsx` `tablet`); Settings and Help along the foot.
+    /// the search field (`route.tsx` `tablet`).
     Medium,
-    /// 1024 and up: `grid-cols-[256px_minmax(0,720px)]`, Settings and Help under the projects.
+    /// 1024 and up: `grid-cols-[256px_minmax(0,720px)]`.
     Wide,
 }
 
@@ -86,7 +86,24 @@ const PROJECTS_W: f32 = 256.0;
 const GRID_GAP: f32 = 32.0;
 const SESSIONS_MAX: f32 = 720.0;
 
-fn shared_stamp(s: &App, p: &Pal) -> u64 {
+/// Quantizes `window` to the only values `home` observes: `Tier::of(w)` breakpoints (`MD`/`LG`)
+/// and `search::panel`'s `max_h` clamp (`min(320, 0.4 * h)`, saturated at `800 pt`).
+pub(super) fn quantize_window([w, h]: [f32; 2]) -> [f32; 2] {
+    let qw = if !w.is_finite() || w <= 0.0 {
+        0.0
+    } else if w >= LG {
+        LG
+    } else if w >= MD {
+        MD
+    } else {
+        1.0
+    };
+    let qh = if !h.is_finite() || h <= 0.0 { 0.0 } else { h.min(800.0) };
+    [qw, qh]
+}
+
+/// Untracked inputs shared between `home-region` and its nested `home-grid` region.
+pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -120,8 +137,7 @@ pub(super) fn connection(s: &App, p: &Pal) -> El {
     no_server_home(s, p)
 }
 
-/// Legacy Home layout used by the component stories.
-#[cfg_attr(not(feature = "stories"), allow(dead_code))]
+/// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
 pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
     if connection_required(s) { return connection(s, p); }
     let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() - 16.0 };
@@ -187,12 +203,8 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         // Stacks over the Home scroller only, not over the shell's drawer scrim.
         page = page.child(row().key("home-projects-bar").w_full().px(12.0).pt(12.0).mb(-12.0).child(projects::dropdown_trigger(s, p, s.home_selected())).paint_order(1));
     }
-    // The scroller takes what the dropdown and the foot leave; the provider tip floats over its foot (#64885).
+    // The scroller takes what the dropdown leaves; the provider tip floats over its foot (#64885).
     page = page.child(col().key("home-body").w_full().grow(1.0).shrink().min_h(0.0).child(scroller).children(tip::tip(s, p)));
-    if tier == Tier::Medium {
-        // `hidden shrink-0 px-3 py-2 md:block lg:hidden`: a row, Settings and Help at its ends.
-        page = page.child(projects::utility(p, false).key("home-utility-foot").px(12.0).py(8.0));
-    }
     page
 }
 

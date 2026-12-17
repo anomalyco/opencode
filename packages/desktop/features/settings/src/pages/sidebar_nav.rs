@@ -19,7 +19,9 @@ use crate::new_navigation::{
     clamp_show_days, toggle_row_action_for,
 };
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
-use crate::{Settings, change_settings, setting, setting_at};
+use std::borrow::Cow;
+
+use crate::{Choice as _, SessionBrowser, Settings, change_settings, setting, setting_at};
 
 const NAV_SECTION: opencode_i18n::Key = key!("navigation.page.title");
 
@@ -61,6 +63,18 @@ fn pick_tab_position(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     host.sync_tab_layout(tx);
 }
 
+fn session_browser_description(st: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
+    Cow::Borrowed(match st.session_browser {
+        SessionBrowser::Search => t!("rune.settings.sessionBrowser.searchDescription"),
+        SessionBrowser::Home => t!("rune.settings.sessionBrowser.homeDescription"),
+    })
+}
+
+fn pick_session_browser(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
+    change_settings(host, |x| x.session_browser = SessionBrowser::parse(Some(id)));
+    host.sync_session_browser(tx);
+}
+
 fn pick_row_details(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     let d = RowDetails::parse(Some(id));
     if d == RowDetails::Custom {
@@ -82,6 +96,19 @@ const TAB_POSITION: PreferenceRow = PreferenceRow::select(
 .section(NAV_SECTION)
 .keywords("top side tabs position")
 .visible(nav_tabs);
+
+const SESSION_BROWSER: PreferenceRow = PreferenceRow::select(
+    PreferencePage::General,
+    PreferenceKey::new("settings-session-browser", "settings-session-browser-select"),
+    key!("rune.settings.sessionBrowser.title"),
+    RowDescription::Dynamic(session_browser_description),
+    |_| map_options(SessionBrowser::ALL, SessionBrowser::name, SessionBrowser::label),
+    ChoiceCurrent::Static(|s| s.session_browser.name()),
+    ChoiceWrite::Host(pick_session_browser),
+)
+.section(NAV_SECTION)
+.search_description(key!("rune.settings.sessionBrowser.homeDescription"))
+.keywords("session browser home all sessions search projects servers overview");
 
 const GROUP_BY: PreferenceRow = PreferenceRow::select(
     PreferencePage::General,
@@ -256,6 +283,7 @@ const SESSIONS_TAIL: &[PreferenceRow] = &[SUBAGENTS, ARCHIVED, RUNNING_AT_BOTTOM
 
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     TAB_POSITION,
+    SESSION_BROWSER,
     // Search caches row visibility. These mutually exclusive entries invalidate the
     // Server keyword when the second eligible server signs in or out.
     GROUP_BY.visible(|st, s| experimental_sessions(st, s) && s.eligible_server_count() < 2),
@@ -381,8 +409,10 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
     )];
     if nav.mode == NavMode::Tabs {
         preferences::push_row(s, p, &TAB_POSITION, &mut out);
+        preferences::push_row(s, p, &SESSION_BROWSER, &mut out);
         return out;
     }
+    preferences::push_row(s, p, &SESSION_BROWSER, &mut out);
     if nav.enabled {
         preferences::push_row(s, p, &GROUP_BY, &mut out);
         let d_title = t!("navigation.setting.rowDetails.title");

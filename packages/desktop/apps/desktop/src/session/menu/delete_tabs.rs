@@ -282,7 +282,7 @@ impl App {
                 Some(next) => self.select_tab(&next, tx),
                 None => {
                     self.close_picker(false);
-                    self.go_home(tx);
+                    self.go_landing(tx);
                     tx.blur();
                 }
             }
@@ -414,7 +414,7 @@ impl App {
                 Some(next) => self.select_tab(&next, tx),
                 None => {
                     self.close_picker(false);
-                    self.go_home(tx);
+                    self.go_landing(tx);
                     tx.blur();
                 }
             }
@@ -488,7 +488,7 @@ impl App {
             }
         }
         if delete_current && !had_shown_tab {
-            self.go_home(tx);
+            self.go_landing(tx);
             if let Some(id) = open_route_id {
                 detached.push(DeletedTab::Page { server: server.clone(), id });
             }

@@ -107,7 +107,7 @@ fn folder(s: &App) -> Option<(sync::Kind, &str, &ServerKey, &str)> {
             (!directory.is_empty() && !opencode_kit::path::is_scratch(directory))
                 .then_some((sync::Kind::Draft, id.as_str(), &tab.server, directory))
         }
-        Route::Home | Route::Automations => None,
+        Route::Landing | Route::Home | Route::Automations => None,
     }
 }
 
@@ -207,7 +207,7 @@ fn off_page_server(s: &App) -> bool {
     match &*s.route {
         Route::Session { server, .. } => !same_peer_key(server, active),
         Route::Draft(id) => s.tabs.iter().find(|t| t.is_draft() && t.id == *id).is_some_and(|t| !same_peer_key(&t.server, active)),
-        Route::Home | Route::Automations => false,
+        Route::Landing | Route::Home | Route::Automations => false,
     }
 }
 
@@ -377,7 +377,7 @@ fn mount(s: &mut App) -> Option<Mounted> {
     let active_page = match &*s.route {
         Route::Session { server, id } => Some((sync::Kind::Session, server.clone(), id.clone())),
         Route::Draft(id) => s.tabs.iter().find(|t| t.is_draft() && t.id == *id).map(|t| (sync::Kind::Draft, t.server.clone(), id.clone())),
-        Route::Home | Route::Automations => None,
+        Route::Landing | Route::Home | Route::Automations => None,
     };
     let active = s.checkout.active_untracked();
     let keep_old = st.card.as_ref().is_some_and(|(old, card)| {

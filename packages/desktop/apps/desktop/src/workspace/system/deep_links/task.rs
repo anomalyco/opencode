@@ -55,7 +55,7 @@ fn can_start_new_session(s: &App) -> bool {
     {
         return false;
     }
-    let home = s.settings_open() || *s.route == crate::Route::Home;
+    let home = s.settings_open() || matches!(*s.route, crate::Route::Home | crate::Route::Landing);
     if !home {
         return true;
     }

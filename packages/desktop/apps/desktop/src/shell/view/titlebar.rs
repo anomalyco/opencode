@@ -22,6 +22,7 @@ const STRIP_BUCKET_PT: f32 = 8.0;
 const LIGHTS_W: f32 = 74.0;
 
 /// Matched-flight ids for the controls that move between the titlebar and the sidebar.
+pub(crate) const NAV_HOME: &str = "shell-nav-home";
 pub(crate) const NAV_SEARCH: &str = "shell-nav-search";
 pub(crate) const NAV_NEW: &str = "shell-nav-new";
 pub(crate) const NAV_AUTOMATIONS: &str = "shell-nav-automations";
@@ -50,6 +51,7 @@ fn narrow_tabs_trigger(s: &App, p: &Pal) -> El {
         ),
         count,
         current.as_deref(),
+        s.uses_home_browser(),
     )
         .hash(&mut h);
     if let Some(t) = current.as_deref().and_then(|uid| s.tab(uid)) {
@@ -135,8 +137,9 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let settings = nav_button(p, "nav-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, s.settings_open())
         .help(t!("sidebar.settings")).help_keys(crate::keymap::Bind::Settings.keycaps())
         .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
+    let browse = if s.uses_home_browser() { home_button(s, p) } else { search_button(p) };
     let nav = row().key("titlebar-nav").gap(2.0).mr(-2.0).center_y()
-        .child(search_button(p)).child(automations_button(s, p)).child(settings);
+        .child(browse).child(automations_button(s, p)).child(settings);
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
     let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s, p);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
@@ -211,14 +214,21 @@ fn automations_button(s: &App, p: &Pal) -> El {
         .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
 }
 
+fn home_button(s: &App, p: &Pal) -> El {
+    let home = s.route == Route::Home && !s.settings_open();
+    nav_button(p, "home", t!("home.title"), &super::sidebar::pinned_area::SESSIONS_STACK, home)
+        .help(t!("home.title")).help_keys(crate::keymap::Bind::Home.keycaps())
+        .matched(NAV_HOME).matched_crop().motion(GLIDE)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.toggle_home(tx);
+        })
+}
+
 fn search_button(p: &Pal) -> El {
     nav_button(p, "search", t!("command.session.search"), &ic::MAGNIFYING_GLASS, false)
         .help(t!("command.session.search")).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
         .matched(NAV_SEARCH).matched_crop().motion(GLIDE)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            s.close_settings();
-            s.open_session_search(tx)
-        })
+        .on_press(App::open_session_search)
 }
 
 /// `+` after the last tab (`RecentlyClosedTabsMenu`'s trigger, 28 × 28): a new session tab, and

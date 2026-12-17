@@ -229,7 +229,7 @@ fn should_show(s: &App) -> bool {
         && !crate::launch::offline(s)
         && !s.settings_open()
         && crate::launch::onboarding::is_pending()
-        && *rune::Tracked::untracked(&s.route) == Route::Home
+        && *rune::Tracked::untracked(&s.route) == Route::Landing
         && rune::Tracked::untracked(&s.tabs).is_empty()
 }
 
@@ -239,7 +239,7 @@ fn should_reveal_immediately(s: &App) -> bool {
     !crate::launch::onboarding::eligible_for_splash(s)
         || crate::launch::offline(s)
         || s.settings_open()
-        || *rune::Tracked::untracked(&s.route) != Route::Home
+        || *rune::Tracked::untracked(&s.route) != Route::Landing
         || !rune::Tracked::untracked(&s.tabs).is_empty()
 }
 

@@ -18,7 +18,7 @@ fn slot_is<T: 'static>(
 pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
     let sl = &s.kernel.slots;
     let route = Tracked::untracked(&s.route);
-    let on_home = *route == crate::Route::Home;
+    let on_home = matches!(*route, crate::Route::Home | crate::Route::Landing);
     let on_draft = matches!(*route, crate::Route::Draft(_));
     IdleActivity {
         settings: s.settings_open() || crate::settings::split_needs_poll(s) || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| sp.has_background_work()),

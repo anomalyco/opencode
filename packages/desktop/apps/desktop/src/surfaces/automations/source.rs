@@ -533,7 +533,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             .iter()
             .find(|t| t.is_draft() && t.id == *id && same(&t.server, &active_srv))
             .map(|t| t.directory.clone()),
-        Route::Session { .. } | Route::Home | Route::Automations => None,
+        Route::Session { .. } | Route::Landing | Route::Home | Route::Automations => None,
     };
     let prefetch_ready = s.slash_prefetch_ready();
     let shared_dir = if *s.route == Route::Automations {

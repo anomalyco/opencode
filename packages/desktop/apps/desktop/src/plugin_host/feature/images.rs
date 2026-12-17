@@ -16,7 +16,7 @@ impl PluginHostFeature {
             .then(|| &s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).page);
         let popup_open = s.popup.is_open();
         let route = rune::Tracked::untracked(&s.route);
-        let on_home = matches!(route, crate::Route::Home);
+        let on_home = matches!(route, crate::Route::Landing | crate::Route::Home);
         let on_draft = matches!(route, crate::Route::Draft(_));
         let active_sid = s.active_session_id();
         let shown_sid = active_sid.and_then(|id| s.displayed_session(id));

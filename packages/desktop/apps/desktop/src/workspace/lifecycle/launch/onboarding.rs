@@ -270,7 +270,7 @@ pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
     };
     let only_sidecar = crate::servers::registry::list(s).iter().all(|e| e.key().is_sidecar())
         && !has_saved_plugin_servers();
-    let on_empty_home = *s.route == Route::Home && s.tabs.is_empty();
+    let on_empty_home = *s.route == Route::Landing && s.tabs.is_empty();
     if on_empty_home && only_sidecar && plugin_server_discovery_pending(s) {
         match wait {
             PendingWait::Idle => {

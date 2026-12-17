@@ -107,7 +107,7 @@ fn paste_target(s: &App) -> Option<String> {
             let server = s.tab(id).map_or_else(|| crate::servers::runtime::active(s), |t| &t.server);
             (server.as_str(), id.as_str())
         }
-        crate::Route::Home | crate::Route::Automations => return None,
+        crate::Route::Landing | crate::Route::Home | crate::Route::Automations => return None,
     };
     Some(format!("{}:{server}:{id}", server.len()))
 }
@@ -364,7 +364,7 @@ impl App {
                 crate::launch::saved::page_tab::root_of(self, id) == id
                     && crate::session_state::view(self, id) == crate::session_state::View::Session
             }
-            crate::Route::Home | crate::Route::Automations => false,
+            crate::Route::Landing | crate::Route::Home | crate::Route::Automations => false,
         }
     }
 

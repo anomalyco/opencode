@@ -141,6 +141,7 @@ impl SettingsHost for App {
         fn set_settings_open(&mut self, open: bool);
         fn set_zoom_level(&mut self, level: f32);
         fn sync_tab_layout(&mut self, tx: &mut Tx);
+        fn sync_session_browser(&mut self, tx: &mut Tx);
         fn set_auto_accept(&mut self, on: bool);
         fn set_project_auto_accept(&mut self, project_id: &str, value: Option<bool>);
         fn set_pinch_zoom(&mut self, on: bool, tx: &mut Tx);
@@ -640,6 +641,7 @@ pub(super) fn before_settings_open_app(s: &mut App) {
 }
 
 pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
+    let _ = s.resolve_landing(tx);
     if s.window.focused {
         crate::notifications::seen_routed(s);
     }

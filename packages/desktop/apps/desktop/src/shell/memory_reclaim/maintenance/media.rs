@@ -12,7 +12,7 @@ use crate::{App, Route};
 /// right away (pinning remaining visible tabs via `active_ref_hashes`) rather than waiting for
 /// the `24 MiB` active cap.
 pub(in super::super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool, dropped_any: bool) {
-    if was_shown && matches!(&*s.route, Route::Home) {
+    if was_shown && matches!(&*s.route, Route::Landing | Route::Home) {
         if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
             s.composer_ext.attach.store.clear_viewing();
         }

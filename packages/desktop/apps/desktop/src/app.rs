@@ -261,19 +261,6 @@ impl App {
         }
     }
 
-    /// Drop the opening session and let the shell resolve the next tab.
-    pub(crate) fn go_home(&mut self, tx: &mut Tx) {
-        self.clear_header_launch();
-        let arrived = self.route != Route::Home;
-        if arrived {
-            *self.gestures.home_return_tab = self.current_tab();
-        }
-        self.close_settings();
-        *self.opening = None;
-        *self.route = Route::Home;
-        tx.settle();
-    }
-
     fn load(window: windows::Window) -> App {
         let mut app = Self::empty();
         *app.window = window;
@@ -479,10 +466,10 @@ impl App {
                 let on_sidecar = match &*self.route {
                     Route::Session { server, .. } => server.is_sidecar(),
                     Route::Draft(id) => self.tabs.iter().any(|t| t.is_draft() && t.id == *id && t.server.is_sidecar()),
-                    Route::Home | Route::Automations => false,
+                    Route::Landing | Route::Home | Route::Automations => false,
                 };
                 if on_sidecar {
-                    *self.route = Route::Home;
+                    *self.route = Route::Landing;
                 }
             }
             launch::saved::page_tab::note(self);
@@ -759,7 +746,7 @@ impl App {
     /// or the open session's or draft's project. On Home and in Settings that's Home's project,
     /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
-        let home = self.settings_open() || self.route == Route::Home;
+        let home = self.settings_open() || matches!(*self.route, Route::Home | Route::Landing);
         if home && crate::projects::home::is_verifying(self) {
             return;
         }
@@ -774,7 +761,7 @@ impl App {
             match &*self.route {
                 Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(s.directory.clone())),
                 Route::Draft(_) => Some(start_location::Here::Page(self.draft_dir().to_owned())),
-                Route::Home | Route::Automations => None,
+                Route::Landing | Route::Home | Route::Automations => None,
             }
         };
         let here = here.filter(|h| !opencode_kit::path::is_scratch(h.as_str()));

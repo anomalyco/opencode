@@ -439,7 +439,7 @@ mod native {
                 .map(|t| t.directory.as_str())
                 .filter(|d| !d.is_empty())
                 .or(fallback),
-            crate::Route::Home | crate::Route::Automations => fallback,
+            crate::Route::Landing | crate::Route::Home | crate::Route::Automations => fallback,
         };
         dir.filter(|d| !d.is_empty()).map(PathBuf::from)
     }

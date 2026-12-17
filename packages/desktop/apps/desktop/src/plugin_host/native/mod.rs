@@ -182,7 +182,7 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
         .then(|| rune::Tracked::untracked(&s.layout).narrow.more.drawn_view())
         .flatten();
     let route = rune::Tracked::untracked(&s.route);
-    let on_home = matches!(route, crate::Route::Home);
+    let on_home = matches!(route, crate::Route::Landing | crate::Route::Home);
     let on_draft = matches!(route, crate::Route::Draft(_));
     let popup_open = s.popup.is_open();
     let active_sid = s.active_session_id();

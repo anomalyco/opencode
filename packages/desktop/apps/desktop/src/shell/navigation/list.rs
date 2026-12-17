@@ -579,11 +579,23 @@ pub fn view(s: &App, p: &Pal) -> El {
 fn actions(s: &App, p: &Pal, enabled: bool) -> El {
     use crate::keymap::Bind;
 
+    let home_browser = s.uses_home_browser();
+    let home_active = *s.route == Route::Home && !s.settings_open();
     let auto_active = *s.route == Route::Automations && !s.settings_open();
     let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false, enabled.then_some(Bind::TabNew));
-    let search = action_btn(
-        p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false, enabled.then_some(Bind::SessionSearch),
-    );
+    let navigate = if home_browser {
+        action_btn(
+            p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), home_active, enabled.then_some(Bind::Home),
+        )
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.toggle_home(tx);
+        })
+    } else {
+        action_btn(
+            p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false, enabled.then_some(Bind::SessionSearch),
+        )
+        .on_press(App::open_session_search)
+    };
     let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active, None);
     let settings = action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open(), enabled.then_some(Bind::Settings))
         .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
@@ -595,7 +607,7 @@ fn actions(s: &App, p: &Pal, enabled: bool) -> El {
     };
     col().key("nav-sessions-actions").w_full().gap(3.0)
         .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
-        .child(search.on_press(App::open_session_search))
+        .child(navigate)
         .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)))
         .child(settings)
 }

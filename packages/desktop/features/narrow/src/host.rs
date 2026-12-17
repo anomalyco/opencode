@@ -59,6 +59,14 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn settings_open(&self) -> bool {
         false
     }
+    /// Whether the Session browser preference makes Home a reachable page.
+    fn uses_home_browser(&self) -> bool {
+        false
+    }
+    /// Whether the Home route is currently shown (and Settings is not open).
+    fn is_home_route(&self) -> bool {
+        false
+    }
     /// Active server key the window currently works against (empty when unscoped).
     fn active_server_key(&self) -> String {
         String::new()
@@ -150,6 +158,10 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn open_settings(&mut self) {}
     /// Starts a new session (from the tabs drawer).
     fn new_session(&mut self, tx: &mut Tx) {
+        let _ = tx;
+    }
+    /// Navigates to Home (from the tabs drawer).
+    fn toggle_home(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
     /// Opens session search (from the tabs drawer).

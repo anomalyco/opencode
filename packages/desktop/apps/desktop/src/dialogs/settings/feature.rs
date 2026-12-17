@@ -127,8 +127,11 @@ impl App {
     pub fn toggle_settings(&mut self, tx: &mut Tx) {
         let was_open = self.settings_open();
         super::split::toggle_app(self, tx);
-        if was_open && !self.settings_open() && self.window.focused {
-            crate::notifications::seen_routed(self);
+        if was_open && !self.settings_open() {
+            let _ = self.resolve_landing(tx);
+            if self.window.focused {
+                crate::notifications::seen_routed(self);
+            }
         }
     }
 

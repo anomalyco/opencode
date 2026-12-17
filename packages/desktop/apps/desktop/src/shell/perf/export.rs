@@ -172,7 +172,7 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
         "settings"
     } else {
         match *rune::Tracked::untracked(&app.route) {
-            Route::Home => "home",
+            Route::Landing | Route::Home => "home",
             Route::Draft(_) => "draft",
             Route::Session { .. } => "session",
             Route::Automations => "automations",

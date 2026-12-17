@@ -280,7 +280,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.add_rest("plugin_host.rest", |s, keep| {
             let _ = Self::prune_caches(s, keep, true);
             rune::Tracked::untracked(&s.plugins).session_sweep.borrow_mut().clear();
-            if s.tabs.is_empty() && matches!(&*s.route, crate::Route::Home) {
+            if s.tabs.is_empty() && matches!(&*s.route, crate::Route::Landing | crate::Route::Home) {
                 dormant::sleep_unused(s);
             }
             memory::collect_garbage(s);

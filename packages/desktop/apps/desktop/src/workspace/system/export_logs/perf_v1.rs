@@ -117,7 +117,7 @@ fn build_meta_json(app: &App, viewport: [u32; 2], dark: bool, running_plugins: u
         "settings"
     } else {
         match *Tracked::untracked(&app.route) {
-            Route::Home => "home",
+            Route::Landing | Route::Home => "home",
             Route::Draft(_) => "draft",
             Route::Session { .. } => "session",
             Route::Automations => "automations",

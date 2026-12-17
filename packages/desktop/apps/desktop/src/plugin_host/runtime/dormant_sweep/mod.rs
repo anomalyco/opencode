@@ -355,7 +355,7 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
         return true;
     }
     match rune::Tracked::untracked(&app.route) {
-        crate::Route::Home | crate::Route::Automations | crate::Route::Draft(_) => false,
+        crate::Route::Landing | crate::Route::Home | crate::Route::Automations | crate::Route::Draft(_) => false,
         crate::Route::Session { id: session, .. } => {
             // `code_block_actions` buttons render statically from recorded contributions
             // (`bridge/contrib.rs`) and wake their owner on click, so only matching `code_blocks`

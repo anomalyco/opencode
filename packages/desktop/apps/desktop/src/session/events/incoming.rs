@@ -428,7 +428,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 return link_changed || promoted || recent_changed;
             };
             let tab_after = s.tab_status(&root);
-            let shown_here = matches!(&*s.route, crate::Route::Home)
+            let shown_here = matches!(&*s.route, crate::Route::Landing | crate::Route::Home)
                 || s.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
                 || matches!(&*s.route, crate::Route::Session { id, .. } if s.root_of(id) == root);
             return link_changed
@@ -525,7 +525,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }
-                *s.route = Route::Home;
+                *s.route = Route::Landing;
                 return true;
             }
             let is_fork_source = Tracked::untracked(&s.sessions)
@@ -695,7 +695,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let pid = location.project_id.clone();
             s.apply_project_opened(&requested, location, projects, session, tx);
             // Home already lists worktrees when its selection settles.
-            if !matches!(*s.route, Route::Home) {
+            if !matches!(*s.route, Route::Landing | Route::Home) {
                 s.ensure_project_worktrees(&pid);
             }
         }

@@ -66,6 +66,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn set_zoom_level(&mut self, _level: f32) {}
     /// Reconciles the shell layout after Layout or Tab position changes.
     fn sync_tab_layout(&mut self, _tx: &mut Tx) {}
+    /// Reconciles the active route after Session browser changes (e.g. leaving Home when switching to Search).
+    fn sync_session_browser(&mut self, _tx: &mut Tx) {}
     fn narrow(&self) -> bool {
         false
     }

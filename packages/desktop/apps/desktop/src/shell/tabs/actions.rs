@@ -109,7 +109,7 @@ impl App {
         let hidden_route = match &*self.route {
             Route::Session { server, .. } => excluded(self, server),
             Route::Draft(id) => self.tabs.iter().any(|t| t.is_draft() && t.id == *id && !self.tab_visible(t)),
-            Route::Home | Route::Automations => false,
+            Route::Landing | Route::Home | Route::Automations => false,
         };
         if hidden_route {
             let next = self
@@ -120,7 +120,7 @@ impl App {
                 .or_else(|| self.tabs.iter().rev().find(|t| self.tab_visible(t)).map(Tab::uid));
             match next {
                 Some(uid) => self.select_tab(&uid, tx),
-                None => self.go_home(tx),
+                None => self.go_landing(tx),
             }
         }
         let active = crate::servers::runtime::active(self).clone();
@@ -249,6 +249,29 @@ impl App {
     /// The tab `key` names (`tab_at`).
     pub(crate) fn tab(&self, key: &str) -> Option<&Tab> {
         self.tab_at(key).map(|i| &self.tabs[i])
+    }
+
+    /// Home's button and its shortcut when Session browser is Home: opens explicit Home, or
+    /// returns to the tab that opened it when already there. Returns whether Home was entered.
+    /// Search mode never reaches Home and opens session search instead.
+    pub(crate) fn toggle_home(&mut self, tx: &mut Tx) -> bool {
+        if !self.uses_home_browser() {
+            self.open_session_search(tx);
+            return false;
+        }
+        if *self.route == Route::Home && !self.settings_open() {
+            if let Some(uid) = self.gestures.home_return_tab.take()
+                && self.tabs.iter().any(|tab| tab.uid() == uid && self.tab_visible(tab))
+            {
+                self.select_tab(&uid, tx);
+            } else {
+                self.go_landing(tx);
+                let _ = self.resolve_landing(tx);
+            }
+            return false;
+        }
+        self.open_home(tx);
+        true
     }
 
     /// ⇧⌘B and the sidebar toggle. Top tabs have no sidebar, so it does nothing there.
@@ -483,7 +506,7 @@ impl App {
                 Some(next) => self.select_tab(&next, tx),
                 None => {
                     self.close_picker(false);
-                    self.go_home(tx);
+                    self.go_landing(tx);
                     // Desktop leaves nothing focused on Home after its last tab (`fn-key-tab.close`),
                     // where the closed page's focus would fall to New session.
                     tx.blur();
@@ -648,7 +671,7 @@ impl App {
                 let root = crate::session_state::tab_root_of(self, server, id);
                 self.tabs.iter().find(|t| t.id.as_str() == &*root && !t.is_draft() && t.server == *server).map(Tab::uid_str)
             }
-            Route::Home | Route::Automations => None,
+            Route::Landing | Route::Home | Route::Automations => None,
         }
     }
 

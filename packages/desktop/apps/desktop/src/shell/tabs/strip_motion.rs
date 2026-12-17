@@ -75,7 +75,7 @@ fn queue_close(s: &mut App, uid: &str, archived_only: bool, tx: &mut Tx) {
             Some(next) => s.select_tab(&next, tx),
             None => {
                 s.close_picker(false);
-                s.go_home(tx);
+                s.go_landing(tx);
                 tx.blur();
             }
         }

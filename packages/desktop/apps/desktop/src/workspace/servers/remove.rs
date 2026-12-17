@@ -132,7 +132,7 @@ impl App {
             self.nav.forget(|p| match &p.route {
                 crate::Route::Session { server, .. } => server == key,
                 crate::Route::Draft(id) => removed_drafts.iter().any(|d| d == id),
-                crate::Route::Home | crate::Route::Automations => false,
+                crate::Route::Landing | crate::Route::Home | crate::Route::Automations => false,
             });
         }
         if on_removed {
@@ -144,7 +144,7 @@ impl App {
                 .or_else(|| self.tabs.iter().rev().find(|t| self.tab_visible(t)).map(crate::tabs::Tab::uid));
             match next {
                 Some(uid) => self.select_tab(&uid, tx),
-                None => self.go_home(tx),
+                None => self.go_landing(tx),
             }
         }
         for (server, id) in closed_sessions {

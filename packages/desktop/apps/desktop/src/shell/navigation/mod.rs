@@ -498,7 +498,7 @@ fn active_cached_route(s: &App) -> CachedRoute {
     match rune::Tracked::untracked(&s.route) {
         crate::Route::Session { server, id } => CachedRoute::Session(server.clone(), SharedStr::new(id)),
         crate::Route::Draft(_) => CachedRoute::Draft,
-        crate::Route::Home | crate::Route::Automations => CachedRoute::Other,
+        crate::Route::Landing | crate::Route::Home | crate::Route::Automations => CachedRoute::Other,
     }
 }
 

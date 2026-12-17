@@ -367,7 +367,7 @@ mod native {
                 self.drop_shown_draft();
                 match self.tabs.get(i).or_else(|| self.tabs.get(i.wrapping_sub(1))).map(Tab::uid) {
                     Some(next) => self.select_tab(&next, tx),
-                    None => self.go_home(tx),
+                    None => self.go_landing(tx),
                 }
             }
             self.save_tabs();

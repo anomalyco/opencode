@@ -472,6 +472,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("perf-global-home-bottom-tape", |s| perf_scene(s, Preset::Breach, PerfLayout::BottomTape, StageMode::Avg, |s| {
         crate::scenes::side_tabs(s);
         *s.sidebar_open = true;
+        s.settings.session_browser = crate::settings::SessionBrowser::Home;
         *s.route = Route::Home;
     })),
     // 3. Session + realistic 20.4 ms `Runtime` spike + macOS Footprint 603 / Peak 620 / RSS 775 MB.

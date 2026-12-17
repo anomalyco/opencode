@@ -614,8 +614,12 @@ impl App {
         if !self.live() { return; }
         tx.instant();
         crate::projects::home::focus(self, key);
-        *self.opening = None;
-        *self.route = Route::Home;
+        if self.uses_home_browser() {
+            self.enter_home(tx);
+        } else {
+            *self.opening = None;
+            *self.route = Route::Landing;
+        }
         crate::servers::runtime::switch(self, key);
     }
 

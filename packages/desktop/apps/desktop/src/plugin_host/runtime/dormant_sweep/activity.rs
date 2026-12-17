@@ -37,7 +37,7 @@ pub(in super::super) fn route_on_non_ready_server_cover(app: &App, id: &str, rec
         crate::Route::Draft(tab_id) => {
             rune::Tracked::untracked(&app.tabs).iter().find(|t| t.id == *tab_id).map(|t| t.server.as_str())
         }
-        crate::Route::Home | crate::Route::Automations => None,
+        crate::Route::Landing | crate::Route::Home | crate::Route::Automations => None,
     };
     let Some((owner, server_id)) = server_key.and_then(|k| k.split_once(':')) else {
         return false;

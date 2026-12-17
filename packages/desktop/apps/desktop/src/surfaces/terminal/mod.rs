@@ -152,7 +152,7 @@ impl TerminalSurfaceHost for App {
                 Some(tab) => same_peer_key(&tab.server, current),
                 None => same_peer_key(&crate::projects::home::server(self), current),
             },
-            crate::Route::Home | crate::Route::Automations => same_peer_key(&desired(self), current),
+            crate::Route::Landing | crate::Route::Home | crate::Route::Automations => same_peer_key(&desired(self), current),
         }
     }
 

@@ -62,6 +62,14 @@ impl NarrowHost for App {
         App::settings_open(self)
     }
 
+    fn uses_home_browser(&self) -> bool {
+        App::uses_home_browser(self)
+    }
+
+    fn is_home_route(&self) -> bool {
+        self.route == Route::Home && !App::settings_open(self)
+    }
+
     fn active_server_key(&self) -> String {
         active(self).as_str().to_owned()
     }
@@ -73,6 +81,7 @@ impl NarrowHost for App {
     fn route_key(&self) -> String {
         let srv = canonical_route_server(self.checkout.active_untracked());
         match rune::Tracked::untracked(&self.route) {
+            Route::Landing => format!("{}:{}:l", srv.len(), srv),
             Route::Home => format!("{}:{}:h", srv.len(), srv),
             Route::Automations => format!("{}:{}:a", srv.len(), srv),
             Route::Draft(id) => format!("{}:{}:d:{id}", srv.len(), srv),
@@ -310,6 +319,10 @@ impl NarrowHost for App {
 
     fn open_session_search(&mut self, tx: &mut Tx) {
         App::open_session_search(self, tx);
+    }
+
+    fn toggle_home(&mut self, tx: &mut Tx) {
+        App::toggle_home(self, tx);
     }
 
     fn select_tab(&mut self, uid: &str, tx: &mut Tx) {

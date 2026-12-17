@@ -707,7 +707,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         crate::windows::peer::leave_server(s);
         s.transcripts.clear();
         s.tabs.clear();
-        *s.route = Route::Home;
+        *s.route = Route::Landing;
         s.load_fixture(crate::FIXTURE);
         return true;
     };

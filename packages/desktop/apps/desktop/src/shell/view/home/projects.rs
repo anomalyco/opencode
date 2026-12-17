@@ -6,8 +6,8 @@ use opencode_i18n::t;
 
 // ---------------------------------------------------------------------------------------------
 // Home's projects (`home/projects/view.tsx`, `view.css`, `menu.tsx`): the column beside the
-// sessions, its rows with their hover actions and menu, and Settings and Help under them; on a
-// narrow window the same rows in a dropdown.
+// sessions, its rows with their hover actions and menu; on a narrow window the same rows in a
+// dropdown.
 
 /// Add project with one server listed (`onChooseProject(props.servers[0])`): this computer's
 /// folder dialog for the app's own server, the server's own folders for another.
@@ -18,10 +18,10 @@ fn add_project(s: &mut App, tx: &mut Tx) {
 }
 
 /// `HomeProjectsPanel`. Wide: 280 pt, 56 down and sticking there (`lg:sticky lg:top-14 lg:mt-14`),
-/// its header 52 below that, on the first group's line (`lg:pt-[52px]`), and Settings and Help
-/// under the list; as tall as the page leaves under those 56 (`lg:h-[calc(100cqh-56px)]`, the page
-/// `page_h` tall when known), its rows scrolling inside it, so it stays put at any height.
-/// Stacked above the sessions: 10 down (`mt-2.5`), Settings and Help at the foot.
+/// its header 52 below that, on the first group's line (`lg:pt-[52px]`); as tall as the page leaves
+/// under those 56 (`lg:h-[calc(100cqh-56px)]`, the page `page_h` tall when known), its rows
+/// scrolling inside it, so it stays put at any height. Stacked above the sessions: 10 down
+/// (`mt-2.5`).
 pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: bool, page_h: f32) -> El {
     let used = s.used_projects();
     let server = crate::servers::runtime::active(s);
@@ -64,35 +64,7 @@ pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: 
     let rows = session_view::scroller::scroller("home-projects-scroll").build::<App>(p, viewport, rows);
     let c = col().key("home-projects").w(PROJECTS_W).gap(16.0).child(header).child(rows);
     let c = if page_h > 56.0 { c.h(page_h - 56.0).self_start() } else { c };
-    // `HomeUtilityNav` `mb-8 mt-4`, after the panel's `gap-4`.
-    c.mt(56.0).pt(52.0).sticky_top(56.0).child(utility(p, true).mt(16.0).mb(32.0))
-}
-
-/// `HomeUtilityNav`: Automations, Settings and Help. Under the projects (`lg:flex-col lg:pr-3`, full-width
-/// rows `gap-1`), or along Home's foot, one at each end.
-pub(super) fn utility(p: &Pal, stacked: bool) -> El {
-    let automations = nav_row(p, "home-automations", &crate::automations::CLOCK, t!("automations.title"))
-        .on_press(|s: &mut App, tx: &mut Tx| crate::automations::open(s, tx));
-    let settings = nav_row(p, "home-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings")).on_press(|s: &mut App, tx: &mut Tx| {
-        if !s.settings_open() {
-            s.toggle_settings(tx);
-        }
-    });
-    let help = nav_row(p, "home-help", &ic::HELP, t!("sidebar.help")).on_press(|_: &mut App, tx: &mut Tx| {
-        crate::open_in::open_external(tx, "https://opencode.ai/desktop-feedback");
-    });
-    if stacked {
-        return col()
-            .key("home-utility")
-            .w_full()
-            .pr(12.0)
-            .gap(4.0)
-            .child(automations.w_full())
-            .child(settings.w_full())
-            .child(help.w_full());
-    }
-    // `[&>button]:w-auto`: each as wide as its icon and label.
-    row().w_full().gap(4.0).justify_between().child(automations).child(settings).child(help)
+    c.mt(56.0).pt(52.0).sticky_top(56.0)
 }
 
 /// `HomeProjectNavButton`: 28 tall, `px-1.5 gap-2`, the normal (16 pt) icon in icon-muted, the

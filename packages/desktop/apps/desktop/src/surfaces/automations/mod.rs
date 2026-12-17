@@ -106,19 +106,15 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
         s.go_home(tx);
         return;
     }
-    if let Some(cur) = s.current_tab() {
-        *s.gestures.home_return_tab = Some(cur);
-    }
+    *s.gestures.home_return_tab = s.current_tab();
     *s.route = Route::Automations;
     tx.instant();
 }
 
-/// Opens /automations directly (used by Home's utility nav, home/route.tsx:44).
+/// Opens /automations directly.
 pub fn open(s: &mut App, tx: &mut Tx) {
     s.close_settings();
-    if let Some(cur) = s.current_tab() {
-        *s.gestures.home_return_tab = Some(cur);
-    }
+    *s.gestures.home_return_tab = s.current_tab();
     *s.route = Route::Automations;
     tx.instant();
 }

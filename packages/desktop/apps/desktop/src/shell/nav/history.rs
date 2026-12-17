@@ -27,8 +27,8 @@ impl Place {
         self.settings.is_some() && other.settings.is_some() || (self.route == other.route && self.settings == other.settings)
     }
 
-    fn is_home(&self) -> bool {
-        self.route == Route::Home && self.settings.is_none()
+    fn is_landing(&self) -> bool {
+        self.route == Route::Landing && self.settings.is_none()
     }
 }
 
@@ -63,7 +63,7 @@ impl History {
                     }
                 }
                 Route::Draft(id) => total = total.saturating_add(id.capacity()),
-                Route::Home | Route::Automations => {}
+                Route::Landing | Route::Home | Route::Automations => {}
             }
         }
         total
@@ -82,16 +82,16 @@ impl History {
         matches!(self.cursor, Cursor::Idle(i) if self.stack.get(i).is_some_and(|cur| cur.route == *route && cur.settings == *settings))
     }
 
-    /// Whether `Route::Home` with Settings closed must still be observed (leaving a Settings
-    /// entry or settling a traversal to Home or away from Settings).
-    fn tracks_home(&self) -> bool {
+    /// Whether `Route::Landing` with Settings closed must still be observed (leaving a Settings
+    /// entry or settling a traversal to Landing or away from Settings).
+    fn tracks_landing(&self) -> bool {
         if self.stack.get(self.index()).is_some_and(|p| p.settings.is_some()) {
             return true;
         }
         matches!(
             self.cursor,
             Cursor::Traversing { source, target }
-                if self.stack.get(target).is_some_and(Place::is_home)
+                if self.stack.get(target).is_some_and(Place::is_landing)
                     || self.stack.get(source).is_some_and(|p| p.settings.is_some())
         )
     }
@@ -103,7 +103,7 @@ impl History {
             self.cursor = Cursor::Idle(resolved.min(self.stack.len().saturating_sub(1)));
         }
         if self.stack.is_empty() {
-            if !now.is_home() {
+            if !now.is_landing() {
                 self.stack.push(now);
             }
             self.cursor = Cursor::Idle(0);
@@ -114,12 +114,13 @@ impl History {
             self.stack[index] = now;
             return;
         }
-        if now.is_home() {
-            // Landing on Home without settling a traversal to a stored Home entry never records
-            // Home; when leaving Settings over Home, drop it and any trailing Home placeholder.
-            if self.stack[index].settings.is_some() && self.stack[index].route == Route::Home {
+        if now.is_landing() {
+            // Landing on the empty window without settling a traversal to a stored Landing
+            // entry never records Landing; when leaving Settings over Landing, drop it and any
+            // trailing Landing placeholder.
+            if self.stack[index].settings.is_some() && self.stack[index].route == Route::Landing {
                 self.stack.truncate(index);
-                while self.stack.last().is_some_and(Place::is_home) {
+                while self.stack.last().is_some_and(Place::is_landing) {
                     self.stack.pop();
                 }
                 self.cursor = Cursor::Idle(self.stack.len().saturating_sub(1));
@@ -127,7 +128,7 @@ impl History {
             return;
         }
         self.stack.truncate(index + 1);
-        while self.stack.last().is_some_and(Place::is_home) {
+        while self.stack.last().is_some_and(Place::is_landing) {
             self.stack.pop();
         }
         self.stack.push(now);
@@ -196,7 +197,7 @@ pub fn bracket(ev: &KeyEvent, tx: &Tx) -> Option<bool> {
 impl App {
     /// Notes where the app is, so a move made since the last look joins the history.
     pub fn sync_history(&mut self) {
-        if *self.route == Route::Home && !self.settings_open() && !self.nav.tracks_home() {
+        if *self.route == Route::Landing && !self.settings_open() && !self.nav.tracks_landing() {
             return;
         }
         let page = self.settings_open().then(|| self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone());
@@ -211,8 +212,8 @@ impl App {
     pub fn navigate(&mut self, forward: bool, tx: &mut Tx) -> bool {
         self.sync_history();
         let dest = if !forward && self.settings_open() {
-            (self.nav.index() == 0 && *self.route == Route::Home)
-                .then_some(Place { route: Route::Home, settings: None })
+            (self.nav.index() == 0 && *self.route == Route::Landing)
+                .then_some(Place { route: Route::Landing, settings: None })
         } else {
             None
         };
@@ -224,6 +225,11 @@ impl App {
             Route::Session { id, server } => {
                 crate::servers::runtime::switch(self, &server);
                 self.open(&id, tx);
+            }
+            Route::Home if !self.uses_home_browser() => {
+                *self.route = Route::Landing;
+                crate::surfaces::split::on_navigation(self);
+                let _ = self.resolve_landing(tx);
             }
             route => { *self.route = route; crate::surfaces::split::on_navigation(self); }
         }
@@ -237,6 +243,11 @@ impl App {
         }
         session_view::jump::settle(self, tx);
         true
+    }
+
+    /// Removes explicit Home entries from Back/Forward history (when Session browser switches to Search).
+    pub(crate) fn forget_home_history(&mut self) {
+        self.nav.forget(|p| p.route == Route::Home);
     }
 
     /// A tab is closed or sessions are deleted: their pages on the active server leave the history.
