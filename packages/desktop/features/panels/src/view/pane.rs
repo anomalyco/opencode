@@ -232,9 +232,10 @@ pub(super) fn side_pane_box<H: PanelsHost + 'static>(
     };
     let bar = (!hide_bar).then(|| {
         let active = pane_active.as_deref();
+        let focused = track_focus && is_pane_focused(host, pane, &entries, active);
         let bar_hash = compute_bar_hash(
             host, p, pane, &reg.session_id, bar_w, &entries, active, preview_key, shown_new, &live_new, reserve_toggle,
-            compact_bar, in_strip, track_focus,
+            compact_bar, in_strip, focused,
         );
         let (prefix, inner_key) = match pane {
             SessionPane::Side => ("side-tabbar-side-", "side-tabbar-side"),
@@ -245,11 +246,14 @@ pub(super) fn side_pane_box<H: PanelsHost + 'static>(
         let bar_key = stack_region_key(&mut bar_key_buf, &mut bar_key_owned, prefix, &reg.session_id);
         rune::memo(bar_key, bar_hash, || {
             let inner = if side_pane && compact_bar {
-                super::strip::compact_side_bar(host, p, pane, &entries, active)
+                super::strip::compact_side_bar(host, p, pane, &entries, active, focused)
             } else {
                 let new_id = shown_new.map(|n| n.id.as_str());
                 let size = (reg.session_id.as_str(), bar_w);
-                tab_bar(host, p, pane, size, &entries, active, preview_key, new_id, &live_new, reserve_toggle, compact_bar)
+                tab_bar(
+                    host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
+                    reserve_toggle, compact_bar, in_strip, focused,
+                )
             };
             col().w_full().child(inner.key(inner_key))
         })
@@ -298,11 +302,10 @@ fn compute_bar_hash(
     reserve_toggle: bool,
     compact_bar: bool,
     in_strip: bool,
-    track_focus: bool,
+    focused: bool,
 ) -> u64 {
     let mut h = DefaultHasher::new();
     let side = host.side_untracked();
-    let focused = track_focus && is_pane_focused(host, pane, entries, pane_active);
     (
         (
             (p.theme, p.generation, p.dark),
