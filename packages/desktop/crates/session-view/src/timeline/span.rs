@@ -625,8 +625,7 @@ impl<'a> Inputs<'a> {
             .flatten();
         let working_idle = run.is_running()
             && revert.is_none()
-            && s.working_label_for(&t.session).is_none()
-            && s.subagents_awaited(&t.session) == 0;
+            && s.working_label_for(&t.session).is_none();
         let hint_turn = s
             .turn_tail_extra_version(&t.session)
             .filter(|(turn, _)| s.working_state().needs_hint_footer(&t.session, turn))
@@ -755,8 +754,7 @@ pub(super) fn project<S: TimelineHost>(
         && inp.queued.is_none()
         && !inp.executing()
         && (s.session_waiting(&t.session).is_some()
-            || s.working_label_for(&t.session).is_some()
-            || s.subagents_awaited(&t.session) > 0);
+            || s.working_label_for(&t.session).is_some());
     let inbox = (last && inp.revert.is_none())
         .then(|| s.inbox_for(&t.session))
         .flatten();

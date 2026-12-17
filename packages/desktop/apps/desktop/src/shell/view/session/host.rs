@@ -248,9 +248,9 @@ impl session_view::TimelineHost for App {
         state::is_session_executing(self, session)
     }
     fn timeline_busy(&self, t: &Transcript) -> bool {
-        // Unified busy definition (`App::subtree_busy` / `App::session_busy`): covers server
+        // Unified busy definition (`App::timeline_live` / `App::session_busy`): covers server
         // running set (with `/api/session/active` retry and SSE overlay), queued/steered/compaction
-        // inbox work (`project-avatar-state.ts:98-114`), running or approval-waiting sub-agents,
+        // inbox work (`project-avatar-state.ts:98-114`), approval-waiting sub-agents,
         // and unsettled-turn fallback before `/api/session/active` syncs, while keeping settled
         // idle sessions idle (`message-timeline.tsx:468-483,549`, `turn-phase-machine.ts:57`).
         state::is_session_live(self, &t.session)
@@ -291,9 +291,6 @@ impl session_view::TimelineHost for App {
             [1, 0, 0] if task.is_some() => task.map(str::to_owned),
             [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
         }
-    }
-    fn subagents_awaited(&self, session: &str) -> usize {
-        state::subagents_awaited(self, session)
     }
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
