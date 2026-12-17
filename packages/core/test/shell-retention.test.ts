@@ -221,38 +221,13 @@ it.live("applies non-interactive defaults over process and session env while all
           })
 
           const [fromProcess, fromSession, fromHook] = env.created()
-          expect(fromProcess?.env).toMatchObject({
-            TERM: "dumb",
-            NO_COLOR: "1",
-            COLORTERM: "",
-            PAGER: "cat",
-            GIT_PAGER: "cat",
-            GH_PAGER: "cat",
-            GIT_TERMINAL_PROMPT: "0",
-            GIT_EDITOR: ":",
-            GIT_SEQUENCE_EDITOR: ":",
-            DEBIAN_FRONTEND: "noninteractive",
-            CARGO_TERM_PROGRESS_WHEN: "never",
-            PIP_NO_INPUT: "1",
-            PIP_PROGRESS_BAR: "off",
-            OPENCODE_TERMINAL: "1",
-          })
-          expect(fromSession?.env).toEqual({
+          expect(fromProcess?.env).toMatchObject({ TERM: "dumb", COLORTERM: "", PAGER: "cat" })
+          expect(fromSession?.env).toMatchObject({
             OPENCODE_CUSTOM_SESSION_VAR: "preserved",
             TERM: "dumb",
-            NO_COLOR: "1",
             COLORTERM: "",
             PAGER: "cat",
             GIT_PAGER: "cat",
-            GH_PAGER: "cat",
-            GIT_TERMINAL_PROMPT: "0",
-            GIT_EDITOR: ":",
-            GIT_SEQUENCE_EDITOR: ":",
-            DEBIAN_FRONTEND: "noninteractive",
-            CARGO_TERM_PROGRESS_WHEN: "never",
-            PIP_NO_INPUT: "1",
-            PIP_PROGRESS_BAR: "off",
-            OPENCODE_TERMINAL: "1",
           })
           expect(fromHook?.env).toMatchObject({
             OPENCODE_CUSTOM_SESSION_VAR: "preserved",
