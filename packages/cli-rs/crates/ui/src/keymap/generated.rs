@@ -103,6 +103,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "session.child.next", default: "\"right\"", description: "Go to next child session" },
     Definition { name: "session.child.previous", default: "\"left\"", description: "Go to previous child session" },
     Definition { name: "session.parent", default: "\"up\"", description: "Go to parent session" },
+    Definition { name: "session.side.back", default: "\"escape\"", description: "Go back to the main session from a /btw side thread" },
     Definition { name: "session.pin.toggle", default: "\"ctrl+f\"", description: "Pin or unpin session in the session list" },
     Definition { name: "session.quick_switch.1", default: "\"<leader>1\"", description: "Switch to session in quick slot 1" },
     Definition { name: "session.quick_switch.2", default: "\"<leader>2\"", description: "Switch to session in quick slot 2" },

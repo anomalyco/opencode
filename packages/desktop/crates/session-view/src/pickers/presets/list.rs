@@ -51,7 +51,7 @@ pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
 /// The list with nothing typed: Favorites, Recent, then every model by account.
 pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) -> Vec<Entry<'a>> {
     let pk = s.pickers();
-    let agent = s.selection().agent;
+    let agent = s.picker_selection().agent;
     let now = current_preset(s);
 
     let favorites: Vec<Row<'a>> = valid

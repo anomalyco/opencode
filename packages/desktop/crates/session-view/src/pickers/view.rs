@@ -120,7 +120,7 @@ pub fn trigger<S: PickerHost>(
     color: Color,
     chevron: bool,
 ) -> El {
-    let open = s.pickers().open() == Some(kind);
+    let open = s.pickers().target.is_none() && s.pickers().open() == Some(kind);
     wrap(
         s,
         p,
@@ -356,7 +356,7 @@ fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, uses_drawer: bool, but
 /// ghost's `[data-expanded]`, `button.css:259-278`, which drops the hover), and opening its
 /// list on a press.
 fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
-    let open_here = s.pickers().open() == Some(kind);
+    let open_here = s.pickers().target.is_none() && s.pickers().open() == Some(kind);
     let button = wrap_button_face(p, kind, open_here, s.picker_uses_drawer(kind), button)
         .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
     // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
@@ -471,6 +471,41 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     out
 }
 
+/// Use the same triggers and overlay as the main composer, anchored to this draft.
+pub fn embedded<S: PickerHost>(s: &S, p: &Pal, scope: &str, selection: &super::Selection, compact: bool) -> Vec<El> {
+    let bind = |button: El, kind: Kind| {
+        let scope = scope.to_owned();
+        let key = format!("{}-{scope}", kind.key());
+        let selection = selection.clone();
+        button.key(key.clone()).on_press(move |s: &mut S, tx: &mut Tx| {
+            if s.pickers().open().is_some() {
+                s.close_picker_with(super::menu::CloseReason::Replaced, tx);
+            }
+            let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(&key);
+            let gesture = if pointer { super::menu::Gesture::Pointer } else {
+                super::menu::Gesture::Keyboard(super::menu::EntryFocus::First)
+            };
+            s.pickers_mut().target = Some(Box::new(super::Target { scope: scope.clone(), selection: selection.clone() }));
+            s.open_picker_with(kind, gesture, tx);
+            if kind == Kind::Model { tx.instant(); } else { pop::motion::opening(s.knobs(), tx); }
+        })
+    };
+    let m = &selection.model;
+    if s.picker_model_presets() {
+        return vec![bind(super::presets::view::trigger_for(s, p, m, true), Kind::Model).shrink().min_w(0.0)];
+    }
+    let pk = s.pickers();
+    let provider = (!compact).then(|| pk.provider_label(m)).flatten();
+    let badge = model_trigger_badge(s, &m.key());
+    let model = model_trigger(s, p, m, provider.as_deref(), &pk.model_name(m), badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true);
+    let mut items = vec![bind(model, Kind::Model).shrink().min_w(0.0)];
+    if pk.catalog.models.find_key(&m.key()).is_some_and(|item| !item.variants.is_empty()) {
+        let label = if is_default_effort(&m.variant) { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&m.variant) };
+        items.push(bind(trigger(s, p, Kind::Effort, &label, p.muted, true), Kind::Effort));
+    }
+    items
+}
+
 /// The speed's button when the preset menu is off and a non-standard speed is active
 /// (`packages/app/src/composer/editor/editor.tsx:613-625`, `opencode#69456`).
 pub fn speed_trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> Option<El> {
@@ -508,7 +543,7 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
     let shown = crate::style::hover_none()
         || !default
-        || s.pickers().open() == Some(Kind::Effort)
+        || (s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Effort))
         || s.pickers().composer_hovered;
     effort_trigger_wrap(button, shown)
 }
@@ -621,7 +656,7 @@ fn picker_item_opt(
 fn finish_picker_menu(
     knobs: &rune_knobs::Knobs,
     p: &Pal,
-    kind: Kind,
+    anchor: &str,
     search: &str,
     mut menu: El,
     mut list: pop::List,
@@ -644,7 +679,7 @@ fn finish_picker_menu(
                 .child(add_row),
         );
     }
-    pop::place(knobs, menu, kind.key(), Side::Top, Align::Start, 6.0)
+    pop::place(knobs, menu, anchor, Side::Top, Align::Start, 6.0)
 }
 
 /// The open menu (agent, effort or project), above its trigger.
@@ -707,7 +742,7 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
     finish_picker_menu(
         s.knobs(),
         p,
-        kind,
+        &s.picker_anchor(kind),
         &s.pickers().search.text,
         menu,
         list,

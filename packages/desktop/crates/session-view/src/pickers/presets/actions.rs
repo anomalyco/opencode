@@ -49,17 +49,19 @@ fn prepare_apply_preset(pk: &mut Pickers, preset: &Preset, selected: &mut Select
     let variant = m.resolve_effort(preset.variant.as_deref()).unwrap_or_default().to_owned();
     m.provider().clone_into(&mut selected.model.provider);
     m.id().clone_into(&mut selected.model.id);
-    pk.prefs.set_speed(&std_key, preset.speed.as_deref());
-    pk.prefs.set_variant(&std_key, &variant);
+    if pk.target.is_none() {
+        pk.prefs.set_speed(&std_key, preset.speed.as_deref());
+        pk.prefs.set_variant(&std_key, &variant);
+        pk.prefs.picked(&std_key);
+    }
     selected.model.variant = variant;
     selected.effort = Effort::Chosen;
-    pk.prefs.picked(&std_key);
     true
 }
 
 /// Applies `preset` (model + speed + effort) to the active session/draft selection.
 pub fn apply_preset<S: PickerHost>(s: &mut S, preset: &Preset) {
-    let mut selected = s.selection();
+    let mut selected = s.picker_selection();
     if prepare_apply_preset(s.pickers_mut(), preset, &mut selected) {
         s.commit_selection(selected, Kind::Model);
     }

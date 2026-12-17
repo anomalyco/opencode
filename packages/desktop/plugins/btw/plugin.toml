@@ -1,11 +1,19 @@
 #:schema ../plugin.schema.json
 id = "btw"
 name = "BTW"
-version = "0.2.0"
-contract = "1.0"
-description = "Side questions: /btw asks the session's model a one-shot question in a tab of its own, without adding to the conversation"
+version = "0.3.0"
+contract = "1.15"
+description = "Ask side questions in a separate tab with /btw"
 entry = "init.js"
 
 [[stores]]
 name = "chats"
 scope = "session"
+
+[[stores]]
+name = "titles"
+scope = "session"
+
+[[stores]]
+name = "handoffTip"
+scope = "global"

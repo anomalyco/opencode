@@ -466,7 +466,7 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
     region: &rune::RetainedRegion,
     sync_pal: impl Fn(&S, &mut rune::Cx<S>) -> P + 'static,
 ) -> El {
-    composer_build(s, p, "", move |_, _, _| {
+    composer_build(s, p, "", None, move |_, _, _| {
         col()
             .key("editor-pad-host")
             .transition(Transition::none())
@@ -480,17 +480,67 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
 
 /// Renders the shared composer, keyed `{scope}-composer` when `scope` isn't empty.
 pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
-    composer_build(s, p, scope, build_prompt_pad)
+    composer_build(s, p, scope, None, build_prompt_pad)
+}
+
+/// A second composer in the same window. It owns its draft and toolbar, but uses
+/// the same field, scroll, submit control and card as the routed conversation.
+pub struct Embedded<'a, S> {
+    pub edit: &'a rune::TextEdit,
+    pub access: for<'b> fn(&'b mut S, &str) -> Option<&'b mut rune::TextEdit>,
+    pub submit: fn(&mut S, &str, bool, &mut rune::Tx),
+    pub busy: bool,
+    pub submitting: bool,
+    pub placeholder: String,
+    pub toolbar: Vec<El>,
+}
+
+pub fn embedded<S: ComposerHost>(s: &S, p: &Pal, scope: &str, mut input: Embedded<'_, S>) -> El {
+    let edit = input.edit;
+    let access = input.access;
+    let submit = input.submit;
+    let placeholder = std::mem::take(&mut input.placeholder);
+    composer_build(s, p, scope, Some(input), move |s, p, scope| {
+        let font = crate::style::bubble_font(p.dark);
+        let min_editor_h = editor_min_h(font);
+        let id = scope.to_owned();
+        let target = id.clone();
+        let prompt = prompt_field_face(
+            p,
+            PromptFieldSpec {
+                edit,
+                prompt_font: font,
+                min_editor_h,
+                shell: false,
+                assistive: true,
+                active_option: None,
+                placeholder: (placeholder, p.faint),
+                spellcheck: s.composer_spellcheck(),
+            },
+        )
+        .key(format!("prompt-{scope}"))
+        .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
+        .on_edit_opt(move |s: &mut S| access(s, &id))
+        .on_submit(move |s: &mut S, tx: &mut rune::Tx| {
+            if !tx.key_repeat() {
+                submit(s, &target, false, tx);
+            }
+        });
+        prompt_pad_frame(p, prompt, prompt_multiline(edit, scope, min_editor_h), None, edit.text.is_empty())
+    })
 }
 
 fn composer_build<S: ComposerHost>(
     s: &S,
     p: &Pal,
     scope: &str,
+    embedded: Option<Embedded<'_, S>>,
     make_pad: impl FnOnce(&S, &Pal, &str) -> El,
 ) -> El {
-    let docked = s.composer_docked_actions() && scope.is_empty();
-    let shell = s.composer_shell_mode();
+    let primary = embedded.is_none();
+    let edit = embedded.as_ref().map_or_else(|| s.composer_edit(), |input| input.edit);
+    let docked = scope.is_empty() && s.composer_docked_actions();
+    let shell = primary && s.composer_shell_mode();
     let prompt_font = if shell {
         SHELL_PROMPT
     } else {
@@ -498,14 +548,19 @@ fn composer_build<S: ComposerHost>(
     };
     let min_editor_h = editor_min_h(prompt_font);
 
-    let ready = ready(s);
-    let busy = s.composer_busy();
-    let stop = stopping(s);
+    let ready = if primary { ready(s) } else { !edit.text.trim().is_empty() };
+    let busy = embedded.as_ref().map_or_else(|| s.composer_busy(), |input| input.busy);
+    let stop = if primary { stopping(s) } else { busy && !ready };
     // Send finishes a dictation and sends its words, so it stays live while one runs.
     let submit = (!docked).then(|| {
-        let live = ready || stop || s.composer_dictating();
+        let live = (ready || stop || (primary && s.composer_dictating())) && !embedded.as_ref().is_some_and(|v| v.submitting);
         let b = submit_button_face(p, stop, shell, live);
         if live {
+            if let Some(input) = &embedded {
+                let id = scope.to_owned();
+                let submit = input.submit;
+                return b.on_press(move |s: &mut S, tx: &mut rune::Tx| submit(s, &id, stop, tx));
+            }
             let surface = super::submit_id(s, scope);
             b.on_press(move |s: &mut S, tx: &mut rune::Tx| {
                 if stop {
@@ -523,12 +578,12 @@ fn composer_build<S: ComposerHost>(
             b
         }
     });
-    let face = s.composer_face(p);
+    let face = primary.then(|| s.composer_face(p)).flatten();
     let flight = (scope.is_empty() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl)
         .then(|| s.composer_flight_key())
         .flatten();
     let flight_dest = s.composer_flight_destination();
-    let held = s.composer_held_height();
+    let held = primary.then(|| s.composer_held_height()).flatten();
     let box_el = composer_box_shell(
         p,
         ComposerBoxSpec {
@@ -543,15 +598,16 @@ fn composer_build<S: ComposerHost>(
             held,
         },
     )
-    .on_hover_change(|s: &mut S, inside, _: &mut rune::Tx| {
-        s.composer_set_hovered(inside);
+    .on_hover_change(move |s: &mut S, inside, _: &mut rune::Tx| {
+        if primary { s.composer_set_hovered(inside); }
     });
-    let fade = held.is_some() || prompt_multiline(s.composer_edit(), scope, min_editor_h);
+    let fade = held.is_some() || prompt_multiline(edit, scope, min_editor_h);
     match face {
         Some(face) => box_el.children(face),
         None => {
             let pad = make_pad(s, p, scope);
-            let scrolled = crate::scroller::scroller("editor-scroll")
+            let scroll = if primary { Cow::Borrowed("editor-scroll") } else { Cow::Owned(format!("editor-scroll-{scope}")) };
+            let scrolled = crate::scroller::scroller(scroll)
                 .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
                 .build::<S>(p, prompt_viewport_face(fade, held.is_some()), pad);
             let face_tr = s.composer_face_transition();
@@ -564,12 +620,20 @@ fn composer_build<S: ComposerHost>(
                 scrolled,
             );
             let toolbar = (!docked || !shell).then(|| {
+                if let Some(input) = embedded {
+                    return toolbar_frame(face_tr, None, input.toolbar, Vec::new(), submit);
+                }
                 // `trailing` hands its resolved model/agent meta to `items` through a one-shot
                 // thread-local, so it must run first within this build.
                 let trailing_items = s.composer_toolbar_trailing(p, scope);
                 let items = s.composer_toolbar_items(p, scope, busy && ready);
                 toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, submit)
             });
+            if !primary {
+                let key = format!("prompt-{scope}");
+                return finish_composer_box(box_el, None, None, None, editor, toolbar, None)
+                    .on_press(move |_: &mut S, tx: &mut rune::Tx| tx.focus(key.clone(), false));
+            }
             let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
             let below = s.composer_below_toolbar(p);

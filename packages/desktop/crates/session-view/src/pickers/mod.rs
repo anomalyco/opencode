@@ -169,9 +169,16 @@ pub struct PickerCatalog {
     pub(crate) cache: cache::ParsedCache,
 }
 
+pub struct Target {
+    pub scope: String,
+    pub selection: Selection,
+}
+
 /// Window-scoped composer picker UI state (open overlay, search, highlight, picks, hover, prefs).
 #[derive(Default)]
 pub struct PickersState {
+    /// The non-routed composer that opened this overlay, cleared on close.
+    pub target: Option<Box<Target>>,
     /// Open popover menu from the model picker's OpenCode header (Account switcher or Go usage).
     pub header_menu: workspace::HeaderMenu,
     /// Explicit state machine for the open overlay (`Closed | Model | Menu`).

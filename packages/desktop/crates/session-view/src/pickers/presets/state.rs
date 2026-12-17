@@ -187,11 +187,11 @@ fn current_model_inner<'a>(pk: &'a Pickers, sel: &ModelRef) -> Option<&'a Model>
 
 /// Standard catalog model for the current selection.
 pub fn current_model<S: PickerHost>(s: &S) -> Option<&Model> {
-    current_model_inner(s.pickers(), &s.selection().model)
+    current_model_inner(s.pickers(), &s.picker_selection().model)
 }
 
 #[inline(never)]
-fn current_preset_inner(pk: &Pickers, sel: &ModelRef) -> Option<Preset> {
+pub(super) fn preset_for(pk: &Pickers, sel: &ModelRef) -> Option<Preset> {
     let std_key = pk.standard_key(&sel.key());
     let model = pk.catalog.models.find_key(&std_key)?;
     let variant = crate::pickers::normalized_variant(&sel.variant);
@@ -205,7 +205,7 @@ fn current_preset_inner(pk: &Pickers, sel: &ModelRef) -> Option<Preset> {
 
 /// Current selection as a `Preset`.
 pub fn current_preset<S: PickerHost>(s: &S) -> Option<Preset> {
-    current_preset_inner(s.pickers(), &s.selection().model)
+    preset_for(s.pickers(), &s.picker_selection().model)
 }
 
 /// Resolves a preset whose `model_id` names a speed variant into `(standard_model, speed)`.
@@ -282,7 +282,7 @@ fn presets_list_inner(pk: &Pickers, agent: &str) -> Vec<Preset> {
 
 /// All saved favorites with their effort & speed, merging in models starred elsewhere in the app.
 pub fn presets_list<S: PickerHost>(s: &S) -> Vec<Preset> {
-    let agent = s.selection().agent;
+    let agent = s.picker_selection().agent;
     presets_list_inner(s.pickers(), &agent)
 }
 
@@ -333,7 +333,7 @@ fn valid_presets_inner<'a>(
 
 /// Presets whose model is in the catalog, grouped by `account_of` in first-appearance order.
 pub fn valid_presets<S: PickerHost>(s: &S) -> Vec<ValidPreset<'_>> {
-    let agent = s.selection().agent;
+    let agent = s.picker_selection().agent;
     valid_presets_inner(s.pickers(), &agent, s.picker_presets_single_list())
 }
 
@@ -718,7 +718,7 @@ fn entries_inner<'a>(
             model: entry.model,
         })
         .collect();
-    if let (Some(now), Some(item)) = (current_preset_inner(pk, sel), current_model_inner(pk, sel))
+    if let (Some(now), Some(item)) = (preset_for(pk, sel), current_model_inner(pk, sel))
         && !rows
             .iter()
             .any(|r| same_preset(Some(&r.preset), Some(&now)))
@@ -744,7 +744,7 @@ fn entries_inner<'a>(
 /// Complete ordered list of entries (notes, headings, rows) shown in the preset menu.
 pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
     let pk = s.pickers();
-    let sel = s.selection();
+    let sel = s.picker_selection();
     let single_list = s.picker_presets_single_list();
     let valid = valid_presets_inner(pk, &sel.agent, single_list);
     if pk.search.text.trim().is_empty() && single_list {

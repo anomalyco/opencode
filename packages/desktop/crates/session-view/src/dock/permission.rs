@@ -529,26 +529,19 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
 /// Rune groups the approvals into a split button under the scrolling details so a long script
 /// never pushes the controls away from the composer's bottom edge.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let (
-        Pending::Permission {
-            id,
-            session,
-            action,
-            resources,
-            message,
-            input,
-            can_save,
-            automation,
-            ..
-        },
-        total,
-    ) = active(s)?
-    else {
+    let (request, total) = active(s)?;
+    let origin = origin(s, request.session());
+    card(s, p, request, total, origin)
+}
+
+/// Render the approval dock for a session displayed alongside the active page.
+pub fn card<S: DockHost>(s: &S, p: &Pal, request: Pending, total: usize, origin: Option<String>) -> Option<Vec<El>> {
+    let Pending::Permission { id, action, resources, message, input, can_save, automation, .. } = request else {
         return None;
     };
     let title = if automation.is_some() { automation_question(&action) } else { question(&action, resources.len()) };
     let mut lines = Vec::new();
-    if let Some(who) = origin(s, &session) {
+    if let Some(who) = origin {
         lines.push((who, Detail::Text));
     }
     if !message.is_empty() {

@@ -566,6 +566,35 @@ pub fn experimental_session_export(input: &ExperimentalSessionExportInput) -> Ca
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/side` (`side.create`)
+pub fn experimental_session_side_create(
+    input: &ExperimentalSessionSideCreateInput,
+) -> Call<ExperimentalSessionSideCreateOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/side", call.param(&input.session_id));
+    call.object();
+    call.field("question", &input.question);
+    call
+}
+
+/// `GET /api/experimental/session/:sessionID/side` (`side.list`)
+pub fn experimental_session_side_list(
+    input: &ExperimentalSessionSideListInput,
+) -> Call<ExperimentalSessionSideListOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/side", call.param(&input.session_id));
+    call
+}
+
+/// `GET /api/experimental/session/:sessionID/side/metadata` (`side.metadata`)
+pub fn experimental_session_side_metadata(
+    input: &ExperimentalSessionSideMetadataInput,
+) -> Call<ExperimentalSessionSideMetadataOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/side/metadata", call.param(&input.session_id));
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/skill` (`skill`)
 pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 502]);
@@ -2892,6 +2921,25 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_session_export(&ExperimentalSessionExportInput {
                 session_id: field(input, "sessionID")?,
                 sanitize: field(input, "sanitize")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.side.create" => Some((|| {
+            Ok(experimental_session_side_create(&ExperimentalSessionSideCreateInput {
+                session_id: field(input, "sessionID")?,
+                question: field(input, "question")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.side.list" => Some((|| {
+            Ok(experimental_session_side_list(&ExperimentalSessionSideListInput {
+                session_id: field(input, "sessionID")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.side.metadata" => Some((|| {
+            Ok(experimental_session_side_metadata(&ExperimentalSessionSideMetadataInput {
+                session_id: field(input, "sessionID")?,
             })
             .cast())
         })()),

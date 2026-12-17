@@ -1,8 +1,4 @@
-// Desktop's built-in BTW plugin (`packages/gui-plugins/src/btw`): `/btw <question>` asks the
-// session's model a one-shot side question (`POST /api/session/:id/generate`), without adding
-// to the conversation, and shows it in a tab of its own: the question as a prompt, Working while
-// it runs, then the answer as a reply, or why it failed with Retry. Each tab's chat is kept in
-// the session's store until the tab closes.
+// /btw opens a durable side thread when enabled, otherwise a one-shot question.
 
 const plugin = require("@opencode/plugin");
 const machine = require("./machine");
@@ -144,6 +140,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     // The routed session's agent and model, as the app has them.
+    /** @returns {[Session | null, string | null | undefined, object | null]} */
     function routed() {
         const s = Sessions.Routed();
         if (s == null || s.id === "") {
@@ -180,10 +177,11 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     };
 
+    const threads = require("./threads").create(ctx, env, unread);
     ctx.AddCommand({
         id: "ask",
         title: I18n.T("command.title"),
-        description: I18n.T("command.description"),
+        description: I18n.T("thread.description"),
         group: I18n.T("category.session"),
         section: "session",
         slash: { name: "btw", arguments: true },
@@ -191,16 +189,25 @@ module.exports = plugin.defineWindow((ctx) => {
         // Offered only while a session is open in a desktop-width window.
         requiresSession: true,
         enabled: () => !Layout.Narrow(),
-        run: (input) => {
+        run: async (input) => {
+            const [session, agent, model] = routed();
+            if (!session) return;
             const question = (input || "").trim();
+            const flags = await Server.RequestAsync("GET", "/api/experimental/flag", null, {
+                server: session.serverId, directory: session.directory,
+            });
+            if (flags.json?.data?.side_threads) {
+                return threads.ask(session, question);
+            }
+            if (!flags.ok && flags.status !== 404) {
+                Toast.Error(I18n.T("requestFailed"), flags.error);
+                return;
+            }
             if (question === "") {
                 Toast.Info(I18n.T("question.required"));
                 return null;
             }
-            const [session, agent, model] = routed();
-            if (session == null) {
-                return null;
-            }
+            if (Sessions.Routed()?.id !== session.id) return;
             const now = System.Now();
             counter += 1;
             const id = `${now.toString(16)}${counter.toString(16).padStart(4, "0")}`;
@@ -224,7 +231,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const stored = saved(session);
             const tabs = [];
             for (const id of open) {
-                const question = machine.tab(state, stored, session, id);
+                const question = threads.title(session, id) ?? machine.tab(state, stored, session, id);
                 if (question) {
                     tabs.push({ instance: id, title: question });
                 }
@@ -240,13 +247,16 @@ module.exports = plugin.defineWindow((ctx) => {
                 delete unread[key];
                 task.defer(refresh);
             }
+            if (threads.title(props.sessionId, id)) return threads.render(view, props);
             return getPanel().render(env, view, props);
         },
-        label: (view, props) => getPanel().label(env, view, props),
+        label: (view, props) => getPanel().label(env, view, props, threads.title(props.sessionId, props.instance)),
+        onFocus: (props) => threads.focus(props),
         onClose: (props) => {
             if (props.instance) {
                 delete env.copied[props.instance];
                 delete unread[`${props.sessionId}\n${props.instance}`];
+                if (threads.close(props)) return;
                 dispatch(props.sessionId, {
                     type: "removed",
                     session: props.sessionId,

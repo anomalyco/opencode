@@ -16,6 +16,7 @@ import {
   UserMessage,
   TextPart,
   type StreamOptions,
+  type ToolDefinition,
 } from "@opencode/ai/effect"
 import type {
   SessionCompaction,
@@ -93,6 +94,8 @@ export interface Input {
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
+  /** Tools the messages add partway through (see `baseTranscript`), which calls may use besides the leading ones. */
+  readonly added?: ReadonlyArray<ToolDefinition>
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
   readonly toolChoice?: LLMRequestInput["toolChoice"]
@@ -120,8 +123,11 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly attachmentPaths?: AttachmentPaths
+  /** Tools offered before the message at index `at`; see `SessionContext.Selection.added`. */
+  readonly added?: { readonly tools: ReadonlyArray<ToolDefinition>; readonly at: number }
 }) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+  const added = input.added
   return {
     metadataKey,
     system: [
@@ -136,12 +142,13 @@ export const baseTranscript = (input: {
       },
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+    messages: input.messages.flatMap((message, index): SessionHookMessage.RequestMessage[] => [
+      ...(added && index === added.at ? [Message.make(Message.tools({ add: added.tools }))] : []),
+      ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
         (item): SessionHookMessage.RequestMessage =>
           message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
       ),
-    ),
+    ]),
   }
 }
 
@@ -508,6 +515,10 @@ export const layer = Layer.effect(
           return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
         }),
       )
+      const offered =
+        input.added === undefined || input.added.length === 0
+          ? hooked
+          : new Map([...hooked, ...input.added.map((definition) => [definition.name, definition] as const)])
       const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
       const system =
         fullCodeMode && Array.from(hooked.values()).some((t) => t.name === "execute")
@@ -649,7 +660,7 @@ export const layer = Layer.effect(
         // Permission and question tools raise interaction errors as defects. Promise plugins
         // can also rethrow them wrapped in a Tool.Error.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
-          tools.execute({ ...call, definitions: hooked }).pipe(
+          tools.execute({ ...call, definitions: offered }).pipe(
             Effect.catchCauseFilter(
               (cause) => {
                 const interaction = cause.reasons

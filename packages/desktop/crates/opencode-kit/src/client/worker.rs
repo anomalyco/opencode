@@ -719,10 +719,15 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Request::Projects => send_res(server.projects().map(Incoming::Projects)),
                         Request::DefaultDirectory => server.get_json_with("/api/location", crate::project::parse_location_bytes).ok().flatten().is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
                         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()); send(Incoming::Flags { directory, req, outcome }) }
-                        Request::Info(id) => send_res(server.fetch_session(&id).map(Incoming::Info)),
+                        Request::Info(id) => match server.listed_session(&id) {
+                            Ok(Some(info)) => send(Incoming::Info(info)),
+                            Ok(None) => true,
+                            Err(e) => send(Incoming::Failed(e)),
+                        },
                         // A 404 miss (deleted, another server's) says so quietly; transient failures stay silent.
-                        Request::Lookup(id) => match server.fetch_session(&id) {
-                            Ok(info) => send(Incoming::Info(info)),
+                        Request::Lookup(id) => match server.listed_session(&id) {
+                            Ok(None) => send(Incoming::LookupMissing(id)),
+                            Ok(Some(info)) => send(Incoming::Info(info)),
                             Err(e) if e.is_session_not_found() => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
                         },

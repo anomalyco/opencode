@@ -114,6 +114,7 @@
     {"command":"session.child.next","keys":["\u001b[C"],"commands":["session.child.next"]},
     {"command":"session.child.previous","keys":["\u001b[D"],"commands":["session.child.previous"]},
     {"command":"session.parent","keys":["\u001b[A"],"commands":["session.parent"]},
+    {"command":"session.side.back","keys":["\u001b[27u"],"commands":["session.side.back"]},
     {"command":"session.pin.toggle","keys":["\u001b[102;5u"],"commands":["session.pin.toggle"]},
     {"command":"session.pin.toggle","keys":["\u0006"],"commands":["session.pin.toggle"]},
     {"command":"session.quick_switch.1","keys":["\u001b[120;5u","1"],"commands":["session.quick_switch.1"]},

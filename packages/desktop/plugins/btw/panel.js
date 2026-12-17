@@ -42,9 +42,9 @@ const LABEL_TEXT = Object.freeze({
     minW: 0,
 });
 
-panel.label = function (env, view, props) {
+panel.label = function (env, view, props, threadTitle) {
     const id = props.instance ?? "";
-    const title =
+    const title = threadTitle ??
         machine.tab(env.state, env.saved(props.sessionId), props.sessionId, id) ??
         env.I18n.T("tab.title");
     // A label of its own keeps the trigger's ink, selected or not (`flex items-center gap-1.5`).

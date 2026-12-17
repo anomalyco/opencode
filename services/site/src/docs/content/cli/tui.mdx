@@ -74,6 +74,8 @@ Run `/btw <question>` to ask a quick question about the conversation so far. The
 /btw why did the test in step 2 fail?
 ```
 
+With the experimental `side_threads` flag, `/btw <question>` opens a side thread instead: a copy of the session's current context that replaces the timeline until you press **Esc**. You can ask follow-ups there, and it can read files, search and browse, but it can't edit files. When you ask it to pass something on, it hands a message to the main session once you approve it. Run `/btw` on its own to reopen earlier side threads or delete them with **Ctrl+D**.
+
 ## Models
 
 Press **Ctrl+X**, then **M** to choose a model, or run `/models`. Press **F2** to cycle through recently used models.

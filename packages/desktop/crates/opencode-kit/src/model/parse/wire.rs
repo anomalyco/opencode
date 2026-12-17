@@ -30,6 +30,7 @@ use envelope::{EnvVisitor, OptEnvelope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageStubKind {
+    SideThread,
     Assistant,
     /// A `user` or `shell` message: a turn's start (`leadingTurnNeedsParent`).
     Prompt,
@@ -57,8 +58,18 @@ pub fn parse_wire_page(bytes: &[u8]) -> Result<WireMessagePage, serde_json::Erro
 
 fn parse_wire_page_str(text: &str) -> Result<WireMessagePage, serde_json::Error> {
     let mut de = serde_json::Deserializer::from_str(text);
-    let page = de.deserialize_any(PageVisitor)?;
+    let mut page = de.deserialize_any(PageVisitor)?;
     de.end()?;
+    // History is fetched newest first. The notice separates the thread from
+    // the copied prefix, which is only context for the model.
+    if let Some(boundary) = page.stubs.iter().position(|stub| stub.kind == MessageStubKind::SideThread) {
+        let id = &page.stubs[boundary].id;
+        if let Some(index) = page.messages.iter().position(|message| message.id() == id.as_str()) {
+            page.messages.drain(..=index);
+        }
+        page.stubs.truncate(boundary);
+        page.next_cursor = None;
+    }
     Ok(page)
 }
 

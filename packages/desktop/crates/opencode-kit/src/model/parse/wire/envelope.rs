@@ -100,7 +100,7 @@ impl<'de> Visitor<'de> for EnvVisitor {
         };
         let sort_id = id.as_deref().map(SharedStr::new);
         let sort_created = time.created_i();
-        let stub = MessageStub {
+        let mut stub = MessageStub {
             id: sort_id.clone().unwrap_or_default(),
             kind,
             created: sort_created,
@@ -193,6 +193,9 @@ impl<'de> Visitor<'de> for EnvVisitor {
                 }
                 if let Some(raw) = metadata_raw {
                     let v = serde_json::from_str::<Value>(raw.get()).map_err(de::Error::custom)?;
+                    if ty_str == "synthetic" && v["notice"] == "side-thread" {
+                        stub.kind = MessageStubKind::SideThread;
+                    }
                     fields.insert("metadata".into(), v);
                 }
                 fields.insert("type".into(), Value::String(ty_str.to_owned()));
