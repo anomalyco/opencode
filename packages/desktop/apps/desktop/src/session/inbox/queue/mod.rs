@@ -28,6 +28,8 @@ pub(crate) struct ServerQueues {
     by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
     /// Queue drafts parked per server when another server owned the shared `RESTORE` slot.
     parked_drafts: HashMap<ServerKey, HashMap<String, drafts::ParkedDraft>>,
+    /// Monotonic revision bumped whenever `parked_drafts` mutates (for full draft syncs).
+    parked_drafts_rev: u64,
     /// Skips `resume_queue_edit` right after `park_queue_edit` ignores an alias-equivalent
     /// same-session server transition in `show_draft`.
     alias_resume_skip: RefCell<Option<(ServerKey, String)>>,
@@ -43,6 +45,8 @@ impl ServerQueues {
     pub(crate) fn next_card_key(&self, file: &str) -> String {
         self.card.next_key(file)
     }
+
+    pub(crate) fn parked_drafts_rev(&self) -> u64 { self.parked_drafts_rev }
 
     pub(crate) fn for_server(&self, server: &ServerKey) -> &HashMap<String, machine::Queue> {
         peer_get(&self.by_server, server).unwrap_or(&self.empty)

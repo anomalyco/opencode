@@ -109,7 +109,7 @@ fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
         route: rune::Tracked::version(&s.route), tabs: rune::Tracked::version(&s.tabs), checkout: s.checkout.version(),
         composer: rune::Tracked::version(&s.composer).wrapping_add(sl.version(&crate::queue::QUEUE_OPS)),
         attach: rune::Tracked::version(s.composer_ext.attach.queue_tracked()), quote: sl.version(&crate::quote::QUOTE),
-        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version(),
+        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version().wrapping_add(sl.try_untracked(&crate::queue::QUEUE_OPS).map_or(0, |q| q.parked_drafts_rev())),
     }
 }
 
@@ -273,7 +273,7 @@ impl RestoreHost for App {
             side: slots.version(&crate::panels::SIDE),
             browser: rune::Tracked::version(&self.workspace_panes.browser),
             restore: slots.version(&RESTORE),
-            parked_drafts: slots.untracked(&RESTORE).parked_drafts_version(),
+            parked_drafts: slots.untracked(&RESTORE).parked_drafts_version().wrapping_add(slots.try_untracked(&crate::queue::QUEUE_OPS).map_or(0, |q| q.parked_drafts_rev())),
             add_menu: slots.version(&crate::add_menu::ADD_MENU),
             quote: slots.version(&crate::quote::QUOTE),
             home_state: slots.version(&crate::projects::HOME_STATE),

@@ -236,6 +236,7 @@ impl super::ServerQueues {
             Some(existing) => merge_parked_drafts(existing, draft),
             None => { entry.insert(session.to_owned(), draft); }
         }
+        self.parked_drafts_rev = self.parked_drafts_rev.wrapping_add(1);
     }
 
     fn take_parked_draft(&mut self, server: &ServerKey, session: &str) -> Option<ParkedDraft> {
@@ -252,25 +253,30 @@ impl super::ServerQueues {
             });
             if empty { self.parked_drafts.remove(&k); }
         }
-        if out.is_some() { shrink_map(&mut self.parked_drafts); }
+        if out.is_some() { self.parked_drafts_rev = self.parked_drafts_rev.wrapping_add(1); shrink_map(&mut self.parked_drafts); }
         out
     }
 
     pub(super) fn forget_parked_session(&mut self, server: &ServerKey, session: &str) {
         let _ = self.alias_resume_skip.get_mut().take_if(|(k, sid)| same_peer_key(k, server) && sid.as_str() == session);
         if self.parked_drafts.is_empty() { return; }
+        let mut removed = false;
         self.parked_drafts.retain(|k, map| {
-            if same_peer_key(k, server) && map.remove(session).is_some() && !map.is_empty() { shrink_map(map); }
+            if same_peer_key(k, server) && map.remove(session).is_some() {
+                removed = true;
+                if !map.is_empty() { shrink_map(map); }
+            }
             !map.is_empty()
         });
-        shrink_map(&mut self.parked_drafts);
+        if removed { self.parked_drafts_rev = self.parked_drafts_rev.wrapping_add(1); shrink_map(&mut self.parked_drafts); }
     }
 
     pub(super) fn forget_parked_server(&mut self, server: &ServerKey) {
         let _ = self.alias_resume_skip.get_mut().take_if(|(k, _)| same_peer_key(k, server));
         if self.parked_drafts.is_empty() { return; }
+        let before = self.parked_drafts.len();
         self.parked_drafts.retain(|k, _| !same_peer_key(k, server));
-        shrink_map(&mut self.parked_drafts);
+        if self.parked_drafts.len() != before { self.parked_drafts_rev = self.parked_drafts_rev.wrapping_add(1); shrink_map(&mut self.parked_drafts); }
     }
 
     /// Approximate heap bytes retained by per-server queue edit stashes and parked cross-server

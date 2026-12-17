@@ -61,8 +61,15 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
                 None
             };
             let text = r.drafts.get(&k).map_or(std::borrow::Cow::Borrowed(""), crate::DraftText::as_cow);
-            let owner = explicit_other.unwrap_or_else(|| parked::owner_server_for_draft(host, &k));
-            covered.push((owner.clone(), k.clone()));
+            let owner = if let Some(other) = explicit_other {
+                other
+            } else if !k.starts_with("draft_")
+                && let Some(recorded) = r.draft_owner(&k)
+            {
+                recorded.clone()
+            } else {
+                parked::owner_server_for_draft(host, &k)
+            };
             let merged = parked::merged_inactive_parked(host, &owner, &k);
             let parts = merged.as_ref().or_else(|| r.parked.get(&k)).map(draft_doc::Parts::of);
             // When `is_shown`, `r.blobs` belongs to the live shown server; the other server's
@@ -73,24 +80,19 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
                 (r.blobs.pending_for(&k), r.blobs.unhydrated_for(&k))
             };
             let v = draft_doc::encode(&text, mode == Mode::Shell, parts, &r.blobs, pending, unhydrated)?;
+            covered.push((owner.clone(), k.clone()));
             Some((tab_key_for_server(owner, &k).encode(), v))
         })
         .collect();
     let mut queued = Vec::new();
     host.parked_queue_drafts(&mut queued);
     for (server, k, text, mode, mut parked) in queued {
-        if shown == Some(k.as_str()) && host.same_peer_key(&server, shown_server) {
+        if (shown == Some(k.as_str()) && host.same_peer_key(&server, shown_server))
+            || covered.iter().any(|(cs, ck)| host.same_peer_key(cs, &server) && *ck == k)
+        {
             continue;
         }
-        let target = if let Some((cs, _)) =
-            covered.iter().find(|(cs, ck)| host.same_peer_key(cs, &server) && *ck == k)
-        {
-            cs.clone()
-        } else {
-            covered.push((server.clone(), k.clone()));
-            server
-        };
-        if let Some(extra) = parked::parked_attachments_only(host.window_id(), &target, &k) {
+        if let Some(extra) = parked::parked_attachments_only(host.window_id(), &server, &k) {
             parked.paths.extend(extra.paths);
             parked.files.extend(extra.files);
         }
@@ -102,7 +104,9 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
             None,
             None,
         ) {
-            out.insert(tab_key_for_server(target, &k).encode(), v);
+            let encoded = tab_key_for_server(server.clone(), &k).encode();
+            covered.push((server, k));
+            out.entry(encoded).or_insert(v);
         }
     }
     for (server, k) in parked::parked_attachment_keys(host.window_id()) {
