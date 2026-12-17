@@ -78,7 +78,8 @@ pub fn all(app: &App) -> Vec<Cmd> {
         .listed()
         .flat_map(|(i, p)| p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())).collect::<Vec<_>>())
         .collect();
-    listed
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
+    let mut out: Vec<Cmd> = listed
         .into_iter()
         .map(|(i, key, s, enabled, hidden)| Cmd {
             id: key,
@@ -96,7 +97,9 @@ pub fn all(app: &App) -> Vec<Cmd> {
             needs_session: s.requires_session == Some(true),
             enabled: flag(app, i, key, "enabled", enabled.as_ref(), s.enabled, true),
         })
-        .collect()
+        .collect();
+    #[cfg(target_arch = "wasm32")] crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut out);
+    out
 }
 
 /// Command `key`'s flag `name` (`enabled`, `hidden`): its function's answer ([`cx::answer`]),

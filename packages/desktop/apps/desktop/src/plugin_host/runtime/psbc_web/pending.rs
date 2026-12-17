@@ -8,11 +8,15 @@ use std::sync::Arc;
 
 use opencode_kit::client_mcp::{McpCall, McpResult};
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use opencode_plugin_runtime::dormant::Entry;
+use opencode_plugin_spec::CommandSpec;
+use rune::{Keybind, Tx};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::App;
-use crate::plugin_host::Life;
+use crate::plugin_host::commands::Cmd;
+use crate::plugin_host::{Life, Tier};
 use crate::servers::runtime::same_peer_key;
 
 /// Hard bound on queued cold-wake actions per plugin to prevent unbounded growth.
@@ -68,6 +72,7 @@ pub(super) enum PendingAction {
     },
     Mcp {
         call: McpCall,
+        server: ServerKey,
         session: String,
         directory: String,
     },
@@ -77,9 +82,20 @@ pub(super) enum PendingAction {
     },
 }
 
+pub(super) struct LoadingCommand {
+    key: &'static str,
+    spec: CommandSpec,
+    has_enabled_fn: bool,
+    has_hidden_fn: bool,
+}
+
 struct PluginQueue {
     generation: u64,
     actions: VecDeque<PendingAction>,
+    /// Recorded command entries kept visible while this plugin is `Life::Loading` so repeated
+    /// slash commands (e.g. a second `/btw`) route into the queue instead of falling through to
+    /// ordinary prompt submission.
+    commands: Vec<LoadingCommand>,
 }
 
 type BufferedEvent = (String, String, Arc<Value>);
@@ -105,11 +121,15 @@ impl PendingQueues {
         &mut self,
         id: &str,
         prefixes: Vec<String>,
+        commands: Vec<LoadingCommand>,
     ) -> (u64, VecDeque<PendingAction>) {
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         let generation = self.next_gen;
         let abandoned = self.queues.remove(id).map_or_else(VecDeque::new, |q| q.actions);
-        self.queues.insert(id.to_owned(), PluginQueue { generation, actions: VecDeque::new() });
+        self.queues.insert(
+            id.to_owned(),
+            PluginQueue { generation, actions: VecDeque::new(), commands },
+        );
         let mut subs = self.loading_events.borrow_mut();
         if let Some(old) = subs.remove(id) {
             drop_buffered_events(old.events);
@@ -179,8 +199,8 @@ pub(super) fn cancel_actions(app: &mut App, actions: VecDeque<PendingAction>, re
 fn cancel_single_action(app: &mut App, action: PendingAction, reason: &str) {
     match action {
         PendingAction::Mcp { call, .. } => call.respond(McpResult::error(reason.to_owned())),
-        PendingAction::Command { slash_raw: Some(raw), origin, .. } => {
-            restore_or_notify_slash(app, &raw, &origin, reason);
+        PendingAction::Command { id, slash_raw: Some(raw), origin, .. } => {
+            restore_or_notify_slash(app, &id, &raw, &origin, reason);
         }
         PendingAction::Command { .. }
         | PendingAction::MenuItem { .. }
@@ -266,14 +286,94 @@ pub(crate) struct CommandWakeMeta {
     slash_name: Option<String>,
 }
 
+/// Parses recorded `commands` entries from a plugin's dormant `Record` so they stay listed
+/// while the plugin's `.psbcpack` or store is loading.
+pub(super) fn loading_commands_from_record(entries: &[Entry]) -> Vec<LoadingCommand> {
+    entries
+        .iter()
+        .filter_map(|e| {
+            let spec = CommandSpec::deserialize(&e.spec).ok()?;
+            Some(LoadingCommand {
+                key: crate::plugin_host::icons::intern(&e.key),
+                spec,
+                has_enabled_fn: e.fns.iter().any(|f| f == "enabled"),
+                has_hidden_fn: e.fns.iter().any(|f| f == "hidden"),
+            })
+        })
+        .collect()
+}
+
+/// Appends recorded commands belonging to currently `Life::Loading` plugins to `out`, using the
+/// same native bundled flag predicates as `bridge::commands::flag`.
+pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
+    use crate::plugin_host::bridge::command_flags;
+    use crate::plugin_host::icons::intern;
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    for (plugin_id, queue) in &plugins.pending_wakes.queues {
+        if queue.commands.is_empty() {
+            continue;
+        }
+        let Some(p) = plugins.find(plugin_id).map(|i| &plugins.list[i]) else { continue };
+        if !matches!(p.life, Life::Loading) {
+            continue;
+        }
+        let bundled = p.tier == Tier::Bundled;
+        for cmd in &queue.commands {
+            if out.iter().any(|existing| existing.id == cmd.key) {
+                continue;
+            }
+            let s = &cmd.spec;
+            let eval_flag = |name: &str, has_fn: bool, value: Option<bool>, default: bool| {
+                if bundled && has_fn {
+                    command_flags::evaluate(app, plugin_id, cmd.key, name)
+                        .unwrap_or_else(|| value.unwrap_or(default))
+                } else {
+                    value.unwrap_or(default)
+                }
+            };
+            out.push(Cmd {
+                id: cmd.key,
+                title: intern(&s.title),
+                description: intern(s.description.as_deref().unwrap_or_default()),
+                slash: s.slash.as_ref().map(|sl| intern(sl.name.trim_start_matches('/'))),
+                slash_args: s.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true)),
+                keybind: s
+                    .bind
+                    .as_deref()
+                    .and_then(|b| b.parse::<Keybind>().ok())
+                    .filter(|k| !k.chords().is_empty()),
+                order: s.order,
+                section: s.section.map(command_flags::section),
+                hidden: eval_flag("hidden", cmd.has_hidden_fn, s.hidden, false),
+                follows: s.follows.as_deref().map(intern),
+                featured: s.featured == Some(true),
+                editable: s.editable == Some(true),
+                needs_session: s.requires_session == Some(true),
+                enabled: eval_flag("enabled", cmd.has_enabled_fn, s.enabled, true),
+            });
+        }
+    }
+}
+
 /// Resolves command `id`'s owner and session/slash metadata before `wake_owners` clears contribs.
 pub(crate) fn command_owner_before_wake(app: &App, id: &str) -> Option<CommandWakeMeta> {
     let plugins = rune::Tracked::untracked(&app.plugins);
-    plugins.listed().find_map(|(_, p)| {
+    let listed = plugins.listed().find_map(|(_, p)| {
         let contribs = p.half.contribs.borrow();
         let cmd = contribs.commands.iter().find(|c| c.key == id)?;
         Some(CommandWakeMeta {
             owner: p.manifest.id.clone(),
+            session_scoped: cmd.spec.requires_session == Some(true),
+            slash_name: cmd.spec.slash.as_ref().map(|s| s.name.trim_start_matches('/').to_owned()),
+        })
+    });
+    if listed.is_some() {
+        return listed;
+    }
+    plugins.pending_wakes.queues.iter().find_map(|(owner, queue)| {
+        let cmd = queue.commands.iter().find(|c| c.key == id)?;
+        Some(CommandWakeMeta {
+            owner: owner.clone(),
             session_scoped: cmd.spec.requires_session == Some(true),
             slash_name: cmd.spec.slash.as_ref().map(|s| s.name.trim_start_matches('/').to_owned()),
         })
@@ -455,6 +555,7 @@ pub(crate) fn queue_mcp_if_loading(
     };
     let action = PendingAction::Mcp {
         call,
+        server: crate::servers::runtime::active(app).clone(),
         session: session.to_owned(),
         directory: directory.to_owned(),
     };
@@ -501,14 +602,24 @@ pub(super) fn replay_actions(
                     if let Some(raw) = slash_raw {
                         restore_or_notify_slash(
                             app,
+                            &id,
                             &raw,
                             &origin,
-                            "Switched sessions before the command loaded",
+                            "switched sessions before plugin finished loading",
                         );
                     }
                     continue;
                 }
-                let _ = crate::plugin_host::bridge::commands::run(app, &id, input.as_deref(), tx);
+                let ran = crate::plugin_host::bridge::commands::run(app, &id, input.as_deref(), tx);
+                if !ran && let Some(raw) = slash_raw {
+                    restore_or_notify_slash(
+                        app,
+                        &id,
+                        &raw,
+                        &origin,
+                        "command was unavailable when plugin finished loading",
+                    );
+                }
             }
             PendingAction::MenuItem { key, target, session_scoped, origin } => {
                 if session_scoped && !origin.matches(app) {
@@ -522,7 +633,14 @@ pub(super) fn replay_actions(
                 }
                 let _ = crate::plugin_host::bridge::commands::open_link(app, &href, tx);
             }
-            PendingAction::Mcp { call, session, directory } => {
+            PendingAction::Mcp { call, server, session, directory } => {
+                let active_server = crate::servers::runtime::active(app);
+                if !same_peer_key(&server, active_server) {
+                    call.respond(McpResult::error(
+                        "Tool call cancelled: active server changed before plugin finished loading",
+                    ));
+                    continue;
+                }
                 if let Some(unhandled) =
                     crate::plugin_host::bridge::commands::mcp_call(app, call, &session, &directory, tx)
                 {
@@ -539,19 +657,27 @@ pub(super) fn replay_actions(
     }
 }
 
-fn restore_or_notify_slash(app: &mut App, raw: &str, origin: &OriginContext, reason: &str) {
+/// Restores cancelled/declined slash-command text strictly into the originating `(server,
+/// session)` composer or empty parked draft. Never places submitted user text into a toast (which
+/// could appear over another session/server or be copied into diagnostic status).
+fn restore_or_notify_slash(
+    app: &mut App,
+    command_id: &str,
+    raw: &str,
+    origin: &OriginContext,
+    reason: &str,
+) {
     if origin.matches(app) {
         if app.composer.text.trim().is_empty() {
             app.composer.insert(raw);
-            crate::status_toast::say(app, "Command cancelled", reason);
-        } else {
-            crate::status_toast::say(app, "Command cancelled", &format!("{reason}. Input: {raw}"));
         }
+        crate::status_toast::say(app, "Command cancelled", &format!("{command_id}: {reason}"));
         return;
     }
     if let Some(key) = origin.session.as_deref().or(origin.tab.as_deref())
         && app.active_session_id() != Some(key)
         && app.current_tab_str() != Some(key)
+        && !app.tabs.iter().any(|t| t.id == key && !same_peer_key(&t.server, &origin.server))
     {
         let restored = {
             let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
@@ -571,10 +697,10 @@ fn restore_or_notify_slash(app: &mut App, raw: &str, origin: &OriginContext, rea
             crate::status_toast::say(
                 app,
                 "Command cancelled",
-                "Restored input to the previous session's draft.",
+                &format!("{command_id}: restored input to the previous session's draft."),
             );
             return;
         }
     }
-    crate::status_toast::say(app, "Command cancelled", &format!("{reason}. Input: {raw}"));
+    crate::status_toast::say(app, "Command cancelled", &format!("{command_id}: {reason}"));
 }

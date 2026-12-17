@@ -25,9 +25,9 @@ pub(super) use self::fetch::estimated_bytes;
 pub(crate) use self::fetch::has_pack;
 pub(crate) use self::pending::{
     PendingQueues, buffer_loading_event, cancel_loading, command_owner_before_wake,
-    listens_loading, mcp_owner_before_wake, menu_owner_before_wake, queue_callback_if_loading,
-    queue_command_if_loading, queue_link_if_loading, queue_mcp_if_loading,
-    queue_menu_item_if_loading,
+    extend_loading_commands, listens_loading, mcp_owner_before_wake, menu_owner_before_wake,
+    queue_callback_if_loading, queue_command_if_loading, queue_link_if_loading,
+    queue_mcp_if_loading, queue_menu_item_if_loading,
 };
 
 /// Maximum accepted `.psbcpack` payload size (4 MiB). Matches `apps/desktop/web_plugins.rs`.
@@ -89,7 +89,15 @@ pub(super) fn begin_load(app: &mut App, id: &str) -> u64 {
                 Vec::new()
             }
         });
-    let (activation_gen, abandoned) = app.plugins.pending_wakes.begin(id, prefixes);
+    let commands = app
+        .plugins
+        .dormant
+        .records
+        .get(id)
+        .and_then(|rec| rec.window.get("commands"))
+        .map(|entries| pending::loading_commands_from_record(entries))
+        .unwrap_or_default();
+    let (activation_gen, abandoned) = app.plugins.pending_wakes.begin(id, prefixes, commands);
     pending::cancel_actions(app, abandoned, "plugin load superseded");
     activation_gen
 }
