@@ -119,9 +119,22 @@ async function readBoundedBuffer(response, maxBytes, label) {
   return out.buffer;
 }
 
+// Never cache redirected, non-basic, or unexpected HTML responses (e.g. a forward-auth
+// 200 OK login page) into non-digested asset slots.
+function isCacheableNonHtmlAsset(response) {
+  if (!response?.ok || response.type !== 'basic' || response.redirected) return false;
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  return !ct.includes('text/html');
+}
+
 async function verifyAndWrapResponse(digestPath, response) {
   const expected = DIGESTS[digestPath];
-  if (!expected) return response;
+  if (!expected) {
+    if (!isCacheableNonHtmlAsset(response)) {
+      throw new Error(`unexpected non-digested asset response for ${digestPath} (${response.type}, ${response.status})`);
+    }
+    return response;
+  }
   const buffer = await readBoundedBuffer(response, maxBytesFor(digestPath), digestPath);
   const actual = await sha256Hex(buffer);
   if (actual !== expected) {
@@ -402,10 +415,7 @@ self.addEventListener('install', event => {
       const url = new URL(path, scope);
       if (await cache.match(url)) return;
       const cached = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
-      const ct = (cached?.headers.get('content-type') || '').toLowerCase();
-      if (cached?.ok && cached.type === 'basic' && !cached.redirected && !ct.includes('text/html')) {
-        await cache.put(url, cached).catch(() => {});
-      }
+      if (isCacheableNonHtmlAsset(cached)) await cache.put(url, cached).catch(() => {});
     }));
     // Mark the cache complete only after every verified write has succeeded.
     await cache.put(COMPLETE_KEY, new Response(BUILD, { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
@@ -530,7 +540,8 @@ self.addEventListener('fetch', event => {
         : isVersionedAsset(path)
           ? assetFetchUrl(path, true)
           : request;
-    const response = await fetch(fetchTarget, { cache: 'no-cache', credentials: 'same-origin', redirect: 'manual' });
+    const credentials = request.credentials === 'omit' ? 'omit' : 'same-origin';
+    const response = await fetch(fetchTarget, { cache: 'no-cache', credentials, redirect: 'manual' });
     if (response.type === 'opaqueredirect' || !response.ok) return response;
     if (SPLIT_CHUNK_RE.test(digestPath) && !DIGESTS[digestPath]) return response;
     if (isIndex || DIGESTS[digestPath]) {
@@ -555,10 +566,7 @@ self.addEventListener('fetch', event => {
         });
       }
     }
-    // Never cache redirected, non-basic, or unexpected HTML responses (e.g. a forward-auth
-    // 200 OK login page) into non-digested asset slots.
-    const ct = (response.headers.get('content-type') || '').toLowerCase();
-    if (response.type === 'basic' && !response.redirected && !ct.includes('text/html')) {
+    if (isCacheableNonHtmlAsset(response)) {
       const copy = response.clone();
       writePromise = cache.put(key, copy).catch(() => {});
     }
