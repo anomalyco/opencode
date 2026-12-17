@@ -396,6 +396,7 @@ impl RestoreHost for App {
         self.open_settings_page(page, tx);
     }
 
+    fn has_other_windows(&self) -> bool { crate::windows::has_other_windows(&rune::Tracked::untracked(&self.window).id) }
     fn current_server(&self) -> ServerKey { crate::servers::runtime::current() }
     fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
     fn normalize_peer_key(&self, k: &ServerKey) -> ServerKey {

@@ -386,6 +386,16 @@ pub(super) fn active_or_pending_ids() -> Vec<String> {
     out
 }
 
+/// Whether any window other than `exclude_id` is open, opening, kept for relaunch, or deferred at launch.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn has_other_windows(_exclude_id: &str) -> bool { false }
+
+/// Whether any window other than `exclude_id` is open, opening, kept for relaunch, or deferred at launch.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_other_windows(exclude_id: &str) -> bool {
+    active_or_pending_ids().iter().any(|id| id.as_str() != exclude_id)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn step_pre_reg_id(id: &str, event: PreRegEvent) -> PreRegEffect {
     PRE_REG.with(|p| {

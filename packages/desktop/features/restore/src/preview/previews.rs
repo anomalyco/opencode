@@ -314,45 +314,52 @@ pub(super) fn prune_after_commit(
 ) {
     let over = host.restore().previews.len() > 64;
     if !update_older && !over { return; }
-    let tabs: Vec<(ServerKey, String)> = host.tabs().into_iter().filter(|t| !t.is_draft).map(|t| (host.normalize_peer_key(&t.server), t.id)).collect();
+    let prune_global = update_older && !host.has_other_windows();
+    let tabs: Vec<(ServerKey, String)> = if over || prune_global {
+        host.tabs().into_iter().filter(|t| !t.is_draft).map(|t| (host.normalize_peer_key(&t.server), t.id)).collect()
+    } else {
+        Vec::new()
+    };
     let keep_server = normalize_server(host, server);
-    {
+    if over || prune_global {
         let h: &dyn RestoreHost = host;
         let same = |a: &str, b: &ServerKey| same_server_str(h, a, b);
         if over { h.restore().previews.retain_open(&keep_server, id, &tabs, &same); }
-        if update_older { h.restore().previews.mark_closed_pruned(&keep_server, id, &tabs, &same); }
+        if prune_global { h.restore().previews.mark_closed_pruned(&keep_server, id, &tabs, &same); }
     }
     if update_older {
         let entry_key = older_entry_key(&keep_server, id);
         let keep_srv = keep_server.as_str();
         host.storage_update_json(crate::GLOBAL, older_key, &mut |map| {
-            let to_remove: Vec<String> = {
-                let keep_bare = |sid: &str| -> bool {
-                    if sid == id { return false; }
-                    let mut owner: Option<&ServerKey> = None;
-                    for (ts, ti) in &tabs {
-                        if ti.as_str() != sid { continue; }
-                        match owner {
-                            None => owner = Some(ts),
-                            Some(prev) if prev.as_str() != ts.as_str() => return false,
-                            Some(_) => {}
+            if prune_global {
+                let to_remove: Vec<String> = {
+                    let keep_bare = |sid: &str| -> bool {
+                        if sid == id { return false; }
+                        let mut owner: Option<&ServerKey> = None;
+                        for (ts, ti) in &tabs {
+                            if ti.as_str() != sid { continue; }
+                            match owner {
+                                None => owner = Some(ts),
+                                Some(prev) if prev.as_str() != ts.as_str() => return false,
+                                Some(_) => {}
+                            }
                         }
-                    }
-                    owner.is_some_and(|srv| !map.contains_key(&older_entry_key(srv, sid)))
+                        owner.is_some_and(|srv| !map.contains_key(&older_entry_key(srv, sid)))
+                    };
+                    map.keys()
+                        .filter(|k| {
+                            if let Some((srv, sid)) = k.split_once('\n') {
+                                !(sid == id && srv == keep_srv)
+                                    && !tabs.iter().any(|(ts, ti)| ti.as_str() == sid && ts.as_str() == srv)
+                            } else {
+                                !keep_bare(k.as_str())
+                            }
+                        })
+                        .cloned()
+                        .collect()
                 };
-                map.keys()
-                    .filter(|k| {
-                        if let Some((srv, sid)) = k.split_once('\n') {
-                            !(sid == id && srv == keep_srv)
-                                && !tabs.iter().any(|(ts, ti)| ti.as_str() == sid && ts.as_str() == srv)
-                        } else {
-                            !keep_bare(k.as_str())
-                        }
-                    })
-                    .cloned()
-                    .collect()
-            };
-            for k in to_remove { map.remove(&k); }
+                for k in to_remove { map.remove(&k); }
+            }
             map.insert(entry_key.clone(), older.into());
         });
     }
