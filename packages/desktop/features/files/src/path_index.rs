@@ -329,6 +329,51 @@ impl FilesPane {
         had_pdfs
     }
 
+    /// Discards unbound catalog sets, orphaned reads, and pre-loaded evictable docs before a
+    /// session's first live bind while preserving pre-open UI intent (`tab_opened`, `md`
+    /// source mode, `pending_jump`, `link_opens`, `expanded_dirs`), `Loading` placeholders,
+    /// and plugin-owned `Workspace.OpenDocument` entries.
+    fn prune_unbound_for_live(&mut self, sid: &str) {
+        self.reads.forget_session(sid);
+        self.forget_video_auth_session(sid);
+        if let Some(prev) = self.find_fetches.remove(sid) {
+            prev.cancel();
+            crate::shrink_if_empty(&mut self.find_fetches);
+        }
+        let Some(ws) = self.sessions.get_mut(sid) else { return };
+        ws.known_files = PackedPaths::empty_arc();
+        ws.known_dirs = empty_path_set();
+        ws.listed_dirs.clear();
+        ws.search = crate::Search::Idle;
+        ws.clear_filtered_cache();
+        let stale: Vec<String> = ws
+            .docs
+            .iter()
+            .filter(|(p, d)| ws.is_evictable_owner(p) && !d.content().is_loading())
+            .map(|(p, _)| p.clone())
+            .collect();
+        for path in &stale {
+            if let Some(mut doc) = ws.docs.remove(path) {
+                doc.release_buffers_off_ui();
+            }
+            ws.remove_image(path);
+            ws.clear_derived_previews(path);
+            ws.code_paths.remove(path);
+            ws.evicted_previews.remove(path);
+            ws.evicted_docs.remove(path);
+            ws.doc_last_used.remove(path);
+            ws.videos.remove(path);
+            if let Some(bytes) = ws.pdfs.remove(path).and_then(|p| p.bytes) {
+                opencode_code_view::drop_off_ui(bytes);
+            }
+            crate::markdown::evict_doc(sid, path);
+        }
+        if !stale.is_empty() {
+            ws.docs_rev = ws.docs_rev.wrapping_add(1);
+        }
+        self.maybe_drop_image_cache();
+    }
+
     /// Drops expired `Weak` entries from `shared_dirs` once the last tab for a directory closes.
     pub(crate) fn prune_dead_shared_dirs(&mut self) {
         self.shared_dirs.retain(|_, w| w.strong_count() > 0);
@@ -351,13 +396,7 @@ impl FilesPane {
             drop(old_rc);
             self.clear_session_binding(sid, dir_changed);
         } else if matches!(&key.scope, DirScope::Live(base) if !base.is_empty()) {
-            // First live bind: drop any pre-existing unbound docs, previews, or pending reads so
-            // entries cached before binding can never survive into the newly bound server.
-            if self.sessions.contains_key(sid) {
-                self.clear_session_binding(sid, false);
-            } else {
-                self.reads.forget_session(sid);
-            }
+            self.prune_unbound_for_live(sid);
         }
         self.prune_dead_shared_dirs();
         let existing = self.shared_dirs.get(&key).and_then(std::rc::Weak::upgrade);
