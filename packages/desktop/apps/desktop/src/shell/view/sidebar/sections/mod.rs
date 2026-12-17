@@ -142,9 +142,8 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let place = |uid: &str, over: bool| look::Place { over, hidden: tab_hidden(uid) };
     // List options sit on the first header below the pins; with none, under a plain Sessions
     // header in the same look.
-    let options = opencode_feature_settings::new_navigation::options_available();
-    let options_at = options.then(|| laid.entries.iter().position(|e| matches!(e, Entry::Section(..)))).flatten();
-    let options_row = (options && options_at.is_none()).then(|| {
+    let options_at = laid.entries.iter().position(|e| matches!(e, Entry::Section(..)));
+    let options_row = options_at.is_none().then(|| {
         row()
             .key("sections-options")
             .w_full()

@@ -6,13 +6,6 @@ use serde_json::{Value, json};
 use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
 
-/// Whether this build shows the sidebar's options menu (local, dev and PR builds). Elsewhere the
-/// sidebar is always its plain list: pinned sessions, then the rest newest first.
-pub fn options_available() -> bool {
-    let channel = crate::build_channel();
-    matches!(channel, "local" | "dev") || channel.starts_with("pr-")
-}
-
 named_enum! {
     NavMode {
         Tabs => "tabs", "navigation.setting.mode.tabs",
@@ -138,14 +131,6 @@ impl Default for NavigationSettings {
 }
 
 impl NavigationSettings {
-    /// Rows are always compact for now; the project and server second line replaces the
-    /// Detailed and Custom layouts.
-    /// The plain sidebar: no grouping and no second line.
-    /// Builds without the options menu always use it, whatever an earlier build saved.
-    fn plain(self) -> Self {
-        Self { group_by: GroupBy::None, manual_group_by: ManualGroupBy::None, show_project: false, show_server: false, show_time: false, ..self }
-    }
-
     /// The Sidebar sorted by Recent: every session, with the List options.
     pub fn recent_list(&self) -> bool {
         self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Recent
@@ -227,7 +212,7 @@ impl NavigationSettings {
             .unwrap_or(d.row_actions);
         // Side tabs were Tabs at the side; they're now the Sidebar sorted by Manual.
         let side_tabs = v["mode"].as_str() == Some("tabs") && v["tabPosition"].as_str() == Some("side");
-        let parsed = Self {
+        Self {
             mode: if side_tabs { NavMode::Sessions } else { NavMode::parse(v["mode"].as_str()) },
             sidebar_sort: if side_tabs { SidebarSort::Manual } else { SidebarSort::parse(v["sidebarSort"].as_str()) },
             group_by: GroupBy::parse(v["groupBy"].as_str()),
@@ -241,7 +226,6 @@ impl NavigationSettings {
             subagents: false,
             archived: false,
             running_at_bottom: false,
-        };
-        if options_available() { parsed } else { parsed.plain() }
+        }
     }
 }

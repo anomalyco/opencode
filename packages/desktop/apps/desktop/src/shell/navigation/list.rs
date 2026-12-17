@@ -231,7 +231,6 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(search.on_press(App::open_session_search))
         .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)));
 
-    let options = opencode_feature_settings::new_navigation::options_available();
     let shelf_idx = settings.running_tray().then_some(list_view.shelf_idx).flatten();
     let (lines, version) = if settings.running_tray() {
         (&list_view.lines_shelf.0, list_view.lines_shelf.1)
@@ -256,11 +255,8 @@ pub fn view(s: &App, p: &Pal) -> El {
         let (built_input, built_view, built_lines) = (Rc::clone(&input), Rc::clone(&list_view), Rc::clone(lines));
         // List options sit on the list's first automatic heading; pinned sessions and a person's
         // own sections above it have none.
-        let options_hdr = options
-            .then(|| {
-                lines.iter().position(|l| matches!(l, NavLine::Header { sec } if list_view.sections[*sec as usize].kind != SectionKind::User))
-            })
-            .flatten();
+        let options_hdr =
+            lines.iter().position(|l| matches!(l, NavLine::Header { sec } if list_view.sections[*sec as usize].kind != SectionKind::User));
         let built_actions: Rc<[RowAction]> = settings.row_actions.as_slice().into();
         let pal = *p;
         let mut list = col()
