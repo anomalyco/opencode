@@ -172,8 +172,8 @@ Solid's universal renderer into plain nodes, which each view reads into a contra
 - **Not mapped**, each reported once a plugin in the client's log, by the plugin's name (`plugin <id>: <id>: <feature>
   is not supported by opencode-native yet`), and doing nothing (a list answers empty). The report is no toast: a toast
   covered the plugin's own surface until it timed out, which TS never shows and a checkpoint saw or not by the machine's speed. Not mapped: `data.project.permission`, the location's `mcp.resource` list, `renderer` members other than
-  `requestRender`, `width`, `height` and `keyInput` (a method of OpenTUI's `CliRenderer` does nothing, an emitter's
-  returns the renderer and an async one a resolved promise),
+  `requestRender`, `width`, `height`, `keyInput`, the emitter methods, `root`, `currentFocusedEditor`,
+  `currentFocusedRenderable`, `useMouse`, `copyToClipboardOSC52`, `clearClipboardOSC52` and `isOsc52Supported`,
   `usePaste`, `onFocus`, `onBlur`, `useSelectionHandler`, `onAnimationTick`, `useTimeline`, `alignSelf`,
   `flexBasis`, and a box's `flexDirection` of `row-reverse` or `column-reverse` (it draws as `row` or `column`),
   `justifyContent` of `space-evenly` (as `flex-start`) and `alignItems` of `baseline` (as `stretch`). `minWidth` and `maxWidth` are the layout's `min_width` and `max_width`. `ui.panel.open`, `ui.tabs.*` and `ui.model.variant.set` answer whether they did, as in TS.
@@ -194,13 +194,19 @@ Solid's universal renderer into plain nodes, which each view reads into a contra
   not followed (opencode-sesh's menu draws over its sidebar section). Drawing over the whole screen from another slot
   would need the contract to let a mount place a node outside its room. The TS TUI's own `<spinner>` is the contract's spinner, in the host's frames,
   pace and color; its `frames`, `interval`, `color`, `backgroundColor` and `autoplay` are reported (CT-14).
-  `renderer.root` takes nothing, and `renderer.currentFocusedEditor` and `currentFocusedRenderable` are undefined,
-  each reported as it is read, so a plugin that checks they exist starts (CT-17: opencode-dollar-skills). What such a
-  plugin then does with the composer's editor (opencode-vim-navigation's modal editing, dollar-skills' completion)
-  would need the composer as a renderable a plugin edits, where the contract has only `ComposerEdit`. The root's
-  `findDescendantById` finds nothing, as it holds none of the host's renderables, so a plugin that finds a message's
-  renderable to place its own beside it starts and draws nothing there (CT-40: recap's card after the message it
-  summarizes); that would need a mount the contract anchors in the transcript.
+  `renderer.root` is an emitter with the root renderable's tree methods (`add`, `remove`, `insertBefore`,
+  `getChildren`, `findDescendantById`, `requestRender`), emitting `layout-changed` when a mount's room or a measured
+  node's size changes, and the renderer is an emitter emitting `resize` with the terminal size and
+  `focused_editor`/`focused_renderable` as a plugin field gains or loses focus. `currentFocusedEditor` and
+  `currentFocusedRenderable` are the focused field (an `<input>` or `<textarea>`, with `plainText`, `clear`,
+  `setText`, `insertText` and `gotoBufferEnd`) or nothing; a plugin field is not the host's composer, whose editing
+  remains the contract's `ComposerEdit` (F16-plugin-composer-edits). `useMouse` is a boolean (default true; setting it
+  is kept in the layer and does not reach the host), and `copyToClipboardOSC52`/`clearClipboardOSC52` send the
+  host's copy request and answer true (`isOsc52Supported` is true). The root's `findDescendantById` finds nothing, as
+  it holds none of the host's renderables, so a plugin that finds a message's renderable to place its own beside it
+  starts and draws nothing there (CT-40: recap's card after the message it summarizes); that would need a mount the
+  contract anchors in the transcript. Other `renderer` members are reported once and do nothing (a method of
+  OpenTUI's `CliRenderer` does nothing, an async one a resolved promise).
 - **Code-block renderers** (contract 2.x, addition 3, step D): `markdown.registerCodeBlockRenderer(language, render)`
   is a fence claim of the host's, registered by the filetype the language resolves to (OpenTUI's own maps and
   `infoStringToFiletype`); a second registration of a filetype by the plugin throws, as in TS, and across plugins the
