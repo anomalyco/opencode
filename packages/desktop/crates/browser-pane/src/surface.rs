@@ -531,6 +531,8 @@ impl BrowserHost {
             return el().key(key_str);
         };
         let drawn_rect = self.bind_surface_drawn_rect(tab_id, scale, z);
+        let host_key = self.ime_host_key();
+        let probe = read.is_none().then(|| self.shared_probe.clone());
         let focus_key: Arc<str> = Arc::from(key_str.as_str());
         let unmount_key = Arc::clone(&focus_key);
         let ime_child = (self.is_surface_ime_focused(&key_str, tab_id)
@@ -574,12 +576,17 @@ impl BrowserHost {
                 if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5 {
                     let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
                     if width_pt.is_finite() && height_pt.is_finite() && sc.is_finite() {
-                        let same = read.is_some_and(|r| {
-                            let host = r(s);
-                            host.tab(tab_id).is_none_or(|t| {
-                                ime::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc)
-                            })
-                        });
+                        let same = match read {
+                            Some(r) => {
+                                let host = r(s);
+                                host.tab(tab_id).is_none_or(|t| {
+                                    ime::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc)
+                                })
+                            }
+                            None => probe.as_ref().is_some_and(|p| {
+                                ime::last_synced_viewport_matches(host_key, p, tab_id, ((x, y), z), width_pt, height_pt, sc)
+                            }),
+                        };
                         if !same {
                             access(s).sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
                         }
@@ -670,6 +677,7 @@ impl BrowserHost {
         if self.apply_tab_viewport(tab_id, None, width_pt, height_pt, sc) {
             self.send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: sc });
         }
+        self.record_synced_viewport(tab_id);
     }
 
     fn send_mouse_move(&self, tab_id: u64, x: f32, y: f32, mods: u8, leave: bool) {

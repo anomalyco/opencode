@@ -42,6 +42,19 @@ struct HostImeState {
     drawn_wake: Option<(usize, Arc<rune::live::Wake>)>,
     /// Last quiet drawn surface rect `[x, y, w, h]` paired with `(scale, view_zoom, sub)` per tab.
     drawn_rects: HashMap<u64, (rune::Live<[f32; 4]>, f32, f32, Option<Arc<rune::live::Subscription>>)>,
+    /// Last synced viewport snapshot per tab so `surface_el` (`read: None`) skips redundant `access(s)`.
+    synced_viewports: HashMap<u64, SyncedViewport>,
+}
+
+#[derive(Clone, Copy)]
+struct SyncedViewport {
+    origin: (f32, f32),
+    view_zoom: f32,
+    viewport_pt: (f32, f32),
+    scale: f32,
+    sent_resize: Option<(f32, f32, f32)>,
+    status_seq: u64,
+    renderer_epoch: u64,
 }
 
 #[inline]
@@ -72,6 +85,26 @@ fn ensure_drawn_wake(st: &mut HostImeState, waker: &rune::Waker) {
 }
 
 #[inline]
+fn viewport_fields_match(
+    connected: bool,
+    cur: (((f32, f32), f32), (f32, f32), f32, Option<(f32, f32, f32)>),
+    origin_zoom: ((f32, f32), f32),
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+) -> bool {
+    let (((cx, cy), cz), (cvw, cvh), csc, sent_resize) = cur;
+    let ((x, y), z) = origin_zoom;
+    let origin_same = cx.to_bits() == x.to_bits() && cy.to_bits() == y.to_bits() && cz.to_bits() == z.to_bits();
+    let vp_same = cvw.to_bits() == width_pt.to_bits() && cvh.to_bits() == height_pt.to_bits() && csc.to_bits() == sc.to_bits();
+    let needs_resize = connected
+        && sent_resize.is_none_or(|(pw, ph, ps)| {
+            (pw - width_pt).abs() > 0.5 || (ph - height_pt).abs() > 0.5 || (ps - sc).abs() > 0.01
+        });
+    origin_same && vp_same && !needs_resize
+}
+
+#[inline]
 pub(super) fn tab_viewport_matches(
     host: &BrowserHost,
     t: &BrowserTab,
@@ -80,20 +113,31 @@ pub(super) fn tab_viewport_matches(
     height_pt: f32,
     sc: f32,
 ) -> bool {
-    let ((x, y), z) = origin_zoom;
-    let origin_same = t.surface_origin.0.to_bits() == x.to_bits()
-        && t.surface_origin.1.to_bits() == y.to_bits()
-        && t.view_zoom.to_bits() == z.to_bits();
-    let vp_same = t.viewport_pt.0.to_bits() == width_pt.to_bits()
-        && t.viewport_pt.1.to_bits() == height_pt.to_bits()
-        && t.scale.to_bits() == sc.to_bits();
-    let needs_resize = host.is_connected()
-        && t.sent_resize.is_none_or(|(pw, ph, ps)| {
-            (pw - width_pt).abs() > 0.5
-                || (ph - height_pt).abs() > 0.5
-                || (ps - sc).abs() > 0.01
-        });
-    origin_same && vp_same && !needs_resize
+    let cur = ((t.surface_origin, t.view_zoom), t.viewport_pt, t.scale, t.sent_resize);
+    viewport_fields_match(host.is_connected(), cur, origin_zoom, width_pt, height_pt, sc)
+}
+
+pub(super) fn last_synced_viewport_matches(
+    host_key: usize,
+    probe: &crate::machine::EngineProbe,
+    tab_id: u64,
+    origin_zoom: ((f32, f32), f32),
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+) -> bool {
+    let snap = probe.load();
+    let epoch = probe.renderer_epoch();
+    with_host_ime(host_key, |st| {
+        let Some(sv) = st.and_then(|s| s.synced_viewports.get(&tab_id)) else {
+            return false;
+        };
+        if sv.status_seq != snap.status_seq || sv.renderer_epoch != epoch {
+            return false;
+        }
+        let cur = ((sv.origin, sv.view_zoom), sv.viewport_pt, sv.scale, sv.sent_resize);
+        viewport_fields_match(snap.connected, cur, origin_zoom, width_pt, height_pt, sc)
+    })
 }
 
 thread_local! {
@@ -121,7 +165,7 @@ fn with_host_ime_mut<R>(host_key: usize, f: impl FnOnce(&mut HostImeState) -> R)
 
 impl BrowserHost {
     #[inline]
-    fn ime_host_key(&self) -> usize {
+    pub(super) fn ime_host_key(&self) -> usize {
         Arc::as_ptr(&self.shared).addr()
     }
 
@@ -144,9 +188,30 @@ impl BrowserHost {
             }
             alive
         });
+        st.synced_viewports.retain(|&id, _| self.tab_alive_for_ime(id));
         if st.drawn_rects.is_empty() {
             st.drawn_wake = None;
         }
+    }
+
+    fn snapshot_synced_viewport(&self, tab_id: u64) -> Option<SyncedViewport> {
+        let t = self.tab(tab_id)?;
+        Some(SyncedViewport {
+            origin: t.surface_origin,
+            view_zoom: t.view_zoom,
+            viewport_pt: t.viewport_pt,
+            scale: t.scale,
+            sent_resize: t.sent_resize,
+            status_seq: self.shared_probe.status_seq(),
+            renderer_epoch: self.shared_probe.renderer_epoch(),
+        })
+    }
+
+    pub(super) fn record_synced_viewport(&self, tab_id: u64) {
+        let Some(sv) = self.snapshot_synced_viewport(tab_id) else { return };
+        with_host_ime_mut(self.ime_host_key(), |st| {
+            st.synced_viewports.insert(tab_id, sv);
+        });
     }
 
     fn drawn_wake_needs_sync(&self, st: &HostImeState) -> bool {
@@ -172,6 +237,9 @@ impl BrowserHost {
                     live
                 }
             };
+            if let Some(sv) = self.snapshot_synced_viewport(tab_id) {
+                st.synced_viewports.insert(tab_id, sv);
+            }
             if let Some(waker) = &self.waker {
                 ensure_drawn_wake(st, waker);
             }
@@ -217,6 +285,7 @@ impl BrowserHost {
                 self.send(HostMsg::Emulate { tab_id, device: Some(device), scale });
             }
         }
+        self.record_synced_viewport(tab_id);
     }
 
     /// Whether any visible tab's latest quiet `drawn_rect_into` bounds differ from its synced
@@ -449,6 +518,7 @@ impl BrowserHost {
             if let Some((_, _, _, Some(sub))) = st.drawn_rects.remove(&tab_id) {
                 sub.active.store(false, Ordering::Release);
             }
+            st.synced_viewports.remove(&tab_id);
             if st.drawn_rects.is_empty() {
                 st.drawn_wake = None;
             }
@@ -462,6 +532,7 @@ impl BrowserHost {
         with_host_ime_mut(self.ime_host_key(), |st| {
             st.rects.clear();
             st.composing.clear();
+            st.synced_viewports.clear();
         });
     }
 
