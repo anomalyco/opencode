@@ -197,7 +197,7 @@ panel.title = function (env, view, sid, key) {
         minW: 0,
     });
     if (sources.length <= 1) {
-        return ui.row({ key: `${key}-static`, h: 24, pl: 8, pr: 4, align: "center" }, [label]);
+        return ui.row({ key: `${key}-static`, h: 24, pl: 8, pr: 4, align: "center", shrink: true, minW: 0 }, [label]);
     }
     const chevron = ui.icon("select-chevron", { size: 16, color: "icon-weak" });
     return ui.row(
@@ -506,8 +506,9 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
 }
 
 // The toolbar: with the sidebar shut its title, totals and the file's place; the file arrows;
-// then Open in, the line folding and the layout, 12 apart.
-function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, compact) {
+// then Open in, the line folding and the layout, 12 apart. When both groups cannot fit on one
+// line it stacks the controls into two rows rather than shrinking the metadata under the arrows.
+function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, compact, stacked) {
     const index = active != null ? order.indexOf(active) : -1;
     const expandMode = env.expand.Get().expandMode;
     const diffStyle = env.style.Get().diffStyle;
@@ -520,7 +521,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
     }
     return view.Memo(
         "review-toolbar-slot",
-        `${sid}:${active || ""}:${order.length}:${index}:${treeVer}:${String(opened)}:${side}:${String(compact)}:${expandMode}:${diffStyle}:${shutMeta}:${look}`,
+        `${sid}:${active || ""}:${order.length}:${index}:${treeVer}:${String(opened)}:${side}:${String(compact)}:${String(stacked)}:${expandMode}:${diffStyle}:${shutMeta}:${look}`,
         () => {
             const start = [];
             if (!opened) {
@@ -541,7 +542,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                 }
                 start.push(
                     ui.row(
-                        { key: "review-collapsed-meta", gap: compact ? 4 : 8, pr: compact ? 4 : 8, align: "center", shrink: true, minW: 0 },
+                        { key: "review-collapsed-meta", gap: compact ? 4 : 8, pr: compact ? 4 : 8, align: "center", shrink: true, minW: 0, clip: true },
                         meta
                     )
                 );
@@ -630,27 +631,45 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             );
             // 48 tall with its rule inside (`session-review-v2-toolbar`: `h-12`, border-box). Shut, it
             // leaves the toggle 46: at its start, or at its end with the sidebar on the end edge.
+            // Narrow panels stack the metadata/arrows row over the segment row (`69`: 34 + 34 + 1).
             const shutEnd = !opened && side === "end";
-            return ui.col({ w: "full", h: 48 }, [
-                ui.row(
-                    {
-                        key: "review-toolbar",
-                        w: "full",
-                        grow: 1,
-                        minH: 0,
-                        pl: opened || shutEnd ? 8 : 46,
-                        pr: shutEnd ? 46 : (compact ? 8 : 12),
-                        gap: compact ? 4 : 8,
-                        align: "center",
-                        fill: "bg-base",
-                        clip: true,
-                    },
-                    [
-                        ui.row({ key: "review-toolbar-start", align: "center", shrink: true, minW: 0 }, start),
-                        ui.spacer(),
-                        ui.row({ key: "review-toolbar-segments", gap: compact ? 6 : 12, align: "center" }, segments),
-                    ]
-                ),
+            const startRow = ui.row(
+                { key: "review-toolbar-start", align: "center", grow: stacked ? 1 : undefined, shrink: true, minW: 0, clip: true },
+                start
+            );
+            const segmentsRow = ui.row(
+                stacked
+                    ? {
+                          key: "review-toolbar-segments",
+                          w: "full",
+                          h: 34,
+                          pl: 8,
+                          pr: compact ? 8 : 12,
+                          gap: compact ? 6 : 12,
+                          align: "center",
+                          justify: "end",
+                          fill: "bg-base",
+                          clip: true,
+                      }
+                    : { key: "review-toolbar-segments", gap: compact ? 6 : 12, align: "center" },
+                segments
+            );
+            const mainRow = {
+                key: "review-toolbar",
+                w: "full",
+                ...(stacked ? { h: 34 } : { grow: 1, minH: 0 }),
+                pl: opened || shutEnd ? 8 : 46,
+                pr: shutEnd ? 46 : (compact ? 8 : 12),
+                gap: compact ? 4 : 8,
+                align: "center",
+                fill: "bg-base",
+                clip: true,
+            };
+            return ui.col({ w: "full", h: stacked ? 69 : 48 }, [
+                stacked
+                    ? ui.row(mainRow, [startRow])
+                    : ui.row(mainRow, [startRow, ui.spacer(), segmentsRow]),
+                ...(stacked ? [segmentsRow] : []),
                 ui.divider({ color: "border-base" }),
             ]);
         }
@@ -667,10 +686,14 @@ panel.wide = function (env, view, props) {
     const active = doc.Active();
     const bar = env.Layout.PanelSidebar();
     const compact = props.width > 0 && props.width < 420;
+    // The main pane's own width: with the tree open in a wide panel it is what remains beside it.
+    const mainWidth = props.width > 0 ? (bar.opened ? Math.max(0, props.width - bar.width) : props.width) : 0;
+    const mainCompact = mainWidth > 0 && mainWidth < 420;
+    const stacked = mainWidth > 0 && (bar.opened ? mainWidth < 340 : mainWidth < 600);
     const main = [];
     const hasRows = doc.Totals().files > 0;
     if (hasRows || !bar.opened) {
-        main.push(toolbar(env, view, sid, doc, order, active, bar.opened, cur.treeVersion, bar.side, compact));
+        main.push(toolbar(env, view, sid, doc, order, active, bar.opened, cur.treeVersion, bar.side, mainCompact, stacked));
     }
     if (status === "loading" && order.length === 0) {
         main.push(loading(env));
