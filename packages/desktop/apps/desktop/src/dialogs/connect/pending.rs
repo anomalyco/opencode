@@ -118,12 +118,9 @@ impl ActionContext {
                 if !crate::servers::runtime::same_peer_key(&self.server, &cur_server) {
                     return false;
                 }
-                if from_settings {
-                    self.settings_open
-                } else {
-                    ConnectHost::agent_directory(s).filter(|d| !d.is_empty()) == self.agent_dir
-                        && ConnectHost::active_directory(s) == self.active_dir
-                }
+                from_settings
+                    || (ConnectHost::agent_directory(s).filter(|d| !d.is_empty()) == self.agent_dir
+                        && ConnectHost::active_directory(s) == self.active_dir)
             }
             SplitOverlay::Mcp | SplitOverlay::McpSignIn => {
                 let cur_server = McpHost::active_server(s);

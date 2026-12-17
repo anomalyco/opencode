@@ -27,10 +27,19 @@ pub(super) fn record_failed(scan_gen: u64, stale: bool) {
 /// Starts loading (or retries after failure) the `connect` chunk so the pure-Rust `rqrr` QR
 /// decoder fallback becomes ready when the browser lacks native `BarcodeDetector` support.
 pub(crate) fn request_qr_decoder(s: &mut App, scan_gen: u64, tx: &mut Tx) {
-    if split::ready_or_loaded(s).is_some() {
+    if scan_gen == 0 || split::ready_or_loaded(s).is_some() {
         return;
     }
-    s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT).qr_scan_gen = Some(scan_gen);
+    if scan_gen <= QR_FAILED_GEN.load(Ordering::Acquire) {
+        return;
+    }
+    {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
+        if st.qr_scan_gen.is_some_and(|cur| scan_gen <= cur) {
+            return;
+        }
+        st.qr_scan_gen = Some(scan_gen);
+    }
     split::start_or_enqueue(s, None, Some(tx));
 }
 

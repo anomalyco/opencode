@@ -15,7 +15,14 @@ pub(crate) use self::camera::decode_qr_rgba_impl;
 pub use self::view::view;
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+static NEXT_SCAN_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+
+fn next_scan_attempt() -> u64 {
+    NEXT_SCAN_ATTEMPT.fetch_add(1, Ordering::Relaxed)
+}
 
 use opencode_i18n::t;
 use rune::{SecretInput, TextEdit, Tx};
@@ -163,7 +170,7 @@ impl ScreenSession {
                     && matches!(open.state.status, Status::Editing { .. })
                     && open.camera == CameraState::Available
                 {
-                    open.scan_attempt = open.scan_attempt.wrapping_add(1).max(1);
+                    open.scan_attempt = next_scan_attempt();
                     open.mode = Mode::Scanning(ScanState::Starting);
                     vec![ScreenEffect::StartScanner { attempt: open.scan_attempt }]
                 } else {
@@ -173,7 +180,7 @@ impl ScreenSession {
             (Self::Open(open), ScreenEvent::ScanRetried) => {
                 if matches!(open.mode, Mode::Scanning(ScanState::Active { error: Some(ScanError::Decode { .. } | ScanError::Camera) })) {
                     let prev = open.scan_attempt;
-                    open.scan_attempt = open.scan_attempt.wrapping_add(1).max(1);
+                    open.scan_attempt = next_scan_attempt();
                     open.mode = Mode::Scanning(ScanState::Starting);
                     vec![ScreenEffect::StopScanner { attempt: prev }, ScreenEffect::StartScanner { attempt: open.scan_attempt }]
                 } else {
@@ -185,7 +192,7 @@ impl ScreenSession {
                     return Vec::new();
                 }
                 let scan = open.scan_attempt;
-                open.scan_attempt = open.scan_attempt.wrapping_add(1).max(1);
+                open.scan_attempt = next_scan_attempt();
                 open.mode = Mode::Form;
                 open.camera_attempt = open.camera_attempt.wrapping_add(1);
                 let attempt = open.camera_attempt;
@@ -541,7 +548,15 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
                 move || {
                     #[cfg(target_arch = "wasm32")]
                     d_sw(Box::new(move |s: &mut App, tx: &mut Tx| {
-                        crate::connect::request_qr_decoder(s, attempt, tx);
+                        let active = s
+                            .kernel
+                            .slots
+                            .try_untracked(&CONNECT_SCREEN)
+                            .and_then(|c| c.session.open_ref())
+                            .is_some_and(|o| o.scan_attempt == attempt && matches!(o.mode, Mode::Scanning(_)));
+                        if active {
+                            crate::connect::request_qr_decoder(s, attempt, tx);
+                        }
                     }) as Apply);
                     #[cfg(not(target_arch = "wasm32"))]
                     let _ = &d_sw;
