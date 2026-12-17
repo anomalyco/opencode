@@ -112,6 +112,17 @@ impl TabScope {
                     server_key,
                     caller_opt.as_deref(),
                 ),
+                // Built-in browser MCP handlers drop `state.active` on first `await` while
+                // retaining `state.in_flight`; check in-flight callers (failing closed on `None`)
+                // instead of the active parent session. Suppressed parent MCP calls are already
+                // rejected at `rune_mcp.rs:328` before `mcp_call`.
+                None if self.is_builtin_browser => self.in_flight.iter().any(|e| {
+                    crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
+                        app,
+                        server_key,
+                        e.caller.as_deref(),
+                    )
+                }),
                 None => {
                     crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
                         app,
