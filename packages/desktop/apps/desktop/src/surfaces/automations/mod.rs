@@ -11,7 +11,6 @@ mod fold;
 pub mod format;
 mod list;
 mod parts;
-pub mod pill;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod samples;
 pub mod source;
@@ -23,7 +22,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::servers::ServerKey;
 use rune::{Icon, TextEdit, Tx};
 
@@ -122,6 +121,23 @@ pub fn open(s: &mut App, tx: &mut Tx) {
     }
     *s.route = Route::Automations;
     tx.instant();
+}
+
+/// Opens /automations on automation `id` (Session details' Automations list), the active
+/// server's first; an empty `id` opens the page as it was.
+pub fn open_by_id(s: &mut App, id: &str, tx: &mut Tx) {
+    if !id.is_empty() {
+        let active = crate::servers::runtime::active(s).clone();
+        let state = s.kernel.slots.get(&AUTOMATIONS);
+        let has = |srv: &ServerState| srv.rows.iter().any(|r| r.id == id);
+        let server = if state.servers.get(&active).is_some_and(has) {
+            active
+        } else {
+            state.servers.iter().find(|(_, srv)| has(srv)).map_or(active, |(k, _)| k.clone())
+        };
+        s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(source::entry_key(&server, id));
+    }
+    open(s, tx);
 }
 
 /// Opens the session referenced by an automation (model.ts:openSession).
@@ -239,45 +255,6 @@ impl Feature<App> for AutomationsFeature {
                 })
                 .with_dismiss(|s, tx| { cancel_delete(s, tx); }),
         );
-        builder.register_overlay(
-            OverlayRegistration::<App>::new(pill::OVERLAY_ID)
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    if let Route::Session { id, .. } = &*s.route
-                        && let Some(panel) = pill::panel(s, p, id)
-                    {
-                        let dismiss = rune::el()
-                            .key("automation-pill-dismiss")
-                            .absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .transition(rune::Transition::none())
-                            .on_background_press(|s: &mut App, tx: &mut Tx| {
-                                tx.instant();
-                                pill::close(s);
-                            });
-                        vec![dismiss, panel]
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .above("overlay.subagents"),
-        );
-        builder.register_escape_layer(
-            EscapeLayer::<App>::new(
-                "escape.automations_pill",
-                crate::overlays::escape_band::PAGE_POPOVER,
-                pill::shown,
-                |s, _, tx| {
-                    tx.instant();
-                    pill::close(s);
-                },
-            )
-            .after("escape.activity"),
-        );
-        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| {
-            let changed = source::poll(s, now, tx);
-            pill::sync(s) || changed
-        });
+        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| source::poll(s, now, tx));
     }
 }

@@ -27,8 +27,6 @@
   "rune.automations.outcome.skipped": "Ignorada",
   "rune.automations.output.prompted": "Enviou um prompt para {{session}}",
   "rune.automations.output.subagent": "Iniciou o subagente {{session}}",
-  "rune.automations.pill.one": "{{count}} automação",
-  "rune.automations.pill.other": "{{count}} automações",
   "rune.automations.trigger.monthly": "Dia {{day}} de cada mês às {{time}}",
   "rune.branch.choose": "Escolher branch",
   "rune.branch.loadFailed": "Não foi possível carregar os branches",
