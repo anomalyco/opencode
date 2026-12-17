@@ -68,6 +68,7 @@ import { SessionCompaction } from "../session/compaction.js"
 import { SessionInstructions } from "../session/instructions.js"
 import { SessionSearch } from "../session/search.js"
 import { SessionSearchBuild } from "../session/search-build.js"
+import { SessionRunnerModel } from "../session/runner/model.js"
 import { SessionStore } from "../session/store.js"
 import { SubagentJob } from "../session/subagent-job.js"
 import { SharedCache } from "../shared-cache.js"
@@ -197,6 +198,7 @@ const nodes = [
   SessionInstructions.node,
   SessionSearch.node,
   SessionSearchBuild.node,
+  SessionRunnerModel.node,
   SessionStore.node,
   SubagentJob.node,
   SharedCache.node,
