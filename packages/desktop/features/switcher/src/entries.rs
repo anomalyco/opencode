@@ -9,7 +9,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
 use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
-use rune::{Chord, Key, KeyEvent};
+use rune::{Chord, Key, KeyEvent, Tx};
 
 use crate::{PaletteCommand, SwitcherHost, SwitcherMode, project_or_dir, quick_open, search_index, servers, session_index, shown};
 
@@ -266,18 +266,22 @@ pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
     indexed.into_iter().map(|(_, e)| e).collect()
 }
 
-/// `searchListMove`: arrows step and wrap, ⌘ or ⌥ with them jump sections, Home and End go to
-/// the ends. Shift and Ctrl leave the key to the field.
-pub fn move_for(ev: &KeyEvent) -> Option<Move> {
-    if ev.mods.shift || ev.mods.ctrl {
+/// `searchListMove`: arrows (and macOS Ctrl+N/P via `nav_step_tx`) step and wrap, ⌘ or ⌥ with
+/// arrows jump sections, Home and End go to the ends. Other Shift and Ctrl keys stay with the field.
+pub fn move_for(ev: &KeyEvent, tx: &Tx) -> Option<Move> {
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        return Some(if step > 0 { Move::Next } else { Move::Previous });
+    }
+    let mac = tx.key_platform() == rune::KeyPlatform::Mac;
+    if ev.mods.shift || ev.mods.ctrl || (ev.mods.logo && !(mac && ev.mods.cmd)) {
         return None;
     }
-    let section = ev.mods.cmd || ev.mods.alt;
+    let section = ev.mods.alt || (mac && ev.mods.cmd);
     match ev.key {
-        Key::Down => Some(if section { Move::NextSection } else { Move::Next }),
-        Key::Up => Some(if section { Move::PreviousSection } else { Move::Previous }),
-        Key::Home if !section => Some(Move::First),
-        Key::End if !section => Some(Move::Last),
+        Key::Down if section => Some(Move::NextSection),
+        Key::Up if section => Some(Move::PreviousSection),
+        Key::Home if ev.mods == Default::default() => Some(Move::First),
+        Key::End if ev.mods == Default::default() => Some(Move::Last),
         _ => None,
     }
 }

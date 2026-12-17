@@ -125,49 +125,82 @@ pub(super) struct RowBindings {
     words: Live<f32>,
     full: Live<f32>,
     actions: Live<f32>,
-    curve: Anim,
+    first: Anim,
+    second: Anim,
     pub(super) flight: FlightOwner,
 }
 
 impl RowBindings {
     #[inline]
     pub(super) fn words(&self) -> rune::live::Binding<f32> {
-        self.words.smooth_with(self.curve).rest_with(self.curve)
+        self.words.smooth_with(self.first).rest_with(self.second)
     }
 
     #[inline]
     pub(super) fn full(&self) -> rune::live::Binding<f32> {
-        self.full.smooth_with(self.curve).rest_with(self.curve)
+        self.full.smooth_with(self.second).rest_with(self.first)
     }
 
     #[inline]
     pub(super) fn actions(&self) -> rune::live::Binding<f32> {
-        self.actions.smooth_with(self.curve).rest_with(self.curve)
+        self.actions.smooth_with(self.second).rest_with(self.first)
     }
 }
 
 type SessionRevealMap = HashMap<String, Rc<RefCell<RowRevealEntry>>>;
 
+struct Dismissal {
+    session: String,
+    revision: u64,
+    remaining: Vec<String>,
+}
+
 /// Per-window, per-server persistent row reveal channels keyed by `(session, row_key)`.
 #[derive(Clone, Default)]
-pub struct RowReveals(Rc<RefCell<HashMap<String, SessionRevealMap>>>);
+pub struct RowReveals {
+    sessions: Rc<RefCell<HashMap<String, SessionRevealMap>>>,
+    dismissal: Rc<RefCell<Option<Dismissal>>>,
+}
 
 impl std::fmt::Debug for RowReveals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let sessions = self.0.try_borrow().map_or(0, |m| m.len());
+        let sessions = self.sessions.try_borrow().map_or(0, |m| m.len());
         f.debug_struct("RowReveals").field("sessions", &sessions).finish()
     }
 }
 
 impl RowReveals {
+    // Paint can follow several layout/hover passes. Match without consuming
+    // the exit. A later inbox revision (even another empty tray) can't reuse
+    // it; the row IDs also catch optimistic changes before the next receipt.
+    pub(in crate::queue) fn dismiss(&self, session: &str, revision: u64, rows: Vec<QueueRow>) {
+        let remaining = rows.into_iter().map(|r| r.id).collect();
+        *self.dismissal.borrow_mut() = Some(Dismissal { session: session.to_owned(), revision, remaining });
+    }
+
+    pub(super) fn closing(&self, session: &str, revision: Option<u64>, rows: &[QueueRow]) -> bool {
+        let mut last = self.dismissal.borrow_mut();
+        let Some(d) = last.as_ref() else { return false };
+        if d.session == session && Some(d.revision) == revision && d.remaining.iter().eq(rows.iter().map(|r| &r.id)) {
+            return true;
+        }
+        *last = None;
+        false
+    }
+
     /// True when no session currently holds row reveal channels.
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.sessions.borrow().is_empty() && self.dismissal.borrow().is_none()
     }
 
     /// Drops every row reveal channel stored for `session`.
     pub fn forget_session(&self, session: &str) {
-        let mut map = self.0.borrow_mut();
+        self.dismissal.borrow_mut().take_if(|d| d.session == session);
+        self.forget_rows(session);
+    }
+
+    fn forget_rows(&self, session: &str) {
+        let mut map = self.sessions.borrow_mut();
         if map.remove(session).is_some() {
             Self::trim_outer(&mut map);
         }
@@ -175,7 +208,8 @@ impl RowReveals {
 
     /// Retains only sessions satisfying `keep`.
     pub fn retain_sessions(&self, mut keep: impl FnMut(&str) -> bool) {
-        let mut map = self.0.borrow_mut();
+        self.dismissal.borrow_mut().take_if(|d| !keep(&d.session));
+        let mut map = self.sessions.borrow_mut();
         if map.is_empty() {
             return;
         }
@@ -195,10 +229,10 @@ impl RowReveals {
 
     pub(in crate::queue) fn retain_session_rows(&self, session: &str, rows: &[QueueRow], ops: Option<&Queue>) {
         if rows.is_empty() {
-            self.forget_session(session);
+            self.forget_rows(session);
             return;
         }
-        let mut map = self.0.borrow_mut();
+        let mut map = self.sessions.borrow_mut();
         let mut drop_session = false;
         if let Some(by_row) = map.get_mut(session) {
             let keep: Vec<String> = rows.iter().map(|r| row_key(ops, r)).collect();
@@ -215,26 +249,6 @@ impl RowReveals {
         }
     }
 
-    pub(in crate::queue) fn row_shows_words(&self, session: &str, row_key: &str, parked: bool, lifted: bool) -> bool {
-        if let Some(entry) = self.0.borrow().get(session).and_then(|m| m.get(row_key)) {
-            let e = entry.borrow();
-            match e.flight {
-                FlightOwner::Words => return true,
-                FlightOwner::Full => return false,
-                FlightOwner::None => {}
-            }
-            if parked || opencode_ui::style::hover_none() {
-                return true;
-            }
-            if lifted {
-                return false;
-            }
-            return e.hovered || e.focused;
-        }
-        let _ = lifted;
-        parked || opencode_ui::style::hover_none()
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve(
         &self,
@@ -247,13 +261,21 @@ impl RowReveals {
         reduced_motion: bool,
         edit_gen: u64,
     ) -> (Rc<RefCell<RowRevealEntry>>, RowBindings) {
-        let curve = if reduced_motion {
-            Anim::INSTANT
+        // A long full-width line occupies the buttons' space. Make room
+        // first, then reveal the actions. On departure reverse that order.
+        let (first, second) = if reduced_motion {
+            (Anim::INSTANT, Anim::INSTANT)
         } else {
-            Anim::from(Curve::tween(CHROME_FADE_SECS, Easing::EASE_OUT))
+            // Keep the hold in the curve. A queued delay would let the old
+            // fade finish under the pointer before a reversal takes effect.
+            let fade = |stops| Curve::tween_proportional(CHROME_FADE_SECS, Easing::Piecewise(stops));
+            (
+                fade(&[[0.0, 0.0], [0.125, 0.38], [0.25, 0.685], [0.375, 0.906], [0.5, 1.0], [1.0, 1.0]]),
+                fade(&[[0.0, 0.0], [0.5, 0.0], [0.625, 0.38], [0.75, 0.685], [0.875, 0.906], [1.0, 1.0]]),
+            )
         };
         let entry = {
-            let mut map = self.0.borrow_mut();
+            let mut map = self.sessions.borrow_mut();
             let by_row = map.entry(session.to_owned()).or_default();
             if let Some(existing) = by_row.get(row_key) {
                 Rc::clone(existing)
@@ -318,7 +340,8 @@ impl RowReveals {
                 words: e.words.clone(),
                 full: e.full.clone(),
                 actions: e.actions.clone(),
-                curve,
+                first,
+                second,
                 flight: e.flight,
             }
         };

@@ -4,6 +4,7 @@
 //! `opencode.window.<id>.dat`), each draft its own document, and the window's frame
 //! (`window_state`). All of it lives in the app's database (`crate::storage`).
 
+use opencode_kit::json::lenient::StrictIgnored;
 use serde_json::Value;
 
 use super::Window;
@@ -120,6 +121,17 @@ fn install_live_tab_lifecycle(live_key: String, window_id: String, instance_id: 
     on_show.forget();
 }
 
+#[cfg(target_arch = "wasm32")]
+fn copy_window_rows(dst_id: &str, rows: std::collections::BTreeMap<String, std::sync::Arc<str>>) {
+    if rows.is_empty() {
+        return;
+    }
+    let dst_ns = opencode_storage::window_namespace(dst_id);
+    for (k, v) in rows {
+        crate::storage::set(&dst_ns, &k, v.to_string());
+    }
+}
+
 /// Returns this browser tab's isolated window ID:
 /// - The primary tab (or legacy single-tab user / F5 reload) keeps the legacy `browser.<hash>` ID
 ///   when uncontested in the live-tab registry, preserving 100% of legacy tabs and IndexedDB drafts.
@@ -138,14 +150,38 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     let instance_id = new_id();
     let live = read_live_tabs(&live_key, now);
     let ss_existing = js_storage_get("sessionStorage", &ss_key).filter(|s| !s.is_empty());
+    // Skip migrating into `base_id` (and omit the marker) while `base_id` is owned by another
+    // live tab (including a duplicated tab carrying `base_id` in `sessionStorage`) so migration
+    // runs once `base_id` is uncontested without clobbering live state.
+    let migrated_legacy = if !live.contains_key(&base_id) {
+        super::legacy_web::maybe_migrate_legacy_browser_window(&base_id, canonical_server, hash)
+    } else {
+        false
+    };
 
     // 1. Reload of this exact tab (and not a Duplicate Tab whose window ID is still live elsewhere).
     if let Some(ref existing) = ss_existing
         && !live.contains_key(existing)
     {
-        claim_live_tab(&live_key, existing, &instance_id, now);
-        install_live_tab_lifecycle(live_key, existing.clone(), instance_id);
-        return existing.clone();
+        let mut target = existing.clone();
+        if migrated_legacy && existing != &base_id {
+            let existing_rows = crate::storage::window_rows(existing);
+            if !super::legacy_web::rows_have_tabs(&existing_rows) {
+                if !live.contains_key(&base_id) && !super::legacy_web::rows_have_protected_data(&existing_rows) {
+                    js_storage_set("sessionStorage", &ss_key, &base_id);
+                    target = base_id;
+                } else {
+                    super::legacy_web::copy_missing_window_rows(
+                        existing,
+                        &existing_rows,
+                        crate::storage::window_rows(&base_id),
+                    );
+                }
+            }
+        }
+        claim_live_tab(&live_key, &target, &instance_id, now);
+        install_live_tab_lifecycle(live_key, target.clone(), instance_id);
+        return target;
     }
 
     // 2. First/primary tab on this server when `browser.<hash>` is not live elsewhere: preserve the
@@ -170,13 +206,11 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
         .and_then(|s| serde_json::from_str::<String>(&s).ok().or(Some(s.to_string())))
         .filter(|s| !s.is_empty() && s != &tab_id);
     let source_id = ss_existing.as_deref().or(last_id.as_deref()).unwrap_or(&base_id);
-    let seed_rows = crate::storage::window_rows(source_id);
-    if !seed_rows.is_empty() {
-        let dst_ns = opencode_storage::window_namespace(&tab_id);
-        for (k, v) in seed_rows {
-            crate::storage::set(&dst_ns, &k, v.to_string());
-        }
+    let mut seed_rows = crate::storage::window_rows(source_id);
+    if migrated_legacy && source_id != base_id.as_str() && !super::legacy_web::rows_have_tabs(&seed_rows) {
+        seed_rows = crate::storage::window_rows(&base_id);
     }
+    copy_window_rows(&tab_id, seed_rows);
     crate::storage::set_json("opencode.settings", &last_key, &Value::String(tab_id.clone()));
 
     // Maintain a bounded history of sub-tab IDs and prune ONLY stale inactive entries (never any
@@ -268,7 +302,7 @@ fn orphaned() -> Vec<(String, usize)> {
         .into_iter()
         .filter_map(|name| {
             let id = name.strip_prefix("opencode.window.")?.strip_suffix(".dat")?;
-            let tabs = boot.state(name, "tabs").and_then(|t| serde_json::from_str::<Vec<Value>>(t).ok()).map_or(0, |t| t.len());
+            let tabs = boot.state(name, "tabs").and_then(count_json_array).unwrap_or(0);
             // Snoozed tabs are the window's tabs too, away for a while.
             let snoozed = boot.state(name, crate::tabs::snooze::KEY).map_or(0, crate::tabs::snooze::count_row);
             Some((id.to_owned(), tabs + snoozed))
@@ -276,6 +310,32 @@ fn orphaned() -> Vec<(String, usize)> {
         .collect();
     windows.sort_by_key(|(id, _)| !ours(id));
     windows
+}
+
+/// Counts elements of a top-level JSON array without allocating a `Vec<Value>`, returning `None`
+/// on invalid JSON or non-array input.
+pub(super) fn count_json_array(raw: &str) -> Option<usize> {
+    struct ArrayLen(usize);
+    impl<'de> serde::de::Deserialize<'de> for ArrayLen {
+        fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = ArrayLen;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON array")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    let mut n = 0usize;
+                    while seq.next_element::<StrictIgnored>()?.is_some() {
+                        n += 1;
+                    }
+                    Ok(ArrayLen(n))
+                }
+            }
+            d.deserialize_seq(V)
+        }
+    }
+    serde_json::from_str::<ArrayLen>(raw).ok().map(|a| a.0)
 }
 
 /// Whether this app made window id `id` ([`new_id`]: 12 hex digits of its time, newest first,
@@ -326,8 +386,41 @@ pub fn forget(id: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const LOGICAL_FRAME_KEY: &str = "rune.frameLogical";
+#[cfg(not(target_arch = "wasm32"))]
+const SETTINGS_LOGICAL_FRAME_KEY: &str = "rune.settingsFrameLogical";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn logical_frame_slot(id: &str) -> (String, &'static str) {
+    if id == super::SETTINGS_WINDOW_ID {
+        ("opencode.settings".to_owned(), SETTINGS_LOGICAL_FRAME_KEY)
+    } else {
+        (opencode_storage::window_namespace(id), LOGICAL_FRAME_KEY)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_frame(id: &str) -> Option<Frame> {
     crate::storage::frame(id)
+}
+
+/// Loads window `id`'s frame for `displays`, converting once from Electron logical DIPs when
+/// seeded from Official Desktop, then fitting it onto the connected displays.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_frame_for(id: &str, displays: &[rune::Display]) -> Option<Frame> {
+    let frame = load_frame(id)?;
+    if displays.is_empty() {
+        return Some(frame);
+    }
+    let (ns, key) = logical_frame_slot(id);
+    let frame = if crate::storage::text(&ns, key).as_deref() == Some("true") {
+        let physical = super::placement::from_logical(frame, displays);
+        save_frame(id, physical);
+        physical
+    } else {
+        frame
+    };
+    super::placement::fit(frame, displays)
 }
 
 /// The key of a window's layout reads in its namespace.
@@ -342,24 +435,160 @@ pub fn load_layout(id: &str) -> Option<rune::LayoutSeed> {
     if id.is_empty() || rune::env::var("OPENCODE_RUNE_LAYOUT_SEED").is_some_and(|v| v == "off") {
         return None;
     }
-    let v = crate::storage::json(&opencode_storage::window_namespace(id), LAYOUT)?;
-    let floats = |v: &Value| v.as_array()?.iter().map(|n| n.as_f64().map(|n| n as f32)).collect::<Option<Vec<f32>>>();
-    let &[w, h, scale, zoom] = floats(v.get("view")?)?.as_slice() else { return None };
-    let rects = v
-        .get("rects")?
-        .as_object()?
-        .iter()
-        .map(|(key, rect)| {
-            if rect.is_null() {
-                return Some((key.clone(), None));
-            }
-            let &[x, y, w, h] = floats(rect)?.as_slice() else { return None };
-            Some((key.clone(), Some([x, y, w, h])))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(rune::LayoutSeed { viewport: [w, h], scale, zoom, rects })
+    let raw = crate::storage::text(&opencode_storage::window_namespace(id), LAYOUT)?;
+    parse_layout_seed(&raw)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_layout_seed(raw: &str) -> Option<rune::LayoutSeed> {
+    use opencode_kit::json::lenient::{
+        KeyStr, StrictLenientF64, lenient_arms, strict_drain_map, strict_drain_seq,
+    };
+    use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+
+    fn read_quad<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<[f32; 4]>, A::Error> {
+        let mut out = [0.0f32; 4];
+        let mut ok = true;
+        for slot in &mut out {
+            match seq.next_element::<StrictLenientF64>()? {
+                Some(StrictLenientF64(Some(v))) => *slot = v as f32,
+                Some(StrictLenientF64(None)) => ok = false,
+                None => return Ok(None),
+            }
+        }
+        while seq.next_element::<StrictIgnored>()?.is_some() {
+            ok = false;
+        }
+        Ok(ok.then_some(out))
+    }
+
+    struct StrictRect4(Option<[f32; 4]>);
+    impl<'de> Deserialize<'de> for StrictRect4 {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                lenient_arms!(StrictRect4, StrictRect4(None));
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    Ok(StrictRect4(read_quad(seq)?))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
+                    Ok(StrictRect4(None))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct StrictOptRect4(Option<Option<[f32; 4]>>);
+    impl<'de> Deserialize<'de> for StrictOptRect4 {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = StrictOptRect4;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("null or 4-float rect")
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(StrictOptRect4(Some(None)))
+                }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(StrictOptRect4(Some(None)))
+                }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(StrictOptRect4(None))
+                }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(StrictOptRect4(None))
+                }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(StrictOptRect4(None))
+                }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(StrictOptRect4(None))
+                }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(StrictOptRect4(None))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    Ok(StrictOptRect4(read_quad(seq)?.map(Some)))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
+                    Ok(StrictOptRect4(None))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct StrictRectsMap(Option<Vec<(String, Option<[f32; 4]>)>>);
+    impl<'de> Deserialize<'de> for StrictRectsMap {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                lenient_arms!(StrictRectsMap, StrictRectsMap(None));
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_seq(seq)?;
+                    Ok(StrictRectsMap(None))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut entries: Vec<(String, Option<Option<[f32; 4]>>)> =
+                        Vec::with_capacity(map.size_hint().unwrap_or(0));
+                    while let Some(key) = map.next_key::<String>()? {
+                        let rect = map.next_value::<StrictOptRect4>()?.0;
+                        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                            *slot = rect;
+                        } else {
+                            entries.push((key, rect));
+                        }
+                    }
+                    let out = entries
+                        .into_iter()
+                        .map(|(k, v)| Some((k, v?)))
+                        .collect::<Option<Vec<_>>>();
+                    Ok(StrictRectsMap(out))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct RootV;
+    impl<'de> Visitor<'de> for RootV {
+        lenient_arms!(Option<rune::LayoutSeed>, None);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            strict_drain_seq(seq)?;
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut view = None;
+            let mut rects = None;
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                match &*key {
+                    "view" => view = map.next_value::<StrictRect4>()?.0,
+                    "rects" => rects = map.next_value::<StrictRectsMap>()?.0,
+                    _ => {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+            }
+            let Some([w, h, scale, zoom]) = view else {
+                return Ok(None);
+            };
+            let Some(rects) = rects else {
+                return Ok(None);
+            };
+            Ok(Some(rune::LayoutSeed { viewport: [w, h], scale, zoom, rects }))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de.deserialize_any(RootV) {
+        Ok(seed) if de.end().is_ok() => seed,
+        _ => None,
+    }
+}
 /// The `rune.layout` row [`load_layout`] reads, written straight from the seed: no `Value` tree,
 /// no cloned keys. `rects` keeps the seed's order (unique keys, sorted by Rune). Numbers go out
 /// widened to `f64`, as a `Value` holds them, so the row's text is what it was.
@@ -402,6 +631,10 @@ pub fn save_layout(id: &str, seed: &rune::LayoutSeed) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_frame(id: &str, frame: Frame) {
     crate::storage::set_frame(id, frame);
+    let (ns, key) = logical_frame_slot(id);
+    if crate::storage::text(&ns, key).is_some() {
+        crate::storage::delete(&ns, key);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -413,10 +646,47 @@ const APPEARANCE: &str = "rune.appearance";
 /// answered held the first frame for 100 ms).
 #[cfg(target_os = "linux")]
 pub fn load_appearance() -> Option<rune::Appearance> {
-    let v = crate::storage::json("opencode.global.dat", APPEARANCE)?;
-    Some(rune::Appearance { dark: v.get("dark")?.as_bool(), reduced_motion: v.get("reducedMotion")?.as_bool()? })
+    let raw = crate::storage::text("opencode.global.dat", APPEARANCE)?;
+    parse_appearance(&raw)
 }
 
+#[cfg(target_os = "linux")]
+fn parse_appearance(raw: &str) -> Option<rune::Appearance> {
+    use opencode_kit::json::lenient::{KeyStr, StrictLenientBool, lenient_arms, strict_drain_seq};
+    use serde::de::{Deserializer, MapAccess, SeqAccess, Visitor};
+
+    struct RootV;
+    impl<'de> Visitor<'de> for RootV {
+        lenient_arms!(Option<rune::Appearance>, None);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            strict_drain_seq(seq)?;
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut dark: Option<Option<bool>> = None;
+            let mut reduced_motion: Option<bool> = None;
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                match &*key {
+                    "dark" => dark = Some(map.next_value::<StrictLenientBool>()?.0),
+                    "reducedMotion" => reduced_motion = map.next_value::<StrictLenientBool>()?.0,
+                    _ => {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+            }
+            Ok(match (dark, reduced_motion) {
+                (Some(dark), Some(reduced_motion)) => Some(rune::Appearance { dark, reduced_motion }),
+                _ => None,
+            })
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de.deserialize_any(RootV) {
+        Ok(appearance) if de.end().is_ok() => appearance,
+        _ => None,
+    }
+}
 /// Rune hands over each answer of the portal's that isn't what it last had, on its own thread.
 #[cfg(target_os = "linux")]
 pub fn save_appearance(seen: rune::Appearance) {

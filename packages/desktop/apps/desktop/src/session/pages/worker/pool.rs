@@ -326,6 +326,7 @@ fn take_next(state: &mut PoolState, foreground: bool, at: Instant) -> (NextWork,
 }
 
 fn worker_loop(foreground: bool) {
+    procwatch::alloc::tag_thread("desktop.pages");
     let pool = global();
     let mut exit_guard = WorkerGuard { foreground, armed: true };
     let mut phase = WorkerPhase::Clean { exit_at: now() + IDLE_EXIT_DELAY };

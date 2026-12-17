@@ -3,6 +3,18 @@ use opencode_kit::integration::{McpServer, McpStatus, MethodKind};
 
 use super::{McpReply, McpRequest, ToggleOutcome, sign_in};
 
+/// Executes [`McpRequest::ListServers`] without pulling toggle or OAuth request code.
+/// Returns `Err(request)` for dialog and mutation requests handled by [`execute_request`].
+pub fn execute_list_request(srv: &Server, request: McpRequest) -> Result<McpReply, McpRequest> {
+    match request {
+        McpRequest::ListServers { dir } => {
+            let result = srv.mcp_servers((!dir.is_empty()).then_some(dir.as_str()));
+            Ok(McpReply::ServersListed { dir, result })
+        }
+        other => Err(other),
+    }
+}
+
 /// Executes an [`McpRequest`] off the UI thread against the live [`Server`].
 pub fn execute_request(srv: &Server, request: McpRequest) -> McpReply {
     match request {

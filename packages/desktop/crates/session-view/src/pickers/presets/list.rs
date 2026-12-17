@@ -1,19 +1,15 @@
-//! The preset menu as one list (Settings › Experimental › Model favorites in one list, Rune's own
-//! and not Desktop's): Favorites, then Recent, then every model by who it is paid to, with no
-//! Favorites and All views to switch between. Desktop's menu (`preset-menu.tsx`, `opencode#69456`)
-//! opens on a Favorites view that holds one or two rows for most people and whose heading stops
-//! being true once anything else is shown under it. Here each heading says what is under it, and
-//! nothing is a view away. A search lists what it finds as Desktop's does (`super::state`).
+//! Favorites, Recent, then every model by account. Keep them together so the full catalog
+//! is reachable without switching views (`packages/app/src/providers/models/preset-menu.tsx`).
 
 use std::collections::HashSet;
 
 use super::state::{
     Entry, Row, RowKind, ValidPreset, by_provider, catalog_offers_speeds, catalog_row, current_preset,
     group_rows, integration_of, listed_models, model_account, model_account_name, model_row,
-    renumber_search,
+    number_rows,
 };
-use super::{provider_display_name, same_preset};
-use crate::pickers::PickerHost;
+use super::{Preset, provider_display_name, same_preset};
+use crate::pickers::{PickerHost, Pickers};
 
 /// What starts the id of a row in the account groups. A favorite or a recent model has a row
 /// there too, in its place among its account's models, so starring one moves nothing below.
@@ -49,11 +45,12 @@ pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
 }
 
 /// The list with nothing typed: Favorites, Recent, then every model by account.
-pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) -> Vec<Entry<'a>> {
-    let pk = s.pickers();
-    let agent = s.selection().agent;
-    let now = current_preset(s);
-
+pub(super) fn entries<'a>(
+    pk: &'a Pickers,
+    agent: &str,
+    now: Option<Preset>,
+    valid: &[ValidPreset<'a>],
+) -> Vec<Entry<'a>> {
     let favorites: Vec<Row<'a>> = valid
         .iter()
         .map(|entry| Row {
@@ -74,7 +71,7 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
         if favorites.iter().any(|f| f.model.key == model.key) && !(in_use && !in_favorites) {
             continue;
         }
-        let mut row = model_row(pk, &agent, model, pk.prefs.speed(key).map(str::to_owned));
+        let mut row = model_row(pk, agent, model, pk.prefs.speed(key).map(str::to_owned));
         if in_use
             && !pk.preset_menu.tweak.contains_key(&row.id)
             && let Some(now) = &now
@@ -103,7 +100,7 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
         if rows.is_empty() {
             return;
         }
-        out.push(Entry::Heading { label: label.to_owned(), count: None });
+        out.push(Entry::Heading { label: label.to_owned() });
         for (row, host) in rows.into_iter().zip(hosts) {
             out.push(Entry::Row { row, number: None, host: host.clone() });
         }
@@ -114,10 +111,7 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
     if catalog_offers_speeds(pk) && !pk.presets_store.speeds_noted() {
         out.push(Entry::Moved);
     }
-    // Every model in its account's own order (no favorite leads its group, as one does in
-    // Desktop's All view), so the groups stay as they are when a model is starred. An offer shows
-    // as the tag on its row: an "On offer" group here would stand between a person's own models
-    // and the rest.
+    // Keep account groups stable when starring a model. Offers appear on their own rows.
     let mut listed = by_provider(pk, &[], listed_models(pk));
     // OpenCode's free models last, as the model dialog lists them (`opencode#66847`): their
     // provider is the Console's own, whose first model by name would else decide which leads.
@@ -125,13 +119,13 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
     let models: Vec<Row<'a>> = listed
         .into_iter()
         .map(|model| {
-            let mut row = catalog_row(pk, &agent, valid, model, None);
+            let mut row = catalog_row(pk, agent, valid, model, None);
             row.id = format!("{CATALOG}{}", row.id);
             row
         })
         .collect();
-    out.extend(group_rows(pk, valid, models, true));
+    out.extend(group_rows(pk, models));
 
     // ⌘1 to ⌘9 are the first nine rows, whatever they are, as in a search.
-    renumber_search(out)
+    number_rows(out)
 }

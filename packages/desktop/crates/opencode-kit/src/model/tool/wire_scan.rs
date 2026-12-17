@@ -387,6 +387,7 @@ pub(crate) fn scan_metadata_with_input(
         wire_has_content: bool,
         keep_meta_out: bool,
         splice_file_diffs: bool,
+        execute: bool,
         splice_tool_calls: bool,
         compress: bool,
         meta: &'a mut MetaSummaryBuilder,
@@ -462,13 +463,17 @@ pub(crate) fn scan_metadata_with_input(
                         self.meta.f.files_len = flen;
                         self.meta.f.files = fitems;
                     }
+                    "mcpApp" if !self.execute => {
+                        self.meta.mcp_app = map.next_value::<&'de RawValue>()?.get().starts_with('{');
+                    }
                     "toolCalls" => {
-                        let ToolCallsScan(exec) = map.next_value_seed(ToolCallsScanSeed {
+                        let ToolCallsScan(exec, app) = map.next_value_seed(ToolCallsScanSeed {
                             raw_src: self.raw_src,
                             splice_dead: self.splice_tool_calls,
                             compress: self.compress,
                             spliced_members: self.spliced_members,
                         })?;
+                        if self.execute { self.meta.mcp_app = app; }
                         self.meta.f.execute = exec.map(Box::new);
                     }
                     "loaded" => {
@@ -528,6 +533,7 @@ pub(crate) fn scan_metadata_with_input(
             wire_has_content,
             keep_meta_out,
             splice_file_diffs,
+            execute: tool_name == "execute",
             splice_tool_calls,
             compress,
             meta: &mut meta,

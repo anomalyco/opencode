@@ -109,6 +109,16 @@ impl<D> Default for SessionRevert<D> {
     }
 }
 
+impl<D> SessionRevert<D> {
+    pub fn echoes(&self) -> &[Option<String>] {
+        &self.echoes
+    }
+
+    pub fn echoes_capacity(&self) -> usize {
+        self.echoes.capacity()
+    }
+}
+
 pub enum Event<D = SavedDraft> {
     Requested { operation: Operation<D>, now: f64 },
     /// The Rewound toast's Undo, for the rewind of `attempt`.

@@ -55,6 +55,10 @@ pub(crate) struct AudioClips {
 }
 
 impl AudioClips {
+    pub(crate) fn slots_bytes(&self) -> usize {
+        self.slots.estimated_bytes()
+    }
+
     pub(crate) fn version(&self) -> u64 {
         self.slots.version()
     }

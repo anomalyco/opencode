@@ -289,7 +289,7 @@
   "rune.send.nothingSent": "No se envió nada",
   "rune.send.nothingSentSentence": "No se envió nada.",
   "rune.send.retry": "Reintentar",
-  "rune.send.slow": "Enviando · el servidor aún no ha respondido · se conserva y se comprobará si no llega respuesta",
+  "rune.send.slow": "Aún enviando…",
   "rune.send.unconfirmed": "Sin confirmar",
   "rune.send.uploading.description": "Vuelve a enviar cuando terminen.",
   "rune.send.uploading.title": "Los adjuntos aún se están subiendo",
@@ -404,6 +404,8 @@
   "rune.textRendering.windfoil": "Windfoil, grosor de macOS",
   "rune.textRendering.windfoilChromium": "Windfoil, grosor de Chromium",
   "rune.textRendering.windfoilRgb": "Windfoil subpíxel RGB (tipo ClearType)",
+  "rune.tips.mobile.description": "Accede a OpenCode en tu móvil desde cualquier lugar del mundo.",
+  "rune.tips.mobile.title": "Continúa en tu móvil",
   "rune.toast.renameFailed": "No se pudo cambiar el nombre de la sesión",
   "rune.toast.renameNoAnswer": "El servidor no confirmó el nuevo título a tiempo, así que volvió el último título que aceptó. Vuelve a intentarlo en un momento.",
   "rune.tool.failed": "{{tool}} falló",
@@ -474,5 +476,7 @@
   "rune.sidecar.terminatedUnexpectedly": "El proceso del servidor terminó de forma inesperada",
   "rune.sidecar.startTimedOut": "Se agotó el tiempo de espera al iniciar el servicio en segundo plano",
   "rune.sidecar.competing": "Es posible que otra instancia de OpenCode esté compitiendo por el servicio local en segundo plano.",
-  "rune.sidecar.retrying": "Reintentando iniciar el servicio local en segundo plano (intento n.º {{attempt}}). Es posible que otra instancia de OpenCode lo esté reemplazando."
+  "rune.sidecar.retrying": "Reintentando iniciar el servicio local en segundo plano (intento n.º {{attempt}}). Es posible que otra instancia de OpenCode lo esté reemplazando.",
+  "rune.settings.shortcuts.recordKeys": "Grabar teclas",
+  "rune.settings.shortcuts.stopRecording": "Detener grabación"
 }

@@ -314,7 +314,7 @@ fn is_divider(t: &Transcript, row: &RowContent) -> bool {
     match row {
         RowContent::Notice { message, .. } => matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n)),
         RowContent::Compaction { message, piece, .. } => matches!(&t.messages[*message as usize], Message::Compaction(_) if crate::compaction::is_divider(*piece)),
-        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => true,
+        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) | RowContent::ForkOrigin(_) => true,
         _ => false,
     }
 }
@@ -336,7 +336,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
                 edges(Who::Event, Item::Prose, 10.0)
             }
         }
-        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => edges(Who::Event, Item::Line, 0.0),
+        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) | RowContent::ForkOrigin(_) => edges(Who::Event, Item::Line, 0.0),
         RowContent::PendingNotice(_, subagent, _) => {
             if tiles {
                 TILE_EDGES

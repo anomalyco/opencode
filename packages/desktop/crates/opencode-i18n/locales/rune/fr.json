@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Rien n’a été envoyé",
   "rune.send.nothingSentSentence": "Rien n’a été envoyé.",
   "rune.send.retry": "Réessayer",
-  "rune.send.slow": "Envoi en cours · le serveur n’a pas encore répondu · le message est conservé et sera vérifié si aucune réponse n’arrive",
+  "rune.send.slow": "Envoi toujours en cours…",
   "rune.send.unconfirmed": "Non confirmé",
   "rune.send.uploading.description": "Renvoyez une fois qu’ils sont terminés.",
   "rune.send.uploading.title": "Les pièces jointes sont encore en cours d’envoi",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Coller {{count}} lignes dans le terminal ?",
   "rune.terminal.paste.titleOne": "Coller des caractères de contrôle dans le terminal ?",
   "rune.textRendering.default.mac": "Par défaut (anticrénelé)",
+  "rune.tips.mobile.description": "Accédez à OpenCode sur votre téléphone où que vous soyez dans le monde.",
+  "rune.tips.mobile.title": "Continuez sur votre téléphone",
   "rune.toast.renameFailed": "Impossible de renommer la session",
   "rune.toast.renameNoAnswer": "Le serveur n’a pas confirmé le nouveau titre à temps, le dernier titre qu’il a accepté est donc rétabli. Réessayez dans un instant.",
   "rune.tool.failed": "Échec de {{tool}}",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Le processus du serveur s’est arrêté de manière inattendue",
   "rune.sidecar.startTimedOut": "Délai d’attente dépassé lors du démarrage du service en arrière-plan",
   "rune.sidecar.competing": "Une autre instance d’OpenCode est peut-être en conflit pour le service local en arrière-plan.",
-  "rune.sidecar.retrying": "Nouvelle tentative de démarrage du service local en arrière-plan (tentative n° {{attempt}}). Une autre instance d’OpenCode est peut-être en train de le remplacer."
+  "rune.sidecar.retrying": "Nouvelle tentative de démarrage du service local en arrière-plan (tentative n° {{attempt}}). Une autre instance d’OpenCode est peut-être en train de le remplacer.",
+  "rune.settings.shortcuts.recordKeys": "Enregistrer des touches",
+  "rune.settings.shortcuts.stopRecording": "Arrêter l'enregistrement"
 }

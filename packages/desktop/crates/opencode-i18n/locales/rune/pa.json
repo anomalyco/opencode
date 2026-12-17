@@ -190,7 +190,7 @@
   "rune.send.nothingSent": "کجھ نئیں بھیجیا گیا",
   "rune.send.nothingSentSentence": "کجھ نئیں بھیجیا گیا۔",
   "rune.send.retry": "فیر کوشش کرو",
-  "rune.send.slow": "بھیجیا جا رہیا اے · سرور نے ہلے جواب نئیں دتا · ایہہ رکھیا ہویا اے، تے جواب نہ آیا تے جانچیا جاوے گا",
+  "rune.send.slow": "ہالے وی بھیجیا جا رہیا اے…",
   "rune.send.unconfirmed": "تصدیق نئیں ہوئی",
   "rune.send.uploading.description": "مکمل ہون تے دوبارہ بھیجو۔",
   "rune.send.uploading.title": "نتھیاں اجے اپ لوڈ ہو رہیاں نیں",
@@ -270,6 +270,8 @@
   "rune.terminal.paste.title": "ٹرمینل وچ {{count}} لائناں پیسٹ کرنیاں نیں؟",
   "rune.terminal.paste.titleOne": "ٹرمینل وچ کنٹرول کریکٹر پیسٹ کرنے نیں؟",
   "rune.textRendering.default.mac": "ڈیفالٹ (اینٹی ایلیاسڈ)",
+  "rune.tips.mobile.description": "ਦੁਨੀਆ ਵਿੱਚ ਕਿਤੋਂ ਵੀ ਆਪਣੇ ਫ਼ੋਨ 'ਤੇ OpenCode ਵਰਤੋ।",
+  "rune.tips.mobile.title": "ਆਪਣੇ ਫ਼ੋਨ 'ਤੇ ਜਾਰੀ ਰੱਖੋ",
   "rune.toast.renameFailed": "سیشن دا ناں نئیں بدلیا جا سکیا",
   "rune.toast.renameNoAnswer": "سرور نے نویں سرخی دی ویلے سر تصدیق نئیں کیتی، ایس لئی آخری منی ہوئی سرخی واپس آ گئی اے۔ تھوڑی دیر بعد فیر کوشش کرو۔",
   "rune.tool.failed": "{{tool}} ناکام ہویا",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "سرور پروسیس غیر متوقع طور تے ختم ہو گیا",
   "rune.sidecar.startTimedOut": "بیک گراؤنڈ سروس شروع ہون دے انتظار دا وقت مک گیا",
   "rune.sidecar.competing": "ہو سکدا اے OpenCode دا کوئی ہور انسٹینس مقامی بیک گراؤنڈ سروس لئی مقابلہ کر رہیا ہووے۔",
-  "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرن دی فیر کوشش کیتی جا رہی اے (کوشش #{{attempt}})۔ ہو سکدا اے OpenCode دا کوئی ہور انسٹینس ایہدی تھاں لے رہیا ہووے۔"
+  "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرن دی فیر کوشش کیتی جا رہی اے (کوشش #{{attempt}})۔ ہو سکدا اے OpenCode دا کوئی ہور انسٹینس ایہدی تھاں لے رہیا ہووے۔",
+  "rune.settings.shortcuts.recordKeys": "ਕੁੰਜੀਆਂ ਰਿਕਾਰਡ ਕਰੋ",
+  "rune.settings.shortcuts.stopRecording": "ਰਿਕਾਰਡਿੰਗ ਰੋਕੋ"
 }

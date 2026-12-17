@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "未傳送任何內容",
   "rune.send.nothingSentSentence": "未傳送任何內容。",
   "rune.send.retry": "重試",
-  "rune.send.slow": "正在傳送 · 伺服器尚未回應 · 已保留，若無回應將進行核對",
+  "rune.send.slow": "仍在傳送…",
   "rune.send.unconfirmed": "未確認",
   "rune.send.uploading.description": "上傳完成後請重新傳送。",
   "rune.send.uploading.title": "附件仍在上傳",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "要將 {{count}} 行貼到終端機嗎？",
   "rune.terminal.paste.titleOne": "要將控制字元貼到終端機嗎？",
   "rune.textRendering.default.mac": "預設（反鋸齒）",
+  "rune.tips.mobile.description": "無論身在世界何處，都能用手機存取 OpenCode。",
+  "rune.tips.mobile.title": "在手機上繼續",
   "rune.toast.renameFailed": "無法重新命名工作階段",
   "rune.toast.renameNoAnswer": "伺服器未及時確認新標題，因此已恢復為它最後接受的標題。請稍後再試。",
   "rune.tool.failed": "{{tool}} 失敗",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "伺服器處理程序意外終止",
   "rune.sidecar.startTimedOut": "等待背景服務啟動逾時",
   "rune.sidecar.competing": "另一個 OpenCode 執行個體可能正在爭用本機背景服務。",
-  "rune.sidecar.retrying": "正在重試啟動本機背景服務（第 {{attempt}} 次嘗試）。另一個 OpenCode 執行個體可能正在取代它。"
+  "rune.sidecar.retrying": "正在重試啟動本機背景服務（第 {{attempt}} 次嘗試）。另一個 OpenCode 執行個體可能正在取代它。",
+  "rune.settings.shortcuts.recordKeys": "錄製按鍵",
+  "rune.settings.shortcuts.stopRecording": "停止錄製"
 }

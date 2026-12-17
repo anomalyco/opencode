@@ -3,7 +3,9 @@
 //! bytes, and TTL) and `usage` (asleep while the Model Picker is closed), waking on matching SSE
 //! events so live `/goal` pills and `opencode#66845` low-credit / Go usage indicators stay current.
 
-use std::collections::{BTreeMap, VecDeque};
+#[cfg(feature = "perf-monitor")]
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -86,6 +88,7 @@ impl GoalSettlementQueue {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn estimated_bytes(&self) -> usize {
         if !self.has_pending.load(Ordering::Relaxed) {
             return 0;
@@ -214,6 +217,7 @@ impl GoalDormancyState {
         GoalEffect::Changed
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn estimated_bytes(&self) -> usize {
         match self {
             Self::Empty => 0,
@@ -237,6 +241,7 @@ impl GoalDormancy {
         self.state.step(event)
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn estimated_bytes(&self) -> usize {
         self.state
             .estimated_bytes()
@@ -307,6 +312,17 @@ pub(crate) fn drain_goal_settlements(app: &App) {
 /// Whether dormant bundled `goal` needs to wake to probe `session` on the active server: not
 /// offline, disconnected, while route side effects settle, or with a fresh no-goal entry (until an
 /// SSE event, reconnect, settle timer, or TTL expiry invalidates it).
+/// Whether dormant bundled plugin `id`'s composer pill can render anything for `session` right
+/// now, matching `plugins/media/init.js` and `goal`'s dormancy contract so sessions without a
+/// goal or indexed media never wake idle plugin VMs.
+pub(crate) fn composer_pill_needs_wake(app: &App, id: &str, session: &str, include_goal: bool) -> bool {
+    match id {
+        "goal" => include_goal && goal_needs_wake(app, session),
+        "media" => app.settings.transcript_media() && crate::session::media::index(app, session).is_some(),
+        _ => true,
+    }
+}
+
 pub(crate) fn goal_needs_wake(app: &App, session: &str) -> bool {
     drain_goal_settlements(app);
     if !connected(app) {
@@ -404,6 +420,7 @@ pub(crate) fn wake_for_pane(app: &mut App, session: &str, bottom: bool) {
 /// Untracked: whether a dormant plugin owns a visible side/split/bottom pane tab on the active
 /// session (safety net for pane opens outside `features/panels`, e.g. `restore_rest`).
 pub(super) fn has_shown_dormant_pane(app: &App) -> bool {
+    if super::engine::is_failed(app) { return false; }
     let asleep = &rune::Tracked::untracked(&app.plugins).dormant.asleep;
     if asleep.is_empty() || app.narrow() || app.settings_open() {
         return false;
@@ -535,6 +552,7 @@ pub(crate) fn invalidate_goal_server(app: &App, server: &opencode_kit::servers::
 }
 
 /// Approximate heap bytes retained by `badge_scopes`.
+#[cfg(feature = "perf-monitor")]
 pub(super) fn badge_scopes_bytes(scopes: &BTreeMap<String, (String, String)>) -> usize {
     let base = scopes.len().saturating_mul(std::mem::size_of::<(String, (String, String))>());
     scopes.iter().fold(base, |total, (id, (srv, dir))| {
@@ -594,6 +612,9 @@ pub(super) fn has_visible_composer_pill(
     if !record.window.get("composer_pills").is_some_and(|es| !es.is_empty()) {
         return false;
     }
+    if id == "media" {
+        return app.settings.transcript_media() && crate::session::media::index(app, session).is_some();
+    }
     if id != "goal" {
         return true;
     }
@@ -609,7 +630,7 @@ pub(super) fn has_visible_composer_pill(
     if c.composer_pills.is_empty() {
         return false;
     }
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let directory = app.composer_pill_directory(session);
     let answers = plugins.pill_answers.borrow();
     c.composer_pills.iter().any(|pill| {
         answers

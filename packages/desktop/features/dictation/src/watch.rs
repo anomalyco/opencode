@@ -1,4 +1,4 @@
-//! Hex backend selection and off-Windows presence watcher thread.
+//! Hex backend selection and presence watcher thread.
 
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -18,13 +18,11 @@ pub(crate) enum Backend {
 }
 
 impl Backend {
-    /// Where Hex is, as the watcher last saw: always running for the fake, never known on
-    /// Windows (the mic shows either way), unknown off it until a window's toolbar asks. `wake`
-    /// joins that window to the watcher's changes.
+    /// Where Hex is, as the watcher last saw: always running for the fake, and unknown for a real
+    /// Hex until a window's toolbar starts watching. `wake` joins that window to changes.
     pub(crate) fn watch(&self, wake: Option<&Waker>) -> Option<Presence> {
         match self {
             Backend::Fake => Some(Presence::Running),
-            Backend::Hex { .. } if hex_client::MIC_WITHOUT_HEX => None,
             Backend::Hex { file, support } => WATCH.with(|w| {
                 let w = w.get_or_init(|| Watch::spawn(file.clone(), support.clone()));
                 if let Some(wake) = wake {
@@ -55,7 +53,7 @@ thread_local! {
     static WATCH: OnceCell<Watch> = const { OnceCell::new() };
 }
 
-/// Where Hex is, off Windows, kept by a thread that looks once and then again only when Hex's
+/// Where Hex is, kept by a thread that looks once and then again only when Hex's
 /// folder (or, until Hex makes it, the folder above it) changes. The thread keeps the watcher,
 /// and both last as long as the process.
 struct Watch {

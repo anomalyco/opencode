@@ -49,6 +49,7 @@ impl BrowserHost {
             if let Some(prev) = self.focused_tab {
                 self.reset_zoom_wheel(prev);
             }
+            self.clear_suppressed_keys();
             self.close_extension_popup_inner(true, false);
             self.rearm_tab_prompts(id);
             self.focused_tab = Some(id);
@@ -79,6 +80,7 @@ impl BrowserHost {
             self.cancel_download_save_requests(id);
             self.send(HostMsg::CloseTab { tab_id: id });
             if self.focused_tab == Some(id) {
+                self.clear_suppressed_keys();
                 self.focused_tab = if self.tabs.is_empty() {
                     None
                 } else {

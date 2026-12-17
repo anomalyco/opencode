@@ -114,6 +114,7 @@ const TABLE: &[Entry] = &[
     cmd(Bind::SettingsWindow, Phase::AfterPlugins, true),
     cmd(Bind::Settings, Phase::AfterPlugins, true),
     cmd(Bind::TabReopen, Phase::AfterPlugins, true),
+    cmd(Bind::TabClosedSearch, Phase::AfterPlugins, true),
     direct(Bind::TabNew, Phase::AfterPlugins, true, |s, tx| {
         s.new_session(tx);
         true
@@ -173,10 +174,7 @@ const TABLE: &[Entry] = &[
     // ── Global (checked ahead of field editing in composer/Home search, and after picker_key) ───
     // Top tabs have no sidebar: the keys pass through, as Desktop registers no command there.
     direct(Bind::Sidebar, Phase::Global, false, |s, tx| s.shows_sidebar() && s.toggle_sidebar(tx)),
-    // Matches Desktop's `home.toggle` (`packages/app/src/shell/titlebar/titlebar.tsx`): opens the
-    // project browser when project navigation is active, toggles back to the previous tab when
-    // already on Home, and focuses Home search when entering Home. Kept direct rather than routed
-    // through the hidden `"home"` command (which currently calls `go_home`) to avoid changing behaviour.
+    // Toggles Home, focusing its search on the way in.
     direct(Bind::Home, Phase::Global, false, |s, tx| {
         if s.toggle_home(tx) {
             s.focus_home_search(tx);
@@ -267,14 +265,14 @@ pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and `Phase::Global`
 /// entries marked `claims_from_browser`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn claims_from_browser(ev: &KeyEvent) -> bool {
+pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
     TABLE
         .iter()
-        .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches(ev))
+        .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx))
         .is_some_and(|e| e.claims_from_browser)
         || TABLE
             .iter()
-            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches(ev))
+            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches_tx(ev, tx))
 }
 
 /// The nearest other tab in `offset`'s direction, wrapping, that `include` accepts

@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Heç nə göndərilmədi",
   "rune.send.nothingSentSentence": "Heç nə göndərilmədi.",
   "rune.send.retry": "Təkrar cəhd et",
-  "rune.send.slow": "Göndərilir · server hələ cavab verməyib · saxlanılıb və cavab gəlməsə yoxlanılacaq",
+  "rune.send.slow": "Hələ də göndərilir…",
   "rune.send.unconfirmed": "Təsdiqlənməyib",
   "rune.send.uploading.description": "Bitdikdən sonra yenidən göndərin.",
   "rune.send.uploading.title": "Əlavələr hələ yüklənir",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Terminala {{count}} sətir yapışdırılsın?",
   "rune.terminal.paste.titleOne": "Terminala idarəetmə simvolları yapışdırılsın?",
   "rune.textRendering.default.mac": "Defolt (hamarlanmış kənarlar)",
+  "rune.tips.mobile.description": "Dünyanın istənilən yerindən telefonunuzda OpenCode-a daxil olun.",
+  "rune.tips.mobile.title": "Telefonunuzda davam edin",
   "rune.toast.renameFailed": "Sessiyanın adı dəyişdirilə bilmədi",
   "rune.toast.renameNoAnswer": "Server yeni başlığı vaxtında təsdiqləmədi, ona görə də son qəbul etdiyi başlıq geri qaytarıldı. Bir azdan yenidən cəhd edin.",
   "rune.tool.failed": "{{tool}} alınmadı",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Server prosesi gözlənilmədən dayandırıldı",
   "rune.sidecar.startTimedOut": "Arxa plan xidmətinin işə düşməsini gözləmə vaxtı bitdi",
   "rune.sidecar.competing": "Başqa bir OpenCode nüsxəsi yerli arxa plan xidməti üçün rəqabət apara bilər.",
-  "rune.sidecar.retrying": "Yerli arxa plan xidmətinin işə salınmasına təkrar cəhd edilir (cəhd #{{attempt}}). Başqa bir OpenCode nüsxəsi onu əvəz edə bilər."
+  "rune.sidecar.retrying": "Yerli arxa plan xidmətinin işə salınmasına təkrar cəhd edilir (cəhd #{{attempt}}). Başqa bir OpenCode nüsxəsi onu əvəz edə bilər.",
+  "rune.settings.shortcuts.recordKeys": "Düymələri qeyd et",
+  "rune.settings.shortcuts.stopRecording": "Qeydi dayandır"
 }

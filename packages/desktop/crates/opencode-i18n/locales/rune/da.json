@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Intet blev sendt",
   "rune.send.nothingSentSentence": "Intet blev sendt.",
   "rune.send.retry": "Prøv igen",
-  "rune.send.slow": "Sender · serveren har ikke svaret endnu · beskeden er gemt og bliver tjekket, hvis der ikke kommer svar",
+  "rune.send.slow": "Sender stadig…",
   "rune.send.unconfirmed": "Ikke bekræftet",
   "rune.send.uploading.description": "Send igen, når de er færdige.",
   "rune.send.uploading.title": "Vedhæftninger uploades stadig",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Indsæt {{count}} linjer i terminalen?",
   "rune.terminal.paste.titleOne": "Indsæt kontroltegn i terminalen?",
   "rune.textRendering.default.mac": "Standard (kantudjævnet)",
+  "rune.tips.mobile.description": "Brug OpenCode på din telefon, uanset hvor i verden du er.",
+  "rune.tips.mobile.title": "Fortsæt på din telefon",
   "rune.toast.renameFailed": "Kunne ikke omdøbe sessionen",
   "rune.toast.renameNoAnswer": "Serveren bekræftede ikke den nye titel i tide, så den titel, den sidst accepterede, er tilbage. Prøv igen om et øjeblik.",
   "rune.tool.failed": "{{tool}} mislykkedes",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverprocessen blev uventet afsluttet",
   "rune.sidecar.startTimedOut": "Timeout under venten på, at baggrundstjenesten startede",
   "rune.sidecar.competing": "En anden OpenCode-instans konkurrerer muligvis om den lokale baggrundstjeneste.",
-  "rune.sidecar.retrying": "Prøver at starte den lokale baggrundstjeneste igen (forsøg nr. {{attempt}}). En anden OpenCode-instans er muligvis ved at erstatte den."
+  "rune.sidecar.retrying": "Prøver at starte den lokale baggrundstjeneste igen (forsøg nr. {{attempt}}). En anden OpenCode-instans er muligvis ved at erstatte den.",
+  "rune.settings.shortcuts.recordKeys": "Optag taster",
+  "rune.settings.shortcuts.stopRecording": "Stop optagelse"
 }

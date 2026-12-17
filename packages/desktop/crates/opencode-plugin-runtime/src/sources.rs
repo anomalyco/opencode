@@ -52,7 +52,7 @@ pub type BuiltinEntry<'a> = (
 pub enum Origin {
     /// A folder, with its files as they were read: what runs, and what a trust OK was for.
     Dir { dir: PathBuf, files: Arc<[(String, String)]> },
-    /// Non-script metadata/asset files (`plugin.toml`, `icons/*.svg`; `locales/` are packed into
+    /// Non-script metadata/asset files (`plugin.manifest.json`, `icons/*.svg`; `locales/` are packed into
     /// `catalogs` and precompiled scripts live exclusively in `psbc`), build-time precompiled
     /// `.psbc` bytecode, and its catalogs' table.
     Embedded {
@@ -76,8 +76,8 @@ pub struct Found {
     pub provenance: Option<String>,
 }
 
-/// Build-time JSON form of `plugin.toml` embedded on `wasm32` so `toml_edit` and `winnow` are
-/// omitted from the Wasm module.
+/// Build-time JSON form of `plugin.toml` embedded for built-in plugins so startup avoids
+/// `toml_edit` parsing on native targets (and `wasm32` omits `toml_edit` / `winnow` entirely).
 pub const MANIFEST_JSON: &str = "plugin.manifest.json";
 
 fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
@@ -127,16 +127,10 @@ pub fn read_embedded(
     psbc: &'static [(&'static str, &'static [u8])],
     catalogs: &'static [u8],
 ) -> Option<Found> {
-    #[cfg(target_arch = "wasm32")]
     let parsed = files
         .iter()
         .find(|(p, _)| *p == MANIFEST_JSON)
         .map(|(_, json)| parse_json(json))?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let parsed = files
-        .iter()
-        .find(|(p, _)| *p == "plugin.toml")
-        .map(|(_, toml)| parse(toml))?;
     Some(match parsed {
         Ok(manifest) => Found {
             manifest,
@@ -265,7 +259,8 @@ pub fn placeholder_manifest(id: &str, name: &str) -> Manifest {
         "version": "0.0.0",
         "contract": ContractVersion::HOST.to_string(),
     });
-    serde_json::from_value(json).unwrap_or_else(|_| unreachable_manifest())
+    // Reuse Manifest's existing StrRead deserializer instead of instantiating a Value tree one.
+    serde_json::from_str(&json.to_string()).unwrap_or_else(|_| unreachable_manifest())
 }
 
 fn placeholder(id: &str) -> Manifest {
@@ -292,6 +287,7 @@ impl Origin {
         script_sources_with_psbc(
             files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
             psbc,
+            matches!(self, Origin::Embedded { .. }),
             folder,
             entry,
         )
@@ -302,7 +298,25 @@ impl Origin {
     pub fn own_scripts(&self, folder: &str, entry: &str) -> rune_psychoscript::Sources {
         match self {
             Origin::Embedded { files, psbc, .. } => {
-                script_sources_with_psbc(files.iter().copied(), psbc, folder, entry)
+                script_sources_with_psbc(files.iter().copied(), psbc, true, folder, entry)
+            }
+            Origin::Dir { files, .. } => script_sources(files, folder, entry),
+        }
+    }
+
+    /// Like [`Self::own_scripts`], attaching dynamically fetched `.psbc` modules for embedded
+    /// built-ins whose bytecode is externalized into lazy `plugins/<id>.psbcpack` files on
+    /// `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn own_scripts_with_psbc(
+        &self,
+        folder: &str,
+        entry: &str,
+        extra_psbc: &[(Box<str>, Box<[u8]>)],
+    ) -> rune_psychoscript::Sources {
+        match self {
+            Origin::Embedded { files, psbc, .. } => {
+                script_sources_with_extra_psbc(files.iter().copied(), psbc, extra_psbc, true, folder, entry)
             }
             Origin::Dir { files, .. } => script_sources(files, folder, entry),
         }
@@ -621,6 +635,7 @@ pub fn script_sources(
     script_sources_with_psbc(
         files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
         &[],
+        false,
         folder,
         entry,
     )
@@ -633,6 +648,18 @@ pub fn script_sources(
 fn script_sources_with_psbc<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
     psbc: &'static [(&'static str, &'static [u8])],
+    embedded: bool,
+    folder: &str,
+    entry: &str,
+) -> rune_psychoscript::Sources {
+    script_sources_with_extra_psbc(files, psbc, &[], embedded, folder, entry)
+}
+
+fn script_sources_with_extra_psbc<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    psbc: &'static [(&'static str, &'static [u8])],
+    extra_psbc: &[(Box<str>, Box<[u8]>)],
+    embedded: bool,
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
@@ -643,7 +670,9 @@ fn script_sources_with_psbc<'a>(
         rune_psychoscript::ENTRY_JSX,
     ];
     let has = |p: &str| {
-        files.clone().any(|(path, _)| path == p) || psbc.iter().any(|(path, _)| *path == p)
+        files.clone().any(|(path, _)| path == p)
+            || psbc.iter().any(|(path, _)| *path == p)
+            || extra_psbc.iter().any(|(path, _)| path.as_ref() == p)
     };
     let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
         DEFAULT_ENTRIES
@@ -665,8 +694,9 @@ fn script_sources_with_psbc<'a>(
     };
     let mut sources = files
         .filter(|(p, _)| {
-            let skip_manifest = cfg!(target_arch = "wasm32") && *p == MANIFEST_JSON;
-            keep_script(p) || (p.ends_with(".json") && !p.starts_with("locales/") && !skip_manifest)
+            let skip_manifest = embedded && *p == MANIFEST_JSON;
+            keep_script(p)
+                || (p.ends_with(".json") && !p.starts_with("locales/") && !skip_manifest)
         })
         .fold(rune_psychoscript::Sources::new(), |s, (p, text)| s.with(p, text))
         .folder(folder)
@@ -674,6 +704,11 @@ fn script_sources_with_psbc<'a>(
     for &(path, bytes) in psbc {
         if keep_script(path) {
             sources.insert_psbc(path, bytes);
+        }
+    }
+    for (path, bytes) in extra_psbc {
+        if keep_script(path) {
+            sources.insert_psbc(path.as_ref(), std::borrow::Cow::Owned(bytes.to_vec()));
         }
     }
     sources

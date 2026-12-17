@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "មិនបានផ្ញើអ្វីទេ",
   "rune.send.nothingSentSentence": "មិនបានផ្ញើអ្វីទេ។",
   "rune.send.retry": "សាកលើកម្តងទៀត",
-  "rune.send.slow": "កំពុងផ្ញើ · ម៉ាស៊ីនមេមិនទាន់ឆ្លើយតបទេ · វាត្រូវបានរក្សាទុក ហើយនឹងត្រូវពិនិត្យ ប្រសិនបើគ្មានចម្លើយ",
+  "rune.send.slow": "នៅតែកំពុងផ្ញើ…",
   "rune.send.unconfirmed": "មិនទាន់បានបញ្ជាក់",
   "rune.send.uploading.description": "ផ្ញើម្តងទៀតពេលវាបញ្ចប់។",
   "rune.send.uploading.title": "ឯកសារភ្ជាប់នៅតែកំពុងផ្ទុកឡើង",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "បិទភ្ជាប់ {{count}} បន្ទាត់ទៅក្នុងទែមីណាល់ឬ?",
   "rune.terminal.paste.titleOne": "បិទភ្ជាប់តួអក្សរបញ្ជាទៅក្នុងទែមីណាល់ឬ?",
   "rune.textRendering.default.mac": "លំនាំដើម (antialiased)",
+  "rune.tips.mobile.description": "ប្រើ OpenCode លើទូរសព្ទរបស់អ្នកពីគ្រប់ទីកន្លែងក្នុងពិភពលោក។",
+  "rune.tips.mobile.title": "បន្តនៅលើទូរសព្ទរបស់អ្នក",
   "rune.toast.renameFailed": "មិនអាចប្តូរឈ្មោះសម័យបានទេ",
   "rune.toast.renameNoAnswer": "ម៉ាស៊ីនមេមិនបានបញ្ជាក់ចំណងជើងថ្មីទាន់ពេលទេ ដូច្នេះចំណងជើងដែលវាបានទទួលយកចុងក្រោយត្រូវបានស្ដារវិញ។ សូមព្យាយាមម្តងទៀតបន្តិចទៀត។",
   "rune.tool.failed": "{{tool}} បរាជ័យ",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "ដំណើរការម៉ាស៊ីនមេត្រូវបានបញ្ចប់ដោយមិនបានរំពឹងទុក",
   "rune.sidecar.startTimedOut": "អស់ពេលរង់ចាំសេវាកម្មផ្ទៃខាងក្រោយចាប់ផ្តើម",
   "rune.sidecar.competing": "កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងប្រជែងប្រើសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីន។",
-  "rune.sidecar.retrying": "កំពុងព្យាយាមចាប់ផ្តើមសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីនឡើងវិញ (លើកទី {{attempt}})។ កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងជំនួសវា។"
+  "rune.sidecar.retrying": "កំពុងព្យាយាមចាប់ផ្តើមសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីនឡើងវិញ (លើកទី {{attempt}})។ កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងជំនួសវា។",
+  "rune.settings.shortcuts.recordKeys": "កត់ត្រាគ្រាប់ចុច",
+  "rune.settings.shortcuts.stopRecording": "បញ្ឈប់ការកត់ត្រា"
 }

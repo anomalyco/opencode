@@ -2,6 +2,7 @@
 // `util/session-turn.ts`, `util/duration.ts`): how long the turn took, and its tokens per second.
 
 const turn = {};
+const MAX_DECODE_TOKENS_PER_SECOND = 3000;
 
 function truthy(v) {
     return v != null && v !== false && v !== "";
@@ -43,6 +44,16 @@ function duration(messages, index, legacy) {
     return Math.max(completed - (input ?? time(message, "created") ?? completed), 0);
 }
 
+// Match SessionTurn's UTF-16 count across all reasoning parts, including short summaries.
+function hiddenReasoning(step, reasoning) {
+    if (reasoning <= 0 || !Array.isArray(step.content)) return false;
+    let visible = 0;
+    for (const part of step.content) {
+        if (part?.type === "reasoning" && typeof part.text === "string") visible += part.text.length;
+    }
+    return visible < reasoning;
+}
+
 // Output and reasoning tokens per second across the turn's steps up to message `index`, or null
 // until every step has streamed.
 function tokensPerSecond(messages, index, legacy) {
@@ -50,30 +61,32 @@ function tokensPerSecond(messages, index, legacy) {
     const start = i !== null ? i + 1 : 0;
     let output = 0;
     let total = 0;
-    let steps = 0;
-    let streamed = 0;
     for (let k = start; k <= index; k++) {
         const s = messages[k];
-        if (s.type === "assistant") {
-            steps += 1;
-            // Count from first streamed token (`packages/util/src/session-turn.ts:48`,
-            // `crates/opencode-kit/src/model/turn.rs:23`), falling back to `created`.
-            const a = time(s, "streamed");
-            const b = time(s, "firstToken") ?? time(s, "created");
-            if (a != null && b != null) {
-                streamed += 1;
-                total += Math.max(a - b, 0);
-            }
-            const tokens = typeof s.tokens === "object" && s.tokens !== null ? s.tokens : {};
-            output +=
-                (typeof tokens.output === "number" ? tokens.output : 0) +
-                (typeof tokens.reasoning === "number" ? tokens.reasoning : 0);
+        if (s.type !== "assistant") continue;
+        const streamed = time(s, "streamed");
+        if (streamed == null) return null;
+        const usage = s.tokens ?? {};
+        const reasoning = typeof usage.reasoning === "number" ? usage.reasoning : 0;
+        const tokens = (typeof usage.output === "number" ? usage.output : 0) + reasoning;
+        const first = time(s, "firstToken");
+        const decode = first == null ? null : Math.max(streamed - first, 0);
+        if (
+            decode == null ||
+            tokens > (decode / 1000) * MAX_DECODE_TOKENS_PER_SECOND ||
+            hiddenReasoning(s, reasoning)
+        ) {
+            const created = time(s, "created");
+            if (created == null) return null;
+            total += Math.max(streamed - created, 0);
+        } else {
+            total += decode;
         }
+        output += tokens;
     }
-    if (steps === 0 || streamed !== steps || output <= 0 || total <= 0) {
+    if (output <= 0 || total <= 0) {
         return null;
     }
-    // Aggregate before dividing so each step is weighted by its provider-active duration.
     return output / (total / 1000);
 }
 

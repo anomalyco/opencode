@@ -161,17 +161,8 @@ pub(crate) fn tick_due(d: &Dictation, now: f64, heard_empty: bool) -> bool {
 pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
     match (std::mem::replace(&mut d.phase, Phase::Idle), event) {
         (Phase::Idle | Phase::Failed { .. }, Event::Start { now, hold, target }) => {
-            // Off Windows the watcher knows; elsewhere the press's thread finds out.
             if d.presence == Some(Presence::Missing) {
-                d.phase = Phase::Failed {
-                    problem: if hex_client::MIC_WITHOUT_HEX {
-                        Problem::not_installed()
-                    } else {
-                        Problem::of(hex_client::NOT_RUNNING)
-                    },
-                    until: None,
-                };
-                return (true, None);
+                return (false, None);
             }
             let attempt = d.seq.next();
             let fake = matches!(d.backend.get(), Some(Backend::Fake));

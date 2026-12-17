@@ -23,8 +23,6 @@ use rune::{Tx, Waker};
 
 use super::{app_half, dormant, first_screen, hot, plugin, sources};
 use crate::App;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::plugin_host::process;
 use crate::plugin_host::{
     Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores, tasks,
 };
@@ -47,7 +45,7 @@ pub fn boot_builtin(app: &mut App, id: &str) {
         }
     }
     stores::begin();
-    if let Some(found) = sources::builtins().into_iter().find(|f| f.manifest.id == id) {
+    if let Some(found) = sources::builtin_by_id(id) {
         adopt_one(app, found, None, None);
     }
 }
@@ -72,12 +70,10 @@ pub fn setup(app: &mut App, waker: Waker) {
     // What the user turned off and trusted: in memory, or in the boot record. A launch whose
     // plugin files weren't imported yet knows them only from stage B, so nothing starts before it.
     let known = ensure_records_known(app);
-    // Plugins start processes and compare against the app's own server's version.
+    // Plugins resolve commands via the host resolver (`OnceLock` fn pointer, zero threads or
+    // syscalls); the process supervisor queue initializes lazily on the first `Process:Spawn`.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        services::process::init_resolver();
-        process::warm();
-    }
+    services::process::init_resolver();
     servers::read_own_version(app);
     // The built-ins this launch's first screen shows start now, the rest after its first frame
     // (`first_screen`); a headless run (no first-frame hook) starts them all.
@@ -113,9 +109,12 @@ pub fn setup(app: &mut App, waker: Waker) {
     if start_now && let Some(plan) = first {
         first_screen::boot_app_halves(app, plan.app_only);
     }
-    // A side panel open on New tab lists the sleeping built-ins' entries from their records
-    // (`first_screen`): those go to sleep before this frame, not after it.
-    if app.active_session_id().is_some_and(|session| dormant::shows_launchers(app, session)) {
+    // A desktop side panel open on New tab lists the sleeping built-ins' entries from their
+    // records (`first_screen`): those go to sleep before this frame, not after it.
+    if !app.narrow()
+        && !app.settings_open()
+        && app.active_session_id().is_some_and(|session| dormant::shows_launchers(app, session))
+    {
         doze_owed(app);
     }
     // A headless run (a capture, a check) reads the plugin folders before it draws; a window
@@ -165,7 +164,7 @@ pub(super) fn save_record(app: &App, id: &str, then: Option<SaveRecordCallback>)
         "{} enabled={} trusted={}",
         who,
         record.enabled.is_none(),
-        record.trusted.as_deref().map_or("none", |h| &h[..h.len().min(12)])
+        record.trusted.as_deref().map_or("none", |h| &h[..h.floor_char_boundary(12)])
     );
     eprintln!("plugins: record saving: {line}");
     crate::storage::plugin_record(
@@ -224,6 +223,9 @@ fn start_later(app: &mut App) {
             adopt_later_id(app, "debug");
             dormant::wake(app, "debug", dormant::Why::Use);
         }
+        for id in first_screen::dormant_route_slots(app) {
+            dormant::wake(app, &id, dormant::Why::Use);
+        }
         if app.kernel.slots.get(&crate::switcher::SWITCHER).is_open() {
             adopt_later_kinds(app, &["Command"]);
         }
@@ -278,7 +280,18 @@ pub(super) fn background(id: &str) -> bool {
 
 /// Arms the single-flight `wasm32` deferred-boot timer via [`page_later::PageLater`].
 #[cfg(target_arch = "wasm32")]
+pub(super) fn resume_page_later(app: &App) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.boot.is_started() && !plugins.boot.later().is_empty() && crate::storage::is_ready() {
+        schedule_page_later(app, page_later::PAGE_LATER_GAP);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn schedule_page_later(app: &App, after: std::time::Duration) {
+    if super::engine::is_failed(app) {
+        return;
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let has_more = !plugins.boot.later().is_empty();
     if let page_later::PageLaterEffect::ArmTimer { token, after } =
@@ -344,11 +357,9 @@ pub fn first_frame(app: &mut App) -> bool {
 
 /// Both first-frame boot and the last macOS window can start a plugin before its window half.
 pub(super) fn start_deferred_app_half(app: &App, found: &sources::Found, entry: &str) {
-    let catalogs = found.origin.own_catalogs();
-    let folder = super::lifecycle::plugin_folder(&found.origin, &found.manifest.id);
-    let sources = found.origin.own_scripts(&folder, entry);
-    let opts = std::sync::Arc::new(found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
-    app_half::ensure(app, found.tier, &found.manifest, catalogs, &found.origin, sources, None, opts, found.provenance.clone());
+    if let Some(eng) = super::engine::ready(app) {
+        (eng.start_deferred_app_half)(app, found, entry);
+    }
 }
 
 /// Advances deferred post-first-frame boot by one piece: starts the front plugin's `app_half`
@@ -370,9 +381,14 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
         .allows()
         && !app_half::runs(&first.manifest.id)
         && stores::answers_for(&first.manifest.id)
+        && (cfg!(not(all(target_arch = "wasm32", rune_wasm_split))) || super::engine::ready(app).is_some())
     {
-        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id);
-        start_deferred_app_half(app, first, entry);
+        let entry = entry.to_owned();
+        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id.clone());
+        let _ = super::engine::ensure_ready(app, Some(tx));
+        if let Some(first) = app.plugins.boot.later().first() {
+            start_deferred_app_half(app, first, &entry);
+        }
         tx.instant();
         return;
     }
@@ -380,6 +396,12 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
     let (id, bundled) = (found.manifest.id.clone(), found.tier == Tier::Bundled);
     adopt(app, vec![found]);
     if bundled {
+        #[cfg(target_arch = "wasm32")]
+        if app.plugins.find(&id).is_some_and(|i| matches!(app.plugins.list[i].life, Life::Loading)) {
+            app.plugins.sleep_after_record.insert(id);
+            tx.instant();
+            return;
+        }
         super::dormant_sweep::sleep_recorded(app, &id);
         #[cfg(target_arch = "wasm32")]
         dormant::save(app);
@@ -392,6 +414,12 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
 /// loads are never stalled behind back-to-back JS VM boots.
 #[cfg(target_arch = "wasm32")]
 fn start_one_later(app: &mut App, tx: &mut Tx, token: u64) {
+    if super::engine::is_failed(app) {
+        let _ = rune::Tracked::untracked(&app.plugins)
+            .page_later
+            .step(page_later::PageLaterEvent::Drained);
+        return;
+    }
     let has_more = !rune::Tracked::untracked(&app.plugins).boot.later().is_empty();
     let defer = if has_more { page_later::defer_reason(app, tx) } else { page_later::DeferReason::None };
     let effect = rune::Tracked::untracked(&app.plugins).page_later.step(
@@ -585,6 +613,7 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
                 .name("plugin-compile".to_owned())
                 .stack_size(COMPILE_WORKER_STACK_BYTES)
                 .spawn_scoped(scope, move || {
+                    procwatch::alloc::tag_thread("desktop.plugins");
                     let _worker_guard = WorkerGuard { live: live_ref, ready: ready_ref };
                     loop {
                         let slot = next_ref.fetch_add(1, Ordering::Relaxed);
@@ -630,7 +659,7 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
                     CompileSlot::Pending | CompileSlot::Failed => None,
                 }
             });
-            adopt_one(app, f, None, compiled);
+            adopt_one(app, f, None, compiled.map(super::engine::box_compiled));
         }
     });
 }
@@ -653,7 +682,7 @@ pub(super) fn adopt_one(
     app: &mut App,
     found: sources::Found,
     record: Option<dormant::Record>,
-    precompiled: Option<rune_psychoscript::Compiled>,
+    precompiled: Option<super::engine::ErasedCompiled>,
 ) {
     let builtins: Vec<&str> = sources::builtin_ids().collect();
     let id = found.manifest.id.clone();
@@ -703,6 +732,8 @@ pub(super) fn adopt_one(
     };
     let i = match replaces {
         Some(i) => {
+            #[cfg(target_arch = "wasm32")]
+            super::psbc_web::cancel_loading(app, &id, "plugin replaced");
             dormant::forget(app, &id);
             drive(app, i, LifeEvent::Disable);
             app_half::stop(&id);

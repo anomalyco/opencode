@@ -607,15 +607,16 @@ export const layer = Layer.effect(
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
       const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
       const runtimeInfo: RuntimeInfo =
-        token === undefined
+        named === undefined || token === undefined
           ? { ...selectedVariant, headers, settings }
           : {
               ...selectedVariant,
-              // A header that already carries the identity's token replaces the bearer header.
-              headers:
-                named !== undefined && Identity.referenced(selectedVariant.headers).has(named)
-                  ? headers
-                  : Identity.bearer(headers, token),
+              headers: Identity.requestHeaders({
+                identity: named,
+                token,
+                headers: selectedVariant.headers,
+                filled: headers,
+              }),
               // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
               // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
               settings: {

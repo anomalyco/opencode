@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Er is niets verstuurd",
   "rune.send.nothingSentSentence": "Er is niets verstuurd.",
   "rune.send.retry": "Opnieuw proberen",
-  "rune.send.slow": "Verzenden · de server heeft nog niet geantwoord · het bericht blijft bewaard en wordt gecontroleerd als er geen antwoord komt",
+  "rune.send.slow": "Nog bezig met verzenden…",
   "rune.send.unconfirmed": "Niet bevestigd",
   "rune.send.uploading.description": "Verstuur opnieuw zodra ze klaar zijn.",
   "rune.send.uploading.title": "Bijlagen worden nog geüpload",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} regels in de terminal plakken?",
   "rune.terminal.paste.titleOne": "Stuurtekens in de terminal plakken?",
   "rune.textRendering.default.mac": "Standaard (anti-aliased)",
+  "rune.tips.mobile.description": "Gebruik OpenCode op je telefoon, waar ter wereld je ook bent.",
+  "rune.tips.mobile.title": "Ga verder op je telefoon",
   "rune.toast.renameFailed": "Kan de sessie niet hernoemen",
   "rune.toast.renameNoAnswer": "De server heeft de nieuwe titel niet op tijd bevestigd, dus de titel die hij het laatst accepteerde is terug. Probeer het zo meteen opnieuw.",
   "rune.tool.failed": "{{tool}} mislukt",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverproces is onverwacht beëindigd",
   "rune.sidecar.startTimedOut": "Time-out bij het wachten op het starten van de achtergrondservice",
   "rune.sidecar.competing": "Een andere OpenCode-instantie concurreert mogelijk om de lokale achtergrondservice.",
-  "rune.sidecar.retrying": "Opstarten van lokale achtergrondservice wordt opnieuw geprobeerd (poging #{{attempt}}). Een andere OpenCode-instantie vervangt deze mogelijk."
+  "rune.sidecar.retrying": "Opstarten van lokale achtergrondservice wordt opnieuw geprobeerd (poging #{{attempt}}). Een andere OpenCode-instantie vervangt deze mogelijk.",
+  "rune.settings.shortcuts.recordKeys": "Toetsen opnemen",
+  "rune.settings.shortcuts.stopRecording": "Opname stoppen"
 }

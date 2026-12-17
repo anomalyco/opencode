@@ -35,10 +35,10 @@ fn wake_if_needed(conn: &ActiveSse, needs_wake: bool) {
     }
 }
 
-/// Per-read-chunk SSE frame sink: coalesces consecutive same-`(directory, kind, sessionID,
-/// assistantMessageID, ordinal, partID)` deltas in place before materializing a single
-/// `Incoming::Event` (`serde_json::Value`), preserving strict event ordering and always flushing
-/// before the current socket read chunk finishes.
+/// Per-read-chunk SSE frame sink: coalesces consecutive same-`(location, kind, sessionID,
+/// assistantMessageID, ordinal, partID)` deltas in place before emitting a single zero-DOM
+/// `Incoming::Delta`, preserving strict event ordering and always flushing before the current
+/// socket read chunk finishes.
 struct ChunkSink<'a> {
     stream: &'a streams::Stream,
     stream_state: &'a mut StreamState,

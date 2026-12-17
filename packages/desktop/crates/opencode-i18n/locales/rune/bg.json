@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Нищо не е изпратено",
   "rune.send.nothingSentSentence": "Нищо не е изпратено.",
   "rune.send.retry": "Повторен опит",
-  "rune.send.slow": "Изпраща се · сървърът още не е отговорил · съобщението е запазено и ще бъде проверено, ако няма отговор",
+  "rune.send.slow": "Все още се изпраща…",
   "rune.send.unconfirmed": "Не е потвърдено",
   "rune.send.uploading.description": "Изпратете отново, когато приключат.",
   "rune.send.uploading.title": "Прикачените файлове още се качват",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Да се поставят ли {{count}} реда в терминала?",
   "rune.terminal.paste.titleOne": "Да се поставят ли управляващи знаци в терминала?",
   "rune.textRendering.default.mac": "По подразбиране (изгладени ръбове)",
+  "rune.tips.mobile.description": "Използвайте OpenCode на телефона си от всяка точка на света.",
+  "rune.tips.mobile.title": "Продължете на телефона си",
   "rune.toast.renameFailed": "Сесията не можа да се преименува",
   "rune.toast.renameNoAnswer": "Сървърът не потвърди новото заглавие навреме, затова последното прието заглавие е върнато. Опитайте отново след малко.",
   "rune.tool.failed": "{{tool}} не успя",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Сървърният процес беше прекратен неочаквано",
   "rune.sidecar.startTimedOut": "Времето за изчакване за стартиране на фоновата услуга изтече",
   "rune.sidecar.competing": "Друга инстанция на OpenCode може да се конкурира за локалната фонова услуга.",
-  "rune.sidecar.retrying": "Повторен опит за стартиране на локалната фонова услуга (опит №{{attempt}}). Друга инстанция на OpenCode може да я заменя."
+  "rune.sidecar.retrying": "Повторен опит за стартиране на локалната фонова услуга (опит №{{attempt}}). Друга инстанция на OpenCode може да я заменя.",
+  "rune.settings.shortcuts.recordKeys": "Запис на клавиши",
+  "rune.settings.shortcuts.stopRecording": "Спиране на записа"
 }

@@ -27,6 +27,23 @@ pub mod servers;
 mod session_ops;
 pub mod wire_error;
 
+#[cfg(not(target_arch = "wasm32"))]
+static THREAD_TAG: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::new();
+
+/// Registers the host allocator thread-tagging hook (e.g. `procwatch::alloc::tag_thread`)
+/// applied when native client worker threads start.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn configure_thread_tag(tag: fn(&'static str)) {
+    THREAD_TAG.set(tag).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn tag_thread(name: &'static str) {
+    if let Some(tag) = THREAD_TAG.get() {
+        tag(name);
+    }
+}
+
 /// Approximate heap bytes retained by process-wide `opencode-kit` sidecar stores (`mention`,
 /// `project`, `quote`, `model::inbox`, `model::secret`, `model::cold_chunks`, `user_created`,
 /// and `streaming_parts`). Excludes `user_files` and `interners` (reported separately).

@@ -1,6 +1,7 @@
 //! `Server.RequestAsync` dispatch: routes a request to the target server and settles the
 //! promise with the normalized response.
 
+use opencode_kit::model::ModelRef;
 use opencode_plugin_runtime::bindings::EncodeData as _;
 use opencode_plugin_spec as spec;
 
@@ -8,10 +9,25 @@ use std::sync::Arc;
 
 use super::super::{Completer, Data, JsError, JsResult, json_to_data, map};
 use super::ServerReqParams;
+use crate::App;
+use crate::pickers::PickerHost;
 use crate::plugin_host::cx;
 use crate::plugin_host::runtime::event_wakes::GoalSettlementQueue;
 
 type GoalProbe = (String, String, u64, Arc<GoalSettlementQueue>);
+
+struct GoalResumeChoice {
+    session: String,
+    agent: Option<String>,
+    model: Option<ModelRef>,
+    on_switch_fail: Option<Box<dyn FnOnce() + Send>>,
+}
+
+enum DispatchPlan {
+    ProceedNoSwitch,
+    SwitchAndProceed(GoalResumeChoice),
+    Abort(&'static str),
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_server_response(
@@ -39,7 +55,9 @@ pub(super) fn dispatch_server_response(
             match super::super::session::live_server(app, &key) {
                 Some(srv) => {
                     crate::plugin_host::tasks::run(move || {
-                        finish_server_request(&srv, &method, &clean, body, &params, done, None);
+                        finish_server_request(
+                            &srv, &method, &clean, body, &params, done, None, None,
+                        );
                     });
                 }
                 None => done.complete(server_err(format!("Server {target:?} is not connected"))),
@@ -57,7 +75,9 @@ pub(super) fn dispatch_server_response(
         match (stripped, own) {
             (Some(local), Some(own)) => {
                 crate::plugin_host::tasks::run(move || {
-                    finish_server_request(&own, &method, &local, body, &params, done, None);
+                    finish_server_request(
+                        &own, &method, &local, body, &params, done, None, None,
+                    );
                 });
             }
             (local, _) => {
@@ -72,6 +92,35 @@ pub(super) fn dispatch_server_response(
                     done.complete(server_err(error.into()));
                     return;
                 };
+                if let Some((session, server_id)) =
+                    goal_resume_target(app, is_builtin_goal, &method, &path, body.as_ref())
+                {
+                    // Re-read and track the commit synchronously on the UI thread right before
+                    // spawning the switch requests so a selection change or SSE update before
+                    // `app.later` runs cannot dispatch a stale switch (nor let an agent-only echo
+                    // wipe a staged model override). Track via `track_pick_commit` rather than
+                    // `note_pick`, because plugin requests bypass `App::unsent` and `settle_picks`
+                    // would cancel a `SENT_PICKS` entry before switch echoes land; record
+                    // `note_switched` at dispatch time alongside it (matching `App::note_pick`) so
+                    // an in-flight A -> B -> A pick is kept, leaving `last_switched` alone on
+                    // failure and cancelling only the tracked commit.
+                    app.later(Box::new(move |s: &mut App, _| {
+                        let choice = match prepare_goal_resume(s, &session, &server_id) {
+                            DispatchPlan::ProceedNoSwitch => None,
+                            DispatchPlan::SwitchAndProceed(choice) => Some(choice),
+                            DispatchPlan::Abort(error) => {
+                                done.complete(server_err(error.into()));
+                                return;
+                            }
+                        };
+                        crate::plugin_host::tasks::run(move || {
+                            finish_server_request(
+                                &srv, &method, &path, body, &params, done, None, choice,
+                            );
+                        });
+                    }));
+                    return;
+                }
                 let goal_probe = (is_builtin_goal
                     && normalize_method(&method) == "POST"
                     && (path == "/api/rpc/opencode.goal/get"
@@ -91,12 +140,88 @@ pub(super) fn dispatch_server_response(
                 })
                 .flatten();
                 crate::plugin_host::tasks::run(move || {
-                    finish_server_request(&srv, &method, &path, body, &params, done, goal_probe);
+                    finish_server_request(
+                        &srv, &method, &path, body, &params, done, goal_probe, None,
+                    );
                 });
             }
         }
     })
     .ok_or_else(|| JsError::runtime("Server.RequestAsync needs a window"))?;
+    Ok(())
+}
+
+fn goal_resume_target(
+    app: &App,
+    is_builtin_goal: bool,
+    method: &str,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Option<(String, String)> {
+    if !is_builtin_goal || normalize_method(method) != "POST" {
+        return None;
+    }
+    let body = body?;
+    if body["name"].as_str() != Some("goal") || body["text"].as_str() != Some("resume") {
+        return None;
+    }
+    let sid = app.active_session_id().filter(|s| !s.is_empty())?;
+    let expected = format!("/api/session/{}/command", super::super::session::encode_uri(sid));
+    if path.split('?').next() != Some(expected.as_str()) {
+        return None;
+    }
+    let (agent, model) = PickerHost::picked_choice(app);
+    if agent.is_none() && model.is_none() {
+        return None;
+    }
+    let srv_id = super::super::session::server_id(crate::servers::runtime::active(app));
+    Some((sid.to_owned(), srv_id))
+}
+
+fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> DispatchPlan {
+    if !app.live() {
+        return DispatchPlan::Abort("This window has no server");
+    }
+    if app.active_session_id() != Some(sid)
+        || super::super::session::server_id(crate::servers::runtime::active(app)) != srv_id
+    {
+        return DispatchPlan::Abort("Active session or server changed before goal resume");
+    }
+    let (agent, model) = PickerHost::picked_choice(app);
+    if agent.is_none() && model.is_none() {
+        return DispatchPlan::ProceedNoSwitch;
+    }
+    let edit = app.track_pick_commit(sid, agent.as_deref(), model.as_ref());
+    if let Some(m) = model.clone() {
+        app.composer_ext.pickers.note_switched(sid, m);
+    }
+    let on_switch_fail = edit.map(|edit| -> Box<dyn FnOnce() + Send> {
+        let deliver = app.deliverer();
+        let scope = sid.to_owned();
+        Box::new(move || {
+            deliver(Box::new(move |s: &mut App, _| {
+                s.composer_ext.pickers.selections.cancel_commit(&scope, &edit);
+            }));
+        })
+    });
+    DispatchPlan::SwitchAndProceed(GoalResumeChoice {
+        session: sid.to_owned(),
+        agent,
+        model,
+        on_switch_fail,
+    })
+}
+
+fn apply_goal_resume_choice(
+    srv: &opencode_kit::client::Server,
+    choice: &GoalResumeChoice,
+) -> Result<(), String> {
+    if let Some(agent) = &choice.agent {
+        srv.switch_agent(&choice.session, agent).map_err(|e| e.to_string())?;
+    }
+    if let Some(model) = &choice.model {
+        srv.switch_model(&choice.session, model).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -139,6 +264,7 @@ fn goal_response_is_empty(json: Option<&serde_json::Value>) -> Option<bool> {
     has_goal.then_some(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_server_request(
     srv: &opencode_kit::client::Server,
     method: &str,
@@ -147,6 +273,7 @@ fn finish_server_request(
     params: &ServerReqParams,
     done: Completer,
     goal_probe: Option<GoalProbe>,
+    resume_choice: Option<GoalResumeChoice>,
 ) {
     let m = normalize_method(method);
     let custom =
@@ -165,6 +292,15 @@ fn finish_server_request(
             ]),
             Err(e) => server_err(e),
         });
+        return;
+    }
+    if let Some(choice) = resume_choice
+        && let Err(e) = apply_goal_resume_choice(srv, &choice)
+    {
+        if let Some(on_fail) = choice.on_switch_fail {
+            on_fail();
+        }
+        done.complete(server_err(e));
         return;
     }
     match srv.plugin_request(

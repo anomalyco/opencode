@@ -274,9 +274,14 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     tx.instant();
     let scroll = format!("scroll-{sid}");
+    let focus_timeline = cfg!(not(target_arch = "wasm32")) && tx.assistive_technology();
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         tx.scroll_to_y(scroll, f32::MAX);
+        if focus_timeline {
+            tx.clear_text_selection();
+            tx.focus("timeline", true);
+        }
         return;
     }
     let (prompt, row) = list[target as usize].clone();
@@ -294,6 +299,13 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
         host.announce(words, LiveRegion::Polite);
     }
     drop(step(&mut host.message_nav_mut().cursor, Event::Jumped { session: sid, prompt: &prompt, row: &row }));
+    if focus_timeline {
+        // Clear any stale caret/selection from a prior turn and focus the timeline; placing the
+        // caret directly inside a virtualized target turn (including markdown/image-only prompts)
+        // without `SelectRequest::Range` materializing offscreen rows awaits a Rune-side helper.
+        tx.clear_text_selection();
+        tx.focus("timeline", true);
+    }
     tx.wake_after(Duration::ZERO);
 }
 
@@ -336,19 +348,32 @@ fn prompts(host: &dyn MessageNavHost, sid: &str) -> (Vec<(String, String)>, Hash
 /// step, notes where it landed the frame after that, and marks the cursor stale once the
 /// timeline moves from there. A timeline back at its end follows it, with no prompt chosen.
 pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
-    let (session, settled, placing) = match &host.message_nav().cursor {
-        Cursor::Selected { session, seek, .. } => (
-            session.clone(),
-            matches!(seek, Seek::Fresh { .. } | Seek::Stale),
-            matches!(seek, Seek::Revealing | Seek::Placing),
-        ),
-        Cursor::None => return false,
+    let (seek, offset) = {
+        let Cursor::Selected { session, seek, .. } = &host.message_nav().cursor else {
+            return false;
+        };
+        let seek = *seek;
+        if !host.is_session_open(session)
+            || (matches!(seek, Seek::Fresh { .. } | Seek::Stale) && host.timeline_at_end(session))
+        {
+            (seek, None)
+        } else if seek == Seek::Stale {
+            return false;
+        } else {
+            let offset = host.timeline_scroll_offset(session);
+            if let Seek::Fresh { offset: at } = seek
+                && ((offset - at).abs() <= 0.5 || !offset.is_finite() || !at.is_finite())
+            {
+                return false;
+            }
+            (seek, Some(offset))
+        }
     };
-    if settled && (!host.is_session_open(&session) || host.timeline_at_end(&session)) {
+    let Some(offset) = offset else {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         return false;
-    }
-    let offset = host.timeline_scroll_offset(&session);
+    };
+    let placing = matches!(seek, Seek::Revealing | Seek::Placing);
     // Under the sticky header and its 16 pt fade (`session-identity-header.tsx:56` `pb-4`: 48 + 16,
     // `cursor.ts:128-131`'s `sticky.offsetHeight`). Placing `u-{id}/bubble` there lands the first
     // prompt at `scrollTop = 0` and later prompts directly below the fade regardless of turn gap.

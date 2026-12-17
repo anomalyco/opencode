@@ -104,6 +104,21 @@ pub fn clear() {
     VERSION.set(VERSION.get() + 1);
 }
 
+/// Approximate heap bytes retained by the thread-local Studio console ring (`LINES`).
+pub fn estimated_bytes() -> usize {
+    LINES.with(|cell| {
+        let Ok(lines) = cell.try_borrow() else {
+            return 0;
+        };
+        let base = lines.capacity().saturating_mul(std::mem::size_of::<Line>());
+        lines.iter().fold(base, |acc, line| {
+            acc.saturating_add(line.plugin.capacity())
+                .saturating_add(line.message.capacity())
+                .saturating_add(line.at.as_ref().map_or(0, |(file, _)| file.capacity()))
+        })
+    })
+}
+
 /// Returns all buffered lines emitted by `plugin`, oldest first.
 pub fn lines_for(plugin: &str) -> Vec<Line> {
     LINES.with_borrow(|lines| {

@@ -1,4 +1,4 @@
-//! Views: the shell (sidebar + panel), the home page and the session page. Values follow
+//! Views: the shell (sidebar + panel), session pages and settings. Values follow
 //! OpenCode Desktop's v2 styles (`packages/app`, `packages/session-ui`, `packages/ui` tokens).
 
 use crate::pickers::PickerHost as _;
@@ -26,12 +26,14 @@ pub(crate) mod home;
 pub(crate) mod location;
 pub(crate) mod location_card;
 pub(crate) mod move_recovery;
-pub(crate) mod inbox;
 mod narrow;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
 mod palette_sync;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod peek_story;
 mod regions;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod rhythm_stories;
 mod safe_area;
 mod session;
@@ -52,7 +54,6 @@ use regions::{
 };
 pub(crate) use settings_window::window_title as settings_window_title;
 pub(crate) use tab_strip::tab_strip;
-pub(crate) use window_slots::has_right_edge as has_right_window_slot;
 pub(super) use window_slots::resolve_window_slots;
 pub use composer::*;
 pub(crate) use draft::*;
@@ -60,7 +61,7 @@ pub(crate) use header::*;
 pub(crate) use home::{home, home_modifiers};
 #[cfg(feature = "stories")]
 pub(crate) use home::session_row;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use home::list::Hold as HomeHold;
 pub(crate) use home::list::is_automation;
 pub(crate) use session::*;
@@ -124,13 +125,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.set_render_tier(cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
-    if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
-        term.a11y_active.set(a11y_active);
-    }
+    crate::terminal::split::set_a11y_active(s, a11y_active);
     let full_screen = cx.is_full_screen();
-    if let Some(files) = s.kernel.slots.try_untracked(&crate::files::FILES) {
-        files.observe_window_full_screen(full_screen);
-    }
+    if let Some(m) = crate::files::split::ready_module(s) { (m.observe_window_full_screen)(s, full_screen); }
     let text_scale = sanitize_system_text_scale(cx.system_text_scale());
     SYSTEM_TEXT_SCALE.with(|slot| slot.set(text_scale));
     let zoom = effective_zoom(*s.zoom, text_scale);
@@ -230,7 +227,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     cx.mark_texts(crate::quote::marks(s));
     crate::icons::prepare(s, cx);
     crate::diagram::prepare(s);
-    crate::files::link_tip::prepare(s);
+    crate::files::split::prepare_link_tip(s);
     cx.reduced_motion(reduced);
     let mut inner = match *s.fixture_run.stage {
         Some(st) => {
@@ -264,7 +261,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             if !matches!(ev.key, rune::Key::Modifier { .. }) && !crate::keymap::Bind::TabClose.matches_tx(ev, tx) {
                 changed |= crate::panels::disarm_close_guard(s);
             }
-            s.inbox_focus.note_key(ev);
             crate::shell::navigation::note_key_preview(s, ev, tx);
             if !changed { tx.live_only(); }
             false
@@ -273,7 +269,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
                 | crate::key_sequence::disarm_leader(s, tx);
-            s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
@@ -305,7 +300,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 s.clear_hover_prefetch(tx);
                 crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
-                crate::tabs::sections::window_left(s, tx);
                 if s.kernel.slots.untracked(&crate::panels::SIDE).width_holds.iter().any(|h| !matches!(h, crate::panels::state::StripWidthHold::Released)) {
                     crate::panels::release_strip_width_holds(s);
                 }
@@ -340,8 +334,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             #[cfg(target_arch = "wasm32")]
             let closed_popup = false;
             let flipped = s.observe_app_link_window_rect(rect, tx);
-            let released_hold = s.observe_window_width_for_sidebar_hold(rect[2]);
-            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup && !released_hold { tx.live_only(); }
+            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup { tx.live_only(); }
         });
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
@@ -430,21 +423,26 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
     // Opening reads it fresh, in the frame it opens.
     let bottom_candidate = !s.settings_open() && s.bottom_has_candidate();
-    // Measure against `window-main` (fallback `zoom`) so side_region, bottom_dock, side_toggle,
-    // and resize_handle automatically subtract any open `window.right` slot width. Keep `narrow`
-    // in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
-    let measured_w = if s.side_mounted() || bottom_candidate || sidebar_dragging || window_slots::has_right_edge(s) {
-        cx.layout_size("window-main")
-            .or_else(|| cx.layout_size("zoom"))
-            .map_or(0.0, |[w, _]| w)
+    let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
+    let covered = cover.is_some();
+    // Measure only width against `window-main` (fallback `zoom`) so vertical resizes never
+    // rebuild `shell()`, and skip the read for a closed, settled bottom dock outside sidebar
+    // flight/drag while keeping `bottom_candidate` intact so hidden bottom terminals stay mounted
+    // at h = 0. `bottom_dock_active` covers open, open/close spring flight, and active resize drag.
+    // Keep `narrow` in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
+    let bottom_needs_w = bottom_candidate && (crate::panels::view::bottom_dock_active(s) || sidebar::docked_flight(s));
+    let measured_w = if s.side_mounted() || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+        cx.layout_with("window-main", |r| r[2])
+            .or_else(|| cx.layout_with("zoom", |r| r[2]))
+            .unwrap_or(0.0)
     } else {
         0.0
     };
-    if measured_w > 0.0 {
+    if measured_w.is_finite() && measured_w > 0.0 {
         s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
     }
     let win_w = if s.side_mounted() { measured_w } else { 0.0 };
-    let home_needs_panel = !s.settings_open() && *s.route == Route::Home && !s.project_navigation();
+    let home_needs_panel = s.home_shown();
     let need_panel_sz = home_needs_panel
         || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
         || s.composer_ext.attach.drop.present();
@@ -529,18 +527,15 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     };
     let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
-            Route::Home => home_region(
+            Route::Home if home_needs_panel => home_region(
                 s,
                 p,
                 [panel_sz.0, panel_sz.1],
-                if home_needs_panel {
-                    cx.layout_with("window-main", |r| home::quantize_window([r[2], r[3]]))
-                        .or_else(|| cx.layout_with("zoom", |r| home::quantize_window([r[2], r[3]])))
-                        .unwrap_or([0.0, 0.0])
-                } else {
-                    [0.0, 0.0]
-                },
+                cx.layout_with("window-main", |r| home::quantize_window([r[2], r[3]]))
+                    .or_else(|| cx.layout_with("zoom", |r| home::quantize_window([r[2], r[3]])))
+                    .unwrap_or([0.0, 0.0]),
             ),
+            Route::Home => home::connection(s, p),
             Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
             Route::Session { id, .. } => session_page(s, p, id),
             Route::Draft(_) => draft_region(s, p, panel_sz),
@@ -554,13 +549,10 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             side.focus.blur();
             side.menu.close();
         })
-        // Files dropped anywhere on the page attach, as in Desktop; a timeline image
-        // dragged out of the page attaches only on the composer.
-        .on_drop_files(crate::dropzone::drop)
-        .accepts_files(|path| !session_view::images::drag::is_own(path))
-        .on_drop_hover(crate::dropzone::hover)
         .child(panel_body)
         .child(drop_overlay);
+    #[cfg(not(target_arch = "wasm32"))]
+    let page = crate::dropzone::page(page);
     let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
         surface(col().key("panel-frame").pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
@@ -571,10 +563,6 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
     let root = row().key("window").role("window").w_full().h_full();
-    // Catch a single external `.runecap` dropped over sibling chrome or the composer dock (which
-    // rejects external files in favor of `page`/`window`), keeping mixed/multiple drops untouched.
-    #[cfg(not(target_arch = "wasm32"))]
-    let root = root.on_drop_files(crate::dropzone::drop).accepts_drag(crate::diag_viewer::is_single_external_runecap_for);
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer
@@ -618,7 +606,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
     // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
     // panels mounted under it.
-    if let Some(cover) = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten() {
+    if let Some(cover) = cover {
         let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
         root = root.child(cover.paint_contained(main));
     }
@@ -665,6 +653,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
     // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
     let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
+    // The subagent activity list and its full-window dismiss layer mount on this column,
+    // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.
+    let window = crate::dropzone::screen(window, covered);
     let window = if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window };
     // The web app's `#root` is `p-px` (`packages/app/index.html`; Desktop's renderer isn't): the
     // whole shell sits 1 pt in from the page's edges, and the panels' shadows end there, as `<main>`'s
@@ -706,5 +697,8 @@ pub(crate) fn title_of(s: &SessionInfo) -> String {
 }
 
 pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> String {
+    if opencode_kit::path::is_scratch(dir) {
+        return opencode_i18n::t!("navigation.section.noProject").to_owned();
+    }
     project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(dir).to_owned())
 }

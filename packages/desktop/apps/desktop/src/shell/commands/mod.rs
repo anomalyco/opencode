@@ -273,7 +273,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     );
     // `titlebar.tsx:428-434`: hidden from the palette; its key and Settings keep it.
     b.add_command(
-        CommandEntry::<App>::from_key("home", opencode_i18n::key!("home.title"), order::HOME, |s, tx| s.go_home(tx))
+        CommandEntry::<App>::from_key("home", opencode_i18n::key!("home.title"), order::HOME, |s, tx| s.open_home(tx))
             .bind_id(Bind::Home.id())
             .hidden(),
     );
@@ -355,12 +355,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             s.close_tab_key(tx);
         })
         .bind_id(Bind::TabClose.id())
-        // The Inbox layout lists sessions in place of tabs, so tab close/reopen shortcuts do nothing there (`titlebar.tsx:597-642`, `opencode#66496`).
-        .when(|s| {
-            s.side_open()
-                || s.bottom_open()
-                || (s.tab_layout() != crate::layout_state::TabLayout::Inbox && s.current_tab().is_some())
-        })
+        .when(|s| s.side_open() || s.bottom_open() || s.current_tab().is_some())
         // `titlebar.tsx:453-458`.
         .hidden(),
     );
@@ -377,14 +372,23 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             },
         )
         .bind_id(Bind::TabCloseSession.id())
-        .when(|s| s.tab_layout() != crate::layout_state::TabLayout::Inbox && s.current_tab().is_some()),
+        .when(|s| s.current_tab().is_some()),
     );
     b.add_command(
         CommandEntry::<App>::from_key("reopen-tab", opencode_i18n::key!("command.tab.reopenClosed"), order::REOPEN_TAB, |s, tx| {
             s.reopen_tab(tx);
         })
-        .bind_id(Bind::TabReopen.id())
-        .when(|s| s.tab_layout() != crate::layout_state::TabLayout::Inbox),
+        .bind_id(Bind::TabReopen.id()),
+    );
+    b.add_command(
+        CommandEntry::<App>::from_key(
+            "tab.closedSearch",
+            opencode_i18n::key!("session.tabs.closed.search"),
+            order::TAB_CLOSED_SEARCH,
+            crate::recently_closed::toggle,
+        )
+        .bind_id(Bind::TabClosedSearch.id())
+        .when(|s| !s.window.is_settings()),
     );
     // Beyond Desktop, which forgets a closed window: the newest one kept opens again.
     #[cfg(not(target_arch = "wasm32"))]

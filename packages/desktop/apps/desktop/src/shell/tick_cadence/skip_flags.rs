@@ -91,22 +91,21 @@ pub(super) const fn skip_mask_for(mode: PollMode, idle_mask: u64) -> u64 {
 /// (`80 ms`) on `PollMode::Quiet` scroll/inertia frames.
 pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
     match name {
-        "windows.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
+        "windows.persist" | "restore.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
         | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
-        | "free_limit.poll" | "servers.health" | "projects.home" | "launch.trace"
+        | "servers.health" | "projects.home" | "launch.trace"
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
         | "export_logs.poll" | "install_cli.poll"
         | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
-        | "automations.poll" | "auto_tab_groups.poll" | "snooze-tabs.poll"
+        | "automations.poll" | "snooze-tabs.poll"
         | "session_menu.unread" | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
         }
-        "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
+        "settings.split" | "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
         | "settings.project" | "settings.about" | "settings.theme_picker"
         | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
-        "restore.persist"
-        | "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
+        "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"
         | "line_comments.poll" | "files.reply_links" | "turn_errors.poll" | "go_limit.poll" | "copied.poll"
         | "diagram.poll" | "location_missing.poll"
@@ -119,10 +118,12 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "composer_input.suggestions" | "composer_input.uploads" | "composer_input.attach"
         | "reconnect.poll" | "session_state.poll" | "status_toast.poll"
         | "plugin_host.pill_attention" | "narrow.poll" | "strip-motion.poll"
-        | "settings.themes_catalog" => SKIP_QUIET,
+        | "settings.themes_catalog" | "chip_preview.poll" | "servers.connect_screen" => SKIP_QUIET,
         "working.sync" | "timeline.dock_morph" | "disclosure.poll" | "timeline.projection"
         | "timeline.images" | "subagents.shells"
         | "timeline_extras.todos" | "timeline_extras.agent_rows" | "splash.poll" => SKIP_TIMELINE_QUIET,
+        "session_media.poll" => SKIP_TIMELINE_QUIET | SKIP_DRAG,
+        "context_window.poll" => SKIP_SAME_FRAME | SKIP_DRAG,
         "line_reveal.poll" => SKIP_LINE_REVEAL_QUIET,
         "panels.poll" => SKIP_PANELS_QUIET,
         "terminal.poll" => SKIP_TERMINAL_QUIET,
@@ -144,6 +145,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         "dictation.poll" => SKIP_DICTATION_IDLE | SKIP_DRAG,
         "egg.poll" => SKIP_EGG_IDLE | SKIP_DRAG,
         "hover_prefetch.poll" => SKIP_HOVER_PREFETCH_IDLE,
+        "files.split" => SKIP_FILES_QUIET,
         "files.poll" => SKIP_FILES_QUIET | SKIP_DRAG,
         "composer_input.commands" => SKIP_SLASH_IDLE,
         "browser.poll" => SKIP_BROWSER_IDLE,

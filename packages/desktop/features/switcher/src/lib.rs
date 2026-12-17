@@ -25,6 +25,7 @@ mod unarchive;
 pub mod view;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_kit::client::Server;
@@ -51,7 +52,7 @@ pub use search_index::{
 };
 pub use servers::{RemoteSeed, SharedRemoteSeed};
 pub use session_index::parse_session_id;
-pub use unarchive::{restore_replied, unarchive};
+pub use unarchive::{restore_replied, restore_replied_on, unarchive};
 pub use view::{dialog, highlighted, relative_time, snippet_line, snippet_line_parts, view};
 
 /// Overlay stack identifier for the command/file/session switcher (`opencode_kernel::OverlayStack`).
@@ -160,6 +161,12 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     // Live server & multi-server
     fn live_server(&self) -> Option<Server>;
     fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
+    /// The window's foreground server owning `Switcher::loaded` (defaults to
+    /// [`Self::active_server`]). Hosts that temporarily check out parked servers while polling
+    /// background replies override this so a parked server is not mistaken for `loaded`'s owner.
+    fn foreground_server(&self) -> ServerKey { self.active_server() }
+    /// Whether `a` and `b` resolve to the same server peer (alias-aware on `wasm32`).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
     fn server_label(&self, key: &ServerKey) -> String { key.as_str().to_owned() }
     fn server_health_failed(&self, _key: &ServerKey) -> bool { false }
     /// Snapshots of other visible servers when opening cross-server Sessions or Archived search.
@@ -172,6 +179,11 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn switch_server(&mut self, _server: &ServerKey) {}
     /// Dispatches an unarchive write for `id`; returns `true` when sent to a live server.
     fn unarchive_session(&mut self, _id: String) -> bool { false }
+    /// Dispatches an unarchive write for `id` on `server` without switching the active server;
+    /// returns `true` when sent to a live server.
+    fn unarchive_session_on(&mut self, server: &ServerKey, id: String) -> bool {
+        *server == self.active_server() && self.unarchive_session(id)
+    }
     /// Lists archived session `id` on `server` again at once, as the Inbox's Unarchive does (a
     /// refusal files it back); whether its write went.
     fn unarchive_row(&mut self, _server: &ServerKey, _id: &str) -> bool { false }
@@ -217,12 +229,29 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn open_project(&mut self, _server: &ServerKey, _directory: &str, _tx: &mut Tx) {}
     /// Opens a restored archived session via the Inbox path.
     fn open_inbox_session(&mut self, id: &str, tx: &mut Tx) { self.open_session(id, None, tx); }
+    /// Opens a restored archived session `id` belonging to `server`.
+    fn open_restored_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
+        if *server != self.active_server() {
+            self.switch_server(server);
+        }
+        self.open_inbox_session(id, tx);
+    }
     fn handle_shortcut(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
     fn is_session_hidden(&self, _server: &ServerKey, _id: &str) -> bool { false }
     fn unhide_session(&mut self, _server: &ServerKey, _id: &str) {}
 
     // Session row visuals
     fn session_marks(&self, _id: &str) -> SessionMarks { SessionMarks::default() }
+    /// Resolves [`SessionMarks`] for session `id` on another `server` without reading the active
+    /// server's mark tables.
+    fn remote_session_marks(&self, _server: &ServerKey, _id: &str, remote: Option<&SessionInfo>) -> SessionMarks {
+        SessionMarks { unread: remote.is_some_and(SessionInfo::unread), ..SessionMarks::default() }
+    }
+    /// Batch-resolves [`SessionMarks`] for `ids` in one pass (object-safe default falls back to
+    /// [`Self::session_marks`] per id).
+    fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
+        ids.iter().map(|id| self.session_marks(id)).collect()
+    }
     fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El;
     /// Memo invalidation token for session avatars (icon finish, icon cache version, projects version).
     fn avatar_memo_version(&self) -> u64 { 0 }
@@ -241,13 +270,13 @@ pub trait SwitcherPalette: SwitcherHost + Sized + 'static {
 pub(crate) enum Restore {
     #[default]
     Idle,
-    /// Waiting for the server to unarchive `session` before opening it, carrying any fallback
-    /// `SessionInfo` fetched into `loaded` so closing/shrinking `loaded` never loses it.
-    Restoring { session: String, due: f64, fallback: Option<Box<SessionInfo>> },
-    /// Dialog closed or timed out while an unarchive request for `session` was still in flight;
-    /// retains only that single fallback `SessionInfo` until `restore_replied` lands without
-    /// keeping `Switcher::needs_poll()` active.
-    Detached { session: String, fallback: Box<SessionInfo> },
+    /// Waiting for `server` to unarchive `session` before opening it, carrying any fallback
+    /// `SessionInfo` fetched into `loaded` or `remotes` so closing/shrinking never loses it.
+    Restoring { server: ServerKey, session: String, due: f64, fallback: Option<Box<SessionInfo>> },
+    /// Dialog closed or timed out while an unarchive request for `session` on `server` was still
+    /// in flight; retains only that single fallback `SessionInfo` until `restore_replied_on`
+    /// lands without keeping `Switcher::needs_poll()` active.
+    Detached { server: ServerKey, session: String, fallback: Box<SessionInfo> },
 }
 
 /// A source's answer to the request that carried `attempt`; `Err` when it failed.
@@ -319,6 +348,9 @@ pub struct Switcher {
     pub(crate) fulltext_cache: RefCell<Option<(u64, Arc<[FullTextRow]>)>>,
     /// Per-section isolated retained boundaries for switcher rows (sticky headings stay outside).
     pub(crate) section_regions: [RetainedRegion; 6],
+    /// Scoped per-section `SessionMarks` lookup map populated via `session_marks_batch` during
+    /// `view::build_section_rows` and cleared on exit by [`MarksCacheGuard`].
+    pub(crate) marks_cache: RefCell<Option<HashMap<String, SessionMarks>>>,
 }
 
 impl Switcher {
@@ -392,9 +424,10 @@ impl Switcher {
         self.files_settled_rev = self.files_settled_rev.wrapping_add(1);
         self.matches_cache.get_mut().clear();
         *self.fulltext_cache.get_mut() = None;
+        *self.marks_cache.get_mut() = None;
         self.restore = match std::mem::take(&mut self.restore) {
-            Restore::Restoring { session, fallback: Some(fallback), .. }
-            | Restore::Detached { session, fallback } => Restore::Detached { session, fallback },
+            Restore::Restoring { server, session, fallback: Some(fallback), .. }
+            | Restore::Detached { server, session, fallback } => Restore::Detached { server, session, fallback },
             Restore::Idle | Restore::Restoring { fallback: None, .. } => Restore::Idle,
         };
     }
@@ -485,4 +518,34 @@ pub(crate) fn fulltext_rows_cached(host: &dyn SwitcherHost, q: &str) -> Arc<[Ful
     let built: Arc<[FullTextRow]> = Arc::from(host.palette_fulltext_rows());
     *sw.fulltext_cache.borrow_mut() = Some((rev, Arc::clone(&built)));
     built
+}
+
+pub(crate) struct MarksCacheGuard<'a>(&'a RefCell<Option<HashMap<String, SessionMarks>>>);
+
+impl Drop for MarksCacheGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.borrow_mut() = None;
+    }
+}
+
+/// Precomputes `SessionMarks` for visible session rows in one `session_marks_batch` call and
+/// clears the cache automatically when the returned guard drops.
+pub(crate) fn begin_marks_cache<'a>(host: &'a dyn SwitcherHost, ids: &[&str]) -> MarksCacheGuard<'a> {
+    let values = host.session_marks_batch(ids);
+    let mut map = HashMap::with_capacity(ids.len());
+    for (id, marks) in ids.iter().zip(values) {
+        map.insert((*id).to_owned(), marks);
+    }
+    let cell = &host.switcher().marks_cache;
+    *cell.borrow_mut() = Some(map);
+    MarksCacheGuard(cell)
+}
+
+/// Reads `id`'s `SessionMarks` from the active section batch cache when present, else falls back
+/// to `host.session_marks(id)`.
+pub(crate) fn cached_session_marks(host: &dyn SwitcherHost, id: &str) -> SessionMarks {
+    if let Some(marks) = host.switcher().marks_cache.borrow().as_ref().and_then(|m| m.get(id).copied()) {
+        return marks;
+    }
+    host.session_marks(id)
 }

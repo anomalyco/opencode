@@ -13,7 +13,7 @@ use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
 use crate::ghostty::render::RenderScratch;
 use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
 use crate::theme::TerminalTheme;
-use crate::types::{GridPoint, ScrollOp, TerminalRow, VtEvent};
+use crate::types::{BgSpan, GridPoint, RenderedCell, ScrollOp, TerminalRow, VtEvent};
 
 /// Standard `libghostty-vt` page size (`Page.layout(std_capacity).total_size` = 392 KiB).
 const GHOSTTY_STD_PAGE_BYTES: usize = 392 * 1024;
@@ -64,6 +64,10 @@ pub struct VtCore {
     pub(crate) row_cache: rune_core::HashMap<u128, Arc<TerminalRow>>,
     pub(crate) row_lru: VecDeque<u128>,
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
+    /// Reusable row-extraction scratch buffers (capped between snapshots and trimmed on idle).
+    pub(crate) cells_scratch: Vec<RenderedCell>,
+    pub(crate) bg_scratch: Vec<BgSpan>,
+    pub(crate) text_scratch: String,
     /// Reusable UTF-8 spill buffer for multi-codepoint grapheme clusters (> 15 B).
     pub(crate) grapheme_overflow: Vec<u8>,
     /// Finished commands, from the shell's OSC 133 marks (`marks.rs`).
@@ -76,6 +80,8 @@ pub struct VtCore {
     pub(crate) written: u64,
     /// True when `row_cache`, `title`, or `pwd` changed since `worker_cache_bytes` was last synced.
     pub(crate) cache_bytes_dirty: bool,
+    /// True when the previous VT chunk ended with `ESC` (`0x1b`) so a split RIS (`\x1bc`) is caught.
+    pending_esc: bool,
 }
 
 impl VtCore {
@@ -111,12 +117,16 @@ impl VtCore {
             row_cache: rune_core::HashMap::default(),
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
+            cells_scratch: Vec::new(),
+            bg_scratch: Vec::new(),
+            text_scratch: String::new(),
             grapheme_overflow: Vec::new(),
             marks: Default::default(),
             scrollback_lines,
             scrollback_max_bytes: max_bytes,
             written: 0,
             cache_bytes_dirty: false,
+            pending_esc: false,
         };
         core.apply_theme_colors(&theme);
         Ok(core)
@@ -148,6 +158,7 @@ impl VtCore {
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();
+        self.last_viewport_rows.clear();
         self.cache_bytes_dirty = true;
         if scheme_changed
             && self.mode_enabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT)
@@ -202,11 +213,32 @@ impl VtCore {
     }
 
     #[inline]
+    fn contains_ris(&mut self, bytes: &[u8]) -> bool {
+        let mut found = self.pending_esc && bytes.first() == Some(&b'c');
+        let mut rest = bytes;
+        while !found && let Some(pos) = memchr::memchr(0x1b, rest) {
+            let next = pos + 1;
+            let Some(&b) = rest.get(next) else { break };
+            if b == b'c' {
+                found = true;
+                break;
+            }
+            rest = &rest[next..];
+        }
+        self.pending_esc = bytes.last() == Some(&0x1b);
+        found
+    }
+
+    #[inline]
     fn feed_vt(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
+        let ris = self.contains_ris(bytes);
         self.term.vt_write(bytes);
+        if ris {
+            self.mouse.reset();
+        }
         self.snapshot_dirty = SnapshotDirty::Dirty;
         let cb = self.cb_mut();
         let title_dirty = std::mem::take(&mut cb.title_dirty);
@@ -266,9 +298,11 @@ impl VtCore {
             self.term.set_scrollback_max_bytes(new_max);
         }
         self.term.resize(cols, rows, cw, ch);
+        self.mouse.reset();
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();
+        self.last_viewport_rows.clear();
         self.cache_bytes_dirty = true;
     }
 
@@ -316,12 +350,16 @@ impl VtCore {
         self.trim_row_cache();
     }
 
-    /// Whether off-screen `row_cache`, an idle search handle, or empty callback scratch queues
-    /// hold reclaimable state.
+    /// Whether off-screen `row_cache`, row-extraction scratch buffers, an idle search handle, or
+    /// empty callback scratch queues hold reclaimable state.
     pub(crate) fn has_cached_rows(&self) -> bool {
         let cb = self.cb();
         !self.row_cache.is_empty()
             || !self.row_lru.is_empty()
+            || self.cells_scratch.capacity() > 0
+            || self.bg_scratch.capacity() > 0
+            || self.text_scratch.capacity() > 0
+            || self.grapheme_overflow.capacity() > 0
             || self.term.has_idle_search()
             || (cb.pty_writes.is_empty() && cb.pty_writes.capacity() > 0)
             || (cb.events.is_empty() && cb.events.capacity() > 0)
@@ -337,6 +375,18 @@ impl VtCore {
         if !self.row_lru.is_empty() || self.row_lru.capacity() > 0 {
             self.row_lru.clear();
             self.row_lru.shrink_to(0);
+        }
+        if !self.cells_scratch.is_empty() || self.cells_scratch.capacity() > 0 {
+            self.cells_scratch.clear();
+            self.cells_scratch.shrink_to(0);
+        }
+        if !self.bg_scratch.is_empty() || self.bg_scratch.capacity() > 0 {
+            self.bg_scratch.clear();
+            self.bg_scratch.shrink_to(0);
+        }
+        if !self.text_scratch.is_empty() || self.text_scratch.capacity() > 0 {
+            self.text_scratch.clear();
+            self.text_scratch.shrink_to(0);
         }
         if !self.grapheme_overflow.is_empty() || self.grapheme_overflow.capacity() > 0 {
             self.grapheme_overflow.clear();
@@ -380,6 +430,17 @@ impl VtCore {
                     .capacity()
                     .saturating_mul(std::mem::size_of::<Arc<TerminalRow>>()),
             )
+            .saturating_add(
+                self.cells_scratch
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<RenderedCell>()),
+            )
+            .saturating_add(
+                self.bg_scratch
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<BgSpan>()),
+            )
+            .saturating_add(self.text_scratch.capacity())
             .saturating_add(self.grapheme_overflow.capacity());
         for row in self.row_cache.values() {
             if !self.last_viewport_rows.iter().any(|v| Arc::ptr_eq(v, row)) {
@@ -402,46 +463,8 @@ impl VtCore {
     pub fn mode_enabled(&self, mode: GhosttyMode) -> bool {
         self.term.mode_enabled(mode)
     }
-}
 
-impl crate::TerminalSession {
-    /// Approximate retained heap bytes for this session's `Arc<SharedState>`, published snapshot,
-    /// off-screen worker row cache, queued events, and selection/status strings (strictly
-    /// non-blocking via `try_lock`).
-    pub fn estimated_bytes(&self) -> usize {
-        use std::sync::atomic::Ordering;
-        let snap = self
-            .shared
-            .snapshot
-            .try_lock()
-            .map(|guard| Arc::clone(&*guard))
-            .map_or(0, |s| s.estimated_bytes());
-        let worker = self.shared.worker_cache_bytes.load(Ordering::Relaxed);
-        let selected = self
-            .shared
-            .selected_text
-            .try_lock()
-            .map_or(0, |g| g.as_ref().map_or(0, String::capacity));
-        let status = self.shared.status.try_lock().map_or(0, |g| match &*g {
-            crate::SessionStatus::Failed(msg) => msg.capacity(),
-            _ => 0,
-        });
-        let events = self.shared.events.try_lock().map_or(0, |evs| {
-            let items = evs.capacity().saturating_mul(std::mem::size_of::<VtEvent>());
-            let strings = evs
-                .iter()
-                .map(|e| match e {
-                    VtEvent::TitleChanged(s) | VtEvent::PwdChanged(s) => s.capacity(),
-                    VtEvent::Bell | VtEvent::RenderHold(_) => 0,
-                })
-                .fold(0usize, usize::saturating_add);
-            items.saturating_add(strings)
-        });
-        std::mem::size_of::<crate::pty::SharedState>()
-            .saturating_add(snap)
-            .saturating_add(worker)
-            .saturating_add(selected)
-            .saturating_add(status)
-            .saturating_add(events)
+    pub(crate) fn reset_mouse(&mut self) {
+        self.mouse.reset();
     }
 }

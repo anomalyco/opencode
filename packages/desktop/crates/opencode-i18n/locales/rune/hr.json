@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Ništa nije poslano",
   "rune.send.nothingSentSentence": "Ništa nije poslano.",
   "rune.send.retry": "Pokušaj ponovo",
-  "rune.send.slow": "Šalje se · poslužitelj još nije odgovorio · poruka je sačuvana i bit će provjerena ako odgovor ne stigne",
+  "rune.send.slow": "Još se šalje…",
   "rune.send.unconfirmed": "Nije potvrđeno",
   "rune.send.uploading.description": "Pošalji ponovno kad završe.",
   "rune.send.uploading.title": "Privici se još prenose",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Zalijepiti {{count}} redaka u terminal?",
   "rune.terminal.paste.titleOne": "Zalijepiti upravljačke znakove u terminal?",
   "rune.textRendering.default.mac": "Zadano (zaglađeni rubovi)",
+  "rune.tips.mobile.description": "Pristupite OpenCodeu na telefonu s bilo kojeg mjesta na svijetu.",
+  "rune.tips.mobile.title": "Nastavite na telefonu",
   "rune.toast.renameFailed": "Preimenovanje sesije nije uspjelo",
   "rune.toast.renameNoAnswer": "Poslužitelj nije na vrijeme potvrdio novi naslov, pa je vraćen naslov koji je posljednji prihvatio. Pokušajte ponovno za trenutak.",
   "rune.tool.failed": "{{tool}} nije uspio",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proces poslužitelja neočekivano je prekinut",
   "rune.sidecar.startTimedOut": "Isteklo je vrijeme čekanja na pokretanje pozadinske usluge",
   "rune.sidecar.competing": "Druga instanca aplikacije OpenCode možda se natječe za lokalnu pozadinsku uslugu.",
-  "rune.sidecar.retrying": "Ponovni pokušaj pokretanja lokalne pozadinske usluge (pokušaj br. {{attempt}}). Druga instanca aplikacije OpenCode možda je zamjenjuje."
+  "rune.sidecar.retrying": "Ponovni pokušaj pokretanja lokalne pozadinske usluge (pokušaj br. {{attempt}}). Druga instanca aplikacije OpenCode možda je zamjenjuje.",
+  "rune.settings.shortcuts.recordKeys": "Snimi tipke",
+  "rune.settings.shortcuts.stopRecording": "Zaustavi snimanje"
 }

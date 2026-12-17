@@ -1,12 +1,58 @@
 //! In-file search (`⌘F`): [`DocFind`]'s state machine, Find's folded text [`Slab`], and the
 //! `CodeDocState` methods that open, query and step it.
 
-use std::ops::Range;
-
 use rune::{TextEdit, Tx};
 
 use super::CodeDocState;
 use crate::SourceLines;
+
+/// Compact `12 B` in-file Find hit (`1`-based line, byte range inside that line).
+///
+/// Stored sorted by `(line, start)` in [`CodeDocState::matches`] so per-line lookups use
+/// `O(log M)` `partition_point` slices with zero per-line `HashMap`/`Vec` heap allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileMatch {
+    pub(crate) line: u32,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+}
+
+impl FileMatch {
+    #[inline]
+    pub(crate) fn from_slab(m: opencode_search::SlabMatch) -> Option<Self> {
+        let line = u32::try_from(m.row).ok()?.checked_add(1)?;
+        let start = u32::try_from(m.bytes.start).ok()?;
+        let end = u32::try_from(m.bytes.end).ok()?;
+        Some(Self { line, start, end })
+    }
+}
+
+pub(crate) fn collect_file_matches(
+    slab: &opencode_search::SlabFind,
+    query: &str,
+    out: &mut Vec<FileMatch>,
+) {
+    out.clear();
+    if query.is_empty() {
+        return;
+    }
+    let mut prev = (0u32, 0u32);
+    let mut sorted = true;
+    slab.find(query, |m| {
+        if let Some(hit) = FileMatch::from_slab(m) {
+            let key = (hit.line, hit.start);
+            if key < prev {
+                sorted = false;
+            }
+            prev = key;
+            out.push(hit);
+        }
+    });
+    if !sorted {
+        out.sort_by_key(|m| (m.line, m.start));
+    }
+    crate::shrink_vec_slack(out, 32);
+}
 
 impl CodeDocState {
     pub fn find_open(&self) -> bool { matches!(self.find, DocFind::Open { .. }) }
@@ -41,21 +87,15 @@ impl CodeDocState {
     }
 
     pub(super) fn recompute_matches(&mut self) {
-        self.matches.clear();
         let query = self.find.query();
         if !query.is_empty() && !self.source.is_empty() {
-            self.slab.ready(&self.source).find(query, |m| self.matches.push((m.row as u32 + 1, m.bytes)));
-            crate::shrink_vec_slack(&mut self.matches, 32);
-        } else if !self.find_open() { self.matches.shrink_to_fit(); }
-        self.rebuild_line_match_index();
-        if !self.find_open() { self.by_line_matches.shrink_to_fit(); }
-    }
-
-    fn rebuild_line_match_index(&mut self) {
-        self.by_line_matches.clear();
-        let active = self.find.active();
-        for (i, (line, range)) in self.matches.iter().enumerate() {
-            self.by_line_matches.entry(*line).or_default().push((range.clone(), i == active));
+            let slab = self.slab.ready(&self.source);
+            collect_file_matches(slab, query, &mut self.matches);
+        } else {
+            self.matches.clear();
+            if !self.find_open() {
+                self.matches.shrink_to_fit();
+            }
         }
     }
 
@@ -67,13 +107,24 @@ impl CodeDocState {
             return;
         }
         self.pose_epoch = self.pose_epoch.wrapping_add(1);
-        self.rebuild_line_match_index();
-        let line = self.matches[self.find.active()].0;
+        let line = self.matches[self.find.active()].line;
         self.scroll_to_line(scroll_key, line, false, tx);
     }
 
-    pub(crate) fn line_matches(&self, line: u32) -> &[(Range<usize>, bool)] {
-        self.by_line_matches.get(&line).map_or(&[], Vec::as_slice)
+    /// Returns the sorted [`FileMatch`] slice for 1-based `line` and the relative index of the
+    /// active match inside that slice when present.
+    pub(crate) fn line_matches(&self, line: u32) -> (&[FileMatch], Option<usize>) {
+        if self.matches.is_empty() {
+            return (&[], None);
+        }
+        let start = self.matches.partition_point(|m| m.line < line);
+        if start == self.matches.len() || self.matches[start].line != line {
+            return (&[], None);
+        }
+        let end = start + self.matches[start..].partition_point(|m| m.line == line);
+        let active = self.find.active();
+        let rel_active = (start..end).contains(&active).then(|| active - start);
+        (&self.matches[start..end], rel_active)
     }
 }
 

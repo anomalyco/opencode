@@ -175,12 +175,81 @@ impl TranscriptEdits {
         is_running: bool,
         f: impl FnOnce(&mut Transcript, Option<&mut HashSet<String>>) -> (Option<usize>, R),
     ) -> Option<(R, bool)> {
+        self.edit_event_with_pre_check(
+            map,
+            id,
+            ty,
+            is_running,
+            |t| EventPreCheck::before(ty, data, t),
+            |pre, dirty, t| pre.after(ty, data, dirty, t),
+            f,
+        )
+    }
+
+    /// Zero-DOM counterpart to [`Self::edit_event_with_gap`] for typed `Incoming::Delta` frames,
+    /// preserving O(1) child-card summary invariance without building a `serde_json::Value`.
+    pub(super) fn edit_delta_with_gap<R>(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        delta: &opencode_kit::client::StreamDelta,
+        is_running: bool,
+        f: impl FnOnce(&mut Transcript, Option<&mut HashSet<String>>) -> (Option<usize>, R),
+    ) -> Option<(R, bool)> {
+        let ty = delta.event_type();
+        let ordinal = delta.ordinal.map(|o| o as usize);
+        let want_text = delta.kind.is_text();
+        self.edit_event_with_pre_check(
+            map,
+            &delta.session_id,
+            ty,
+            is_running,
+            |t| EventPreCheck::before_delta(t, &delta.assistant_message_id, want_text, ordinal),
+            |pre, dirty, t| pre.after_delta(&delta.delta, dirty, t),
+            f,
+        )
+    }
+
+    /// Zero-DOM counterpart to [`Self::edit_event`] for typed `Incoming::PartLifecycle` frames
+    /// (`session.{text,reasoning}.{started,ended}`), preserving O(1) child-card summary invariance
+    /// without building a `serde_json::Value`.
+    pub(super) fn edit_part_lifecycle<R>(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        lc: &opencode_kit::client::StreamPartLifecycle,
+        is_running: bool,
+        f: impl FnOnce(&mut Transcript) -> (Option<usize>, R),
+    ) -> Option<(R, bool)> {
+        let ty = lc.event_type();
+        let is_text = lc.kind.is_text();
+        let is_ended = lc.kind.is_ended();
+        self.edit_event_with_pre_check(
+            map,
+            &lc.session_id,
+            ty,
+            is_running,
+            |t| EventPreCheck::before_part_lifecycle(t, &lc.assistant_message_id, is_text, is_ended),
+            |pre, dirty, t| pre.after_delta("", dirty, t),
+            |t, _| f(t),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn edit_event_with_pre_check<R>(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        id: &str,
+        ty: &str,
+        is_running: bool,
+        before_pre: impl FnOnce(&Transcript) -> EventPreCheck,
+        after_impact: impl FnOnce(EventPreCheck, Option<usize>, &Transcript) -> SummaryImpact,
+        f: impl FnOnce(&mut Transcript, Option<&mut HashSet<String>>) -> (Option<usize>, R),
+    ) -> Option<(R, bool)> {
         if !rune::Tracked::untracked(map).contains_key(id) { return None; }
         let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
         let rows = &mut **map;
         self.sync_before_write(cell, before);
         let t = rows.get_mut(id)?;
-        let pre = EventPreCheck::before(ty, data, t);
+        let pre = before_pre(t);
         let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
         let gap = (!self.stream_gaps.is_empty()).then(|| self.stream_gaps.get_mut(id)).flatten();
         let (dirty, out) = f(t, gap);
@@ -201,7 +270,7 @@ impl TranscriptEdits {
             if is_pack_boundary_event(ty) {
                 self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
             }
-            let impact = pre.after(ty, data, dirty, t);
+            let impact = after_impact(pre, dirty, t);
             self.touched_with(id, at, impact);
             match impact {
                 SummaryImpact::None => false,

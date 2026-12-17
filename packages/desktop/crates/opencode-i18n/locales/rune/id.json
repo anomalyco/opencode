@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Tidak ada yang terkirim",
   "rune.send.nothingSentSentence": "Tidak ada yang terkirim.",
   "rune.send.retry": "Coba lagi",
-  "rune.send.slow": "Mengirim · server belum menjawab · pesan disimpan dan akan diperiksa jika tidak ada jawaban",
+  "rune.send.slow": "Masih mengirim…",
   "rune.send.unconfirmed": "Belum dikonfirmasi",
   "rune.send.uploading.description": "Kirim lagi setelah selesai.",
   "rune.send.uploading.title": "Lampiran masih diunggah",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Tempel {{count}} baris ke terminal?",
   "rune.terminal.paste.titleOne": "Tempel karakter kontrol ke terminal?",
   "rune.textRendering.default.mac": "Bawaan (antialias)",
+  "rune.tips.mobile.description": "Akses OpenCode di ponsel Anda dari mana saja di dunia.",
+  "rune.tips.mobile.title": "Lanjutkan di ponsel",
   "rune.toast.renameFailed": "Gagal mengganti nama sesi",
   "rune.toast.renameNoAnswer": "Server tidak mengonfirmasi judul baru tepat waktu, jadi judul yang terakhir diterimanya dikembalikan. Coba lagi sebentar lagi.",
   "rune.tool.failed": "{{tool}} gagal",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proses server berhenti secara tidak terduga",
   "rune.sidecar.startTimedOut": "Waktu habis saat menunggu layanan latar belakang dimulai",
   "rune.sidecar.competing": "Instans OpenCode lain mungkin sedang memperebutkan layanan latar belakang lokal.",
-  "rune.sidecar.retrying": "Mencoba lagi memulai layanan latar belakang lokal (percobaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya."
+  "rune.sidecar.retrying": "Mencoba lagi memulai layanan latar belakang lokal (percobaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya.",
+  "rune.settings.shortcuts.recordKeys": "Rekam tombol",
+  "rune.settings.shortcuts.stopRecording": "Hentikan perekaman"
 }

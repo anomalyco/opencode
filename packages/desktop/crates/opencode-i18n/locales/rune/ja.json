@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "何も送信されませんでした",
   "rune.send.nothingSentSentence": "何も送信されませんでした。",
   "rune.send.retry": "再試行",
-  "rune.send.slow": "送信中 · サーバーはまだ応答していません · 保持されており、応答がなければ確認します",
+  "rune.send.slow": "まだ送信中です…",
   "rune.send.unconfirmed": "未確認",
   "rune.send.uploading.description": "完了したらもう一度送信してください。",
   "rune.send.uploading.title": "添付ファイルはまだアップロード中です",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} 行をターミナルに貼り付けますか？",
   "rune.terminal.paste.titleOne": "制御文字をターミナルに貼り付けますか？",
   "rune.textRendering.default.mac": "デフォルト（アンチエイリアス）",
+  "rune.tips.mobile.description": "世界中どこからでもスマートフォンで OpenCode にアクセスできます。",
+  "rune.tips.mobile.title": "スマートフォンで続ける",
   "rune.toast.renameFailed": "セッション名を変更できませんでした",
   "rune.toast.renameNoAnswer": "サーバーが新しいタイトルを時間内に確認しなかったため、最後に受け付けたタイトルに戻しました。少し待ってからもう一度お試しください。",
   "rune.tool.failed": "{{tool}} が失敗しました",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "サーバープロセスが予期せず終了しました",
   "rune.sidecar.startTimedOut": "バックグラウンドサービスの起動待機がタイムアウトしました",
   "rune.sidecar.competing": "別の OpenCode インスタンスがローカルのバックグラウンドサービスをめぐって競合している可能性があります。",
-  "rune.sidecar.retrying": "ローカルのバックグラウンドサービスの起動を再試行しています（{{attempt}}回目）。別の OpenCode インスタンスが置き換えている可能性があります。"
+  "rune.sidecar.retrying": "ローカルのバックグラウンドサービスの起動を再試行しています（{{attempt}}回目）。別の OpenCode インスタンスが置き換えている可能性があります。",
+  "rune.settings.shortcuts.recordKeys": "キーを記録",
+  "rune.settings.shortcuts.stopRecording": "記録を停止"
 }

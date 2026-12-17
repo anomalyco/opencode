@@ -237,11 +237,12 @@ impl PanelSidebar {
 /// The logical width of the active `ui.panelSidebar` panel: the currently rendering panel's
 /// width during render, else the last rendered `panelSidebar` width, else the side region's width.
 pub(crate) fn current_panel_width(app: &App) -> f32 {
-    let active = app.plugins.panel_width.get();
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let active = plugins.panel_width.get();
     if active > 0.0 {
         return active;
     }
-    let last = app.plugins.last_sidebar_panel_w.get();
+    let last = plugins.last_sidebar_panel_w.get();
     if last > 0.0 {
         return last;
     }
@@ -264,7 +265,7 @@ pub(crate) fn review_diff_pane_width(app: &App, panel_w: f32) -> f32 {
         return panel_w;
     }
     let max_w = (panel_w * 0.6).clamp(MIN_W, MAX_W);
-    let sidebar_w = st.width.unwrap_or(DEFAULT_W).clamp(MIN_W, max_w);
+    let sidebar_w = st.width.filter(|w| w.is_finite()).unwrap_or(DEFAULT_W).clamp(MIN_W, max_w);
     (panel_w - sidebar_w).max(0.0)
 }
 
@@ -325,26 +326,34 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+fn finite_pos_f32(a: &NodeArgs, key: &str, default: f32) -> f32 {
+    a.number(key)
+        .filter(|n| n.is_finite())
+        .map(|n| (n as f32).max(0.0))
+        .filter(|n| n.is_finite())
+        .unwrap_or(default)
+}
+
 /// `ui.panelSidebar(props, { sidebar, main })`.
 pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     crate::plugin_host::cx::read(crate::plugin_host::cx::Dep::Sidebar);
     crate::plugin_host::cx::with_app(|app| {
         let pal = p(a);
         let id = a.string("id").unwrap_or("panel").to_owned();
-        let min = a.number("minWidth").map_or(MIN_W, |n| n as f32);
-        let max = a.number("maxWidth").map_or(MAX_W, |n| n as f32).max(min);
-        let default = a.number("width").map_or(DEFAULT_W, |n| n as f32);
+        let min = finite_pos_f32(a, "minWidth", MIN_W).max(MIN_W.min(1.0));
+        let max = finite_pos_f32(a, "maxWidth", MAX_W).max(min);
+        let default = finite_pos_f32(a, "width", DEFAULT_W);
         let mut children = std::mem::take(&mut a.children).into_iter();
         let (side, main) = (children.next().unwrap_or_else(el), children.next().unwrap_or_else(el));
         let st = &app.workspace_panes.panel_sidebar;
         let pane_w = current_panel_width(app);
-        app.plugins.last_sidebar_panel_w.set(pane_w);
+        rune::Tracked::untracked(&app.plugins).last_sidebar_panel_w.set(pane_w);
         let single_pane = PanelSidebar::is_single_pane(pane_w);
         // Files' Open file launcher keeps the tree open, its toggle disabled.
         let locked = a.flag("locked");
         let tree = Tree::of_panel(&id);
         let opened = st.is_opened(tree, pane_w) || locked;
-        let w = st.width.unwrap_or(default).clamp(min, max);
+        let w = st.width.filter(|w| w.is_finite()).unwrap_or(default).clamp(min, max);
         let at = st.side;
         // Official `session-review-v2.css` sets `overflow: hidden` on body, sidebar, and preview
         // so content never bleeds across panes when the panel narrows.

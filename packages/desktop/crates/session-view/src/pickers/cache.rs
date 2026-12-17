@@ -18,10 +18,11 @@ use super::shared::{
     ParsedAgents, ParsedModels, ParsedProviders, Shrinkable, agents_bytes, empty_agents_arc,
     empty_models_arc, empty_providers_arc, model_ref_bytes, providers_bytes,
 };
-use super::{
-    PickerCatalog, Pickers, intern_model_groups, parse_agents_parts, parse_config_value,
-    parse_model_list, parse_providers_parts, wall_ms,
+use super::parse_stream::{
+    parse_agents_str, parse_agents_value, parse_config_str, parse_config_value,
+    parse_models_stream, parse_models_value, parse_providers_str, parse_providers_value,
 };
+use super::{PickerCatalog, Pickers, intern_model_groups, wall_ms};
 
 /// Inactive per-server LRU slots per list (active + 2 inactive = 3 distinct catalogs per server
 /// before a miss falls back to the cross-server shared table or compact JSON reparsing).
@@ -363,7 +364,23 @@ impl Pickers {
         if self.try_apply_cached_providers(content_id) {
             return;
         }
-        let (providers, provider_order, provider_integrations) = parse_providers_parts(providers);
+        let (providers, provider_order, provider_integrations) = parse_providers_value(providers);
+        let arc = global_providers().intern(content_id, ParsedProviders { providers, provider_order, provider_integrations });
+        self.install_providers_arc(content_id, arc);
+    }
+
+    /// Streams `/api/provider` JSON identified by `content_id` directly from `&str` on cache miss,
+    /// sharing one `Arc` across all servers without building a `serde_json::Value` DOM.
+    /// Caller must invoke [`Self::sync_model_groups`] after applying a batch of catalog lists.
+    pub fn apply_cached_providers_str(&mut self, content_id: u64, raw: &str) {
+        if content_id == 0 {
+            self.load_providers_str(raw);
+            return;
+        }
+        if self.try_apply_cached_providers(content_id) {
+            return;
+        }
+        let (providers, provider_order, provider_integrations) = parse_providers_str(raw);
         let arc = global_providers().intern(content_id, ParsedProviders { providers, provider_order, provider_integrations });
         self.install_providers_arc(content_id, arc);
     }
@@ -378,6 +395,39 @@ impl Pickers {
         cat.set_providers_arc(next);
     }
 
+    /// Installs `/api/config` identified by `content_id` if already cached in this server's
+    /// 2-slot LRU, without touching `Tracked<PickerCatalog>` on miss or when already active.
+    /// Non-zero `content_id` values **must be process-wide unique** across all servers.
+    pub fn try_apply_cached_config(&mut self, content_id: u64) -> bool {
+        if content_id == 0 {
+            return false;
+        }
+        let (active_cid, has_local) = {
+            let c = &Tracked::untracked(&self.catalog).cache;
+            (c.active_config, c.config.contains(content_id))
+        };
+        if active_cid == content_id {
+            return true;
+        }
+        if !has_local {
+            return false;
+        }
+        let Some(next) = self.catalog.cache.config.take(content_id) else {
+            return false;
+        };
+        self.install_config(content_id, next);
+        true
+    }
+
+    fn install_config(&mut self, content_id: u64, next: Option<ModelRef>) {
+        let cat = &mut *self.catalog;
+        let prev_cid = std::mem::replace(&mut cat.cache.active_config, content_id);
+        let prev = std::mem::replace(&mut cat.configured, next);
+        if prev_cid != 0 {
+            cat.cache.config.insert(prev_cid, prev);
+        }
+    }
+
     /// Installs `/api/config` identified by `content_id`, swapping from the 2-slot LRU on hit.
     /// Non-zero `content_id` values **must be process-wide unique** across all servers.
     pub fn apply_cached_config(&mut self, content_id: u64, config: &Value) {
@@ -385,17 +435,24 @@ impl Pickers {
             self.load_config(config);
             return;
         }
-        if Tracked::untracked(&self.catalog).cache.active_config == content_id {
+        if self.try_apply_cached_config(content_id) {
             return;
         }
-        let cat = &mut *self.catalog;
-        let prev_cid = cat.cache.active_config;
-        let next = cat.cache.config.take(content_id).unwrap_or_else(|| parse_config_value(config));
-        let prev = std::mem::replace(&mut cat.configured, next);
-        if prev_cid != 0 {
-            cat.cache.config.insert(prev_cid, prev);
+        self.install_config(content_id, parse_config_value(config));
+    }
+
+    /// Streams `/api/config` JSON identified by `content_id` directly from `&str` on cache miss,
+    /// swapping from the 2-slot LRU on hit without building a `serde_json::Value` DOM.
+    /// Non-zero `content_id` values **must be process-wide unique** across all servers.
+    pub fn apply_cached_config_str(&mut self, content_id: u64, raw: &str) {
+        if content_id == 0 {
+            self.load_config_str(raw);
+            return;
         }
-        cat.cache.active_config = content_id;
+        if self.try_apply_cached_config(content_id) {
+            return;
+        }
+        self.install_config(content_id, parse_config_str(raw));
     }
 
     /// Installs `/api/model` identified by `content_id` if already cached in this server's 2-slot
@@ -437,11 +494,30 @@ impl Pickers {
         if self.try_apply_cached_models(content_id) {
             return;
         }
-        let (parsed, providers_cid) = {
+        let parsed = {
             let cat = Tracked::untracked(&self.catalog);
-            (parse_model_list(models, &cat.providers, wall_ms()), cat.cache.active_providers)
+            parse_models_value(models, &cat.providers, wall_ms(), cat.cache.active_providers)
         };
-        let arc = cache_models_entry(content_id, ParsedModels::from_models_with_limits(parsed, models, providers_cid));
+        let arc = cache_models_entry(content_id, parsed);
+        self.install_models_arc(content_id, arc);
+    }
+
+    /// Streams `/api/model` JSON identified by `content_id` directly from `&str` on cache miss,
+    /// sharing one `Arc` across all servers without building a `serde_json::Value` DOM.
+    /// Caller must invoke [`Self::sync_model_groups`] after applying a batch of catalog lists.
+    pub fn apply_cached_models_str(&mut self, content_id: u64, raw: &str) {
+        if content_id == 0 {
+            self.load_models_str(raw);
+            return;
+        }
+        if self.try_apply_cached_models(content_id) {
+            return;
+        }
+        let parsed = {
+            let cat = Tracked::untracked(&self.catalog);
+            parse_models_stream(raw, &cat.providers, wall_ms(), cat.cache.active_providers)
+        };
+        let arc = cache_models_entry(content_id, parsed);
         self.install_models_arc(content_id, arc);
     }
 
@@ -487,7 +563,22 @@ impl Pickers {
         if self.try_apply_cached_agents(content_id) {
             return;
         }
-        let (agents, agent_models) = parse_agents_parts(agents);
+        let (agents, agent_models) = parse_agents_value(agents);
+        let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models });
+        self.install_agents_arc(content_id, arc);
+    }
+
+    /// Streams `/api/agent` JSON identified by `content_id` directly from `&str` on cache miss,
+    /// sharing one `Arc` across all servers without building a `serde_json::Value` DOM.
+    pub fn apply_cached_agents_str(&mut self, content_id: u64, raw: &str) {
+        if content_id == 0 {
+            self.load_agents_str(raw);
+            return;
+        }
+        if self.try_apply_cached_agents(content_id) {
+            return;
+        }
+        let (agents, agent_models) = parse_agents_str(raw);
         let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models });
         self.install_agents_arc(content_id, arc);
     }

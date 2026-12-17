@@ -22,6 +22,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { Rpc } from "@opencode/core/rpc"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { AbsolutePath } from "@opencode/core/schema"
+import { git, initRepo } from "../fixture/git"
 import { tempGlobalLayer } from "../fixture/global"
 import { organizationPolicy } from "../fixture/policy"
 import { offlineModels } from "../fixture/models"
@@ -444,6 +445,73 @@ describe("PluginSupervisor reload", () => {
         Effect.scoped,
         Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
       )
+    }),
+  )
+
+  it.live("prefers nested git worktree plugins without shadowing unrelated or ineligible canonical plugins", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const plugin = (id: string, command: string) =>
+        `export default { id: ${JSON.stringify(id)}, async setup(ctx) { await ctx.command.transform((editor) => editor.add({ name: ${JSON.stringify(command)}, execute: async () => {} })) } }`
+      const repo = path.join(directory.path, "repo")
+      const worktree = path.join(repo, "sessions/dev")
+      const sub = path.join(worktree, "sub")
+      const worktreeDemo = path.join(worktree, ".opencode/plugin/demo.ts")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(directory.path, ".opencode/plugin/demo.ts"), plugin("acme.parent", "parent-demo"))
+        await fs.mkdir(repo, { recursive: true })
+        await initRepo(repo)
+        await Bun.write(path.join(repo, ".opencode/plugin/demo.ts"), plugin("acme.demo", "demo-canonical"))
+        await git(repo, "add", ".opencode/plugin/demo.ts")
+        await git(repo, "commit", "-m", "add demo plugin")
+        await Bun.write(
+          path.join(repo, ".opencode/plugin/only-canonical.ts"),
+          plugin("acme.canonical", "canonical-only"),
+        )
+        await Bun.write(
+          path.join(repo, ".opencode/plugins/empty-pkg/index.ts"),
+          plugin("acme.empty", "empty-canonical"),
+        )
+        await Bun.write(path.join(repo, ".opencode/plugins/tui-pkg/index.ts"), plugin("acme.tui", "tui-canonical"))
+        await Bun.write(path.join(repo, "explicit-plugin/index.ts"), plugin("acme.explicit", "explicit-cmd"))
+        await Bun.write(path.join(repo, ".opencode/opencode.json"), JSON.stringify({ plugins: ["../explicit-plugin"] }))
+        await git(repo, "worktree", "add", "sessions/dev", "-b", "dev")
+        await Bun.write(worktreeDemo, plugin("acme.demo", "demo-worktree"))
+        await fs.mkdir(path.join(worktree, ".opencode/plugins/empty-pkg"), { recursive: true })
+        await Bun.write(
+          path.join(worktree, ".opencode/plugins/tui-pkg/package.json"),
+          JSON.stringify({ name: "tui-pkg", type: "module", exports: { "./tui": "./tui.js" } }),
+        )
+        await Bun.write(path.join(worktree, ".opencode/plugins/tui-pkg/tui.js"), "export default {}\n")
+        await Bun.write(path.join(sub, ".opencode/plugin/demo.ts"), plugin("acme.sub", "sub-demo"))
+      })
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        yield* plugins.awaitActivation
+        const inventory = yield* plugins.list()
+        expect(inventory.filter((item) => item.state.status === "failed")).toEqual([])
+        expect(inventory.filter((item) => item.id === "acme.demo")).toEqual([
+          expect.objectContaining({
+            id: "acme.demo",
+            source: { type: "local", path: worktreeDemo },
+            state: { status: "active" },
+          }),
+        ])
+        expect(yield* commands.get("demo-worktree")).toBeDefined()
+        expect(yield* commands.get("demo-canonical")).toBeUndefined()
+        for (const name of [
+          "canonical-only",
+          "empty-canonical",
+          "tui-canonical",
+          "parent-demo",
+          "explicit-cmd",
+          "sub-demo",
+        ]) {
+          expect(yield* commands.get(name)).toBeDefined()
+        }
+      }).pipe(Effect.scoped, Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(sub) }))))
     }),
   )
 })

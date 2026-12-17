@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "ဘာမျှ မပို့ရသေးပါ",
   "rune.send.nothingSentSentence": "ဘာမျှ မပို့ရသေးပါ။",
   "rune.send.retry": "ထပ်ကြိုးစားပါ",
-  "rune.send.slow": "ပို့နေသည် · ဆာဗာက မဖြေရသေးပါ · သိမ်းထားပြီး အဖြေမလာပါက စစ်ဆေးပါမည်",
+  "rune.send.slow": "ပို့နေဆဲဖြစ်သည်…",
   "rune.send.unconfirmed": "အတည်မပြုရသေးပါ",
   "rune.send.uploading.description": "ပြီးဆုံးသည့်အခါ ထပ်ပို့ပါ။",
   "rune.send.uploading.title": "ပူးတွဲဖိုင်များ အပ်လုဒ်လုပ်နေဆဲ ဖြစ်သည်",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "terminal ထဲသို့ စာကြောင်း {{count}} ကြောင်း ကူးထည့်မလား။",
   "rune.terminal.paste.titleOne": "terminal ထဲသို့ ထိန်းချုပ်စာလုံးများ ကူးထည့်မလား။",
   "rune.textRendering.default.mac": "မူလ (antialiased)",
+  "rune.tips.mobile.description": "ကမ္ဘာပေါ်ရှိ မည်သည့်နေရာမှမဆို သင့်ဖုန်းဖြင့် OpenCode ကို အသုံးပြုပါ။",
+  "rune.tips.mobile.title": "ဖုန်းတွင် ဆက်လုပ်ပါ",
   "rune.toast.renameFailed": "အပိုင်းအမည်ကို ပြောင်း၍ မရပါ",
   "rune.toast.renameNoAnswer": "ဆာဗာက ခေါင်းစဉ်အသစ်ကို အချိန်မီ အတည်မပြုသဖြင့် နောက်ဆုံးလက်ခံထားသော ခေါင်းစဉ် ပြန်ရောက်လာပါပြီ။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။",
   "rune.tool.failed": "{{tool}} မအောင်မြင်ပါ",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "ဆာဗာ လုပ်ငန်းစဉ်သည် မမျှော်လင့်ဘဲ ရပ်တန့်သွားပါသည်",
   "rune.sidecar.startTimedOut": "နောက်ခံဝန်ဆောင်မှု စတင်ရန် စောင့်ဆိုင်းချိန် ကုန်ဆုံးသွားပါသည်",
   "rune.sidecar.competing": "အခြား OpenCode လုပ်ငန်းစဉ်တစ်ခုက စက်တွင်းနောက်ခံဝန်ဆောင်မှုကို အပြိုင်အသုံးပြုနေခြင်း ဖြစ်နိုင်ပါသည်။",
-  "rune.sidecar.retrying": "စက်တွင်းနောက်ခံဝန်ဆောင်မှု စတင်ခြင်းကို ထပ်မံကြိုးစားနေပါသည် (အကြိမ် #{{attempt}})။ အခြား OpenCode လုပ်ငန်းစဉ်တစ်ခုက ၎င်းကို အစားထိုးနေခြင်း ဖြစ်နိုင်ပါသည်။"
+  "rune.sidecar.retrying": "စက်တွင်းနောက်ခံဝန်ဆောင်မှု စတင်ခြင်းကို ထပ်မံကြိုးစားနေပါသည် (အကြိမ် #{{attempt}})။ အခြား OpenCode လုပ်ငန်းစဉ်တစ်ခုက ၎င်းကို အစားထိုးနေခြင်း ဖြစ်နိုင်ပါသည်။",
+  "rune.settings.shortcuts.recordKeys": "ခလုတ်များ မှတ်တမ်းတင်ရန်",
+  "rune.settings.shortcuts.stopRecording": "မှတ်တမ်းတင်ခြင်း ရပ်ရန်"
 }

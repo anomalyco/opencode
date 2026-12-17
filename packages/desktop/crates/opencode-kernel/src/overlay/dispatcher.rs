@@ -131,6 +131,7 @@ pub struct OverlayRegistration<S> {
     pub on_dismiss: Option<OverlayDismissFn<S>>,
     pub on_key: Option<OverlayKeyFn<S>>,
     pub render: Option<OverlayRenderFn<S>>,
+    pub(super) dismiss_only: bool,
 }
 
 impl<S> Clone for OverlayRegistration<S> {
@@ -144,6 +145,7 @@ impl<S> Clone for OverlayRegistration<S> {
             on_dismiss: self.on_dismiss,
             on_key: self.on_key,
             render: self.render,
+            dismiss_only: self.dismiss_only,
         }
     }
 }
@@ -161,6 +163,7 @@ impl<S> OverlayRegistration<S> {
             on_dismiss: None,
             on_key: None,
             render: None,
+            dismiss_only: false,
         }
     }
 
@@ -182,6 +185,7 @@ impl<S> OverlayRegistration<S> {
             on_dismiss,
             on_key,
             render: Some(render),
+            dismiss_only: false,
         }
     }
 
@@ -385,8 +389,19 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Registers a full overlay descriptor. Duplicate IDs panic on [`Self::resolve`].
-    pub fn register_overlay(&mut self, reg: OverlayRegistration<S>) {
+    pub fn register_overlay(&mut self, mut reg: OverlayRegistration<S>) {
+        reg.dismiss_only = false;
         let table = self.table_mut();
+        if let Some(existing) = table
+            .pending_overlays
+            .iter_mut()
+            .find(|entry| entry.id == reg.id && entry.dismiss_only)
+        {
+            reg.on_dismiss = existing.on_dismiss.or(reg.on_dismiss);
+            *existing = reg;
+            table.resolved = false;
+            return;
+        }
         table.pending_overlays.push(reg);
         table.resolved = false;
     }
@@ -406,7 +421,9 @@ impl<S> OverlayDispatcher<S> {
             table.resolved = false;
             return;
         }
-        table.pending_overlays.push(OverlayRegistration::new(id).with_dismiss(on_dismiss));
+        let mut reg = OverlayRegistration::new(id).with_dismiss(on_dismiss);
+        reg.dismiss_only = true;
+        table.pending_overlays.push(reg);
         table.resolved = false;
     }
 
@@ -547,7 +564,7 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Applies overlay dismissal effects to `state` and `tx`: restores recorded focus via
-    /// `tx.focus(...)` and invokes any registered dismiss callback. Returns `true` if any
+    /// `tx.return_focus(...)` and invokes any registered dismiss callback. Returns `true` if any
     /// dismissal effect was processed.
     pub fn apply_effects(&self, effects: &[OverlayEffect], state: &mut S, tx: &mut rune::Tx) -> bool {
         let mut dismissed = false;
@@ -555,12 +572,67 @@ impl<S> OverlayDispatcher<S> {
             if let OverlayEffect::Dismissed { id, restore_focus } = effect {
                 dismissed = true;
                 if let Some(focus) = restore_focus {
-                    tx.focus(focus.clone(), tx.focus_visible());
+                    tx.return_focus(focus.clone(), tx.focus_visible());
                 }
                 self.dispatch(id, state, tx);
             }
         }
         dismissed
+    }
+
+    /// Approximate heap bytes retained by the resolved overlay dispatch table, deduplicated by
+    /// `Arc` pointer against `seen`.
+    pub fn estimated_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        let Some(arc) = &self.inner else { return 0 };
+        if !seen.insert(Arc::as_ptr(arc).addr()) {
+            return 0;
+        }
+        let t = arc.as_ref();
+        let pending_overlay_edges = t.pending_overlays.iter().fold(0usize, |acc, r| {
+            acc.saturating_add(r.above.capacity().saturating_mul(size_of::<&'static str>()))
+                .saturating_add(r.after_key.capacity().saturating_mul(size_of::<&'static str>()))
+        });
+        let pending_escape_edges = t.pending_escape.iter().fold(0usize, |acc, e| {
+            acc.saturating_add(e.after.capacity().saturating_mul(size_of::<&'static str>()))
+        });
+        size_of::<DispatchTable<S>>()
+            .saturating_add(t.layers.capacity().saturating_mul(size_of::<OverlayLayer>()))
+            .saturating_add(t.key_bands.capacity().saturating_mul(size_of::<KeyBand>()))
+            .saturating_add(t.escape_bands.capacity().saturating_mul(size_of::<EscapeBand>()))
+            .saturating_add(
+                t.pending_overlays
+                    .capacity()
+                    .saturating_mul(size_of::<OverlayRegistration<S>>()),
+            )
+            .saturating_add(pending_overlay_edges)
+            .saturating_add(
+                t.pending_escape
+                    .capacity()
+                    .saturating_mul(size_of::<EscapeLayer<S>>()),
+            )
+            .saturating_add(pending_escape_edges)
+            .saturating_add(t.rendered.capacity().saturating_mul(size_of::<RenderedEntry<S>>()))
+            .saturating_add(
+                t.rendered_ranges
+                    .capacity()
+                    .saturating_mul(size_of::<(OverlayLayer, Range<usize>)>()),
+            )
+            .saturating_add(t.keyed.capacity().saturating_mul(size_of::<KeyedEntry<S>>()))
+            .saturating_add(
+                t.keyed_ranges
+                    .capacity()
+                    .saturating_mul(size_of::<(KeyBand, Range<usize>)>()),
+            )
+            .saturating_add(
+                t.escape_resolved
+                    .capacity()
+                    .saturating_mul(size_of::<EscapeEntry<S>>()),
+            )
+            .saturating_add(
+                t.dismiss
+                    .capacity()
+                    .saturating_mul(size_of::<(&'static str, OverlayDismissFn<S>)>()),
+            )
     }
 }
 

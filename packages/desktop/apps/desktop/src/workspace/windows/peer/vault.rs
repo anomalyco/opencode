@@ -366,3 +366,24 @@ impl ParkedVaultCells {
         crate::session_cost::sessions_structural_version_for(s, self.sessions.0, self.sessions.1)
     }
 }
+
+#[cfg(feature = "perf-monitor")]
+impl super::Link {
+    /// Returns parked `ServerData::{projects, sessions}` `Vec` capacities without swapping or
+    /// subscribing (`None` when the vault is checked out or currently borrowed).
+    pub(crate) fn parked_vec_capacities(&self) -> Option<(usize, usize)> {
+        let read = |d: &ServerData| {
+            (Tracked::untracked(&d.projects).capacity(), Tracked::untracked(&d.sessions).capacity())
+        };
+        match &self.peer {
+            Some(peer) => {
+                let vault = peer.vault.try_borrow().ok()?;
+                (vault.at == At::Home).then(|| read(&vault.data))
+            }
+            None => {
+                let local = self.local.try_borrow().ok()?;
+                Some(read(&local))
+            }
+        }
+    }
+}

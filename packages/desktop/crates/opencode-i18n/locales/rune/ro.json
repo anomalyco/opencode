@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nu s-a trimis nimic",
   "rune.send.nothingSentSentence": "Nu s-a trimis nimic.",
   "rune.send.retry": "Reîncercați",
-  "rune.send.slow": "Se trimite · serverul nu a răspuns încă · mesajul este păstrat și va fi verificat dacă nu vine niciun răspuns",
+  "rune.send.slow": "Încă se trimite…",
   "rune.send.unconfirmed": "Neconfirmat",
   "rune.send.uploading.description": "Trimite din nou după ce se termină.",
   "rune.send.uploading.title": "Atașamentele încă se încarcă",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Lipești {{count}} linii în terminal?",
   "rune.terminal.paste.titleOne": "Lipești caractere de control în terminal?",
   "rune.textRendering.default.mac": "Implicit (antialiasing)",
+  "rune.tips.mobile.description": "Accesează OpenCode de pe telefon de oriunde din lume.",
+  "rune.tips.mobile.title": "Continuă pe telefon",
   "rune.toast.renameFailed": "Nu s-a putut redenumi sesiunea",
   "rune.toast.renameNoAnswer": "Serverul nu a confirmat noul titlu la timp, așa că a revenit ultimul titlu pe care l-a acceptat. Încearcă din nou peste un moment.",
   "rune.tool.failed": "{{tool}} a eșuat",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Procesul serverului s-a oprit neașteptat",
   "rune.sidecar.startTimedOut": "A expirat timpul de așteptare pentru pornirea serviciului în fundal",
   "rune.sidecar.competing": "O altă instanță OpenCode ar putea concura pentru serviciul local în fundal.",
-  "rune.sidecar.retrying": "Se reîncearcă pornirea serviciului local în fundal (încercarea #{{attempt}}). Este posibil ca o altă instanță OpenCode să îl înlocuiască."
+  "rune.sidecar.retrying": "Se reîncearcă pornirea serviciului local în fundal (încercarea #{{attempt}}). Este posibil ca o altă instanță OpenCode să îl înlocuiască.",
+  "rune.settings.shortcuts.recordKeys": "Înregistrează taste",
+  "rune.settings.shortcuts.stopRecording": "Oprește înregistrarea"
 }

@@ -66,6 +66,10 @@ impl AttachmentsHost for App {
         self.suggest_edited();
     }
 
+    fn on_attachment_added(&mut self) {
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
+    }
+
     fn on_attachment_replaced(&mut self, file: &opencode_kit::model::Attachment, path: &str) {
         let old = format!("attachment:{}", opencode_kit::prompt::inline_attachment_key(file));
         if self.composer.pills().any(|(_, id)| id == old) {
@@ -91,6 +95,23 @@ impl AttachmentsHost for App {
 
     fn land_upload(&mut self, server: &opencode_kit::servers::ServerKey, draft: Option<&str>, attachment: PathAttachment) {
         App::land_upload(self, server, draft, attachment);
+    }
+
+    fn land_inline(&mut self, server: &opencode_kit::servers::ServerKey, draft: Option<&str>, attachment: opencode_kit::model::Attachment) -> bool {
+        let shown = crate::servers::runtime::active(self) == server
+            && crate::restore::draft_key(&self.route).as_deref() == draft;
+        if shown {
+            self.on_draft_edited();
+        }
+        let added = App::land_inline(self, server, draft, attachment);
+        if shown {
+            if added {
+                self.on_attachment_added();
+            } else {
+                crate::status_toast::say(self, opencode_i18n::t!("prompt.toast.attachmentDuplicate.title"), "");
+            }
+        }
+        shown
     }
 
     fn auto_focus_composer(&self, tx: &Tx) -> bool {

@@ -201,6 +201,25 @@ fn notify_landed(version: &AtomicU64, landed: &AtomicBool, waker: Option<&Waker>
 }
 
 impl MdStore {
+    /// Approximate map-table, key, and failure-message overhead owned by `MdStore`, strictly
+    /// excluding encoded image payloads (reported under `app.media.md_bytes`) and decoded pixels.
+    pub(super) fn table_overhead_bytes(&self) -> usize {
+        let Ok(slots) = self.slots.try_borrow() else { return 0 };
+        let mut total = slots
+            .capacity()
+            .saturating_mul(size_of::<Source>() + size_of::<Slot>() + 1);
+        for (src, slot) in slots.iter() {
+            total = total.saturating_add(match src {
+                Source::File { directory, path } => directory.capacity().saturating_add(path.capacity()),
+                Source::Web(url) => url.capacity(),
+            });
+            if let Slot::Failed(msg) = slot {
+                total = total.saturating_add(msg.capacity());
+            }
+        }
+        total
+    }
+
     pub fn set_waker(&self, waker: Waker) {
         self.send(FetcherEvent::Waker(waker));
         self.changed();
@@ -554,6 +573,12 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
     let raw = src.trim();
     if raw.is_empty() || browser_policy::is_raw_unc_href(raw) {
         return None;
+    }
+    // Keep artifact view routes intact. An empty server URL matches only relative routes.
+    let artifact = browser_policy::preview::artifact_link(raw, "")
+        .or_else(|| browser_policy::preview::artifact_address(raw).map(|_| raw.to_owned()));
+    if let Some(path) = artifact {
+        return has_image_suffix(&path).then(|| Source::File { directory: String::new(), path });
     }
     // A machine's file (`lnx:/home/kit/a.png`) reads through the server's machine route.
     if let Some(path) = percent_decode_path(raw).and_then(|p| opencode_kit::machine_path::canonical(&p)) {

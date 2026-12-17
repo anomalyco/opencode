@@ -201,6 +201,34 @@ pub fn has_chords() -> bool {
     STATE.read().unwrap_or_else(|e| e.into_inner()).chords.is_some()
 }
 
+/// Approximate heap bytes retained by active shortcut overrides (lock-safe via `try_read`).
+pub fn estimated_bytes() -> usize {
+    let Ok(state) = STATE.try_read() else {
+        return 0;
+    };
+    let mut total = state
+        .table
+        .capacity()
+        .saturating_mul(size_of::<Option<Arc<Keybind>>>())
+        .saturating_add(state.commands.capacity().saturating_mul(size_of::<(String, Arc<Keybind>)>()))
+        .saturating_add(state.bindings.capacity().saturating_mul(size_of::<(String, KeyBindings)>()));
+    let table_binds = state.table.iter().filter(|kb| kb.is_some()).count();
+    total = total.saturating_add(table_binds.saturating_mul(size_of::<Keybind>()));
+    for (id, _) in &state.commands {
+        total = total.saturating_add(id.capacity()).saturating_add(size_of::<Keybind>());
+    }
+    for (id, kb) in &state.bindings {
+        total = total.saturating_add(id.capacity());
+        for seq in kb.sequences() {
+            total = total.saturating_add(seq.chords().len().saturating_mul(size_of::<Chord>()));
+        }
+    }
+    if state.chords.is_some() {
+        total = total.saturating_add(size_of::<Keymap>());
+    }
+    total
+}
+
 /// The chord command `id`'s labels show: its keybind's first combo, when that is a multi-stroke
 /// sequence.
 pub fn first_chord(id: &str) -> Option<Vec<Chord>> {

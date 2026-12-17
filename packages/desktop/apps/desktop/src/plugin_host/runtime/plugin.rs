@@ -3,7 +3,7 @@
 //! The bindings hold it as `Rc<Half>`; the host holds the same `Rc` beside the script.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -12,7 +12,9 @@ use opencode_plugin_runtime::capabilities::{
     self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
 };
 use opencode_plugin_spec::{Capability, Manifest};
-use rune_psychoscript::{JsError, JsFn, JsVal, Script};
+use opencode_plugin_runtime::machines::LiveVm;
+use rune_psychoscript::{JsError, JsFn, JsVal};
+use rustc_hash::FxHashMap;
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
 pub use opencode_plugin_runtime::js::Resource;
@@ -45,9 +47,11 @@ pub struct Half {
     /// What the running VM contributed.
     pub contribs: RefCell<Contribs>,
     /// Host signals by VM and name (`Sessions.Changed`), made as a field is first read.
-    pub signals: RefCell<BTreeMap<(u64, String), JsVal>>,
+    pub signals: RefCell<FxHashMap<u64, FxHashMap<String, JsVal>>>,
     /// Bitmask of hot watched signal categories present in `signals` (avoids per-frame lookups).
     pub signal_mask: Cell<u8>,
+    /// VM ids with at least one active `Composer.TextChanged` listener (`Connect`/`Once`/`Wait`).
+    composer_text_vms: RefCell<Vec<u64>>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
     pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
@@ -127,12 +131,90 @@ impl Half {
         }
     }
 
+    /// Records whether `vm` currently holds at least one active `Composer.TextChanged` listener
+    /// and updates `signal_mask` for the adopted VM. Returns `true` when `signal_mask` changed.
+    pub fn set_composer_text_listening(&self, vm: u64, active: bool) -> bool {
+        {
+            let mut vms = self.composer_text_vms.borrow_mut();
+            let pos = vms.iter().position(|&id| id == vm);
+            match (active, pos) {
+                (true, None) => vms.push(vm),
+                (false, Some(i)) => { vms.swap_remove(i); }
+                _ => return false,
+            }
+        }
+        let before = self.signal_mask.get();
+        if let Some(adopted) = self.adopted_vm.get() {
+            self.recompute_signal_mask(Some(adopted));
+        }
+        self.signal_mask.get() != before
+    }
+
+    fn has_composer_text_listener(&self, vm: Option<u64>) -> bool {
+        let vms = self.composer_text_vms.borrow();
+        match vm {
+            Some(want) => vms.contains(&want),
+            None => !vms.is_empty(),
+        }
+    }
+
+    /// Looks up a pinned host signal for `vm` and `name` without allocating.
+    #[inline]
+    pub fn signal(&self, vm: u64, name: &str) -> Option<JsVal> {
+        self.signals.borrow().get(&vm).and_then(|m| m.get(name)).cloned()
+    }
+
+    /// True when `vm` has created host signal `name` without allocating.
+    #[inline]
+    pub fn has_signal(&self, vm: u64, name: &str) -> bool {
+        self.signals.borrow().get(&vm).is_some_and(|m| m.contains_key(name))
+    }
+
+    /// Removes `name` from `vm`'s signal map, pruning empty VM entries.
+    pub fn remove_signal(&self, vm: u64, name: &str) -> bool {
+        let mut signals = self.signals.borrow_mut();
+        let (removed, empty) = match signals.get_mut(&vm) {
+            Some(map) => (map.remove(name).is_some(), map.is_empty()),
+            None => return false,
+        };
+        if empty {
+            signals.remove(&vm);
+        }
+        removed
+    }
+
+    /// Removes `name` across all VMs, pruning empty VM entries.
+    pub fn remove_signal_all_vms(&self, name: &str) -> bool {
+        let mut signals = self.signals.borrow_mut();
+        let mut removed = false;
+        signals.retain(|_, map| {
+            removed |= map.remove(name).is_some();
+            !map.is_empty()
+        });
+        removed
+    }
+
     pub fn recompute_signal_mask(&self, vm: Option<u64>) {
         let mut mask = 0u8;
-        for (v, n) in self.signals.borrow().keys() {
-            if vm.is_none_or(|want| *v == want) {
-                mask |= Self::signal_bit(n);
+        let signals = self.signals.borrow();
+        match vm {
+            Some(want) => {
+                if let Some(map) = signals.get(&want) {
+                    for n in map.keys() {
+                        mask |= Self::signal_bit(n);
+                    }
+                }
             }
+            None => {
+                for map in signals.values() {
+                    for n in map.keys() {
+                        mask |= Self::signal_bit(n);
+                    }
+                }
+            }
+        }
+        if !self.has_composer_text_listener(vm) {
+            mask &= !Self::SIG_COMPOSER_TEXT;
         }
         self.signal_mask.set(mask);
     }
@@ -179,6 +261,7 @@ impl Half {
             contribs: RefCell::default(),
             signals: RefCell::default(),
             signal_mask: Cell::new(0),
+            composer_text_vms: RefCell::default(),
             events: RefCell::default(),
             fire: RefCell::default(),
             in_flight_async: RefCell::default(),
@@ -270,7 +353,8 @@ impl Half {
             (Some((made_by, contribs)), Some(vm)) if made_by == vm => {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
-                self.signals.borrow_mut().retain(|(v, _), _| *v == vm);
+                self.signals.borrow_mut().retain(|v, map| *v == vm && !map.is_empty());
+                self.composer_text_vms.borrow_mut().retain(|&v| v == vm);
                 self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
@@ -290,6 +374,73 @@ impl Half {
             _ => false,
         }
     }
+
+    /// Releases all VM-bound GC roots, cached reads, and signal/event tables when this half's VM
+    /// stops, sleeps, or disposes. Preserves dormant/static identity metadata (`id`, `kind`,
+    /// `tier`, `capabilities`, `options`, `provenance`, `token`, `owns_redraw`, `catalogs`,
+    /// monotonic resource counters, and broadcast sequence watermarks) so sleeping plugins wake
+    /// cleanly without retaining dead VM roots.
+    pub fn clear_stopped_vm(&self) {
+        self.adopted_vm.set(None);
+        self.made.borrow_mut().take();
+        *self.contribs.borrow_mut() = Contribs::default();
+        {
+            let mut signals = self.signals.borrow_mut();
+            signals.clear();
+            signals.shrink_to_fit();
+        }
+        self.signal_mask.set(0);
+        {
+            let mut vms = self.composer_text_vms.borrow_mut();
+            vms.clear();
+            vms.shrink_to_fit();
+        }
+        {
+            let mut events = self.events.borrow_mut();
+            events.clear();
+            events.shrink_to_fit();
+        }
+        {
+            let mut fire = self.fire.borrow_mut();
+            fire.clear();
+            fire.shrink_to_fit();
+        }
+        {
+            let mut in_flight = self.in_flight_async.borrow_mut();
+            in_flight.clear();
+            in_flight.shrink_to_fit();
+        }
+        self.hot_save.borrow_mut().take();
+        self.hot_load.borrow_mut().take();
+        {
+            let mut resources = self.resources.borrow_mut();
+            resources.clear();
+            resources.shrink_to_fit();
+        }
+        {
+            let mut reads = self.reads.borrow_mut();
+            reads.clear();
+            reads.shrink_to_fit();
+        }
+        {
+            let mut seen = self.seen.borrow_mut();
+            seen.clear();
+            seen.shrink_to_fit();
+        }
+        self.sessions_read.set(None);
+        {
+            let mut failed = self.failed.borrow_mut();
+            failed.clear();
+            failed.shrink_to_fit();
+        }
+        {
+            let mut empty = self.empty.borrow_mut();
+            empty.clear();
+            empty.shrink_to_fit();
+        }
+        crate::plugin_host::services::timeline::invalidate_reader_cache();
+        crate::plugin_host::bump_signal_epoch();
+    }
 }
 
 /// One plugin in this window.
@@ -303,7 +454,7 @@ pub struct Plugin {
     pub half: Rc<Half>,
     /// Optional precompiled module bundle prepared by batch cold boot (`boot::adopt`), consumed
     /// once on start and cleared on reload so disk reloads always recompile fresh.
-    pub precompiled: Option<rune_psychoscript::Compiled>,
+    pub precompiled: Option<super::engine::ErasedCompiled>,
 }
 
 impl Plugin {
@@ -312,13 +463,13 @@ impl Plugin {
     }
 
     /// The window half's script, while it has one.
-    pub fn script(&self) -> Option<&Script> {
+    pub fn script(&self) -> Option<&dyn LiveVm> {
         self.life.script()
     }
 
     /// Live VM heap usage in bytes split as `(window_half, app_half)`.
     pub fn memory_bytes_split(&self) -> (usize, usize) {
-        let window = self.script().map_or(0, Script::memory);
+        let window = self.script().map_or(0, LiveVm::memory);
         let app: usize = super::app_half::each(|a| {
             (&*a.half.id == self.manifest.id.as_str()).then(|| a.script.memory())
         })
@@ -336,7 +487,7 @@ impl Plugin {
 
     /// The window half's script when `half.contribs` belongs to its current VM, preventing
     /// cross-VM `JsFn` calls if a VM swap has not been adopted yet.
-    pub fn adopted_script(&self) -> Option<&Script> {
+    pub fn adopted_script(&self) -> Option<&dyn LiveVm> {
         let script = self.script()?;
         (self.half.adopted_vm.get() == script.vm_id()).then_some(script)
     }

@@ -19,55 +19,55 @@ use crate::App;
 
 /// Per-window slot holding the lightweight per-window accessibility latch when `perf-monitor` is
 /// disabled.
-pub static PERF: Slot<WindowPerf> = Slot::new_untracked_mut();
+pub(crate) static PERF: Slot<WindowPerf> = Slot::new_untracked_mut();
 
 /// Minimal per-window state kept in [`PERF`] when `perf-monitor` is disabled.
 #[derive(Default)]
-pub struct WindowPerf {
+pub(crate) struct WindowPerf {
     pub(crate) a11y_active: Cell<bool>,
 }
 
 /// Zero-sized no-op window handle matching the enabled `WindowHandle` API on native builds.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Default)]
-pub struct WindowHandle;
+pub(crate) struct WindowHandle;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WindowHandle {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 
-    pub fn gate(&self) -> FrameGate {
+    pub(crate) fn gate(&self) -> FrameGate {
         FrameGate::new(false)
     }
 
-    pub fn observe(&self, _event: FrameObservation<'_>) {}
+    pub(crate) fn observe(&self, _event: FrameObservation<'_>) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn install(_app: &mut App, _handle: WindowHandle) {}
+pub(crate) fn install(_app: &mut App, _handle: WindowHandle) {}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn on_frame_drawn(_rt: &rune::Runtime<App>) {}
 
-pub fn on_visibility(_app: &mut App, _shown: bool, _tx: &mut Tx) {}
+pub(crate) fn on_visibility(_app: &mut App, _shown: bool, _tx: &mut Tx) {}
 
-pub fn on_close(_app: &mut App) {}
+pub(crate) fn on_close(_app: &mut App) {}
 
-pub fn on_rest(_app: &mut App, _tx: &mut Tx) {}
+pub(crate) fn on_rest(_app: &mut App, _tx: &mut Tx) {}
 
-pub fn poll(_app: &mut App, _app_changed: bool, _tx: &mut Tx) -> bool {
+pub(crate) fn poll(_app: &mut App, _app_changed: bool, _tx: &mut Tx) -> bool {
     false
 }
 
 #[inline]
-pub fn active_span_handle(_app: &App) -> Option<spans::HostSpanHandle> {
+pub(crate) fn active_span_handle(_app: &App) -> Option<spans::HostSpanHandle> {
     None
 }
 
 #[inline]
-pub fn active_edge(_app: &App) -> Option<SlotEdge> {
+pub(crate) fn active_edge(_app: &App) -> Option<SlotEdge> {
     None
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn take_needs_root_rebuild(_app: &App) -> bool {
     false
 }
 
-pub fn outer_extent(
+pub(crate) fn outer_extent(
     _app: &App,
     _edge: SlotEdge,
     _dims: Option<[f32; 2]>,
@@ -89,7 +89,7 @@ pub fn outer_extent(
     None
 }
 
-pub fn render_edge(
+pub(crate) fn render_edge(
     _app: &App,
     _edge: SlotEdge,
     _dims: Option<[f32; 2]>,
@@ -102,30 +102,30 @@ pub fn render_edge(
 #[inline]
 pub(crate) fn record_timeline_cache(_app: &App, _hit: bool) {}
 
-pub fn start_export(_app: &App, done: Completer) {
+pub(crate) fn start_export(_app: &App, done: Completer) {
     done.complete(map([(
         "error",
         Data::String("Performance monitor is disabled in this build".to_owned()),
     )]));
 }
 
-pub fn pub_version(_app: &App) -> u64 {
+pub(crate) fn pub_version(_app: &App) -> u64 {
     0
 }
 
-pub fn dep_version(_app: &App) -> u64 {
+pub(crate) fn dep_version(_app: &App) -> u64 {
     0
 }
 
-pub fn snapshot_for_window(_app: &App) -> Rc<snapshot::PerfSnapshot> {
+pub(crate) fn snapshot_for_window(_app: &App) -> Rc<snapshot::PerfSnapshot> {
     Rc::new(snapshot::PerfSnapshot)
 }
 
-pub fn seed_view_data(_app: &App) -> crate::plugin_host::services::Data {
+pub(crate) fn seed_view_data(_app: &App) -> crate::plugin_host::services::Data {
     crate::plugin_host::services::Data::Nil
 }
 
-pub mod spans {
+pub(crate) mod spans {
     use std::time::Duration;
 
     use rune::time::Instant;
@@ -133,67 +133,56 @@ pub mod spans {
     use crate::plugin_host::Tier;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct HostSpanId;
+    pub(crate) struct HostSpanId;
 
     #[derive(Clone, Copy, Debug)]
-    pub enum HostSpanToken {}
+    pub(crate) enum HostSpanToken {}
 
     #[derive(Clone, Debug)]
-    pub enum HostSpanHandle {}
+    pub(crate) enum HostSpanHandle {}
 
     impl HostSpanHandle {
         #[inline]
-        pub fn is_enabled(&self) -> bool {
+        pub(crate) fn is_enabled(&self) -> bool {
             false
         }
 
         #[inline]
-        pub fn enter_span_at(&self, _id: HostSpanId, _at: Instant) -> Option<HostSpanToken> {
+        pub(crate) fn enter_span_at(&self, _id: HostSpanId, _at: Instant) -> Option<HostSpanToken> {
             None
         }
 
         #[inline]
-        pub fn exit_span_at(&self, _token: HostSpanToken, _at: Instant) {}
+        pub(crate) fn exit_span_at(&self, _token: HostSpanToken, _at: Instant) {}
 
         #[inline]
-        pub fn note_poll_pass(&self) {}
+        pub(crate) fn note_poll_pass(&self) {}
 
         #[inline]
-        pub fn record_system_sample(&self, _name: &'static str, _dur: Duration) {}
+        pub(crate) fn record_system_sample(&self, _name: &'static str, _dur: Duration) {}
     }
 
-    pub const POLL_BG_SERVERS: HostSpanId = HostSpanId;
-    pub const POLL_INGEST_OTHER: HostSpanId = HostSpanId;
-    pub const POLL_PLUGINS_EVENTS: HostSpanId = HostSpanId;
-    pub const POLL_PLUGINS_VM: HostSpanId = HostSpanId;
-    pub const POLL_PLUGINS_MEDIA_REQ: HostSpanId = HostSpanId;
-    pub const POLL_PERSIST_TAIL: HostSpanId = HostSpanId;
-    pub const VIEW_PLUGIN_SURFACE: HostSpanId = HostSpanId;
-    pub const INPUT_ON_KEY: HostSpanId = HostSpanId;
-    pub const INPUT_ACTION: HostSpanId = HostSpanId;
+    pub(crate) const POLL_INGEST_OTHER: HostSpanId = HostSpanId;
+    pub(crate) const POLL_PLUGINS_EVENTS: HostSpanId = HostSpanId;
+    pub(crate) const POLL_PLUGINS_VM: HostSpanId = HostSpanId;
+    pub(crate) const POLL_PLUGINS_MEDIA_REQ: HostSpanId = HostSpanId;
+    pub(crate) const POLL_PERSIST_TAIL: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_PLUGIN_SURFACE: HostSpanId = HostSpanId;
+    pub(crate) const INPUT_ON_KEY: HostSpanId = HostSpanId;
+    pub(crate) const INPUT_ACTION: HostSpanId = HostSpanId;
 
     #[inline]
-    pub fn span_for_system(_stage: &'static str, _name: &'static str) -> HostSpanId {
+    pub(crate) fn span_for_system(_stage: &'static str, _name: &'static str) -> HostSpanId {
         POLL_INGEST_OTHER
     }
 
     #[inline]
-    pub fn bundled_plugin_label(_tier: Tier, _id: &str) -> &'static str {
+    pub(crate) fn bundled_plugin_label(_tier: Tier, _id: &str) -> &'static str {
         "plugin:external"
     }
 
     #[inline]
-    pub fn record_with_sample<R>(
-        _handle: &HostSpanHandle,
-        _id: HostSpanId,
-        _sample_name: Option<&'static str>,
-        f: impl FnOnce() -> R,
-    ) -> R {
-        f()
-    }
-
-    #[inline]
-    pub fn record_opt<R>(
+    pub(crate) fn record_opt<R>(
         _handle: Option<&HostSpanHandle>,
         _id: HostSpanId,
         _sample_name: Option<&'static str>,
@@ -203,7 +192,7 @@ pub mod spans {
     }
 
     #[inline]
-    pub fn run_scheduled<R>(
+    pub(crate) fn run_scheduled<R>(
         _handle: &HostSpanHandle,
         _stage: &'static str,
         _name: &'static str,
@@ -213,7 +202,7 @@ pub mod spans {
     }
 }
 
-pub mod snapshot {
+pub(crate) mod snapshot {
     use rune_psychoscript::bridge::{HostCtx, Val};
 
     const DEFAULT_MINIMUM_SAMPLES: f64 = 200.0;
@@ -222,7 +211,7 @@ pub mod snapshot {
 
     /// Empty snapshot marker returned for valid windows when `perf-monitor` is disabled.
     #[derive(Clone, Copy, Debug, Default)]
-    pub struct PerfSnapshot;
+    pub(crate) struct PerfSnapshot;
 
     fn empty_cache_val(ctx: &mut HostCtx<'_>) -> Val {
         let o = ctx.new_object(2);
@@ -282,7 +271,7 @@ pub mod snapshot {
 
     /// Serializes a `contract.json`-compliant empty `PerfSnapshot` for valid windows when
     /// `perf-monitor` is disabled (empty history arrays, never `null`).
-    pub fn to_js_val(ctx: &mut HostCtx<'_>, _snap: &PerfSnapshot) -> Val {
+    pub(crate) fn to_js_val(ctx: &mut HostCtx<'_>, _snap: &PerfSnapshot) -> Val {
         let win = empty_window_base(ctx, 9);
         let frames = ctx.new_array_from(&[]);
         let breaches = ctx.new_array_from(&[]);
@@ -297,7 +286,7 @@ pub mod snapshot {
 
     /// Serializes a `contract.json`-compliant empty `PerfSummary` for valid windows when
     /// `perf-monitor` is disabled (never `null`).
-    pub fn to_summary_js_val(ctx: &mut HostCtx<'_>, _snap: &PerfSnapshot) -> Val {
+    pub(crate) fn to_summary_js_val(ctx: &mut HostCtx<'_>, _snap: &PerfSnapshot) -> Val {
         let win = empty_window_base(ctx, 9);
         ctx.obj_set_str(win, "ceilMs", Val::num(DEFAULT_CEIL_MS));
         ctx.obj_set_str(win, "hasFrames", Val::bool(false));
@@ -309,11 +298,11 @@ pub mod snapshot {
     }
 }
 
-pub mod process {
+pub(crate) mod process {
     use rune::time::Instant;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum MaintenanceReclaimKind {
+    pub(crate) enum MaintenanceReclaimKind {
         MaintenanceSweep,
         #[cfg(target_os = "windows")]
         WinHeapCompact,
@@ -321,16 +310,16 @@ pub mod process {
         WinPostBootCompact,
     }
 
-    pub fn note_maintenance_begin(_now: Instant, _kind: MaintenanceReclaimKind) {}
+    pub(crate) fn note_maintenance_begin(_now: Instant, _kind: MaintenanceReclaimKind) {}
 
-    pub fn note_maintenance_end(_finished_at: Instant) {}
-
-    #[cfg(target_os = "windows")]
-    pub fn note_compact_started(_now: Instant, _kind: MaintenanceReclaimKind) {}
+    pub(crate) fn note_maintenance_end(_finished_at: Instant) {}
 
     #[cfg(target_os = "windows")]
-    pub fn note_compact_cancelled() {}
+    pub(crate) fn note_compact_started(_now: Instant, _kind: MaintenanceReclaimKind) {}
 
     #[cfg(target_os = "windows")]
-    pub fn note_compact_finished(_finished_at: Instant) {}
+    pub(crate) fn note_compact_cancelled() {}
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn note_compact_finished(_finished_at: Instant) {}
 }

@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Chưa gửi gì",
   "rune.send.nothingSentSentence": "Chưa gửi gì.",
   "rune.send.retry": "Thử lại",
-  "rune.send.slow": "Đang gửi · máy chủ chưa trả lời · tin nhắn được giữ lại và sẽ được kiểm tra nếu không có phản hồi",
+  "rune.send.slow": "Vẫn đang gửi…",
   "rune.send.unconfirmed": "Chưa được xác nhận",
   "rune.send.uploading.description": "Hãy gửi lại khi tải lên xong.",
   "rune.send.uploading.title": "Tệp đính kèm vẫn đang tải lên",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Dán {{count}} dòng vào terminal?",
   "rune.terminal.paste.titleOne": "Dán ký tự điều khiển vào terminal?",
   "rune.textRendering.default.mac": "Mặc định (khử răng cưa)",
+  "rune.tips.mobile.description": "Truy cập OpenCode trên điện thoại từ bất cứ đâu trên thế giới.",
+  "rune.tips.mobile.title": "Tiếp tục trên điện thoại",
   "rune.toast.renameFailed": "Không thể đổi tên phiên",
   "rune.toast.renameNoAnswer": "Máy chủ không xác nhận tiêu đề mới kịp thời, nên tiêu đề được chấp nhận gần nhất đã được khôi phục. Hãy thử lại sau giây lát.",
   "rune.tool.failed": "{{tool}} thất bại",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Tiến trình máy chủ đã bị chấm dứt bất ngờ",
   "rune.sidecar.startTimedOut": "Hết thời gian chờ khởi động dịch vụ nền",
   "rune.sidecar.competing": "Một tiến trình OpenCode khác có thể đang tranh chấp dịch vụ nền cục bộ.",
-  "rune.sidecar.retrying": "Đang thử lại việc khởi động dịch vụ nền cục bộ (lần thử #{{attempt}}). Một tiến trình OpenCode khác có thể đang thay thế dịch vụ này."
+  "rune.sidecar.retrying": "Đang thử lại việc khởi động dịch vụ nền cục bộ (lần thử #{{attempt}}). Một tiến trình OpenCode khác có thể đang thay thế dịch vụ này.",
+  "rune.settings.shortcuts.recordKeys": "Ghi phím",
+  "rune.settings.shortcuts.stopRecording": "Dừng ghi"
 }

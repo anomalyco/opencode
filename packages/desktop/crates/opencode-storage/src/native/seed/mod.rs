@@ -60,8 +60,9 @@ use self::drafts::{
 use self::legacy::{LegacyStores, OfficialState};
 use self::leveldb::read_renderer_storage;
 use self::panels::{
-    build_window_side_json, canonicalize_tab_server, remap_tab_key_object, remap_tabs_recent,
-    resolve_last_active_url, sanitize_tabs_auto_groups, sanitize_tabs_groups, slim_layout,
+    build_window_side_json, canonicalize_tab_server, normalize_draft_tab_id, remap_tab_key_object,
+    remap_tabs_recent, resolve_last_active_url, sanitize_tabs_auto_groups, sanitize_tabs_groups,
+    slim_layout,
 };
 use self::server::{collect_global_rows, strip_url_userinfo};
 use self::settings::extract_settings;
@@ -95,6 +96,10 @@ const MAX_MODEL_SELECTION_BYTES: usize = 128 * 1024;
 const MAIN_DEFAULT_SIZE: (u32, u32) = (1280, 800);
 const SETTINGS_DEFAULT_SIZE: (u32, u32) = (980, 720);
 pub(super) const SETTINGS_WINDOW_ID: &str = "settings";
+/// Marker in `opencode.window.<id>.dat` noting its seeded frame is in Electron logical DIPs.
+pub(super) const LOGICAL_FRAME_KEY: &str = "rune.frameLogical";
+/// Marker in `opencode.settings` noting the seeded Settings window frame is in logical DIPs.
+pub(super) const SETTINGS_LOGICAL_FRAME_KEY: &str = "rune.settingsFrameLogical";
 
 /// Maximum verified content failures; transient I/O and checkpoint races never exhaust retries.
 pub(crate) const MAX_SEED_ATTEMPTS: u32 = 5;
@@ -449,7 +454,17 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
             for mut raw_tab in arr {
                 let raw_orig_tab = Tab::from_json(&raw_tab);
                 let raw_orig_tk = raw_orig_tab.as_ref().map(|t| t.key().encode());
+                let raw_orig_draft_id = match &raw_orig_tab {
+                    Some(Tab::Draft(d)) => Some(d.draft_id.as_str()),
+                    _ => None,
+                };
                 if let Some((old_tk, new_tk)) = canonicalize_tab_server(&mut raw_tab) {
+                    key_renames.insert(old_tk, new_tk);
+                    tabs_mutated = true;
+                }
+                if raw_orig_draft_id.is_some()
+                    && let Some((old_tk, new_tk)) = normalize_draft_tab_id(&mut raw_tab)
+                {
                     key_renames.insert(old_tk, new_tk);
                     tabs_mutated = true;
                 }
@@ -459,7 +474,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
                 };
                 match &tab {
                     Tab::Draft(draft) => {
-                        let official_key = official_draft_doc_key(&draft.draft_id);
+                        let official_key = official_draft_doc_key(raw_orig_draft_id.unwrap_or(&draft.draft_id));
                         let mut draft_blobs = Vec::new();
                         let mut draft_budget = blob_budget;
                         let doc_res = (|| -> Result<Option<String>, String> {
@@ -493,6 +508,9 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
                             }
                             Err(why) => {
                                 win_dropped += 1;
+                                if let Some(old_tk) = raw_orig_tk.as_ref() {
+                                    dropped_tab_keys.insert(old_tk.clone());
+                                }
                                 dropped_tab_keys.insert(tab.key().encode());
                                 notes.push(format!("dropped draft tab {} ({why})", draft.draft_id));
                             }
@@ -573,6 +591,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
             stored_url_raw.as_deref(),
             remapped_recent.as_deref(),
             &surviving_tabs,
+            &key_renames,
         ) {
             push_budgeted(&mut window_rows, &mut window_budget, 4096, ns.clone(), "lastActiveUrl".into(), url_json, &mut notes);
         }
@@ -609,12 +628,14 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
             for entry in &mut closed {
                 let tab = if entry.get("tab").is_some() { &mut entry["tab"] } else { entry };
                 drop(canonicalize_tab_server(tab));
+                drop(normalize_draft_tab_id(tab));
             }
             optional_window_rows.push((ns.clone(), "tabs.closed".into(), Value::Array(closed).to_string()));
         }
 
         if let Some(frame) = read_window_frame(dir, &format!("window-state-{wid}.json"), MAIN_DEFAULT_SIZE, &mut notes)? {
             frames.push((wid.clone(), frame));
+            window_rows.push((ns.clone(), LOGICAL_FRAME_KEY.into(), "true".into()));
         }
     }
 
@@ -702,6 +723,7 @@ impl Collected {
         }
         if let Some(sf) = bundle.settings_frame {
             cache.windows.entry(SETTINGS_WINDOW_ID.to_owned()).or_insert(sf);
+            cache.set("opencode.settings", SETTINGS_LOGICAL_FRAME_KEY.to_owned(), Some("true".into()));
         }
         Some(boot_record::from_cache(&cache))
     }

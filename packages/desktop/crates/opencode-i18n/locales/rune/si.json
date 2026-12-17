@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "කිසිවක් යවා නැත",
   "rune.send.nothingSentSentence": "කිසිවක් යවා නැත.",
   "rune.send.retry": "නැවත උත්සාහ කරන්න",
-  "rune.send.slow": "යවමින් · සේවාදායකය තවම පිළිතුරු දී නැත · එය තබා ඇති අතර පිළිතුරක් නොලැබුණහොත් පරීක්ෂා කෙරේ",
+  "rune.send.slow": "තවමත් යවමින්…",
   "rune.send.unconfirmed": "තහවුරු කර නැත",
   "rune.send.uploading.description": "ඒවා අවසන් වූ පසු නැවත යවන්න.",
   "rune.send.uploading.title": "ඇමුණුම් තවමත් උඩුගත වෙමින් පවතී",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "ටර්මිනලයට පේළි {{count}} අලවන්නද?",
   "rune.terminal.paste.titleOne": "ටර්මිනලයට පාලන අක්ෂර අලවන්නද?",
   "rune.textRendering.default.mac": "පෙරනිමි (antialiased)",
+  "rune.tips.mobile.description": "ලෝකයේ ඕනෑම තැනක සිට ඔබේ දුරකථනයෙන් OpenCode වෙත පිවිසෙන්න.",
+  "rune.tips.mobile.title": "දුරකථනයෙන් ඉදිරියට යන්න",
   "rune.toast.renameFailed": "සැසියේ නම වෙනස් කළ නොහැකි විය",
   "rune.toast.renameNoAnswer": "සේවාදායකය නව මාතෘකාව නියමිත වේලාවට තහවුරු නොකළ නිසා, එය අවසන් වරට පිළිගත් මාතෘකාව නැවත පැමිණ ඇත. මොහොතකින් නැවත උත්සාහ කරන්න.",
   "rune.tool.failed": "{{tool}} අසාර්ථක විය",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "සේවාදායක ක්‍රියාවලිය අනපේක්ෂිත ලෙස අවසන් විය",
   "rune.sidecar.startTimedOut": "පසුබිම් සේවාව ආරම්භ වන තෙක් රැඳී සිටීමේ කාලය ඉකුත් විය",
   "rune.sidecar.competing": "වෙනත් OpenCode අවස්ථාවක් දේශීය පසුබිම් සේවාව සඳහා තරඟ කරමින් සිටිනවා විය හැකිය.",
-  "rune.sidecar.retrying": "දේශීය පසුබිම් සේවාව ආරම්භ කිරීමට නැවත උත්සාහ කරමින් සිටී (උත්සාහය #{{attempt}}). වෙනත් OpenCode අවස්ථාවක් එය ප්‍රතිස්ථාපනය කරමින් සිටිනවා විය හැකිය."
+  "rune.sidecar.retrying": "දේශීය පසුබිම් සේවාව ආරම්භ කිරීමට නැවත උත්සාහ කරමින් සිටී (උත්සාහය #{{attempt}}). වෙනත් OpenCode අවස්ථාවක් එය ප්‍රතිස්ථාපනය කරමින් සිටිනවා විය හැකිය.",
+  "rune.settings.shortcuts.recordKeys": "යතුරු පටිගත කරන්න",
+  "rune.settings.shortcuts.stopRecording": "පටිගත කිරීම නවත්වන්න"
 }

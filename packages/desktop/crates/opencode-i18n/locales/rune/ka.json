@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "არაფერი გაიგზავნა",
   "rune.send.nothingSentSentence": "არაფერი გაიგზავნა.",
   "rune.send.retry": "ხელახლა ცდა",
-  "rune.send.slow": "იგზავნება · სერვერს ჯერ არ უპასუხია · შეტყობინება შენახულია და შემოწმდება, თუ პასუხი არ მოვა",
+  "rune.send.slow": "ჯერ კიდევ იგზავნება…",
   "rune.send.unconfirmed": "დაუდასტურებელი",
   "rune.send.uploading.description": "ხელახლა გაგზავნეთ, როცა დასრულდება.",
   "rune.send.uploading.title": "მიმაგრებული ფაილები ჯერ კიდევ იტვირთება",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "ჩაისვას {{count}} სტრიქონი ტერმინალში?",
   "rune.terminal.paste.titleOne": "ჩაისვას მართვის სიმბოლოები ტერმინალში?",
   "rune.textRendering.default.mac": "ნაგულისხმევი (გასწორებული კიდეები)",
+  "rune.tips.mobile.description": "გამოიყენეთ OpenCode ტელეფონზე მსოფლიოს ნებისმიერი წერტილიდან.",
+  "rune.tips.mobile.title": "გააგრძელეთ ტელეფონზე",
   "rune.toast.renameFailed": "სესიის გადარქმევა ვერ მოხერხდა",
   "rune.toast.renameNoAnswer": "სერვერმა ახალი სათაური დროულად არ დაადასტურა, ამიტომ დაბრუნდა მის მიერ ბოლოს მიღებული სათაური. სცადეთ ხელახლა ცოტა ხანში.",
   "rune.tool.failed": "{{tool}} ვერ შესრულდა",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "სერვერის პროცესი მოულოდნელად შეწყდა",
   "rune.sidecar.startTimedOut": "ფონური სერვისის გაშვების მოლოდინის დრო ამოიწურა",
   "rune.sidecar.competing": "შესაძლოა, OpenCode-ის სხვა ეგზემპლარი ლოკალური ფონური სერვისის დაკავებას ცდილობდეს.",
-  "rune.sidecar.retrying": "ლოკალური ფონური სერვისის ხელახლა გაშვება (მცდელობა #{{attempt}}). შესაძლოა, OpenCode-ის სხვა ეგზემპლარი მას ანაცვლებდეს."
+  "rune.sidecar.retrying": "ლოკალური ფონური სერვისის ხელახლა გაშვება (მცდელობა #{{attempt}}). შესაძლოა, OpenCode-ის სხვა ეგზემპლარი მას ანაცვლებდეს.",
+  "rune.settings.shortcuts.recordKeys": "ღილაკების ჩაწერა",
+  "rune.settings.shortcuts.stopRecording": "ჩაწერის შეჩერება"
 }

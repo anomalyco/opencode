@@ -27,10 +27,11 @@ const LABEL: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracki
 /// Four rows show; more scroll, with half a row peeking.
 const ROW_H: f32 = 33.0;
 const MAX_LIST_H: f32 = 148.0;
+
+pub(super) fn fits(n: usize) -> bool { n as f32 * ROW_H <= MAX_LIST_H }
+
 /// How far the tray runs under the composer card (`-mb-3`, `queue-panel.tsx:93`).
 const TUCK: f32 = 12.0;
-/// Past this many rows the queue builds only those in sight of its scroll.
-const VIRTUAL_PAST: usize = 12;
 
 /// Preview shown in place of missing prompt text for a queued prompt carrying quotes or plugin
 /// notes (`QueuePreview`, `packages/app/src/session/composer/queue-machine.ts:39-41`, `opencode#67544`).
@@ -176,34 +177,61 @@ pub(super) fn format_counts(has_preview: bool, quotes: usize, files: usize) -> S
 pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: bool) -> El {
     let rows = shown_rows(host, session);
     let ops = host.queue_ops().get(session);
-    host.queue_reveals().retain_session_rows(session, &rows, ops);
-    let shell = col().key("queue").w_full().max_w(opencode_ui::style::dock_w()).clip_soft(0.0);
+    let reveals = host.queue_reveals();
+    let revision = host.inboxes().get(session).map(|i| i.revision());
+    let dismissed = reveals.closing(session, revision, &rows);
+    reveals.retain_session_rows(session, &rows, ops);
+    // Override the departing child only on the commit that removes it. The
+    // shell owns the final tray; on earlier removals the list owns its slots.
+    let retire = |parent: El| {
+        if !dismissed || host.reduced_motion() { return parent; }
+        parent.child_exit(rune::Transition::opacity().combined(rune::Transition::offset(0., -1.5)))
+            .child_exit_motion(rune::Spring::new(0.19, 0.0))
+            .child_exit_opacity_motion(rune::Curve::tween(0.105, rune::Easing::EASE_OUT))
+    };
+    // Keep the hairline on the shrinking edge. Removing the shadow outright lets
+    // an unrelated commit cut it off. Fade only the surface, never a flying row.
+    let fade = if host.reduced_motion() || !rows.is_empty() {
+        rune::Anim::INSTANT
+    } else {
+        rune::Curve::tween(0.18, rune::Easing::LINEAR).into()
+    };
+    let surface = el().key("queue-surface").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border))
+        .opacity(if rows.is_empty() { 0.0 } else { 1.0 })
+        .opacity_motion(fade)
+        .inert().a11y_hidden();
+    let shell = col().key("queue").w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
     if rows.is_empty() {
-        return shell.h(0.0);
+        return retire(shell).h(0.0);
     }
-    let shell = shell.radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border));
     let n = rows.len();
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    let list = if n > VIRTUAL_PAST {
-        let keys: Rc<[String]> = rows.iter().map(|r| format!("{}-row", row_key(ops, r))).collect();
+    // Keep the same row keys when scrolling starts. Every scrollable queue
+    // holds its visible row still when an earlier prompt leaves.
+    let slot = || el().w_full().transition(rune::Transition::none());
+    let slot_key = |r: &QueueRow| format!("{}-row", row_key(ops, r));
+    let list = if !fits(n) {
+        let keys: Rc<[String]> = rows.iter().map(slot_key).collect();
         let (rows, ids, session_id, pal) = (Rc::<[QueueRow]>::from(rows), Rc::<[String]>::from(ids), session.to_owned(), *p);
         let version = keys.clone();
         col()
             .key("queue-list")
             .w_full()
             .growth(rune::GrowthSpec::default())
-            .virtual_rows(
+            .virtual_rows_key_with(
                 n,
                 ROW_H,
-                move |_: &H, k| keys[k].clone().into(),
-                move |s: &H, k| el().w_full().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
+                move |_: &H, k, emit| emit(&keys[k]),
+                move |s: &H, k| slot().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
             )
             .virtual_rows_version(version)
             .whole_rows()
     } else {
         let mut list = col().key("queue-list").w_full();
         for (k, r) in rows.iter().enumerate() {
-            list = list.child(queue_row::<H>(p, session, r, &ids, row_state(host, session, r, k, busy)));
+            let row = queue_row::<H>(p, session, r, &ids, row_state(host, session, r, k, busy));
+            list = list.child(slot().key(slot_key(r)).child(row));
         }
         list
     };
@@ -217,7 +245,7 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
         .w_full()
         .px(6.0)
         .pt(6.0)
-        .pb(if n > 4 { TUCK } else { TUCK + 6.0 });
+        .pb(if !fits(n) { TUCK } else { TUCK + 6.0 });
     if n > 3 {
         tray = tray.child(hrow().key("queue-count").px(6.0).pt(4.0).pb(1.0).child(odometer_reduced(
             format!("queue-count-{session}"),
@@ -228,18 +256,12 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
             host.reduced_motion(),
         )));
     }
-    let list = if n > 4 {
-        col()
-            .key("queue-scroll")
-            .w_full()
-            .h(list_h)
-            .scroll(rune::ScrollSpec { stick_bottom: false })
-            .clip_fade_linear(0.0, 8.0, 0.0, 12.0)
-            .child(list)
-    } else {
-        list
-    };
-    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(list))
+    // Keep the viewport active even at zero overflow. On 5 → 4 the
+    // scroll range must clamp to zero before a fifth row can appear again.
+    let viewport = col().key("queue-scroll").w_full().h(list_h)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
+    let viewport = if fits(n) { viewport } else { viewport.clip_fade_linear(0.0, 8.0, 0.0, 12.0) };
+    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(retire(list))))
 }
 
 /// Like [`alternate_hint`], evaluating width thresholds inside `rune::memo::layout_with`.
@@ -382,13 +404,33 @@ fn shown_rows(host: &dyn QueueHost, session: &str) -> Vec<QueueRow> {
     super::rows(host, session)
 }
 
-/// A lazy row can first mount on a later scroll, after its source is gone.
-/// Only eager rows can take the composer's caption in the send commit.
-pub(super) fn card_targets(host: &dyn QueueHost, session: &str) -> Vec<String> {
+/// Only a stationary, fully visible tray has known launch destinations. A
+/// scroll list mounts clipped rows too, and a launch ignores all its clips.
+pub fn enqueue_target(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) -> Option<(String, rune::Live<f32>)> {
+    if !host.tray_flights(session) { return None; }
     let rows = shown_rows(host, session);
-    if rows.len() > VIRTUAL_PAST { return Vec::new(); }
+    let row = rows.iter().find(|r| r.id == id)?;
+    let key = row_key(host.queue_ops().get(session), row);
+    let ink = ink_key(&key, row, rows.len())?;
+    Some((ink, super::transfer::enqueue_ink(host, session, key, tx)))
+}
+
+// Check again when building the destination: another send in the same
+// commit can turn a visible tray into a scrolling one before takeoff.
+fn ink_key(key: &str, row: &QueueRow, n: usize) -> Option<String> {
+    (fits(n) && (!row.text.is_empty() || row.preview.is_some())).then(|| format!("ink-{key}"))
+}
+
+/// Only a visible row can keep a file or text handoff alive.
+pub(super) fn flight_targets(host: &dyn QueueHost, session: &str) -> Vec<(String, bool)> {
+    let rows = shown_rows(host, session);
+    if !fits(rows.len()) { return Vec::new(); }
     let ops = host.queue_ops().get(session);
-    rows.iter().filter(|r| r.card_target(ops)).map(|r| row_key(ops, r)).collect()
+    rows.iter().filter_map(|r| {
+        let card = r.card_target(ops);
+        let editing = ops.is_some_and(|q| q.editing() == Some(r.id.as_str()));
+        (card || (!editing && (!r.text.is_empty() || r.preview.is_some()))).then(|| (row_key(ops, r), card))
+    }).collect()
 }
 
 /// Launches a queued strip row's flight into its promoted timeline steer target (or snaps via
@@ -412,12 +454,8 @@ pub fn launch_row_steer(
             .and_then(|q| q.descent_for(id))
             .is_some_and(super::transfer::Descent::is_flying);
         if !reversing_descent {
-            host.prepare_file_delivery(from, target, id, tx);
-            if let Some(gate) = host.turn_launch_gate(session, id) {
-                tx.launch_gated(from.to_owned(), target.to_owned(), gate);
-            } else {
-                tx.launch(from.to_owned(), target.to_owned());
-            }
+            // A parked send starts a turn; a busy steer goes to Pending.
+            host.launch_delivery(from, target, id, !host.queue_can_wait(session), tx);
         }
     } else {
         tx.instant();

@@ -77,7 +77,12 @@ fn not_running(status: &EngineStatus) -> String {
 
 /// Completes any pending DevTools calls that received a reply, lost the engine, or timed out.
 pub(super) fn poll_pending(app: &mut App, now: Instant, connected: bool) -> bool {
-    if rune::Tracked::untracked(&app.workspace_panes.browser).devtools.is_empty() {
+    let b_u = rune::Tracked::untracked(&app.workspace_panes.browser);
+    if b_u.devtools.is_empty()
+        || (connected
+            && !b_u.host.has_ready_cdp_responses()
+            && !b_u.devtools.values().any(|p| p.deadline <= now))
+    {
         return false;
     }
     let b = &mut app.workspace_panes.browser;

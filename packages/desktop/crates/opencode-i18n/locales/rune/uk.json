@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Нічого не надіслано",
   "rune.send.nothingSentSentence": "Нічого не надіслано.",
   "rune.send.retry": "Повторити",
-  "rune.send.slow": "Надсилання · сервер ще не відповів · повідомлення збережено, і його буде перевірено, якщо відповіді не буде",
+  "rune.send.slow": "Усе ще надсилається…",
   "rune.send.unconfirmed": "Не підтверджено",
   "rune.send.uploading.description": "Надішліть знову, коли вони завершаться.",
   "rune.send.uploading.title": "Вкладення ще вивантажуються",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Вставити в термінал рядків: {{count}}?",
   "rune.terminal.paste.titleOne": "Вставити керівні символи в термінал?",
   "rune.textRendering.default.mac": "Типово (згладжування)",
+  "rune.tips.mobile.description": "Користуйтеся OpenCode на телефоні з будь-якої точки світу.",
+  "rune.tips.mobile.title": "Продовжуйте на телефоні",
   "rune.toast.renameFailed": "Не вдалося перейменувати сесію",
   "rune.toast.renameNoAnswer": "Сервер не підтвердив нову назву вчасно, тому повернулася назва, яку він прийняв останньою. Спробуйте ще раз трохи згодом.",
   "rune.tool.failed": "Помилка: {{tool}}",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Процес сервера несподівано завершився",
   "rune.sidecar.startTimedOut": "Минув час очікування запуску фонової служби",
   "rune.sidecar.competing": "Інший екземпляр OpenCode може конкурувати за локальну фонову службу.",
-  "rune.sidecar.retrying": "Повторна спроба запуску локальної фонової служби (спроба №{{attempt}}). Можливо, її замінює інший екземпляр OpenCode."
+  "rune.sidecar.retrying": "Повторна спроба запуску локальної фонової служби (спроба №{{attempt}}). Можливо, її замінює інший екземпляр OpenCode.",
+  "rune.settings.shortcuts.recordKeys": "Записати клавіші",
+  "rune.settings.shortcuts.stopRecording": "Зупинити запис"
 }

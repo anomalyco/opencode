@@ -65,9 +65,19 @@ pub trait PickerHost: ComposerHost {
         self.picker_subagent().is_some()
             || (self.picker_agent_enabled() && (!self.pickers().catalog.agents.is_empty() || self.pickers().open() == Some(Kind::Agent)))
     }
+    /// Whether `kind` opens as a bottom-sheet drawer instead of a desktop dialog or popover.
+    /// Narrow viewports use drawers for all composer pickers (except projects); touch composers
+    /// also open the agent picker in a drawer on wider viewports (`opencode#62332`).
+    fn picker_uses_drawer(&self, kind: Kind) -> bool {
+        kind != Kind::Project
+            && (crate::style::narrow() || (kind == Kind::Agent && self.composer_docked_actions()))
+    }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
 
+    /// Called before reading or mutating model preferences (such as opening the model picker or
+    /// directly cycling effort/speed) so hosts with deferred preference hydration can load first.
+    fn picker_prepare_prefs(&mut self) {}
     /// Lets a live host refresh a partial list or notify plugins without delaying the dialog or its input.
     fn picker_model_opening(&mut self, _tx: &mut Tx) {}
     /// Lets a live host sync or retry the active workspace's agent catalog before listing agents.
@@ -88,8 +98,8 @@ pub trait PickerHost: ComposerHost {
     fn picker_uses_presets(&self) -> bool {
         self.picker_model_presets() && self.pickers().provider_filter.is_none()
     }
-    /// Whether the preset menu is one list (`presets::list`), with no Favorites and All views.
-    fn picker_presets_single_list(&self) -> bool { false }
+    /// Reveal the numbered shortcuts while the platform modifier is held.
+    fn picker_number_hints(&self) -> bool { false }
     /// The side of its trigger the preset menu opens on: under a new session's composer, which
     /// sits high on its page with the room below it, and above the composer docked under a
     /// session.
@@ -110,7 +120,7 @@ pub trait PickerHost: ComposerHost {
         let info = self.picker_running();
         let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
-            return Selection { model, agent, effort: Effort::Chosen };
+            return self.with_inherited(Selection { model, agent, effort: Effort::Chosen });
         }
         let model = pk
             .catalog
@@ -118,6 +128,7 @@ pub trait PickerHost: ComposerHost {
             .get(&agent)
             .filter(|m| !pk.models_loaded() || pk.is_model_available(m))
             .cloned()
+            .map(|m| pk.with_remembered_speed(m))
             .or_else(|| self.picker_fallback_model())
             .unwrap_or_default();
         self.with_inherited(Selection { model, agent, effort: Effort::Inherited })
@@ -134,7 +145,16 @@ pub trait PickerHost: ComposerHost {
     /// and the configured one may have changed since it was kept (`composer/selection.ts`
     /// `variant.current`).
     fn with_inherited(&self, pick: Selection) -> Selection {
-        self.pickers().resolve_selection(pick)
+        let mut pick = self.pickers().resolve_selection(pick);
+        // Only the Model favorites composer turns an implicit effort into a concrete choice.
+        // The classic picker (including provider-filtered opens) keeps its Default entry.
+        if opencode_kit::model::is_default_effort(&pick.model.variant)
+            && self.picker_uses_presets()
+            && let Some(level) = self.pickers().catalog.models.find_key(&pick.model.key()).and_then(|m| m.starting_effort())
+        {
+            level.clone_into(&mut pick.model.variant);
+        }
+        pick
     }
 
     /// What the next prompt switches the session to (`packages/app/src/composer/submit.ts`
@@ -192,6 +212,10 @@ pub trait PickerHost: ComposerHost {
             ),
             Kind::Effort => {
                 let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);
+                if self.picker_uses_presets() {
+                    let levels = variants.into_iter().flat_map(|m| m.effort_levels());
+                    return PickerItems::from_vec(levels.map(|v| Item::new(v.to_owned(), effort_label(v))).collect());
+                }
                 PickerItems::from_vec(
                     std::iter::once(Item::new("default", opencode_i18n::t!("common.default")))
                         .chain(variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v))))
@@ -318,6 +342,7 @@ pub trait PickerHost: ComposerHost {
     }
 
     fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
+        self.picker_prepare_prefs();
         let opening_model = kind == Kind::Model && self.pickers().open() != Some(Kind::Model);
         let opening_agent = kind == Kind::Agent && self.pickers().open() != Some(Kind::Agent);
         if opening_model
@@ -368,6 +393,7 @@ pub trait PickerHost: ComposerHost {
     /// Opens `DialogSelectModel` filtered to `provider` (`DialogSelectModel provider="..."`,
     /// `opencode#69823`), bypassing the unpaid free-model dialog and preset popover.
     fn open_model_picker_for_provider(&mut self, provider: &str, tx: &mut Tx) {
+        self.picker_prepare_prefs();
         let pk = self.pickers_mut();
         if pk.open().is_some() {
             let _ = menu::step(&mut pk.menu, menu::Event::Close(menu::CloseReason::Replaced));
@@ -459,6 +485,7 @@ pub trait PickerHost: ComposerHost {
     /// ⌘. and ⇧⌘D: the next (or previous) agent or variant, picked directly without opening the
     /// menu or moving keyboard focus (`composer/commands.tsx:152-160`).
     fn cycle_picker(&mut self, kind: Kind, backwards: bool, tx: &mut Tx) {
+        self.picker_prepare_prefs();
         if kind == Kind::Agent {
             self.picker_agent_opening(tx);
         }
@@ -466,7 +493,12 @@ pub trait PickerHost: ComposerHost {
         if items.is_empty() { return; }
         let cur = self.picker_current(kind);
         let at = items.iter().position(|i| i.key == cur);
-        let next = items[cycle(items.len(), at, if backwards { -1 } else { 1 })].key.clone();
+        let next = if kind == Kind::Effort && at.is_none() && !backwards && self.picker_uses_presets() {
+            0
+        } else {
+            cycle(items.len(), at, if backwards { -1 } else { 1 })
+        };
+        let next = items[next].key.clone();
         self.apply_selection_for(kind, &next);
     }
 }

@@ -71,6 +71,7 @@ pub(super) enum WorkerPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum JobKind {
     Viewport,
+    #[cfg(not(target_arch = "wasm32"))]
     BackgroundDrain,
 }
 
@@ -338,6 +339,7 @@ fn upsert_job(jobs: &mut VecDeque<StepRequest>, req: StepRequest) {
         if same {
             jobs[pos].target_end = jobs[pos].target_end.max(req.target_end);
             jobs[pos].seq = jobs[pos].seq.max(req.seq);
+            #[cfg(not(target_arch = "wasm32"))]
             if req.kind == JobKind::Viewport {
                 jobs[pos].kind = JobKind::Viewport;
             }

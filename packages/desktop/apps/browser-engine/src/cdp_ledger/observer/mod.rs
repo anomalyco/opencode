@@ -178,6 +178,7 @@ wrap_dev_tools_message_observer! {
         passkeys: Arc<crate::passkeys::TabPasskeyGate>,
         media_gate: Arc<crate::media_gate::TabMediaGate>,
         clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
+        host_clipboard_writes: Arc<Mutex<crate::host_clipboard::TabHostClipboardState>>,
         allowed_ext_ids: Arc<Mutex<Vec<String>>>,
         context_ready: Arc<std::sync::atomic::AtomicBool>,
         deferred_initial: Arc<std::sync::atomic::AtomicBool>,
@@ -244,10 +245,6 @@ wrap_dev_tools_message_observer! {
                     let fits = result.is_none_or(|b| b.len() <= crate::menu_extras::MAX_COPIED_IMAGE_B64 + 65_536);
                     let val = fits.then(|| result.and_then(|b| serde_json::from_slice::<Value>(b).ok())).flatten();
                     self.copy_image_step(browser.as_deref(), step, ok, fits, val.as_ref());
-                }
-                step @ (CdpPending::CopySelectionWorld { .. } | CdpPending::CopySelectionRead { .. }) => {
-                    let fits = result.is_some_and(|b| b.len() <= crate::menu_extras::MAX_COPIED_TEXT_BYTES + 65_536);
-                    self.handle_copy_selection(browser.as_deref(), step, ok, fits, || parse_reply_val(result));
                 }
                 // Guard 1b (reply-side choke point): re-check committed origin uniformly before ANY
                 // `CdpPending` variant (`Raw`, `CookieCount`, `ClearSite`) leaves the engine.
@@ -339,10 +336,6 @@ wrap_dev_tools_message_observer! {
                 match pending {
                     Some(CdpPending::InputGuard) => {
                         self.handle_input_guard_reply(browser.as_deref(), msg_id, ok, || payload);
-                    }
-                    Some(step @ (CdpPending::CopySelectionWorld { .. } | CdpPending::CopySelectionRead { .. })) => {
-                        let fits = raw.len() <= crate::menu_extras::MAX_COPIED_TEXT_BYTES + 65_536;
-                        self.handle_copy_selection(browser.as_deref(), step, ok, fits, || payload);
                     }
                     Some(CdpPending::Raw { request_id, max_bytes, typed, reach, .. }) => {
                         self.complete_raw_reply(
@@ -482,47 +475,6 @@ impl TabCdpObserver {
         );
         if wake {
             let _ = self.events.send(crate::Event::Pump(0));
-        }
-    }
-
-    fn handle_copy_selection(
-        &self,
-        browser: Option<&Browser>,
-        step: CdpPending,
-        ok: bool,
-        fits: bool,
-        val: impl FnOnce() -> Value,
-    ) {
-        if !ok || !fits {
-            return;
-        }
-        let reply = val();
-        match step {
-            CdpPending::CopySelectionWorld { cut, session_id } => {
-                let id = self.next_cdp_id.fetch_add(1, Ordering::Relaxed);
-                if let Some(msg) = crate::menu_extras::copy_selection_eval_request(id, &reply, session_id.as_deref()) {
-                    self.id_map.lock().unwrap().insert(id, CdpPending::CopySelectionRead { cut });
-                    self.send_all(browser, vec![msg]);
-                }
-            }
-            CdpPending::CopySelectionRead { cut } => {
-                if let Some((text, can_cut)) = crate::menu_extras::copy_selection_result(&reply)
-                    && !text.is_empty()
-                    && (!cut || can_cut)
-                {
-                    let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id: self.tab_id, text });
-                    if cut
-                        && let Some(frame) = browser.and_then(|b| {
-                            cef::ImplBrowser::focused_frame(b).or_else(|| cef::ImplBrowser::main_frame(b))
-                        })
-                    {
-                        let _ = crate::cef_runtime::post_ui_task(move || {
-                            cef::ImplFrame::del(&frame);
-                        });
-                    }
-                }
-            }
-            _ => {}
         }
     }
 

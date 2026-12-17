@@ -9,12 +9,12 @@ license.workspace = true
 browser-policy = { path = "../browser-policy" }
 net-trust = { path = "../net-trust" }
 opencode-kit = { path = "../opencode-kit" }
-otlp-lite = { path = "../otlp-lite" }
 rune.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+otlp-lite = { path = "../otlp-lite" }
 ureq = { workspace = true, features = ["rustls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -7,7 +7,7 @@
 //! prompt whose top is scrolled above the timeline holds the toggle where it was pressed instead.
 //!
 //! Opened, Show less never scrolls out under the composer: while the prompt runs on below the
-//! timeline its toggle holds just above the activity row (`jump::prompt_clearance`), on a band of the
+//! timeline its toggle holds above the fade and any floating controls, on a band of the
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
 use rune::{Color, El, Tx, col, el, icon, row, text};
@@ -39,12 +39,10 @@ pub fn viewport_width() -> f32 {
     VIEWPORT_W.get()
 }
 
-/// Where a prompt's bubble is laid out, for folding it: the timeline viewport's width, and
-/// whether the row's top is scrolled above it.
+/// Timeline viewport width used to measure the prompt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fold {
     pub viewport: f32,
-    pub past: bool,
 }
 
 /// Default timeline viewport width before narrow-pane folding measurement.
@@ -52,13 +50,23 @@ pub fn default_viewport() -> f32 {
     crate::style::content_w() + crate::style::sides()
 }
 
+/// Whether a user prompt with pre-scanned flags `scan` and byte length `len` can change fold
+/// state with viewport width.
+#[inline]
+pub(crate) fn needs_viewport_scan(
+    scan: crate::user_markdown::UserMarkdownScan,
+    len: usize,
+) -> bool {
+    if scan.is_active() {
+        return len > 80;
+    }
+    scan.plain_needs_viewport()
+}
+
 /// Whether `text` can change fold state with viewport width (`lines` skips measuring when
 /// `text.len() <= 30 * OVER` or `hard > OVER` for plain text, or `< 80` bytes for Markdown).
 pub fn needs_viewport(text: &str) -> bool {
-    if crate::user_markdown::active_on(text) {
-        return text.len() > 80;
-    }
-    text.len() > 30 * OVER && text.trim_end().split('\n').count() <= OVER
+    needs_viewport_scan(crate::user_markdown::scan_str(text), text.len())
 }
 
 fn clamped_viewport_bits(r: [f32; 4]) -> u32 {
@@ -98,56 +106,91 @@ thread_local! {
         std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
 }
 
+fn compute_fold_bracket(
+    text: &str,
+    def: f32,
+    wrap_code: bool,
+    scan: crate::user_markdown::UserMarkdownScan,
+) -> Option<(f32, f32)> {
+    if lines_with_scan(text, text_width(def, false), wrap_code, scan) > OVER {
+        return None;
+    }
+    let mut lo = 48.0f32.min(def);
+    if lines_with_scan(text, text_width(lo, false), wrap_code, scan) <= OVER {
+        return None;
+    }
+    let mut hi = def;
+    for _ in 0..10 {
+        if hi - lo <= 1.0 {
+            break;
+        }
+        let mid = 0.5 * (lo + hi);
+        if lines_with_scan(text, text_width(mid, false), wrap_code, scan) > OVER {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some((lo, hi))
+}
+
 /// Cached `(fold_vp, fit_vp)` bracket where `text` crosses [`OVER`] lines inside `[48.0, def]`,
 /// or `None` when `text` has the same fold state across the entire range.
-fn fold_bracket(text: &str, def: f32, wrap_code: bool) -> Option<(f32, f32)> {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
+fn fold_bracket_cached(
+    hash: u64,
+    len: usize,
+    wrap_code: bool,
+    compute: impl FnOnce() -> Option<(f32, f32)>,
+) -> Option<(f32, f32)> {
     let geom = [
         crate::style::content_w().to_bits(),
         crate::style::sides().to_bits(),
         crate::style::bubble_max().to_bits(),
     ];
-    let key = (h.finish(), text.len(), geom, opencode_ui::readability::stamp(), rune::text::font_epoch(), wrap_code);
+    let key = (
+        hash,
+        len,
+        geom,
+        opencode_ui::readability::stamp(),
+        rune::text::font_epoch(),
+        wrap_code,
+    );
+    if let Some(hit) = FOLD_THRESHOLDS.with_borrow_mut(|cache| cache.get_mut(&key).copied()) {
+        return hit;
+    }
+    let bracket = compute();
     FOLD_THRESHOLDS.with_borrow_mut(|cache| {
-        *cache.get_or_insert_with(key, || {
-            if lines_with(text, text_width(def, false), wrap_code) > OVER {
-                return None;
-            }
-            let mut lo = 48.0f32.min(def);
-            if lines_with(text, text_width(lo, false), wrap_code) <= OVER {
-                return None;
-            }
-            let mut hi = def;
-            for _ in 0..10 {
-                if hi - lo <= 1.0 {
-                    break;
-                }
-                let mid = 0.5 * (lo + hi);
-                if lines_with(text, text_width(mid, false), wrap_code) > OVER {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            Some((lo, hi))
-        }).0
-    })
+        cache.insert_or_evict(key, bracket);
+    });
+    crate::user_markdown::register_rest_hook();
+    bracket
 }
 
-/// Like [`viewport`] for plain user prompts without inline quotes: resolves a representative
-/// viewport via a boolean `layout_with` comparison against the cached fold-crossing width so
-/// long prompts rebuild only on the single pixel where they fold or unfold.
-pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
-    let def = default_viewport();
-    if !s.fold_user_messages() {
-        return def;
-    }
-    let wrap_code = crate::user_markdown::active_on(text)
-        && crate::user_markdown::has_code_block(text)
-        && s.wrap_code_blocks();
-    let Some((lo, hi)) = fold_bracket(text, def, wrap_code) else {
+pub(crate) fn rest_trim(has_active: bool, full_rest: bool) {
+    FOLD_THRESHOLDS.with(|c| {
+        if let Ok(mut m) = c.try_borrow_mut() {
+            m.trim_to(if !has_active {
+                0
+            } else if full_rest {
+                32
+            } else {
+                64
+            });
+        }
+    });
+}
+
+pub(crate) fn cache_bytes() -> usize {
+    FOLD_THRESHOLDS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+}
+
+fn viewport_for_bracket<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    def: f32,
+    bracket: Option<(f32, f32)>,
+) -> f32 {
+    let Some((lo, hi)) = bracket else {
         return def;
     };
     let pred = move |r: [f32; 4]| r[2].clamp(0.0, def) < hi;
@@ -155,26 +198,59 @@ pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
     if folded == Some(true) { lo } else { def }
 }
 
-/// Whether an opened prompt's top is scrolled above the timeline viewport (`scroll-{session}`).
-/// Evaluated lazily at row build time only for mounted expanded prompts so session projections stay
-/// cacheable regardless of `user-expanded:` disclosures.
-pub fn is_past(session: &str, id: &str) -> bool {
-    let Some(top) = rune::memo::window_layout_with(&format!("scroll-{session}"), |r| r[1]) else {
-        return false;
-    };
-    rune::memo::window_layout_with(&format!("u-{id}"), move |r| r[1] < top - 0.5).unwrap_or(false)
+/// Like [`viewport_for`] for settled [`opencode_kit::model::ProseText`], avoiding `ColdStr`
+/// decompression whenever `FOLD_THRESHOLDS` hits.
+pub(crate) fn viewport_for_prose<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    text: &opencode_kit::model::ProseText,
+    scan: crate::user_markdown::UserMarkdownScan,
+) -> f32 {
+    let def = default_viewport();
+    if !s.fold_user_messages() {
+        return def;
+    }
+    let wrap_code = scan.is_active() && scan.has_code_block() && s.wrap_code_blocks();
+    let bracket = fold_bracket_cached(text.content_hash(), text.len(), wrap_code, || {
+        text.with_str(|body| compute_fold_bracket(body, def, wrap_code, scan))
+    });
+    viewport_for_bracket(s, session, def, bracket)
 }
 
-/// Where prompts lay out, for folding them (`fold.rs`): the timeline's width (clamped to the
-/// content column so wide window resizes don't invalidate row memos), and for an opened prompt
-/// whether its top is scrolled above the timeline.
-pub fn place<'a, S: TimelineHost>(s: &'a S, session: &'a str) -> impl Fn(&str) -> Fold + 'a {
-    let fold_user = s.fold_user_messages();
-    let vp = viewport(s, session);
-    move |id| {
-        let past = fold_user && s.expanded().contains(&key(id)) && is_past(session, id);
-        Fold { viewport: vp, past }
+pub(crate) fn viewport_for_scan<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    text: &str,
+    scan: crate::user_markdown::UserMarkdownScan,
+) -> f32 {
+    let def = default_viewport();
+    if !s.fold_user_messages() {
+        return def;
     }
+    let wrap_code = scan.is_active() && scan.has_code_block() && s.wrap_code_blocks();
+    let bracket = fold_bracket_cached(
+        crate::user_markdown::content_hash(text),
+        text.len(),
+        wrap_code,
+        || compute_fold_bracket(text, def, wrap_code, scan),
+    );
+    viewport_for_bracket(s, session, def, bracket)
+}
+
+/// Like [`viewport`] for plain user prompts without inline quotes: resolves a representative
+/// viewport via a boolean `layout_with` comparison against the cached fold-crossing width so
+/// long prompts rebuild only on the single pixel where they fold or unfold.
+pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
+    if !s.fold_user_messages() {
+        return default_viewport();
+    }
+    viewport_for_scan(s, session, text, crate::user_markdown::scan_str(text))
+}
+
+/// Resolve the fold width once for all prompts in this session.
+pub fn place<'a, S: TimelineHost>(s: &'a S, session: &'a str) -> impl Fn(&str) -> Fold + 'a {
+    let viewport = viewport(s, session);
+    move |_| Fold { viewport }
 }
 
 const FOLD_MASK_CAP: usize = 256;
@@ -330,16 +406,34 @@ pub fn text_width(viewport: f32, quotes: bool) -> f32 {
     if quotes {
         return 342.0 - 24.0;
     }
+    (row_width(viewport) * 0.82).min(crate::style::bubble_max()) - 24.0
+}
+
+pub(crate) fn row_width(viewport: f32) -> f32 {
     let vp = if viewport.is_finite() { viewport } else { default_viewport() };
-    let max_w = crate::style::content_w().max(0.0);
-    let row = (vp - crate::style::sides()).clamp(0.0, max_w);
-    (row * 0.82).min(crate::style::bubble_max()) - 24.0
+    (vp - crate::style::sides()).clamp(0.0, crate::style::content_w().max(0.0))
 }
 
 /// The size of prompt `text` wrapped at `width`, laid out as the bubble draws it: a long word
 /// with no spaces (a link) breaks inside itself.
 pub fn measure(text: &str, width: f32) -> (f32, f32) {
-    rune::text::measure_with(text, &[], crate::style::bubble_font(true), Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
+    measure_bubble(text, width, true)
+}
+
+fn measure_bubble(text: &str, width: f32, dark: bool) -> (f32, f32) {
+    rune::text::measure_with(text, &[], crate::style::bubble_font(dark), Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
+}
+
+/// Submission runs outside view construction. Readable mode uses different
+/// weights in light and dark, so only fly text that fits in either palette.
+pub(crate) fn one_line_bubble(text: &str, width: f32) -> Option<f32> {
+    let measure = |dark| {
+        let (w, h) = measure_bubble(text, width, dark);
+        (w <= width && h <= crate::style::bubble_font(dark).line_px() + 0.5).then_some(w)
+    };
+    let w = measure(true)?;
+    let widest = if opencode_ui::readability::active() { w.max(measure(false)?) } else { w };
+    Some(widest + 24.0)
 }
 
 /// Single-pass plain-text fold check returning `(line_count, capped_height)` without shaping
@@ -408,8 +502,13 @@ pub fn plain_lines(text: &str, width: f32) -> usize {
     plain_fold_check(text, width, (OVER as f32 + 2.0) * lh).0
 }
 
-fn lines_with(text: &str, width: f32, wrap_code: bool) -> usize {
-    if crate::user_markdown::active_on(text) {
+fn lines_with_scan(
+    text: &str,
+    width: f32,
+    wrap_code: bool,
+    scan: crate::user_markdown::UserMarkdownScan,
+) -> usize {
+    if scan.is_active() {
         let lh = crate::style::bubble_font(true).line_px().max(1.0);
         let h = crate::user_markdown::visual_height_capped(text, width, wrap_code, (OVER as f32 + 2.0) * lh);
         return (h / lh).round() as usize;
@@ -420,7 +519,7 @@ fn lines_with(text: &str, width: f32, wrap_code: bool) -> usize {
 /// How many lines `text` lays out to at `width`: visual Markdown lines when `User message Markdown`
 /// renders `text`, otherwise its hard line breaks at least and its wrapped height when long.
 pub fn lines(text: &str, width: f32) -> usize {
-    lines_with(text, width, false)
+    lines_with_scan(text, width, false, crate::user_markdown::scan_str(text))
 }
 
 /// `surface` fading in top to bottom on a smoothstep (`linear_gradient(PI, …)`).
@@ -457,6 +556,27 @@ fn fade_scrim<S: TimelineHost>(
     }
 }
 
+/// Shared with the floating controls. Opposite translations cancel in normal
+/// flow. Rune clamps a sticky box *before* its own offset, so only the pinned
+/// edge moves, by exactly the room the controls are taking.
+#[derive(Clone)]
+pub(crate) struct Footer {
+    down: rune::Live<[f32; 2]>,
+    up: rune::Live<[f32; 2]>,
+}
+
+impl Footer {
+    pub(crate) fn new() -> Self {
+        Self { down: rune::Live::new([0.0; 2]), up: rune::Live::new([0.0; 2]) }
+    }
+
+    pub(crate) fn sync(&self, clearance: f32, quiet: bool) {
+        for (live, dy) in [(&self.down, clearance), (&self.up, -clearance)] {
+            if quiet { live.snap([0.0, dy]); } else { live.set([0.0, dy]); }
+        }
+    }
+}
+
 /// A prompt's words and whether they have a toggle (past [`OVER`] lines).
 /// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
 #[allow(clippy::too_many_arguments)]
@@ -471,8 +591,9 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     const OVERLAP: f32 = 1.0;
     let folded_h = SHOW as f32 * crate::style::bubble_font(p.dark).line_px() + OVERLAP;
     let max_h = (OVER + 1) as f32 * lh;
-    let (count, _) = if crate::user_markdown::active_on(shown) {
-        let wrap_code = crate::user_markdown::has_code_block(shown) && s.wrap_code_blocks();
+    let scan = crate::user_markdown::scan_str(shown);
+    let (count, _) = if scan.is_active() {
+        let wrap_code = scan.has_code_block() && s.wrap_code_blocks();
         let h = crate::user_markdown::visual_height_capped(shown, wrap_w, wrap_code, max_h);
         ((h / lh).round() as usize, h)
     } else {
@@ -515,19 +636,26 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
         .pb(bottom_pad)
         .wheel_passes_below()
         .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(-OVERLAP), Some(0.0), Some(0.0)))
-        .child(toggle::<S>(p, id, open, fold.past));
+        .child(toggle::<S>(p, session, id, open));
+    let mut body = col();
     if open || shutting {
-        let inset = crate::jump::prompt_clearance(s, session);
+        let footer = crate::jump::footer(s, session);
+        let slide = rune::Spring::new(0.12, 0.0);
+        body = body.live_offset(footer.down.smooth(slide));
+        clip = clip.live_offset(footer.up.smooth(slide));
+        band = band.live_offset(footer.up.smooth(slide));
         // One sticky transform: the skirt starts at the band's bottom even on the very
         // first point of travel. Only the veil fades; the mask must stay opaque.
+        let cover = crate::jump::prompt_cover();
         let skirt = backing(surface)
             .key("fold-skirt")
-            .pin(Some(0.0), None, Some(0.0), Some(-inset))
-            .h(inset)
+            .pin(Some(0.0), None, Some(0.0), Some(-cover))
+            .h(cover)
             .stuck_reveal(0.001);
         // The shrinking fold fade travels past the backing as soon as the band pins.
         // Cover just the cut on that first point; let the wider veil ease in as before.
-        band = band.sticky_bottom(inset)
+        // Measure from the hit target; its bottom padding can sit in the fade.
+        band = band.sticky_bottom(-bottom_pad)
             .child(veil(surface, VEIL, 0.0).key("fold-veil").stuck_reveal(SETTLE))
             .child(veil(surface, 6.0, OVERLAP).key("fold-edge").stuck_reveal(1.0))
             .child(skirt);
@@ -535,7 +663,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     // Clip exactly at the toggle's natural bottom, before any separate quote cards.
     // While shutting, the growth row clips at its presented height (the layout box
     // is already eight lines tall and would cut off the riding band).
-    let body = col().child(clip).child(band);
+    let body = col().child(body.child(clip).child(band));
     (if shutting { body } else { body.clip_y() }, true)
 }
 
@@ -561,7 +689,8 @@ fn veil(surface: Color, height: f32, above: f32) -> El {
         .linear_gradient(std::f32::consts::PI, smooth_down(surface))
 }
 
-fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
+fn toggle<S: TimelineHost>(p: &Pal, session: &str, id: &str, open: bool) -> El {
+    let session = session.to_owned();
     let id = id.to_owned();
     let more = opencode_i18n::t!("ui.message.readMore");
     let less = opencode_i18n::t!("ui.message.showLess");
@@ -587,9 +716,20 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         // The label and the chevron flip in the press's frame.
         .instant_changes()
-        .on_press(move |s: &mut S, tx: &mut Tx| flip(s, &id, past, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| press(s, &session, &id, tx))
         .child(text(label).font(UI_MED).min_w(label_w).color(p.muted).group_color(p.text))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
+}
+
+/// Choose the anchor from the last drawn frame. Reading both rectangles
+/// here keeps scrolling from rebuilding an otherwise unchanged prompt.
+pub fn press<S: TimelineHost>(s: &mut S, session: &str, id: &str, tx: &mut Tx) {
+    let past = s.expanded().contains(&key(id)) && {
+        let marks = s.ends().recall.marks(session);
+        marks.view_drawn_rect().zip(marks.row_drawn_rect(&format!("u-{id}")))
+            .is_some_and(|(view, row)| row[1] < view[1] - 0.5)
+    };
+    flip(s, id, past, tx);
 }
 
 /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds
@@ -607,5 +747,30 @@ pub fn flip<S: TimelineHost>(s: &mut S, id: &str, past: bool, tx: &mut Tx) {
         // Opening at the timeline's end holds the prompt's top too: its start stays where the
         // reader pressed while its words grow below it.
         crate::disclosure::anchor_grow(s, tx, true, &row, &header);
+    } else if crate::disclosure::is_shutting(s, &k) {
+        // The sticky veil can unpin in one frame. Pass its coverage to the
+        // moving fade even on a reversal, before the last line can flash.
+        let height = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let previous = height.clone();
+        tx.read_presented(format!("{row}/bubble/fold/fold-fade"), move |_: &mut S, drawn, tx| {
+            if let Some((rect, _)) = drawn { previous.set(rect[3]); }
+            tx.live_only();
+        });
+        let veil = format!("{row}/bubble/fold-band/fold-veil");
+        tx.read_presented(veil, move |s: &mut S, drawn, tx| {
+            tx.live_only();
+            let Some((_, opacity)) = drawn else { return };
+            // A partial pin must never shorten a fade still opening.
+            if opacity * FADE <= height.get() || !crate::disclosure::is_shutting(s, &k) { return; }
+            let mask = s.expanded().fold_mask(&k, true);
+            mask.snap(opacity);
+            if opacity < 1.0 {
+                // Start at the partial pin, then let the usual spring finish.
+                tx.read_presented(row, move |s: &mut S, _, tx| {
+                    tx.live_only();
+                    if crate::disclosure::is_shutting(s, &k) { mask.set(1.0); }
+                });
+            }
+        });
     }
 }

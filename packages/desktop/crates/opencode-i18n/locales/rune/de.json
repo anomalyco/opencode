@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Es wurde nichts gesendet",
   "rune.send.nothingSentSentence": "Es wurde nichts gesendet.",
   "rune.send.retry": "Erneut versuchen",
-  "rune.send.slow": "Wird gesendet · der Server hat noch nicht geantwortet · die Nachricht bleibt erhalten und wird geprüft, falls keine Antwort kommt",
+  "rune.send.slow": "Wird noch gesendet…",
   "rune.send.unconfirmed": "Nicht bestätigt",
   "rune.send.uploading.description": "Senden Sie erneut, sobald sie fertig sind.",
   "rune.send.uploading.title": "Anhänge werden noch hochgeladen",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} Zeilen in das Terminal einfügen?",
   "rune.terminal.paste.titleOne": "Steuerzeichen in das Terminal einfügen?",
   "rune.textRendering.default.mac": "Standard (kantengeglättet)",
+  "rune.tips.mobile.description": "Greife von überall auf der Welt mit deinem Smartphone auf OpenCode zu.",
+  "rune.tips.mobile.title": "Auf dem Smartphone fortfahren",
   "rune.toast.renameFailed": "Sitzung konnte nicht umbenannt werden",
   "rune.toast.renameNoAnswer": "Der Server hat den neuen Titel nicht rechtzeitig bestätigt, daher ist der zuletzt akzeptierte Titel zurück. Versuchen Sie es gleich noch einmal.",
   "rune.tool.failed": "{{tool}} fehlgeschlagen",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverprozess wurde unerwartet beendet",
   "rune.sidecar.startTimedOut": "Zeitüberschreitung beim Warten auf den Start des Hintergrunddienstes",
   "rune.sidecar.competing": "Eine andere OpenCode-Instanz konkurriert möglicherweise um den lokalen Hintergrunddienst.",
-  "rune.sidecar.retrying": "Start des lokalen Hintergrunddienstes wird erneut versucht (Versuch #{{attempt}}). Eine andere OpenCode-Instanz ersetzt ihn möglicherweise."
+  "rune.sidecar.retrying": "Start des lokalen Hintergrunddienstes wird erneut versucht (Versuch #{{attempt}}). Eine andere OpenCode-Instanz ersetzt ihn möglicherweise.",
+  "rune.settings.shortcuts.recordKeys": "Tasten aufnehmen",
+  "rune.settings.shortcuts.stopRecording": "Aufnahme stoppen"
 }

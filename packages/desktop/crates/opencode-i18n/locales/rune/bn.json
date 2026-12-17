@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "কিছুই পাঠানো হয়নি",
   "rune.send.nothingSentSentence": "কিছুই পাঠানো হয়নি।",
   "rune.send.retry": "আবার চেষ্টা করুন",
-  "rune.send.slow": "পাঠানো হচ্ছে · সার্ভার এখনও উত্তর দেয়নি · এটি রাখা আছে, উত্তর না এলে যাচাই করা হবে",
+  "rune.send.slow": "এখনও পাঠানো হচ্ছে…",
   "rune.send.unconfirmed": "নিশ্চিত হয়নি",
   "rune.send.uploading.description": "শেষ হলে আবার পাঠান।",
   "rune.send.uploading.title": "সংযুক্তিগুলো এখনও আপলোড হচ্ছে",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "টার্মিনালে {{count}}টি লাইন পেস্ট করবেন?",
   "rune.terminal.paste.titleOne": "টার্মিনালে নিয়ন্ত্রণ অক্ষর পেস্ট করবেন?",
   "rune.textRendering.default.mac": "ডিফল্ট (অ্যান্টিঅ্যালিয়াসড)",
+  "rune.tips.mobile.description": "বিশ্বের যেকোনো প্রান্ত থেকে আপনার ফোনে OpenCode ব্যবহার করুন।",
+  "rune.tips.mobile.title": "ফোনে চালিয়ে যান",
   "rune.toast.renameFailed": "সেশনের নাম বদলানো যায়নি",
   "rune.toast.renameNoAnswer": "সার্ভার সময়মতো নতুন শিরোনাম নিশ্চিত করেনি, তাই এটি শেষবার যে শিরোনাম গ্রহণ করেছিল সেটি ফিরে এসেছে। একটু পরে আবার চেষ্টা করুন।",
   "rune.tool.failed": "{{tool}} ব্যর্থ হয়েছে",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "সার্ভার প্রসেস অপ্রত্যাশিতভাবে বন্ধ হয়েছে",
   "rune.sidecar.startTimedOut": "ব্যাকগ্রাউন্ড সার্ভিস চালু হওয়ার অপেক্ষায় সময় শেষ হয়ে গেছে",
   "rune.sidecar.competing": "অন্য একটি OpenCode ইনস্ট্যান্স লোকাল ব্যাকগ্রাউন্ড সার্ভিসের জন্য প্রতিদ্বন্দ্বিতা করতে পারে।",
-  "rune.sidecar.retrying": "লোকাল ব্যাকগ্রাউন্ড সার্ভিস পুনরায় চালু করার চেষ্টা করা হচ্ছে (চেষ্টা #{{attempt}})। অন্য একটি OpenCode ইনস্ট্যান্স এটি প্রতিস্থাপন করতে পারে।"
+  "rune.sidecar.retrying": "লোকাল ব্যাকগ্রাউন্ড সার্ভিস পুনরায় চালু করার চেষ্টা করা হচ্ছে (চেষ্টা #{{attempt}})। অন্য একটি OpenCode ইনস্ট্যান্স এটি প্রতিস্থাপন করতে পারে।",
+  "rune.settings.shortcuts.recordKeys": "কী রেকর্ড করুন",
+  "rune.settings.shortcuts.stopRecording": "রেকর্ডিং বন্ধ করুন"
 }

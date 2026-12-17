@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Einki varð sent",
   "rune.send.nothingSentSentence": "Einki varð sent.",
   "rune.send.retry": "Royn aftur",
-  "rune.send.slow": "Sendir · ambætarin hevur ikki svarað enn · boðini eru goymd og verða kannað, um einki svar kemur",
+  "rune.send.slow": "Sendir enn…",
   "rune.send.unconfirmed": "Ikki váttað",
   "rune.send.uploading.description": "Send aftur, tá ið tær eru lidnar.",
   "rune.send.uploading.title": "Viðheftingar verða enn lagdar upp",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Seta {{count}} linjur inn í terminalin?",
   "rune.terminal.paste.titleOne": "Seta stýritekn inn í terminalin?",
   "rune.textRendering.default.mac": "Sjálvvirði (slættaðar kantar)",
+  "rune.tips.mobile.description": "Brúka OpenCode á telefonini, hvar í heiminum tú so ert.",
+  "rune.tips.mobile.title": "Halt fram á telefonini",
   "rune.toast.renameFailed": "Ikki møguligt at umdoypa setuna",
   "rune.toast.renameNoAnswer": "Ambætarin váttaði ikki nýggja heitið í tíð, so heitið, hann seinast góðtók, er aftur. Royn aftur um eina løtu.",
   "rune.tool.failed": "{{tool}} miseydnaðist",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Ambætaratilgongdin steðgaði óvæntað",
   "rune.sidecar.startTimedOut": "Tíðin rann út, meðan bíðað varð eftir, at bakgrundstænastan skuldi byrja",
   "rune.sidecar.competing": "Eitt annað eintak av OpenCode kappast møguliga um lokalu bakgrundstænastuna.",
-  "rune.sidecar.retrying": "Roynir aftur at byrja lokalu bakgrundstænastuna (roynd #{{attempt}}). Eitt annað eintak av OpenCode skiftir hana møguliga út."
+  "rune.sidecar.retrying": "Roynir aftur at byrja lokalu bakgrundstænastuna (roynd #{{attempt}}). Eitt annað eintak av OpenCode skiftir hana møguliga út.",
+  "rune.settings.shortcuts.recordKeys": "Tak upp knøttar",
+  "rune.settings.shortcuts.stopRecording": "Steðga upptøku"
 }

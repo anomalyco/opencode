@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "कुछ नहीं भेजा गया",
   "rune.send.nothingSentSentence": "कुछ नहीं भेजा गया।",
   "rune.send.retry": "पुन: प्रयास करें",
-  "rune.send.slow": "भेजा जा रहा है · सर्वर ने अभी तक जवाब नहीं दिया · यह सुरक्षित है, और जवाब न आने पर जांचा जाएगा",
+  "rune.send.slow": "अभी भी भेजा जा रहा है…",
   "rune.send.unconfirmed": "पुष्टि नहीं हुई",
   "rune.send.uploading.description": "पूरा होने पर फिर से भेजें।",
   "rune.send.uploading.title": "अटैचमेंट अभी अपलोड हो रहे हैं",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "टर्मिनल में {{count}} पंक्तियाँ चिपकाएँ?",
   "rune.terminal.paste.titleOne": "टर्मिनल में नियंत्रण वर्ण चिपकाएँ?",
   "rune.textRendering.default.mac": "डिफ़ॉल्ट (एंटी-एलियास्ड)",
+  "rune.tips.mobile.description": "दुनिया में कहीं से भी अपने फ़ोन पर OpenCode का इस्तेमाल करें।",
+  "rune.tips.mobile.title": "अपने फ़ोन पर जारी रखें",
   "rune.toast.renameFailed": "सेशन का नाम नहीं बदला जा सका",
   "rune.toast.renameNoAnswer": "सर्वर ने नए शीर्षक की समय पर पुष्टि नहीं की, इसलिए पिछला स्वीकार किया गया शीर्षक वापस आ गया है। थोड़ी देर में फिर कोशिश करें।",
   "rune.tool.failed": "{{tool}} विफल रहा",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "सर्वर प्रक्रिया अप्रत्याशित रूप से समाप्त हो गई",
   "rune.sidecar.startTimedOut": "बैकग्राउंड सेवा शुरू होने की प्रतीक्षा का समय समाप्त हो गया",
   "rune.sidecar.competing": "कोई अन्य OpenCode इंस्टेंस स्थानीय बैकग्राउंड सेवा के लिए प्रतिस्पर्धा कर रहा हो सकता है।",
-  "rune.sidecar.retrying": "स्थानीय बैकग्राउंड सेवा शुरू करने का पुन: प्रयास किया जा रहा है (प्रयास #{{attempt}})। कोई अन्य OpenCode इंस्टेंस इसे बदल रहा हो सकता है।"
+  "rune.sidecar.retrying": "स्थानीय बैकग्राउंड सेवा शुरू करने का पुन: प्रयास किया जा रहा है (प्रयास #{{attempt}})। कोई अन्य OpenCode इंस्टेंस इसे बदल रहा हो सकता है।",
+  "rune.settings.shortcuts.recordKeys": "कुंजियाँ रिकॉर्ड करें",
+  "rune.settings.shortcuts.stopRecording": "रिकॉर्डिंग रोकें"
 }

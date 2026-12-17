@@ -40,6 +40,7 @@ pub enum Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A quit the user started; keep_running is the setting as it stands.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     QuitRequested { keep_running: bool },
     /// The notice closed with the user choice.
     DialogClosed { choice: Choice },
@@ -47,6 +48,7 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Show,
     PersistShown,
     Quit,
@@ -185,7 +187,7 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) -> bool {
             .into_iter()
             .find(|e| e.target.as_deref() == Some("settings-keep-service-running"));
         match entry {
-            Some(e) => crate::settings::search::reveal(s, &e, tx),
+            Some(e) => crate::settings::reveal_setting(s, e, tx),
             None => s.open_settings_page(crate::settings::pages::Page::General, tx),
         }
     } else if should_quit {

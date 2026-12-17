@@ -51,6 +51,13 @@ fn inline_limit(path: &str) -> u64 {
 /// a reused connection is never one the server has already closed.
 const IDLE_REUSE: Duration = Duration::from_secs(4);
 
+/// Maximum idle kept-alive connections retained per [`Server`] agent (vs `ureq`'s `10` total /
+/// `3` per host defaults). Each server targets a single host and streams events over a separate
+/// SSE socket, so 2 idle sockets keep concurrent RPCs warm while bounding idle `~60 KiB` rustls
+/// pools across multi-server workspaces.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_IDLE_CONNECTIONS_PER_SERVER: usize = 2;
+
 /// Whether `base` names this machine, where no proxy belongs: a `HTTP_PROXY` set for the web
 /// would otherwise send the local server's (and a tunnel's) requests away.
 pub(crate) fn loopback(base: &str) -> bool {
@@ -67,7 +74,14 @@ pub(crate) fn loopback(base: &str) -> bool {
 /// The agent a server's requests share (connections kept alive between them). A plain `http://`
 /// base (the local server) reads no certificate store (`net_trust::agent_config_for`).
 pub(crate) fn agent_for(base: &str) -> ureq::Agent {
-    let config = net_trust::agent_config_for(base).http_status_as_error(false).max_redirects(0).max_idle_age(IDLE_REUSE);
+    let config = net_trust::agent_config_for(base)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_idle_age(IDLE_REUSE);
+    #[cfg(not(target_arch = "wasm32"))]
+    let config = config
+        .max_idle_connections(MAX_IDLE_CONNECTIONS_PER_SERVER)
+        .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_SERVER);
     let config = if loopback(base) { config.proxy(None) } else { config };
     net_trust::build_agent(config.build())
 }
@@ -117,7 +131,7 @@ impl Server {
     }
 
     pub(crate) fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
-        let url = format!("{}{path}", self.base);
+        let url = self.endpoint_url(path);
         let fail = |kind| WireError::new(method, path, kind);
         let a = self.agent();
         let sent = match (method, body) {
@@ -303,6 +317,28 @@ impl Server {
         answer.decode_json_with("GET", path, decode).map(|(v, _, _)| v)
     }
 
+    /// `GET path` of OpenCode's JSON with the default 15 s timeout, streaming raw response bytes
+    /// directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    pub fn get_json_with<T: Default>(
+        &self,
+        path: &str,
+        decode: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.get_json_within_with(path, Duration::from_secs(15), decode)
+    }
+
+    /// `GET path` of OpenCode's JSON, waiting out startup `503` responses with [`Self::get_ready`]'s
+    /// backoff (0.25, 0.5, 1, 2, and 4 s; 15 s timeout per attempt) and streaming raw response
+    /// bytes directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    /// Off the app's thread only.
+    pub fn get_ready_json_with<T: Default>(
+        &self,
+        path: &str,
+        mut decode: impl FnMut(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.ready(|| self.get_json_within_with(path, Duration::from_secs(15), &mut decode))
+    }
+
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
     /// `X-OpenCode-Capabilities: experimental-media-uri` so the server may return `media:<hash>`
     /// refs instead of multi-megabyte inline payloads (`packages/client/src/solid/data.ts`,
@@ -384,16 +420,20 @@ impl Answer {
 
     /// A redirect or an error status as the error it is; `None` for a 2xx.
     fn refusal(&self, method: &'static str, path: &str) -> Option<WireError> {
+        let mut session_not_found = false;
         let kind = match self.status {
             200..=299 => return None,
             300..=399 => WireKind::Redirected { status: self.status, location: self.location.clone() },
             400.. => {
-                let (tag, message) = explanation(&self.content_type, &self.body);
+                let (tag, message, is_snf) = explanation(&self.content_type, &self.body);
+                session_not_found = self.status == 404 && is_snf;
                 WireKind::Status { status: self.status, tag, message }
             }
             _ => WireKind::NotOpenCode { status: self.status, what: "an informational answer".into() },
         };
-        Some(WireError::new(method, path, kind))
+        let mut err = WireError::new(method, path, kind);
+        err.set_session_not_found(session_not_found);
+        Some(err)
     }
 
     /// Decodes a 2xx JSON body directly with `decode` (or `T::default()` on empty `204` / empty JSON).

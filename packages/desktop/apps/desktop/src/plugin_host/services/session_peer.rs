@@ -12,7 +12,7 @@ use opencode_plugin_runtime::bindings::{
 };
 use opencode_plugin_spec as spec;
 
-use super::session::{other_server_session, server_id};
+use super::session::{other_server_session, server_id, session_value};
 use super::{
     HostCtx, JsError, JsResult, Key, Val, arg_str, arg_val, lazy_signals, method, spec_half,
     with_app,
@@ -20,6 +20,7 @@ use super::{
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::vm::Vmx;
+use crate::servers::runtime::same_peer_key;
 
 fn hash_of(val: impl Hash) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
@@ -37,11 +38,26 @@ pub fn resolve_server_key(key: &str) -> ServerKey {
 }
 
 /// Returns a live `opencode_kit::client::Server` handle for `key` across all connected servers.
+/// Listed, signed-in server keys outside `active`, deduplicating `wasm32` peer aliases.
+pub(super) fn distinct_other_listed_keys(active: &ServerKey) -> Vec<ServerKey> {
+    let mut out: Vec<ServerKey> = Vec::new();
+    for listed in crate::servers::runtime::listed() {
+        if listed.signed_out
+            || same_peer_key(&listed.key, active)
+            || out.iter().any(|k| same_peer_key(k, &listed.key))
+        {
+            continue;
+        }
+        out.push(listed.key);
+    }
+    out
+}
+
 pub(crate) fn live_server(app: &App, key: &ServerKey) -> Option<opencode_kit::client::Server> {
     if crate::servers::runtime::signed_out(key) {
         return None;
     }
-    if *key == *crate::servers::runtime::active(app)
+    if same_peer_key(key, crate::servers::runtime::active(app))
         && let crate::Source::Live { server, .. } = &*app.source
     {
         return Some(server.clone());
@@ -49,15 +65,20 @@ pub(crate) fn live_server(app: &App, key: &ServerKey) -> Option<opencode_kit::cl
     if key.is_sidecar() {
         return crate::servers::runtime::own_server();
     }
-    crate::servers::runtime::listed()
-        .into_iter()
+    let listed = crate::servers::runtime::listed();
+    listed
+        .iter()
         .find(|l| l.key == *key && !l.signed_out)
-        .map(|l| l.server)
+        .or_else(|| listed.iter().find(|l| same_peer_key(&l.key, key) && !l.signed_out))
+        .map(|l| l.server.clone())
 }
 
 /// Resolves `sid` to its root session id on non-active server `key` by walking `parent` links
 /// in `key`'s shared `ServerPeer` (up to 32 levels), falling back to `sid` when unknown.
-pub(crate) fn peer_root_of(key: &ServerKey, sid: &str) -> String {
+pub(crate) fn peer_root_of(app: &App, key: &ServerKey, sid: &str) -> String {
+    if same_peer_key(key, crate::servers::runtime::active(app)) {
+        return app.root_of(sid).to_owned();
+    }
     let Some(peer) = crate::servers::runtime::peer(key) else {
         return sid.to_owned();
     };
@@ -82,6 +103,9 @@ pub(crate) fn peer_session_value(
     key: &ServerKey,
     id: &str,
 ) -> JsResult<TypedVal<Option<spec::Session>>> {
+    if same_peer_key(key, crate::servers::runtime::active(app)) {
+        return session_value(ctx, app, id);
+    }
     if !crate::servers::runtime::signed_out(key)
         && let Some(peer) = crate::servers::runtime::peer(key)
         && let Some(Some((info, busy, msgs))) = peer.with_data(|sessions, running, transcripts| {
@@ -92,7 +116,7 @@ pub(crate) fn peer_session_value(
     {
         return peer_session_record(ctx, key, &info, busy, msgs).map(TypedVal::some);
     }
-    if let Some(tab) = app.tabs.iter().find(|t| !t.is_draft() && t.server == *key && t.id == id) {
+    if let Some(tab) = app.tabs.iter().find(|t| !t.is_draft() && same_peer_key(&t.server, key) && t.id == id) {
         return other_server_session(ctx, app, tab).map(TypedVal::some);
     }
     Ok(TypedVal::null())
@@ -154,7 +178,8 @@ fn server_endpoint_record(app: &App, window: bool, key: Option<String>) -> Optio
     let own = crate::servers::runtime::own_server();
     let own_url = own.as_ref().map(|s| s.base.as_str());
     let live = live_server(app, &target);
-    let reg = crate::servers::registry::list(app).into_iter().find(|e| e.key() == target);
+    let reg_list = crate::servers::registry::list(app);
+    let reg = reg_list.iter().find(|e| e.key() == target).or_else(|| reg_list.iter().find(|e| same_peer_key(&e.key(), &target)));
     let raw_url = live
         .as_ref()
         .map(|s| s.base.as_str())
@@ -209,7 +234,12 @@ pub(super) fn session_status_for(
             };
             if is_form {
                 has_form = true;
-            } else if !app.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(req_id)
+            } else if !app
+                .kernel
+                .slots
+                .get(&crate::permission::PERMISSION_SENT)
+                .for_server(app.checkout.active_untracked())
+                .busy(req_id)
                 && (!app.auto_accepts(sid) || required)
             {
                 has_perm = true;
@@ -295,7 +325,7 @@ pub(crate) fn peer_sessions_version(app: &App, key: &ServerKey) -> u64 {
     let signed_out = crate::servers::runtime::signed_out(key);
     signed_out.hash(&mut h);
     if !signed_out {
-        if *key == *crate::servers::runtime::active(app) {
+        if same_peer_key(key, crate::servers::runtime::active(app)) {
             tracked_session_base_version(app).hash(&mut h);
         } else if let Some(peer) = crate::servers::runtime::peer(key) {
             peer.data_version().hash(&mut h);
@@ -309,12 +339,10 @@ pub(crate) fn all_sessions_version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let active = crate::servers::runtime::active(app);
     (active, tracked_session_base_version(app)).hash(&mut h);
-    for listed in crate::servers::runtime::listed() {
-        if !listed.signed_out && listed.key != *active {
-            listed.key.hash(&mut h);
-            if let Some(peer) = crate::servers::runtime::peer(&listed.key) {
-                peer.data_version().hash(&mut h);
-            }
+    for key in distinct_other_listed_keys(active) {
+        key.hash(&mut h);
+        if let Some(peer) = crate::servers::runtime::peer(&key) {
+            peer.data_version().hash(&mut h);
         }
     }
     h.finish()

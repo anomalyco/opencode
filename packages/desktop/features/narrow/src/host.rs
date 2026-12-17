@@ -32,6 +32,7 @@ pub struct NarrowTab {
     pub uid: String,
     pub title: String,
     pub is_draft: bool,
+    pub has_draft: bool,
     pub status: Option<NarrowTabStatus>,
 }
 
@@ -58,9 +59,22 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn settings_open(&self) -> bool {
         false
     }
-    /// Whether the Home route is currently shown (and Settings is not open).
-    fn is_home_route(&self) -> bool {
-        false
+    /// Active server key the window currently works against (empty when unscoped).
+    fn active_server_key(&self) -> String {
+        String::new()
+    }
+    /// Whether two server keys refer to the same peer (alias-aware when overridden by the host).
+    fn same_server_key(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+    /// Injective length-prefixed key for the current route (including server and non-session
+    /// routes) so [`crate::follow_route`] detects `Home`, `Draft`, and cross-server transitions.
+    fn route_key(&self) -> String {
+        let srv = self.active_server_key();
+        match self.active_session_id() {
+            Some(sid) => format!("{}:{}:s:{sid}", srv.len(), srv),
+            None => format!("{}:{}:n", srv.len(), srv),
+        }
     }
 
     /// Window chrome insets/metrics needed by the narrow switcher, location bar, and drawers.
@@ -138,8 +152,8 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn new_session(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
-    /// Navigates to Home (from the tabs drawer).
-    fn toggle_home(&mut self, tx: &mut Tx) {
+    /// Opens session search (from the tabs drawer).
+    fn open_session_search(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
     /// Selects tab `uid` (from the tabs drawer).

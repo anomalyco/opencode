@@ -28,7 +28,7 @@ use opencode_kit::model::Model;
 use crate::Settings;
 use crate::jobs::SettingsJob;
 use crate::pages;
-use crate::types::{ReduceMotion, Renderer, RendererOverride, TabLayout, TextRenderer};
+use crate::types::{ReduceMotion, Renderer, RendererOverride, TextRenderer};
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
@@ -48,6 +48,13 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn env_secrets_flag(&self, _server: &ServerKey) -> Option<bool> {
         None
     }
+    /// State of the `mcp_apps` server flag for `server`: `None` while loading or unavailable,
+    /// `Some(true)` when enabled, `Some(false)` when disabled.
+    fn mcp_apps_flag(&self, _server: &ServerKey) -> Option<bool> {
+        None
+    }
+    /// Invoked after updating the global `experimental.mcp_apps` flag and reloading locations.
+    fn on_mcp_apps_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None
@@ -57,15 +64,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         self.zoom()
     }
     fn set_zoom_level(&mut self, _level: f32) {}
-    fn tab_layout(&self) -> TabLayout {
-        self.settings().tab_layout
-    }
-    fn set_tab_layout(&mut self, layout: TabLayout, _tx: &mut Tx) {
-        let before = self.settings().to_json();
-        self.settings_mut().tab_layout = layout;
-        crate::persist_settings_diff(self.persists(), &before, self.settings());
-    }
-    /// Reconciles the shell layout and navigation snapshot after Organize or Navigation changes.
+    /// Reconciles the shell layout after Layout or Tab position changes.
     fn sync_tab_layout(&mut self, _tx: &mut Tx) {}
     fn narrow(&self) -> bool {
         false
@@ -117,6 +116,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         crate::persist_settings_diff(self.persists(), &before, self.settings());
         tx.set_color_scheme(scheme.color_scheme());
     }
+    /// Refreshes disk-backed custom themes (no-op on `wasm32` / hosts without local files).
+    fn refresh_custom_themes(&mut self) {}
     fn set_theme(&mut self, id: &str, tx: &mut Tx) {
         tx.instant();
         #[cfg(target_arch = "wasm32")]
@@ -417,10 +418,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     /// Prepares the host before Settings opens (closes pickers/switcher, blurs composer).
     fn before_settings_open(&mut self) {}
-    /// Handles project-navigation back-stack before closing Settings; returns true if handled.
-    fn try_navigate_back_from_settings(&mut self, _tx: &mut Tx) -> bool {
-        false
-    }
     /// Restores focus (e.g. composer or blur) after leaving Settings via Back/Escape.
     fn restore_focus_after_settings_close(&mut self, tx: &mut Tx) {
         tx.blur();
@@ -431,9 +428,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn on_settings_changed(&mut self) {}
     /// Opens the New navigation Row layout editor dialog (`settings-page.tsx:41-47`, `opencode#67795`).
     fn open_navigation_layout_editor(&mut self, _tx: &mut Tx) {}
-    /// Migrates legacy tab groups, pin folders, and Recent pins into `navigation.groups` /
-    /// `navigation.pins` on New navigation's first enable (`experimental.tsx:29-65`, `opencode#67795`).
-    fn migrate_new_navigation(&mut self) {}
     /// Whether this window is a dedicated popped-out Settings window (`platform.settingsWindow`).
     fn is_settings_window(&self) -> bool {
         false

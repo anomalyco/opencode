@@ -12,7 +12,7 @@ use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dia
 use rune::{Cx, Direction, El, TextStyle, Tx, col, row, text};
 use rune_kit::ButtonVariant;
 
-use crate::{FocusClaimEvent, TerminalSurfaceHost};
+use crate::{FocusClaimEvent, TerminalSurfaceHost, ops};
 
 /// Kernel overlay ID for the terminal OSC 8 hyperlink confirmation modal.
 pub const OSC8_OVERLAY_ID: &str = "terminal.osc8";
@@ -24,10 +24,32 @@ const CODE_DOMAIN: TextStyle = TextStyle::new(12.0, 530.0).mono().lh(18.0);
 /// An OSC 8 link click waiting on user confirmation.
 #[derive(Clone, Debug)]
 pub struct Pending {
+    pub ws: String,
     pub sid: String,
     pub visible: String,
     pub url: String,
     pub shift: bool,
+}
+
+fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
+    host.is_story_stage()
+        || (host.is_checked_out_server_routed()
+            && ws.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)))
+}
+
+/// Cancels a pending OSC 8 confirmation modal whose server is no longer routed, removing its
+/// kernel overlay blocker without reclaiming focus or bumping state when absent.
+pub(crate) fn dismiss_stale(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    let h: &dyn TerminalSurfaceHost = &*host;
+    let stale = h
+        .terminal_untracked()
+        .pending_osc8
+        .as_ref()
+        .is_some_and(|p| !matches_routed_server(h, &p.ws));
+    if stale {
+        answer(host, false, tx);
+    }
+    stale
 }
 
 /// Opens the confirmation modal for an OSC 8 terminal hyperlink.
@@ -41,6 +63,9 @@ pub fn answer(host: &mut dyn TerminalSurfaceHost, open: bool, tx: &mut Tx) {
     let Some(p) = host.terminal_mut().pending_osc8.take() else { return };
     tx.animated();
     host.on_overlay_closed(OSC8_OVERLAY_ID);
+    if !matches_routed_server(host, &p.ws) {
+        return;
+    }
     if open {
         if browser_policy::is_http_with_credentials(&p.url) {
             return;
@@ -59,6 +84,9 @@ pub fn answer(host: &mut dyn TerminalSurfaceHost, open: bool, tx: &mut Tx) {
 /// Renders the OSC 8 confirmation modal while open (`DialogSize::Normal`, `Fit::Content`).
 pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some(pending) = &s.terminal().pending_osc8 else { return Vec::new() };
+    if !matches_routed_server(s, &pending.ws) {
+        return Vec::new();
+    }
     let win = dialog_window(cx, s.zoom());
     let k = &kit(p);
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)

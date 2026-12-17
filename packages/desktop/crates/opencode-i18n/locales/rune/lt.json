@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nieko neišsiųsta",
   "rune.send.nothingSentSentence": "Nieko neišsiųsta.",
   "rune.send.retry": "Bandyti dar kartą",
-  "rune.send.slow": "Siunčiama · serveris dar neatsakė · žinutė išsaugota ir bus patikrinta, jei atsakymas neateis",
+  "rune.send.slow": "Vis dar siunčiama…",
   "rune.send.unconfirmed": "Nepatvirtinta",
   "rune.send.uploading.description": "Siųskite dar kartą, kai jie baigs.",
   "rune.send.uploading.title": "Priedai vis dar įkeliami",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Įklijuoti {{count}} eilučių į terminalą?",
   "rune.terminal.paste.titleOne": "Įklijuoti valdymo simbolius į terminalą?",
   "rune.textRendering.default.mac": "Numatytasis (glotninti kraštai)",
+  "rune.tips.mobile.description": "Naudokitės „OpenCode“ telefone iš bet kurios pasaulio vietos.",
+  "rune.tips.mobile.title": "Tęskite telefone",
   "rune.toast.renameFailed": "Nepavyko pervardyti seanso",
   "rune.toast.renameNoAnswer": "Serveris laiku nepatvirtino naujo pavadinimo, todėl grąžintas paskutinis jo priimtas pavadinimas. Bandykite dar kartą po akimirkos.",
   "rune.tool.failed": "{{tool}} nepavyko",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverio procesas netikėtai nutrūko",
   "rune.sidecar.startTimedOut": "Baigėsi foninės tarnybos paleidimo laukimo laikas",
   "rune.sidecar.competing": "Dėl vietinės foninės tarnybos gali konkuruoti kitas OpenCode egzempliorius.",
-  "rune.sidecar.retrying": "Iš naujo bandoma paleisti vietinę foninę tarnybą (bandymas Nr. {{attempt}}). Ją gali pakeisti kitas OpenCode egzempliorius."
+  "rune.sidecar.retrying": "Iš naujo bandoma paleisti vietinę foninę tarnybą (bandymas Nr. {{attempt}}). Ją gali pakeisti kitas OpenCode egzempliorius.",
+  "rune.settings.shortcuts.recordKeys": "Įrašyti klavišus",
+  "rune.settings.shortcuts.stopRecording": "Sustabdyti įrašymą"
 }

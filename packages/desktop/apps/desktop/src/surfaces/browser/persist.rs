@@ -28,6 +28,7 @@ mod native {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     use browser_pane::{BrowserTab, ContextKind, RestoredTab};
+    use opencode_kit::servers::ServerKey;
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
 
@@ -58,6 +59,8 @@ mod native {
     #[serde(rename_all = "camelCase")]
     struct PersistedBrowserTab {
         id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         strip_session_id: Option<String>,
@@ -160,9 +163,52 @@ mod native {
         }
     }
 
+    fn resolve_restored_server(app: &App, entry: &PersistedBrowserTab) -> ServerKey {
+        if let Some(raw) = entry.server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return ServerKey::new(raw);
+        }
+        if let Some(raw) = entry.remote_server_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return ServerKey::new(raw);
+        }
+        let from_tabs = |sid: &str| {
+            app.tabs.iter().find(|t| !t.is_draft() && t.id == sid).map(|t| t.server.clone())
+        };
+        if let Some(srv) = from_tabs(&entry.session_id) {
+            return srv;
+        }
+        if let Some(strip) = entry.strip_session_id.as_deref().filter(|s| !s.is_empty())
+            && let Some(srv) = from_tabs(strip)
+        {
+            return srv;
+        }
+        if let crate::Route::Session { server, id } = &*app.route
+            && (id == &entry.session_id || entry.strip_session_id.as_deref() == Some(id.as_str()))
+        {
+            return server.clone();
+        }
+        let from_closed = |sid: &str| {
+            app.gestures
+                .closed
+                .entries()
+                .filter(|e| !e.tab.is_draft() && e.tab.id == sid)
+                .last()
+                .map(|e| e.tab.server.clone())
+        };
+        if let Some(srv) = from_closed(&entry.session_id) {
+            return srv;
+        }
+        if let Some(strip) = entry.strip_session_id.as_deref().filter(|s| !s.is_empty())
+            && let Some(srv) = from_closed(strip)
+        {
+            return srv;
+        }
+        app.browser_server_for_session(Some(&entry.session_id))
+    }
+
     fn find_strip_session(
         app: &App,
         side: &SideState,
+        owner_srv: &ServerKey,
         owner_sid: &str,
         strip_hint: Option<&str>,
         tab_id: u64,
@@ -172,7 +218,12 @@ mod native {
         {
             return Some(hint.to_owned());
         }
-        let root = app.panel_root(owner_sid);
+        let root_cow = if *owner_srv == *crate::servers::runtime::active(app) {
+            std::borrow::Cow::Borrowed(app.panel_root(owner_sid))
+        } else {
+            crate::session_state::tab_root_of(app, owner_srv, owner_sid)
+        };
+        let root = root_cow.as_ref();
         if side.sessions.get(root).is_some_and(|st| tab_state_has_browser_key(&st.tab_state, tab_id)) {
             return Some(root.to_owned());
         }
@@ -193,23 +244,30 @@ mod native {
             &'a self,
             pred: &dyn Fn(&str) -> bool,
             limit: usize,
-            mut visit: impl FnMut(&'a str, &'a str, &'a BrowserTab),
+            mut visit: impl FnMut(&'a ServerKey, &'a str, &str, &'a BrowserTab),
         ) {
             let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
             if browser.session_tabs.is_empty() || browser.host.tabs().is_empty() {
                 return;
             }
             let side = self.kernel.slots.untracked(&SIDE);
-            let mut owners: Vec<&str> = browser.session_tabs.keys().map(String::as_str).collect();
-            owners.sort_unstable();
+            let active_srv = crate::servers::runtime::active(self);
+            let mut owners: Vec<(&'a ServerKey, &'a str, &'a [u64])> = browser
+                .session_tabs
+                .iter()
+                .map(|((srv, sid), ids)| (srv, sid.as_str(), ids.as_slice()))
+                .collect();
+            owners.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()).then_with(|| a.1.cmp(b.1)));
             let mut strip_map: Option<HashMap<u64, &'a str>> = None;
             let mut seen: HashSet<u64> = HashSet::new();
             let mut count = 0usize;
-            for owner_sid in owners {
-                let Some(ids) = browser.session_tabs.get(owner_sid) else {
-                    continue;
+            for (owner_srv, owner_sid, ids) in owners {
+                let root_cow = if owner_srv == active_srv {
+                    std::borrow::Cow::Borrowed(self.panel_root(owner_sid))
+                } else {
+                    crate::session_state::tab_root_of(self, owner_srv, owner_sid)
                 };
-                let root = self.panel_root(owner_sid);
+                let root = root_cow.as_ref();
                 let root_st = side.sessions.get(root);
                 for &tab_id in ids {
                     if count >= limit {
@@ -236,7 +294,7 @@ mod native {
                     if !pred(actual_strip_sid) {
                         continue;
                     }
-                    visit(owner_sid, actual_strip_sid, tab);
+                    visit(owner_srv, owner_sid, actual_strip_sid, tab);
                     count += 1;
                 }
             }
@@ -254,6 +312,7 @@ mod native {
             }
             struct PendingRestore {
                 entry: PersistedBrowserTab,
+                owner_srv: ServerKey,
                 strip_sid: String,
                 claimed_id: Option<u64>,
             }
@@ -267,21 +326,22 @@ mod native {
                 {
                     continue;
                 }
+                let owner_srv = resolve_restored_server(self, &entry);
                 let already_present = {
                     let b = rune::Tracked::untracked(&self.workspace_panes.browser);
                     b.restored_id_map.contains_key(&entry.id)
                         || (b.host.tab(entry.id).is_some()
-                            && b.session_tabs.get(&entry.session_id).is_some_and(|ids| ids.contains(&entry.id)))
+                            && b.tabs_for(&owner_srv, &entry.session_id).is_some_and(|ids| ids.contains(&entry.id)))
                 };
                 if already_present {
                     continue;
                 }
                 let strip_sid = {
                     let side = self.kernel.slots.untracked(&SIDE);
-                    find_strip_session(self, side, &entry.session_id, entry.strip_session_id.as_deref(), entry.id)
+                    find_strip_session(self, side, &owner_srv, &entry.session_id, entry.strip_session_id.as_deref(), entry.id)
                 };
                 if let Some(strip_sid) = strip_sid {
-                    pending.push(PendingRestore { entry, strip_sid, claimed_id: None });
+                    pending.push(PendingRestore { entry, owner_srv, strip_sid, claimed_id: None });
                 }
             }
             if pending.is_empty() {
@@ -320,7 +380,7 @@ mod native {
                     .workspace_panes
                     .browser
                     .session_tabs
-                    .entry(item.entry.session_id)
+                    .entry((item.owner_srv, item.entry.session_id))
                     .or_default();
                 if !vec.contains(&actual_id) {
                     vec.push(actual_id);
@@ -389,9 +449,10 @@ mod native {
 
         pub fn browser_tabs_json_where(&self, pred: &dyn Fn(&str) -> bool) -> Value {
             let mut tabs = Vec::new();
-            self.visit_persistable_browser_tabs(pred, MAX_PERSISTED_TABS, |owner_sid, strip_sid, tab| {
+            self.visit_persistable_browser_tabs(pred, MAX_PERSISTED_TABS, |owner_srv, owner_sid, strip_sid, tab| {
                 tabs.push(PersistedBrowserTab {
                     id: tab.id,
+                    server: Some(owner_srv.as_str().to_owned()),
                     session_id: owner_sid.to_owned(),
                     strip_session_id: (strip_sid != owner_sid).then(|| strip_sid.to_owned()),
                     url: tab.url.clone(),
@@ -410,9 +471,10 @@ mod native {
         pub fn browser_tabs_stamp_where(&self, pred: &dyn Fn(&str) -> bool) -> Option<u64> {
             let mut h = DefaultHasher::new();
             let mut count = 0usize;
-            self.visit_persistable_browser_tabs(pred, MAX_PERSISTED_TABS, |owner_sid, strip_sid, tab| {
+            self.visit_persistable_browser_tabs(pred, MAX_PERSISTED_TABS, |owner_srv, owner_sid, strip_sid, tab| {
                 count += 1;
                 tab.id.hash(&mut h);
+                owner_srv.as_str().hash(&mut h);
                 owner_sid.hash(&mut h);
                 (strip_sid != owner_sid).then_some(strip_sid).hash(&mut h);
                 tab.url.hash(&mut h);
@@ -427,7 +489,7 @@ mod native {
 
         pub fn browser_tabs_icons_json(&self) -> Value {
             let mut icons = BTreeMap::new();
-            self.visit_persistable_browser_tabs(&|_| true, MAX_PERSISTED_TABS, |_, _, tab| {
+            self.visit_persistable_browser_tabs(&|_| true, MAX_PERSISTED_TABS, |_, _, _, tab| {
                 if icons.len() >= MAX_PERSISTED_ICONS {
                     return;
                 }
@@ -450,7 +512,7 @@ mod native {
         pub fn browser_tabs_icons_stamp(&self) -> Option<u64> {
             let mut h = DefaultHasher::new();
             let mut count = 0usize;
-            self.visit_persistable_browser_tabs(&|_| true, MAX_PERSISTED_TABS, |_, _, tab| {
+            self.visit_persistable_browser_tabs(&|_| true, MAX_PERSISTED_TABS, |_, _, _, tab| {
                 if count >= MAX_PERSISTED_ICONS {
                     return;
                 }

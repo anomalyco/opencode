@@ -3,6 +3,7 @@ import { diagramLineGlyph } from "../core/drawing.js"
 import { orthogonalPathPoints, type DiagramDirection } from "../core/geometry.js"
 import { SpatialIndex, spatialPathClaim, spatialRectClaim } from "../core/spatial.js"
 import { diagramTextWidth, splitDiagramLines } from "../core/text.js"
+import { DiagramLayoutError } from "../diagnostics.js"
 import type { StateDiagramBoxBounds as BoxBounds, StateDiagramNoteBounds } from "./layout.js"
 import { stateDiagramNoteConnector } from "./note.js"
 import {
@@ -1373,7 +1374,7 @@ function placeStateTransitionLabels(
         }
       }
     }
-    if (!isClear(x, y)) throw new Error(`Transition ${endpointKey} has no clear label position`)
+    if (!isClear(x, y)) throw new DiagramLayoutError(`Transition ${endpointKey} has no clear label position`)
 
     space = space.add(labelClaim(x, y))
     placed.set(planIndex, { ...plan, label: { ...plan.label, x, y } })

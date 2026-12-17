@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Юу ч илгээгдсэнгүй",
   "rune.send.nothingSentSentence": "Юу ч илгээгдсэнгүй.",
   "rune.send.retry": "Дахин оролдох",
-  "rune.send.slow": "Илгээж байна · сервер хараахан хариулаагүй · хадгалагдсан бөгөөд хариу ирэхгүй бол шалгана",
+  "rune.send.slow": "Илгээсээр байна…",
   "rune.send.unconfirmed": "Баталгаажаагүй",
   "rune.send.uploading.description": "Дууссаны дараа дахин илгээнэ үү.",
   "rune.send.uploading.title": "Хавсралтууд байршуулагдсаар байна",
@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Терминалд {{count}} мөр буулгах уу?",
   "rune.terminal.paste.titleOne": "Терминалд удирдлагын тэмдэгт буулгах уу?",
   "rune.textRendering.default.mac": "Өгөгдмөл (зөөлрүүлсэн ирмэг)",
+  "rune.tips.mobile.description": "Дэлхийн хаанаас ч утсаараа OpenCode-д хандаарай.",
+  "rune.tips.mobile.title": "Утсан дээрээ үргэлжлүүлэх",
   "rune.toast.renameFailed": "Сессийн нэрийг өөрчилж чадсангүй",
   "rune.toast.renameNoAnswer": "Сервер шинэ гарчгийг цагтаа баталгаажуулаагүй тул сүүлд хүлээн авсан гарчиг сэргэлээ. Хэсэг хугацааны дараа дахин оролдоно уу.",
   "rune.tool.failed": "{{tool}} амжилтгүй",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Серверийн процесс гэнэт зогслоо",
   "rune.sidecar.startTimedOut": "Арын үйлчилгээ эхлэхийг хүлээх хугацаа дууслаа",
   "rune.sidecar.competing": "Өөр нэг OpenCode процесс дотоод арын үйлчилгээний төлөө өрсөлдөж байж магадгүй.",
-  "rune.sidecar.retrying": "Дотоод арын үйлчилгээг эхлүүлэхээр дахин оролдож байна ({{attempt}}-р оролдлого). Өөр нэг OpenCode процесс үүнийг орлуулж байж магадгүй."
+  "rune.sidecar.retrying": "Дотоод арын үйлчилгээг эхлүүлэхээр дахин оролдож байна ({{attempt}}-р оролдлого). Өөр нэг OpenCode процесс үүнийг орлуулж байж магадгүй.",
+  "rune.settings.shortcuts.recordKeys": "Товч бүртгэх",
+  "rune.settings.shortcuts.stopRecording": "Бүртгэлийг зогсоох"
 }

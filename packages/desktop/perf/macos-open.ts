@@ -40,13 +40,22 @@ function seal(root: string) {
   } as Record<string, string>
 }
 
+function bundleExe(bundle: string): string {
+  const plist = join(bundle, "Contents", "Info.plist")
+  if (existsSync(plist)) {
+    const m = readFileSync(plist, "utf8").match(/<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/)
+    if (m?.[1]) return join(bundle, "Contents", "MacOS", m[1].trim())
+  }
+  return join(bundle, "Contents", "MacOS", "opencode-desktop")
+}
+
 async function launch(bundle: string, root: string, extra: string[], quit: number, way: string) {
   const env = seal(root)
   const trace = join(root, "launch-trace.jsonl")
   rmSync(trace, { force: true })
   const args = ["--server", SERVER, "--launch-trace", trace, "--launch-trace-quit", String(quit), ...extra]
   const cmd = way === "child"
-    ? [join(bundle, "Contents", "MacOS", "opencode-desktop"), ...args]
+    ? [bundleExe(bundle), ...args]
     : ["open", "-n", "-W", "-a", bundle, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "--args", ...args]
   const p = Bun.spawn(cmd, { env: way === "child" ? env : { PATH: "/usr/bin:/bin", HOME: homedir() }, stdout: "ignore", stderr: "ignore", stdin: "ignore" })
   const timer = setTimeout(() => p.kill(9), 30_000)
@@ -56,7 +65,7 @@ async function launch(bundle: string, root: string, extra: string[], quit: numbe
   return JSON.parse(readFileSync(trace, "utf8").trim().split("\n").pop()!).marks_ns as Record<string, number>
 }
 
-const tpl = join(SCRATCH, "open-" + Bun.hash(bundleArg + ":" + Bun.file(join(bundleArg, "Contents", "MacOS", "opencode-desktop")).size).toString(16))
+const tpl = join(SCRATCH, "open-" + Bun.hash(bundleArg + ":" + Bun.file(bundleExe(bundleArg)).size).toString(16))
 if (profile !== "first" && !existsSync(join(tpl, "ready"))) {
   rmSync(tpl, { recursive: true, force: true })
   mkdirSync(tpl, { recursive: true })

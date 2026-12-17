@@ -60,17 +60,16 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) ->
         return d;
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
-    let (out, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(f, args).ok()));
+    let (out, deps) = cx::recording(|| cx::enter(app, || crate::plugin_host::runtime::engine::ready(app).and_then(|e| (e.eval_fn)(script, f, args))));
     if let Some(t0) = t0 {
         crate::files::trace::plugin(&p.half.id, "answer", &format!("{}:{key}", p.half.id), "", t0.elapsed().as_micros() as u64);
     }
     let v = base(&deps);
     let mut answers = plugins.panel_answers.borrow_mut();
-    if let Some(slot) = answers.get_mut(lookup) {
-        *slot = (v, out.clone(), deps);
-    } else {
-        answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps));
-    }
+    if let Some(slot) = answers.get_mut(lookup) { *slot = (v, out.clone(), deps); }
+    else { answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps)); }
+    drop(answers);
+    crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
     out
 }
 
@@ -249,21 +248,18 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
     let open_data = Data::List(open.iter().cloned().map(Data::String).collect());
-    let (answer, reads) = cx::recording(|| cx::enter(app, || script.eval_fn(list, &[Data::String(session.to_owned()), open_data]).ok()));
+    let (answer, reads) = cx::recording(|| cx::enter(app, || crate::plugin_host::runtime::engine::ready(app).and_then(|e| (e.eval_fn)(script, list, &[Data::String(session.to_owned()), open_data]))));
     if let Some(t0) = t0 {
         crate::files::trace::plugin(plugin, "list", &format!("{panel}:{session}"), &format!("{open:?}"), t0.elapsed().as_micros() as u64);
     }
-    let tabs: Rc<[PanelTab]> = answer.and_then(|d| d.decode::<Vec<PanelTab>>().ok()).unwrap_or_default().into();
+    let tabs: Rc<[PanelTab]> = answer.and_then(|d| opencode_plugin_runtime::js::decode_data::<Vec<PanelTab>>(&d).ok()).unwrap_or_default().into();
     let read = stamp_surface_deps(app, plugins, &reads);
     let mut map = plugins.panel_listed.borrow_mut();
-    if let Some(slot) = map.get_mut(lookup) {
-        *slot = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
-    } else {
-        map.insert(
-            ListedKey { plugin: plugin.to_owned(), panel: panel.to_owned(), session: session.to_owned() },
-            Listed { asked, reads, read, tabs: Rc::clone(&tabs) },
-        );
-    }
+    let entry = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
+    if let Some(slot) = map.get_mut(lookup) { *slot = entry; }
+    else { map.insert(ListedKey { plugin: plugin.to_owned(), panel: panel.to_owned(), session: session.to_owned() }, entry); }
+    drop(map);
+    crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
     Some(tabs)
 }
 
@@ -386,7 +382,7 @@ fn active_resize_axes(app: &App, pane: SessionPane, mobile: bool) -> (bool, bool
     if mobile {
         return (false, false);
     }
-    let side = app.kernel.slots.get(&crate::panels::SIDE);
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
     let sidebar_dragging = is_sidebar_dragging(app);
     match pane {
         SessionPane::Side | SessionPane::Split => (
@@ -464,6 +460,7 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let compact = if !ctx.mobile {
         let tab_key = crate::panels::panel_key(ctx.plugin, &ctx.tab.id);
         let root = app.panel_root(ctx.session_id);
+        let _paused = rune::tracked::Paused::new();
         crate::panels::width::active_compact_in_pane(app, ctx.pane)
             .is_some_and(|(sid, key)| sid == root && key == tab_key)
     } else {
@@ -496,12 +493,10 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
         hash_json(nd, &mut ph);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let track_surface = (ctx.visible && !ctx.mobile).then(|| {
-        (
-            plugins.renders.get(),
-            crate::surfaces::browser::poll::begin_panel_surface_render(),
-        )
-    });
+    let _panel_slot = crate::surfaces::browser::view::begin_panel_render(ctx.pane, ctx.mobile);
+    #[cfg(not(target_arch = "wasm32"))]
+    let track_surface = (ctx.visible && !ctx.mobile)
+        .then(|| (plugins.renders.get(), crate::surfaces::browser::poll::begin_panel_surface_render()));
     let body = render_lazy(app, p, i, &surface, &f, ph.finish(), || {
         let inst_val = if is_instance { Data::String(ctx.tab.id.clone()) } else { Data::Nil };
         let mut data = map([
@@ -624,7 +619,7 @@ fn asleep_launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> 
     let fns = |key: &str, name: &str| dormant::recorded_fn(app, id, "panels", key, name);
     let c = p.half.contribs.borrow();
     if dormant::launchers_visible(app, ctx.session_id)
-        && (c.panels.iter().any(|q| fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")))
+        && (c.panels.iter().any(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")))
     {
         dormant::want_now(app, id);
     }
@@ -645,9 +640,9 @@ fn asleep_launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> 
 /// Opens entry `id` of plugin `plugin`: runs its `session.panel` item `id` (whose row keys as
 /// Desktop's launcher does, `side-launch-<plugin>-<id>`), else opens panel `id`'s tab in `pane`.
 pub fn open_entry(app: &mut App, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) {
-    let _ = crate::plugin_host::ensure_plugin_running(app, plugin);
     let session = app.active_session_id().unwrap_or_default().to_owned();
     if !commands::run_menu_item(app, &format!("{plugin}.{id}"), &session, tx) {
+        let _ = crate::plugin_host::ensure_plugin_running(app, plugin);
         app.open_side_tab(&crate::panels::panel_key(plugin, id), Some(pane), false, false, tx);
     }
 }
@@ -669,8 +664,8 @@ pub fn focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: 
     if let Data::Map(m) = &mut data {
         m.insert("restored".into(), Data::Bool(restored || app.kernel.slots.get(&crate::panels::SIDE).background_open.is_active()));
     }
-    if let Some(script) = app.plugins.list[i].adopted_script() {
-        cx::enter(app, || script.spawn_fn(f, &[data], None).ok());
+    if let (Some(e), Some(script)) = (crate::plugin_host::runtime::engine::ready(app), app.plugins.list[i].adopted_script()) {
+        cx::enter(app, || (e.spawn_fn)(script, f, &[data], None));
     }
     app.plugins.asked.set(true);
 }
@@ -698,8 +693,8 @@ pub fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -
     let closed = match &all[k].closed_tab {
         Some(f) => {
             let props = props(app, &all[k], session, &tab.id, false, "side", (0.0, 0.0));
-            let answer = app.plugins.list[i].adopted_script().and_then(|s| cx::enter(app, || s.eval_fn(f, &[props]).ok()));
-            match answer.and_then(|d| d.decode::<opencode_plugin_spec::ClosedTab>().ok()) {
+            let answer = crate::plugin_host::runtime::engine::ready(app).and_then(|e| rune::Tracked::untracked(&app.plugins).list[i].adopted_script().and_then(|s| cx::enter(app, || (e.eval_fn)(s, f, &[props]))));
+            match answer.and_then(|d| opencode_plugin_runtime::js::decode_data::<opencode_plugin_spec::ClosedTab>(&d).ok()) {
                 Some(c) => c,
                 None => return ClosedTabInfo::Deny,
             }
@@ -773,17 +768,17 @@ pub fn wake_mobile_panels(app: &mut App) -> bool {
 /// The narrow-window views the plugins' panels offer the routed session (`PanelSpec.mobile`),
 /// each keyed by its panel's tab key, `<plugin>:<panel>`.
 pub fn narrow_views(app: &App) -> Vec<(String, opencode_plugin_spec::PanelMobileView)> {
-    let session = app.active_session_id().unwrap_or_default();
-    let more_open = app.layout.narrow.more.is_open();
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    for (_, p) in plugins.listed() {
-        if !p.running() && p.half.contribs.borrow().panels.iter().any(|c| {
+    let (session, more_open) = (app.active_session_id().unwrap_or_default(), app.layout.narrow.more.is_open());
+    fn owner(k: &str) -> Option<&str> { crate::panels::tabs::split_panel_key(k).map(|(id, _)| id) }
+    let (active, drawn) = (owner(app.narrow_view()), app.layout.narrow.more.drawn_view().and_then(owner));
+    for (_, p) in rune::Tracked::untracked(&app.plugins).listed().filter(|(_, p)| !p.running()) {
+        let pid = p.manifest.id.as_str();
+        let shown = active == Some(pid) || drawn == Some(pid) || p.half.contribs.borrow().panels.iter().any(|c| {
             c.spec.mobile.as_ref().is_some_and(|m| more_open || m.kind == opencode_plugin_spec::PanelMobileKind::Tab)
-        }) {
-            crate::plugin_host::dormant::want_now(app, &p.manifest.id);
-        }
+        });
+        if shown { crate::plugin_host::dormant::want_now(app, pid); }
     }
-    let ids: Vec<String> = app.plugins.running().map(|(_, p)| p.manifest.id.clone()).collect();
+    let ids: Vec<String> = rune::Tracked::untracked(&app.plugins).running().map(|(_, p)| p.manifest.id.clone()).collect();
     ids.iter()
         .filter_map(|id| panels(app, id).map(|(i, all)| (id, i, all)))
         .flat_map(|(id, i, all)| all.into_iter().filter(|p| offered(app, i, p, session)).filter_map(|p| Some((crate::panels::panel_key(id, &p.spec.id), p.spec.mobile?))).collect::<Vec<_>>())

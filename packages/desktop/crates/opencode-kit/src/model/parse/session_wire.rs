@@ -39,18 +39,20 @@ fn atom_f64_or_zero(a: &Atom<'_>) -> f64 {
 }
 
 #[derive(Default)]
-struct WireLocation(InternedDir);
+struct WireLocation(InternedDir, Option<Box<str>>);
 
-map_visitor!('de, WireLocation, WireLocation(InternedDir::EMPTY), |map| {
-    let mut dir = InternedDir::EMPTY;
+map_visitor!('de, WireLocation, WireLocation::default(), |map| {
+    let mut location = WireLocation::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         if &*k == "directory" {
-            dir = map.next_value::<Atom<'de>>()?.as_str().map_or(InternedDir::EMPTY, intern_directory);
+            location.0 = map.next_value::<Atom<'de>>()?.as_str().map_or(InternedDir::EMPTY, intern_directory);
+        } else if &*k == "workspaceID" {
+            location.1 = map.next_value::<Atom<'de>>()?.into_boxed_str();
         } else {
             map.next_value::<IgnoredAny>()?;
         }
     }
-    Ok(WireLocation(dir))
+    Ok(location)
 });
 
 #[derive(Default)]
@@ -184,7 +186,7 @@ struct SessionFields {
     parent: OptParentId,
     project: OptInternedStr,
     title: Box<str>,
-    directory: InternedDir,
+    location: WireLocation,
     time: WireTime,
     model: Option<Arc<ModelRef>>,
     cost: f64,
@@ -192,6 +194,7 @@ struct SessionFields {
     outcome: SessionOutcome,
     custom_outcome: Option<Box<str>>,
     revert: Option<Box<str>>,
+    fork_source: OptParentId,
     browser: BrowserGrant,
 }
 
@@ -202,7 +205,7 @@ impl Default for SessionFields {
             parent: OptParentId::NONE,
             project: OptInternedStr::EMPTY,
             title: Box::default(),
-            directory: InternedDir::EMPTY,
+            location: WireLocation::default(),
             time: WireTime::default(),
             model: None,
             cost: 0.0,
@@ -210,6 +213,7 @@ impl Default for SessionFields {
             outcome: SessionOutcome::None,
             custom_outcome: None,
             revert: None,
+            fork_source: OptParentId::NONE,
             browser: BrowserGrant::Free,
         }
     }
@@ -237,7 +241,7 @@ impl SessionFields {
                 self.title = map.next_value::<Atom<'de>>()?.into_boxed_str().unwrap_or_default();
             }
             "location" => {
-                self.directory = map.next_value::<WireLocation>()?.0;
+                self.location = map.next_value::<WireLocation>()?;
             }
             "time" => {
                 self.time = map.next_value::<WireTime>()?;
@@ -262,6 +266,9 @@ impl SessionFields {
             "revert" => {
                 self.revert = map.next_value::<WireRevert>()?.0;
             }
+            "fork" => {
+                self.fork_source = super::parse_fork_source(&map.next_value::<serde_json::Value>()?);
+            }
             "metadata" => {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -276,12 +283,12 @@ impl SessionFields {
     }
 
     fn finish(self) -> SessionInfo {
-        SessionInfo {
+        let mut info = SessionInfo {
             id: self.id,
             parent: self.parent,
             project: self.project,
             title: self.title,
-            directory: self.directory,
+            directory: self.location.0,
             updated: self.time.updated,
             model: self.model,
             cost: self.cost,
@@ -291,9 +298,11 @@ impl SessionFields {
             agent: self.agent,
             created: self.time.created,
             outcome: self.outcome,
-            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived),
+            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
             browser: self.browser,
-        }
+        };
+        info.set_workspace_id(self.location.1);
+        info
     }
 }
 

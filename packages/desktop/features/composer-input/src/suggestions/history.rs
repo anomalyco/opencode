@@ -3,7 +3,8 @@
 //! draft. Focus leaving it for the draft keeps the preview to edit (`popover.close`); leaving
 //! it for anywhere else puts the draft back (`popover.dismiss`).
 
-use rune::{Color, Cx, El, TextStyle, Tx, col, row, text};
+use opencode_ui::popover::ViewportWindow;
+use rune::{Color, Cx, El, TextStyle, Transition, Tx, col, el, row, text};
 use session_view::composer::composer_fill;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::scroller::{Bar, scroller};
@@ -16,6 +17,8 @@ use super::popover::{boundary, max_height, suggest_search};
 /// `palette-menu-row[data-size=compact]` (`palette-menu.css:40-67`): 28 tall, 8 in, 6 pt corners.
 const ROW_H: f32 = 28.0;
 const PAD: f32 = 6.0;
+/// Row-count threshold above which [`view`] windows offscreen rows behind exact-height spacers.
+const WINDOW_THRESHOLD: usize = 24;
 /// `palette-menu-title`: 13 at 530 on the 16 pt compact line, -0.04 tracking.
 const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 /// A shell entry's title: the mono face at 440.
@@ -90,7 +93,7 @@ fn row_shell(p: &Pal, id: &str, title: String, font: TextStyle, is_active: bool,
         .child(text(title).font(font).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
 }
 
-fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>) -> El {
+fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>, windowed: bool) -> El {
     let mut items = col().key("history-list").role("listbox").label_static(opencode_i18n::t!("ui.promptInput.history")).w_full();
     if row_els.is_empty() {
         items = items.child(
@@ -104,6 +107,11 @@ fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>) -
     } else {
         items = items.children(row_els);
     }
+    let mut viewport = col().w_full().h(list_h);
+    if windowed {
+        // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+        viewport = viewport.on_scroll_offset(|_| {});
+    }
     col()
         .elevate(p.raised)
         .key("history")
@@ -113,35 +121,57 @@ fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>) -
         .radius(10.0)
         .fill(composer_fill(p))
         .clip_soft(0.0)
-        .transition(rune::Transition::none())
+        .transition(Transition::none())
         .preserve_focus_on_press(true)
         .child(search)
         // `MenuScroll` (`editor.tsx:1314`).
-        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, col().w_full().h(list_h), items))
+        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, viewport, items))
 }
 
 pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
-    if !s.suggest().state.is_history() {
+    let suggest = s.suggest();
+    if !suggest.state.is_history() {
         return None;
     }
-    let width = cx.layout_size("composer").map_or(0.0, |[w, _]| w);
+    let width = cx
+        .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
+        .map_or(0.0, f32::from_bits);
     let prepared = prepare_history_view(s, p, boundary(cx))?;
-    let row_els = prepared
-        .rows
-        .iter()
-        .map(|(id, title)| {
-            let (point, pick) = (id.clone(), id.clone());
-            let title = if title.is_empty() {
-                opencode_i18n::t!("ui.promptInput.history.contextOnly").to_owned()
+    let total_h = prepared.rows.len() as f32 * ROW_H;
+    let window = (prepared.rows.len() > WINDOW_THRESHOLD)
+        .then(|| ViewportWindow::read("history-scroll", "history-list", prepared.list_h).clamped(total_h, prepared.list_h));
+    let mut row_els = Vec::with_capacity(if window.is_some() { 32 } else { prepared.rows.len() });
+    let mut skipped: Option<(usize, usize)> = None;
+    let flush_gap = |out: &mut Vec<El>, skipped: &mut Option<(usize, usize)>| {
+        if let Some((first, n)) = skipped.take() {
+            out.push(el().key(format!("history-gap-{first}")).w_full().h(n as f32 * ROW_H).transition(Transition::none()));
+        }
+    };
+    for (idx, (id, title)) in prepared.rows.iter().enumerate() {
+        let y = idx as f32 * ROW_H;
+        let is_active = prepared.active.as_deref() == Some(id.as_str());
+        if !is_active && !window.is_none_or(|w| w.contains(y, ROW_H)) {
+            if let Some((_, n)) = &mut skipped {
+                *n += 1;
             } else {
-                title.replace('\n', " ")
-            };
-            let is_active = prepared.active.as_deref() == Some(id.as_str());
+                skipped = Some((idx, 1));
+            }
+            continue;
+        }
+        flush_gap(&mut row_els, &mut skipped);
+        let (point, pick) = (id.clone(), id.clone());
+        let title = if title.is_empty() {
+            opencode_i18n::t!("ui.promptInput.history.contextOnly").to_owned()
+        } else {
+            title.replace('\n', " ")
+        };
+        row_els.push(
             row_shell(p, id, title, prepared.font, is_active, prepared.lit)
                 .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| on_pointed(s, &point, tx))
-                .on_press(move |s: &mut H, tx: &mut Tx| on_pick(s, &pick, tx))
-        })
-        .collect();
+                .on_press(move |s: &mut H, tx: &mut Tx| on_pick(s, &pick, tx)),
+        );
+    }
+    flush_gap(&mut row_els, &mut skipped);
     let active_key = prepared.active.as_deref().map(|id| format!("history-row-{id}"));
     let search = suggest_search::<H>(
         p,
@@ -150,5 +180,5 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
         opencode_i18n::t!("ui.promptInput.history.search"),
         active_key.as_deref(),
     );
-    Some(frame_shell(p, width, prepared.list_h, search, row_els).on_press(|_: &mut H| {}))
+    Some(frame_shell(p, width, prepared.list_h, search, row_els, window.is_some()).on_press(|_: &mut H| {}))
 }

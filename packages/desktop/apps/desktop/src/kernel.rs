@@ -223,6 +223,7 @@ pub fn build() -> Kernel<App> {
     b.add_overlay_key_bands(crate::overlays::key_band::ALL);
     b.add_escape_bands(crate::overlays::escape_band::ALL);
     register_core_systems(&mut b);
+    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::diag_viewer::CaptureViewerFeature);
     b.with_feature(&crate::surfaces::automations::AutomationsFeature);
     b.with_feature(&crate::surfaces::egg::EggFeature);
@@ -246,6 +247,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::message_nav::HistoryFeature);
     b.with_feature(&crate::queue::InboxFeature);
     b.with_feature(&crate::mcp::McpFeature);
+    b.with_feature(&crate::surfaces::mcp_apps::McpAppsFeature);
     b.with_feature(&crate::mentions::MentionsFeature);
     b.with_feature(&crate::narrow::NarrowFeature);
     b.with_feature(&crate::view::tab_preview::TabPreviewFeature);
@@ -266,9 +268,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::todos::TimelineExtrasFeature);
     b.with_feature(&crate::tips::TipsFeature);
     b.with_feature(&crate::new_worktree::WorkspaceToolsFeature);
-    b.with_feature(&crate::tabs::groups::TabGroupsFeature);
     b.with_feature(&crate::tabs::navigation::NavigationFeature);
-    b.with_feature(&crate::tabs::sections::SidebarSectionsFeature);
     b.with_feature(&crate::view::sidebar::selection::SidebarSelectionFeature);
     b.with_feature(&crate::tabs::snooze::SnoozeFeature);
     b.with_feature(&crate::tabs::strip_motion::StripMotionFeature);
@@ -303,9 +303,11 @@ pub fn build() -> Kernel<App> {
     );
     // Visually below `plugin.popover` (PLUGIN_TOP), runs first in `key_band::POPUP` so an
     // open context/dropdown menu takes Escape and navigation keys before every other overlay.
+    b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()));
     b.register_overlay(
         pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::view(s, &p))
             .above("overlay.tab_preview")
+            .above("overlay.chip_preview")
             .with_key(crate::popup::key),
     );
     b.register_overlay(pal_overlay!("overlay.status_toast", layer::TOAST, |s, p| crate::status_toast::view(s, &p).into_iter().collect()));
@@ -353,13 +355,13 @@ pub fn build() -> Kernel<App> {
     crate::commands::register_shell_commands(&mut b);
     macro_rules! reg_slots { ($($s:path),+ $(,)?) => { $(b.register_slot(&$s);)+ }; }
     reg_slots!(
-        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT, crate::layout_state::SIDEBAR_A11Y_DEFER, crate::layout_state::SIDEBAR_WIDTH_HOLD,
+        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT,
         crate::app::VIEW_RUNS, crate::app::DISPLAY_HZ, crate::app::ACTIVE_RENDERER, crate::app::OUTPUT_ERRORS,
         crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
-        crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER,
+        crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER, crate::app::CHIP_PREVIEW, crate::view::sidebar::pins::HEARD,
         crate::session_catalog::CATALOG,
         crate::session::meta::flags::FLAGS, crate::session::composer::secrets::COMPOSER_SECRETS,
-        crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER,
+        crate::shell::view::sidebar::SIDEBAR_LIVE,
         crate::events::TAIL_CHANGE,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
         crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS, crate::install_cli::INSTALL_CLI,
@@ -393,10 +395,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
 
     b.register_slot(&crate::tab_hints::TAB_HINTS);
     b.register_slot(&crate::tabs::pins::PINS);
-    b.register_slot(&crate::tabs::auto_groups::AUTO_GROUPS);
     b.register_slot(&crate::session_viewed::VIEWING);
-    b.register_slot(&crate::tabs::navigation_switch::NAV_SWITCH);
-    b.register_slot(&crate::view::sidebar::recent_view::RECENT_VIEW);
     b.register_slot(&crate::view::sidebar::rows::SIDEBAR_TOP_ANCHORS);
     b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
     b.register_slot(&crate::shell::perf::PERF);
@@ -445,7 +444,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         }
     });
     b.schedule(stage::INGEST_LOCAL, "knobs.sync", |s, _, tx| crate::knobs::sync(s, tx));
-    b.schedule(stage::INGEST_LOCAL, "glitch.poll", |s, _, tx| crate::glitch::poll(s, tx)).after("knobs.sync");
+    crate::glitch::register(b);
     // Precaution: `egg.poll` reads `reduced_motion`, which `appearance.poll` updates.
     let appearance_poll = b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, tx| crate::appearance::poll(s, tx));
     #[cfg(not(target_arch = "wasm32"))]
@@ -485,6 +484,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after("panels.sync_composer");
 
     b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| crate::turn_errors::poll(s, tx));
+    b.register_slot(&crate::session::media::INDEX);
+    b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));
 
     b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| s.poll_pages(tx))
@@ -518,8 +519,11 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         })
         .per_server(|s, _, tx| { s.poll_server_jobs(tx); false });
 
-    b.schedule(stage::INGEST_STREAM, "tick.stream", crate::tick::poll_stream).per_server(|s, _, tx| {
-        crate::incoming::poll_background(s, tx);
+    b.schedule(stage::INGEST_STREAM, "tick.stream", |s, now, tx| {
+        crate::shell::navigation::list::animate_moves(s, tx, |s, tx| crate::tick::poll_stream(s, now, tx))
+    })
+    .per_server(|s, _, tx| {
+        crate::shell::navigation::list::animate_moves(s, tx, crate::incoming::poll_background);
         crate::stop::poll(s);
         false
     });
@@ -567,14 +571,15 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::DERIVE_TIMELINE, "diagram.poll", crate::diagram::poll);
     b.schedule(stage::DERIVE_TIMELINE, "timeline.images", |s, now, tx| session_view::images::poll(s, now, tx));
     // An equation finished rendering: this window's rows that drew it build again.
-    b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| session_view::poll_math(s));
+    b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| { let c = session_view::poll_math(s); if c { crate::files::markdown::note_math_changed(); } c });
+    b.schedule(stage::DERIVE_TIMELINE, "chip_preview.poll", |s, now, tx| session_view::session_chips::preview::poll(s, now, tx));
     b.schedule(stage::DERIVE_TIMELINE, "model_picker.hover", |s, now, tx| crate::model_picker::hover::poll(s, now, tx));
 
     // ── Phase 3: React ───────────────────────────────────────────────────────────────────────────
     // Precaution: `browser.poll` fires `Browser.Picked` into plugins; run after review/files/terminal.
     #[cfg(not(target_arch = "wasm32"))]
     b.schedule(stage::REACT_PANELS, "browser.poll", |s, _, tx| crate::plugin_host::native::browser::poll(s, tx))
-        .after_all(&["review.poll", "files.poll", "terminal.poll"]);
+        .after_all(&["review.poll", "files.poll", "mcp_apps.poll", "terminal.poll"]);
     // Known: `plugin_watched_stamp` hashes `review::REVIEW` and `workspace_panes.browser` and `browser.poll`
     // completes CDP promises / fires `Browser.Picked` before plugin VMs poll.
     #[cfg(not(target_arch = "wasm32"))]
@@ -598,6 +603,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after_all(&["session_state.poll", "tips.poll"]);
 
     b.schedule(stage::REACT_SHELL, "layout_state.poll", |s, now, tx| crate::layout_state::poll(s, now, tx));
+    b.schedule(stage::REACT_SHELL, "session.landing", |s, _, tx| s.resolve_landing(tx));
     b.schedule(stage::REACT_SHELL, "splash.poll", |s, _, tx| crate::view::splash::poll(s, tx));
     // Known/precaution: reads `tab_layout()` and `narrow` settled by `layout_state.poll` -> `narrow.poll`.
     b.schedule(stage::REACT_SHELL, "inbox_model.poll", |s, now, tx| crate::inbox_model::poll(s, now, tx))
@@ -606,7 +612,6 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::REACT_SHELL, "hover_prefetch.poll", crate::session::pages::poll_hover_prefetch);
     b.schedule(stage::REACT_SHELL, "home_hover.poll", crate::view::home::list::poll_home_hover);
     b.schedule(stage::REACT_SHELL, "tab_hints.poll", |s, now, tx| crate::tab_hints::poll(s, now, tx));
-    b.schedule(stage::REACT_SHELL, "auto_tab_groups.poll", |s, _, _| crate::tabs::auto_groups::poll(s));
     // Known: reads `tab_layout()` and `settings_open()` settled by `layout_state.poll` -> `narrow.poll`.
     b.schedule(stage::REACT_SHELL, "session_status.poll", |s, now, tx| crate::session_status::poll(s, now, tx))
         .after("narrow.poll")
@@ -722,6 +727,11 @@ fn poll_dock_morph(s: &mut App, tx: &mut rune::Tx) -> bool {
         }
     }
     session_view::dock::permission::sync(s);
+    if let Some(id) = s.popup.tag_str().and_then(|tag| tag.strip_prefix(crate::permission::MENU_TAG))
+        && s.dock_face_str() != Some(id)
+    {
+        crate::popup::dismiss(s, tx);
+    }
     if s.dock_face_changed_since_stream() {
         s.morph(tx);
     }
@@ -758,11 +768,11 @@ fn poll_working(s: &mut App, tx: &mut rune::Tx) -> bool {
                 for id in edited {
                     active_edited |= active_sid == Some(id);
                     // While `id` is already tracked live, present in `s.running`, and not
-                    // stopping, `subtree_busy(id)` is guaranteed `true`: skip the scan.
+                    // stopping, `timeline_live(id)` is guaranteed `true`: skip the scan.
                     if working.since(id).is_some() && running.contains(id) && !stops.pending(id) {
                         continue;
                     }
-                    if working.since(id).is_some() != s.subtree_busy(id) {
+                    if working.since(id).is_some() != s.timeline_live(id) {
                         flipped = true;
                         break;
                     }
