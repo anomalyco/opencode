@@ -329,7 +329,7 @@ fn speed_option_face(
             offer
                 .as_ref()
                 .filter(|_| !layout.compact)
-                .map(|o| offer_tag(p, o)),
+                .map(|o| offer_tag(p, super::offer_label(o))),
         )
         .child(
             row()

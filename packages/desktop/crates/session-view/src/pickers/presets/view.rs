@@ -8,7 +8,7 @@ use opencode_kit::model::{Model, effort_label};
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
 use super::state::{SpeedEvent, SpeedMenu, active_row, current_model, current_preset, entries};
-use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, offer_label, speed_name};
+use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
 use crate::palette::{Elevate as _, Pal};
 use crate::pickers::{Kind, PickerHost, menu};
 use crate::popover as pop;
@@ -295,8 +295,8 @@ pub(super) fn heading_key(label: &str) -> String {
 
 /// An offer as plain text in the theme's accent, beside the effort it shares a line with: a filled
 /// pill read as a button, and its fixed green ignored the theme.
-pub(super) fn offer_tag(p: &Pal, offer: &Offer) -> El {
-    text(offer_label(offer)).key("preset-offer").font(ROW_TEXT).color(p.accent)
+pub(super) fn offer_tag(p: &Pal, label: String) -> El {
+    text(label).key("preset-offer").font(ROW_TEXT).color(p.accent)
 }
 
 /// A free model's name without the "Free" its offer tag already says ("Flint 1.1 Free" beside
@@ -306,12 +306,10 @@ pub(super) fn offer_name<'a>(name: &'a str, offer: Option<&Offer>) -> &'a str {
         return name;
     }
     let trimmed = name.trim_end();
-    let cut = trimmed.len().saturating_sub(4);
-    match (trimmed.get(..cut), trimmed.get(cut..)) {
-        (Some(head), Some(tail)) if tail.eq_ignore_ascii_case("free") => {
-            let head = head.trim_end_matches([' ', '-', '(']);
-            if head.is_empty() || head.len() == cut { name } else { head }
-        }
-        _ => name,
-    }
+    [" Free", "-Free", "(Free)"]
+        .iter()
+        .find_map(|suffix| crate::pickers::order::strip_ascii_suffix_ci(trimmed, suffix))
+        .map(|stem| stem.trim_end_matches([' ', '-']))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(name)
 }
