@@ -19,7 +19,15 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         }
     };
     if let Some(attempt) = again {
-        ops::start_read(host, &sid, &path, attempt);
+        if host.checked_out_active_session_id() == Some(sid.as_str()) {
+            ops::start_read(host, &sid, &path, attempt);
+        } else {
+            // `ShowThenStart` already transitioned `reads` to `Reading`; clear first so `outdate`
+            // records `Stale` instead of leaving an unspawned attempt wedged in `Reading`.
+            let reads = &mut host.files_mut().reads;
+            reads.clear(&sid, &path);
+            reads.outdate(&sid, &path);
+        }
     }
     let body = landed.body;
     // An evicted *raster* only keeps a `Binary` stub doc, so a failed reload must show the error

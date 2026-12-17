@@ -8,8 +8,8 @@ use rune::time::Instant;
 
 use crate::data::{fetch_live_dir, fetch_live_find, file_tab_key, load_fixture_workspace};
 use crate::{
-    DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect, TreeRefreshEvent,
-    code_paths, delimited, html, narrow, path_index, video, watch,
+    DirBatch, FilesHost, FilesJob, FilesReply, FindBatch, TreeLoadEvent, TreeRefreshEffect,
+    TreeRefreshEvent, code_paths, delimited, html, narrow, path_index, video, watch,
 };
 
 /// Executes a [`FilesJob`] off the UI thread against the live [`Server`].
@@ -47,6 +47,25 @@ struct DirBatchGuard {
 }
 
 impl Drop for DirBatchGuard {
+    fn drop(&mut self) {
+        if let Some(batch) = self.pending.take()
+            && self.sender.send(batch).is_ok()
+            && let Some(w) = self.waker.take()
+        {
+            w();
+        }
+    }
+}
+
+/// Delivers the completed (or empty fallback) [`FindBatch`] on drop so a spawn error or worker
+/// unwind never leaves `Search::Searching` wedged or `pending_finds` leaked.
+struct FindGuard {
+    sender: std::sync::mpsc::Sender<FindBatch>,
+    waker: Option<rune::Waker>,
+    pending: Option<FindBatch>,
+}
+
+impl Drop for FindGuard {
     fn drop(&mut self) {
         if let Some(batch) = self.pending.take()
             && self.sender.send(batch).is_ok()
@@ -733,19 +752,27 @@ pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &s
     if q.is_empty() {
         return;
     }
-    let Some(srv) = host.live_server().cloned() else { return };
-    let asked = {
-        let ws = host.files_mut().sessions.entry(sid.clone()).or_default();
-        ws.search.ask(&q)
-    };
-    if !asked {
+    let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
+    if !host.files_mut().sessions.entry(sid.clone()).or_default().search.ask(&q) {
         return;
     }
-    let directory = host.session_directory(&sid).unwrap_or_default().to_owned();
-    host.files_mut()
-        .find_fetch
-        .request((sid, directory, q), move |(sid, dir, q)| {
-            let found = fetch_live_find(&srv, &dir, &q, 100);
-            (sid, q, found)
-        });
+    let files = host.files();
+    let (sender, waker) = (files.find_results.0.clone(), files.waker.clone());
+    files.pending_finds.set(files.pending_finds.get().saturating_add(1));
+    let mut guard = FindGuard {
+        sender,
+        waker,
+        pending: Some(FindBatch {
+            server_base: srv.base.clone(),
+            session_id: sid,
+            query: q,
+            found: Vec::new(),
+        }),
+    };
+    drop(rune::task::spawn("file-find", move || {
+        if let Some(batch) = guard.pending.as_mut() {
+            batch.found = fetch_live_find(&srv, &directory, &batch.query, 100);
+        }
+        drop(guard);
+    }));
 }

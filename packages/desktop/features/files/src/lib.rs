@@ -33,10 +33,9 @@ pub mod viewer;
 pub mod watch;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::time::Duration;
 
 use opencode_code_view::CodeDocState;
-use rune::{Latest, TextEdit, Waker};
+use rune::{TextEdit, Waker};
 use rune_kit::{FileNode, TreeModel};
 
 use data::build_workspace_tree;
@@ -533,6 +532,7 @@ pub(crate) struct DirBatch {
     pub is_refresh: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
+pub(crate) struct FindBatch { pub server_base: String, pub session_id: String, pub query: String, pub found: Vec<String> }
 
 pub struct FilesPane {
     pub(crate) replies: code_paths::Replies,
@@ -572,13 +572,12 @@ pub struct FilesPane {
     /// reopening, switching back, server moves, or `/cd` trigger a reload or throttled refresh.
     pub(crate) shown_tree: Option<(String, Option<path_index::DirKey>)>,
     /// Completed directory listings and refresh batches from background workers.
-    pub(crate) dir_results: (
-        std::sync::mpsc::Sender<DirBatch>,
-        std::sync::mpsc::Receiver<DirBatch>,
-    ),
+    pub(crate) dir_results: (std::sync::mpsc::Sender<DirBatch>, std::sync::mpsc::Receiver<DirBatch>),
     /// In-flight `spawn_dir_batch` workers not yet drained from `dir_results` (1:1 via `DirBatchGuard`).
     pub(crate) pending_dir_batches: std::cell::Cell<usize>,
-    pub(crate) find_fetch: Latest<(String, String, Vec<String>)>,
+    /// Completed file-search batches and in-flight worker count (1:1 via `FindGuard`).
+    pub(crate) find_results: (std::sync::mpsc::Sender<FindBatch>, std::sync::mpsc::Receiver<FindBatch>),
+    pub(crate) pending_finds: std::cell::Cell<usize>,
     /// Shared image decoder cache, created lazily and cleared once zero live images remain.
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
     /// Monotonic MRU counter assigned to `FileImage::last_used`.
@@ -639,7 +638,8 @@ impl Default for FilesPane {
             shown_tree: None,
             dir_results: std::sync::mpsc::channel(),
             pending_dir_batches: std::cell::Cell::new(0),
-            find_fetch: Latest::default().debounce(Duration::from_millis(100)),
+            find_results: std::sync::mpsc::channel(),
+            pending_finds: std::cell::Cell::new(0),
             images: None,
             image_seq: 0,
             doc_seq: 0,
@@ -769,7 +769,6 @@ impl FilesPane {
     pub fn set_waker(&mut self, waker: Waker) {
         opencode_code_view::register_syntax_waker(waker.clone());
         self.reads.set_waker(waker.clone());
-        self.find_fetch.set_waker(waker.clone());
         self.waker = Some(waker);
     }
 }

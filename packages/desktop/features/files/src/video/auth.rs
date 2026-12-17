@@ -82,10 +82,18 @@ impl AuthVideoDownloads {
         if std::thread::Builder::new()
             .name("opencode-auth-video".into())
             .spawn(move || {
+                let guard = AuthVideoGuard {
+                    tx,
+                    waker,
+                    sid: sid_owned,
+                    path: path_owned,
+                    attempt,
+                    done: false,
+                };
                 // Paired-machine videos on password-protected servers stream via signed ticket URLs
                 // when supported, falling back to full authenticated download on failure (`opencode#68279`).
                 let res = if is_machine
-                    && let Ok(ticket) = srv.machine_file_ticket(&path_owned)
+                    && let Ok(ticket) = srv.machine_file_ticket(&guard.path)
                     && let Some(server_now_ms) = srv.head_ticket(&ticket.url)
                 {
                     let expires_in = ticket.expires.map(|ms| {
@@ -98,8 +106,7 @@ impl AuthVideoDownloads {
                 } else {
                     srv.download_media_temp(&req, &ext).map(AuthVideoSource::Temp)
                 };
-                tx.send((sid_owned, path_owned, attempt, res)).ok();
-                if let Some(w) = waker { w(); }
+                guard.finish(res);
             })
             .is_err()
         {
@@ -161,11 +168,51 @@ pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
                 if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
                     ws.docs.insert(path.clone(), wrap.doc(&path, ""));
                 }
-                crate::ops::read_file(host, &sid, &path, true);
+                if host.checked_out_active_session_id() == Some(sid.as_str()) {
+                    crate::ops::read_file(host, &sid, &path, true);
+                } else {
+                    host.files_mut().reads.outdate(&sid, &path);
+                }
                 loaded_changed = true;
             }
             AuthVideoEffect::None | AuthVideoEffect::Spawn { .. } => {}
         }
     }
     loaded_changed
+}
+
+/// Delivers the finished download (or an interrupted fallback error) on drop so a worker unwind
+/// never leaves [`AuthVideoDownloads`] wedged in [`AuthVideoState::Loading`].
+struct AuthVideoGuard {
+    tx: std::sync::mpsc::Sender<AuthVideoDone>,
+    waker: Option<rune::Waker>,
+    sid: String,
+    path: String,
+    attempt: u64,
+    done: bool,
+}
+
+impl AuthVideoGuard {
+    fn deliver(&mut self, res: Result<AuthVideoSource, String>) {
+        self.done = true;
+        let sid = std::mem::take(&mut self.sid);
+        let path = std::mem::take(&mut self.path);
+        if self.tx.send((sid, path, self.attempt, res)).is_ok()
+            && let Some(w) = self.waker.take()
+        {
+            w();
+        }
+    }
+
+    fn finish(mut self, res: Result<AuthVideoSource, String>) {
+        self.deliver(res);
+    }
+}
+
+impl Drop for AuthVideoGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            self.deliver(Err("Video download interrupted".into()));
+        }
+    }
 }

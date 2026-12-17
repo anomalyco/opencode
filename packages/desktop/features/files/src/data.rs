@@ -63,7 +63,7 @@ impl crate::FilesPane {
             || self.fullscreen_video_needs_reconcile()
             || self.pending_dir_batches.get() > 0
             || self.reads.has_active()
-            || self.find_fetch.is_pending()
+            || self.pending_finds.get() > 0
             || self.shown != self.shown_watched
             || !self.pending_mounted_images.borrow().is_empty()
             || !self.pending_script_reads.borrow().is_empty()

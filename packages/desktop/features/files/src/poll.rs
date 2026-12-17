@@ -91,11 +91,31 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             should_trim_caches = true;
         }
     }
-    if let Some((session_id, query, found)) = host.files().find_fetch.take()
-        && let Some(ws) = host.files_mut().sessions.get_mut(&session_id)
-        && ws.search.answered(&query, found)
-    {
-        changed = true;
+    while let Ok(batch) = host.files().find_results.1.try_recv() {
+        let pending = &host.files().pending_finds;
+        let remaining = pending.get().saturating_sub(1);
+        pending.set(remaining);
+        let awaiting = host.files().sessions.get(&batch.session_id).is_some_and(|ws| {
+            matches!(&ws.search, crate::Search::Searching { query, .. } if query == &batch.query)
+        });
+        if !awaiting {
+            continue;
+        }
+        let same_server = host.session_live_dir_key(&batch.session_id).is_some_and(|(base, _)| {
+            base.trim_end_matches('/') == batch.server_base.trim_end_matches('/')
+        });
+        if same_server
+            && let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id)
+            && ws.search.answered(&batch.query, batch.found)
+        {
+            changed = true;
+        } else if !same_server
+            && remaining == 0
+            && let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id)
+        {
+            ws.search = crate::Search::Idle;
+            changed = true;
+        }
     }
     // A picture's size is known once it decodes: its stage lays out again.
     let (images_changed, images_landed) = poll_decoded_images(host);

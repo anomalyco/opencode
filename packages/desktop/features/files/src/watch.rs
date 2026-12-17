@@ -204,26 +204,23 @@ pub fn connected(host: &mut dyn FilesHost) {
         watches.retain(|k, _| k.server != base);
         shrink_if_empty(watches);
     }
-    if let Some(active_sid) = host.active_session_id().map(str::to_owned) {
-        let active_root = host.panel_root(&active_sid).to_owned();
+    let active_sid = host.checked_out_active_session_id().map(str::to_owned);
+    if let Some(active_sid) = active_sid.as_deref() {
+        let active_root = host.panel_root(active_sid).to_owned();
         let mut seen = BTreeSet::new();
         for (sid, path) in open_tabs(host) {
             if host.panel_root(&sid) == active_root && seen.insert(path.clone()) {
-                watch(host, &active_sid, &path);
+                watch(host, active_sid, &path);
             }
         }
     }
-    if host
-        .files()
-        .shown_watched
-        .as_ref()
-        .is_some_and(|(sid, path)| watchable_path(path) && !is_held(host, sid, path))
-    {
+    if host.files().shown_watched.as_ref().is_some_and(|(sid, path)| {
+        active_sid.as_deref() == Some(sid.as_str()) && watchable_path(path) && !is_held(host, sid, path)
+    }) {
         host.files_mut().shown_watched = None;
     }
-    let primary = host
-        .files_tree_shown_session()
-        .or_else(|| host.active_session_id().map(str::to_owned));
+    let shown_tree = checked_out_shown_tree(host);
+    let primary = shown_tree.clone().or(active_sid);
     let is_live = host.is_live();
     let other_sessions: Vec<String> = host
         .files()
@@ -237,7 +234,7 @@ pub fn connected(host: &mut dyn FilesHost) {
         .collect();
     if let Some(sid) = primary {
         let tracked = host.files().sessions.contains_key(&sid)
-            || host.files_tree_shown_session().as_deref() == Some(sid.as_str());
+            || shown_tree.as_deref() == Some(sid.as_str());
         if tracked {
             crate::ops::refresh_workspace_tree(host, &sid, true);
         }
@@ -291,6 +288,11 @@ fn tool_may_mutate_files(data: &serde_json::Value) -> bool {
 /// event's tool name.
 const READ_ONLY_TOOLS: [&str; 10] = ["read", "glob", "grep", "list", "ls", "webfetch", "websearch", "todoread", "skill", "question"];
 
+fn checked_out_shown_tree(host: &dyn FilesHost) -> Option<String> {
+    let active = host.checked_out_active_session_id()?;
+    host.files_tree_shown_session().filter(|sid| sid == active)
+}
+
 fn same_directory(a: &str, b: &str) -> bool {
     opencode_kit::path::contains(a, b) && opencode_kit::path::contains(b, a)
 }
@@ -330,7 +332,7 @@ fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: O
     if matching.is_empty() {
         return;
     }
-    let shown_tree = host.files_tree_shown_session();
+    let shown_tree = checked_out_shown_tree(host);
     for sid in matching {
         if shown_tree.as_deref() == Some(sid.as_str()) {
             crate::ops::refresh_workspace_tree(host, &sid, false);
@@ -435,7 +437,7 @@ pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
     for (sid, path) in reads {
         reload(host, &sid, &path);
     }
-    let shown_tree = host.files_tree_shown_session();
+    let shown_tree = checked_out_shown_tree(host);
     for sid in refresh_sessions {
         if shown_tree.as_deref() == Some(sid.as_str()) {
             crate::ops::refresh_workspace_tree(host, &sid, false);
@@ -497,7 +499,7 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
             }
         }
     }
-    if host.active_session_id() != Some(sid) {
+    if host.checked_out_active_session_id() != Some(sid) {
         host.files_mut().reads.outdate(sid, path);
         return;
     }
