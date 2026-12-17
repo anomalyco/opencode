@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::focus::{Anchor, focus_change};
 use crate::folders;
 use crate::{
-    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Load, Refresh,
+    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Refresh,
     RefreshEffect, RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane, ReviewReply,
     SessionReview,
 };
@@ -24,8 +24,8 @@ pub use reads::{
     refresh_on_open, set_mode, set_session_mode,
 };
 use reads::{
-    apply_fetched_diffs, apply_fetched_vcs, set_session_mode_with_scope,
-    take_next_deferred_file_text,
+    apply_fetched_diffs, apply_fetched_vcs, event_matches_active, invalidate_server_sessions,
+    set_session_mode_with_scope, take_next_deferred_file_text,
 };
 
 /// Executes a [`ReviewJob`] off the UI thread against the live [`Server`].
@@ -271,10 +271,11 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
         return false;
     }
     if !host.route_matches_server() {
-        invalidate_server(host);
+        invalidate_server_sessions(host, None);
         return false;
     }
     if host.is_live() && !event_matches_active(host, data) {
+        invalidate_server_sessions(host, Some(data));
         return false;
     }
     let fs_live = ty == "filesystem.changed" && host.is_live();
@@ -295,69 +296,10 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     }
 }
 
-/// Marks sessions (and any matching in-flight diff read) bound to the currently checked-out
-/// non-routed server stale without bumping the shared [`ReviewPane::revision`], so live sessions
-/// on other servers stay valid.
-fn invalidate_server(host: &mut dyn ReviewHost) {
-    let Some(base) = host.live_server().map(|s| s.base.as_str()).filter(|b| !b.is_empty()) else {
-        return;
-    };
-    let r = host.review_untracked();
-    let rev = r.revision;
-    let on_server = |sr: &SessionReview| sr.server_base == base;
-    let stale_asked = r.asked.as_ref().is_some_and(|(sid, _, asked_rev, _)| {
-        *asked_rev >= rev && r.sessions.get(sid.as_str()).is_some_and(on_server)
-    });
-    let stale_sessions = r.sessions.values().any(|sr| {
-        on_server(sr) && sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev)
-    });
-    if !stale_asked && !stale_sessions {
-        return;
-    }
-    let base = base.to_owned();
-    let review = host.review_mut();
-    let rev = review.revision;
-    if stale_asked {
-        review.clear_asked();
-    }
-    if stale_sessions {
-        for sr in review.sessions.values_mut() {
-            if sr.server_base == base
-                && let Load::Ready { revision, .. }
-                | Load::NoVcs { revision, .. }
-                | Load::Failed { revision, .. } = &mut sr.load
-                && *revision >= rev
-            {
-                *revision = 0;
-                sr.file_text_failures.clear_failures();
-            }
-        }
-    }
-}
-
 fn needs_revision_bump(r: &ReviewPane) -> bool {
     let rev = r.revision;
     r.asked.as_ref().is_some_and(|(_, _, asked_rev, _)| *asked_rev >= rev)
         || r.sessions.values().any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev))
-}
-
-fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {
-    let Some(active_sid) = host.active_session_id() else { return false };
-    fn non_empty(v: &Value) -> Option<&str> { v.as_str().filter(|s| !s.is_empty()) }
-    let event_sid = non_empty(&data["sessionID"]);
-    if event_sid == Some(active_sid) {
-        return true;
-    }
-    let Some(cur_dir) = host.session_directory(active_sid).filter(|d| !d.is_empty()) else { return event_sid.is_none() };
-    let event_dir = non_empty(&data["eventLocation"]["directory"])
-        .or_else(|| non_empty(&data["directory"]))
-        .or_else(|| event_sid.and_then(|sid| host.session_directory(sid)).filter(|d| !d.is_empty()));
-    event_dir.is_none_or(|ed| {
-        related_directory(ed, cur_dir)
-            || host
-                .session_project_root(active_sid)
-                .is_some_and(|root| !root.is_empty() && related_directory(ed, &root))
-    })
 }
 
 /// Sets the user's preferred diff layout style (`DiffMode::Unified` or `DiffMode::Split`)
