@@ -48,6 +48,8 @@ pub(super) struct StripGateKey {
     checkout_ver: CellVer,
     running_ver: CellVer,
     working_jobs: CellVer,
+    starts_ver: CellVer,
+    stops_ver: CellVer,
     inboxes_ver: CellVer,
     requests_ver: CellVer,
     pending_ver: CellVer,
@@ -156,6 +158,8 @@ pub(super) fn gate_key(
         checkout_ver: cell_ver(s.checkout.tracked()),
         running_ver: cell_ver(&s.running),
         working_jobs: slot_ver(s, &crate::subagents::WORKING_JOBS),
+        starts_ver: cell_ver(&s.queue.starts),
+        stops_ver: cell_ver(&s.stops),
         inboxes_ver: cell_ver(&s.inboxes),
         requests_ver: cell_ver(&s.requests),
         pending_ver: cell_ver(&s.pending),
@@ -303,6 +307,8 @@ pub(super) fn subscribe_hit(s: &App, tabs_len: usize) {
     let _ = s.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
     let _ = &*s.running;
     let _ = s.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+    let _ = &*s.queue.starts;
+    let _ = &*s.stops;
     let _ = &*s.inboxes;
     let _ = &*s.requests;
     let _ = &*s.pending;

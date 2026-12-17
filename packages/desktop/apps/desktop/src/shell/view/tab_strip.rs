@@ -133,6 +133,10 @@ pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
             (sid, proj).hash(&mut h);
         }
     }
+    let inboxes = rune::Tracked::untracked(&s.inboxes);
+    if !inboxes.is_empty() {
+        for iid in inboxes.keys() { (iid, s.session_untracked(iid).and_then(|i| i.idle.get())).hash(&mut h); }
+    }
     h.finish()
 }
 

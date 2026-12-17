@@ -639,23 +639,26 @@ impl Checkout {
                 Some(Err(ids)) => ids,
                 None => return false,
             };
-            let idles: std::collections::HashMap<String, Option<i64>> = link.with_server_data(|sessions, _| {
-                sessions
-                    .iter()
-                    .filter(|info| pending.iter().any(|id| info.id.as_str() == id.as_str()))
-                    .map(|info| (info.id.clone(), info.idle.get()))
-                    .collect()
+            let idles: Vec<_> = link.with_server_data(|sessions, _| {
+                pending.iter().map(|id| {
+                    let idle = sessions
+                        .iter()
+                        .find(|info| info.id.as_str() == id.as_str())
+                        .and_then(|info| info.idle.get());
+                    (id, idle)
+                })
+                .collect()
             })
             .unwrap_or_default();
             link.with_browser_rpc_data(|_, running, inboxes, _, _| {
-                pending.iter().any(|id| {
-                    inboxes.get(id).is_some_and(|inbox| {
+                idles.iter().any(|(id, idle)| {
+                    inboxes.get(id.as_str()).is_some_and(|inbox| {
                         opencode_kit::model::inbox_active_for(
                             Some(inbox),
-                            running.contains(id),
-                            starts.has(id),
+                            running.contains(id.as_str()),
+                            starts.has(id.as_str()),
                             false,
-                            idles.get(id.as_str()).copied().flatten(),
+                            *idle,
                         )
                     })
                 })

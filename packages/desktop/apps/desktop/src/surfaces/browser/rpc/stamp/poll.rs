@@ -361,6 +361,7 @@ impl ReconcileStamp {
             normalized.inboxes = cur.inboxes;
             normalized.pending = cur.pending;
             normalized.requests = cur.requests;
+            normalized.stops = cur.stops;
             normalized.parked_stamp = cur.parked_stamp;
             normalized.flags = (normalized.flags & !super::FLAG_ACTIVE_SYNC)
                 | (cur.flags & super::FLAG_ACTIVE_SYNC);

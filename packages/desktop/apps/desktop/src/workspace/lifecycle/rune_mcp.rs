@@ -174,7 +174,7 @@ fn sync_inputs(s: &App) -> SyncInputs {
         route: Tracked::version(&s.route),
         default_dir: Tracked::version(&s.default_dir),
         tabs: Tracked::version(&s.tabs),
-        sessions: crate::session_cost::sessions_lineage_version(s),
+        sessions: crate::session_cost::sessions_structural_version(s),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
         starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
         stops: (Tracked::id(&s.stops), Tracked::version(&s.stops)),
