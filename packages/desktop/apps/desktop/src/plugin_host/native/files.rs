@@ -594,12 +594,11 @@ pub fn version(app: &App, session: &str) -> u64 {
     // line comments.
     crate::surfaces::files::code_pose_stamp(app, session).hash(&mut h);
     let active_comments = narrow_active_path(app, files, session).map(|path| {
-        let ver = app
-            .kernel
-            .slots
-            .get(&crate::line_comments::LINE_COMMENTS)
-            .file_version(session, crate::line_comments::Surface::Files, &path);
-        (path, ver)
+        let server = app.comment_server_for_session(session);
+        let ver = app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).file_version_matching(
+            &server, session, crate::line_comments::Surface::Files, &path, crate::servers::runtime::same_peer_key,
+        );
+        (path, server, ver)
     });
     active_comments.hash(&mut h);
     h.finish()
@@ -672,11 +671,11 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
             files.stage_size.get().map(f32::to_bits).hash(&mut h);
         }
     }
-    app.kernel
-        .slots
-        .get(&crate::line_comments::LINE_COMMENTS)
-        .file_version(session, crate::line_comments::Surface::Files, path)
-        .hash(&mut h);
+    let server = app.comment_server_for_session(session);
+    server.hash(&mut h);
+    app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).file_version_matching(
+        &server, session, crate::line_comments::Surface::Files, path, crate::servers::runtime::same_peer_key,
+    ).hash(&mut h);
     h.finish()
 }
 
@@ -711,8 +710,9 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         }
         let empty = crate::files::SessionFiles::default();
         let ws = ws_opt.unwrap_or(&empty);
+        let server = app.comment_server_for_session(&sid);
         let notes: std::rc::Rc<dyn crate::code_view::notes::LineNotes<App>> =
-            crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Files);
+            crate::line_comments::host::Notes::new(server, &sid, crate::line_comments::Surface::Files);
         Ok(col().key(format!("file-doc-{sid}-{path}")).w_full().grow(1.0).min_h(0.0).child(
             crate::files::viewer::code_area(app, &pal, &sid, ws, &path, true, Some(notes)),
         ))

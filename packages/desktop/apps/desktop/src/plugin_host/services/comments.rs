@@ -1,10 +1,8 @@
 //! The `Comments` window-half service: unified read/write access to inline draft line comments
 //! stored in `features/annotations::line_comments` (`crate::line_comments::LINE_COMMENTS`).
 //!
-//! Same-turn in-flight tracking (`COMMENTS_BRIDGE`) and queued `Request::Comment*` actions carry
-//! `ServerKey` and check active-checkout and routed-server alignment via `same_peer_key`. The
-//! underlying `LINE_COMMENTS` backing store remains keyed by session ID and is tracked for
-//! server-scoped migration in a dedicated follow-up.
+//! Same-turn in-flight tracking (`COMMENTS_BRIDGE`), queued `Request::Comment*` actions, and the
+//! underlying `LINE_COMMENTS` store are keyed by `ServerKey` and compared via `same_peer_key`.
 
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
@@ -71,6 +69,21 @@ pub fn clear_in_flight(app: &App) {
     b.in_flight_removed.borrow_mut().clear();
 }
 
+/// Drops same-turn in-flight add/remove tracking belonging to `server` (or an equivalent peer).
+pub fn forget_server(app: &App, server: &ServerKey) {
+    let Some(b) = app.kernel.slots.try_untracked(&COMMENTS_BRIDGE) else {
+        return;
+    };
+    {
+        let mut added = b.in_flight_added.borrow_mut();
+        added.retain(|(sv, _, _)| !same_peer_key(sv, server));
+    }
+    {
+        let mut removed = b.in_flight_removed.borrow_mut();
+        removed.retain(|(sv, _, _)| !same_peer_key(sv, server));
+    }
+}
+
 struct CommentsHost {
     plugin: Rc<str>,
 }
@@ -84,12 +97,12 @@ impl binding::Service for CommentsHost {
         cx::read(Dep::Routed);
         cx::read(Dep::Server);
         let list = with_app("Comments.List", |app| {
-            let Some((_, sid)) = active_target_ref(app) else {
+            let Some((server, sid)) = active_target_ref(app) else {
                 return Ok(Vec::new());
             };
             cx::read(Dep::Comments(sid.to_owned()));
             let lc = app.kernel.slots.get(&LINE_COMMENTS);
-            let Some(session) = lc.session(sid) else {
+            let Some(session) = lc.session_matching(server, sid, same_peer_key) else {
                 return Ok(Vec::new());
             };
             Ok(session
@@ -184,12 +197,12 @@ impl binding::Service for CommentsHost {
         cx::read(Dep::Routed);
         cx::read(Dep::Server);
         with_app("Comments.Focused", |app| {
-            let Some((_, sid)) = active_target_ref(app) else {
+            let Some((server, sid)) = active_target_ref(app) else {
                 return Ok(None);
             };
             cx::read(Dep::Comments(sid.to_owned()));
             let lc = app.kernel.slots.get(&LINE_COMMENTS);
-            Ok(crate::line_comments::focused_comment_id(lc, sid).map(str::to_owned))
+            Ok(crate::line_comments::focused_comment_id_matching(lc, server, sid, same_peer_key).map(str::to_owned))
         })
     }
 
@@ -223,13 +236,10 @@ fn comment_exists(app: &App, server: &ServerKey, sid: &str, id: &str) -> bool {
     if has_in_flight(&bridge.in_flight_added.borrow(), server, sid, id) {
         return true;
     }
-    if !same_peer_key(crate::servers::runtime::active(app), server) {
-        return false;
-    }
     app.kernel
         .slots
         .get(&LINE_COMMENTS)
-        .session(sid)
+        .session_matching(server, sid, same_peer_key)
         .is_some_and(|s| s.list.iter().any(|c| c.id == id))
 }
 
@@ -239,17 +249,19 @@ pub fn version(app: &App, sid: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let active = crate::servers::runtime::active(app);
     active.hash(&mut h);
-    if matches!(&*app.route, crate::Route::Session { server, id } if id == sid && !same_peer_key(server, active)) {
+    let server = app.comment_server_for_session(sid);
+    server.hash(&mut h);
+    if matches!(&*app.route, crate::Route::Session { server: rsrv, id } if id == sid && !same_peer_key(rsrv, active)) {
         return h.finish();
     }
     let lc = app.kernel.slots.get(&LINE_COMMENTS);
-    if let Some(s) = lc.session(sid) {
+    if let Some(s) = lc.session_matching(&server, sid, same_peer_key) {
         s.list.len().hash(&mut h);
         for c in &s.list {
             (&c.id, &c.file, c.selection, &c.comment).hash(&mut h);
         }
     }
-    crate::line_comments::focused_comment_id(lc, sid).hash(&mut h);
+    crate::line_comments::focused_comment_id_matching(lc, &server, sid, same_peer_key).hash(&mut h);
     h.finish()
 }
 
@@ -272,14 +284,14 @@ pub fn apply_add(app: &mut App, server: ServerKey, sid: String, id: String, spec
     let origin =
         if side.is_some() { Some(CommentOrigin::Review) } else { Some(CommentOrigin::File) };
     tx.instant();
-    crate::line_comments::add_comment_with_id(app, &sid, id, spec.file, selection, spec.comment, origin, tx);
+    crate::line_comments::add_comment_with_id(app, &server, &sid, id, spec.file, selection, spec.comment, origin, tx);
 }
 
 pub fn apply_update(app: &mut App, server: ServerKey, sid: String, id: String, comment: String, tx: &mut Tx) {
     if !same_server_context(app, &server) {
         return;
     }
-    if crate::line_comments::update_comment_by_id(app, &sid, &id, comment) {
+    if crate::line_comments::update_comment_by_id(app, &server, &sid, &id, comment) {
         tx.instant();
     }
 }
@@ -290,7 +302,7 @@ pub fn apply_remove(app: &mut App, server: ServerKey, sid: String, id: String, t
         return;
     }
     tx.instant();
-    crate::line_comments::remove_line_comment(app, &sid, &id);
+    crate::line_comments::remove_line_comment(app, &server, &sid, &id);
 }
 
 pub fn apply_set_focused(app: &mut App, server: ServerKey, sid: String, id: Option<String>, tx: &mut Tx) {
@@ -298,5 +310,5 @@ pub fn apply_set_focused(app: &mut App, server: ServerKey, sid: String, id: Opti
         return;
     }
     tx.instant();
-    crate::line_comments::set_focused_comment(app, &sid, id.as_deref(), tx);
+    crate::line_comments::set_focused_comment(app, &server, &sid, id.as_deref(), tx);
 }

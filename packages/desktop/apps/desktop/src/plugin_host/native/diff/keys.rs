@@ -75,8 +75,10 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             session_review(app, &sid).is_some_and(|sr| sr.diffs.find_open() && sr.diffs.find.input.focused);
         let in_tree = tx.focused().is_some_and(|k| k.starts_with("rt:") || k.starts_with("ft:"));
         let in_comment = {
+            let server = app.comment_server_for_session(&sid);
+            let same = crate::servers::runtime::same_peer_key;
             let lc = app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS);
-            lc.active_card.is_some() || lc.any_draft_focused(&sid)
+            lc.has_active_card_for(&server, same) || lc.any_draft_focused_matching(&server, &sid, same)
         };
         if !app.composer.focused
             && !crate::plugin_host::field_focused(app)

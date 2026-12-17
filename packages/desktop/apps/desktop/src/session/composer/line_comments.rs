@@ -17,6 +17,54 @@ use crate::quote::comment::{Config, FieldEvent};
 
 pub(crate) static LINE_COMMENTS: Slot<LineComments> = Slot::new();
 
+fn normalize_peer_key(k: &ServerKey) -> ServerKey {
+    if !k.is_sidecar()
+        && cfg!(target_arch = "wasm32")
+        && crate::servers::runtime::same_peer_key(k, &ServerKey::sidecar())
+    {
+        ServerKey::sidecar()
+    } else {
+        k.clone()
+    }
+}
+
+/// Tears down line-comment state for `key`. Always prunes same-turn `COMMENTS_BRIDGE` tracking
+/// and cancels any in-flight inline `@` search for `key`. Keeps stored comments, open drafts,
+/// and SQLite rows intact on connection replacement (`!permanent`); on permanent removal, drops
+/// matching server buckets, queues removed rows for deletion (guarding in-flight boot reads),
+/// clears matching selection offers and `plus_quiet`, and prunes discarded-comment undo toasts.
+pub(crate) fn forget_server(app: &mut App, key: &ServerKey, permanent: bool, tx: &mut Tx) {
+    let same = crate::servers::runtime::same_peer_key;
+    crate::plugin_host::services::comments::forget_server(app, key);
+    if !permanent {
+        if app
+            .kernel
+            .slots
+            .try_untracked(&LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_server_mention(key, same))
+        {
+            app.kernel.slots.get_mut(&LINE_COMMENTS).cancel_server_mention(key, same);
+        }
+        return;
+    }
+    let track_boot_read = app.persists();
+    if app
+        .kernel
+        .slots
+        .try_untracked(&LINE_COMMENTS)
+        .is_some_and(|lc| lc.has_server_state(key, same, track_boot_read))
+    {
+        if app.kernel.slots.untracked(&LINE_COMMENTS).has_server_selection(key, same) {
+            selection::dispatch(app, selection::Event::Clear, tx);
+        }
+        app.kernel
+            .slots
+            .get_mut(&LINE_COMMENTS)
+            .forget_server(key, same, normalize_peer_key, track_boot_read);
+    }
+    crate::undo::prune_comments_for_server(app, key);
+}
+
 impl LineCommentsHost for App {
     fn line_comments(&self) -> &LineComments {
         self.kernel.slots.get(&LINE_COMMENTS)
@@ -30,26 +78,66 @@ impl LineCommentsHost for App {
         self.kernel.slots.get_mut(&LINE_COMMENTS)
     }
 
-    fn comment_server(&self) -> String {
-        crate::servers::runtime::active(self).as_str().to_owned()
+    fn active_server(&self) -> ServerKey {
+        crate::servers::runtime::active(self).clone()
     }
 
-    fn same_comment_server(&self, a: &str, b: &str) -> bool {
-        a == b || crate::servers::runtime::same_peer_key(&ServerKey::new(a), &ServerKey::new(b))
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        crate::servers::runtime::same_peer_key(a, b)
+    }
+
+    fn normalize_peer_key(&self, key: &ServerKey) -> ServerKey {
+        normalize_peer_key(key)
+    }
+
+    fn legacy_comment_server(&self, session: &str) -> Option<ServerKey> {
+        use crate::servers::runtime::same_peer_key;
+        let win_id = &rune::Tracked::untracked(&self.window).id;
+        if crate::windows::any_other_window_unreported(win_id) {
+            return None;
+        }
+        let mut owner_server: Option<ServerKey> = None;
+        let mut observe = |srv: &ServerKey| -> bool {
+            match &owner_server {
+                None => {
+                    owner_server = Some(srv.clone());
+                    true
+                }
+                Some(prev) => same_peer_key(prev, srv),
+            }
+        };
+        for tab in rune::Tracked::untracked(&self.tabs) {
+            if !tab.is_draft() && tab.id == session && !observe(&tab.server) {
+                return None;
+            }
+        }
+        if let crate::Route::Session { server, id } = rune::Tracked::untracked(&self.route)
+            && id == session
+            && !observe(server)
+        {
+            return None;
+        }
+        for srv in crate::windows::session_shown_servers(session) {
+            if !observe(&srv) {
+                return None;
+            }
+        }
+        if let Some(server) = owner_server {
+            return Some(server);
+        }
+        if let Some(owner) = self
+            .kernel
+            .slots
+            .try_untracked(&crate::restore::RESTORE)
+            .and_then(|r| r.draft_owner(session))
+        {
+            return Some(owner.clone());
+        }
+        crate::servers::runtime::unique_session_server_key(self, session)
     }
 
     fn spot_on_active_server(&self, spot: &Spot) -> bool {
-        let active = crate::servers::runtime::active(self);
-        if matches!(
-            &*self.route,
-            crate::Route::Session { server, .. }
-                if !crate::servers::runtime::same_peer_key(server, active)
-        ) {
-            return false;
-        }
-        spot.server.is_empty()
-            || spot.server == active.as_str()
-            || crate::servers::runtime::same_peer_key(&ServerKey::new(&spot.server), active)
+        self.is_active_comment_server(&spot.server)
     }
 
     fn view_selection_on_other_file(&self, spot: &Spot) -> bool {
@@ -191,7 +279,10 @@ impl LineCommentsHost for App {
         }
     }
 
-    fn showing_surface(&self, sid: &str, path: &str) -> Option<Surface> {
+    fn showing_surface(&self, server: &ServerKey, sid: &str, path: &str) -> Option<Surface> {
+        if !self.is_active_comment_server(server) {
+            return None;
+        }
         if self
             .active_file_tab()
             .is_some_and(|(session, p)| session == sid && p.as_deref() == Some(path))
@@ -234,11 +325,15 @@ impl LineCommentsHost for App {
 
     fn open_comment_source(
         &mut self,
+        server: &ServerKey,
         sid: &str,
         path: &str,
         origin: Option<CommentOrigin>,
         tx: &mut Tx,
     ) {
+        if !self.is_active_comment_server(server) {
+            return;
+        }
         match origin {
             Some(CommentOrigin::Review) => {
                 self.open_review_for_session(sid, None, None, Some(path), None, tx);
@@ -300,8 +395,77 @@ impl LineCommentsHost for App {
 }
 
 impl App {
+    fn is_active_comment_server(&self, server: &ServerKey) -> bool {
+        use crate::servers::runtime::{active, desired, same_peer_key};
+        let current = active(self);
+        if !same_peer_key(server, current) {
+            return false;
+        }
+        match &*self.route {
+            crate::Route::Session { server: rsrv, .. } => same_peer_key(rsrv, current),
+            crate::Route::Draft(id) => self
+                .tabs
+                .iter()
+                .find(|t| t.id == *id)
+                .map_or_else(
+                    || same_peer_key(&crate::projects::home::server(self), current),
+                    |t| same_peer_key(&t.server, current),
+                ),
+            crate::Route::Home | crate::Route::Automations => same_peer_key(&desired(self), current),
+        }
+    }
+
+    /// Resolves the [`ServerKey`] owning line comments for `sid`: active `Route::Session` first,
+    /// open non-draft tab on the active server, loaded session on the active server, any background
+    /// non-draft tab, and finally the currently checked-out server.
+    pub(crate) fn comment_server_for_session(&self, sid: &str) -> ServerKey {
+        use crate::servers::runtime::{active, same_peer_key};
+        if let crate::Route::Session { server, id } = &*self.route
+            && id == sid
+        {
+            return server.clone();
+        }
+        let active_srv = active(self);
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| !t.is_draft() && t.id == sid && same_peer_key(&t.server, active_srv))
+        {
+            return tab.server.clone();
+        }
+        if self.session_untracked(sid).is_some() {
+            return active_srv.clone();
+        }
+        if let Some(tab) = self.tabs.iter().find(|t| !t.is_draft() && t.id == sid) {
+            return tab.server.clone();
+        }
+        active_srv.clone()
+    }
+
+    /// Returns the highlighted line-comment composer card key when owned by the currently active
+    /// routed server (matching equivalent peer keys).
+    pub(crate) fn active_line_comment_card_key(&self) -> Option<u64> {
+        let server = match &*self.route {
+            crate::Route::Session { server, .. } => server.clone(),
+            crate::Route::Draft(id) => self
+                .tabs
+                .iter()
+                .find(|t| t.id == *id)
+                .map_or_else(|| crate::projects::home::server(self), |t| t.server.clone()),
+            crate::Route::Home | crate::Route::Automations => crate::servers::runtime::active(self).clone(),
+        };
+        if !self.is_active_comment_server(&server) {
+            return None;
+        }
+        self.kernel
+            .slots
+            .get(&LINE_COMMENTS)
+            .active_card_for(&server, crate::servers::runtime::same_peer_key)
+    }
+
     pub fn clear_line_comments(&mut self, sid: &str) {
-        clear_line_comments(self, sid);
+        let server = self.comment_server_for_session(sid);
+        clear_line_comments(self, &server, sid);
     }
 
     pub(crate) fn restore_discarded_comment(&mut self, d: Discarded, tx: &mut Tx) {
@@ -329,7 +493,8 @@ impl App {
     }
 
     pub fn remove_line_comment(&mut self, sid: &str, id: &str) {
-        remove_line_comment(self, sid, id);
+        let server = self.comment_server_for_session(sid);
+        remove_line_comment(self, &server, sid, id);
     }
 }
 

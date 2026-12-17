@@ -435,6 +435,17 @@ pub fn server_for_session(s: &App, sid: &str) -> Option<ServerKey> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn session_server_key(s: &App, sid: &str) -> Option<ServerKey> { server_for_session(s, sid) }
 
+/// Unique [`ServerKey`] owning `sid` across active, parked, and cached `known` sessions (`same_peer_key`), or `None` if absent/ambiguous.
+pub(crate) fn unique_session_server_key(s: &App, sid: &str) -> Option<ServerKey> {
+    let (mut found, tabs) = (None::<ServerKey>, Tracked::untracked(&s.tabs));
+    let mut seen = |k: &ServerKey| match &found { None => { found = Some(k.clone()); true } Some(p) => same_peer_key(p, k) };
+    let alive = |k: &ServerKey| with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || tabs.iter().any(|t| t.server == *k);
+    if s.session_untracked(sid).is_some() && !seen(&s.checkout.slot.active) { return None; }
+    if s.checkout.slot.parked.iter().any(|(k, _, h)| Tracked::untracked(&h.store).has_session_untracked(sid) && alive(k) && !seen(k)) { return None; }
+    if Tracked::untracked(&s.checkout.state).snaps.iter().any(|((k, id), sn)| id == sid && sn.known && alive(k) && !seen(k)) { return None; }
+    found
+}
+
 /// Returns the live [`Server`] handle for `key` if checked out or parked and not signed out.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<Server> {

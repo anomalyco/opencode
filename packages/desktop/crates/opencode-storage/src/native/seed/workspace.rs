@@ -159,18 +159,17 @@ pub(super) fn session_state_key(server: &ServerKey, dir: &str, session_id: &str)
 }
 
 /// Validates and collects open-session inline code/diff line comments into Rune's lazy
-/// `opencode.comments` namespace (`comments:<session_id>`, `features/annotations/src/line_comments/saved.rs`).
+/// `opencode.comments` namespace (`comments:<server>\0<session_id>`, `features/annotations/src/line_comments/saved.rs`).
 pub(super) fn collect_open_comments(
     state: &OfficialState<'_>,
     open: &[OpenSessionRef],
     budget: &mut usize,
     notes: &mut Vec<String>,
 ) -> Result<Vec<(String, String, String)>, String> {
-    let ambiguous = ambiguous_session_ids(open);
-    let mut seen_sid = HashSet::new();
+    let mut seen = HashSet::new();
     let mut rows = Vec::new();
     for s in open {
-        if ambiguous.contains(&s.session_id) || !seen_sid.insert(s.session_id.clone()) {
+        if !seen.insert((s.server.clone(), s.session_id.clone())) {
             continue;
         }
         let Some(dir) = s.directory.as_deref().filter(|d| !d.is_empty()) else { continue };
@@ -192,7 +191,7 @@ pub(super) fn collect_open_comments(
         if let Some(clean) = hits.pop() {
             if clean.len() <= *budget {
                 *budget -= clean.len();
-                rows.push(("opencode.comments".to_owned(), format!("comments:{}", s.session_id), clean));
+                rows.push(("opencode.comments".to_owned(), format!("comments:{}\0{}", s.server, s.session_id), clean));
             } else {
                 notes.push("omitted remaining comments (comments byte budget reached)".into());
                 break;

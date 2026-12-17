@@ -2,21 +2,25 @@
 //! unavailable servers, sibling windows, and ancestor chains of active/running/pending/inbox
 //! sessions) and maintenance pruning of window-local and shared side tables.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 
 use crate::{App, Route, windows};
 
-/// Seeds `keep_servers`, `kept_ids`, and `live_flag_dirs` from every window tab (including
-/// unavailable servers whose parked half was removed in `refit`), active route, opening hold,
-/// and sibling windows' shown sessions.
+/// Server-qualified kept session IDs collected across active, parked, and sibling-window holds.
+pub(super) type ScopedKept = HashMap<ServerKey, HashSet<String>>;
+
+/// Seeds `keep_servers`, `kept_ids`, `kept_scoped`, and `live_flag_dirs` from every window tab
+/// (including unavailable servers whose parked half was removed in `refit`), active route, opening
+/// hold, and sibling windows' shown sessions.
 pub(super) fn seed_window_kept(
     s: &App,
     win_id: &str,
     keep_servers: &mut Vec<ServerKey>,
     kept_ids: &mut HashSet<String>,
+    kept_scoped: &mut ScopedKept,
     live_flag_dirs: &mut Vec<(ServerKey, String)>,
 ) {
     let mut add_srv = |srv: &ServerKey| {
@@ -24,10 +28,19 @@ pub(super) fn seed_window_kept(
             keep_servers.push(srv.clone());
         }
     };
+    let mut add_kept = |srv: &ServerKey, id: &str| {
+        if !kept_ids.contains(id) {
+            kept_ids.insert(id.to_owned());
+        }
+        let set = kept_scoped.entry(srv.clone()).or_default();
+        if !set.contains(id) {
+            set.insert(id.to_owned());
+        }
+    };
     for tab in Tracked::untracked(&s.tabs) {
         add_srv(&tab.server);
         if !tab.is_draft() {
-            kept_ids.insert(tab.id.clone());
+            add_kept(&tab.server, &tab.id);
         }
         if !tab.directory.is_empty()
             && !live_flag_dirs.iter().any(|(srv, dir)| *srv == tab.server && *dir == tab.directory)
@@ -37,16 +50,18 @@ pub(super) fn seed_window_kept(
     }
     if let Route::Session { server, id } = Tracked::untracked(&s.route) {
         add_srv(server);
-        kept_ids.insert(id.clone());
+        add_kept(server, id);
     }
     if let Some(o) = Tracked::untracked(&s.opening) {
-        kept_ids.insert(o.id.clone());
+        add_kept(s.checkout.active_untracked(), &o.id);
         if let Route::Session { server, id } = &o.from {
             add_srv(server);
-            kept_ids.insert(id.clone());
+            add_kept(server, id);
         }
     }
-    kept_ids.extend(windows::other_windows_all_shown(win_id));
+    for (srv, id) in windows::other_windows_all_shown_scoped(win_id) {
+        add_kept(&srv, &id);
+    }
 }
 
 /// Seeds normalized review `dir_key` entries for every open tab directory across active and
@@ -132,7 +147,7 @@ pub(super) fn collect_server_ancestor_holds(
         Tracked::untracked(&s.unsent),
     );
     for sid in Tracked::untracked(&s.transcripts).keys() {
-        if starts.has(sid) || stops.has(sid) || unsent.has_unresolved_for_session(sid) {
+        if starts.has_for(active_server, sid) || stops.has(sid) || unsent.has_unresolved_for_session(sid) {
             chain(sid);
         }
     }
@@ -146,7 +161,7 @@ fn window_keeps_on_server(s: &App, server: &ServerKey, sid: &str) -> bool {
         || Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
             o.id == sid || matches!(&o.from, Route::Session { server: srv, id } if same(srv) && id == sid)
         })
-        || Tracked::untracked(&s.queue.starts).has(sid)
+        || Tracked::untracked(&s.queue.starts).has_for(server, sid)
 }
 
 fn has_active_inbox_work(s: &App, server: &ServerKey, sid: &str) -> bool {
@@ -327,7 +342,7 @@ pub(super) fn prune_server_inboxes(
 
 /// Retains session-scoped side tables on `Maintenance`, `FullRest`, or after transcript eviction,
 /// preserving every session in `kept_ids` and the active panel root.
-pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>) {
+pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>, kept_scoped: &ScopedKept) {
     let active_srv = crate::servers::runtime::active(s).clone();
     let win_id = Tracked::untracked(&s.window).id.clone();
     let other_unreported = windows::any_other_window_unreported(&win_id);
@@ -349,16 +364,26 @@ pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>) {
     {
         let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).retain_sessions(|id| kept_ids.contains(id));
     }
-    if s.kernel
-        .slots
-        .try_untracked(&crate::line_comments::LINE_COMMENTS)
-        .is_some_and(|lc| lc.has_prunable_sessions(|id| kept_ids.contains(id)))
     {
-        let _ = s
-            .kernel
+        let starts = Tracked::untracked(&s.queue.starts);
+        let keep_lc = |srv: &ServerKey, sid: &str| {
+            starts.has_for(srv, sid)
+                || kept_scoped.get(srv).is_some_and(|m| m.contains(sid))
+                || kept_scoped
+                    .iter()
+                    .any(|(k, m)| k != srv && crate::servers::runtime::same_peer_key(k, srv) && m.contains(sid))
+        };
+        if s.kernel
             .slots
-            .get_mut(&crate::line_comments::LINE_COMMENTS)
-            .retain_sessions(|id| kept_ids.contains(id));
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_sessions(&keep_lc))
+        {
+            let _ = s
+                .kernel
+                .slots
+                .get_mut(&crate::line_comments::LINE_COMMENTS)
+                .retain_sessions(&keep_lc);
+        }
     }
     let now_ms = *s.now_ms;
     if s.kernel

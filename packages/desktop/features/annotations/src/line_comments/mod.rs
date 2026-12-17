@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kit::model::CommentOrigin;
+use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::Menu;
 use rune::machine::{Attempt, Seq};
 use rune::{El, TextEdit, Tx, Waker};
@@ -30,8 +31,9 @@ use rune_kit::diff::Side;
 use serde_json::Value;
 
 pub use cards::{
-    add_comment_with_id, clear_line_comments, focused_comment_id, open_line_comment_card,
-    remove_line_comment, remove_line_comment_card, set_focused_comment, update_comment_by_id,
+    add_comment_with_id, clear_line_comments, focused_comment_id, focused_comment_id_matching,
+    open_line_comment_card, remove_line_comment, remove_line_comment_card, set_focused_comment,
+    update_comment_by_id,
 };
 pub use editor::{
     line_comment, line_comment_config, line_comment_field, modifiers, poll, restore_discarded_comment,
@@ -62,19 +64,31 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
     /// Line-comments state (tracked write — callers only invoke when mutating).
     fn line_comments_mut(&mut self) -> &mut LineComments;
 
-    /// Active server key for stamping newly constructed [`Spot`] values (empty when unscoped).
-    fn comment_server(&self) -> String {
-        String::new()
+    /// Active server key currently checked out by the host.
+    fn active_server(&self) -> ServerKey {
+        ServerKey::sidecar()
     }
 
-    /// Whether two serialized comment server keys refer to the same server peer.
-    fn same_comment_server(&self, a: &str, b: &str) -> bool {
+    /// Whether two server keys refer to the same live server peer.
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
         a == b
     }
 
-    /// Whether `spot` belongs to the currently active server (unscoped spots match).
+    /// Returns the canonical storage key for `key` (e.g. mapping `wasm32` sidecar aliases).
+    fn normalize_peer_key(&self, key: &ServerKey) -> ServerKey {
+        key.clone()
+    }
+
+    /// Resolves the owning server for a legacy unscoped `comments:<session_id>` row, or `None`
+    /// when ownership is unknown or ambiguous across distinct non-aliased server tabs or windows.
+    fn legacy_comment_server(&self, session: &str) -> Option<ServerKey> {
+        let _ = session;
+        None
+    }
+
+    /// Whether `spot` belongs to the currently active server.
     fn spot_on_active_server(&self, spot: &Spot) -> bool {
-        spot.server.is_empty() || self.same_comment_server(&spot.server, &self.comment_server())
+        self.same_peer_key(&spot.server, &self.active_server())
     }
 
     /// Whether the shared viewer for `spot` currently holds a selection on a different file, so
@@ -101,9 +115,9 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
         None
     }
 
-    /// Which comment surface of session `sid` is currently displaying `path`, if any.
-    fn showing_surface(&self, sid: &str, path: &str) -> Option<Surface> {
-        let _ = (sid, path);
+    /// Which comment surface of `(server, sid)` is currently displaying `path`, if any.
+    fn showing_surface(&self, server: &ServerKey, sid: &str, path: &str) -> Option<Surface> {
+        let _ = (server, sid, path);
         None
     }
 
@@ -113,9 +127,9 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
     }
 
     /// Opens the surface (`CommentOrigin::Review` -> Changes preview, otherwise Files tab) for
-    /// `path` in session `sid` when a composer file-comment card is clicked.
-    fn open_comment_source(&mut self, sid: &str, path: &str, origin: Option<CommentOrigin>, tx: &mut Tx) {
-        let _ = (sid, path, origin, tx);
+    /// `path` in `(server, sid)` when a composer file-comment card is clicked.
+    fn open_comment_source(&mut self, server: &ServerKey, sid: &str, path: &str, origin: Option<CommentOrigin>, tx: &mut Tx) {
+        let _ = (server, sid, path, origin, tx);
     }
 
     /// Offers an undo toast when a comment box closes with non-trivial typed words (`Discarded`).
@@ -191,7 +205,7 @@ impl Surface {
 /// Where a comment box stands: a session's file in a view.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spot {
-    pub server: String,
+    pub server: ServerKey,
     pub session: String,
     pub surface: Surface,
     pub path: String,
@@ -231,7 +245,8 @@ impl SessionComments {
 #[derive(Default)]
 pub struct LineComments {
     pub selection: selection::State,
-    pub sessions: HashMap<String, SessionComments>,
+    /// Server-scoped comment state so identical session IDs never collide across servers.
+    pub by_server: HashMap<ServerKey, HashMap<String, SessionComments>>,
     next: u64,
     focus_seq: Seq,
     field_seq: Seq,
@@ -240,8 +255,9 @@ pub struct LineComments {
     mention_for: Option<Spot>,
     /// Takes an edit that lands after its editor closed.
     pub(crate) spare: TextEdit,
-    /// The composer card the user opened last (`activeContextID`), lit until clicked again.
-    pub active_card: Option<u64>,
+    /// The composer card the user opened last (`activeContextID`) and its owning server, lit until
+    /// clicked again.
+    pub active_card: Option<(ServerKey, u64)>,
     /// A box opened or closed at this spot under a pointer that hasn't moved since: the gutter's
     /// `+` hides until it does (`LineNotes::plus_quiet`).
     pub plus_quiet: Option<Spot>,
@@ -256,7 +272,8 @@ impl LineComments {
         use std::mem::size_of;
         let spot_b = |s: &Spot| {
             s.server
-                .capacity()
+                .as_str()
+                .len()
                 .saturating_add(s.session.capacity())
                 .saturating_add(s.path.capacity())
         };
@@ -278,11 +295,12 @@ impl LineComments {
                 .saturating_add(mention_b(&d.field.mention))
         };
         let mut total = self
-            .sessions
+            .by_server
             .capacity()
-            .saturating_mul(size_of::<(String, SessionComments)>() + 1)
+            .saturating_mul(size_of::<(ServerKey, HashMap<String, SessionComments>)>() + 1)
             .saturating_add(self.spare.text.capacity())
             .saturating_add(self.mention_for.as_ref().map_or(0, spot_b))
+            .saturating_add(self.active_card.as_ref().map_or(0, |(srv, _)| srv.as_str().len()))
             .saturating_add(self.plus_quiet.as_ref().map_or(0, spot_b))
             .saturating_add(self.saved.estimated_bytes());
         match &self.selection {
@@ -293,7 +311,11 @@ impl LineComments {
             }
             selection::State::Idle | selection::State::Pressing => {}
         }
-        for (sid, sess) in &self.sessions {
+        for (srv, sessions) in &self.by_server {
+            total = total
+                .saturating_add(srv.as_str().len())
+                .saturating_add(sessions.capacity().saturating_mul(size_of::<(String, SessionComments)>() + 1));
+            for (sid, sess) in sessions {
             total = total
                 .saturating_add(sid.capacity())
                 .saturating_add(sess.list.capacity().saturating_mul(size_of::<LineComment>()))
@@ -346,6 +368,7 @@ impl LineComments {
                     }
                 }
             }
+            }
         }
         total
     }
@@ -355,77 +378,97 @@ impl LineComments {
         self.mention_fetch.set_waker(waker);
     }
 
-    pub fn session(&self, sid: &str) -> Option<&SessionComments> {
-        self.sessions.get(sid)
+    /// Looks up `(server, sid)` with an O(1) exact probe, falling back to an alias scan via `same_peer`.
+    pub fn session_matching(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<&SessionComments> {
+        self.by_server.get(server).and_then(|m| m.get(sid)).or_else(|| {
+            self.by_server.iter().filter(|(k, _)| *k != server && same_peer(k, server)).find_map(|(_, m)| m.get(sid))
+        })
     }
 
-    /// Whether any inline line-comment editor in session `sid` currently holds text focus.
-    pub fn any_draft_focused(&self, sid: &str) -> bool {
-        self.sessions.get(sid).is_some_and(|s| {
+    pub fn session(&self, server: &ServerKey, sid: &str) -> Option<&SessionComments> {
+        self.session_matching(server, sid, |a, b| a == b)
+    }
+
+    /// Mutable lookup for `(server, sid)`, matching equivalent peer keys via `same_peer`.
+    pub fn session_mut_matching(&mut self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<&mut SessionComments> {
+        let key = self.find_session_bucket(server, sid, same_peer)?;
+        self.by_server.get_mut(&key)?.get_mut(sid)
+    }
+
+    pub(crate) fn find_session_bucket(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<ServerKey> {
+        if self.by_server.get(server).is_some_and(|m| m.contains_key(sid)) {
+            return Some(server.clone());
+        }
+        self.by_server.iter().find(|(k, m)| *k != server && same_peer(k, server) && m.contains_key(sid)).map(|(k, _)| k.clone())
+    }
+
+    /// Reuses an existing exact or aliased bucket key matching `server`, else returns `normalize(server)`.
+    pub fn resolve_server_key(
+        &self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool, normalize: impl FnOnce(&ServerKey) -> ServerKey,
+    ) -> ServerKey {
+        if let Some((k, _)) = self.by_server.get_key_value(server) { return k.clone(); }
+        if let Some(k) = self.by_server.keys().find(|k| same_peer(k, server)) { return k.clone(); }
+        normalize(server)
+    }
+
+    /// Whether any inline line-comment editor in `(server, sid)` currently holds text focus.
+    pub fn any_draft_focused(&self, server: &ServerKey, sid: &str) -> bool { self.any_draft_focused_matching(server, sid, |a, b| a == b) }
+
+    pub fn any_draft_focused_matching(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.session_matching(server, sid, same_peer).is_some_and(|s| {
             s.modes.values().flat_map(|m| m.values()).any(|mode| mode.draft().is_some_and(|d| d.text.focused))
         })
     }
 
-    /// What session `sid`'s comments and every view's boxes show, for a view whose rows are
-    /// built ahead of their layout (the narrow Changes list).
-    pub fn version(&self, sid: &str) -> u64 {
+    /// What `(server, sid)`'s comments and every view's boxes show, for the narrow Changes list.
+    pub fn version(&self, server: &ServerKey, sid: &str) -> u64 { self.version_matching(server, sid, |a, b| a == b) }
+
+    pub fn version_matching(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
-        if let Some(s) = self.sessions.get(sid) {
-            for c in &s.list {
-                (&c.id, &c.file, c.selection, &c.comment).hash(&mut h);
-            }
+        if let Some(s) = self.session_matching(server, sid, same_peer) {
+            for c in &s.list { (&c.id, &c.file, c.selection, &c.comment).hash(&mut h); }
             let mut modes: Vec<_> = s.modes.iter().flat_map(|(surface, m)| m.iter().map(move |(p, mode)| (*surface as u8, p, mode))).collect();
             // `(surface, path)` pairs are unique (outer key, inner key), so the unstable sort is deterministic.
             modes.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-            for (surface, path, mode) in modes {
-                (surface, path).hash(&mut h);
-                host::hash_mode(mode, &mut h);
-            }
+            for (surface, path, mode) in modes { (surface, path).hash(&mut h); host::hash_mode(mode, &mut h); }
         }
         h.finish()
     }
 
-    /// Whether `plus_quiet` currently hides `+` buttons for `(sid, surface)`.
-    pub fn plus_quiet_for(&self, sid: &str, surface: Surface) -> bool {
-        self.plus_quiet.as_ref().is_some_and(|q| q.session == sid && q.surface == surface)
+    /// Whether `plus_quiet` currently hides `+` buttons for `(server, sid, surface)`.
+    pub fn plus_quiet_for(&self, server: &ServerKey, sid: &str, surface: Surface) -> bool { self.plus_quiet_for_matching(server, sid, surface, |a, b| a == b) }
+
+    pub fn plus_quiet_for_matching(&self, server: &ServerKey, sid: &str, surface: Surface, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.plus_quiet.as_ref().is_some_and(|q| q.session == sid && q.surface == surface && same_peer(&q.server, server))
     }
 
-    /// Whether `plus_quiet` currently hides `+` buttons for `(sid, surface, path)`.
-    pub fn plus_quiet_on(&self, sid: &str, surface: Surface, path: &str) -> bool {
-        self.plus_quiet
-            .as_ref()
-            .is_some_and(|q| q.session == sid && q.surface == surface && q.path == path)
+    /// Whether `plus_quiet` currently hides `+` buttons for `(server, sid, surface, path)`.
+    pub fn plus_quiet_on(&self, server: &ServerKey, sid: &str, surface: Surface, path: &str) -> bool { self.plus_quiet_on_matching(server, sid, surface, path, |a, b| a == b) }
+
+    pub fn plus_quiet_on_matching(&self, server: &ServerKey, sid: &str, surface: Surface, path: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.plus_quiet.as_ref().is_some_and(|q| q.session == sid && q.surface == surface && q.path == path && same_peer(&q.server, server))
     }
 
-    /// What session `sid`'s comments and `surface`'s inline boxes show, for multi-file memoized
-    /// surfaces (`Dep::DiffView`, `Dep::NarrowReview`).
-    pub fn surface_version(&self, sid: &str, surface: Surface) -> u64 {
+    /// What `(server, sid)`'s comments and `surface`'s inline boxes show (`Dep::DiffView`, `Dep::NarrowReview`).
+    pub fn surface_version(&self, server: &ServerKey, sid: &str, surface: Surface) -> u64 { self.surface_version_matching(server, sid, surface, |a, b| a == b) }
+
+    pub fn surface_version_matching(&self, server: &ServerKey, sid: &str, surface: Surface, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
-        self.plus_quiet_for(sid, surface).hash(&mut h);
-        if let Some(s) = self.sessions.get(sid) {
+        self.plus_quiet_for_matching(server, sid, surface, &same_peer).hash(&mut h);
+        if let Some(s) = self.session_matching(server, sid, same_peer) {
             s.list.len().hash(&mut h);
-            for c in &s.list {
-                (&c.id, &c.file, c.selection, &c.comment).hash(&mut h);
-            }
+            for c in &s.list { (&c.id, &c.file, c.selection, &c.comment).hash(&mut h); }
             if let Some(m) = s.modes.get(&surface) {
                 m.len().hash(&mut h);
                 match m.len() {
                     0 => {}
-                    1 => {
-                        if let Some((path, mode)) = m.iter().next() {
-                            path.hash(&mut h);
-                            host::hash_mode(mode, &mut h);
-                        }
-                    }
+                    1 => if let Some((path, mode)) = m.iter().next() { path.hash(&mut h); host::hash_mode(mode, &mut h); },
                     _ => {
                         let mut modes: Vec<_> = m.iter().collect();
                         modes.sort_unstable_by(|a, b| a.0.cmp(b.0));
-                        for (path, mode) in modes {
-                            path.hash(&mut h);
-                            host::hash_mode(mode, &mut h);
-                        }
+                        for (path, mode) in modes { path.hash(&mut h); host::hash_mode(mode, &mut h); }
                     }
                 }
             }
@@ -433,133 +476,225 @@ impl LineComments {
         h.finish()
     }
 
-    /// What session `sid`'s comments and inline box on `path` in `surface` show, for single-file
-    /// memoized views (`Dep::FilesDoc`, narrow `Dep::Files`).
-    pub fn file_version(&self, sid: &str, surface: Surface, path: &str) -> u64 {
+    /// What `(server, sid)`'s comments and inline box on `path` in `surface` show (`Dep::FilesDoc`, narrow `Dep::Files`).
+    pub fn file_version(&self, server: &ServerKey, sid: &str, surface: Surface, path: &str) -> u64 { self.file_version_matching(server, sid, surface, path, |a, b| a == b) }
+
+    pub fn file_version_matching(&self, server: &ServerKey, sid: &str, surface: Surface, path: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> u64 {
         use std::hash::{Hash, Hasher};
         static IDLE: Mode = Mode::Idle;
-        let quiet = self.plus_quiet_on(sid, surface, path);
-        let session = self.sessions.get(sid);
+        let quiet = self.plus_quiet_on_matching(server, sid, surface, path, &same_peer);
+        let session = self.session_matching(server, sid, same_peer);
         let mode = session.map_or(&IDLE, |s| s.mode(surface, path));
         if !quiet && matches!(mode, Mode::Idle) && session.is_none_or(|s| s.on_file(path).next().is_none()) {
             return 0;
         }
         let mut h = std::hash::DefaultHasher::new();
         quiet.hash(&mut h);
-        if let Some(s) = session {
-            for c in s.on_file(path) {
-                (&c.id, c.selection, &c.comment).hash(&mut h);
-            }
-        }
+        if let Some(s) = session { for c in s.on_file(path) { (&c.id, c.selection, &c.comment).hash(&mut h); } }
         host::hash_mode(mode, &mut h);
         h.finish()
     }
 
-    pub fn mode(&self, spot: &Spot) -> &Mode {
+    pub fn mode(&self, spot: &Spot) -> &Mode { self.mode_matching(spot, |a, b| a == b) }
+
+    pub fn mode_matching(&self, spot: &Spot, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &Mode {
         static IDLE: Mode = Mode::Idle;
-        self.sessions.get(&spot.session).map_or(&IDLE, |s| s.mode(spot.surface, &spot.path))
+        self.session_matching(&spot.server, &spot.session, same_peer).map_or(&IDLE, |s| s.mode(spot.surface, &spot.path))
     }
 
     fn mode_mut(&mut self, spot: &Spot) -> Option<&mut Mode> {
-        self.sessions.get_mut(&spot.session)?.modes.get_mut(&spot.surface)?.get_mut(&spot.path)
+        self.by_server.get_mut(&spot.server)?.get_mut(&spot.session)?.modes.get_mut(&spot.surface)?.get_mut(&spot.path)
     }
 
     /// The editor open at `spot`.
-    pub fn draft_mut(&mut self, spot: &Spot) -> Option<&mut machine::Draft> {
-        self.mode_mut(spot).and_then(Mode::draft_mut)
-    }
+    pub fn draft_mut(&mut self, spot: &Spot) -> Option<&mut machine::Draft> { self.mode_mut(spot).and_then(Mode::draft_mut) }
 
     /// The text field of the editor open at `spot`, or the spare one.
     pub fn draft_text_mut(&mut self, spot: &Spot) -> &mut TextEdit {
-        self.sessions
-            .get_mut(&spot.session)
+        self.by_server
+            .get_mut(&spot.server)
+            .and_then(|m| m.get_mut(&spot.session))
             .and_then(|s| s.modes.get_mut(&spot.surface))
             .and_then(|m| m.get_mut(&spot.path))
             .and_then(Mode::draft_mut)
             .map_or(&mut self.spare, |d| &mut d.text)
     }
 
-    /// Whether `self` retains prunable per-session line-comment state for any session rejected by
-    /// `keep` (either an empty session entry or transient open/editing UI modes).
-    pub fn has_prunable_sessions(&self, keep: impl Fn(&str) -> bool) -> bool {
-        self.sessions
-            .iter()
-            .any(|(id, sc)| !keep(id) && (sc.list.is_empty() || !sc.modes.is_empty()))
-            || self.plus_quiet.as_ref().is_some_and(|q| !keep(&q.session))
-            || self.mention_for.as_ref().is_some_and(|m| !keep(&m.session))
+    /// Whether `self` retains prunable state for `(server, sid)` (empty bucket/entry or transient modes).
+    pub fn has_prunable_session(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.by_server.iter().any(|(srv, sessions)| {
+            same_peer(srv, server)
+                && (sessions.is_empty() || sessions.get(sid).is_some_and(|sc| sc.list.is_empty() || !sc.modes.is_empty()))
+        }) || self.plus_quiet.as_ref().is_some_and(|q| q.session == sid && same_peer(&q.server, server))
+            || self.mention_for.as_ref().is_some_and(|m| m.session == sid && same_peer(&m.server, server))
     }
 
-    /// Releases transient UI modes (and removes empty entries) for closed session `sid`, keeping
+    /// Whether `self` retains prunable per-session line-comment state for any pair rejected by `keep`.
+    pub fn has_prunable_sessions(&self, keep: impl Fn(&ServerKey, &str) -> bool) -> bool {
+        self.by_server.iter().any(|(srv, sessions)| {
+            sessions.is_empty() || sessions.iter().any(|(id, sc)| !keep(srv, id) && (sc.list.is_empty() || !sc.modes.is_empty()))
+        }) || self.plus_quiet.as_ref().is_some_and(|q| !keep(&q.server, &q.session))
+            || self.mention_for.as_ref().is_some_and(|m| !keep(&m.server, &m.session))
+    }
+
+    /// Releases transient UI modes (and removes empty entries) for closed `(server, sid)`, keeping
     /// persisted `list` rows intact so reopening the session restores its saved comments.
-    pub fn forget_session(&mut self, sid: &str) -> bool {
+    pub fn forget_session(&mut self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
         let mut changed = false;
-        if let Some(sc) = self.sessions.get_mut(sid) {
-            if sc.list.is_empty() {
-                self.sessions.remove(sid);
-                changed = true;
-            } else if !sc.modes.is_empty() {
-                sc.modes.clear();
-                sc.modes.shrink_to_fit();
-                sc.focus = focus::Focus::default();
-                changed = true;
+        let focus_seq = &mut self.focus_seq;
+        self.by_server.retain(|srv, sessions| {
+            if !same_peer(srv, server) { return true; }
+            let mut inner = false;
+            if let Some(sc) = sessions.get_mut(sid) {
+                if sc.list.is_empty() {
+                    sessions.remove(sid);
+                    inner = true;
+                } else if !sc.modes.is_empty() {
+                    sc.modes.clear();
+                    sc.modes.shrink_to_fit();
+                    drop(focus::step(focus_seq, &mut sc.focus, focus::Event::Reset));
+                    inner = true;
+                }
             }
-        }
-        if self.plus_quiet.as_ref().is_some_and(|q| q.session == sid) {
-            self.plus_quiet = None;
-            changed = true;
-        }
-        if self.mention_for.as_ref().is_some_and(|m| m.session == sid) {
-            self.mention_for = None;
-            changed = true;
-        }
-        if changed {
-            self.shrink_sessions();
-        }
-        changed
-    }
-
-    /// Prunes closed sessions' transient modes and empty entries across `self.sessions`.
-    pub fn retain_sessions(&mut self, keep: impl Fn(&str) -> bool) -> bool {
-        let mut changed = false;
-        let prev = self.sessions.len();
-        self.sessions.retain(|id, sc| {
-            if keep(id) {
-                return true;
-            }
-            if sc.list.is_empty() {
-                return false;
-            }
-            if !sc.modes.is_empty() {
-                sc.modes.clear();
-                sc.modes.shrink_to_fit();
-                sc.focus = focus::Focus::default();
-                changed = true;
-            }
-            true
+            if inner { changed = true; shrink_map(sessions, 8); }
+            if sessions.is_empty() { changed = true; false } else { true }
         });
-        changed |= self.sessions.len() != prev;
-        if self.plus_quiet.as_ref().is_some_and(|q| !keep(&q.session)) {
+        if self.plus_quiet.as_ref().is_some_and(|q| q.session == sid && same_peer(&q.server, server)) {
             self.plus_quiet = None;
             changed = true;
         }
-        if self.mention_for.as_ref().is_some_and(|m| !keep(&m.session)) {
+        if self.mention_for.as_ref().is_some_and(|m| m.session == sid && same_peer(&m.server, server)) {
             self.mention_for = None;
+            self.mention_fetch.cancel();
             changed = true;
         }
-        if changed {
-            self.shrink_sessions();
-        }
+        if changed { shrink_map(&mut self.by_server, 4); }
         changed
     }
 
-    fn shrink_sessions(&mut self) {
-        if self.sessions.is_empty() {
-            self.sessions.shrink_to_fit();
-        } else if self.sessions.capacity() > self.sessions.len().max(8).saturating_mul(2) {
-            let len = self.sessions.len();
-            self.sessions.shrink_to(len);
+    /// Prunes closed sessions' transient modes and empty entries across `self.by_server`.
+    pub fn retain_sessions(&mut self, keep: impl Fn(&ServerKey, &str) -> bool) -> bool {
+        let mut changed = false;
+        let prev_servers = self.by_server.len();
+        let focus_seq = &mut self.focus_seq;
+        self.by_server.retain(|srv, sessions| {
+            let prev = sessions.len();
+            let mut inner = false;
+            sessions.retain(|id, sc| {
+                if keep(srv, id) { return true; }
+                if sc.list.is_empty() { return false; }
+                if !sc.modes.is_empty() {
+                    sc.modes.clear();
+                    sc.modes.shrink_to_fit();
+                    drop(focus::step(focus_seq, &mut sc.focus, focus::Event::Reset));
+                    inner = true;
+                }
+                true
+            });
+            if sessions.len() != prev || inner { changed = true; shrink_map(sessions, 8); }
+            !sessions.is_empty()
+        });
+        changed |= self.by_server.len() != prev_servers;
+        if self.plus_quiet.as_ref().is_some_and(|q| !keep(&q.server, &q.session)) {
+            self.plus_quiet = None;
+            changed = true;
+        }
+        if self.mention_for.as_ref().is_some_and(|m| !keep(&m.server, &m.session)) {
+            self.mention_for = None;
+            self.mention_fetch.cancel();
+            changed = true;
+        }
+        if changed { shrink_map(&mut self.by_server, 4); }
+        changed
+    }
+
+    pub fn has_server_mention(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.mention_for.as_ref().is_some_and(|m| same_peer(&m.server, server))
+    }
+
+    pub fn cancel_server_mention(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+        if self.mention_for.as_ref().is_some_and(|m| same_peer(&m.server, server)) {
+            self.mention_for = None;
+            self.mention_fetch.cancel();
         }
     }
+
+    /// Returns the active composer card key when owned by `server` (or an equivalent peer).
+    pub fn active_card_for(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<u64> {
+        self.active_card.as_ref().and_then(|(srv, key)| same_peer(srv, server).then_some(*key))
+    }
+
+    /// Whether an active composer card is currently lit for `server` (or an equivalent peer).
+    pub fn has_active_card_for(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.active_card_for(server, same_peer).is_some()
+    }
+
+    pub fn has_server_selection(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        matches!(&self.selection, selection::State::Settling { offer, .. } | selection::State::Shown(offer) if same_peer(&offer.spot.server, server))
+    }
+
+    /// Untracked pre-check whether permanently forgetting `server` needs to mutate `self`.
+    pub fn has_server_state(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool, record_forgotten: bool) -> bool {
+        self.by_server.keys().any(|k| same_peer(k, server))
+            || self.has_server_mention(server, &same_peer)
+            || self.has_active_card_for(server, &same_peer)
+            || self.plus_quiet.as_ref().is_some_and(|q| same_peer(&q.server, server))
+            || self.has_server_selection(server, &same_peer)
+            || self.saved.has_legacy_for_server(server, &same_peer)
+            || (record_forgotten && self.saved.needs_forget_filter(server, &same_peer))
+    }
+
+    /// Drops all buckets matching `server` on permanent removal, queueing removed non-empty/dirty
+    /// rows for deletion and guarding against an in-flight boot read when `record_forgotten`.
+    pub fn forget_server(
+        &mut self,
+        server: &ServerKey,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+        normalize: impl Fn(&ServerKey) -> ServerKey,
+        record_forgotten: bool,
+    ) {
+        let mut removed_dirty = Vec::new();
+        let mut changed = false;
+        let saved = &self.saved;
+        self.by_server.retain(|k, sessions| {
+            if !same_peer(k, server) { return true; }
+            changed = true;
+            for (sid, sc) in sessions.drain() {
+                if !sc.list.is_empty() || saved.is_dirty(k, &sid, &same_peer) {
+                    removed_dirty.push((k.clone(), sid));
+                }
+            }
+            false
+        });
+        for (k, sid) in removed_dirty {
+            let norm = normalize(&k);
+            self.saved.touch(&k, &sid);
+            if norm != k { self.saved.touch(&norm, &sid); }
+        }
+        self.saved.touch_legacy_for_server(server, &same_peer);
+        if record_forgotten { self.saved.record_forgotten(server, &same_peer); }
+        self.cancel_server_mention(server, &same_peer);
+        if self.has_active_card_for(server, &same_peer) { self.active_card = None; }
+        if self.plus_quiet.as_ref().is_some_and(|q| same_peer(&q.server, server)) { self.plus_quiet = None; }
+        if changed { shrink_map(&mut self.by_server, 4); }
+    }
+}
+
+fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, floor: usize) {
+    if map.is_empty() {
+        if map.capacity() > 0 { map.shrink_to_fit(); }
+    } else if map.capacity() > map.len().max(floor).saturating_mul(2) {
+        let len = map.len();
+        map.shrink_to(len);
+    }
+}
+
+pub(crate) fn resolve_bucket(host: &dyn LineCommentsHost, server: &ServerKey) -> ServerKey {
+    host.line_comments_untracked().resolve_server_key(server, |a, b| host.same_peer_key(a, b), |k| host.normalize_peer_key(k))
+}
+
+pub(crate) fn session_bucket(host: &dyn LineCommentsHost, server: &ServerKey, sid: &str) -> Option<ServerKey> {
+    host.line_comments_untracked().find_session_bucket(server, sid, |a, b| host.same_peer_key(a, b))
 }
 
 /// A comment box closed with words in it (Cancel, Escape), kept for as long as its undo toast.
@@ -570,6 +705,11 @@ pub struct Discarded {
     comment: String,
     /// The comment it was editing; none for a new one.
     edit: Option<String>,
+}
+
+impl Discarded {
+    /// The server owning the discarded comment editor's spot.
+    pub fn server(&self) -> &ServerKey { &self.spot.server }
 }
 
 /// Connects the window waker to the line-comment editor's `@` mention search.
