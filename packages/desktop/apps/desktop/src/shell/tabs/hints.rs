@@ -196,6 +196,7 @@ fn apply_effect(effect: Effect, tx: &mut Tx, redraw: impl FnOnce(&mut Tx)) -> bo
 pub(crate) fn shown(s: &App) -> bool {
     s.kernel.slots.get(&TAB_HINTS).phase.get().is_shown()
         && !s.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
+        && crate::keymap::Bind::TABS.into_iter().any(crate::keymap::Bind::has_default_chord)
 }
 
 /// A Mod-click picked a side tab: the numbers hide for the rest of this hold.

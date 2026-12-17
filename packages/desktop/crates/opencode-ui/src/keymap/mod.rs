@@ -242,15 +242,18 @@ fn table() -> Vec<Binding> {
         // `use-session-commands.tsx:636-653`.
         row(MessagePrev, "message.previous", key!("command.message.previous"), Session, on("mod+alt+[")),
         row(MessageNext, "message.next", key!("command.message.next"), Session, on("mod+alt+]")),
-        hidden(Tab1, "tab.1", key!("rune.command.tab.goTo"), Navigation, on("mod+1")),
-        hidden(Tab2, "tab.2", key!("rune.command.tab.goTo"), Navigation, on("mod+2")),
-        hidden(Tab3, "tab.3", key!("rune.command.tab.goTo"), Navigation, on("mod+3")),
-        hidden(Tab4, "tab.4", key!("rune.command.tab.goTo"), Navigation, on("mod+4")),
-        hidden(Tab5, "tab.5", key!("rune.command.tab.goTo"), Navigation, on("mod+5")),
-        hidden(Tab6, "tab.6", key!("rune.command.tab.goTo"), Navigation, on("mod+6")),
-        hidden(Tab7, "tab.7", key!("rune.command.tab.goTo"), Navigation, on("mod+7")),
-        hidden(Tab8, "tab.8", key!("rune.command.tab.goTo"), Navigation, on("mod+8")),
-        hidden(Tab9, "tab.9", key!("rune.command.tab.goTo"), Navigation, on("mod+9")),
+        // Listed in Settings › Shortcuts so users (especially on Web, where Cmd/Ctrl+1–9 switch
+        // browser tabs) can unbind or rebind them (opencode#71826). Scoped so Ctrl+1–9 stays in
+        // focused panes off macOS (`takes_from_pane`), matching `TabPrev`/`TabNext`.
+        scoped(Tab1, "tab.1", key!("rune.command.tab.goTo"), Navigation, on("mod+1")),
+        scoped(Tab2, "tab.2", key!("rune.command.tab.goTo"), Navigation, on("mod+2")),
+        scoped(Tab3, "tab.3", key!("rune.command.tab.goTo"), Navigation, on("mod+3")),
+        scoped(Tab4, "tab.4", key!("rune.command.tab.goTo"), Navigation, on("mod+4")),
+        scoped(Tab5, "tab.5", key!("rune.command.tab.goTo"), Navigation, on("mod+5")),
+        scoped(Tab6, "tab.6", key!("rune.command.tab.goTo"), Navigation, on("mod+6")),
+        scoped(Tab7, "tab.7", key!("rune.command.tab.goTo"), Navigation, on("mod+7")),
+        scoped(Tab8, "tab.8", key!("rune.command.tab.goTo"), Navigation, on("mod+8")),
+        scoped(Tab9, "tab.9", key!("rune.command.tab.goTo"), Navigation, on("mod+9")),
         row(GoBack, "common.goBack", key!("common.goBack"), General, on("mod+[")),
         row(GoForward, "common.goForward", key!("common.goForward"), General, on("mod+]")),
         // The timeline's search (`timeline/search-controller.ts:189-196`); its next and previous
@@ -416,6 +419,19 @@ impl Bind {
     /// The chords before Settings › Shortcuts changes them.
     pub fn default_keybind(self) -> &'static Keybind {
         &self.binding().keybind
+    }
+
+    /// Whether this binding still accepts its default chord on the current platform (false if
+    /// unbound or rebound away in Settings › Shortcuts).
+    pub fn has_default_chord(self) -> bool {
+        let platform = KeyPlatform::current();
+        let Some(default_chord) = self.default_keybind().chords_on(platform).first() else {
+            return false;
+        };
+        match overrides::get(self) {
+            None => true,
+            Some(over) => over.chords_on(platform).iter().any(|c| c.same_keys(default_chord, platform)),
+        }
     }
 
     /// Whether `ev` is one of this command's chords here; see `Keybind::matches`. While a key
