@@ -310,49 +310,62 @@ pub(super) fn prepare_open_side_body<'a>(
     let reg = resolve_side_region(host);
     let unlisted = crate::state::routed_unlisted(host);
     let bottom_w = (side.laid_w.get() - host.sidebar_shown_w() - 16.0).max(0.0);
-    let (panes, held, cs_key, csp_key, pose_target, reg_stamp) = match reg.as_deref() {
-        Some(r) => {
-            let panes = visible_side_panes(host, r);
-            let hs = closing_side_entry(host, r, SessionPane::Side);
-            let hsp = closing_side_entry(host, r, SessionPane::Split);
-            let csk = compact_side
-                .filter(|(sid, _)| sid == &r.session_id)
-                .map(|(_, k)| k);
-            let cspk = compact_split
-                .filter(|(sid, _)| sid == &r.session_id)
-                .map(|(_, k)| k);
-            let pt = crate::menus::designated_pose_pane(host, r, body_w, bottom_w, geom_known);
-            let st = super::super::pane::hash_side_region_stamp(
-                host,
-                p,
-                r,
-                panes,
-                hs,
-                hsp,
-                csk.as_deref(),
-                cspk.as_deref(),
-                unlisted,
-                pt,
-                body_w,
-            );
-            (panes, (hs, hsp), csk, cspk, pt, st)
-        }
-        None => (&[][..], (None, None), None, None, None, 0u64),
-    };
-    let active_follows_open = reg.as_deref().is_some_and(|r| {
-        let empty_tabs = SessionTabs::default();
-        let stored = side.sessions.get(&r.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
-        panes.iter().any(|&pane| {
-            let pane_held = if pane == SessionPane::Split { held.1 } else { held.0 };
-            let selected =
-                pane_held.or_else(|| r.pane_active(pane, stored).and_then(|k| r.entry(&k)));
-            selected.is_some_and(|e| e.plugin != "review" && e.plugin != "file")
-        })
-    });
+    let side_compact = compact_side.is_some();
+    let (panes, held, cs_key, csp_key, pose_target, active_follows_open, reg_stamp) =
+        match reg.as_deref() {
+            Some(r) => {
+                let panes = visible_side_panes(host, r);
+                let hs = closing_side_entry(host, r, SessionPane::Side);
+                let hsp = closing_side_entry(host, r, SessionPane::Split);
+                let csk = compact_side
+                    .filter(|(sid, _)| sid == &r.session_id)
+                    .map(|(_, k)| k);
+                let cspk = compact_split
+                    .filter(|(sid, _)| sid == &r.session_id)
+                    .map(|(_, k)| k);
+                let pt = crate::menus::designated_pose_pane(host, r, body_w, bottom_w, geom_known);
+                let empty_tabs = SessionTabs::default();
+                let stored =
+                    side.sessions.get(&r.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+                let follows = panes.iter().any(|&pane| {
+                    let pane_held = if pane == SessionPane::Split { hsp } else { hs };
+                    let selected = pane_held
+                        .or_else(|| r.pane_active(pane, stored).and_then(|k| r.entry(&k)));
+                    selected.is_some_and(|e| e.plugin != "review" && e.plugin != "file")
+                });
+                let st = super::super::pane::hash_side_region_stamp(
+                    host,
+                    p,
+                    r,
+                    panes,
+                    hs,
+                    hsp,
+                    csk.as_deref(),
+                    cspk.as_deref(),
+                    unlisted,
+                    follows,
+                    pt,
+                    body_w,
+                );
+                (panes, (hs, hsp), csk, cspk, pt, follows, st)
+            }
+            None => (&[][..], (None, None), None, None, None, false, 0u64),
+        };
     let pane_visible = if active_follows_open {
         prep.col_open || host.stage_active()
     } else {
         true
+    };
+    let body_in_strip = if active_follows_open || prep.col_open {
+        prep.in_strip
+    } else {
+        host.active_session_id().is_some_and(|sid| {
+            !host.settings_open()
+                && !host.narrow()
+                && !host.stage_active()
+                && host.session_has_header(sid)
+        }) && !side_compact
+            && crate::width::session_row_available(host, side.laid_w.get()) > 0.0
     };
     let bottom_corners = side_bottom_corners(panes, pose_target);
     let mut h = DefaultHasher::new();
@@ -367,7 +380,7 @@ pub(super) fn prepare_open_side_body<'a>(
         ),
         (
             pane_visible,
-            prep.in_strip,
+            body_in_strip,
             compact_bar,
             prep.resizing_w,
             prep.resizing_split,
@@ -386,7 +399,7 @@ pub(super) fn prepare_open_side_body<'a>(
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (
-            host.composer_focused_untracked(),
+            active_follows_open && host.composer_focused_untracked(),
             opencode_ui::style::a11y_active(),
         ),
     )

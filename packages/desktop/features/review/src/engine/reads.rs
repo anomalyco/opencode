@@ -194,13 +194,35 @@ pub fn refresh_on_open(host: &mut dyn ReviewHost, sid: &str) {
         })
     };
     if stale_inactive {
-        let review = host.review_mut();
-        review.clear_asked_for(sid);
-        if let Some(sr) = review.sessions.get_mut(sid) {
-            mark_session_stale(sr, None);
-        }
+        host.review_mut().invalidate_session(sid);
     }
     ensure_session(host, sid);
+}
+
+impl ReviewPane {
+    /// Whether `sid` holds a fresh cached read or in-flight request at the current `revision`
+    /// that should be invalidated when navigating back to `sid` from another route.
+    pub fn needs_route_invalidation(&self, sid: &str) -> bool {
+        let rev = self.revision;
+        self.asked
+            .as_ref()
+            .is_some_and(|(id, _, asked_rev, _)| id == sid && *asked_rev >= rev)
+            || self
+                .sessions
+                .get(sid)
+                .is_some_and(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev))
+    }
+
+    /// Marks `sid`'s cached read and matching in-flight request stale without bumping the shared
+    /// `revision` or affecting other sessions. Already-loaded diffs stay painted until the next
+    /// read lands.
+    pub fn invalidate_session(&mut self, sid: &str) {
+        let rev = self.revision;
+        self.clear_asked_for(sid);
+        if let Some(sr) = self.sessions.get_mut(sid) {
+            mark_session_stale(sr, Some(rev));
+        }
+    }
 }
 
 /// Ensures session `session_id`'s full diffs are loaded for its current mode and revision.

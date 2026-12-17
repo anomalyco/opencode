@@ -97,6 +97,7 @@ pub(super) fn hash_side_region_stamp(
     compact_side: Option<&str>,
     compact_split: Option<&str>,
     unlisted: bool,
+    track_focus: bool,
     pose_target: Option<(SessionPane, crate::menus::PosePaneTarget)>,
     body_w: f32,
 ) -> u64 {
@@ -123,7 +124,7 @@ pub(super) fn hash_side_region_stamp(
         let shown_new = shown_new_tab(host, &reg.session_id, pane, active_key);
         let live_new = live_new_tabs(host, &reg.session_id, pane, active_key);
         let entries = reg.pane_entries(pane);
-        let focused = side.focus.is_focused() && side.active_pane_focus == pane;
+        let focused = track_focus && side.focus.is_focused() && side.active_pane_focus == pane;
         (
             pane as u8,
             active_key,
