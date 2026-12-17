@@ -265,21 +265,20 @@ fn place_turn(host: &dyn RestoreHost, id: &str, messages: &[Message]) -> Option<
     host.timeline_row_message(id, &row).map(|at| turn_of(messages, at))
 }
 
-/// The sessions whose preview starts after their first message (`{ <session>: true }` for
-/// `sidecar`, `{ "<server>\n<session>": true }` for other servers), in the boot record: [`older_on`].
+/// Per-server flag (`{ "<server>\n<session>": bool }` for every server, including `sidecar`) for
+/// whether a session's preview starts after its first message, in the boot record: [`older_on`].
 const OLDER: &str = "rune.preview.older";
 
 /// Whether session `id` on `server` has messages before its preview's first, as the run that wrote
-/// the preview saw it. A profile from before this was kept says yes. Pre-upgrade rows used bare
-/// `id` for all servers, so remote servers fall back to bare `id` when their scoped key is missing
+/// the preview saw it. A profile from before this was kept says yes. Explicit scoped `false` rows
+/// are returned directly; pre-upgrade bare-`id` rows are read only when the scoped key is missing
 /// and no other distinct live server shares that exact `id`.
 pub(crate) fn older_on(host: &dyn RestoreHost, server: &ServerKey, id: &str) -> bool {
     let norm = host.normalize_peer_key(server);
     let key = previews::older_entry_key(&norm, id);
     host.storage_json(crate::GLOBAL, OLDER).is_none_or(|v| {
         if let Some(b) = v.get(key.as_str()).and_then(serde_json::Value::as_bool) { return b; }
-        !norm.is_sidecar()
-            && v.get(id).and_then(serde_json::Value::as_bool) == Some(true)
+        v.get(id).and_then(serde_json::Value::as_bool) == Some(true)
             && !host.tabs().iter().any(|t| !t.is_draft && t.id.as_str() == id && !host.same_peer_key(&t.server, &norm))
     })
 }
@@ -297,7 +296,7 @@ fn commit_preview(host: &mut dyn RestoreHost, ep: EncodedPreview) {
     let older_changed = match prev.map(|p| p.older) {
         // Re-add if another window or an earlier prune removed `(server, id)` from the global `OLDER` map.
         Some(KeptOlder::Persisted(kept)) if kept == older => {
-            older && !bytes_changed && host.storage_json(crate::GLOBAL, OLDER).is_none_or(|v| v[previews::older_entry_key(&server_key, &id).as_str()].as_bool() != Some(true))
+            !bytes_changed && host.storage_json(crate::GLOBAL, OLDER).is_none_or(|v| v[previews::older_entry_key(&server_key, &id).as_str()].as_bool() != Some(older))
         }
         _ => true,
     };

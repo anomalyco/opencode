@@ -21,10 +21,10 @@ fn preview_key(host: &dyn RestoreHost, server: &str, id: &str) -> PreviewKey {
     (normalize_server(host, server).as_str().to_owned(), id.to_owned())
 }
 
-/// Persisted `rune.preview.older` key: bare `id` for `sidecar` (preserving existing rows),
-/// and `<normalized_server>\n<id>` for every other server.
+/// Persisted `rune.preview.older` key: `<normalized_server>\n<id>` for every server (including
+/// `sidecar`) so new writes never emit bare-`id` rows that could collide with pre-upgrade rows.
 pub(super) fn older_entry_key(server: &ServerKey, id: &str) -> String {
-    if server.is_sidecar() { id.to_owned() } else { format!("{}\n{id}", server.as_str()) }
+    format!("{}\n{id}", server.as_str())
 }
 
 fn same_server_str(host: &dyn RestoreHost, a: &str, b: &ServerKey) -> bool {
@@ -49,8 +49,8 @@ pub(super) enum KeptOlder {
     Unknown,
     /// Matches the last value written to `rune.preview.older`.
     Persisted(bool),
-    /// Was `Persisted(true)` when pruned from `rune.preview.older` while closed; triggers
-    /// re-inserting `true` (without rewriting identical preview bytes) once the tab reopens.
+    /// Was `Persisted(_)` when pruned from `rune.preview.older` while closed; triggers
+    /// re-inserting the scoped flag (without rewriting identical preview bytes) once reopened.
     Pruned,
 }
 
@@ -273,7 +273,7 @@ impl Previews {
 
     pub(super) fn mark_closed_pruned(&self, keep_server: &ServerKey, keep_id: &str, tabs: &[(ServerKey, String)], same: &dyn Fn(&str, &ServerKey) -> bool) {
         for ((srv, id), entry) in &mut self.inner.borrow_mut().kept {
-            if entry.older == KeptOlder::Persisted(true) && !is_open_tab(srv, id, keep_server, keep_id, tabs, same) {
+            if matches!(entry.older, KeptOlder::Persisted(_)) && !is_open_tab(srv, id, keep_server, keep_id, tabs, same) {
                 entry.older = KeptOlder::Pruned;
             }
         }
@@ -303,7 +303,7 @@ impl Previews {
 }
 
 /// Prunes closed-tab `Previews` entries (above 64) and refreshes the global `older_key` map,
-/// preserving unambiguous pre-upgrade bare-`id` rows for remote tabs until written scoped.
+/// preserving unambiguous pre-upgrade bare-`id` rows until migrated to a scoped key.
 pub(super) fn prune_after_commit(
     host: &mut dyn RestoreHost,
     server: &str,
@@ -328,27 +328,23 @@ pub(super) fn prune_after_commit(
         host.storage_update_json(crate::GLOBAL, older_key, &mut |map| {
             let to_remove: Vec<String> = {
                 let keep_bare = |sid: &str| -> bool {
-                    let mut remote_owner: Option<&str> = None;
-                    let mut ambiguous = false;
+                    if sid == id { return false; }
+                    let mut owner: Option<&ServerKey> = None;
                     for (ts, ti) in &tabs {
                         if ti.as_str() != sid { continue; }
-                        if ts.is_sidecar() { return sid != id || !keep_server.is_sidecar() || older; }
-                        match remote_owner {
-                            None => remote_owner = Some(ts.as_str()),
-                            Some(prev) if prev != ts.as_str() => ambiguous = true,
+                        match owner {
+                            None => owner = Some(ts),
+                            Some(prev) if prev.as_str() != ts.as_str() => return false,
                             Some(_) => {}
                         }
                     }
-                    if ambiguous || (sid == id && !keep_server.is_sidecar()) { return false; }
-                    remote_owner.is_some_and(|srv| !map.contains_key(&format!("{srv}\n{sid}")))
+                    owner.is_some_and(|srv| !map.contains_key(&older_entry_key(srv, sid)))
                 };
                 map.keys()
                     .filter(|k| {
                         if let Some((srv, sid)) = k.split_once('\n') {
-                            if sid == id && srv == keep_srv { return !older; }
-                            !tabs.iter().any(|(ts, ti)| ti.as_str() == sid && ts.as_str() == srv)
-                        } else if k.as_str() == id && keep_server.is_sidecar() {
-                            !older
+                            !(sid == id && srv == keep_srv)
+                                && !tabs.iter().any(|(ts, ti)| ti.as_str() == sid && ts.as_str() == srv)
                         } else {
                             !keep_bare(k.as_str())
                         }
@@ -357,7 +353,7 @@ pub(super) fn prune_after_commit(
                     .collect()
             };
             for k in to_remove { map.remove(&k); }
-            if older { map.insert(entry_key.clone(), true.into()); }
+            map.insert(entry_key.clone(), older.into());
         });
     }
 }
