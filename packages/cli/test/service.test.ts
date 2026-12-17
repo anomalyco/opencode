@@ -319,11 +319,13 @@ test.skipIf(process.platform !== "win32")("port owner remedy names the OpenCode 
   expect(PortOwner.remedy("PID 20788 (opencode-cli.exe)")).toStartWith("It is likely an OpenCode process")
   expect(PortOwner.remedy("PID 20788 (bun.exe)")).toStartWith("If it is an OpenCode process")
   expect(PortOwner.remedy("PID 20788 (bun.exe)")).toContain("taskkill /PID 20788 /F")
+  expect(PortOwner.remedy("PID 20788")).toStartWith("If it is an OpenCode process")
+  expect(PortOwner.remedy("PID 20788")).toContain("taskkill /PID 20788 /F")
   expect(PortOwner.remedy(undefined)).toContain("opencode-cli.exe or bun.exe in Task Manager")
   expect(PortOwner.remedy("PID 4 (System)")).toBe(
     "Configure another port with `opencode service set port <port>` and start the service again.",
   )
-  for (const owner of [undefined, "PID 20788 (opencode-cli.exe)", "PID 20788 (bun.exe)"])
+  for (const owner of [undefined, "PID 20788", "PID 20788 (opencode-cli.exe)", "PID 20788 (bun.exe)"])
     expect(PortOwner.remedy(owner)).toContain("opencode service set port <port>")
 })
 
