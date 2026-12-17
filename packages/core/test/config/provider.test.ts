@@ -937,6 +937,50 @@ describe("ConfigProviderPlugin.Plugin", () => {
     }),
   )
 
+  it.effect("respells catalog variants when a provider-level package override moves its models", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("google")
+      const listed = Model.ID.make("gemini-listed")
+      const unlisted = Model.ID.make("gemini-unlisted")
+      const interactions = (id: string) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingLevel: id, thinkingSummaries: "auto" },
+      })
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.package = "@opencode/ai/providers/google/interactions"
+        })
+        for (const id of [listed, unlisted])
+          editor.models.update(providerID, id, (model) => {
+            model.variants = ["minimal", "low", "high", "xhigh"].map(interactions)
+          })
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              google: { package: "@opencode/ai/providers/google", models: { [listed]: { name: "Listed" } } },
+            },
+          }),
+        }),
+      ])
+
+      const gemini = (id: string) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: id } },
+      })
+      expect(required(yield* models.get(providerID, unlisted)).variants).toEqual(
+        ["minimal", "low", "high", "xhigh"].map(gemini),
+      )
+      expect(required(yield* models.get(providerID, listed)).variants).toEqual(
+        ["minimal", "low", "high", "xhigh"].map(gemini),
+      )
+    }),
+  )
+
   it.effect("keeps a moved catalog model without reasoning variants free of variants", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
