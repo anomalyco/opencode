@@ -182,4 +182,51 @@ describe("ClaudeContextCapsPlugin", () => {
       expect(SessionCompaction.calculateCeiling(capped, undefined)).toBe(367_200)
     }),
   )
+
+  it.effect("does not restore a model an earlier transform removed", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((catalog) => {
+        catalog.models.update(Provider.ID.make("openrouter"), Model.ID.make("anthropic/claude-sonnet-5"), (model) => {
+          model.family = Model.Family.make("claude-sonnet")
+          model.limit = { context: 1_000_000, input: 1_000_000, output: 64_000 }
+        })
+      })
+      const registry = yield* Model.Service
+      yield* registry.transform((models) => {
+        models.remove(Provider.ID.make("openrouter"), Model.ID.make("anthropic/claude-sonnet-5"))
+      })
+      const plugin = yield* Plugin.Service
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, "test"))
+
+      expect(
+        yield* registry.get(Provider.ID.make("openrouter"), Model.ID.make("anthropic/claude-sonnet-5")),
+      ).toBeUndefined()
+    }),
+  )
+})
+
+describe("OpenAIContextCapsPlugin removed models", () => {
+  it.effect("does not restore a model an earlier transform removed", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((catalog) => {
+        catalog.models.update(Provider.ID.make("openrouter"), Model.ID.make("openai/gpt-6.2-sol"), (model) => {
+          model.family = Model.Family.make("gpt-sol")
+          model.limit = full
+          model.cost = [base, { ...base, tier: { type: "context", size: 272_000 }, input: price(4) }]
+        })
+      })
+      const registry = yield* Model.Service
+      yield* registry.transform((models) => {
+        models.remove(Provider.ID.make("openrouter"), Model.ID.make("openai/gpt-6.2-sol"))
+      })
+      const plugin = yield* Plugin.Service
+      yield* OpenAIContextCapsPlugin.effect(yield* PluginHost.make(plugin, "test"))
+
+      expect(
+        yield* registry.get(Provider.ID.make("openrouter"), Model.ID.make("openai/gpt-6.2-sol")),
+      ).toBeUndefined()
+    }),
+  )
 })

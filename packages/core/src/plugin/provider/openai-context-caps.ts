@@ -33,7 +33,7 @@ export const OpenAIContextCapsPlugin = define({
     yield* ctx.model.transform((models) => {
       for (const item of models.provider.list()) {
         const openai = item.provider.id === Provider.ID.openai
-        for (const model of item.models.values()) {
+        for (const model of models.list(item.provider.id)) {
           const id = model.modelID ?? model.id
           // Codex also recommends 500k for newer Sol/Terra on direct API keys, past the 272k price increase.
           const codex = openai && (signedIn || /^gpt-\d+(?:\.\d+)?-(sol|terra)\b/.test(id))

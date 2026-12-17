@@ -15,7 +15,7 @@ export const ClaudeContextCapsPlugin = define({
   effect: Effect.fn(function* (ctx) {
     yield* ctx.model.transform((models) => {
       for (const item of models.provider.list())
-        for (const model of item.models.values()) {
+        for (const model of models.list(item.provider.id)) {
           if (!model.family?.startsWith("claude") || SessionCompaction.inputWindow(model.limit) <= context) continue
           models.update(item.provider.id, model.id, (draft) => {
             draft.limit = { ...draft.limit, context }
