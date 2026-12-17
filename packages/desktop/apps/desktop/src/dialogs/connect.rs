@@ -4,6 +4,7 @@ pub use opencode_feature_connect::*;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::Integration;
+use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use serde_json::Value;
 
@@ -105,7 +106,8 @@ impl ConnectHost for App {
         }
     }
 
-    fn server_key(&self) -> opencode_kit::servers::ServerKey { crate::servers::runtime::active(self).clone() }
+    fn server_key(&self) -> ServerKey { crate::servers::runtime::active(self).clone() }
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
 
     fn active_directory(&self) -> String {
         match &*self.route {
@@ -116,20 +118,21 @@ impl ConnectHost for App {
 
     fn agent_directory_ref(&self) -> Option<std::borrow::Cow<'_, str>> {
         use std::borrow::Cow;
+        use crate::servers::runtime::same_peer_key;
         if self.settings_open() { return None; }
         let active = crate::servers::runtime::active(self);
         match &*self.route {
-            crate::Route::Session { id, server } if server == active => self
+            crate::Route::Session { id, server } if same_peer_key(server, active) => self
                 .session(id)
                 .map(|s| s.directory.as_str())
                 .filter(|d| !d.is_empty())
                 .or_else(|| {
-                    self.tabs.iter().find(|t| !t.is_draft() && t.id == *id && t.server == *server)
+                    self.tabs.iter().find(|t| !t.is_draft() && t.id == *id && same_peer_key(&t.server, server))
                         .map(|t| t.directory.as_str()).filter(|d| !d.is_empty())
                 })
                 .map(Cow::Borrowed),
             crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
-                Some(t) if t.server == *active && !t.directory.is_empty() => Some(Cow::Borrowed(t.directory.as_str())),
+                Some(t) if same_peer_key(&t.server, active) && !t.directory.is_empty() => Some(Cow::Borrowed(t.directory.as_str())),
                 Some(_) => None,
                 None if active.is_sidecar() => {
                     let d = self.draft_dir();
@@ -287,15 +290,33 @@ impl ConnectHost for App {
     fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }
 
     fn spawn_job(&mut self, job: ConnectJob) {
+        let server = crate::servers::runtime::active(self).clone();
+        self.spawn_job_on(&server, job);
+    }
+
+    fn spawn_job_on(&mut self, server: &ServerKey, job: ConnectJob) {
+        let target = server.clone();
         match job {
-            ConnectJob::Server { delay, request } => self.job_after(delay, move |srv| {
-                let reply = execute_request(srv, request);
-                Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
-            }),
-            ConnectJob::Timer { delay, reply } => self.job_after(delay, move |_| {
-                Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
-            }),
-            ConnectJob::Defer { reply } => self.later(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply),
+            ConnectJob::Server { delay, request } => {
+                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                    s.job_after(delay, move |srv| {
+                        let reply = execute_request(srv, request);
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
+                });
+            }
+            ConnectJob::Timer { delay, reply } => {
+                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                    s.job_after(delay, move |_| {
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
+                });
+            }
+            ConnectJob::Defer { reply } => {
+                self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    crate::servers::runtime::with_server(s, &target, |s| apply_reply_on(s, &target, reply, tx));
+                }) as Apply);
+            }
         }
     }
 }
@@ -327,8 +348,17 @@ impl App {
 
     /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags)
     /// when `key`'s connection is removed or replaced in `servers::runtime::refit`.
-    pub(crate) fn forget_server_caches(&mut self, key: &opencode_kit::servers::ServerKey, old_base: &str) {
+    pub(crate) fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str) {
         self.kernel.slots.get_mut(&CATALOGS).invalidate(key, None);
+        if self
+            .kernel
+            .slots
+            .try_untracked(&CONNECT)
+            .and_then(Connect::dialog)
+            .is_some_and(|o| crate::servers::runtime::same_peer_key(&o.server, key))
+        {
+            close(self, &mut Tx::default());
+        }
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);
         let mcp = self.kernel.slots.get_mut(&crate::mcp::MCP);
