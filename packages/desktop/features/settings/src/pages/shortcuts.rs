@@ -110,7 +110,7 @@ pub enum Effect {
     Reset,
     Conflict { keys: String, titles: Vec<String> },
     /// Updates the shortcuts text filter (cleared when entering key-search capture, or seeded
-    /// with the recorded chord label if the user clicks a row to rebind it while searching).
+    /// with the recorded chord label when stopping key search or clicking a row to rebind it).
     SetFilter(String),
 }
 
@@ -144,6 +144,16 @@ impl Capture {
         }
     }
 
+    /// Seeds the text filter with the recorded chord label when exiting a non-empty key search.
+    fn search_seed(&self) -> Vec<Effect> {
+        match self {
+            Self::SearchRecord { strokes } if !strokes.is_empty() => {
+                vec![Effect::SetFilter(sequence::label(strokes))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// `transitionKeybindCapture`, extended with read-only `SearchRecord` transitions.
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
         match event {
@@ -160,30 +170,22 @@ impl Capture {
                     *self = Self::Idle;
                     Vec::new()
                 }
-                Self::SearchRecord { strokes } => {
-                    let seed = (!strokes.is_empty()).then(|| sequence::label(strokes));
-                    *self = Self::Recording { id, prefix: Vec::new() };
-                    seed.into_iter().map(Effect::SetFilter).collect()
-                }
                 _ => {
+                    let effects = self.search_seed();
                     *self = Self::Recording { id, prefix: Vec::new() };
-                    Vec::new()
+                    effects
                 }
             },
             Event::Extended { id, chord } => {
-                let seed = match self {
-                    Self::SearchRecord { strokes } if !strokes.is_empty() => {
-                        Some(sequence::label(strokes))
-                    }
-                    _ => None,
-                };
+                let effects = self.search_seed();
                 *self = Self::Recording { id, prefix: chord };
-                seed.into_iter().map(Effect::SetFilter).collect()
+                effects
             }
             Event::SearchToggled => match self {
                 Self::SearchRecord { .. } => {
+                    let effects = self.search_seed();
                     *self = Self::Idle;
-                    Vec::new()
+                    effects
                 }
                 _ => {
                     *self = Self::SearchRecord { strokes: Vec::new() };
@@ -196,7 +198,14 @@ impl Capture {
                 }
                 Vec::new()
             }
-            Event::Cancelled | Event::Escape => {
+            Event::Escape => {
+                let effects = self.search_seed();
+                if self.is_capturing() {
+                    *self = Self::Idle;
+                }
+                effects
+            }
+            Event::Cancelled => {
                 if self.is_capturing() {
                     *self = Self::Idle;
                 }
@@ -302,35 +311,6 @@ fn exit_search_record_to_text(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let pages = s.settings_pages_mut();
     pages.find.query.focused = false;
     pages.shortcuts.filter.focused = true;
-}
-
-fn clear_filter(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    tx.instant();
-    let filter = &mut s.settings_pages_mut().shortcuts.filter;
-    *filter = TextEdit::new("");
-    filter.focused = true;
-}
-
-fn filter_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    tx.instant();
-    if s.settings_pages().shortcuts.capture.is_capturing() {
-        dispatch(s, Event::Cancelled);
-    }
-}
-
-fn filter_escape(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != Key::Escape {
-        return false;
-    }
-    tx.instant();
-    let filter = &mut s.settings_pages_mut().shortcuts.filter;
-    if !filter.text.is_empty() {
-        *filter = TextEdit::new("");
-        filter.focused = true;
-    } else {
-        filter.focused = false;
-    }
-    true
 }
 
 fn unbind_shortcut(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {

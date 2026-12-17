@@ -3,18 +3,20 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::{Section, sequence};
 use opencode_ui::palette::Pal;
-use rune::{Chord, El, KeyPlatform, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Chord, El, KeyPlatform, TextEdit, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::cache::{Entry, cached_entries, section_index};
 use super::{
-    Capture, Event, LEADER_KEY_ID, RECORD_KEYS_BUTTON_KEY, chord_matches, clear_filter,
-    clear_search_record, exit_search_record_to_text, filter_changed, filter_escape,
-    reset_button_pressed, sequence_starts_with, start_capture, toggle_search_record,
-    unbind_shortcut,
+    Capture, Event, LEADER_KEY_ID, RECORD_KEYS_BUTTON_KEY, chord_matches, clear_search_record,
+    exit_search_record_to_text, reset_button_pressed, sequence_starts_with, start_capture,
+    toggle_search_record, unbind_shortcut,
 };
 use crate::host::SettingsHost;
-use crate::pages::{self, ghost_button, header_beside, tab_no_results};
+use crate::pages::{
+    self, filter_box, filter_clear_face, filter_field_with, ghost_button, header_beside,
+    tab_no_results,
+};
 
 const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 const DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(18.0).tracking(-0.04);
@@ -219,21 +221,6 @@ fn section_memo_meta<'a>(
 }
 
 #[inline(never)]
-fn search_clear_face(p: &Pal) -> El {
-    row()
-        .key("clear")
-        .role("button")
-        .label_static(t!("common.clear"))
-        .size(20.0, 20.0)
-        .center()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .focus_inset(p)
-        .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
-}
-
-#[inline(never)]
 fn record_keys_button_face(p: &Pal, active: bool) -> El {
     let caption = t!("rune.settings.shortcuts.recordKeys");
     let tooltip = if active {
@@ -299,69 +286,6 @@ fn search_record_display_face(p: &Pal, strokes: &[Chord]) -> El {
         .child(content)
 }
 
-#[inline(never)]
-fn search_input_face(p: &Pal, edit: &TextEdit) -> El {
-    let placeholder = t!("settings.shortcuts.search.placeholder");
-    opencode_ui::style::field(edit, pages::NAME_REGULAR)
-        .key("settings-shortcuts-search-input")
-        .single_line()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .color(p.text)
-        .placeholder(placeholder.to_owned(), p.faint)
-        .caret(p.text, p.selection)
-        .selection_style(p.field_selection)
-        .label_static(placeholder)
-}
-
-#[inline(never)]
-fn search_box_frame(
-    p: &Pal,
-    active_ring: bool,
-    lit_bg: bool,
-    middle: El,
-    clear: Option<El>,
-    record_btn: El,
-) -> El {
-    let mut box_el = row()
-        .key("settings-shortcuts-search")
-        .w_full()
-        .h(36.0)
-        .pr(6.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if active_ring || lit_bg {
-            p.layer2
-        } else {
-            p.search_bg
-        })
-        .hover(p.layer2)
-        .child(
-            el()
-                .pl(16.0)
-                .pr(2.0)
-                .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(if active_ring {
-                    p.icon
-                } else {
-                    p.icon_muted
-                })),
-        )
-        .child(middle)
-        .children(clear)
-        .child(record_btn);
-    if active_ring {
-        box_el = box_el.box_shadow(rune::Shadow {
-            spread: 1.0,
-            color: p.v2.border_focus,
-            inset: true,
-            ..rune::Shadow::default()
-        });
-    }
-    el().w_full().px(1.0).child(box_el)
-}
-
 fn search_field<H: SettingsHost + 'static>(p: &Pal, edit: &TextEdit, capture: &Capture) -> El {
     let record_btn = record_keys_button_face(p, capture.search_strokes().is_some())
         .on_press(|s: &mut H, tx: &mut Tx| toggle_search_record(s, tx));
@@ -369,19 +293,27 @@ fn search_field<H: SettingsHost + 'static>(p: &Pal, edit: &TextEdit, capture: &C
         let middle = search_record_display_face(p, strokes)
             .on_press(|s: &mut H, tx: &mut Tx| exit_search_record_to_text(s, tx));
         let clear = (!strokes.is_empty()).then(|| {
-            search_clear_face(p).on_press(|s: &mut H, tx: &mut Tx| clear_search_record(s, tx))
+            filter_clear_face(p, false)
+                .on_press(|s: &mut H, tx: &mut Tx| clear_search_record(s, tx))
         });
-        return search_box_frame(p, true, true, middle, clear, record_btn);
+        return filter_box(
+            p,
+            "settings-shortcuts-search",
+            true,
+            true,
+            middle,
+            clear,
+            Some(record_btn),
+        );
     }
-    let typed = !edit.text.is_empty();
-    let middle = search_input_face(p, edit)
-        .on_edit(|s: &mut H| &mut s.settings_pages_mut().shortcuts.filter)
-        .on_input_change(|s: &mut H, tx: &mut Tx| filter_changed(s, tx))
-        .on_input_key(|s: &mut H, ev, tx| filter_escape(s, ev, tx));
-    let clear = typed.then(|| {
-        search_clear_face(p).on_press(|s: &mut H, tx: &mut Tx| clear_filter(s, tx))
-    });
-    search_box_frame(p, edit.focused, typed, middle, clear, record_btn)
+    filter_field_with::<H>(
+        p,
+        "settings-shortcuts-search",
+        t!("settings.shortcuts.search.placeholder"),
+        edit,
+        |st| &mut st.shortcuts.filter,
+        Some(record_btn),
+    )
 }
 
 #[inline(never)]
