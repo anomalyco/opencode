@@ -433,7 +433,7 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
 fn session_tab_dir<'a>(s: &'a App, server: &ServerKey, id: &str) -> Option<&'a str> {
     s.tabs
         .iter()
-        .find(|t| !t.is_draft() && t.server == *server && t.id.as_str() == id)
+        .find(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, server) && t.id.as_str() == id)
         .map(|t| t.directory.as_str())
         .filter(|d| !d.is_empty())
 }
@@ -490,7 +490,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     }
     let raw_dir = match &*s.route {
         Route::Session { id, server: routed } => {
-            if *routed != server {
+            if !crate::servers::runtime::same_peer_key(routed, &server) {
                 finish(s, stamp, false);
                 return false;
             }
@@ -500,11 +500,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             }
         }
         Route::Draft(id) => {
-            if s.tab(id).is_some_and(|t| t.server != server) {
-                finish(s, stamp, false);
-                return false;
-            }
-            let d = s.draft_dir();
+            let d = match s.tabs.iter().find(|t| t.is_draft() && t.id == *id) {
+                Some(t) if !crate::servers::runtime::same_peer_key(&t.server, &server) => {
+                    finish(s, stamp, false);
+                    return false;
+                }
+                Some(t) => t.directory.as_str(),
+                None => s.draft_dir(),
+            };
             (!d.is_empty()).then(|| Some(d.to_owned()))
         }
         Route::Home | Route::Automations => None,

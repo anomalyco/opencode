@@ -163,9 +163,17 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     half.watchers.reap(keep_vm);
 }
 
-fn raw_workspace_dir(app: &App) -> String {
-    let dir = app.composer_directory();
-    if !dir.is_empty() { dir } else { app.draft_dir().to_owned() }
+pub(super) fn raw_workspace_dir(app: &App) -> String {
+    use crate::servers::runtime::{active, same_peer_key as same};
+    match &*app.route {
+        crate::Route::Session { server, id } if !app.live() || same(server, active(app)) => app.session_untracked(id)
+            .map(|s| s.directory.as_str()).filter(|d| !d.is_empty())
+            .or_else(|| app.tabs.iter().find(|t| !t.is_draft() && same(&t.server, server) && t.id == *id).map(|t| t.directory.as_str()))
+            .unwrap_or_default().to_owned(),
+        crate::Route::Draft(id) => app.tabs.iter().find(|t| t.is_draft() && t.id == *id)
+            .map_or_else(|| app.draft_dir().to_owned(), |t| if !app.live() || same(&t.server, active(app)) { t.directory.clone() } else { String::new() }),
+        crate::Route::Session { .. } | crate::Route::Home | crate::Route::Automations => String::new(),
+    }
 }
 
 /// Resolves the active workspace's verified local physical root, refusing remote servers

@@ -48,9 +48,17 @@ impl McpHost for App {
         let active = crate::servers::runtime::active(self);
         let on_active = |server: &ServerKey| !self.live() || crate::servers::runtime::same_peer_key(server, active);
         match &*self.route {
-            crate::Route::Session { server, id } if on_active(server) => {
-                self.session(id).map(|s| s.directory.clone()).unwrap_or_default()
-            }
+            crate::Route::Session { server, id } if on_active(server) => self
+                .session(id)
+                .map(|s| s.directory.clone())
+                .filter(|d| !d.is_empty())
+                .or_else(|| {
+                    self.tabs
+                        .iter()
+                        .find(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, server) && t.id == *id)
+                        .map(|t| t.directory.clone())
+                })
+                .unwrap_or_default(),
             crate::Route::Draft(id) => self
                 .tabs
                 .iter()
@@ -58,7 +66,15 @@ impl McpHost for App {
                 .map(|t| t.directory.clone())
                 .unwrap_or_default(),
             crate::Route::Session { .. } => String::new(),
-            _ => self.draft_dir().to_owned(),
+            crate::Route::Home | crate::Route::Automations => {
+                if !self.live() || crate::servers::runtime::is_local_sidecar(active) {
+                    self.draft_dir().to_owned()
+                } else {
+                    crate::projects::home::selected_directory(self)
+                        .or_else(|| crate::start_location::server_directory(self).map(str::to_owned))
+                        .unwrap_or_default()
+                }
+            }
         }
     }
 
