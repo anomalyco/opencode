@@ -1,8 +1,10 @@
 export * as Variant from "./variant.js"
 
 import { ConfigProvider } from "@opencode/schema/config/provider"
+import { AISDKNative } from "./aisdk-native.js"
 import { Model } from "./model.js"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 
 export type Support =
   | { readonly type: "effort"; readonly values?: readonly string[] }
@@ -27,7 +29,7 @@ type Overlay = Omit<Variants[number], "id">
 type Protocol = (model: Model.Info, support: Support, supports?: readonly Support[]) => Variants
 
 export function resolve(model: Model.Info, supports: readonly Support[] = [{ type: "effort" }]): Variants {
-  const protocol = model.package === undefined ? undefined : PROTOCOLS[model.package]
+  const protocol = model.package === undefined ? undefined : protocolFor(model.package)
   if (!protocol) return []
   const toggle = supports.some((support) => support.type === "toggle")
     ? protocol(model, { type: "toggle" }, supports)
@@ -52,6 +54,19 @@ const efforts = (values: readonly string[], spell: (effort: string) => Overlay):
   values.map((effort) => variant(effort, spell(effort)))
 
 const toggle = (off: Overlay, on: Overlay): Variants => [variant("none", off), variant("thinking", on)]
+
+// Providers disagree on how they spell two intents: switching thinking on or off, and setting an effort level. These
+// name the common spellings, so each protocol below reads as its own dialect instead of repeating a shape.
+const thinking = (type: "disabled" | "enabled" | "adaptive", extra: Record<string, unknown> = {}): Overlay => ({
+  settings: { thinking: { type, ...extra } },
+})
+const thinkingBudget = (tokens: number): Overlay => thinking("enabled", { budgetTokens: tokens })
+const thinkingBody = (type: "disabled" | "enabled"): Overlay => ({ body: { thinking: { type } } })
+const reasoningEffort = (effort: string): Overlay => ({ settings: { reasoningEffort: effort } })
+const reasoningEnabled = (enabled: boolean): Overlay => ({ settings: { reasoning: { enabled } } })
+const enableThinking = (enabled: boolean): Overlay => ({ settings: { enableThinking: enabled } })
+const chatTemplate = (kwargs: Record<string, unknown>): Overlay => ({ body: { chat_template_kwargs: kwargs } })
+const templateToggle = (key: string): Variants => toggle(chatTemplate({ [key]: false }), chatTemplate({ [key]: true }))
 
 function budgets(
   model: Model.Info,
@@ -86,33 +101,29 @@ function claudeInfo(model: Model.Info) {
 function manualThinking(model: Model.Info): Overlay | undefined {
   const tokens = Math.min(16_000, model.limit.output - 1)
   if (tokens < 1024) return
-  return { settings: { thinking: { type: "enabled", budgetTokens: tokens } } }
+  return thinkingBudget(tokens)
 }
 
 const openaiChat: Protocol = (_, support) => {
   if (support.type !== "effort") return []
-  return efforts(support.values ?? EFFORTS, (effort) => ({ settings: { reasoningEffort: effort } }))
+  return efforts(support.values ?? EFFORTS, reasoningEffort)
 }
 
 // Vertex MaaS models switch thinking through the chat template. DeepSeek names the flag `thinking`; the
 // others (GLM, Gemma) use `enable_thinking`.
 const vertexChat: Protocol = (model, support) => {
   if (support.type !== "toggle") return openaiChat(model, support)
-  const key = modelID(model).toLowerCase().includes("deepseek") ? "thinking" : "enable_thinking"
-  return toggle(
-    { body: { chat_template_kwargs: { [key]: false } } },
-    { body: { chat_template_kwargs: { [key]: true } } },
-  )
-}
-
-const openaiResponses: Protocol = (_, support) => {
-  if (support.type !== "effort") return []
-  return efforts(support.values ?? ["none", "minimal", ...EFFORTS, "xhigh"], responsesEffort)
+  return templateToggle(modelID(model).toLowerCase().includes("deepseek") ? "thinking" : "enable_thinking")
 }
 
 const responsesEffort = (effort: string): Overlay => ({
   settings: { reasoningEffort: effort, reasoningSummary: "auto", include: ENCRYPTED_REASONING },
 })
+
+const openaiResponses: Protocol = (_, support) => {
+  if (support.type !== "effort") return []
+  return efforts(support.values ?? ["none", "minimal", ...EFFORTS, "xhigh"], responsesEffort)
+}
 
 const openResponses: Protocol = (_, support) => {
   if (support.type !== "effort") return []
@@ -132,6 +143,18 @@ const googleInteractions: Protocol = (_, support, supports) => {
   }))
 }
 
+const googleInteractionsImages: Protocol = (_, support, supports) => {
+  if (support.type === "toggle" && supports?.every((support) => support.type === "toggle"))
+    return toggle(
+      { settings: { generation_config: { thinking_level: "minimal" } } },
+      { settings: { generation_config: { thinking_level: "high" } } },
+    )
+  if (support.type !== "effort") return []
+  return efforts(support.values ?? EFFORTS, (effort) => ({
+    settings: { generation_config: { thinking_level: effort } },
+  }))
+}
+
 const cloudflareAIGateway: Protocol = (model, support) => {
   const id = modelID(model)
   if (id.startsWith("openai/")) return openaiResponses(model, support)
@@ -142,56 +165,46 @@ const cloudflareAIGateway: Protocol = (model, support) => {
 const deepseekChat: Protocol = (_, support) => {
   switch (support.type) {
     case "effort":
-      return efforts(support.values ?? ["low", "high", "max"], (effort) => {
-        if (effort === "none") return { body: { thinking: { type: "disabled" } } }
-        return { settings: { reasoningEffort: effort }, body: { thinking: { type: "enabled" } } }
-      })
+      return efforts(support.values ?? ["low", "high", "max"], (effort) =>
+        effort === "none" ? thinkingBody("disabled") : { ...reasoningEffort(effort), ...thinkingBody("enabled") },
+      )
     case "toggle":
-      return toggle({ body: { thinking: { type: "disabled" } } }, { body: { thinking: { type: "enabled" } } })
+      return toggle(thinkingBody("disabled"), thinkingBody("enabled"))
     case "budget_tokens":
       return []
   }
 }
 
-const nvidiaTemplate = (chat_template_kwargs: Record<string, unknown>): Overlay => ({
-  body: { chat_template_kwargs },
-})
-
-const nvidiaToggle = (key: string): Variants =>
-  toggle(nvidiaTemplate({ [key]: false }), nvidiaTemplate({ [key]: true }))
-
 const nvidiaChat: Protocol = (model, support) => {
   const id = modelID(model).toLowerCase()
   if (id.includes("deepseek-v4")) {
-    if (support.type === "toggle") return nvidiaToggle("thinking")
+    if (support.type === "toggle") return templateToggle("thinking")
     if (support.type !== "effort") return []
     return efforts(support.values ?? ["none", "high", "max"], (effort) =>
       effort === "none"
-        ? nvidiaTemplate({ thinking: false })
-        : nvidiaTemplate({ thinking: true, reasoning_effort: effort }),
+        ? chatTemplate({ thinking: false })
+        : chatTemplate({ thinking: true, reasoning_effort: effort }),
     )
   }
-  if (id.includes("kimi-k2.6") || id.includes("kimi-k2-6")) return nvidiaToggle("thinking")
+  if (id.includes("kimi-k2.6") || id.includes("kimi-k2-6")) return templateToggle("thinking")
   if (id.includes("kimi-k3")) {
-    if (support.type === "toggle") return nvidiaToggle("thinking")
+    if (support.type === "toggle") return templateToggle("thinking")
     if (support.type !== "effort") return []
-    return efforts(support.values ?? ["low", "high", "max"], (effort) => ({
-      settings: { reasoningEffort: effort },
-    }))
+    return efforts(support.values ?? ["low", "high", "max"], reasoningEffort)
   }
   if (id.includes("minimax-m3"))
-    return toggle(nvidiaTemplate({ thinking_mode: "disabled" }), nvidiaTemplate({ thinking_mode: "enabled" }))
+    return toggle(chatTemplate({ thinking_mode: "disabled" }), chatTemplate({ thinking_mode: "enabled" }))
   if (id.includes("glm"))
     return toggle(
-      nvidiaTemplate({ enable_thinking: false }),
-      nvidiaTemplate({ enable_thinking: true, clear_thinking: false }),
+      chatTemplate({ enable_thinking: false }),
+      chatTemplate({ enable_thinking: true, clear_thinking: false }),
     )
   const toggleOnly = id.includes("qwen") || id.includes("gemma") || id.includes("nemotron")
   switch (support.type) {
     case "effort":
-      return toggleOnly && support.values === undefined ? nvidiaToggle("enable_thinking") : openaiChat(model, support)
+      return toggleOnly && support.values === undefined ? templateToggle("enable_thinking") : openaiChat(model, support)
     case "toggle":
-      return nvidiaToggle("enable_thinking")
+      return templateToggle("enable_thinking")
     case "budget_tokens":
       return budgets(model, support, (tokens) => ({
         body: { chat_template_kwargs: { enable_thinking: true }, reasoning_budget: tokens },
@@ -201,15 +214,15 @@ const nvidiaChat: Protocol = (model, support) => {
 
 // Workers AI ignores or rejects `reasoning_effort: "none"` on most models. Kimi's chat template reads
 // `thinking`; the others read `enable_thinking`, so both are sent.
-const workersAITemplate = (thinking: boolean): Overlay => ({
-  body: { chat_template_kwargs: { enable_thinking: thinking, thinking } },
+const workersAITemplate = (enabled: boolean): Overlay => ({
+  body: { chat_template_kwargs: { enable_thinking: enabled, thinking: enabled } },
 })
 
 const workersAIChat: Protocol = (_, support) => {
   switch (support.type) {
     case "effort":
       return efforts(support.values ?? EFFORTS, (effort) =>
-        effort === "none" ? workersAITemplate(false) : { settings: { reasoningEffort: effort } },
+        effort === "none" ? workersAITemplate(false) : reasoningEffort(effort),
       )
     case "toggle":
       return toggle(workersAITemplate(false), workersAITemplate(true))
@@ -228,11 +241,9 @@ const basetenChat: Protocol = (model, support) => {
     case "effort": {
       const glm = id.includes("glm-5.2") || id.includes("glm-5-2") || id.includes("glm-5p2")
       return efforts(support.values ?? EFFORTS, (effort) => ({
-        settings: { reasoningEffort: effort },
+        ...reasoningEffort(effort),
         ...(glm ? basetenTemplate(effort !== "none") : {}),
-        ...(id.includes("deepseek-v4-pro-0813") && effort !== "none"
-          ? { body: { thinking: { type: "enabled" } } }
-          : {}),
+        ...(id.includes("deepseek-v4-pro-0813") && effort !== "none" ? thinkingBody("enabled") : {}),
       }))
     }
     case "toggle":
@@ -246,7 +257,7 @@ const deepinfraChat: Protocol = (model, support) => {
   if (/kimi[-.]?k2[.-]7-code/i.test(modelID(model))) return []
   switch (support.type) {
     case "effort":
-      return efforts(support.values ?? EFFORTS, (effort) => ({ settings: { reasoningEffort: effort } }))
+      return efforts(support.values ?? EFFORTS, reasoningEffort)
     case "toggle":
       return toggle({ body: { reasoning: { enabled: false } } }, { body: { reasoning: { enabled: true } } })
     case "budget_tokens":
@@ -260,10 +271,8 @@ const openaiCompatible: Protocol = (model, support) => {
 }
 
 const veniceChat: Protocol = (_, support) => {
-  if (support.type === "effort")
-    return efforts(support.values ?? EFFORTS, (effort) => ({ settings: { reasoningEffort: effort } }))
-  if (support.type === "toggle")
-    return toggle({ settings: { reasoning: { enabled: false } } }, { settings: { reasoning: { enabled: true } } })
+  if (support.type === "effort") return efforts(support.values ?? EFFORTS, reasoningEffort)
+  if (support.type === "toggle") return toggle(reasoningEnabled(false), reasoningEnabled(true))
   return []
 }
 
@@ -273,11 +282,9 @@ const moonshotChat: Protocol = (model, support) => {
   const fixed = id.includes("k2-thinking") || id.includes("k2.7-code") || id.includes("k2-7-code")
   if (fixed) return []
   if (toggleable && (support.type === "toggle" || (support.type === "effort" && support.values === undefined)))
-    return toggle({ settings: { thinking: { type: "disabled" } } }, { settings: { thinking: { type: "enabled" } } })
+    return toggle(thinking("disabled"), thinking("enabled"))
   if (toggleable || support.type !== "effort") return []
-  return efforts(support.values ?? ["low", "high", "max"], (effort) => ({
-    settings: { reasoningEffort: effort },
-  }))
+  return efforts(support.values ?? ["low", "high", "max"], reasoningEffort)
 }
 
 const alibabaChat: Protocol = (model, support) => {
@@ -289,13 +296,12 @@ const alibabaChat: Protocol = (model, support) => {
       if (fixed && support.values === undefined) return []
       const hosted = id.includes("glm") || id.includes("deepseek")
       const values = support.values ?? (hosted ? ["high", "max"] : ["low", "medium", "xhigh"])
-      return efforts(values, (effort) => {
-        if (effort === "none") return { settings: { enableThinking: false } }
-        return { settings: { enableThinking: true, reasoningEffort: effort } }
-      })
+      return efforts(values, (effort) =>
+        effort === "none" ? enableThinking(false) : { settings: { enableThinking: true, reasoningEffort: effort } },
+      )
     }
     case "toggle":
-      return toggle({ settings: { enableThinking: false } }, { settings: { enableThinking: true } })
+      return toggle(enableThinking(false), enableThinking(true))
     case "budget_tokens":
       return budgets(
         model,
@@ -316,17 +322,12 @@ const zaiChat: Protocol = (model, support) => {
   const effort = major === 5 && minor === 2
   if (support.type === "toggle" || (!latest && !effort && support.type === "effort" && support.values === undefined)) {
     if (latest) return []
-    return toggle(
-      { settings: { thinking: { type: "disabled" } } },
-      { settings: { thinking: { type: "enabled", clear_thinking: false } } },
-    )
+    return toggle(thinking("disabled"), thinking("enabled", { clear_thinking: false }))
   }
   if (support.type !== "effort") return []
   return efforts(support.values ?? (latest ? ["low", "high", "max"] : ["high", "max"]), (value) => {
-    if (value === "none" || value === "minimal") return { settings: { thinking: { type: "disabled" } } }
-    return {
-      settings: { thinking: { type: "enabled", clear_thinking: false }, reasoningEffort: value },
-    }
+    if (value === "none" || value === "minimal") return thinking("disabled")
+    return { settings: { thinking: { type: "enabled", clear_thinking: false }, reasoningEffort: value } }
   })
 }
 
@@ -336,29 +337,22 @@ const anthropicMessages: Protocol = (model, support) => {
   switch (support.type) {
     case "effort": {
       if (info.manual && !opus45) return anthropicMessages(model, { type: "budget_tokens", min: 1024 })
-      const thinking = opus45 ? manualThinking(model) : { settings: { thinking: ADAPTIVE_THINKING } }
-      if (!thinking) return []
+      const enabled = opus45 ? manualThinking(model) : { settings: { thinking: ADAPTIVE_THINKING } }
+      if (!enabled) return []
       const defaults = info.major === 4 && info.minor === 6 ? [...EFFORTS, "max"] : [...EFFORTS, "xhigh", "max"]
       const values = (support.values ?? defaults).filter((effort) => !info.always || effort !== "none")
       return efforts(values, (effort) =>
-        effort === "none"
-          ? { settings: { thinking: { type: "disabled" } } }
-          : { settings: { ...thinking.settings, effort } },
+        effort === "none" ? thinking("disabled") : { settings: { ...enabled.settings, effort } },
       )
     }
     case "toggle": {
       if (info.always) return []
-      const thinking = info.manual ? manualThinking(model) : { settings: { thinking: ADAPTIVE_THINKING } }
-      if (!thinking) return []
-      return toggle({ settings: { thinking: { type: "disabled" } } }, thinking)
+      const enabled = info.manual ? manualThinking(model) : { settings: { thinking: ADAPTIVE_THINKING } }
+      if (!enabled) return []
+      return toggle(thinking("disabled"), enabled)
     }
     case "budget_tokens":
-      return budgets(
-        model,
-        support,
-        (tokens) => ({ settings: { thinking: { type: "enabled", budgetTokens: tokens } } }),
-        ANTHROPIC_OUTPUT_TOKEN_MAX,
-      )
+      return budgets(model, support, thinkingBudget, ANTHROPIC_OUTPUT_TOKEN_MAX)
   }
 }
 
@@ -366,7 +360,7 @@ const minimaxMessages: Protocol = (model, support) => {
   if (/minimax[-.]?m2(?:[.-]|$)/i.test(modelID(model))) return []
   const configurable = support.type === "toggle" || (support.type === "effort" && support.values === undefined)
   if (!configurable) return []
-  return toggle({ settings: { thinking: { type: "disabled" } } }, { settings: { thinking: { type: "adaptive" } } })
+  return toggle(thinking("disabled"), thinking("adaptive"))
 }
 
 const moonshotMessages: Protocol = (model, support) => {
@@ -380,20 +374,14 @@ const alibabaMessages: Protocol = (model, support) => {
     case "effort": {
       const hosted = id.includes("glm") || id.includes("deepseek")
       const values = support.values ?? (hosted ? ["high", "max"] : ["low", "medium", "xhigh"])
-      return efforts(values, (effort) => {
-        if (effort === "none") return { settings: { thinking: { type: "disabled" } } }
-        return { settings: { thinking: { type: "enabled" }, effort } }
-      })
+      return efforts(values, (effort) =>
+        effort === "none" ? thinking("disabled") : { settings: { ...thinking("enabled").settings, effort } },
+      )
     }
     case "toggle":
-      return toggle({ settings: { thinking: { type: "disabled" } } }, { settings: { thinking: { type: "enabled" } } })
+      return toggle(thinking("disabled"), thinking("enabled"))
     case "budget_tokens":
-      return budgets(
-        model,
-        support,
-        (tokens) => ({ settings: { thinking: { type: "enabled", budgetTokens: tokens } } }),
-        ALIBABA_THINKING_BUDGET_MAX,
-      )
+      return budgets(model, support, thinkingBudget, ALIBABA_THINKING_BUDGET_MAX)
   }
 }
 
@@ -404,14 +392,12 @@ const zaiMessages: Protocol = (model, support) => {
     case "effort":
       return efforts(support.values ?? (forced ? ["low", "high", "max"] : ["high", "max"]), (effort) => ({
         settings: {
-          thinking: { type: effort === "none" || effort === "minimal" ? "disabled" : "enabled" },
+          ...thinking(effort === "none" || effort === "minimal" ? "disabled" : "enabled").settings,
           effort,
         },
       }))
     case "toggle":
-      return forced
-        ? []
-        : toggle({ settings: { thinking: { type: "disabled" } } }, { settings: { thinking: { type: "enabled" } } })
+      return forced ? [] : toggle(thinking("disabled"), thinking("enabled"))
     case "budget_tokens":
       return []
   }
@@ -440,7 +426,7 @@ const openrouter: Protocol = (model, support) => {
     case "effort":
       return efforts(support.values ?? EFFORTS, (effort) => ({ settings: { reasoning: { effort } } }))
     case "toggle":
-      return toggle({ settings: { reasoning: { enabled: false } } }, { settings: { reasoning: { enabled: true } } })
+      return toggle(reasoningEnabled(false), reasoningEnabled(true))
     case "budget_tokens":
       return budgets(model, support, (tokens) => ({ settings: { reasoning: { max_tokens: tokens } } }))
   }
@@ -470,11 +456,8 @@ const bedrockConverse: Protocol = (model, support) => {
       return budgets(
         model,
         support,
-        (tokens) =>
-          // Claude's budget is a typed setting so the protocol can fit it under the output limit.
-          claude
-            ? { settings: { thinking: { type: "enabled", budgetTokens: tokens } } }
-            : fields({ reasoningConfig: { type: "enabled", budgetTokens: tokens } }),
+        // Claude's budget is a typed setting so the protocol can fit it under the output limit.
+        claude ? thinkingBudget : (tokens) => fields({ reasoningConfig: { type: "enabled", budgetTokens: tokens } }),
         claude ? ANTHROPIC_OUTPUT_TOKEN_MAX : model.limit.output,
       )
   }
@@ -485,9 +468,9 @@ const cohere: Protocol = (model, support) => {
     case "effort":
       return []
     case "toggle":
-      return toggle({ settings: { thinking: { type: "disabled" } } }, { settings: { thinking: { type: "enabled" } } })
+      return toggle(thinking("disabled"), thinking("enabled"))
     case "budget_tokens":
-      return budgets(model, support, (tokens) => ({ settings: { thinking: { type: "enabled", tokenBudget: tokens } } }))
+      return budgets(model, support, (tokens) => thinking("enabled", { tokenBudget: tokens }))
   }
 }
 
@@ -509,12 +492,12 @@ const vercelChat: Protocol = (model, support) => {
     case "effort":
       return openaiChat(model, support)
     case "toggle":
-      return toggle({ settings: { thinking: { type: "disabled" } } }, { settings: { thinking: { type: "adaptive" } } })
+      return toggle(thinking("disabled"), thinking("adaptive"))
     case "budget_tokens":
       return budgets(
         model,
         support,
-        (tokens) => ({ settings: { thinking: { type: "enabled", budgetTokens: tokens } } }),
+        thinkingBudget,
         modelID(model).startsWith("alibaba/") ? ALIBABA_THINKING_BUDGET_MAX : model.limit.output,
       )
   }
@@ -579,27 +562,23 @@ const sapAICore: Protocol = (model, support) => {
 // thinking config carries the effort inline and always requests summarized display.
 const gitlabAnthropic: Protocol = (model, support) => {
   const info = claudeInfo(model)
-  const disabled: Overlay = { settings: { thinking: { type: "disabled" } } }
-  const adaptive = (effort: string): Overlay => ({ settings: { thinking: { type: "adaptive", effort } } })
+  const adaptive = (effort: string): Overlay => thinking("adaptive", { effort })
   switch (support.type) {
     case "effort": {
       if (info.manual) return gitlabAnthropic(model, { type: "budget_tokens", min: 1024 })
       const defaults = info.major === 4 && info.minor === 6 ? [...EFFORTS, "max"] : [...EFFORTS, "xhigh", "max"]
-      return efforts(support.values ?? defaults, (effort) => (effort === "none" ? disabled : adaptive(effort)))
+      return efforts(support.values ?? defaults, (effort) =>
+        effort === "none" ? thinking("disabled") : adaptive(effort),
+      )
     }
     case "toggle": {
       if (info.always) return []
-      const thinking = info.manual ? manualThinking(model) : adaptive("high")
-      if (!thinking) return []
-      return toggle(disabled, thinking)
+      const enabled = info.manual ? manualThinking(model) : adaptive("high")
+      if (!enabled) return []
+      return toggle(thinking("disabled"), enabled)
     }
     case "budget_tokens":
-      return budgets(
-        model,
-        support,
-        (tokens) => ({ settings: { thinking: { type: "enabled", budgetTokens: tokens } } }),
-        ANTHROPIC_OUTPUT_TOKEN_MAX,
-      )
+      return budgets(model, support, thinkingBudget, ANTHROPIC_OUTPUT_TOKEN_MAX)
   }
 }
 
@@ -611,89 +590,70 @@ const gitlab: Protocol = (model, support) => {
   return []
 }
 
-const PROTOCOLS: Readonly<Record<string, Protocol>> = {
-  "@opencode/ai/providers/openai": openaiResponses,
-  "@opencode/ai/providers/openai/responses": openaiResponses,
-  "@opencode/ai/providers/azure": openaiResponses,
-  "@opencode/ai/providers/azure/responses": openaiResponses,
-  "@opencode/ai/providers/amazon-bedrock/mantle": openaiResponses,
-  "@opencode/ai/providers/amazon-bedrock/mantle/responses": openaiResponses,
-  "@opencode/ai/providers/alibaba/responses": openaiResponses,
-  "@opencode/ai/providers/meta": openaiResponses,
-  "@opencode/ai/providers/meta/responses": openaiResponses,
-  "@opencode/ai/providers/minimax/responses": openaiResponses,
-  "@opencode/ai/providers/moonshot/responses": openaiResponses,
-  "@opencode/ai/providers/zai-coding-plan/responses": openaiResponses,
+// Default variant protocol by `@opencode/ai` API name; derived automatically for every bundled entrypoint.
+const API_PROTOCOLS: Readonly<Record<string, Protocol>> = {
+  "chat-completions": openaiChat,
+  responses: openaiResponses,
+  messages: anthropicMessages,
+  "generate-content": gemini,
+  "google-images": gemini,
+  interactions: googleInteractions,
+  "interactions-images": googleInteractionsImages,
+  "mistral-chat": openaiChat,
+  converse: bedrockConverse,
+  "cohere-chat": cohere,
+}
 
-  "@opencode/ai/providers/openai-compatible/responses": openResponses,
-  "@opencode/ai/providers/openai-compatible-responses": openResponses,
-  "@opencode/ai/providers/google-vertex/responses": openResponses,
-  "@opencode/ai/providers/xai": openResponses,
-  "@opencode/ai/providers/digitalocean/responses": openResponses,
-  "@opencode/ai/providers/openrouter/responses": openResponses,
-  "@opencode/ai/providers/venice/responses": openResponses,
+// Provider-specific reasoning dialects that diverge from the standard protocol for that API.
+const PROVIDER_API_PROTOCOLS: Readonly<Record<string, Protocol>> = {
+  "alibaba:chat-completions": alibabaChat,
+  "alibaba:messages": alibabaMessages,
+  "baseten:chat-completions": basetenChat,
+  "cloudflare-ai-gateway:chat-completions": cloudflareAIGateway,
+  "cloudflare-workers-ai:chat-completions": workersAIChat,
+  "deepinfra:chat-completions": deepinfraChat,
+  "deepseek:chat-completions": deepseekChat,
+  "digitalocean:responses": openResponses,
+  "google-vertex:chat-completions": vertexChat,
+  "google-vertex:responses": openResponses,
+  "minimax:messages": minimaxMessages,
+  "moonshotai:chat-completions": moonshotChat,
+  "moonshotai:messages": moonshotMessages,
+  "openai-compatible:chat-completions": openaiCompatible,
+  "openai-compatible:responses": openResponses,
+  "openrouter:chat-completions": openrouter,
+  "openrouter:responses": openResponses,
+  "venice:chat-completions": veniceChat,
+  "venice:responses": openResponses,
+  "vercel-ai-gateway:chat-completions": vercelChat,
+  "vercel-ai-gateway:messages": vercelMessages,
+  "vercel-ai-gateway:responses": vercelResponses,
+  "xai:responses": openResponses,
+  "zai:chat-completions": zaiChat,
+  "zai-coding-plan:chat-completions": zaiChat,
+  "zai-coding-plan:messages": zaiMessages,
+}
 
-  "@opencode/ai/providers/openai-compatible": openaiCompatible,
-  "@opencode/ai/providers/openai/chat": openaiChat,
-  "@opencode/ai/providers/azure/chat": openaiChat,
-  "@opencode/ai/providers/amazon-bedrock/mantle/chat": openaiChat,
-  "@opencode/ai/providers/google-vertex/chat": vertexChat,
-  "@opencode/ai/providers/alibaba": alibabaChat,
-  "@opencode/ai/providers/alibaba/chat": alibabaChat,
-  "@opencode/ai/providers/baseten": basetenChat,
-  "@opencode/ai/providers/cerebras": openaiChat,
-  "@opencode/ai/providers/cloudflare-workers-ai": workersAIChat,
-  "@opencode/ai/providers/cohere/chat": openaiChat,
-  "@opencode/ai/providers/deepinfra": deepinfraChat,
-  "@opencode/ai/providers/deepseek": deepseekChat,
-  "@opencode/ai/providers/digitalocean": openaiChat,
-  "@opencode/ai/providers/fireworks": openaiChat,
-  "@opencode/ai/providers/groq": openaiChat,
-  "@opencode/ai/providers/meta/chat": openaiChat,
-  "@opencode/ai/providers/minimax/chat": openaiChat,
-  "@opencode/ai/providers/mistral": openaiChat,
-  "@opencode/ai/providers/google-vertex/mistral": openaiChat,
-  "@opencode/ai/providers/moonshot": moonshotChat,
-  "@opencode/ai/providers/moonshot/chat": moonshotChat,
-  "@opencode/ai/providers/togetherai": openaiChat,
-  "@opencode/ai/providers/venice": veniceChat,
-  "@opencode/ai/providers/zai": zaiChat,
-  "@opencode/ai/providers/zai/chat": zaiChat,
-  "@opencode/ai/providers/zai-coding-plan": zaiChat,
-  "@opencode/ai/providers/zai-coding-plan/chat": zaiChat,
-
-  "@opencode/ai/providers/anthropic": anthropicMessages,
-  "@opencode/ai/providers/anthropic-compatible": anthropicMessages,
-  "@opencode/ai/providers/amazon-bedrock/mantle/messages": anthropicMessages,
-  "@opencode/ai/providers/azure/messages": anthropicMessages,
-  "@opencode/ai/providers/google-vertex/messages": anthropicMessages,
-  "@opencode/ai/providers/google-vertex-messages": anthropicMessages,
-  "@opencode/ai/providers/alibaba/messages": alibabaMessages,
-  "@opencode/ai/providers/meta/messages": anthropicMessages,
-  "@opencode/ai/providers/minimax": minimaxMessages,
-  "@opencode/ai/providers/minimax/messages": minimaxMessages,
-  "@opencode/ai/providers/moonshot/messages": moonshotMessages,
-  "@opencode/ai/providers/zai-coding-plan/messages": zaiMessages,
-
-  "@opencode/ai/providers/google": gemini,
-  "@opencode/ai/providers/google-vertex": gemini,
-  "@opencode/ai/providers/google-vertex/gemini": gemini,
-  "@opencode/ai/providers/google/images": gemini,
-  "@opencode/ai/providers/google-vertex/images": gemini,
-  "@opencode/ai/providers/google/interactions": googleInteractions,
-  "@opencode/ai/providers/google-vertex/interactions": googleInteractions,
-
-  "@opencode/ai/providers/amazon-bedrock": bedrockConverse,
-  "@opencode/ai/providers/cohere": cohere,
-  "@opencode/ai/providers/openrouter": openrouter,
-
-  [Provider.aisdk("venice-ai-sdk-provider")]: veniceChat,
-  "@opencode/ai/providers/cloudflare-ai-gateway": cloudflareAIGateway,
+// Multi-API root entrypoints whose model-ID dispatch differs from their probed default API.
+const PACKAGE_OVERRIDES: Readonly<Record<string, Protocol | undefined>> = {
   "@opencode/ai/providers/vercel-ai-gateway": vercelGateway,
-  "@opencode/ai/providers/vercel-ai-gateway/chat": vercelChat,
-  "@opencode/ai/providers/vercel-ai-gateway/messages": vercelMessages,
-  "@opencode/ai/providers/vercel-ai-gateway/responses": vercelResponses,
-  [Provider.aisdk("@ai-sdk/gateway")]: vercelGateway,
-  [Provider.aisdk("@jerome-benoit/sap-ai-provider-v2")]: sapAICore,
-  [Provider.aisdk("gitlab-ai-provider")]: gitlab,
+  "@opencode/ai/providers/opencode": undefined,
+}
+
+// AI SDK packages that aren't bundled `@opencode/ai` entrypoints.
+const AISDK_PROTOCOLS = new Map<string, Protocol>([
+  [Provider.aisdk("venice-ai-sdk-provider"), veniceChat],
+  [Provider.aisdk("@ai-sdk/gateway"), vercelGateway],
+  ...AISDKNative.SAP_AI_CORE_PACKAGES.map((name): [string, Protocol] => [Provider.aisdk(name), sapAICore]),
+  [Provider.aisdk("gitlab-ai-provider"), gitlab],
+])
+
+function protocolFor(specifier: string): Protocol | undefined {
+  if (Object.hasOwn(PACKAGE_OVERRIDES, specifier)) return PACKAGE_OVERRIDES[specifier]
+  const spec = ProviderPackages.get(specifier)
+  if (spec) {
+    const key = `${spec.provider}:${spec.api}`
+    return Object.hasOwn(PROVIDER_API_PROTOCOLS, key) ? PROVIDER_API_PROTOCOLS[key] : API_PROTOCOLS[spec.api]
+  }
+  return AISDK_PROTOCOLS.get(specifier)
 }

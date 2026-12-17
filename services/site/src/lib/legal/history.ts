@@ -3,6 +3,36 @@
 export const legalHistory = {
   "/legal/privacy-policy": [
     {
+      sha: "0cbec1b75043bfeeb914c3de494bb734d4c6dc00",
+      date: "2026-11-30",
+      subject: "docs(legal): cover signing in to AI providers from the app (#67403)",
+      effective: "Dec 1, 2026",
+      first: false,
+      added: [
+        "Effective date: Dec 1, 2026",
+        "For clarity, except as described in Signing In to AI Providers from the OpenCode App, our open source software that is not provided to you on a hosted basis is subject to the open source license and terms set forth on the applicable repository where you access such open source software, and such license and terms will exclusively govern your use of such open source software.",
+        "Signing In to AI Providers from the OpenCode App",
+        "This Privacy Policy also describes, in Signing In to AI Providers from the OpenCode App below, how the OpenCode app handles information when you sign in to a third-party AI provider from the app, including when you run the app on your own device.",
+        "Retention and deletion.",
+        "Google user data.",
+        "OpenCode's use and transfer to any other app of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.",
+        "The OpenCode app lets you sign in with certain third-party AI providers, such as Google (Google AI plan), OpenAI (ChatGPT), GitHub Copilot, GitLab, xAI (SuperGrok), DigitalOcean, Poe and Snowflake, so you can use your own plan or subscription with that provider inside OpenCode.",
+        "What we access.",
+        "When you sign in, the provider asks you to authorize OpenCode.",
+        "For the Google AI plan, OpenCode requests permission to see your basic Google account information (your name, email address and Google account ID) and to use Gemini models under your Google AI plan.",
+        "From that sign-in, OpenCode keeps only your email address, to show which account is connected, and your Google account ID, along with the access and refresh tokens Google issues.",
+      ],
+      removed: [
+        "Effective date: Nov 9, 2026",
+        "For clarity, our open source software that is not provided to you on a hosted basis is subject to the open source license and terms set forth on the applicable repository where you access such open source software, and such license and terms will exclusively govern your use of such open source software.",
+      ],
+      addedCount: 35,
+      removedCount: 2,
+      source:
+        "https://github.com/anomalyco/opencode/blob/0cbec1b75043bfeeb914c3de494bb734d4c6dc00/services/site/src/lib/legal/privacy-policy.ts",
+      diff: "https://github.com/anomalyco/opencode/commit/0cbec1b75043bfeeb914c3de494bb734d4c6dc00#diff-13f1bdb3583f198406200946a0d6bde1bc1f9271e4e629272db2023a211e2819",
+    },
+    {
       sha: "9e9b551e3a72b12b839ba3fe266a0db89c909602",
       date: "2026-11-08",
       subject: "docs(legal): cover hosted agent sessions and their retention (#62789)",
@@ -230,7 +260,54 @@ export const legalHistory = {
       diff: "https://github.com/anomalyco/opencode/commit/289b2b6a51c3a02b5263dbb10e8dc413c23867a4#diff-86623c1b761ddcf78790804023aeabaca6b33689a83d2402241105bf407fdc31",
     },
   ],
+  "/legal/refund-policy": [
+    {
+      sha: "2cd57b2f8bceeae79c4dabdce4a5ee111ce516c9",
+      date: "2026-11-25",
+      subject: "docs(site): publish the updated Terms of Use and the Refund Policy (#66126)",
+      effective: "Nov 25, 2026",
+      first: true,
+      added: [],
+      removed: [],
+      addedCount: 40,
+      removedCount: 0,
+      source:
+        "https://github.com/anomalyco/opencode/blob/2cd57b2f8bceeae79c4dabdce4a5ee111ce516c9/services/site/src/lib/legal/refund-policy.ts",
+      diff: "https://github.com/anomalyco/opencode/commit/2cd57b2f8bceeae79c4dabdce4a5ee111ce516c9#diff-a07ae56f97260fc813325a594bea023d2a2832350927ec09512cea9826014d6d",
+    },
+  ],
   "/legal/terms-of-service": [
+    {
+      sha: "2cd57b2f8bceeae79c4dabdce4a5ee111ce516c9",
+      date: "2026-11-25",
+      subject: "docs(site): publish the updated Terms of Use and the Refund Policy (#66126)",
+      effective: "Nov 25, 2026",
+      first: false,
+      added: [
+        "Effective date: Nov 25, 2026",
+        "copies or stores any significant portion of the Content;",
+        "decompiles, reverse engineers, or otherwise attempts to obtain the source code or underlying ideas or information of or relating to the Services; or",
+        "resells, sublicenses, or otherwise makes the Services, or any account, API key, credentials, or Credits, available to any third party, except as expressly approved by OpenCode in writing.",
+        "Refunds are governed by our Refund Policy at opencode.ai/legal/refund-policy, which forms part of these Terms.",
+        "If a payment is disputed or reversed, we may suspend your account and remove Credits corresponding to the disputed amount.",
+        "Prepaid Credits",
+        'We may offer the option to prepay for certain Paid Services by purchasing credits ("Credits").',
+        "Credits have no cash value and may be used only for the Services in the account for which they were purchased.",
+        "All purchases of Credits are final and non-refundable, except as stated in our Refund Policy or as required by applicable law.",
+        "Credits may not be sold, transferred, or shared, and any attempt to do so is a violation of these Terms.",
+        "Usage Limits",
+      ],
+      removed: [
+        "Effective date: Nov 8, 2026",
+        "copies or stores any significant portion of the Content; or",
+        "decompiles, reverse engineers, or otherwise attempts to obtain the source code or underlying ideas or information of or relating to the Services.",
+      ],
+      addedCount: 16,
+      removedCount: 3,
+      source:
+        "https://github.com/anomalyco/opencode/blob/2cd57b2f8bceeae79c4dabdce4a5ee111ce516c9/services/site/src/lib/legal/terms-of-service.ts",
+      diff: "https://github.com/anomalyco/opencode/commit/2cd57b2f8bceeae79c4dabdce4a5ee111ce516c9#diff-209b8f3fa7d4510762a9da362f1ccd8ea7c8754348118dec83377de38a818b32",
+    },
     {
       sha: "9c7212c99a69b9d1c644fc30ad79068124aab1a7",
       date: "2026-11-08",

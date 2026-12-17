@@ -32,6 +32,9 @@ const noProxy = [
 process.env.NO_PROXY = noProxy
 process.env.no_proxy = noProxy
 
+// The pane's OSC 7577 program resume token must not reach any child: the service, shells or session environments.
+delete process.env.OSC7577_TOKEN
+
 ensurePluginRuntime()
 
 if (process.env.OPENCODE_SSH_ASKPASS_PORT) {
@@ -62,6 +65,7 @@ const Handlers = Runtime.handlers(Commands, {
     import: () => import("./commands/handlers/auth/import"),
     switch: () => import("./commands/handlers/auth/switch"),
   },
+  login: () => import("./commands/handlers/auth/login"),
   debug: {
     agents: () => import("./commands/handlers/debug/agents"),
     config: () => import("./commands/handlers/debug/config"),
@@ -85,6 +89,12 @@ const Handlers = Runtime.handlers(Commands, {
   stats: () => import("./commands/handlers/stats"),
   mini: () => import("./commands/handlers/mini"),
   run: () => import("./commands/handlers/run"),
+  machine: {
+    add: () => import("./commands/handlers/machine/add"),
+    list: () => import("./commands/handlers/machine/list"),
+    remove: () => import("./commands/handlers/machine/remove"),
+    update: () => import("./commands/handlers/machine/update"),
+  },
   pair: () => import("./commands/handlers/pair"),
   reload: () => import("./commands/handlers/reload"),
   session: {

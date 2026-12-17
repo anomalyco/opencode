@@ -1,0 +1,329 @@
+---
+title: "Budget policies API"
+description: "List, create, replace, and delete workspace budget policies from scripts and agents through the Console v2 API."
+---
+
+A budget policy pairs an audience with the spend caps that apply to it. `GET` and `POST` use one path, and `PUT` and
+`DELETE` take the policy's ID, so a script can set spend limits without opening Console.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/budget-policies" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+| Method   | Path                           | Required scope  | What it does                                         |
+| -------- | ------------------------------ | --------------- | ---------------------------------------------------- |
+| `GET`    | `/api/v2/budget-policies`      | `budgets:read`  | [Lists budget policies](#list-budget-policies).      |
+| `POST`   | `/api/v2/budget-policies`      | `budgets:write` | [Creates a policy](#create-a-policy).                |
+| `PUT`    | `/api/v2/budget-policies/{id}` | `budgets:write` | [Replaces a policy's budgets](#replace-budgets).     |
+| `DELETE` | `/api/v2/budget-policies/{id}` | `budgets:write` | [Deletes a policy or its budgets](#delete-a-policy). |
+
+## Authentication
+
+Send an [API key](/console/api#api-keys) as a bearer token. The key acts in the workspace it was created in.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Listing needs **Budgets › Read** (`budgets:read`). Creating, replacing, and deleting need **Budgets › Write**
+(`budgets:write`), which includes the read.
+
+| Permissions     | What it holds                                           |
+| --------------- | ------------------------------------------------------- |
+| **Full access** | `budgets:read` and `budgets:write`                      |
+| **Read only**   | `budgets:read`                                          |
+| **Custom**      | **Budgets** at **Read**, or **Write** to also change it |
+| **Models only** | Neither scope, so every request here returns `403`      |
+
+**Full access** includes **Budgets › Write**, unlike the member writes on the [Management API](/console/api/management).
+
+These endpoints take a [service account key](/console/api#service-accounts), or an owner's or admin's
+[personal API key](/console/api#personal-api-keys) or browser session, with the Budgets scopes. A regular member's key
+returns `403`.
+
+## Budgets only
+
+This API changes budget rules only, and a policy can hold other kinds of rules too. A replace keeps them and writes the
+budgets you send beside them, so a draft that carries any other kind of rule returns `403`. A policy with non-budget
+rules can't change its audience here either, which returns `403`.
+
+A service account key can't create, update, or delete a policy whose audience covers its own service account,
+including any `workspace` policy. Console checks both the saved audience and the one you send, so narrowing the
+audience doesn't get around it.
+
+## Audience
+
+A policy applies to one audience, and a workspace holds one policy for each. `audience.mode` picks who it covers.
+
+| `mode`                    | Other fields        | Covers                                                    |
+| ------------------------- | ------------------- | --------------------------------------------------------- |
+| `workspace`               | None                | Every member and service account, pooled into one budget. |
+| `everyone`                | None                | Every member. Service accounts are never covered.         |
+| `only`                    | `tags`              | Members who carry any of the tags.                        |
+| `except`                  | `tags`              | Every member except those who carry any of the tags.      |
+| `members`                 | `userIDs`           | The members you name.                                     |
+| `except-members`          | `userIDs`           | Every member except those you name.                       |
+| `all-service-accounts`    | None                | Every service account.                                    |
+| `service-accounts`        | `serviceAccountIDs` | The service accounts you name.                            |
+| `except-service-accounts` | `serviceAccountIDs` | Every service account except those you name.              |
+
+`tags` holds 1 to 200 unique tags, each 1 to 32 characters of lowercase letters, digits, `_`, and `-`, starting with
+a letter or digit. `userIDs` and `serviceAccountIDs` hold 1 to 500 unique IDs.
+
+```json
+{ "mode": "only", "tags": ["platform", "contractors"] }
+```
+
+A policy that covers the whole workspace needs every rule to use `"scope": "combined"`, since its members and service
+accounts share one cap.
+
+## Budget rules
+
+A rule's `kind` is `budget`. The rest of its fields say how much it allows and what counts. A policy holds 1 to 20
+rules. An empty `rules` array returns `400`; use `DELETE` to remove every budget. On a policy with non-budget rules,
+those rules count toward the 20.
+
+| Field          | Required | Value                                                                                                        |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
+| `kind`         | Yes      | `budget`.                                                                                                    |
+| `limitDollars` | Yes      | The cap in US dollars, `0` or more, with at most two decimal places. A `0` cap blocks all spend that counts. |
+| `period`       | Yes      | `month` or `day`. Spend counts over the UTC calendar month or day and resets when the next begins.           |
+| `scope`        | Yes      | `each` for a cap per member or service account, or `combined` for one cap pooled across the audience.        |
+| `per`          | No       | `set` (the default) caps the matched spend as a whole; `model` gives each matched model its own cap.         |
+| `selector`     | Yes      | Which spend counts, described below.                                                                         |
+| `id`           | No       | An existing rule's ID, to change that rule instead of adding one.                                            |
+| `note`         | No       | Why the rule exists, up to 500 characters.                                                                   |
+| `endsAt`       | No       | When the rule stops applying, as an ISO 8601 date or instant. A bare date applies through that UTC day.      |
+
+An end date must be in the future. Notes and end dates aren't available in every workspace yet; a request that sends
+either where they aren't returns `400`.
+
+`selector` narrows what the budget counts. An empty selector covers all spend when `per` is `set`, or caps each
+model individually when `per` is `model`. All of its fields are combined: a model must match every field you set.
+
+| Field                 | Required | Value                                                                               |
+| --------------------- | -------- | ----------------------------------------------------------------------------------- |
+| `includeUnknownPrice` | Yes      | Whether models with no known price count when `inputPriceAtLeast` is set.           |
+| `vendors`             | No       | 1 to 50 vendor IDs, such as `anthropic` or `openai`.                                |
+| `inputPriceAtLeast`   | No       | A price in US dollars per million input tokens. Models priced below it don't count. |
+| `models`              | No       | 1 to 1000 models the workspace serves, each a `connectionID` and `modelID`.         |
+
+A daily cap for one model:
+
+```json
+{
+  "kind": "budget",
+  "limitDollars": 25,
+  "period": "day",
+  "scope": "combined",
+  "per": "model",
+  "selector": {
+    "includeUnknownPrice": false,
+    "models": [{ "connectionID": "conn_01JD8Z4Q2W7N3K5M6P9R0S1T2V", "modelID": "claude-sonnet-5-5" }]
+  }
+}
+```
+
+## List budget policies
+
+`GET https://opencode.ai/console/api/v2/budget-policies` returns every policy that has at least one budget rule, in the
+order the policies were created. It needs `budgets:read`.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/budget-policies" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[
+  {
+    "id": "policy_9f2b1c44-7a3e-4f5d-8b6e-1c2d3e4f5a6b",
+    "audience": { "mode": "only", "tags": ["platform"] },
+    "rules": [
+      {
+        "id": "rule_4d7c2a90-1b2e-4c5f-9a8d-0e1f2a3b4c5d",
+        "kind": "budget",
+        "limitDollars": 250,
+        "period": "month",
+        "scope": "each",
+        "per": "set",
+        "selector": { "includeUnknownPrice": false }
+      }
+    ],
+    "createdAt": "2026-12-11T09:14:02.881Z",
+    "updatedAt": "2026-12-11T09:14:02.881Z"
+  }
+]
+```
+
+Each policy lists its budget rules only. A policy that also has model, tool, or other rules appears here without them,
+and a policy with no budgets doesn't appear at all. Responses write `createdAt` and `updatedAt` as ISO 8601 instants,
+and a rule carries `note` and `endsAt` only when one is set. A rule past its `endsAt` still appears here.
+
+## Create a policy
+
+`POST https://opencode.ai/console/api/v2/budget-policies` creates a policy for an audience that has none and returns it
+with `200`. It needs `budgets:write`.
+
+```bash
+curl --fail-with-body --request POST "https://opencode.ai/console/api/v2/budget-policies" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{
+    "audience": { "mode": "only", "tags": ["platform"] },
+    "rules": [
+      {
+        "kind": "budget",
+        "limitDollars": 250,
+        "period": "month",
+        "scope": "each",
+        "per": "set",
+        "selector": { "includeUnknownPrice": false }
+      }
+    ]
+  }'
+```
+
+```json
+{
+  "id": "policy_9f2b1c44-7a3e-4f5d-8b6e-1c2d3e4f5a6b",
+  "audience": { "mode": "only", "tags": ["platform"] },
+  "rules": [
+    {
+      "id": "rule_4d7c2a90-1b2e-4c5f-9a8d-0e1f2a3b4c5d",
+      "kind": "budget",
+      "limitDollars": 250,
+      "period": "month",
+      "scope": "each",
+      "per": "set",
+      "selector": { "includeUnknownPrice": false }
+    }
+  ],
+  "createdAt": "2026-12-11T09:14:02.881Z",
+  "updatedAt": "2026-12-11T09:14:02.881Z"
+}
+```
+
+Each new rule gets a generated ID, so don't send an `id`: a create has no rule to change, and one returns `400`. An
+audience that already has a policy returns `400` too, because one policy covers each audience. `GET` omits policies
+that have no budget rules, so when that happens on an audience whose policy holds only other rules, find the policy ID
+in Console and use `PUT` to replace its budgets.
+
+## Replace budgets
+
+`PUT https://opencode.ai/console/api/v2/budget-policies/{id}` replaces a policy's budget rules with the ones you send
+and returns the policy. It needs `budgets:write`.
+
+```bash
+curl --fail-with-body --request PUT "https://opencode.ai/console/api/v2/budget-policies/policy_9f2b1c44-7a3e-4f5d-8b6e-1c2d3e4f5a6b" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{
+    "audience": { "mode": "only", "tags": ["platform"] },
+    "rules": [
+      {
+        "id": "rule_4d7c2a90-1b2e-4c5f-9a8d-0e1f2a3b4c5d",
+        "kind": "budget",
+        "limitDollars": 300,
+        "period": "month",
+        "scope": "each",
+        "per": "set",
+        "selector": { "includeUnknownPrice": false }
+      },
+      {
+        "kind": "budget",
+        "limitDollars": 40,
+        "period": "day",
+        "scope": "combined",
+        "per": "set",
+        "selector": { "vendors": ["anthropic"], "includeUnknownPrice": false }
+      }
+    ]
+  }'
+```
+
+The response is the whole policy, as a create returns it:
+
+```json
+{
+  "id": "policy_9f2b1c44-7a3e-4f5d-8b6e-1c2d3e4f5a6b",
+  "audience": { "mode": "only", "tags": ["platform"] },
+  "rules": [
+    {
+      "id": "rule_4d7c2a90-1b2e-4c5f-9a8d-0e1f2a3b4c5d",
+      "kind": "budget",
+      "limitDollars": 300,
+      "period": "month",
+      "scope": "each",
+      "per": "set",
+      "selector": { "includeUnknownPrice": false }
+    },
+    {
+      "id": "rule_6b1e9c03-5d2f-4a7b-8c9d-2e3f4a5b6c7d",
+      "kind": "budget",
+      "limitDollars": 40,
+      "period": "day",
+      "scope": "combined",
+      "per": "set",
+      "selector": { "vendors": ["anthropic"], "includeUnknownPrice": false }
+    }
+  ],
+  "createdAt": "2026-12-11T09:14:02.881Z",
+  "updatedAt": "2026-12-11T10:02:41.207Z"
+}
+```
+
+- Send every budget the policy should end up with. A rule you send with its `id` is changed in place and keeps its
+  spend; a rule without one is added; a budget you leave out is deleted.
+- A budget can change its amount under the same ID, but not its `period`: daily and monthly spend are counted
+  separately, so a switch returns `400`. Remove the rule and add the other kind.
+- A daily budget that changes audience, its `selector`, or whether it counts all spend restarts under a new ID, because
+  its spend can't be recounted. The response carries the new ID.
+- Omitting `note` or `endsAt` on a rule sent with its `id` keeps the saved value. Passing `null`, or a blank `note`,
+  clears it.
+- The audience is saved with the budgets, so a policy without non-budget rules can move to another audience in the
+  same call. An audience that already has a policy returns `400`.
+- A rule ID that isn't this policy's returns `400`. An unknown policy ID returns `404`.
+
+## Delete a policy
+
+`DELETE https://opencode.ai/console/api/v2/budget-policies/{id}` returns `204 No Content`. It needs `budgets:write`.
+
+```bash
+curl --fail-with-body --request DELETE "https://opencode.ai/console/api/v2/budget-policies/policy_9f2b1c44-7a3e-4f5d-8b6e-1c2d3e4f5a6b" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+A policy with nothing but budgets is deleted with its rules. One that also has non-budget rules keeps the policy and
+those rules, and loses only its budgets, which is the way to clear every budget from a mixed policy. An unknown policy
+ID returns `404`.
+
+## Limits
+
+- Requests count toward the Console API's limit of 300 requests a minute for each member or service account, shared
+  with the other Console endpoints.
+- Writes aren't versioned: when two scripts write the same policy, both succeed and the later one wins. Re-read a
+  policy before writing it if more than one script can change it.
+- A new or changed monthly budget counts the month's spend so far. A daily budget counts from when it's saved (or
+  restarted). Changes can take up to a minute to reach enforcement.
+
+## Errors
+
+Branch on the status code. A failure's body isn't the Management API's `{ error }` envelope. The exception is
+`403 missing_scope`, which carries that envelope with `details.required_scope` naming the scope to enable.
+
+| Status | Meaning                                                                                                                                                                                                                                                                                                        |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | The JSON body didn't decode, a field fails a check above, a limit isn't in whole cents, the `rules` array is empty or over 20, an audience already has a policy, a rule ID belongs to another policy, a budget changed between daily and monthly, or a named member or service account isn't in the workspace. |
+| `401`  | No credentials, or an invalid, revoked, or expired key.                                                                                                                                                                                                                                                        |
+| `403`  | The key lacks the **Budgets** scope, the caller isn't an owner or admin, the workspace enforces SSO, the key is outside its IP allowlist, a service account key's policy covers its own service account, or a draft breaks the budget-only rules above.                                                        |
+| `404`  | No policy has that ID.                                                                                                                                                                                                                                                                                         |
+| `429`  | Over the rate limit. Retry after the seconds in the `Retry-After` header.                                                                                                                                                                                                                                      |
+| `500`  | Console couldn't apply the change. Retry it, and report it if it keeps failing.                                                                                                                                                                                                                                |
+| `503`  | A temporary outage. Retry after the seconds in the `Retry-After` header.                                                                                                                                                                                                                                       |
+
+## Retired member-budget endpoints
+
+`/api/v1/budgets/members` and `/api/v2/budgets/members` are retired and are being removed. They return `403` unless
+OpenCode enabled them for the workspace. Use `/api/v2/budget-policies` instead.

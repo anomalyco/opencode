@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { createCipheriv, createHmac, createPrivateKey, createPublicKey, diffieHellman } from "node:crypto"
 import { Noise } from "@opencode/core/machine/noise"
 import { Result } from "effect"
 import vectors from "./fixture/noise-xx-vectors.json"
@@ -167,6 +168,97 @@ describe("Noise", () => {
     expect(truncated.responder.receive.decrypt(new Uint8Array(15))).toEqual(Result.fail("BadMessage"))
   })
 
+  test("a rekey sets k to REKEY(k) and keeps the nonce, and a receiver that skips it fails", () => {
+    const vector = vectors["cacophony.txt"][0]
+    // Fixed keys make every handshake give the same transport keys, so two receivers can hold the same CipherState.
+    const fixed = () => {
+      const sides = {
+        initiator: ok(
+          Noise.handshake({
+            initiator: true,
+            prologue: hex(vector.init_prologue),
+            static: ok(Noise.keyPair(hex(vector.init_static))),
+            ephemeral: ok(Noise.keyPair(hex(vector.init_ephemeral))),
+          }),
+        ),
+        responder: ok(
+          Noise.handshake({
+            initiator: false,
+            prologue: hex(vector.resp_prologue),
+            static: ok(Noise.keyPair(hex(vector.resp_static))),
+            ephemeral: ok(Noise.keyPair(hex(vector.resp_ephemeral))),
+          }),
+        ),
+      }
+      complete({ ...sides, initiatorStatic: Noise.generateKeyPair(), responderStatic: Noise.generateKeyPair() })
+      return { initiator: ok(sides.initiator.split()), responder: ok(sides.responder.split()) }
+    }
+
+    // The key schedule again, outside noise.ts: in XX the chaining key depends only on ee, es and se.
+    const dh = (privateKey: string, publicKey: string) =>
+      new Uint8Array(
+        diffieHellman({
+          privateKey: createPrivateKey({
+            key: Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), hex(privateKey)]),
+            format: "der",
+            type: "pkcs8",
+          }),
+          publicKey: createPublicKey({
+            key: Buffer.concat([Buffer.from("302a300506032b656e032100", "hex"), hex(publicKey)]),
+            format: "der",
+            type: "spki",
+          }),
+        }),
+      )
+    const hmac = (key: Uint8Array, data: Uint8Array) => new Uint8Array(createHmac("sha256", key).update(data).digest())
+    const hkdf = (chainingKey: Uint8Array, input: Uint8Array) => {
+      const temp = hmac(chainingKey, input)
+      const first = hmac(temp, Uint8Array.of(1))
+      return [first, hmac(temp, Buffer.concat([first, Uint8Array.of(2)]))]
+    }
+    const publicOf = (privateKey: string) => Buffer.from(ok(Noise.keyPair(hex(privateKey))).publicKey).toString("hex")
+    const name = new Uint8Array(32)
+    name.set(text("Noise_XX_25519_AESGCM_SHA256"))
+    const chainingKey = [
+      dh(vector.init_ephemeral, publicOf(vector.resp_ephemeral)),
+      dh(vector.init_ephemeral, publicOf(vector.resp_static)),
+      dh(vector.init_static, publicOf(vector.resp_ephemeral)),
+    ].reduce((ck, shared) => hkdf(ck, shared)[0], name)
+    const [initiatorKey, responderKey] = hkdf(chainingKey, new Uint8Array(0))
+    const seal = (key: Uint8Array, n: bigint, plaintext: Uint8Array) => {
+      const nonce = Buffer.alloc(12)
+      nonce.writeBigUInt64BE(n, 4)
+      const cipher = createCipheriv("aes-256-gcm", key, nonce)
+      return new Uint8Array(Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]))
+    }
+    const rekey = (key: Uint8Array) => seal(key, 2n ** 64n - 1n, new Uint8Array(32)).slice(0, 32)
+
+    for (const [sender, receiver, key] of [
+      ["initiator", "responder", initiatorKey],
+      ["responder", "initiator", responderKey],
+    ] as const) {
+      const sides = fixed()
+      const skipping = fixed()
+      const sealed = [0, 1, 2].map((n) => {
+        const message = ok(sides[sender].send.encrypt(text(`message ${n}`)))
+        sides[sender].send.rekey()
+        return message
+      })
+      // Message n is sealed under a key rekeyed n times, at nonce n.
+      expect(sealed).toEqual([
+        seal(key, 0n, text("message 0")),
+        seal(rekey(key), 1n, text("message 1")),
+        seal(rekey(rekey(key)), 2n, text("message 2")),
+      ])
+      sealed.forEach((message, n) => {
+        expect(ok(sides[receiver].receive.decrypt(message))).toEqual(text(`message ${n}`))
+        sides[receiver].receive.rekey()
+      })
+      expect(ok(skipping[receiver].receive.decrypt(sealed[0]))).toEqual(text("message 0"))
+      expect(skipping[receiver].receive.decrypt(sealed[1])).toEqual(Result.fail("BadMessage"))
+    }
+  })
+
   test("a call out of turn fails and ends the handshake", () => {
     const readFirst = pair()
     expect(readFirst.initiator.read(new Uint8Array(32))).toEqual(Result.fail("WrongStep"))
@@ -305,8 +397,8 @@ describe("Noise", () => {
   })
 
   test("refuses a low-order key share", () => {
-    // This runtime's X25519 refuses all of these; snow's default resolver returns the all-zero output instead. The
-    // spec permits either, and it only matters against a peer that is already cheating.
+    // x25519.ts gives the all-zero output for each, which noise.ts refuses; snow's default resolver uses it instead.
+    // The spec permits either, and it only matters against a peer that is already cheating.
     // Zero, one, and a point of order 8: each gives an all-zero X25519 output for every private key.
     for (const point of [
       new Uint8Array(32),
@@ -333,5 +425,104 @@ describe("Noise", () => {
     })
     expect(messages[0][0]).not.toEqual(messages[1][0])
     expect(messages[0][1].subarray(0, 32)).not.toEqual(messages[1][1].subarray(0, 32))
+  })
+  test("a restored transport carries on byte for byte, before and across a rekey", () => {
+    const sides = transport()
+    const say = (index: number) => text(`message ${index}`)
+    // A few messages each way first, so both nonces are past zero.
+    for (const index of [0, 1, 2]) {
+      expect(ok(sides.responder.receive.decrypt(ok(sides.initiator.send.encrypt(say(index)))))).toEqual(say(index))
+      expect(ok(sides.initiator.receive.decrypt(ok(sides.responder.send.encrypt(say(index)))))).toEqual(say(index))
+    }
+    const snapshot = ok(sides.initiator.snapshot())
+    expect(snapshot.send.nonce).toBe(3n)
+    expect(snapshot.receive.nonce).toBe(3n)
+    const restored = ok(Noise.restoreTransport(snapshot))
+    // A copy each way: filling the snapshot's key changes neither transport.
+    snapshot.send.key.fill(0)
+    expect(ok(restored.snapshot()).send.key).toEqual(ok(sides.initiator.snapshot()).send.key)
+
+    // The same message at the same nonce under the same key: the original and the restored copy agree on every byte.
+    // Only the copy goes on to send, as a resumed link does.
+    const twin = (index: number) => {
+      const sealed = ok(restored.send.encrypt(say(index)))
+      expect(ok(sides.initiator.send.encrypt(say(index)))).toEqual(sealed)
+      expect(ok(sides.responder.receive.decrypt(sealed))).toEqual(say(index))
+      const answer = ok(sides.responder.send.encrypt(say(index)))
+      expect(ok(restored.receive.decrypt(answer))).toEqual(say(index))
+    }
+    twin(3)
+    for (const side of [restored, sides.initiator]) side.send.rekey()
+    sides.responder.receive.rekey()
+    twin(4)
+
+    // Snapshotted right after a rekey: the rekeyed key travels, the nonce is kept.
+    restored.receive.rekey()
+    sides.responder.send.rekey()
+    const after = ok(restored.snapshot())
+    expect(after.send.nonce).toBe(5n)
+    const again = ok(Noise.restoreTransport(after))
+    expect(ok(sides.responder.receive.decrypt(ok(again.send.encrypt(say(5)))))).toEqual(say(5))
+    expect(ok(again.receive.decrypt(ok(sides.responder.send.encrypt(say(5)))))).toEqual(say(5))
+  })
+
+  test("restoreTransport refuses a key that is not 32 bytes and a nonce that is negative or spent", () => {
+    const valid = ok(transport().initiator.snapshot())
+    const send = (patch: Partial<Noise.CipherStateSnapshot>) => ({ ...valid, send: { ...valid.send, ...patch } })
+    const receive = (patch: Partial<Noise.CipherStateSnapshot>) => ({
+      ...valid,
+      receive: { ...valid.receive, ...patch },
+    })
+    expect(Noise.restoreTransport(send({ key: new Uint8Array(31) }))).toEqual(Result.fail("BadKey"))
+    expect(Noise.restoreTransport(receive({ key: new Uint8Array(33) }))).toEqual(Result.fail("BadKey"))
+    expect(Noise.restoreTransport(send({ nonce: -1n }))).toEqual(Result.fail("BadNonce"))
+    expect(Noise.restoreTransport(receive({ nonce: 2n ** 64n - 1n }))).toEqual(Result.fail("BadNonce"))
+    expect(Result.isSuccess(Noise.restoreTransport(receive({ nonce: 2n ** 64n - 2n })))).toBe(true)
+  })
+
+  test("a transport whose cipher failed has no snapshot", () => {
+    const sides = transport()
+    expect(sides.responder.receive.decrypt(flip(ok(sides.initiator.send.encrypt(text("x"))), 0))).toEqual(
+      Result.fail("BadMessage"),
+    )
+    expect(sides.responder.snapshot()).toEqual(Result.fail("WrongStep"))
+  })
+
+  test("a transport whose nonce reaches MAX_NONCE refuses snapshot so restoreTransport never sees BadNonce", () => {
+    const valid = ok(transport().initiator.snapshot())
+    const lastNonce = 2n ** 64n - 2n
+    const sender = ok(
+      Noise.restoreTransport({
+        send: { ...valid.send, nonce: lastNonce },
+        receive: { ...valid.receive, nonce: 0n },
+      }),
+    )
+    const receiver = ok(
+      Noise.restoreTransport({
+        send: { ...valid.receive, nonce: 0n },
+        receive: { ...valid.send, nonce: lastNonce },
+      }),
+    )
+    const sealed = ok(sender.send.encrypt(text("final")))
+    expect(sender.snapshot()).toEqual(Result.fail("WrongStep"))
+    expect(sender.send.encrypt(text("too-late"))).toEqual(Result.fail("WrongStep"))
+
+    expect(ok(receiver.receive.decrypt(sealed))).toEqual(text("final"))
+    expect(receiver.snapshot()).toEqual(Result.fail("WrongStep"))
+  })
+
+  test("encrypt and decrypt return plain Uint8Arrays across empty, small, and max-size payloads", () => {
+    const sides = transport()
+    for (const size of [0, 1, 1024, 65_519]) {
+      const payload = new Uint8Array(size).map((_, index) => index & 0xff)
+      const sealed = ok(sides.initiator.send.encrypt(payload))
+      expect(sealed instanceof Uint8Array).toBe(true)
+      expect(Buffer.isBuffer(sealed)).toBe(false)
+      expect(sealed).toHaveLength(size + 16)
+      const opened = ok(sides.responder.receive.decrypt(sealed))
+      expect(opened instanceof Uint8Array).toBe(true)
+      expect(Buffer.isBuffer(opened)).toBe(false)
+      expect(opened).toEqual(payload)
+    }
   })
 })

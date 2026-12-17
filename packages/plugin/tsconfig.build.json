@@ -5,8 +5,6 @@
     "allowImportingTsExtensions": false,
     "noEmit": false
   },
-  // Type-level contract files check the SDK's types. `gui/host` is the app's and desktop's internal protocol,
-  // `gui/builtin` the API only the app's built-in plugins use, and `gui/updater` the app's own updater contract; none
-  // is part of the package.
-  "exclude": ["src/**/*.typecheck.ts", "src/gui/host.ts", "src/gui/builtin.ts", "src/gui/updater.ts"]
+  // Type-level contract files check the SDK's types and are not part of the published output.
+  "exclude": ["src/**/*.typecheck.ts"]
 }

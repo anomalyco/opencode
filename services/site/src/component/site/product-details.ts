@@ -22,6 +22,8 @@ export const productDetails: Record<
     showcase: { title: string; body: string; clip?: string }[]
     /** False shows the showcase as text, its clips neither shown nor loaded. */
     showcaseMedia?: false
+    /** Show a compact boxed install block directly under the intro instead of the lower Download section. */
+    installBox?: true
   }
 > = {
   desktop: {
@@ -199,6 +201,16 @@ export const productDetails: Record<
       { title: "Agents", body: "Switch agents right from the prompt." },
       { title: "Compact", body: "Shrink a long session with /compact." },
     ],
+    showcase: [],
+  },
+  ai: {
+    title: "OpenCode | One API for any AI model in TypeScript and Rust",
+    description:
+      "Use any AI model through one API, in TypeScript or Rust. Call language, tool, and media models with plain Promises, Effect, or the Rust crate.",
+    operatingSystem: "macOS, Linux, Windows",
+    intro: "Use any AI model through one API, in TypeScript or Rust.",
+    installBox: true,
+    features: [],
     showcase: [],
   },
 }

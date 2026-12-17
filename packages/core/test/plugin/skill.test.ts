@@ -1,14 +1,26 @@
 import { describe, expect } from "bun:test"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
+import { Environment } from "@opencode/core/environment/index"
+import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { Effect, Layer, Stream } from "effect"
 import { SkillPlugin } from "@opencode/core/plugin/skill"
 import { Skill } from "@opencode/core/skill"
+import { Flag } from "@opencode/core/flag"
 import { testEffect } from "../lib/effect"
 import { host } from "./host"
 
 const it = testEffect(AppNodeBuilder.build(Skill.node))
+/** The tool and skill plugins read the environment to decide what only the server's host may offer. */
+const localEnvironment = Layer.succeed(
+  Environment.Service,
+  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
+)
+const sandboxEnvironment = Layer.succeed(
+  Environment.Service,
+  Environment.workspace(Workspace.ID.make("wrk_skill"), Environment.makeMemoryDriver()),
+)
 const config = (plugins: Info["plugins"] = []) =>
   Layer.succeed(
     Config.Service,
@@ -31,7 +43,7 @@ describe("SkillPlugin.Plugin", () => {
             reload: skill.reload,
           },
         }),
-      ).pipe(Effect.provide(config()))
+      ).pipe(Effect.provide(config()), Effect.provide(Flag.testLayer()), Effect.provide(localEnvironment))
       const skills = yield* skill.list()
       const report = skills.find((item) => item.id === "report")
 
@@ -72,13 +84,45 @@ describe("SkillPlugin.Plugin", () => {
       expect(report?.content).toContain("- Active plugins: -disabled, local.ts, package-plugin, package-plugin")
     }).pipe(
       Effect.provide(
-        config([
-          "package-plugin",
-          "-disabled",
-          "local.ts",
-          { package: "package-plugin", options: { enabled: true } },
-        ]),
+        config(["package-plugin", "-disabled", "local.ts", { package: "package-plugin", options: { enabled: true } }]),
       ),
+      Effect.provide(Flag.testLayer()),
+      Effect.provide(localEnvironment),
     ),
+  )
+
+  it.effect("leaves opencode:// fetch out of the opencode skill in a confined workspace environment", () =>
+    Effect.gen(function* () {
+      const skill = yield* Skill.Service
+      yield* SkillPlugin.Plugin.effect(
+        host({
+          skill: { list: () => Effect.die("unused skill.list"), transform: skill.transform, reload: skill.reload },
+        }),
+      ).pipe(
+        Effect.provide(config()),
+        Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
+        Effect.provide(sandboxEnvironment),
+      )
+      const opencode = (yield* skill.list()).find((item) => item.id === "opencode")
+      expect(opencode?.content).toBe(SkillPlugin.OpencodeContent)
+      expect(opencode?.content).not.toContain("opencode://")
+    }),
+  )
+
+  it.effect("advertises opencode:// fetch in the opencode skill on the server's own environment", () =>
+    Effect.gen(function* () {
+      const skill = yield* Skill.Service
+      yield* SkillPlugin.Plugin.effect(
+        host({
+          skill: { list: () => Effect.die("unused skill.list"), transform: skill.transform, reload: skill.reload },
+        }),
+      ).pipe(
+        Effect.provide(config()),
+        Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
+        Effect.provide(localEnvironment),
+      )
+      const opencode = (yield* skill.list()).find((item) => item.id === "opencode")
+      expect(opencode?.content).toContain("opencode://")
+    }),
   )
 })

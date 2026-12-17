@@ -329,6 +329,7 @@ impl TerminalService {
             bail!("output_path must be absolute");
         }
         validate_metadata(&request.metadata)?;
+        self.release_finished();
         self.insert(|id, order| {
             TerminalHandle::spawn_pipe(
                 id,
@@ -338,6 +339,19 @@ impl TerminalService {
                 self.escalations.clone(),
             )
         })
+    }
+
+    /// Exited processes stay registered so their output and exit can still be
+    /// read, often by hundreds at once. Each starting process frees what the
+    /// finished ones no longer use, so they hold no pipe and no exited thread.
+    fn release_finished(&self) {
+        let Ok(terminals) = self.terminals.lock() else {
+            return;
+        };
+        let terminals: Vec<_> = terminals.values().cloned().collect();
+        for terminal in terminals {
+            terminal.release_finished();
+        }
     }
 
     fn insert(
@@ -379,15 +393,15 @@ impl TerminalService {
             .cloned()
             .collect::<Vec<_>>();
         handles.sort_by_key(|terminal| terminal.order);
-        handles
+        Ok(handles
             .into_iter()
             .map(|terminal| terminal.refreshed_info())
-            .collect()
+            .collect())
     }
 
     /// One process of either mode.
     pub fn get(&self, id: TerminalId) -> Result<ProcessInfo> {
-        self.handle(id)?.refreshed_info()
+        Ok(self.handle(id)?.refreshed_info())
     }
 
     /// Registers a waiter for a pipe process's exit. If it has already exited,
@@ -901,14 +915,16 @@ impl TerminalHandle {
     }
 
     /// The info, with a PTY's foreground process refreshed first.
-    fn refreshed_info(&self) -> Result<ProcessInfo> {
+    fn refreshed_info(&self) -> ProcessInfo {
         // Windows has no foreground query; do not wait behind actor
         // backpressure just to read its already-cached metadata.
+        // The refresh fails only once the actor has stopped, as when `terminate`
+        // runs after `list` or `get` took this handle; the cached info is then final.
         #[cfg(not(windows))]
         if self.mode.is_pty() {
-            self.request(|reply| ActorMessage::RefreshForegroundProcess { reply })?;
+            let _ = self.request(|reply| ActorMessage::RefreshForegroundProcess { reply });
         }
-        Ok(self.info())
+        self.info()
     }
 
     fn request<T>(&self, make: impl FnOnce(Reply<Result<T>>) -> ActorMessage) -> Result<T> {
@@ -917,6 +933,35 @@ impl TerminalHandle {
             .send(make(reply_tx))
             .map_err(|_| anyhow!("terminal actor stopped"))?;
         await_reply(&reply_rx, &self.actor_done)
+    }
+
+    /// Joins the worker threads that already ended, which never blocks, and
+    /// drops the cancel pipe once only the actor is left, as nothing reads it
+    /// any more. A thread left unjoined keeps its stack after it ends. A
+    /// shutdown holds `joins` while it waits for its threads, so a busy
+    /// process is skipped rather than waited for; the next spawn retries it.
+    fn release_finished(&self) {
+        let Ok(mut joins) = self.joins.try_lock() else {
+            return;
+        };
+        let Some(handles) = joins.as_mut() else {
+            return;
+        };
+        if !handles.iter().any(JoinHandle::is_finished) {
+            return;
+        }
+        let (finished, running): (Vec<_>, Vec<_>) =
+            handles.drain(..).partition(JoinHandle::is_finished);
+        *handles = running;
+        for handle in finished {
+            let _ = handle.join();
+        }
+        if handles.len() <= 1 {
+            self.cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+        }
     }
 
     fn shutdown(&self) -> Result<()> {
@@ -2289,14 +2334,14 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
-    fn windows_list_reads_metadata_without_an_actor_request() {
+    fn list_reads_cached_metadata_of_a_stopped_actor() {
         let (actor, _writer) = test_actor();
         actor.shutdown().unwrap();
         let service = TerminalService::default();
         service.terminals.lock().unwrap().insert(1, Arc::new(actor));
 
-        // Even a closed actor channel is irrelevant to cached Windows metadata.
+        // A concurrent `terminate` stops the actor of a handle `list` already
+        // cloned; that must not fail the whole listing.
         let terminals = service.list(ProcessMode::Pty).unwrap();
         assert_eq!(terminals.len(), 1);
         assert_eq!(terminals[0].id, 1);

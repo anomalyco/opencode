@@ -5,12 +5,14 @@ import type { Plugin } from "@opencode/plugin/effect"
 import type { CommandDefinition } from "@opencode/plugin/effect/command"
 import { Event } from "@opencode/schema/event"
 import { Goal } from "@opencode/schema/goal"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { Session } from "@opencode/core/session"
 import type { SessionEvent } from "@opencode/core/session/event"
-import { it } from "../lib/effect"
+import { testEffect } from "../lib/effect"
 import { host } from "./host"
 
+const it = testEffect(AppNodeBuilder.build(Session.node))
 const sessionID = Session.ID.make("ses_goal_watchdog")
 // A subagent working for the goal Session, and the subagent's own subagent.
 const child = Session.ID.make("ses_goal_watchdog_child")
@@ -96,8 +98,7 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
   // Let the forked event watcher and startup sweep start.
   yield* Effect.yieldNow
   return {
-    goal: () =>
-      Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
+    goal: () => Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
     changed,
     get: () => handlers.get?.({ sessionID }) ?? Effect.die("the goal RPC was not registered"),
     command: (text: string) =>

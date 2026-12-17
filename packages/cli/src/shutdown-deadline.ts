@@ -1,17 +1,21 @@
+import { shutdownDeadline, shutdownLogFlush } from "@opencode/client/effect/service"
 import { Teardown } from "@opencode/util/teardown"
 import { Duration, Effect } from "effect"
 
 /** After SIGTERM or SIGINT, teardown gets this long before the process reports what it is stuck on and exits. */
-export const DEADLINE = Duration.seconds(10)
+export const DEADLINE = Duration.millis(shutdownDeadline)
 // The file logger batches writes for up to a second.
-const LOG_FLUSH = Duration.millis(1_500)
+const LOG_FLUSH = Duration.millis(shutdownLogFlush)
 
 /**
  * Bounds signal-initiated teardown. NodeRuntime.runMain interrupts the main fiber on SIGTERM or SIGINT and then waits
  * for every finalizer, so a finalizer that never finishes would keep the process alive until something kills it.
  * A second signal during teardown reports and exits at once.
  */
-export const install = Effect.fnUntraced(function* (input: Duration.Input = DEADLINE) {
+export const install = Effect.fnUntraced(function* (
+  input: Duration.Input = DEADLINE,
+  logFlush: Duration.Input = LOG_FLUSH,
+) {
   const deadline = Duration.fromInputUnsafe(input)
   const fork = Effect.runForkWith(yield* Effect.context<never>())
   let started = false
@@ -25,7 +29,7 @@ export const install = Effect.fnUntraced(function* (input: Duration.Input = DEAD
         deadline: Duration.format(deadline),
         pending: pending.map((item) => `${item.label} for ${item.ms}ms`),
       })
-      yield* Effect.sleep(LOG_FLUSH)
+      yield* Effect.sleep(logFlush)
       yield* Effect.sync(() => process.exit(1))
     })
   const onSignal = (signal: NodeJS.Signals) => {

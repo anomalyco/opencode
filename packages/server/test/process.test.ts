@@ -1,5 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
+import { createConnection } from "node:net"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
@@ -175,6 +176,8 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
       password: "secret",
       app: { version: "test-version" },
       database: { path: ":memory:" },
+      // Pairing reads managed policy, which loads config.
+      models: { fetch: false },
     })
     const base = HttpServer.formatAddress(server.address)
     const request = (pathname: string, init?: RequestInit) =>
@@ -198,23 +201,32 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
 
     const browser = yield* pair
     expect(browser.expires_in).toBe(300)
+    // Browser HTML navigation redirects to the web app fragment without consuming the code or setting cookies.
     const redirect = yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "text/html" } })
     expect(redirect.status).toBe(302)
-    expect(redirect.headers.get("location")).toBe("/")
-    const setCookie = redirect.headers.get("set-cookie") ?? ""
-    expect(setCookie).toContain(`opencode_session_${new URL(base).port}=`)
-    expect(setCookie).toContain("HttpOnly")
-    expect(setCookie).toContain("SameSite=Lax")
-    const cookie = setCookie.split(";")[0]
+    expect(redirect.headers.get("location")).toBe(`/#pair=${encodeURIComponent(browser.code)}`)
+    expect(redirect.headers.get("cache-control")).toBe("no-store")
+    expect(redirect.headers.get("set-cookie")).toBeNull()
 
-    const reused = yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "text/html" } })
-    expect(reused.status).toBe(401)
-    expect(yield* Effect.promise(() => reused.text())).toContain("opencode pair")
-
-    expect((yield* request("/api/info", { headers: { cookie } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: base } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: "http://127.0.0.1:1" } })).status).toBe(401)
-    expect((yield* request("/api/info", { headers: { cookie: `${cookie}x` } })).status).toBe(401)
+    // The web app redeems the code explicitly via JSON and authenticates with HTTP Basic token credentials.
+    const browserRedeemed = yield* request(`/auth/connect/${browser.code}`, {
+      headers: { accept: "application/json" },
+    })
+    expect(browserRedeemed.status).toBe(200)
+    const browserSession = (yield* Effect.promise(() => browserRedeemed.json())) as { token: string }
+    expect(
+      (
+        yield* request("/api/info", {
+          headers: { authorization: `Basic ${btoa(`opencode:${browserSession.token}`)}` },
+        })
+      ).status,
+    ).toBe(200)
+    // Legacy session cookies are never accepted.
+    const legacyCookie = `opencode_session_${new URL(base).port}=${browserSession.token}`
+    expect((yield* request("/api/info", { headers: { cookie: legacyCookie } })).status).toBe(401)
+    expect((yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "application/json" } })).status).toBe(
+      401,
+    )
 
     const client = yield* pair
     const redeemed = yield* request(`/auth/connect/${client.code}`)
@@ -257,5 +269,59 @@ it.live("server info lists remote URLs alongside local addresses while they are 
     expect((yield* info()).urls).toEqual([base, "https://example.opentunnel.xyz"])
     remote.urls = []
     expect((yield* info()).urls).toEqual([base])
+  }),
+)
+
+function rawHttpStatus(port: number, rawTarget: string, extraHeaders = "") {
+  return new Promise<number>((resolve, reject) => {
+    const socket = createConnection({ host: "127.0.0.1", port })
+    let data = ""
+    socket.on("connect", () => {
+      socket.write(`GET ${rawTarget} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${extraHeaders}Connection: close\r\n\r\n`)
+    })
+    socket.on("data", (chunk) => {
+      data += chunk.toString("utf8")
+    })
+    socket.on("end", () => {
+      const match = /^HTTP\/1\.1 (\d{3})/.exec(data)
+      if (!match) return reject(new Error(`Unexpected HTTP response: ${JSON.stringify(data.slice(0, 200))}`))
+      resolve(Number(match[1]))
+    })
+    socket.on("error", reject)
+  })
+}
+
+it.live("rejects raw path-traversal ticket smuggling, //api cross-site bypass, and malformed //host URLs cleanly", () =>
+  Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      database: { path: ":memory:" },
+    })
+    const port = Number(new URL(HttpServer.formatAddress(server.address)).port)
+    const auth = `Authorization: Basic ${btoa("opencode:secret")}\r\n`
+
+    expect(
+      yield* Effect.promise(() =>
+        rawHttpStatus(port, "/api/experimental/machine/file/read;path=gpu%3A%2Fetc%2Fpasswd&a=/../read?ticket=1"),
+      ),
+    ).toBe(401)
+    expect(
+      yield* Effect.promise(() =>
+        rawHttpStatus(port, "/x/%2e%2e/api/experimental/machine/file/read?path=gpu%3A%2Fetc%2Fpasswd&ticket=1"),
+      ),
+    ).toBe(401)
+    expect(yield* Effect.promise(() => rawHttpStatus(port, "//a:b/api/info"))).toBe(401)
+    expect(yield* Effect.promise(() => rawHttpStatus(port, "//a:b/api/info", auth))).toBe(404)
+    expect(
+      yield* Effect.promise(() =>
+        rawHttpStatus(
+          port,
+          "//api/info",
+          `${auth}Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n`,
+        ),
+      ),
+    ).toBe(403)
   }),
 )

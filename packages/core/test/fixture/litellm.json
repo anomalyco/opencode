@@ -1,0 +1,204 @@
+{
+  "source": "Captured from LiteLLM 1.112.1 (ghcr.io/berriai/litellm:main-stable); null fields dropped",
+  "model_info": {
+    "data": [
+      {
+        "model_name": "claude-sonnet",
+        "litellm_params": {
+          "allow_client_keepalive_override": false,
+          "use_in_pass_through": false,
+          "use_litellm_proxy": false,
+          "use_xai_oauth": false,
+          "merge_reasoning_content_in_choices": false,
+          "model": "anthropic/claude-sonnet-4-5-20250929"
+        },
+        "model_info": {
+          "id": "1b7dee1fee8e6b8061d847307da37bd2ac4581631b9ded04cc89aaa62c8a9604",
+          "db_model": false,
+          "member_auto_router": false,
+          "access_via_team_ids": [],
+          "direct_access": true,
+          "pricing_overrides": [],
+          "key": "claude-sonnet-4-5-20250929",
+          "max_tokens": 64000,
+          "max_input_tokens": 200000,
+          "max_output_tokens": 64000,
+          "input_cost_per_token": 0.000003,
+          "cache_creation_input_token_cost": 0.00000375,
+          "cache_read_input_token_cost": 3e-7,
+          "prompt_cache_min_tokens": 1024,
+          "output_cost_per_token": 0.000015,
+          "litellm_provider": "anthropic",
+          "mode": "chat",
+          "supports_system_messages": true,
+          "supports_response_schema": true,
+          "supports_vision": true,
+          "supports_function_calling": true,
+          "supports_parallel_function_calling": true,
+          "supports_tool_choice": true,
+          "supports_assistant_prefill": true,
+          "supports_prompt_caching": true,
+          "supports_pdf_input": true,
+          "supports_native_structured_output": true,
+          "supports_web_search": true,
+          "supports_reasoning": true,
+          "supports_tool_search": true,
+          "supports_computer_use": true
+        }
+      },
+      {
+        "model_name": "stub-chat",
+        "litellm_params": {
+          "api_base": "http://host.docker.internal:18899/v1",
+          "allow_client_keepalive_override": false,
+          "use_in_pass_through": false,
+          "use_litellm_proxy": false,
+          "use_xai_oauth": false,
+          "merge_reasoning_content_in_choices": false,
+          "model": "openai/stub-model"
+        },
+        "model_info": {
+          "input_cost_per_token": 0.000001,
+          "output_cost_per_token": 0.000002,
+          "id": "f3b1084893deb1de602e7983ded42116e86765fa7d02edb49684fdf45947bf72",
+          "db_model": false,
+          "member_auto_router": false,
+          "max_input_tokens": 65536,
+          "max_output_tokens": 8192,
+          "supports_function_calling": true,
+          "access_via_team_ids": [],
+          "direct_access": true,
+          "pricing_overrides": ["input_cost_per_token", "output_cost_per_token"],
+          "key": "openai/stub-model",
+          "max_tokens": 8192,
+          "litellm_provider": "openai"
+        }
+      },
+      {
+        "model_name": "bare-custom",
+        "litellm_params": {
+          "api_base": "http://host.docker.internal:18899/v1",
+          "allow_client_keepalive_override": false,
+          "use_in_pass_through": false,
+          "use_litellm_proxy": false,
+          "use_xai_oauth": false,
+          "merge_reasoning_content_in_choices": false,
+          "model": "openai/some-unknown-model"
+        },
+        "model_info": {
+          "id": "5e85e4a9e9de4423b07d4717b4b3a0d66d6b1220ab98fbb407a5a3a34cfe17c9",
+          "db_model": false,
+          "member_auto_router": false,
+          "access_via_team_ids": [],
+          "direct_access": true,
+          "pricing_overrides": [],
+          "key": "openai/some-unknown-model",
+          "litellm_provider": "openai"
+        }
+      },
+      {
+        "model_name": "text-embedding",
+        "litellm_params": {
+          "allow_client_keepalive_override": false,
+          "use_in_pass_through": false,
+          "use_litellm_proxy": false,
+          "use_xai_oauth": false,
+          "merge_reasoning_content_in_choices": false,
+          "model": "openai/text-embedding-3-small"
+        },
+        "model_info": {
+          "id": "27ff46a940cdddb86b5cc655772942d9cdc1278f79c64ca375720fe8d635c8be",
+          "db_model": false,
+          "member_auto_router": false,
+          "access_via_team_ids": [],
+          "direct_access": true,
+          "pricing_overrides": [],
+          "key": "text-embedding-3-small",
+          "max_tokens": 8191,
+          "max_input_tokens": 8191,
+          "input_cost_per_token": 2e-8,
+          "output_cost_per_token": 0,
+          "output_vector_size": 1536,
+          "litellm_provider": "openai",
+          "mode": "embedding"
+        }
+      },
+      {
+        "model_name": "whisper",
+        "litellm_params": {
+          "allow_client_keepalive_override": false,
+          "use_in_pass_through": false,
+          "use_litellm_proxy": false,
+          "use_xai_oauth": false,
+          "merge_reasoning_content_in_choices": false,
+          "model": "openai/whisper-1"
+        },
+        "model_info": {
+          "id": "668d0465fc72e7c844beb8015ab88952a13d1ad4ee5d5f7e8fba919c54eaedd1",
+          "db_model": false,
+          "member_auto_router": false,
+          "mode": "audio_transcription",
+          "access_via_team_ids": [],
+          "direct_access": true,
+          "pricing_overrides": [],
+          "key": "whisper-1",
+          "input_cost_per_second": 0.0001,
+          "output_cost_per_second": 0.0001,
+          "litellm_provider": "openai",
+          "supported_endpoints": ["/v1/audio/transcriptions"]
+        }
+      },
+      {
+        "model_name": "stub-chat",
+        "litellm_params": {
+          "api_base": "http://host.docker.internal:18899/v1",
+          "allow_client_keepalive_override": false,
+          "use_in_pass_through": false,
+          "use_litellm_proxy": false,
+          "use_xai_oauth": false,
+          "merge_reasoning_content_in_choices": false,
+          "model": "openai/stub-model-b"
+        },
+        "model_info": {
+          "id": "0134a4ae82e3b900f1e720d26a46bb0f58f70c2442f248b90ad23706e37693ff",
+          "db_model": false,
+          "member_auto_router": false,
+          "max_input_tokens": 32768,
+          "max_output_tokens": 4096,
+          "supports_function_calling": true,
+          "access_via_team_ids": [],
+          "direct_access": true,
+          "pricing_overrides": [],
+          "key": "openai/stub-model-b",
+          "max_tokens": 4096,
+          "litellm_provider": "openai"
+        }
+      }
+    ]
+  },
+  "models": {
+    "data": [
+      {
+        "id": "stub-chat",
+        "object": "model",
+        "created": 1677610602,
+        "owned_by": "openai",
+        "max_input_tokens": 65536,
+        "max_output_tokens": 8192
+      },
+      {
+        "id": "claude-sonnet",
+        "object": "model",
+        "created": 1677610602,
+        "owned_by": "openai",
+        "mode": "chat",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 64000
+      }
+    ],
+    "object": "list"
+  },
+  "forbidden": {
+    "detail": "Virtual key is not allowed to call this route. Only allowed to call routes: ['/v1/chat/completions', '/v1/models']. Tried to call route: /v1/model/info"
+  }
+}

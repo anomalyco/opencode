@@ -33,6 +33,7 @@ import { SessionRunCoordinator } from "../src/session/run-coordinator.js"
 import { SessionSchema } from "../src/session/schema.js"
 import { Session } from "../src/session/session.js"
 import { SessionTable } from "../src/session/sql.js"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { SessionStore } from "../src/session/store.js"
 import { Shell } from "../src/shell.js"
 import { Skill } from "../src/skill.js"
@@ -49,6 +50,7 @@ const it = testEffect(
       SessionProjector.node,
       SessionStore.node,
       SessionInbox.node,
+      CodeModeRepl.node,
       FSUtil.node,
     ]),
     {
@@ -135,6 +137,7 @@ const setup = Effect.fnUntraced(function* (options?: {
       options?.skills?.(ref) ??
         Layer.mock(Skill.Service, {
           get: (id) => Effect.succeed(id === skillInfo.id ? skillInfo : undefined),
+          instructions: () => Effect.succeed(skillInfo.content),
         }),
       options?.snapshot?.(ref) ?? Layer.mock(Snapshot.Service, {}),
       Layer.mock(Plugin.Service, {
@@ -157,6 +160,7 @@ const setup = Effect.fnUntraced(function* (options?: {
       | Instance.Service
       | SessionExecution.Service
       | SessionInbox.Service
+      | CodeModeRepl.Service
       | Scope.Scope
     >(),
     Effect.provideService(Instance.Service, instances),
@@ -358,7 +362,10 @@ describe("Session-owned handles", () => {
     Effect.gen(function* () {
       const fixture = yield* setup({
         skills: (ref) =>
-          Layer.mock(Skill.Service, { get: () => Effect.succeed({ ...skillInfo, content: ref.directory }) }),
+          Layer.mock(Skill.Service, {
+            get: () => Effect.succeed(skillInfo),
+            instructions: () => Effect.succeed(ref.directory),
+          }),
       })
       const handle = fixture.sessions.forSession(sessionID)
       const { skill } = handle
