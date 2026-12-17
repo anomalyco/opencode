@@ -946,8 +946,6 @@
   "rune.settings.developer.title": "توسعه‌دهنده",
   "rune.settings.experimental.row.readability.description": "عرض کمتر سطرهای متن، کد درون‌خطی ملایم‌تر، و تایپوگرافی و فاصله‌گذاری تنظیم‌شده جدول‌ها.",
   "rune.settings.experimental.row.readability.title": "خط زمانی با خوانایی بالا",
-  "rune.settings.experimental.row.sidebarSections.description": "انتخاب چند زبانه کناری با ⌘/⇧ و کلیک، اجرای عملیات گروهی و گروه‌بندی آن‌ها زیر عنوان‌های ساده و جمع‌شونده.",
-  "rune.settings.experimental.row.sidebarSections.title": "بخش‌های نوار کناری",
   "rune.settings.experimental.row.snoozeTabs.description": "روی یک زبانه راست‌کلیک کنید تا برای مدتی کنار گذاشته شود. این زبانه خودبه‌خود بازمی‌گردد.",
   "rune.settings.experimental.row.snoozeTabs.title": "به تعویق انداختن زبانه‌ها",
   "rune.settings.experimental.row.styledMenus.description": "نمایش منوها و منوهای زمینه با پوسته برنامه به‌جای منوهای بومی macOS.",

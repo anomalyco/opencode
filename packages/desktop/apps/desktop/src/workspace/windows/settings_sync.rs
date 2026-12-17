@@ -133,7 +133,7 @@ impl App {
         crate::knobs::reseed_mirrors(self);
         // Run last so `sync_tab_layout`'s `tx.animated()` flight is not clobbered by `tx.instant()`.
         let nav_changed = prev.new_navigation.mode != self.settings.new_navigation.mode
-            || prev.new_navigation.tab_position != self.settings.new_navigation.tab_position
+            || prev.new_navigation.sidebar_sort != self.settings.new_navigation.sidebar_sort
             || prev.effective_tab_layout() != self.settings.effective_tab_layout();
         if nav_changed {
             self.sync_tab_layout(tx);

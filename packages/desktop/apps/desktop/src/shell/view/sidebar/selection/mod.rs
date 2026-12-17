@@ -59,10 +59,12 @@ impl Feature<App> for SidebarSelectionFeature {
     }
 }
 
-/// Whether sidebar multi-select is enabled for the active sidebar surface.
+/// Whether sidebar multi-select is enabled for the active sidebar surface. Side tabs have their
+/// own (`tabs::sections`).
 pub(crate) fn enabled(s: &App) -> bool {
     s.shows_sidebar()
         && s.nav_surface() != NavSurface::Narrow
+        && !crate::tabs::sections::on(s)
         && crate::session::meta::flags::any_server_flag(s, "sidebar_multi_select")
 }
 

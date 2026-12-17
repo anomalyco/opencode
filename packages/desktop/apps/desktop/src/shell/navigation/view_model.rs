@@ -11,7 +11,7 @@ use std::rc::Rc;
 use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::groups::nav_key_in;
+use super::nav_key_in;
 pub use super::model::*;
 pub use super::source::collect_input;
 
@@ -219,15 +219,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
 
-    let manual_rank: FxHashMap<&str, usize> = input.groups.order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     let cmp_recent = |&a: &usize, &b: &usize| {
         let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
         sb.activity.cmp(&sa.activity).then_with(|| sa.key.cmp(&sb.key))
-    };
-    let cmp_manual = |&a: &usize, &b: &usize| {
-        let ra = manual_rank.get(&*input.sessions[a].key).map_or(0, |&i| i + 1);
-        let rb = manual_rank.get(&*input.sessions[b].key).map_or(0, |&i| i + 1);
-        ra.cmp(&rb).then_with(|| cmp_recent(&a, &b))
     };
     let cmp_started = |&a: &usize, &b: &usize| {
         let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
@@ -294,7 +288,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
     let mut shelf_list: Vec<usize> = Vec::new();
     for &idx in &placed {
-        if settings.running_at_bottom && status_of(idx, &input.sessions[idx]) == Status::Working {
+        if settings.running_tray() && status_of(idx, &input.sessions[idx]) == Status::Working {
             shelf_list.push(idx);
         } else {
             body_sessions.push(idx);
@@ -307,28 +301,36 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
     ];
 
-    // User-created manual groups always show first, regardless of GroupBy (`model.ts:12`, `opencode#67795`).
-    let group_ids: FxHashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
-    for g in &input.groups.groups {
-        let mut members: Vec<usize> = body_sessions.iter().copied()
-            .filter(|&idx| input.groups.membership.get(&*input.sessions[idx].key).map(String::as_str) == Some(g.id.as_str()))
-            .collect();
-        members.sort_unstable_by(&cmp_manual);
-        specs.push(Spec::sessions(format!("group:{}", g.id), SectionKind::Group, Some(SectionHeading::Group(g.clone())), flatten.flatten_roots(members)));
+    // A person's own sections sit right under the pins, above the automatic ones; a session in one
+    // shows only there.
+    if !input.user_sections.is_empty() {
+        let in_user: FxHashMap<&str, usize> =
+            input.user_sections.iter().enumerate().flat_map(|(i, u)| u.members.iter().map(move |m| (m.as_str(), i))).collect();
+        let mut lists: Vec<Vec<usize>> = vec![Vec::new(); input.user_sections.len()];
+        body_sessions.retain(|&idx| match in_user.get(&*input.sessions[idx].uid) {
+            Some(&i) => {
+                lists[i].push(idx);
+                false
+            }
+            None => true,
+        });
+        for (u, list) in input.user_sections.iter().zip(lists) {
+            let heading = SectionHeading::User { id: u.id.clone(), name: u.name.clone() };
+            specs.push(Spec::sessions(crate::tabs::sections::sessions::list_id(&u.id), SectionKind::User, Some(heading), build_entries(list, &cmp_recent)));
+        }
     }
-    let ungrouped = |idx: usize| input.groups.membership.get(&*input.sessions[idx].key).is_none_or(|gid| !group_ids.contains(gid.as_str()));
-    let ungrouped_sessions: Vec<usize> = if group_ids.is_empty() {
-        body_sessions
-    } else {
-        body_sessions.into_iter().filter(|&idx| ungrouped(idx)).collect()
-    };
 
     match settings.group_by.effective(input.servers.len()) {
-        GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_recent))),
+        GroupBy::None => specs.push(Spec::sessions(
+            "main",
+            SectionKind::Main,
+            Some(SectionHeading::Status(StatusBucket::Idle)),
+            build_entries(body_sessions, &cmp_recent),
+        )),
         GroupBy::Status => {
-            // Needs you: waiting on an approval or answer, failed, or finished and unread.
+            // Unread: waiting on an approval or answer, failed, or finished and not looked at yet.
             let (mut needs, mut run, mut idle) = (Vec::new(), Vec::new(), Vec::new());
-            for idx in ungrouped_sessions {
+            for idx in body_sessions {
                 match status_of(idx, &input.sessions[idx]) {
                     Status::Approval | Status::Question | Status::Failed | Status::Unread => needs.push(idx),
                     Status::Working => run.push(idx),
@@ -361,8 +363,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
             // loses the project (and its menu) as soon as its last visible session starts.
             // Count shelved roots in tray order, but keep each row in just one place.
-            let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some() && ungrouped(e.idx));
-            for (idx, on_shelf) in ungrouped_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
+            let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some());
+            for (idx, on_shelf) in body_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
                 let s = &input.sessions[idx];
                 let pid = s.project_id.as_deref();
                 let bucket = buckets
@@ -400,7 +402,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         GroupBy::Server => {
             // Buckets borrow the server key: rank, name and section id are resolved once per server.
             let mut buckets: FxHashMap<&str, (usize, String, Vec<usize>)> = FxHashMap::default();
-            for idx in ungrouped_sessions {
+            for idx in body_sessions {
                 let s = &input.sessions[idx];
                 buckets
                     .entry(s.server.as_str())
@@ -422,7 +424,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         GroupBy::Date => {
             let section_of = date_sectioner(input.now, opencode_i18n::date::week_start());
             let mut lists: [Vec<usize>; 6] = Default::default();
-            for idx in ungrouped_sessions {
+            for idx in body_sessions {
                 lists[section_of(input.sessions[idx].activity) as usize].push(idx);
             }
             for (date, list) in DateSection::ALL.into_iter().zip(lists) {
@@ -455,7 +457,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         .into_iter()
         .filter_map(|item| {
             let empty = item.entries.is_empty();
-            if empty && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
+            if empty && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
                 return None;
             }
             let mut sec = finish(item, input, &requests, &status_of, &make_session_row);

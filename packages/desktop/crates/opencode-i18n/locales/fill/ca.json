@@ -946,8 +946,6 @@
   "rune.settings.developer.title": "Desenvolupador",
   "rune.settings.experimental.row.readability.description": "Línies de text més estretes, codi en línia més discret i tipografia i espaiat de taules ajustats.",
   "rune.settings.experimental.row.readability.title": "Cronologia més llegible",
-  "rune.settings.experimental.row.sidebarSections.description": "Selecciona diverses pestanyes laterals amb ⌘/⇧-clic, executa accions per lots i agrupa-les sota capçaleres plegables minimalistes.",
-  "rune.settings.experimental.row.sidebarSections.title": "Seccions de la barra lateral",
   "rune.settings.experimental.row.snoozeTabs.description": "Fes clic amb el botó dret en una pestanya per apartar-la temporalment. Tornarà automàticament.",
   "rune.settings.experimental.row.snoozeTabs.title": "Posposar pestanyes",
   "rune.settings.experimental.row.styledMenus.description": "Mostra els menús i els menús contextuals amb el tema de l'aplicació en lloc dels menús natius de macOS.",

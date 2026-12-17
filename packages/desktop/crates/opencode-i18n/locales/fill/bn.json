@@ -946,8 +946,6 @@
   "rune.settings.developer.title": "ডেভেলপার",
   "rune.settings.experimental.row.readability.description": "সংকীর্ণ লেখার প্রস্থ, শান্ত ইনলাইন কোড এবং পরিমার্জিত টাইপোগ্রাফি ও টেবিল স্পেসিং।",
   "rune.settings.experimental.row.readability.title": "উচ্চ-পাঠযোগ্য টাইমলাইন",
-  "rune.settings.experimental.row.sidebarSections.description": "⌘/⇧-ক্লিক দিয়ে একাধিক সাইড ট্যাব নির্বাচন করুন, ব্যাচ অ্যাকশন চালান এবং ছোট সংকোচনযোগ্য হেডারের নিচে সেগুলো গ্রুপ করুন।",
-  "rune.settings.experimental.row.sidebarSections.title": "সাইডবার সেকশন",
   "rune.settings.experimental.row.snoozeTabs.description": "কিছুক্ষণের জন্য সরিয়ে রাখতে কোনো ট্যাবে রাইট-ক্লিক করুন। এটি নিজে থেকেই ফিরে আসবে।",
   "rune.settings.experimental.row.snoozeTabs.title": "ট্যাব স্নুজ করুন",
   "rune.settings.experimental.row.styledMenus.description": "নেটিভ macOS মেনুর পরিবর্তে অ্যাপের থিমে মেনু এবং কনটেক্সট মেনু দেখান।",

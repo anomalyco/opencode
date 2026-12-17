@@ -946,8 +946,6 @@
   "rune.settings.developer.title": "Utvikler",
   "rune.settings.experimental.row.readability.description": "Kortere tekstlinjer, mindre fremtredende kode i løpende tekst og justert typografi og tabellavstand.",
   "rune.settings.experimental.row.readability.title": "Mer lesbar tidslinje",
-  "rune.settings.experimental.row.sidebarSections.description": "Hold inne ⌘ eller ⇧ og klikk for å velge flere faner i sidefeltet. Du kan utføre handlinger på flere faner samtidig og gruppere dem under enkle overskrifter som kan foldes sammen.",
-  "rune.settings.experimental.row.sidebarSections.title": "Seksjoner i sidefeltet",
   "rune.settings.experimental.row.snoozeTabs.description": "Høyreklikk på en fane for å skjule den midlertidig. Den vises igjen automatisk.",
   "rune.settings.experimental.row.snoozeTabs.title": "Skjul faner midlertidig",
   "rune.settings.experimental.row.styledMenus.description": "Vis menyer og kontekstmenyer i appens stil i stedet for å bruke standardmenyene i macOS.",

@@ -14,6 +14,7 @@ mod peek_chrome;
 pub(crate) mod pinned_area;
 pub(crate) mod pins;
 pub(crate) mod rows;
+pub(crate) mod sections;
 pub(crate) mod selection;
 
 pub(crate) use dock::{dock_arming, docked_flight, toggle_dock};
@@ -31,8 +32,8 @@ pub const SIDEBAR_W: f32 = 240.0;
 pub const SIDEBAR_MIN: f32 = 136.0;
 pub const SIDEBAR_MAX: f32 = 640.0;
 /// The sidebar's start and end padding (`--sidebar-inset-start`, `--sidebar-inset-end`).
-pub(super) const INSET_START: f32 = 11.0;
-pub(super) const INSET_END: f32 = 3.0;
+pub(crate) const INSET_START: f32 = 11.0;
+pub(crate) const INSET_END: f32 = 3.0;
 /// The sidebars' shared spring, "smooth" (`panel-motion.ts`).
 pub(super) const SIDEBAR_SPRING: Spring = crate::panels::view::SIDE_SPRING;
 /// Under Reduce Motion a peek fades in place (`0.15s`).
@@ -206,7 +207,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
 }
 
 /// How far the aside reaches past the sidebar into the gap before the panel (`--shell-inline-inset`).
-const GAP_ROOM: f32 = 8.0;
+pub(crate) const GAP_ROOM: f32 = 8.0;
 
 /// Per-window layout bindings for the docked spring and 1:1 sidebar resize.
 pub(crate) struct SidebarLive {
@@ -309,7 +310,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         ),
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
-        [crate::shell::navigation::list::SCROLL_KEY, "plugin-sidebar-footer-scroll"]
+        [crate::shell::navigation::list::SCROLL_KEY, crate::tabs::sections::SCROLL_KEY, "plugin-sidebar-footer-scroll"]
             .map(|key| opencode_ui::scroller::gutter(key) > 0.0),
     )
 }

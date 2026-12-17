@@ -82,6 +82,7 @@ impl HydrationState {
 ///
 /// Order invariants:
 /// - `BootPreviews` runs first (before `storage::presented()` drops the boot packet).
+/// - `Pins` runs before `Sections` (`tabs::sections::restore` queries `tabs::pins::holds`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Store {
@@ -89,7 +90,7 @@ enum Store {
     ModelPrefs = 1,
     ModelPresets = 2,
     Pins = 3,
-    NavGroups = 4,
+    Sections = 4,
     NavSubagents = 5,
     OpenIn = 6,
     WrapPrefs = 7,
@@ -103,7 +104,7 @@ impl Store {
         Self::ModelPrefs,
         Self::ModelPresets,
         Self::Pins,
-        Self::NavGroups,
+        Self::Sections,
         Self::NavSubagents,
         Self::OpenIn,
         Self::WrapPrefs,
@@ -111,7 +112,7 @@ impl Store {
         Self::PromptHistory,
     ];
 
-    const LAYOUT: [Store; 3] = [Self::Pins, Self::NavGroups, Self::NavSubagents];
+    const LAYOUT: [Store; 3] = [Self::Pins, Self::Sections, Self::NavSubagents];
 }
 
 struct LaunchHydration {
@@ -183,7 +184,7 @@ fn hydrate_store(s: &mut App, store: Store) {
             s.composer_ext.pickers.clear_items_cache();
         }
         Store::Pins => crate::tabs::pins::restore(s),
-        Store::NavGroups => crate::shell::navigation::groups::restore(s),
+        Store::Sections => crate::tabs::sections::restore(s),
         Store::NavSubagents => crate::shell::navigation::subagents::restore(s),
         Store::OpenIn => s.load_open_in(),
         Store::WrapPrefs => {
@@ -252,11 +253,11 @@ pub(crate) fn hydrate_or_defer_launch(
     }
     load_or_defer(s, Store::PromptHistory, !deferred);
 
-    // Navigation stores: pins and groups show on Frame 0 in either layout.
+    // Navigation stores: pins and side-tab sections show on Frame 0.
     let need_nav_subagents =
         !is_settings && (eager_layout || crate::shell::navigation::subagents::enabled(s));
     load_or_defer(s, Store::Pins, !is_settings);
-    load_or_defer(s, Store::NavGroups, !is_settings);
+    load_or_defer(s, Store::Sections, !is_settings);
     load_or_defer(s, Store::NavSubagents, need_nav_subagents);
 
 }
