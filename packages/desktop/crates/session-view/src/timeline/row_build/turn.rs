@@ -105,7 +105,7 @@ impl RowSpec {
                         self.wrap(
                             s,
                             turns::planned_group(
-                                s, p, &t.session, &self.key, plan, range, live, fade,
+                                s, p, &t.session, &self.key, plan, &t.messages, range, live, fade,
                             )
                             .pt(pt),
                         )

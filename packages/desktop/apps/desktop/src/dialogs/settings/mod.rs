@@ -191,6 +191,34 @@ impl SettingsHost for App {
         crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
     }
 
+    fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::session::meta::flags::server_flag_state(self, server, "mcp_apps")
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = server;
+            None
+        }
+    }
+
+    fn on_mcp_apps_changed(&mut self, server: &ServerKey, enabled: Option<bool>, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(on) = enabled {
+                crate::session::meta::flags::set_cached_server_flag(self, server, "mcp_apps", on);
+                if !on {
+                    crate::surfaces::mcp_apps::on_flag_disabled(self, server, tx);
+                }
+            }
+            crate::session::meta::flags::connection_replaced(self, server);
+            tx.instant();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (server, enabled, tx);
+    }
+
     fn narrow_sm(&self) -> bool {
         self.layout.narrow.sm()
     }

@@ -98,7 +98,9 @@ fn compute_stamp(s: &dyn SettingsHost) -> (IndexStamp, IndexInputs) {
     let locale = opencode_i18n::locale().id();
     let overrides_ver = overrides::version();
     let cfg = s.settings();
-    let settings_bits = u8::from(cfg.model_roles()) | (u8::from(cfg.new_navigation.mode != NavMode::Tabs) << 3);
+    let settings_bits = u8::from(cfg.model_roles())
+        | (u8::from(cfg.new_navigation.mode != NavMode::Tabs) << 3)
+        | (u8::from(crate::pages::experimental::mcp_apps_visible(s)) << 4);
 
     let mut vh = DefaultHasher::new();
     for row in crate::preferences::all() {

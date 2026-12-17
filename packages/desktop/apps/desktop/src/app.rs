@@ -623,6 +623,7 @@ impl App {
     pub(crate) fn rest(s: &mut App, tx: &mut rune::Tx) -> bool {
         s.flush_pending_placement(tx);
         s.hibernate_orphaned_browser_tabs();
+        crate::surfaces::mcp_apps::on_rest(s);
         crate::shell::memory_reclaim::rest_all(s, tx)
     }
 

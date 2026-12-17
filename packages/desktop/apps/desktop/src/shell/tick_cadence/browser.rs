@@ -15,6 +15,7 @@ pub(crate) struct BrowserDormancyKey {
     pub(crate) browser_ver: (u64, u64),
     pub(crate) embeds_ver: u64,
     pub(crate) pdf_ver: u64,
+    pub(crate) mcp_apps_ver: u64,
     pub(crate) prompts_ver: u64,
     pub(crate) status_seq: u64,
     pub(crate) host_inbox_mail_seq: u64,
@@ -62,6 +63,7 @@ fn capture_dormancy_key(
         browser_ver: (Tracked::id(&s.workspace_panes.browser), Tracked::version(&s.workspace_panes.browser)),
         embeds_ver: sl.try_tracked(&crate::plugin_host::native::embeds::EMBEDS).map_or(0, Tracked::version),
         pdf_ver: sl.try_tracked(&crate::surfaces::files::pdf::PDF_PREVIEWS).map_or(0, Tracked::version),
+        mcp_apps_ver: sl.try_tracked(&crate::surfaces::mcp_apps::MCP_APPS).map_or(0, Tracked::version),
         prompts_ver: sl.try_tracked(&crate::surfaces::browser::prompts::BROWSER_PROMPTS).map_or(0, Tracked::version),
         status_seq: host.status_seq(),
         host_inbox_mail_seq,
@@ -174,6 +176,7 @@ fn is_active_slow(
         .try_untracked(&crate::plugin_host::native::embeds::EMBEDS)
         .is_some_and(|e| !e.entries.is_empty() || !e.pending_cdp.is_empty())
         || !crate::surfaces::files::pdf::is_empty(s)
+        || !crate::surfaces::mcp_apps::is_empty(s)
     {
         return true;
     }

@@ -437,6 +437,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
     if app.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some()
         || !app.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty()
         || !crate::surfaces::files::pdf::is_empty(app)
+        || !crate::surfaces::mcp_apps::is_empty(app)
     {
         return false;
     }

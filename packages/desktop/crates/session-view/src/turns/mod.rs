@@ -16,7 +16,7 @@
 //! and while the turn runs the thoughts it ends on read as Thinking until something else shows.
 
 mod blocks;
-mod heights;
+pub(crate) mod heights;
 mod label_settle;
 mod labels;
 pub mod codemode;

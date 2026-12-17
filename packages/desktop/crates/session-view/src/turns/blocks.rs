@@ -205,7 +205,7 @@ fn calls_foot<S: TimelineHost, Id>(
                 return TRIGGER_INSET;
             };
             let has_images = first.tool_ref().is_some_and(|t| !t.files.is_empty());
-            if has_images {
+            if has_images || first.tool_ref().is_some_and(|t| t.summary().has_mcp_app() && s.mcp_apps_enabled(session)) {
                 return 0.0;
             }
             let cx = crate::tools::Ctx {
@@ -578,6 +578,8 @@ pub fn calls<S: TimelineHost>(
                     .w_full()
                     .child(crate::tools::view_with(s, p, cx, first, after_changes))
                     .children(gal.map(|g| g.pt(SCRIPT_CHANGE_GAP)))
+                    .children((first.summary().has_mcp_app() && s.mcp_apps_enabled(session))
+                        .then(|| s.render_mcp_apps(p, session, first)).flatten())
             })
         }
     }
