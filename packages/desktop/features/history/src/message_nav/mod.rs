@@ -274,9 +274,14 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     tx.instant();
     let scroll = format!("scroll-{sid}");
+    let focus_timeline = cfg!(not(target_arch = "wasm32")) && tx.assistive_technology();
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         tx.scroll_to_y(scroll, f32::MAX);
+        if focus_timeline {
+            tx.clear_text_selection();
+            tx.focus("timeline", true);
+        }
         return;
     }
     let (prompt, row) = list[target as usize].clone();
@@ -294,6 +299,13 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
         host.announce(words, LiveRegion::Polite);
     }
     drop(step(&mut host.message_nav_mut().cursor, Event::Jumped { session: sid, prompt: &prompt, row: &row }));
+    if focus_timeline {
+        // Clear any stale caret/selection from a prior turn and focus the timeline; placing the
+        // caret directly inside a virtualized target turn (including markdown/image-only prompts)
+        // without `SelectRequest::Range` materializing offscreen rows awaits a Rune-side helper.
+        tx.clear_text_selection();
+        tx.focus("timeline", true);
+    }
     tx.wake_after(Duration::ZERO);
 }
 

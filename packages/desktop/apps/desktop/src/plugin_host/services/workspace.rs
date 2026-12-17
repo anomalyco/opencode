@@ -587,7 +587,7 @@ fn mtime_ms(meta: &std::fs::Metadata) -> f64 {
 }
 
 /// Server file search distinguishing HTTP failure (`None`) from legitimate 0 matches (`Some([])`).
-fn try_live_find(
+async fn try_live_find(
     server: &opencode_kit::client::Server,
     directory: &str,
     query: &str,
@@ -598,7 +598,7 @@ fn try_live_find(
         opencode_search::query::percent_encode(directory),
         opencode_search::query::percent_encode(query)
     );
-    let v = server.get(&url).ok()?;
+    let v = server.get(&url).await.ok()?;
     let arr = v["data"].as_array().or_else(|| v.as_array())?;
     let mut seen = std::collections::HashSet::with_capacity(arr.len());
     let mut out = Vec::with_capacity(arr.len());
@@ -645,8 +645,9 @@ fn search_files(query: String, opts: spec::SearchFilesOptions, done: TypedComple
         let Some(done) = done.take() else { return };
         let fallback_root = local_root.clone();
         let query_live = query.clone();
-        app.job(move |srv| {
-            let found = try_live_find(srv, &server_dir, &query_live, limit)
+        app.job_async(move |srv| async move {
+            let found = try_live_find(&srv, &server_dir, &query_live, limit)
+                .await
                 .unwrap_or_else(|| search_local_or_empty(fallback_root.as_deref(), &query_live, limit));
             done.resolve(found);
             Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply

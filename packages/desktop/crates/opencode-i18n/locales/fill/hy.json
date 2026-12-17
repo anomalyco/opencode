@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Սպասում ենթագործակալներին",
   "rune.settings.developer.rewind.title": "Հետ փաթաթել",
   "rune.settings.developer.title": "Մշակող",
-  "rune.settings.experimental.row.modelPresetsList.description": "Ցուցադրել ընտրյալները, վերջին մոդելները և բոլոր մոդելները մեկ ցանկում՝ առանց «Ընտրյալներ» և «Բոլորը» դիտումների",
-  "rune.settings.experimental.row.modelPresetsList.title": "Ընտրյալ մոդելները մեկ ցանկում",
   "rune.settings.experimental.row.readability.description": "Տեքստի ավելի նեղ լայնություն, ավելի հանգիստ ներտողային կոդ, ինչպես նաև կարգավորված տպագրություն և աղյուսակների միջակայքեր։",
   "rune.settings.experimental.row.readability.title": "Բարձր ընթեռնելիությամբ ժամանակագիծ",
   "rune.settings.experimental.row.sidebarSections.description": "Ընտրեք մի քանի կողային ներդիր ⌘/⇧-սեղմումով, կատարեք խմբային գործողություններ և խմբավորեք դրանք մինիմալիստական ծալվող վերնագրերի տակ։",

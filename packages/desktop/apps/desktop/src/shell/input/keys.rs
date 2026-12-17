@@ -52,6 +52,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => false,
             }
         }
+        Key::Up | Key::Down if assistive_arrow_key(s, ev, tx) => true,
         _ => crate::type_to_compose::key(s, ev, tx),
     }
 }
@@ -100,11 +101,23 @@ fn is_caret_key(ev: &KeyEvent, tx: &Tx) -> bool {
 /// A popover can leave focus in an editor and decline a shortcut. That does
 /// not give the microphone underneath it permission to take the shortcut.
 pub(crate) fn covers_input(s: &App) -> bool {
-    s.popup.is_open() || s.plugins.overlay.is_open()
-        || !s.kernel.overlays.is_empty()
-        || (!s.dock_shown() && (crate::session::composer::secrets::has_open_draft(s)
-            || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()))
-        || s.pickers().open().is_some() || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
+    covers_input_inner(s, false)
+}
+
+fn covers_input_inner(s: &App, allow_settings_overlay: bool) -> bool {
+    let other_overlay = if allow_settings_overlay {
+        s.kernel.overlays.entries().iter().any(|e| e.id != crate::settings::OVERLAY_ID)
+    } else {
+        !s.kernel.overlays.is_empty()
+    };
+    s.popup.is_open()
+        || s.plugins.overlay.is_open()
+        || other_overlay
+        || (!s.dock_shown()
+            && (crate::session::composer::secrets::has_open_draft(s)
+                || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()))
+        || s.pickers().open().is_some()
+        || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
         || (s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
 }
 
@@ -158,4 +171,61 @@ pub(crate) fn on_key_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> boo
 /// the composer and Home search ask for them first too, so Alt+Home goes Home from them.
 pub(crate) fn global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     crate::shortcuts::run_global(s, ev, tx)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn assistive_arrow_key(_s: &App, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    false
+}
+
+/// Fallback arrow navigation for native assistive clients (such as NVDA/JAWS/Narrator/VoiceOver/Orca)
+/// when unmodified `Up`/`Down` reaches `App::on_key` unclaimed. Runs only from `on_key_inner` (never
+/// from `global`, `timeline_key`, or `on_key_from_leader`), strictly after focused `on_key` handlers,
+/// `focus_key` (roving focus groups, sliders, comboboxes), `try_focused_key_edit`, and
+/// `caret_browse_key`. Steps clamped across `"settings-page"` when the full-page Settings overlay
+/// is the only active `kernel.overlays` entry (so focus cannot escape behind it), else across the
+/// root `"zoom"` scope (which wraps main, narrow, settings, and connect windows;
+/// `Tx::focus_next_in` ignores an empty scope).
+#[cfg(not(target_arch = "wasm32"))]
+fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let settings_open = s.settings_open();
+    if !tx.assistive_technology()
+        || ev.mods != rune::Mods::default()
+        || tx.key_modifier_state().hyper()
+        || tx.key_modifier_state().xkb_meta()
+        || covers_input_inner(s, settings_open)
+        || s.diag.knobs.open
+        || s.composer.focused
+        || s.composer.is_composing()
+        || crate::plugin_host::field_focused(s)
+        || s.kernel.slots.get(&crate::find::FIND).input.focused
+        || s.search.focused
+        || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+        || crate::shell::navigation::groups::is_renaming(s)
+        || s.kernel.slots.get(&crate::quote::QUOTE).comment.draft().is_some_and(|d| d.focused)
+        || crate::files::split::ready_module(s).is_some_and(|m| (m.find_focused)(s))
+        || s.focused_browser_pane(false).is_some()
+        || s.workspace_panes.browser.host.popup_focused()
+    {
+        return false;
+    }
+    if let Some(focused) = tx.focused()
+        && (focused == "timeline"
+            || focused.starts_with("scroll-")
+            || focused == "browser-surface"
+            || focused == crate::terminal::grid::SCREEN_KEY
+            || focused == "settings-secret-value"
+            || focused.starts_with("secret-dock-input-")
+            || focused.starts_with("secret-input-")
+            || tx.input_at_visual_edge(focused, true).is_some())
+    {
+        return false;
+    }
+    let scope = if settings_open { "settings-page" } else { "zoom" };
+    if ev.key == Key::Up {
+        tx.focus_previous_in(scope, true);
+    } else {
+        tx.focus_next_in(scope, true);
+    }
+    true
 }

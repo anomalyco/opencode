@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Se așteaptă subagenții",
   "rune.settings.developer.rewind.title": "Derulare înapoi",
   "rune.settings.developer.title": "Dezvoltator",
-  "rune.settings.experimental.row.modelPresetsList.description": "Afișează modelele favorite, recente și toate modelele într-o singură listă, fără vizualizările Favorite și Toate",
-  "rune.settings.experimental.row.modelPresetsList.title": "Modele favorite într-o singură listă",
   "rune.settings.experimental.row.readability.description": "Rânduri de text mai înguste, cod inline mai discret, precum și tipografie și spațiere a tabelelor optimizate.",
   "rune.settings.experimental.row.readability.title": "Cronologie cu lizibilitate ridicată",
   "rune.settings.experimental.row.sidebarSections.description": "Selectează mai multe file laterale cu ⌘/⇧-clic, execută acțiuni în lot și grupează-le sub anteturi minimale pliabile.",

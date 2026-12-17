@@ -1283,8 +1283,6 @@
   "rune.session.status.waitingSubagents": "בהמתנה לסוכני משנה",
   "rune.settings.developer.rewind.title": "החזרה לאחור",
   "rune.settings.developer.title": "מפתחים",
-  "rune.settings.experimental.row.modelPresetsList.description": "הצגת מועדפים, מודלים אחרונים וכל המודלים ברשימה אחת, ללא התצוגות 'מועדפים' ו'הכול'",
-  "rune.settings.experimental.row.modelPresetsList.title": "מודלים מועדפים ברשימה אחת",
   "rune.settings.experimental.row.readability.description": "רוחב שורה צר יותר לטקסט, קוד מוטבע עדין יותר, וטיפוגרפיה ומרווחי טבלאות מכווננים.",
   "rune.settings.experimental.row.readability.title": "ציר זמן בקריאות גבוהה",
   "rune.settings.experimental.row.sidebarSections.description": "בחירת מספר כרטיסיות צד בלחיצה עם ⌘/⇧, ביצוע פעולות קבוצתיות וקיבוץ הכרטיסיות תחת כותרות מינימליות הניתנות לכיווץ.",

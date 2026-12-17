@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "ንዑስ ወኪሎችን በመጠበቅ ላይ",
   "rune.settings.developer.rewind.title": "ወደ ኋላ መመለስ",
   "rune.settings.developer.title": "አበልጻጊ",
-  "rune.settings.experimental.row.modelPresetsList.description": "ያለ «ተወዳጆች» እና «ሁሉም» እይታዎች፣ ተወዳጆችን፣ የቅርብ ጊዜ ሞዴሎችን እና ሁሉንም ሞዴሎች በአንድ ዝርዝር ውስጥ አሳይ",
-  "rune.settings.experimental.row.modelPresetsList.title": "ተወዳጅ ሞዴሎች በአንድ ዝርዝር",
   "rune.settings.experimental.row.readability.description": "ጠበብ ያለ የጽሑፍ ስፋት፣ ረጋ ያለ የመስመር ውስጥ ኮድ፣ እና የተስተካከለ የፊደል አቀማመጥና የሰንጠረዥ ክፍተት።",
   "rune.settings.experimental.row.readability.title": "ከፍተኛ ተነባቢነት ያለው የጊዜ መስመር",
   "rune.settings.experimental.row.sidebarSections.description": "በ⌘/⇧-ጠቅታ በርካታ የጎን ትሮችን ምረጥ፣ የጅምላ እርምጃዎችን አከናውን፣ እና ቀላል በሆኑ ተሰብሳቢ ርዕሶች ስር አቧድናቸው።",

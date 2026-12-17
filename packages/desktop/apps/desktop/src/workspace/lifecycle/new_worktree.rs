@@ -216,13 +216,14 @@ impl App {
         if !first && !(force && !known) {
             return;
         }
-        self.job(move |srv| {
+        self.job_async(move |srv| async move {
             let body = serde_json::json!({ "projectID": pid });
-            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).is_ok() {
+            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).await.is_ok() {
                 srv.get_json_with(
                     &format!("/api/worktree?projectID={}", crate::switcher::encode(&pid)),
                     |bytes| opencode_kit::project::parse_worktrees_pair_bytes(bytes, &root),
                 )
+                .await
                 .ok()
             } else {
                 None
@@ -287,8 +288,8 @@ impl App {
         let dir_owned = raw_dir.trim().to_owned();
         let dir_key = dir.to_owned();
         self.new_worktree_mut().mark_refreshed(key.as_str(), &dir_key);
-        self.job(move |srv| {
-            let resolved = srv.resolve_location(&dir_owned).ok();
+        self.job_async(move |srv| async move {
+            let resolved = srv.resolve_location(&dir_owned).await.ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some(loc) = resolved else { return };
                 crate::servers::runtime::with_server(s, &key, |s| {

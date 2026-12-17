@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "ქვეაგენტების მოლოდინში",
   "rune.settings.developer.rewind.title": "უკან დაბრუნება",
   "rune.settings.developer.title": "დეველოპერი",
-  "rune.settings.experimental.row.modelPresetsList.description": "რჩეული, ბოლო და ყველა მოდელის ერთ სიაში ჩვენება, „რჩეულები“ და „ყველა“ ხედების გარეშე",
-  "rune.settings.experimental.row.modelPresetsList.title": "რჩეული მოდელები ერთ სიაში",
   "rune.settings.experimental.row.readability.description": "ტექსტის უფრო ვიწრო სვეტი, მშვიდი ჩაშენებული კოდი და დახვეწილი ტიპოგრაფია და ცხრილის დაშორებები.",
   "rune.settings.experimental.row.readability.title": "ადვილად წასაკითხი დროის ხაზი",
   "rune.settings.experimental.row.sidebarSections.description": "აირჩიეთ რამდენიმე გვერდითი ჩანართი ⌘/⇧-დაწკაპუნებით, შეასრულეთ ჯგუფური მოქმედებები და დააჯგუფეთ ისინი კომპაქტურ დასაკეც სათაურებში.",

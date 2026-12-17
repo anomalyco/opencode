@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Чекање на подагенте",
   "rune.settings.developer.rewind.title": "Премотавање уназад",
   "rune.settings.developer.title": "За програмере",
-  "rune.settings.experimental.row.modelPresetsList.description": "Приказује омиљене, недавне и све моделе на једној листи, без приказа „Омиљени“ и „Сви“",
-  "rune.settings.experimental.row.modelPresetsList.title": "Омиљени модели на једној листи",
   "rune.settings.experimental.row.readability.description": "Ужа ширина реда текста, мирнији уметнути код, као и дотерана типографија и размаци у табелама.",
   "rune.settings.experimental.row.readability.title": "Временска линија високе читљивости",
   "rune.settings.experimental.row.sidebarSections.description": "Изаберите више бочних картица помоћу ⌘/⇧-клика, покрените групне радње и групишите их под сведеним склопивим заглављима.",

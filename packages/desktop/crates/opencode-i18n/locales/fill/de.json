@@ -1278,8 +1278,6 @@
   "rune.session.status.waitingSubagents": "Warten auf Subagents",
   "rune.settings.developer.rewind.title": "Zurückspulen",
   "rune.settings.developer.title": "Entwickler",
-  "rune.settings.experimental.row.modelPresetsList.description": "Favoriten, zuletzt verwendete Modelle und alle Modelle in einer Liste anzeigen – ohne separate Ansichten für Favoriten und alle Modelle",
-  "rune.settings.experimental.row.modelPresetsList.title": "Modellfavoriten in einer Liste",
   "rune.settings.experimental.row.readability.description": "Schmalere Textspalte, dezenter formatierter Code sowie optimierte Typografie und Tabellenabstände.",
   "rune.settings.experimental.row.readability.title": "Besonders gut lesbare Timeline",
   "rune.settings.experimental.row.sidebarSections.description": "Mehrere Seitenleisten-Tabs mit ⌘/⇧-Klick auswählen, Sammelaktionen ausführen und sie unter schlichten, einklappbaren Überschriften gruppieren.",

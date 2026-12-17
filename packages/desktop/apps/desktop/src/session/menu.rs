@@ -329,8 +329,8 @@ fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
         crate::status_toast::fail(s, opencode_i18n::t!("command.session.cd.required"), "");
         return;
     }
-    s.job(move |srv| {
-        let moved = srv.move_session(&session, &directory);
+    s.job_async(move |srv| async move {
+        let moved = srv.move_session(&session, &directory).await;
         Box::new(move |s: &mut App, _tx: &mut Tx| {
             if let Err(error) = moved {
                 crate::status_toast::failed_wire(s, opencode_i18n::t!("command.session.cd.failed"), &error);

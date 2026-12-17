@@ -943,8 +943,6 @@
   "rune.session.status.waitingSubagents": "Várakozás alügynökökre",
   "rune.settings.developer.rewind.title": "Visszatekerés",
   "rune.settings.developer.title": "Fejlesztői",
-  "rune.settings.experimental.row.modelPresetsList.description": "A kedvencek, a legutóbbi modellek és az összes modell megjelenítése egyetlen listában, külön Kedvencek és Összes nézet nélkül",
-  "rune.settings.experimental.row.modelPresetsList.title": "Kedvenc modellek egy listában",
   "rune.settings.experimental.row.readability.description": "Keskenyebb folyószöveg, visszafogottabb szövegközi kód, valamint finomhangolt tipográfia és táblázati térközök.",
   "rune.settings.experimental.row.readability.title": "Könnyen olvasható idővonal",
   "rune.settings.experimental.row.sidebarSections.description": "Több oldalsó lap kijelölése ⌘/⇧-kattintással, tömeges műveletek futtatása és csoportosításuk letisztult, összecsukható fejlécek alá.",

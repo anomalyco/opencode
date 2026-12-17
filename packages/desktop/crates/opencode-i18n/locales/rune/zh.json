@@ -501,7 +501,6 @@
   "rune.video.playInline": "播放视频",
   "rune.video.seek": "跳转进度",
   "rune.web.loading": "加载中…",
-  "rune.web.needsJspi": "请更新浏览器以使用 OpenCode：Chrome 或 Edge 137、Firefox 153、Safari 27 或更高版本。在 iPhone 和 iPad 上，所有浏览器均需 iOS 27。",
   "rune.web.signOut": "退出登录",
   "session.markRead": "标记为已读",
   "session.markUnread": "标记为未读",

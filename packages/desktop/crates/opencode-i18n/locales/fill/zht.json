@@ -1273,8 +1273,6 @@
   "rune.session.status.waitingSubagents": "正在等待子代理程式",
   "rune.settings.developer.rewind.title": "回溯",
   "rune.settings.developer.title": "開發人員",
-  "rune.settings.experimental.row.modelPresetsList.description": "在單一清單中顯示我的最愛、最近使用的模型和所有模型，不區分「我的最愛」與「全部」檢視",
-  "rune.settings.experimental.row.modelPresetsList.title": "單一清單顯示模型我的最愛",
   "rune.settings.experimental.row.readability.description": "較窄的內文行寬、更柔和的行內程式碼樣式，以及最佳化的排版與表格間距。",
   "rune.settings.experimental.row.readability.title": "高可讀性時間軸",
   "rune.settings.experimental.row.sidebarSections.description": "按住 ⌘/⇧ 點擊可多選側邊分頁、執行批次操作，並將其分組至簡潔的可摺疊標頭下。",

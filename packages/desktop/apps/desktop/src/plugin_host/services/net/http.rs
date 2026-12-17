@@ -37,7 +37,7 @@ impl http_binding::Service for HttpHost {
         };
         let req = request.data;
         let done = done.into_raw();
-        crate::plugin_host::tasks::run(move || send(&req, req_bytes, done));
+        crate::plugin_host::tasks::run_async(async move { send(&req, req_bytes, done).await });
         Ok(())
     }
 }
@@ -53,7 +53,7 @@ fn is_loopback(url: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer) {
+async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer) {
     if !done.is_live() {
         return;
     }
@@ -86,15 +86,29 @@ fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer) {
             .encode(format!("{}:{}", auth.user, auth.password));
         req = req.header("authorization", format!("Basic {token}"));
     }
+    #[cfg(target_arch = "wasm32")]
+    type Resp = ureq::Response;
+    #[cfg(not(target_arch = "wasm32"))]
+    type Resp = ureq::http::Response<ureq::Body>;
+    async fn exec<B: ureq::AsSendBody>(
+        agent: &ureq::Agent,
+        req: Result<ureq::http::Request<B>, ureq::http::Error>,
+    ) -> Result<Result<Resp, ureq::Error>, ureq::http::Error> {
+        let req = req?;
+        #[cfg(target_arch = "wasm32")]
+        { Ok(agent.run_async(req).await) }
+        #[cfg(not(target_arch = "wasm32"))]
+        { Ok(agent.run(req)) }
+    }
     let sent = if let Some(bytes) = req_bytes {
-        req.body(bytes).map(|req| agent.run(req))
+        exec(&agent, req.body(bytes)).await
     } else if let Some(json) = &r.json {
         req = req.header("content-type", "application/json");
-        req.body(json.to_string()).map(|req| agent.run(req))
+        exec(&agent, req.body(json.to_string())).await
     } else if let Some(body) = &r.body {
-        req.body(body.clone()).map(|req| agent.run(req))
+        exec(&agent, req.body(body.clone())).await
     } else {
-        req.body(()).map(|req| agent.run(req))
+        exec(&agent, req.body(())).await
     };
     let failed = |e: String| {
         map([

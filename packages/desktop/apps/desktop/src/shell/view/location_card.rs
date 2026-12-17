@@ -361,10 +361,11 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
         let srv_key = server.clone();
         let dir = session_dir.clone();
         s.location.changes = Changes::Reading(srv_key.clone(), dir.clone());
-        s.job(move |srv| {
+        s.job_async(move |srv| async move {
             let path = format!("/api/vcs/diff?mode=working&context=0&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
             let answer = srv
                 .get_json_within_with(&path, VCS_TIMEOUT, parse_diff_summary_bytes)
+                .await
                 .ok()
                 .flatten();
             Box::new(move |s: &mut App, tx: &mut Tx| {
@@ -393,10 +394,11 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
             continue;
         }
         let srv_key = server.clone();
-        s.job(move |srv| {
+        s.job_async(move |srv| async move {
             let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
             let vcs = srv
                 .get_json_within_with(&path, VCS_TIMEOUT, parse_vcs_bytes)
+                .await
                 .ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some((branch, detached)) = vcs else { return };
@@ -615,13 +617,13 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
     if pick != "move-new" && target.is_none() {
         return;
     }
-    s.job(move |srv| {
+    s.job_async(move |srv| async move {
         let (project_id, moved) = match target {
-            Some(t) => (project.unwrap_or_default(), srv.move_session(&sid, &t).map(|_| None)),
+            Some(t) => (project.unwrap_or_default(), srv.move_session(&sid, &t).await.map(|_| None)),
             None => {
                 let resolved = match (project, root) {
                     (Some(pid), Some(canonical)) => Ok((pid, canonical)),
-                    (pid, canonical) => srv.resolve_location(&dir).map(|loc| {
+                    (pid, canonical) => srv.resolve_location(&dir).await.map(|loc| {
                         let pid = pid.unwrap_or(loc.project_id);
                         let from = canonical.unwrap_or(loc.canonical);
                         (pid, from)
@@ -629,7 +631,7 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
                 };
                 match resolved {
                     Ok((pid, from)) => {
-                        let res = srv.create_worktree(&pid, &from, None).map(Some);
+                        let res = srv.create_worktree(&pid, &from, None).await.map(Some);
                         (pid, res)
                     }
                     Err(e) => (String::new(), Err(e)),

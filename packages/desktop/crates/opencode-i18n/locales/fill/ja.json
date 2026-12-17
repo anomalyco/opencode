@@ -1273,8 +1273,6 @@
   "rune.session.status.waitingSubagents": "サブエージェントを待機中",
   "rune.settings.developer.rewind.title": "リワインド",
   "rune.settings.developer.title": "開発者",
-  "rune.settings.experimental.row.modelPresetsList.description": "「お気に入り」と「すべて」の切り替えをなくし、お気に入り・最近使ったモデル・すべてのモデルを1つのリストに表示します",
-  "rune.settings.experimental.row.modelPresetsList.title": "お気に入りモデルを1つのリストに表示",
   "rune.settings.experimental.row.readability.description": "文章の行幅を狭め、インラインコードを落ち着いた表示にし、タイポグラフィと表の余白を調整します。",
   "rune.settings.experimental.row.readability.title": "読みやすいタイムライン",
   "rune.settings.experimental.row.sidebarSections.description": "⌘/⇧クリックで複数のサイドタブを選択して一括操作を実行し、シンプルな折りたたみヘッダーでグループ化します。",

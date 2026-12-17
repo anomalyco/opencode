@@ -77,7 +77,11 @@ const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace
 const statusEl = document.querySelector('#status');
 const skeletonEl = document.querySelector('#shell-skeleton');
 const params = new URLSearchParams(location.search);
-const hasJspi = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function';
+// Validates WebAssembly + reference-types (`externref`) + fixed-width SIMD (`v128.const`)
+// + extended-const (`i32.add` in global init): Chrome/Edge 114+, Firefox 112+, Safari/iOS 17.4+.
+const hasWasm = typeof WebAssembly === 'object'
+  && typeof WebAssembly.validate === 'function'
+  && WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,1,111,0,3,2,1,0,6,9,1,127,0,65,1,65,2,106,11,10,23,1,21,0,253,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26,11]));
 // Capture the controller at boot start so mismatch recovery can detect a replacement worker
 // that another tab began activating while this page was loading.
 const bootController = !needsSlash && navigator.serviceWorker ? (navigator.serviceWorker.controller ?? null) : null;
@@ -419,7 +423,7 @@ function dispatchLocale(event) {
 }
 let resolveLocale = null;
 dispatchLocale({ type: 'start', promise: new Promise(r => { resolveLocale = r; }), resolve: resolveLocale });
-if (!needsSlash) setStatus(hasJspi ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsJspi' });
+if (!needsSlash) setStatus(hasWasm ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsWasm' });
 
 // ── Explicit token storage & candidate/verified state machine (same-origin credentials pass) ─
 const folder = location.pathname.replace(/[^/]*$/, '') || '/';
@@ -667,7 +671,7 @@ function startWarming(compiledPromise) {
   const headless = !!navigator.webdriver
     || /HeadlessChrome/i.test(navigator.userAgent ?? '')
     || (Array.isArray(uad?.brands) && uad.brands.some(b => /HeadlessChrome/i.test(b?.brand ?? '')));
-  const enabled = !needsSlash && hasJspi && !!uad && !headless && params.get('warm') !== '0'
+  const enabled = !needsSlash && hasWasm && !!uad && !headless && params.get('warm') !== '0'
     && !(navigator.deviceMemory < 4) && cores >= 4
     && (!warmPrefix || !hasWarmSentinel(warmPrefix));
   if (!enabled) return;
@@ -1367,9 +1371,9 @@ if (!needsSlash) {
   }
 
   (async () => {
-    if (!hasJspi) {
+    if (!hasWasm) {
       await localeState.promise;
-      setStatus({ kind: 'error', key: 'rune.web.needsJspi' });
+      setStatus({ kind: 'error', key: 'rune.web.needsWasm' });
       return;
     }
     if (target.kind === 'invalid') {

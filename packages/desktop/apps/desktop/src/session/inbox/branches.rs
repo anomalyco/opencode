@@ -650,7 +650,7 @@ impl Branches {
             *slot = Branch::Loading { failures, since, skeleton };
             let (server, landed, wake) = (server.clone(), Arc::clone(&self.landed), waker.cloned());
             let (srv_spawn, dir_spawn) = (server_key.clone(), dir.clone());
-            let spawned = rune::task::spawn_background("inbox-branch", move || {
+            let spawned = opencode_kit::async_task::spawn_async_background("inbox-branch", async move {
                 let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir_spawn));
                 // Non-git folders answer HTTP 200 with `{ branch: {} }` and no provider: settle
                 // immediately as `Ok(None)` instead of retrying 3× (and 3× again on reconnect).
@@ -662,6 +662,7 @@ impl Branches {
                         opencode_kit::project::VCS_TIMEOUT,
                         opencode_kit::project::parse_vcs_bytes,
                     )
+                    .await
                     .map_err(|_| ())
                     .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
                         // A cold server can answer before the VCS plugin registers. Use the

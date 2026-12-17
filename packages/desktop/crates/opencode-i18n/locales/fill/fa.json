@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "در انتظار زیرعامل‌ها",
   "rune.settings.developer.rewind.title": "بازگشت به عقب",
   "rune.settings.developer.title": "توسعه‌دهنده",
-  "rune.settings.experimental.row.modelPresetsList.description": "نمایش مدل‌های برگزیده، مدل‌های اخیر و همه مدل‌ها در یک فهرست، بدون نماهای «برگزیده‌ها» و «همه»",
-  "rune.settings.experimental.row.modelPresetsList.title": "مدل‌های برگزیده در یک فهرست",
   "rune.settings.experimental.row.readability.description": "عرض کمتر سطرهای متن، کد درون‌خطی ملایم‌تر، و تایپوگرافی و فاصله‌گذاری تنظیم‌شده جدول‌ها.",
   "rune.settings.experimental.row.readability.title": "خط زمانی با خوانایی بالا",
   "rune.settings.experimental.row.sidebarSections.description": "انتخاب چند زبانه کناری با ⌘/⇧ و کلیک، اجرای عملیات گروهی و گروه‌بندی آن‌ها زیر عنوان‌های ساده و جمع‌شونده.",

@@ -25,9 +25,9 @@ use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, decode_thumb, di
 const MAX_READERS: usize = 4;
 
 /// Reads a file through the server: `(directory, path)` to its bytes.
-pub type FileFetch = Arc<dyn Fn(&str, &str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type FileFetch = Arc<dyn Fn(&str, &str) -> opencode_kit::async_task::BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 /// Fetches a URL from the web.
-pub type WebFetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type WebFetch = Arc<dyn Fn(&str) -> opencode_kit::async_task::BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 
 /// What a source is fetched from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -515,7 +515,7 @@ impl MdStore {
         #[cfg(target_arch = "wasm32")]
         let worker_vis = self.worker_visibility.clone();
         let pool_w = pool.clone();
-        if rune::task::spawn("markdown-media-read", move || {
+        if opencode_kit::async_task::spawn_async("markdown-media-read", async move {
             let mut active = ActiveGuard { pool: pool_w.clone(), armed: true };
             loop {
                 let next = {
@@ -533,8 +533,8 @@ impl MdStore {
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { continue; }
                 let bytes = match &source {
-                    Source::File { directory, path } => (fetch.files)(directory, path),
-                    Source::Web(url) => (fetch.web)(url),
+                    Source::File { directory, path } => (fetch.files)(directory, path).await,
+                    Source::Web(url) => (fetch.web)(url).await,
                 };
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { drop(bytes); continue; }

@@ -150,8 +150,7 @@ fn page_password(base: &str) -> Option<String> {
 /// (`packages/client/src/service-probe.ts:39-90`).
 #[cfg(not(target_arch = "wasm32"))]
 fn answers(server: &Server) -> bool {
-    server
-        .get_json("/api/info", None, std::time::Duration::from_millis(500))
+    crate::async_task::block_on_fast(server.get_json("/api/info", None, std::time::Duration::from_millis(500)))
         .ok()
         .is_some_and(|(v, _)| crate::servers::probe::ServerInfo::from_json(&v).is_some())
 }

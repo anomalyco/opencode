@@ -268,8 +268,8 @@ fn about_info_impl(s: &App) -> AboutInfo {
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {
     let run = |s: &mut App, request| {
-        s.job(move |srv| {
-            let reply = execute_request(srv, request);
+        s.job_async(move |srv| async move {
+            let reply = execute_request(&srv, request).await;
             Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
         });
     };

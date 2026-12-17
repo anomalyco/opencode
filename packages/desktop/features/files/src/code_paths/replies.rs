@@ -7,11 +7,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use opencode_kit::async_task::spawn_async;
+use opencode_kit::client::Server;
 use rune::Waker;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
 
-use super::{FOUND_FOR, MISSING_FOR, ReplyMatch};
+use super::{FOUND_FOR, MISSING_FOR, MediaProbe, ReplyMatch};
+
+pub(super) enum Resolver {
+    Reply { server: Server, dir: String, home: String },
+    Media { server: Option<Server>, probes: Vec<(String, MediaProbe)> },
+}
+
+impl Resolver {
+    async fn resolve(&self, code: &str) -> Option<ReplyMatch> {
+        match self {
+            Self::Reply { server, dir, home } => super::resolve::resolve_reply_path(server, dir, home, code).await,
+            Self::Media { server, probes } => {
+                let (_, probe) = probes.iter().find(|(k, _)| k == code)?;
+                // Where the file lies is the probe's own; a reply's links alone tell inside from out.
+                probe.exists(server.as_ref()).await.then_some(ReplyMatch::Exact { outside: false })
+            }
+        }
+    }
+}
 
 enum Check {
     Checking { attempt: u64, prev: Option<ReplyMatch> },
@@ -119,7 +139,7 @@ impl Replies {
     /// `directory` and `home` are what the answers hold for: another of any starts the session
     /// over. `resolver` builds what answers one code, and runs only when there is one to ask.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn read<R: Fn(&str) -> Option<ReplyMatch> + Send + 'static>(
+    pub(super) fn read(
         &self,
         sid: &str,
         codes: Vec<String>,
@@ -127,7 +147,7 @@ impl Replies {
         directory: impl FnOnce() -> String,
         home: &str,
         wake: Option<&Waker>,
-        resolver: impl FnOnce() -> R,
+        resolver: impl FnOnce() -> Resolver,
     ) -> Option<Vec<(String, ReplyMatch)>> {
         let now = Instant::now();
         let attempt = self.attempt.get().wrapping_add(1);
@@ -198,7 +218,7 @@ impl Replies {
                 resolver(),
                 sid.to_owned(),
             );
-            let started = rune::task::spawn("reply-code-links", move || {
+            let started = spawn_async("reply-code-links", async move {
                 let mut guard = ReplyGuard {
                     out,
                     queued_bytes,
@@ -209,7 +229,7 @@ impl Replies {
                     done: false,
                 };
                 for (code, slot) in &mut guard.entries {
-                    *slot = resolve(code.as_str());
+                    *slot = resolve.resolve(code.as_str()).await;
                 }
                 guard.finish();
             });

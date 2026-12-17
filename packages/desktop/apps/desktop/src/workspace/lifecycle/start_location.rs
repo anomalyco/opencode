@@ -194,8 +194,8 @@ impl App {
             }
             return;
         }
-        self.job(move |srv| {
-            let result = srv.scratch();
+        self.job_async(move |srv| async move {
+            let result = srv.scratch().await;
             Box::new(move |s: &mut App, tx: &mut rune::Tx| {
                 if route != rune::Tracked::version(&s.route) || crate::servers::runtime::active(s) != &server {
                     return;

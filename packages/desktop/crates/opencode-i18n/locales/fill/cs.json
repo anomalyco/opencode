@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Čeká se na podagenty",
   "rune.settings.developer.rewind.title": "Návrat zpět",
   "rune.settings.developer.title": "Pro vývojáře",
-  "rune.settings.experimental.row.modelPresetsList.description": "Zobrazí oblíbené, nedávno použité i všechny ostatní modely v jednom seznamu bez samostatných zobrazení Oblíbené a Vše.",
-  "rune.settings.experimental.row.modelPresetsList.title": "Oblíbené modely ve společném seznamu",
   "rune.settings.experimental.row.readability.description": "Kratší řádky textu, méně výrazný kód v textu a lépe čitelná typografie i rozestupy v tabulkách.",
   "rune.settings.experimental.row.readability.title": "Čitelnější časová osa",
   "rune.settings.experimental.row.sidebarSections.description": "Kliknutím s podrženou klávesou ⌘ nebo ⇧ vyberete více karet v postranním panelu. Pak s nimi můžete pracovat hromadně nebo je seskupit do sekcí s jednoduchými sbalitelnými záhlavími.",

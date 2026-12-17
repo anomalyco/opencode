@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Gaida apakšaģentus",
   "rune.settings.developer.rewind.title": "Attīšana atpakaļ",
   "rune.settings.developer.title": "Izstrādātājs",
-  "rune.settings.experimental.row.modelPresetsList.description": "Rādīt izlasi, nesenos modeļus un visus modeļus vienā sarakstā bez skatiem Izlase un Visi",
-  "rune.settings.experimental.row.modelPresetsList.title": "Modeļu izlase vienā sarakstā",
   "rune.settings.experimental.row.readability.description": "Šaurāks teksta rindas platums, mierīgāks iekļautais kods, kā arī pielāgota tipogrāfija un tabulu atstarpes.",
   "rune.settings.experimental.row.readability.title": "Augstas lasāmības laika josla",
   "rune.settings.experimental.row.sidebarSections.description": "Atlasiet vairākas sānu cilnes ar ⌘/⇧-klikšķi, izpildiet pakešdarbības un grupējiet tās zem minimālistiskiem sakļaujamiem virsrakstiem.",
