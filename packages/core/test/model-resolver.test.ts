@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { AI, ai, type LanguageModel, Message } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { compileRequest } from "@opencode/ai/testing"
-import { ConfigProvider, Effect, Exit, Layer } from "effect"
+import { ConfigProvider, Effect, Exit, Layer, Scope } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDKNative } from "@opencode/core/aisdk-native"
@@ -11,9 +11,11 @@ import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Compatibility, ID, Info, Model, VariantID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Variant } from "@opencode/core/variant"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { AISDK } from "@opencode/core/aisdk"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Npm } from "@opencode/util/npm"
 import { withEnv } from "./fixture/env"
 import { noIdentities } from "./fixture/identity"
@@ -2321,4 +2323,159 @@ describe("ModelResolver", () => {
       expect(ModelResolver.hasPackage(model(undefined))).toBe(false)
     }),
   )
+
+  describe("orphaned OAuth credentials", () => {
+    const unused = () => Effect.die("unused")
+    const credentialID = Credential.ID.make("cred_legacy_google_oauth")
+    const oauthConnection = {
+      type: "credential" as const,
+      id: credentialID,
+      label: "OAuth",
+      method: "oauth" as const,
+    }
+    const oauthValue = Credential.OAuth.make({
+      type: "oauth",
+      methodID: Integration.MethodID.make("oauth"),
+      access: "ya29.legacy-oauth-token",
+      refresh: "1//legacy-refresh",
+      expires: Date.now() + 60_000,
+    })
+
+    const setup = (input: {
+      readonly integration: Integration.Info
+      readonly providerID?: Provider.ID
+      readonly pkg?: string
+      readonly hook?: (hooks: PluginHooks.Interface) => Effect.Effect<void, never, Scope.Scope>
+    }) => {
+      const providerID = input.providerID ?? Provider.ID.make(input.integration.id)
+      const pkg = input.pkg ?? "@opencode/ai/providers/google"
+      const chat = model(pkg, { providerID, modelID: "gemini-2.5-pro" })
+      const image = Info.make({
+        ...model("@opencode/ai/providers/google/images", { providerID, modelID: "imagen-4" }),
+        id: ID.make("imagen"),
+        type: "image",
+      })
+      const provider = Provider.Info.make({
+        ...Provider.Info.empty(providerID),
+        integrationID: input.integration.id,
+        package: pkg,
+      })
+      const resolverLayer = ModelResolver.layer.pipe(
+        Layer.provide(noIdentities),
+        Layer.provide(Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) })),
+        Layer.provide(
+          Layer.mock(Model.Service, {
+            get: () => Effect.succeed(chat),
+            available: (types) => Effect.succeed(types?.includes("image") ? [image] : [chat]),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(Integration.Service, {
+            revision: () => 0,
+            get: () => Effect.succeed(input.integration),
+            connection: {
+              active: () => Effect.succeed(oauthConnection),
+              resolve: () => Effect.succeed(oauthValue),
+              key: unused,
+              external: unused,
+              activate: unused,
+              remove: unused,
+              status: unused,
+            },
+            oauth: { connect: unused, status: unused, complete: unused, cancel: unused },
+            command: { connect: unused, status: unused, cancel: unused },
+          }),
+        ),
+        Layer.provide(Layer.mock(AISDK.Service, { hook: { sdk: unused, language: unused }, model: unused })),
+        Layer.provide(Layer.mock(Npm.Service, { add: unused, which: unused })),
+        Layer.provideMerge(LayerNode.compile(PluginHooks.node)),
+      )
+      return Effect.gen(function* () {
+        if (input.hook) {
+          const hooks = yield* PluginHooks.Service
+          yield* input.hook(hooks)
+        }
+        const resolver = yield* ModelResolver.Service
+        return { resolver, chat, image }
+      }).pipe(Effect.provide(resolverLayer))
+    }
+
+    const googleKeyOnly = Integration.Info.make({
+      id: Integration.ID.make("google"),
+      name: "Gemini API key",
+      methods: [
+        { type: "key", label: "Gemini API key" },
+        { type: "env", names: ["GEMINI_API_KEY"] },
+      ],
+      connections: [oauthConnection],
+    })
+
+    it.effect("rejects orphaned legacy OAuth credential under google with actionable removal guidance", () =>
+      Effect.gen(function* () {
+        const { resolver, chat, image } = yield* setup({ integration: googleKeyOnly })
+        const chatFailure = yield* resolver.resolveModel(chat).pipe(Effect.flip)
+        expect(chatFailure).toBeInstanceOf(Integration.AuthorizationError)
+        expect(chatFailure.message).toContain("Gemini API key does not support OAuth credentials")
+        expect(chatFailure.message).toContain(`opencode auth logout google ${credentialID}`)
+        expect(chatFailure.message).toContain("google-ai-plan")
+
+        const imageFailure = yield* resolver
+          .resolveImage({ providerID: image.providerID, id: image.id })
+          .pipe(Effect.flip)
+        expect(imageFailure).toBeInstanceOf(Integration.AuthorizationError)
+        expect(imageFailure.message).toContain(`opencode auth logout google ${credentialID}`)
+      }),
+    )
+
+    it.effect("rejects orphaned OAuth credentials on other key-only integrations", () =>
+      Effect.gen(function* () {
+        const customKeyOnly = Integration.Info.make({
+          id: Integration.ID.make("custom-api"),
+          name: "Custom API",
+          methods: [{ type: "key", label: "API key" }],
+          connections: [oauthConnection],
+        })
+        const { resolver, chat } = yield* setup({
+          integration: customKeyOnly,
+          pkg: "@opencode/ai/providers/openai-compatible",
+        })
+        const failure = yield* resolver.resolveModel(chat).pipe(Effect.flip)
+        expect(failure).toBeInstanceOf(Integration.AuthorizationError)
+        expect(failure.message).toContain("Custom API does not support OAuth credentials")
+        expect(failure.message).toContain(`opencode auth logout custom-api ${credentialID}`)
+        expect(failure.message).not.toContain("google-ai-plan")
+      }),
+    )
+
+    it.effect("allows OAuth credentials when a plugin registers an http.request hook for the provider", () =>
+      Effect.gen(function* () {
+        const { resolver, chat } = yield* setup({
+          integration: googleKeyOnly,
+          hook: (hooks) =>
+            hooks.register("session", "http.request", () => Effect.void, {
+              providerID: Provider.ID.make("google"),
+            }),
+        })
+        const resolved = yield* resolver.resolveModel(chat)
+        const headers = (yield* sent(resolved.model)).headers
+        expect(headers["x-goog-api-key"]).toBe("ya29.legacy-oauth-token")
+      }),
+    )
+
+    it.effect("allows OAuth credentials when a plugin registers an oauth method on the integration", () =>
+      Effect.gen(function* () {
+        const googleWithOAuth = Integration.Info.make({
+          ...googleKeyOnly,
+          methods: [
+            ...googleKeyOnly.methods,
+            { id: Integration.MethodID.make("oauth"), type: "oauth", label: "Third-party Google OAuth" },
+          ],
+        })
+        const { resolver, chat } = yield* setup({ integration: googleWithOAuth })
+        const resolved = yield* resolver.resolveModel(chat)
+        const headers = (yield* sent(resolved.model)).headers
+        expect(headers["x-goog-api-key"]).toBe("ya29.legacy-oauth-token")
+      }),
+    )
+  })
 })
