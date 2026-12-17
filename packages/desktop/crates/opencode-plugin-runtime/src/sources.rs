@@ -304,6 +304,24 @@ impl Origin {
         }
     }
 
+    /// Like [`Self::own_scripts`], attaching dynamically fetched `.psbc` modules for embedded
+    /// built-ins whose bytecode is externalized into lazy `plugins/<id>.psbcpack` files on
+    /// `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn own_scripts_with_psbc(
+        &self,
+        folder: &str,
+        entry: &str,
+        extra_psbc: &[(Box<str>, Box<[u8]>)],
+    ) -> rune_psychoscript::Sources {
+        match self {
+            Origin::Embedded { files, psbc, .. } => {
+                script_sources_with_extra_psbc(files.iter().copied(), psbc, extra_psbc, true, folder, entry)
+            }
+            Origin::Dir { files, .. } => script_sources(files, folder, entry),
+        }
+    }
+
     /// Every file, by its path relative to the plugin folder: a folder's as they were read, never
     /// read again.
     pub fn files(&self) -> Vec<(String, String)> {
@@ -634,6 +652,17 @@ fn script_sources_with_psbc<'a>(
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
+    script_sources_with_extra_psbc(files, psbc, &[], embedded, folder, entry)
+}
+
+fn script_sources_with_extra_psbc<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    psbc: &'static [(&'static str, &'static [u8])],
+    extra_psbc: &[(Box<str>, Box<[u8]>)],
+    embedded: bool,
+    folder: &str,
+    entry: &str,
+) -> rune_psychoscript::Sources {
     const DEFAULT_ENTRIES: [&str; 4] = [
         rune_psychoscript::ENTRY,
         rune_psychoscript::ENTRY_TS,
@@ -641,7 +670,9 @@ fn script_sources_with_psbc<'a>(
         rune_psychoscript::ENTRY_JSX,
     ];
     let has = |p: &str| {
-        files.clone().any(|(path, _)| path == p) || psbc.iter().any(|(path, _)| *path == p)
+        files.clone().any(|(path, _)| path == p)
+            || psbc.iter().any(|(path, _)| *path == p)
+            || extra_psbc.iter().any(|(path, _)| path.as_ref() == p)
     };
     let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
         DEFAULT_ENTRIES
@@ -673,6 +704,11 @@ fn script_sources_with_psbc<'a>(
     for &(path, bytes) in psbc {
         if keep_script(path) {
             sources.insert_psbc(path, bytes);
+        }
+    }
+    for (path, bytes) in extra_psbc {
+        if keep_script(path) {
+            sources.insert_psbc(path.as_ref(), std::borrow::Cow::Owned(bytes.to_vec()));
         }
     }
     sources

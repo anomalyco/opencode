@@ -78,7 +78,8 @@ pub fn all(app: &App) -> Vec<Cmd> {
         .listed()
         .flat_map(|(i, p)| p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())).collect::<Vec<_>>())
         .collect();
-    listed
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
+    let mut out: Vec<Cmd> = listed
         .into_iter()
         .map(|(i, key, s, enabled, hidden)| Cmd {
             id: key,
@@ -96,7 +97,9 @@ pub fn all(app: &App) -> Vec<Cmd> {
             needs_session: s.requires_session == Some(true),
             enabled: flag(app, i, key, "enabled", enabled.as_ref(), s.enabled, true),
         })
-        .collect()
+        .collect();
+    #[cfg(target_arch = "wasm32")] crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut out);
+    out
 }
 
 /// Command `key`'s flag `name` (`enabled`, `hidden`): its function's answer ([`cx::answer`]),
@@ -125,17 +128,7 @@ fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&JsFn>, value: Opt
     value.unwrap_or(default)
 }
 
-pub fn section(s: opencode_plugin_spec::CommandSection) -> Section {
-    use opencode_plugin_spec::CommandSection as C;
-    match s {
-        C::General => Section::General,
-        C::Session => Section::Session,
-        C::Navigation => Section::Navigation,
-        C::Model => Section::Models,
-        C::Terminal => Section::Terminal,
-        C::Prompt => Section::Prompt,
-    }
-}
+pub use super::command_flags::section;
 
 /// Whether a command is offered now.
 pub fn offered(app: &App, c: &Cmd) -> bool {
@@ -153,8 +146,10 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
         tx.animated();
         return true;
     }
+    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::command_owner_before_wake(app, id);
     crate::plugin_host::runtime::boot::adopt_later_for_command(app, id);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
+    #[cfg(target_arch = "wasm32")] if crate::plugin_host::runtime::psbc_web::queue_command_if_loading(app, wake_owner, id, input) { return true; }
     if !all(app).iter().any(|c| c.id == id && offered(app, c)) {
         return false;
     }
@@ -558,7 +553,11 @@ pub fn run_message_menu_item(app: &mut App, key: &str, session: &str, message_id
 
 /// Runs plugin menu item `key` for `target`; false when it isn't one.
 pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
-    let Some((i, f)) = find_menu_fn(app, key, "run") else { return false };
+    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::menu_owner_before_wake(app, key);
+    let Some((i, f)) = find_menu_fn(app, key, "run") else {
+        #[cfg(target_arch = "wasm32")] return crate::plugin_host::runtime::psbc_web::queue_menu_item_if_loading(app, wake_owner, key, target);
+        #[cfg(not(target_arch = "wasm32"))] return false;
+    };
     let args = if target.is_empty() { Vec::new() } else { vec![Data::String(target.to_owned())] };
     spawn(app, i, &f, &args, tx);
     true
@@ -592,7 +591,8 @@ pub fn open_link(app: &mut App, href: &str, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    false
+    #[cfg(target_arch = "wasm32")] { crate::plugin_host::runtime::psbc_web::queue_link_if_loading(app, href) }
+    #[cfg(not(target_arch = "wasm32"))] { false }
 }
 
 pub fn run_code_block_action(app: &mut App, key: &str, code: &str, language: &str, tx: &mut Tx) {
@@ -617,9 +617,11 @@ fn tools(contribs: &plugin::Contribs) -> Vec<(String, String, serde_json::Value)
 /// which answers the call when it returns or resolves, then carries out what it asked for.
 /// Hands the call back when no plugin has the tool.
 pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx: &mut Tx) -> Option<McpCall> {
+    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::mcp_owner_before_wake(app, &call.name);
     crate::plugin_host::runtime::boot::adopt_later_for_mcp(app, &call.name);
     let Some((i, f)) = wake_and_find_fn(app, |c| c.mcp_tools.iter().any(|t| t.spec.name == call.name), |c| c.mcp_tools.iter().find(|c| c.spec.name == call.name)?.f("call").cloned()) else {
-        return Some(call);
+        #[cfg(target_arch = "wasm32")] return crate::plugin_host::runtime::psbc_web::queue_mcp_if_loading(app, wake_owner.as_deref(), call, session, directory);
+        #[cfg(not(target_arch = "wasm32"))] return Some(call);
     };
     dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
     let Some(script) = app.plugins.list[i].adopted_script() else { return Some(call) };
@@ -747,8 +749,6 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
 
 /// Runs plugin command `id` (`<plugin>.<command>`); false when it declined or is gone.
 pub fn run_command(app: &mut App, id: &str, tx: &mut Tx) -> bool { run(app, id, None, tx) }
-
-/// Runs plugin command `id` from the composer's `/name words` with `words` as its input.
 pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> bool { run(app, id, Some(input), tx) }
 
 /// One plugin command the composer's `/` offers: hidden ones too (`/btw`), while enabled.

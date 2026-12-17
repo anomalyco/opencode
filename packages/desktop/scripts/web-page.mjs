@@ -49,6 +49,10 @@ const snippets = files(join(out, "snippets"))
   .map(rel)
   .filter((f) => f.endsWith(".js"))
   .sort()
+const pluginPacks = files(join(out, "plugins"))
+  .map(rel)
+  .filter((f) => f.endsWith(".psbcpack"))
+  .sort()
 
 const wasm = readFileSync(join(out, "app_bg.wasm"))
 const htmlTemplate = readFileSync(join(root, "apps", "web", "index.html"), "utf8")
@@ -91,6 +95,9 @@ const hasher = createHash("sha256")
   .update(swTemplate)
 for (const snippet of snippets) {
   hasher.update(`\0${snippet}\0`).update(readFileSync(join(out, snippet)))
+}
+for (const pack of pluginPacks) {
+  hasher.update(`\0${pack}\0`).update(readFileSync(join(out, pack)))
 }
 for (const asset of [
   "manifest.webmanifest",
@@ -166,6 +173,9 @@ if (existsSync(terminalWasm)) {
 }
 for (const snippet of snippets) {
   digests[snippet] = sha256Hex(readFileSync(join(out, snippet)))
+}
+for (const pack of pluginPacks) {
+  digests[pack] = sha256Hex(readFileSync(join(out, pack)))
 }
 
 // Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install

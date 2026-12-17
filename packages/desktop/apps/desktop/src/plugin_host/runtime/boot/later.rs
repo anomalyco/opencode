@@ -128,6 +128,8 @@ pub fn ensure_plugin_running(app: &mut App, id: &str) -> bool {
     }
     doze_owed(app);
     if let Some(i) = app.plugins.find(id) {
+        #[cfg(target_arch = "wasm32")]
+        app.plugins.sleep_after_record.remove(id);
         if app.plugins.list[i].running() {
             return true;
         }

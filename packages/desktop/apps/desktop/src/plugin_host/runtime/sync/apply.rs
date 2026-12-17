@@ -19,6 +19,12 @@ fn transition_stopped(app: &mut App, idx: usize, awaiting_trust: bool) -> bool {
         return false;
     }
     if matches!(app.plugins.list[idx].life, Life::Loading) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let id = app.plugins.list[idx].manifest.id.clone();
+            let reason = if awaiting_trust { "plugin requires trust" } else { "plugin disabled" };
+            crate::plugin_host::runtime::psbc_web::cancel_loading(app, &id, reason);
+        }
         app.plugins.list[idx].life =
             if awaiting_trust { Life::AwaitingTrust } else { Life::Disabled };
         crate::plugin_host::contrib::bump();

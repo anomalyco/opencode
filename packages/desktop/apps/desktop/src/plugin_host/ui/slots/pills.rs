@@ -300,8 +300,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
         if !pl.running() {
             drop(c);
             if pl.tier != crate::plugin_host::Tier::Bundled
-                || pl.manifest.id != "goal"
-                || dormant::goal_needs_wake(app, session)
+                || dormant::composer_pill_needs_wake(app, &pl.manifest.id, session, true)
             {
                 dormant::want_now(app, &pl.manifest.id);
             }

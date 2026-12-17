@@ -2,9 +2,12 @@
 include!("delay_loaded.rs");
 // Build-time `.psbc` precompilation of wasm32-reachable static host JS chunks.
 include!("host_chunks.rs");
+// Build-time `.psbcpack` externalization of wasm32 built-in plugin modules.
+include!("web_plugins.rs");
 
 fn main() {
     println!("cargo:rerun-if-changed=host_chunks.rs");
+    println!("cargo:rerun-if-changed=web_plugins.rs");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_PACKAGED");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_WINDOW_TITLE");
@@ -124,6 +127,8 @@ pub static CODE_LANGUAGES: &[(&str, &[&str])] = &[];
 pub static HASHES: &[(&str, &str)] = &[];
 #[allow(dead_code)]
 pub static HOST_CHUNKS: &[(&str, &[u8])] = &[];
+#[allow(dead_code)]
+pub static PSBC_PACKS: &[(&str, &str)] = &[];
 #[cfg(not(target_arch = \"wasm32\"))]
 #[allow(dead_code)]
 pub static TSCONFIG: &str = \"\";
@@ -443,7 +448,7 @@ fn embed_js_plugins(
         }
     }
 
-    for (bundle, psbc_files) in bundles.iter().zip(psbc_by_plugin) {
+    for (bundle, psbc_files) in bundles.iter().zip(&psbc_by_plugin) {
         let compiled_paths: std::collections::HashSet<&str> =
             psbc_files.iter().map(|(rel, _)| *rel).collect();
         writeln!(code, "    ({:?}, &[", bundle.id).ok();
@@ -472,11 +477,18 @@ fn embed_js_plugins(
         )
         .ok();
         writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
-        code.push_str("    ], &[\n");
-        for (rel, psbc_path) in psbc_files {
-            writeln!(code, "        ({rel:?}, include_bytes!({:?})),", psbc_path.display().to_string()).ok();
+        if wasm {
+            // On wasm32, plugin `.psbc` modules are staged in lazy-fetched `plugins/<id>.psbcpack`
+            // files via `write_wasm_psbc_packs` below instead of embedding them in `app_bg.wasm`.
+            code.push_str("    ], &[], include_bytes!(");
+            writeln!(code, "{:?})),", bundle.catalog.display().to_string()).ok();
+        } else {
+            code.push_str("    ], &[\n");
+            for (rel, psbc_path) in psbc_files {
+                writeln!(code, "        ({rel:?}, include_bytes!({:?})),", psbc_path.display().to_string()).ok();
+            }
+            writeln!(code, "    ], include_bytes!({:?})),", bundle.catalog.display().to_string()).ok();
         }
-        writeln!(code, "    ], include_bytes!({:?})),", bundle.catalog.display().to_string()).ok();
     }
     code.push_str("];\n");
     contributions.push_str("];\n");
@@ -486,8 +498,15 @@ fn embed_js_plugins(
     code = consts + &code + &contributions + &signals + &languages + &hashes;
     if wasm {
         emit_wasm_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), &mut code);
+        let pack_entries: Vec<(&str, &[(&str, std::path::PathBuf)])> = bundles
+            .iter()
+            .zip(&psbc_by_plugin)
+            .map(|(b, psbc)| (b.id.as_str(), psbc.as_slice()))
+            .collect();
+        write_wasm_psbc_packs(out, &pack_entries, &mut code);
     } else {
         code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
+        code.push_str("#[allow(dead_code)]\npub static PSBC_PACKS: &[(&str, &str)] = &[];\n");
         let tsconfig = root.join("tsconfig.json");
         println!("cargo:rerun-if-changed={}", tsconfig.display());
         writeln!(

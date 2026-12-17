@@ -72,6 +72,10 @@ impl super::dormant::Dormant {
                 total = total.saturating_add(id.capacity());
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            total = total.saturating_add(super::psbc_web::estimated_bytes());
+        }
         total
     }
 }

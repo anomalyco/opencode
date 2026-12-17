@@ -36,7 +36,7 @@ use rune::Tx;
 pub(crate) use super::dormant_sweep::poll_active_sleep;
 pub use super::dormant_sweep::{note_in_use, sleep_unused, wake_settings};
 pub(crate) use super::event_wakes::{
-    buffer_deferred_event, bump_goal_epoch, goal_epoch, goal_needs_wake, invalidate_goal_server,
+    buffer_deferred_event, bump_goal_epoch, composer_pill_needs_wake, goal_epoch, goal_needs_wake, invalidate_goal_server,
     launchers_visible, note_badge_scope, on_server_event, prune_mismatched_badges, wake_for_pane,
 };
 use super::dormant_sweep::ActiveSleep;
@@ -73,6 +73,8 @@ impl Dormant {
     pub(super) fn ensure_read(&mut self) {
         if self.records.is_unread() {
             let found = read_file();
+            #[cfg(target_arch = "wasm32")]
+            let found = super::psbc_web::seed_prebaked(found);
             self.records.step(RecordsEvent::Loaded(found));
         }
     }
@@ -514,7 +516,7 @@ fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
                 || super::first_screen::record_slot_shown_for_session(app, id, session, &a.record);
             let launcher = on_new_tab && launcher_needs(&a.record);
             let mobile_panel = mobile && super::dormant_sweep::has_shown_mobile_panel(app, &a.record);
-            let pills = has(a, "composer_pills") && (id.as_str() != "goal" || (include_goal && super::event_wakes::goal_needs_wake(app, session)));
+            let pills = has(a, "composer_pills") && super::event_wakes::composer_pill_needs_wake(app, id, session, include_goal);
             slot || pills || with_tabs.contains(&id.as_str()) || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
         })
         .map(|(id, _)| id.clone())
@@ -559,7 +561,7 @@ pub fn want_pills(app: &App) -> bool {
         .filter(|(id, a)| {
             a.wait < Wait::Next
                 && a.record.window.get("composer_pills").is_some_and(|es| !es.is_empty())
-                && (id.as_str() != "goal" || session.is_some_and(|s| super::event_wakes::goal_needs_wake(app, s)))
+                && session.is_some_and(|s| super::event_wakes::composer_pill_needs_wake(app, id, s, true))
         })
         .map(|(id, _)| id)
         .collect();

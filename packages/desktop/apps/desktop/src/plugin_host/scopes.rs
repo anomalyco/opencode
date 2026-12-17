@@ -509,8 +509,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
         }
         if !pl.running() {
             if pl.tier != super::Tier::Bundled
-                || pl.manifest.id != "goal"
-                || super::dormant::goal_needs_wake(app, session)
+                || super::dormant::composer_pill_needs_wake(app, &pl.manifest.id, session, true)
             {
                 super::dormant::want_now(app, &pl.manifest.id);
             }
