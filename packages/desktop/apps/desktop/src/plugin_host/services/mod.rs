@@ -213,6 +213,7 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
             {
                 crate::plugin_host::bump_signal_epoch();
                 cx::with_app(|app| {
+                    half.seen.borrow_mut().remove("Composer.TextChanged");
                     if active {
                         watch::baseline(app, &half, "Composer.TextChanged");
                     }
