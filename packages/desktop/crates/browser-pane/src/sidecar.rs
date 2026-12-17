@@ -221,12 +221,12 @@ impl BrowserHost {
         self.cdp_response_order.clear();
         self.cancelled_cdp.clear();
         self.clear_cdp_events();
-        let sock = match self.engine_socket() {
+        let sock = match installer::socket_path_or_fault(self.socket_override.as_deref()) {
             Ok(path) => path,
-            Err(err) => {
+            Err(fault) => {
                 self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::LinkStatus {
                     generation,
-                    status: EngineStatus::Failed(Fault::Dirs(err).into()),
+                    status: EngineStatus::Failed(fault.into()),
                 });
                 return;
             }
