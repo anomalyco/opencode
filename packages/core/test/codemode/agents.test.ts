@@ -413,24 +413,17 @@ describe("instructions", () => {
     const read = (subagents: ReadonlyArray<string>) =>
       Effect.runPromise(CodeModeAgents.instructions(true, subagents)[0]!.read)
 
-    const full = await read(["general", "explore"])
-    expect(full).toContain('default `"general"`, use `"explore"` for read-only work')
-    expect(full).toContain("await agent(prompt, { schema?, agent?, model?, label?, retries? })")
-    expect(full).toContain("await agent.start({ agent?, model?, label? })")
-    expect(full).toContain("Handles close automatically when `execute` returns")
-    expect(await read(["general", "explore", "reviewer"])).toBe(full)
-
-    const generalOnly = await read(["general"])
-    expect(generalOnly).toContain('(default `"general"`)')
-    expect(generalOnly).not.toContain("explore")
-
-    const exploreOnly = await read(["explore"])
-    expect(exploreOnly).toContain("await agent(prompt, { agent, schema?, model?, label?, retries? })")
-    expect(exploreOnly).toContain('(pass `agent`: `"explore"`)')
-    expect(exploreOnly).not.toContain("general")
+    const withDefault = await read(["general"])
+    expect(withDefault).toContain('(default `"general"`, or any subagent listed by the `subagent` tool)')
+    expect(withDefault).toContain("await agent(prompt, { schema?, agent?, model?, label?, retries? })")
+    expect(withDefault).toContain("await agent.start({ agent?, model?, label? })")
+    expect(withDefault).toContain("Handles close automatically when `execute` returns")
+    expect(withDefault).not.toContain("explore")
+    expect(await read(["general", "explore"])).toBe(withDefault)
+    expect(await read(["general", "explore", "reviewer"])).toBe(withDefault)
 
     const customOnly = await read(["reviewer", "translator"])
-    expect(customOnly).toContain("await agent(prompt, { agent, schema?, model?, label?, retries? })")
+    expect(customOnly).toContain("await agent(prompt, { schema?, agent, model?, label?, retries? })")
     expect(customOnly).toContain("await agent.start({ agent, model?, label? })")
     expect(customOnly).toContain('(pass `agent`: `"reviewer"`, `"translator"`)')
     expect(customOnly).not.toContain("general")

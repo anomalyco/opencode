@@ -126,7 +126,8 @@ describe("CodeModeInstructions", () => {
         "agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n## llm() in Code Mode",
       )
 
-      // Switching to a different subagent set frames the replacement; adding an extra subagent alongside defaults does not churn.
+      // Switching to a different subagent set frames the replacement; adding or removing other subagents alongside the default does not churn.
+      expect((yield* readUpdate(guide(true, ["general"]), full)).changed).toBe(false)
       expect((yield* readUpdate(guide(true, ["general", "explore", "reviewer"]), full)).changed).toBe(false)
       const narrowed = yield* readUpdate(guide(true, ["reviewer"]), full)
       expect(narrowed.text).toStartWith(

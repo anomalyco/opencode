@@ -770,7 +770,6 @@ describe("agent()", () => {
       expect(system).toContain("## llm() in Code Mode")
       expect(system).not.toContain("## agent(), agent.start() and llm() in Code Mode")
       expect(system).not.toContain('default `"general"`')
-      expect(system).not.toContain('use `"explore"`')
     }),
   )
 
@@ -808,7 +807,27 @@ describe("agent()", () => {
       expect(system).not.toContain('"denied"')
       expect(system).not.toContain('"secret"')
       expect(system).not.toContain('default `"general"`')
-      expect(system).not.toContain('use `"explore"`')
+    }),
+  )
+
+  e2e.live("requires explicit agent in the guide when general is denied by permissions", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({
+        builtinAgents: true,
+        agents: {
+          build: { permissions: [{ action: "subagent", resource: "general", effect: "deny" }] },
+        },
+      })
+      const result = yield* h.run(`return await agent("Search src", { agent: "explore" })`, {
+        explore: [TestLLM.text("found 3 files", "exp-ok")],
+      })
+      expect(result).toBe("found 3 files")
+      const firstBuild = (yield* h.llm.requests()).find((request) => request.model.id === "build")
+      expect(firstBuild).toBeDefined()
+      if (!firstBuild) return
+      const system = firstBuild.system.map((part) => part.text).join("\n")
+      expect(system).toContain('pass `agent`: `"explore"`')
+      expect(system).not.toContain('default `"general"`')
     }),
   )
 })
