@@ -635,15 +635,23 @@ function startFirstReads(base, token) {
 const buildSuffix = PAGE.build ? `?v=${encodeURIComponent(PAGE.build)}` : '';
 const wasmUrl = `app_bg.wasm${buildSuffix}`;
 const appUrl = new URL(`app.js${buildSuffix}`, import.meta.url).href;
-const warmKey = typeof PAGE.build === 'string' && PAGE.build ? `${WARM_CRASH_KEY}:${PAGE.build}` : null;
+const warmPrefix = typeof PAGE.build === 'string' && PAGE.build ? `${WARM_CRASH_KEY}:${PAGE.build}:` : null;
 let warmState = { kind: 'idle' };
-let warmSentinelToken = null;
+let warmSentinelKey = null;
+function hasWarmSentinel(prefix) {
+  try {
+    const s = safeStorage('localStorage');
+    if (!s) return false;
+    for (let i = 0; i < s.length; i++) if (s.key(i)?.startsWith(prefix)) return true;
+  } catch {}
+  return false;
+}
 function clearWarmSentinel() {
-  if (!warmSentinelToken || !warmKey) return;
-  const token = warmSentinelToken;
-  warmSentinelToken = null;
+  if (!warmSentinelKey) return;
+  const key = warmSentinelKey;
+  warmSentinelKey = null;
   window.removeEventListener('pagehide', clearWarmSentinel);
-  if (safeGetItem('localStorage', warmKey) === token) safeRemoveItem('localStorage', warmKey);
+  safeRemoveItem('localStorage', key);
 }
 function stopWarming() {
   if (warmState.kind === 'active') {
@@ -661,7 +669,7 @@ function startWarming(compiledPromise) {
     || (Array.isArray(uad?.brands) && uad.brands.some(b => /HeadlessChrome/i.test(b?.brand ?? '')));
   const enabled = !needsSlash && hasJspi && !!uad && !headless && params.get('warm') !== '0'
     && !(navigator.deviceMemory < 4) && cores >= 4
-    && (!warmKey || safeGetItem('localStorage', warmKey) === null);
+    && (!warmPrefix || !hasWarmSentinel(warmPrefix));
   if (!enabled) return;
   const count = Math.min(3, Math.max(1, (cores >> 1) - 1));
   const warmerUrl = new URL(`warm.js${buildSuffix}`, import.meta.url);
@@ -675,11 +683,11 @@ function startWarming(compiledPromise) {
       stopWarming();
       return;
     }
-    if (warmKey) {
-      if (safeGetItem('localStorage', warmKey) !== null) { stopWarming(); return; }
-      const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      if (safeSetItem('localStorage', warmKey, token)) {
-        warmSentinelToken = token;
+    if (warmPrefix) {
+      if (hasWarmSentinel(warmPrefix)) { stopWarming(); return; }
+      const key = warmPrefix + (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      if (safeSetItem('localStorage', key, '1')) {
+        warmSentinelKey = key;
         window.addEventListener('pagehide', clearWarmSentinel, { once: true });
       }
     }
