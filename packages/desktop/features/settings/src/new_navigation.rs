@@ -24,7 +24,7 @@ named_enum! {
     TabPosition {
         Top => "top", "navigation.setting.tabPosition.top",
         Side => "side", "navigation.setting.tabPosition.side",
-    } default Side
+    } default Top
 }
 
 named_enum! {
@@ -113,15 +113,14 @@ pub struct NavigationSettings {
     pub auto_archive: AutoArchive,
 }
 
-/// Rune departs from official's defaults (`model.ts` Tabs, Archive) on purpose:
-/// New navigation starts as the mobile apps' drawer (`opencode-mobile/ios/README.md` Sessions),
-/// one list of every session newest first under the sessions you pinned, so pins and their order
-/// read the same on desktop and phone.
+/// Desktop defaults to Top tabs (`Tabs` + `Top`), matching `TabLayout::Horizontal`, so
+/// brand-new users and users switching from Sidebar to Tabs land on top tabs unless they
+/// explicitly choose `Side` or `Sessions`.
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
-            mode: NavMode::Sessions,
-            tab_position: TabPosition::Side,
+            mode: NavMode::Tabs,
+            tab_position: TabPosition::Top,
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
             row_layout: None,
@@ -181,7 +180,9 @@ impl NavigationSettings {
 
     pub fn from_json(v: &Value) -> Self {
         let d = Self::default();
-        if !v.is_object() {
+        // Pre-#71934 builds persisted `enabled: false` alongside opt-in defaults
+        // (`mode: "sessions"`, `tabPosition: "side"`); treat those as unopted-in defaults.
+        if !v.is_object() || v["enabled"].as_bool() == Some(false) {
             return d;
         }
         let actions = v["rowActions"]

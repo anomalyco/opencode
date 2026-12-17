@@ -49,7 +49,7 @@ named_enum! {
         Horizontal => "horizontal", "settings.general.row.interfaceMode.top",
         /// "Side tabs": a list in the sidebar.
         Vertical => "vertical", "settings.general.row.interfaceMode.side",
-    } default Vertical
+    } default Horizontal
 }
 
 impl TabLayout {
