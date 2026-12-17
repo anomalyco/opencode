@@ -139,12 +139,23 @@ pub fn side_region<H: PanelsHost + 'static>(
                 "side-body-",
                 host.active_session_id().unwrap_or("none"),
             );
-            let measured = if prep.col_open {
-                (!prep.resizing_bottom)
-                    .then(|| cx.layout_with("side-column", |r| r[3]))
-                    .flatten()
-            } else {
+            let measured = if !prep.col_open {
                 side.col_drag_h.get()
+            } else if prep.resizing_bottom {
+                None
+            } else if bottom_reserve > 0.5
+                && cx.layout_with("side-bottom-spacer", |r| r[3] <= 0.5) == Some(true)
+            {
+                side.col_base_h
+                    .get()
+                    .map(|base| (base - bottom_reserve).max(0.0))
+                    .or_else(|| side.col_drag_h.get())
+                    .or_else(|| {
+                        cx.layout_with("side-column", |r| r[3])
+                            .map(|m| (m - bottom_reserve).max(0.0))
+                    })
+            } else {
+                cx.layout_with("side-column", |r| r[3])
             };
             let open = prepare_open_side_body(
                 host,

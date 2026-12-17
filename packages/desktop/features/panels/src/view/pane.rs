@@ -130,7 +130,7 @@ pub(super) fn hash_side_region_stamp(
             shown_new.map(|n| n.id.as_str()),
             live_new.len(),
             entries.len(),
-            focused,
+            (focused, side.focus.mode()),
             matches!(side.menu, crate::state::SideMenu::Add { pane: mp, .. } if mp == pane),
             side.width_holds[pane as usize]
                 .active(&reg.session_id, body_w, entries.len() + usize::from(held.is_some()) + live_new.len())
@@ -302,7 +302,7 @@ fn compute_bar_hash(
             preview_key,
             shown_new.map(|n| n.id.as_str()),
             (reserve_toggle, compact_bar, in_strip),
-            focused,
+            (focused, side.focus.mode()),
             matches!(side.menu, crate::state::SideMenu::Add { pane: mp, .. } if mp == pane),
             side.pane_drag.dragging(),
             entries.len(),
