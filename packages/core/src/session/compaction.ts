@@ -15,6 +15,7 @@ import type { SessionError } from "@opencode/schema/session-error"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
+  Cache,
   Cause,
   Clock,
   Context,
@@ -92,7 +93,7 @@ export type Outcome =
 
 type Preparation = {
   readonly estimate?: Estimate
-  readonly idle?: { readonly started: number; readonly ttl?: string }
+  readonly idle?: { readonly id?: SessionMessage.ID; readonly started: number; readonly ttl?: string }
 }
 
 type IdleWindow = { readonly id: SessionMessage.ID; readonly start: number; readonly expires: number }
@@ -147,6 +148,7 @@ type Background = {
 
 /** A background summary of everything before `keepID`, held until automatic compaction is due. */
 type Precomputed = {
+  readonly writer: Pick<SessionRunnerModel.Resolved, "ref" | "credentialID">
   idle?: IdleWindow
   readonly firstID: SessionMessage.ID | undefined
   readonly keepID: SessionMessage.ID
@@ -307,6 +309,11 @@ export const layer = Layer.effect(
     const store = yield* SessionStore.Service
 
     const scope = yield* Scope.Scope
+    // Provider-reported write lifetimes are transient. After reload use the model's TTL.
+    const expiries = yield* Cache.make<SessionMessage.ID, number | undefined>({
+      capacity: 512,
+      lookup: () => Effect.succeed(undefined),
+    })
     const precomputed = new Map<SessionSchema.ID, Precomputed>()
     const timers = yield* FiberMap.make<SessionSchema.ID>()
 
@@ -450,18 +457,7 @@ export const layer = Layer.effect(
       if (last?.type !== "assistant" || (last.model.providerID === to.providerID && last.model.id === to.id))
         return { status: "skipped" }
 
-      const previous = yield* models
-        .resolve({ ...context.session, model: last.model }, catalog.available, {
-          kind: "compaction",
-          agent: context.agent.id,
-        })
-        .pipe(Effect.orElseSucceed(() => undefined))
-      // Compare the same conversation against both providers' effective limits. A provider
-      // switch can invalidate native history, so check the expanded destination preview too.
-      const ceiling = Math.min(
-        calculateCeiling(context.model.limit, settings.buffer),
-        previous ? calculateCeiling(previous.limit, settings.buffer) : Infinity,
-      )
+      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
       if (!last.tokens || TokenUsage.total(last.tokens) < ceiling) {
         // Counts after a skipped native checkpoint cover the compressed window. Even a
         // model on the same provider may have to replay the entire transcript instead.
@@ -476,16 +472,16 @@ export const layer = Layer.effect(
       const held = precomputed.get(sessionID)
       precomputed.delete(sessionID)
 
-      // Native windows are tied to one model and credential. Only a text checkpoint can safely cross models.
-      const attempt = Effect.fnUntraced(function* (
-        model: Effect.Success<ReturnType<typeof selectModel>>,
-        cached?: Precomputed,
-      ) {
-        const writer = model.context.model
-        const selected = { ...trigger, context: writer === context.model ? context : yield* trigger.preview(writer) }
-        // The writer may have room to keep more recent text than the destination can replay.
-        const ready = cached && (yield* usePrecomputed(selected, cached, Math.min(model.cap, ceiling), false))
-        const result = ready ?? (yield* summarize(selected, model.cap, settings.keep))
+      if (held) {
+        const ready = yield* usePrecomputed(trigger, held, ceiling, false)
+        if (ready && !ready.native && ready.text.trim()) return yield* publish(trigger, ready, held.writer)
+      }
+
+      // A switch needs a portable text checkpoint even on routes with native compaction.
+      const attempt = Effect.fnUntraced(function* (input: SessionContext.Loaded) {
+        const writer = yield* selectModel(input, settings.buffer, true)
+        const selected = { ...trigger, context: input }
+        const result = yield* summarize(selected, writer.cap, settings.keep)
         if (result.native || !result.text.trim())
           return yield* Effect.fail<Failure>({
             error: { type: "compaction.failed", message: "Expected a text summary" },
@@ -493,15 +489,30 @@ export const layer = Layer.effect(
         return yield* publish(selected, result)
       })
 
-      const preferred = previous && (yield* selectModel({ ...context, model: previous }, settings.buffer, true))
-      const first = preferred && (yield* Effect.result(attempt(preferred, held)))
-      if (first && Result.isSuccess(first)) return first.success
-      const fallback = yield* selectModel(context, settings.buffer, false)
-      if (first && previous && Equal.equals(previous.ref, fallback.context.model.ref))
-        return yield* publish(trigger, first.failure)
-      return yield* attempt(fallback, first ? undefined : held).pipe(
-        Effect.catch((failure) => publish(trigger, failure)),
-      )
+      const previous = yield* warmWriter(context, last)
+      if (previous) {
+        const first = yield* Effect.result(trigger.preview(previous).pipe(Effect.flatMap(attempt)))
+        if (Result.isSuccess(first)) return first.success
+      }
+      return yield* attempt(context).pipe(Effect.catch((failure) => publish(trigger, failure)))
+    })
+
+    const warmWriter = Effect.fnUntraced(function* (context: SessionContext.Loaded, last: SessionMessage.Assistant) {
+      // No provider guarantees a hit. Require observed cache usage on the same route and
+      // account, with the same time margin as background compaction.
+      const cache = last.tokens?.cache
+      if (!cache || cache.read + cache.write <= 0 || last.agent !== context.agent.id) return
+      const previous = yield* models
+        .resolve({ ...context.session, model: last.model }, catalog.available, {
+          kind: "compaction",
+          agent: context.agent.id,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined))
+      if (!previous || !Equal.equals(previous.ref, last.model) || previous.credentialID !== last.credentialID) return
+      const expires =
+        (yield* Cache.get(expiries, last.id)) ??
+        DateTime.toEpochMillis(last.time.created) + cacheLifetime(previous.cache?.ttl)
+      if ((yield* Clock.currentTimeMillis) <= expires - CACHE_MARGIN) return previous
     })
 
     /**
@@ -519,6 +530,8 @@ export const layer = Layer.effect(
       options?: Preparation,
     ) {
       const settings = state.get()
+      if (options?.idle?.id && options.idle.ttl)
+        yield* Cache.set(expiries, options.idle.id, options.idle.started + cacheLifetime(options.idle.ttl))
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
@@ -627,6 +640,7 @@ export const layer = Layer.effect(
         Effect.forkIn(scope),
       )
       precomputed.set(sessionID, {
+        writer: { ref: model.context.model.ref, credentialID: model.context.model.credentialID },
         idle: window,
         firstID: context.messages[0]?.id,
         keepID: anchor.id,
@@ -1157,6 +1171,7 @@ export const layer = Layer.effect(
     const publish = Effect.fnUntraced(function* (
       trigger: Trigger,
       outcome: Result | Failure,
+      writer: Precomputed["writer"] = trigger.context.model,
     ): Effect.fn.Return<Outcome> {
       const context = trigger.context
       const sessionID = context.session.id
@@ -1189,8 +1204,8 @@ export const layer = Layer.effect(
         {
           sessionID,
           reason,
-          model: context.model.ref,
-          credentialID: context.model.credentialID,
+          model: writer.ref,
+          credentialID: writer.credentialID,
           native: outcome.native,
           text: outcome.text,
           ...usage,

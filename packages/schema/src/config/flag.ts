@@ -38,7 +38,7 @@ export const registry = {
   opencode_api:
     'Let Code Mode scripts call the OpenCode HTTP API with fetch("opencode:///api/..."), in-process and already signed in, with calls checked as the equivalent opencode api shell command. On by default in local and dev builds and unavailable in releases.',
   model_switch_compaction:
-    "Before sending to a different model, compact at the lower of the two models' automatic compaction thresholds. Requires compaction.auto. Off by default.",
+    "Before sending to a different model, compact at the destination model’s automatic threshold. Use the previous model only when its cache is likely warm. Requires compaction.auto. Off by default.",
   idle_compaction:
     "Prepare a summary for idle sessions with at least 200k input tokens before the prompt cache expires and use it on a cold resume. Off by default in every build.",
   compaction_jobs:

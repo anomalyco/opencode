@@ -515,7 +515,7 @@ const layer = Layer.effect(
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
-                { idle: outcome.cache },
+                { idle: outcome.cache && { ...outcome.cache, id: assistantMessageID } },
               )
             return outcome.needsContinuation
           }),
