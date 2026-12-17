@@ -20,8 +20,8 @@ const deps = thorn.build({
     mkdir -p "$BUN_INSTALL_CACHE_DIR"
     bun install --frozen-lockfile --ignore-scripts --filter ./ --filter ./packages/cli
     # Drop Bun's absolute cache-name symlinks; the lockfile rebuilds them offline.
-    find "$BUN_INSTALL_CACHE_DIR" -type l -delete
-    find "$BUN_INSTALL_CACHE_DIR" -mindepth 1 -type d -empty -delete
+    find "$BUN_INSTALL_CACHE_DIR" -type l | while IFS= read -r link; do rm -f "$link"; done
+    find "$BUN_INSTALL_CACHE_DIR" -depth -type d -empty | while IFS= read -r dir; do rmdir "$dir" 2>/dev/null || true; done
   `,
 })
 
