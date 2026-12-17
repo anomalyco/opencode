@@ -188,7 +188,7 @@ pub(crate) fn entries_in<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if user_shells.echoes(n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -208,7 +208,7 @@ pub(crate) fn entries_for<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -354,7 +354,7 @@ fn timeline_inner<S: TimelineHost>(
     // gated to native builds to avoid drawing a click caret on Web for pointer users.
     let native_assistive = s.assistive() && cfg!(not(target_arch = "wasm32"));
     let mut stack = marks.stack(
-        chrome::timeline_stack_base(fade_floor, native_assistive)
+        chrome::timeline_stack_base(p, fade_floor, native_assistive)
             .on_selection_change(
                 move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
                     on_selection_change(s, &select_key, change, tx)

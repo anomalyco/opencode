@@ -469,26 +469,27 @@ impl QueueHost for App {
                 }));
             }
             QueueJob::Restore(task) => {
-                self.job(move |srv| {
-                    let reply = execute_restore(srv, task);
+                self.job_async(move |srv| async move {
+                    let reply = execute_restore(&srv, task).await;
                     Box::new(move |app: &mut App, tx: &mut Tx| {
                         crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, reply, tx));
-                    })
+                    }) as crate::jobs::Apply
                 });
             }
             QueueJob::Rewrite(task) => {
                 let deliver = self.deliverer();
-                self.job(move |srv| {
+                self.job_async(move |srv| async move {
                     let progress_key = key.clone();
-                    let reply = execute_rewrite(srv, task, move |update| {
+                    let reply = execute_rewrite(&srv, task, move |update| {
                         let k = progress_key.clone();
                         deliver(Box::new(move |app: &mut App, tx| {
                             crate::servers::runtime::with_server(app, &k, |app| apply_reply(app, update, tx));
                         }));
-                    });
+                    })
+                    .await;
                     Box::new(move |app: &mut App, tx: &mut Tx| {
                         crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, reply, tx));
-                    })
+                    }) as crate::jobs::Apply
                 });
             }
         }

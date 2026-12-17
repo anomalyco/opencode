@@ -81,7 +81,6 @@ mod syntax;
 pub use media::{MediaProbe, reply_media_found};
 pub(crate) use replies::Replies;
 pub(crate) use resolve::{absolute_path_is_dir, execute_check_code_path, execute_resolve_code_link};
-use resolve::resolve_reply_path;
 use shadow::{outside_paths_in, shadowed_by_outside};
 pub use syntax::{path_line_suffix, reads_as_path};
 use syntax::{file_link, is_absolute_link, strip_parent_prefix};
@@ -230,8 +229,7 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
     let home = host.home_directory().into_owned();
     let waker = host.waker();
     let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), || {
-        let (server, dir, home) = (server.clone(), dir.clone(), home.clone());
-        move |code: &str| resolve_reply_path(&server, &dir, &home, code)
+        replies::Resolver::Reply { server: server.clone(), dir: dir.clone(), home: home.clone() }
     })?;
     let need_shadow_check = raw.iter().any(|(code, hit)| match hit {
         ReplyMatch::Substituted(_) | ReplyMatch::Picker => true,

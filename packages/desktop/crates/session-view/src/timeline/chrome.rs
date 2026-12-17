@@ -10,6 +10,7 @@ use super::{
     FULLY_PROJECTED, Projection, RowContent, TAIL, attachments, echoes_user_shell_in, interrupted,
     lru, projection, span,
 };
+use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::UI;
 use crate::turns;
@@ -59,7 +60,7 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
 }
 
 #[inline(never)]
-pub(super) fn timeline_stack_base(fade_floor: f32, native_assistive: bool) -> El {
+pub(super) fn timeline_stack_base(p: &Pal, fade_floor: f32, native_assistive: bool) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
     let base = col()
@@ -81,19 +82,20 @@ pub(super) fn timeline_stack_base(fade_floor: f32, native_assistive: bool) -> El
         // extend it (Rune's `selection_extend_key`, as a browser's page). Caret browsing stays off
         // without a native assistive client so a click in a reply does not draw a text caret while
         // typing goes to the composer.
-        .selection_group(true)
-        .no_focus_ring();
+        .selection_group(true);
     if native_assistive {
         // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
         // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
         // and `landmark_entry()` lets F6 / Shift+F6 land here from the labelled `region` shell.
+        // Omit the duplicate `ui.scrollView.ariaLabel` (already on `scroll-{id}` so F6 includes
+        // the `region` landmark) and draw an inset focus ring so `scroll-{id}` does not clip it.
         base.caret_browsing(true)
             .role("document")
-            .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
             .landmark_entry()
+            .focus_inset(p)
             .tab_index(0)
     } else {
-        base.tab_index(-1)
+        base.no_focus_ring().tab_index(-1)
     }
 }
 

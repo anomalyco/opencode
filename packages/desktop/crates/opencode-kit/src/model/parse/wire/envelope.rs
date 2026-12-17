@@ -240,6 +240,15 @@ impl<'de> Visitor<'de> for EnvVisitor {
                     if let Some(msg) = e.message {
                         em.insert("message".into(), Value::String(msg));
                     }
+                    if let Some(status) = e.status {
+                        em.insert("status".into(), Value::from(status));
+                    }
+                    if let Some(retry_after_ms) = e.retry_after_ms {
+                        em.insert("retryAfterMs".into(), Value::from(retry_after_ms));
+                    }
+                    if let Some(body) = e.body {
+                        em.insert("response".into(), json!({ "body": body }));
+                    }
                     fields.insert("error".into(), Value::Object(em));
                 }
                 super::super::parse_message(&Value::Object(fields))

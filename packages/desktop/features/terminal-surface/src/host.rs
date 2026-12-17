@@ -89,6 +89,10 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     fn is_window_blurred(&self) -> bool {
         false
     }
+    /// Background browser tabs suspend automatic terminal retries while hidden.
+    fn terminal_window_visible(&self) -> bool {
+        true
+    }
     /// Whether the session composer currently owns keyboard focus.
     fn is_composer_focused(&self) -> bool {
         false

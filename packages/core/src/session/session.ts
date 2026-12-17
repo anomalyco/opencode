@@ -153,7 +153,10 @@ export const make = Effect.fn("Session.make")(function* () {
     return yield* admission.list(sessionID)
   })
   const cancelInbox = Effect.fn("Session.cancelInbox")(
-    (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => mutatePending(sessionID, inboxID, admission.cancel),
+    (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) =>
+      mutatePending(sessionID, inboxID, admission.cancel).pipe(
+        Effect.tap(() => execution.recheckSubagentReports?.() ?? Effect.void),
+      ),
     Effect.uninterruptible,
   )
   const steerInbox = Effect.fn("Session.steerInbox")(function* (

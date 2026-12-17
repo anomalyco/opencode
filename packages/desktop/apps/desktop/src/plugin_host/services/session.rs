@@ -565,9 +565,10 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 let finish = move |answer: Result<Fetched, String>| -> crate::jobs::Apply {
                     Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx))
                 };
-                let fetch_from = move |srv: &opencode_kit::client::Server| {
+                let fetch_from = move |srv: opencode_kit::client::Server| async move {
                     // A server still loading its plugins answers `/api/skill` with 503 for a while.
                     srv.get_text_ready(&path)
+                        .await
                         .map(|text| {
                             // Split off the UI thread: a long list's JSON is too much to decode in a frame.
                             // Drop the duplicate raw body once split so neither Rust nor JS holds two copies.
@@ -581,12 +582,12 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                     match live_server(app, &target) {
                         Some(srv) => {
                             let deliver = app.deliverer();
-                            crate::plugin_host::tasks::run(move || deliver(finish(fetch_from(&srv))));
+                            crate::plugin_host::tasks::run_async(async move { deliver(finish(fetch_from(srv).await)) });
                         }
                         None => app.later(finish(Err(format!("Server {target_label:?} is not connected")))),
                     }
                 } else {
-                    app.job(move |srv| finish(fetch_from(srv)));
+                    app.job_async(move |srv| async move { finish(fetch_from(srv).await) });
                 }
             }
             let out = resource_value(ctx, r, adopted)?;

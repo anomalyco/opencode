@@ -233,9 +233,10 @@ mod web {
     }
 
     fn spawn_fetch() {
-        let started = rune::task::spawn("about-notices", || {
+        let started = opencode_kit::async_task::spawn_async("about-notices", async {
             let fetched = opencode_kit::client::Server::anonymous("")
                 .get_bytes_with_limit(URL, MAX_BYTES)
+                .await
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .map(|raw| Arc::<[Section]>::from(parse_notices(&raw).into_boxed_slice()));

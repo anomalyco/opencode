@@ -22,7 +22,7 @@ impl PathKind {
     }
 }
 
-fn absolute_path_kind(srv: &Server, dir: &str, path: &str) -> Option<PathKind> {
+async fn absolute_path_kind(srv: &Server, dir: &str, path: &str) -> Option<PathKind> {
     let drive = path.as_bytes().get(1) == Some(&b':');
     if browser_policy::is_unc_or_device_path_for(path, drive) {
         return None;
@@ -53,18 +53,18 @@ fn absolute_path_kind(srv: &Server, dir: &str, path: &str) -> Option<PathKind> {
     };
     // Roots have no parent; `dir` itself and its ancestors report `.` / `..` relative to `dir`.
     if parent.is_empty() || name.is_empty() || (!dir.is_empty() && opencode_kit::path::contains(trimmed, dir)) {
-        return crate::data::fetch_live_dir(srv, loc, trimmed).is_some().then_some(PathKind::Directory);
+        return crate::data::fetch_live_dir(srv, loc, trimmed).await.is_some().then_some(PathKind::Directory);
     }
     let fold = opencode_kit::path::windows(trimmed);
-    crate::data::fetch_live_dir(srv, loc, parent)?.into_iter().find_map(|(p, is_dir)| {
+    crate::data::fetch_live_dir(srv, loc, parent).await?.into_iter().find_map(|(p, is_dir)| {
         let base = opencode_kit::path::basename(&p);
         (base == name || (fold && base.eq_ignore_ascii_case(name)))
             .then_some(if is_dir { PathKind::Directory } else { PathKind::File })
     })
 }
 
-pub(crate) fn absolute_path_is_dir(srv: &Server, dir: &str, path: &str) -> bool {
-    absolute_path_kind(srv, dir, path) == Some(PathKind::Directory)
+pub(crate) async fn absolute_path_is_dir(srv: &Server, dir: &str, path: &str) -> bool {
+    absolute_path_kind(srv, dir, path).await == Some(PathKind::Directory)
 }
 
 /// What a relative path names in the workspace (`findFileLink`): when `path` explicitly traverses
@@ -72,12 +72,12 @@ pub(crate) fn absolute_path_is_dir(srv: &Server, dir: &str, path: &str) -> bool 
 /// target instead of substituting a same-named file inside `dir`. Otherwise, the path itself when
 /// the search finds it (or as an exact workspace entry when search skips directories or gitignored
 /// paths), else the one file ending with it, else the picker on it for several.
-pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> Option<ResolvedCodeLink> {
+pub(crate) async fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> Option<ResolvedCodeLink> {
     if (path.starts_with("../") || path == "..")
         && !dir.is_empty()
         && let Link::Outside { path: abs, .. } = classify(path, "", dir, "")
         && is_absolute_link(&abs)
-        && let Some(kind) = absolute_path_kind(srv, dir, &abs)
+        && let Some(kind) = absolute_path_kind(srv, dir, &abs).await
     {
         return Some(kind.into_link(abs));
     }
@@ -87,6 +87,7 @@ pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> 
     }
     let tail = format!("/{query}");
     let matches: Vec<String> = crate::data::fetch_live_find(srv, dir, query, 200)
+        .await
         .into_iter()
         .filter(|f| f == query || f.ends_with(&tail))
         .collect();
@@ -96,7 +97,7 @@ pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> 
     if !dir.is_empty()
         && !path.starts_with("../")
         && path != ".."
-        && let Some((entry, kind)) = exact_workspace_entry(srv, dir, query)
+        && let Some((entry, kind)) = exact_workspace_entry(srv, dir, query).await
     {
         return Some(kind.into_link(entry));
     }
@@ -110,16 +111,16 @@ pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> 
 /// Returns the matching workspace-relative entry and kind for `target` inside `dir` by listing its
 /// parent folder via `/api/fs/list`, so directories and gitignored files skipped by `/api/fs/find`
 /// still resolve.
-fn exact_workspace_entry(srv: &Server, dir: &str, target: &str) -> Option<(String, PathKind)> {
+async fn exact_workspace_entry(srv: &Server, dir: &str, target: &str) -> Option<(String, PathKind)> {
     if dir.is_empty() || target.is_empty() {
         return None;
     }
     if crate::data::is_machine_file(target) {
-        return machine_file_exists(srv, target).then(|| (target.to_owned(), PathKind::File));
+        return machine_file_exists(srv, target).await.then(|| (target.to_owned(), PathKind::File));
     }
     let parent = opencode_kit::path::parent(target);
     let fold = opencode_kit::path::windows(dir);
-    crate::data::fetch_live_dir(srv, dir, parent)?.into_iter().find_map(|(p, is_dir)| {
+    crate::data::fetch_live_dir(srv, dir, parent).await?.into_iter().find_map(|(p, is_dir)| {
         (p == target || (fold && p.eq_ignore_ascii_case(target)))
             .then_some((p, if is_dir { PathKind::Directory } else { PathKind::File }))
     })
@@ -127,23 +128,23 @@ fn exact_workspace_entry(srv: &Server, dir: &str, target: &str) -> Option<(Strin
 
 /// Checks whether workspace path `target` (file or directory) exists inside `dir` by listing its
 /// parent folder.
-pub(crate) fn execute_check_code_path(srv: &Server, dir: &str, target: &str) -> bool {
-    check_code_path(srv, dir, target, true)
+pub(crate) async fn execute_check_code_path(srv: &Server, dir: &str, target: &str) -> bool {
+    check_code_path(srv, dir, target, true).await
 }
 
 /// Checks whether workspace path `target` exists as a file (never a directory) inside `dir` by
 /// listing its parent folder, so media probes ignore directories such as `clip.mp4`.
-pub(super) fn execute_check_code_file(srv: &Server, dir: &str, target: &str) -> bool {
-    check_code_path(srv, dir, target, false)
+pub(super) async fn execute_check_code_file(srv: &Server, dir: &str, target: &str) -> bool {
+    check_code_path(srv, dir, target, false).await
 }
 
-fn check_code_path(srv: &Server, dir: &str, target: &str, allow_dirs: bool) -> bool {
+async fn check_code_path(srv: &Server, dir: &str, target: &str, allow_dirs: bool) -> bool {
     if crate::data::is_machine_file(target) {
-        return machine_file_exists(srv, target);
+        return machine_file_exists(srv, target).await;
     }
     let parent = opencode_kit::path::parent(target);
     let fold = opencode_kit::path::windows(dir);
-    crate::data::fetch_live_dir(srv, dir, parent).is_some_and(|entries| {
+    crate::data::fetch_live_dir(srv, dir, parent).await.is_some_and(|entries| {
         entries
             .iter()
             .any(|(p, is_dir)| (allow_dirs || !is_dir) && (p == target || (fold && p.eq_ignore_ascii_case(target))))
@@ -153,9 +154,10 @@ fn check_code_path(srv: &Server, dir: &str, target: &str, allow_dirs: bool) -> b
 /// Whether machine file `path` exists, by listing its folder on its machine (a check moves no
 /// content, as for a local one). Uses `split_file` / `matches_entry` so POSIX literal backslashes
 /// stay intact and Windows filenames match case-insensitively (`opencode#68381`).
-fn machine_file_exists(srv: &Server, path: &str) -> bool {
+async fn machine_file_exists(srv: &Server, path: &str) -> bool {
     let Some(target) = opencode_kit::machine_path::split_file(path) else { return false };
     srv.machine_files(&target.directory)
+        .await
         .is_ok_and(|entries| entries.iter().any(|(e, is_dir)| !is_dir && target.matches_entry(e)))
 }
 
@@ -163,13 +165,13 @@ fn machine_file_exists(srv: &Server, path: &str) -> bool {
 /// opencode#65689) and network shares are no; an absolute path is listed in its folder (never
 /// falling back to a workspace basename search); any other is searched for and tagged when the
 /// match came from a suffix/basename substitution rather than an exact path.
-pub(super) fn resolve_reply_path(srv: &Server, dir: &str, home: &str, code: &str) -> Option<ReplyMatch> {
+pub(super) async fn resolve_reply_path(srv: &Server, dir: &str, home: &str, code: &str) -> Option<ReplyMatch> {
     if browser_policy::is_raw_unc_href(code) {
         return None;
     }
     let machine = path_line_suffix(code.trim()).0;
     if crate::data::is_machine_file(machine) {
-        return machine_file_exists(srv, machine).then_some(ReplyMatch::Exact { outside: true });
+        return machine_file_exists(srv, machine).await.then_some(ReplyMatch::Exact { outside: true });
     }
     let (path, _) = file_link(code);
     // `home` is normalized only when the path starts with `~` (`replace` keeps it empty iff `home` is).
@@ -191,7 +193,7 @@ pub(super) fn resolve_reply_path(srv: &Server, dir: &str, home: &str, code: &str
         if opencode_kit::path::is_absolute(&path) {
             return None;
         }
-        return match execute_resolve_code_link(srv, dir, &path)? {
+        return match execute_resolve_code_link(srv, dir, &path).await? {
             ResolvedCodeLink::File(entry) | ResolvedCodeLink::Directory(entry) if is_absolute_link(&entry) => {
                 Some(ReplyMatch::Exact { outside: true })
             }
@@ -205,7 +207,7 @@ pub(super) fn resolve_reply_path(srv: &Server, dir: &str, home: &str, code: &str
             ResolvedCodeLink::Picker(_) => Some(ReplyMatch::Picker),
         };
     }
-    if absolute_path_kind(srv, dir, &path).is_none() {
+    if absolute_path_kind(srv, dir, &path).await.is_none() {
         return None;
     }
     let dir_norm = dir.replace('\\', "/");

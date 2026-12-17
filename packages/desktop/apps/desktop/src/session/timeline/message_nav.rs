@@ -94,8 +94,8 @@ impl MessageNavHost for App {
         let expected_server = request.server.clone();
         let expected_base = server.base.clone();
         let deliver = self.deliverer();
-        rune::task::spawn("jump-history", move || {
-            let reply = jump::fetch_history(&server, &request);
+        opencode_kit::async_task::spawn_async("jump-history", async move {
+            let reply = jump::fetch_history(&server, &request).await;
             deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                 let same_source = matches!(&*s.source, Source::Live { server, .. } if server.base == expected_base);
                 if same_source && *crate::servers::runtime::active(s) == expected_server {

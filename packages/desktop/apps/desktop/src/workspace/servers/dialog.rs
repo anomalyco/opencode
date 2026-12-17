@@ -296,11 +296,8 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
     match effect {
         Effect::ConnectHttp { attempt, http } => {
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let health = match http.password.as_ref() {
-                    Some(pw) => pw.expose_secret(|p| super::check(&http.url, http.username.as_deref(), Some(p), Duration::from_secs(30))),
-                    None => super::check(&http.url, http.username.as_deref(), None, Duration::from_secs(30)),
-                };
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
                 let event = match health {
                     super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
                     super::Health::Unauthorized => {
@@ -323,8 +320,8 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&DIALOG).session.redeemed_for(c));
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let (event, redeemed) = pair(attempt, &link, preferred, last);
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let (event, redeemed) = pair(attempt, &link, preferred, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&DIALOG).session;
@@ -450,7 +447,7 @@ pub(super) fn apply_page_server_auth(
 
 /// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
 /// then checks the server, the edited address first.
-pub(super) fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
+pub(super) async fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
     let failed = |error| (Event::SubmitFailed { attempt, error }, None);
     let Some(link) = pairing::pairing_link(value) else {
         if pairing::legacy_pairing_link(value) {
@@ -461,21 +458,21 @@ pub(super) fn pair(attempt: u64, value: &str, preferred: Option<String>, last: O
     let paired = match last.filter(|(code, _)| *code == link.code) {
         // The same code again: an address the user edited since wins.
         Some((_, p)) => pairing::Pairing { url: if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) }, password: p.password },
-        None => match pairing::redeem(&link) {
+        None => match pairing::redeem(&link).await {
             pairing::Redeemed::Paired(p) => p,
             pairing::Redeemed::Expired => return failed(Error::Redeem(t!("server.connect.link.expired").to_owned())),
             pairing::Redeemed::Unreachable => return failed(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")))),
         },
     };
     if let Some(url) = preferred.filter(|u| *u != paired.url)
-        && check_paired(&url, &paired.password) == super::Health::Healthy
+        && check_paired(&url, &paired.password).await == super::Health::Healthy
     {
         return (
             Event::SubmitSucceeded { attempt, http: machine::Http { url, username: None, password: Some(paired.password) } },
             None,
         );
     }
-    let error = match check_paired(&paired.url, &paired.password) {
+    let error = match check_paired(&paired.url, &paired.password).await {
         super::Health::Healthy => {
             return (
                 Event::SubmitSucceeded {
@@ -491,8 +488,8 @@ pub(super) fn pair(attempt: u64, value: &str, preferred: Option<String>, last: O
     (Event::SubmitFailed { attempt, error }, Some((link.code, paired)))
 }
 
-fn check_paired(url: &str, password: &SecretString) -> super::Health {
-    password.expose_secret(|pw| super::check(url, None, Some(pw), Duration::from_secs(30)))
+async fn check_paired(url: &str, password: &SecretString) -> super::Health {
+    super::check_secret(url, None, Some(password), Duration::from_secs(30)).await
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {

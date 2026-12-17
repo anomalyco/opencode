@@ -572,16 +572,16 @@ fn skip_extras(r: &mut R<'_>) -> Option<()> {
 fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
     let files = read_files(r)?;
     if !files.is_empty() {
-        super::set_user_files(id, files);
+        super::attachment::restore_user_files(id, files);
     }
     let paths = (0..r.n()?).map(|_| Some(PathAttachment { name: r.s()?, mime: r.s()?, path: r.s()?, mentions: Vec::new() })).collect::<Option<Vec<_>>>()?;
     if !paths.is_empty() {
-        crate::mention::set_user_path_attachments(id, paths);
+        crate::mention::restore_user_path_attachments(id, paths);
     }
     // Comments are few and rare: their own small JSON.
     let comments = r.s()?;
     if !comments.is_empty() {
-        crate::quote::set_user_comments(id, serde_json::from_str::<Vec<PromptComment>>(&comments).unwrap_or_default());
+        crate::quote::restore_user_comments(id, serde_json::from_str::<Vec<PromptComment>>(&comments).unwrap_or_default());
     }
     let mentions = (0..r.n()?)
         .map(|_| {
@@ -599,10 +599,10 @@ fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
         })
         .collect::<Option<Vec<_>>>()?;
     if !mentions.is_empty() {
-        crate::mention::set_user_mentions(id, mentions);
+        crate::mention::restore_user_mentions(id, mentions);
     }
     if let Some(at) = r.oi()? {
-        super::set_user_created(id, at);
+        super::restore_user_created(id, at);
     }
     Some(())
 }

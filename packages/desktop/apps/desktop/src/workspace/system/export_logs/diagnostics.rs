@@ -304,8 +304,6 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert("followUpBehavior".into(), st.follow_up.name().into());
     s.insert("newCodeModeTimeline".into(), st.new_code_mode_timeline().into());
     s.insert("transcriptMedia".into(), st.transcript_media().into());
-    s.insert("modelPresets".into(), st.model_presets().into());
-    s.insert("modelPresetsList".into(), st.model_presets_list().into());
     s.insert("modelRoles".into(), st.model_roles().into());
     s.insert("timelineDetail".into(), st.timeline_detail.to_json());
     s.insert("timelineWidth".into(), st.timeline_width.name().into());

@@ -188,6 +188,7 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) fire_named: fn(&App, usize, &str, Data) -> bool,
     pub(crate) sync_editor_watches: fn(&App, usize, usize),
     pub(crate) eval_fn: fn(&dyn LiveVm, &JsFn, &[Data]) -> Option<Data>,
+    pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>,
     pub(crate) spawn_fn: fn(&dyn LiveVm, &JsFn, &[Data], Option<&mut Tx>),
     pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, &mut Tx) -> bool,
     pub(crate) run_mcp_call: fn(&mut App, usize, &JsFn, McpCall, &str, &str, &mut Tx),
@@ -255,6 +256,7 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
             }
         },
         eval_fn: |vm, f, args| as_script(vm).and_then(|s| s.eval_fn(f, args).ok()),
+        eval_composer_pill: ui::overlays::eval_composer_pill_impl,
         spawn_fn: |vm, f, args, tx| {
             if let Some(s) = as_script(vm) {
                 let _ = s.spawn_fn(f, args, tx);

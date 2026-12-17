@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Չհաջողվեց տեղադրել {{version}} թարմացումը ({{why}})։",
   "rune.updater.checkFailed": "Չհաջողվեց ստուգել թարմացումները։ Փորձեք ավելի ուշ։",
   "rune.web.loading": "Բեռնվում է…",
-  "rune.web.needsJspi": "Թարմացրեք ձեր բրաուզերը՝ OpenCode-ն օգտագործելու համար․ Chrome կամ Edge 137, Firefox 153, Safari 27 կամ ավելի նոր։ iPhone և iPad սարքերում յուրաքանչյուր բրաուզերի համար պահանջվում է iOS 27։",
+  "rune.web.needsWasm": "Թարմացրեք ձեր բրաուզերը՝ OpenCode-ն օգտագործելու համար․ Chrome կամ Edge 114, Firefox 112, Safari 17.4 կամ ավելի նոր։ iPhone և iPad սարքերում յուրաքանչյուր բրաուզերի համար պահանջվում է iOS 17.4։",
   "rune.web.signOut": "Ելք",
   "session.markRead": "Նշել որպես կարդացված",
   "session.markUnread": "Նշել որպես չկարդացված",

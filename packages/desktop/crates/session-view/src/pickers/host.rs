@@ -91,15 +91,13 @@ pub trait PickerHost: ComposerHost {
     /// Opens the unpaid free-model dialog (`DialogSelectModelUnpaid`, `#64927`) when no paid
     /// provider is connected; returns `true` when the host handled the open.
     fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool { false }
-    /// Whether the experimental model preset menu stands in for the model dialog (`opencode#69456`).
+    /// Whether the model preset menu stands in for the model dialog (`opencode#69456`).
     fn picker_model_presets(&self) -> bool { false }
     /// Whether the open model overlay renders the preset popover rather than `DialogSelectModel`:
     /// provider-filtered opens (`opencode#69823`) always use the full searchable dialog.
     fn picker_uses_presets(&self) -> bool {
         self.picker_model_presets() && self.pickers().provider_filter.is_none()
     }
-    /// Whether the preset menu is one list (`presets::list`), with no Favorites and All views.
-    fn picker_presets_single_list(&self) -> bool { false }
     /// Reveal the numbered shortcuts while the platform modifier is held.
     fn picker_number_hints(&self) -> bool { false }
     /// The side of its trigger the preset menu opens on: under a new session's composer, which

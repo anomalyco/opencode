@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "अद्यावधिक {{version}} स्थापना गर्न सकिएन ({{why}})।",
   "rune.updater.checkFailed": "अद्यावधिकहरू जाँच गर्न सकिएन। पछि फेरि प्रयास गर्नुहोस्।",
   "rune.web.loading": "लोड गर्दै…",
-  "rune.web.needsJspi": "OpenCode प्रयोग गर्न आफ्नो ब्राउजर अपडेट गर्नुहोस्: Chrome वा Edge 137, Firefox 153, Safari 27 वा नयाँ। iPhone र iPad मा हरेक ब्राउजरलाई iOS 27 चाहिन्छ।",
+  "rune.web.needsWasm": "OpenCode प्रयोग गर्न आफ्नो ब्राउजर अपडेट गर्नुहोस्: Chrome वा Edge 114, Firefox 112, Safari 17.4 वा नयाँ। iPhone र iPad मा हरेक ब्राउजरलाई iOS 17.4 चाहिन्छ।",
   "rune.web.signOut": "साइन आउट",
   "session.markRead": "पढिएको भनी चिन्ह लगाउनुहोस्",
   "session.markUnread": "नपढिएको भनी चिन्ह लगाउनुहोस्",

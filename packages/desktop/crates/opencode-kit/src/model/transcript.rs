@@ -90,10 +90,16 @@ impl Transcript {
 
     /// Verified append-only lineage proof for `Part::Reasoning` at `(message, part)`.
     pub fn reasoning_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
+        self.reasoning_append_lineage(message, part).map(|(proof, _)| proof)
+    }
+
+    /// Verified append proof and the byte length *before* this epoch for `Part::Reasoning`.
+    /// Unlike `prev_len`, that boundary survives several appends between paints.
+    pub fn reasoning_append_lineage(&self, message: usize, part: usize) -> Option<(TextAppendProof, usize)> {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
         let Some(Part::Reasoning { text, .. }) = a.parts.get(part) else { return None };
         let part_gen = a.part_gen(part)?;
-        self.append_proofs.proof_for(&a.id, part, part_gen, text.len()).map(|(proof, _)| proof)
+        self.append_proofs.proof_for(&a.id, part, part_gen, text.len())
     }
 
     /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (including the final delivery).
@@ -586,7 +592,7 @@ impl Transcript {
                 self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
                 if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
-                let pushed_idle = ending && self.apply_idle(d);
+                let pushed_idle = ending && self.apply_idle(d, ty == "session.execution.failed");
                 let mut low = pushed_idle.then_some(before);
                 if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
                     if ending { a.shrink_settled(); }

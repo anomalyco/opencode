@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Neizdevās instalēt atjauninājumu {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Neizdevās pārbaudīt atjauninājumus. Mēģiniet vēlāk vēlreiz.",
   "rune.web.loading": "Ielādējas…",
-  "rune.web.needsJspi": "Atjauniniet pārlūkprogrammu, lai izmantotu OpenCode: Chrome vai Edge 137, Firefox 153, Safari 27 vai jaunāku. iPhone un iPad ierīcēs katrai pārlūkprogrammai ir nepieciešama iOS 27.",
+  "rune.web.needsWasm": "Atjauniniet pārlūkprogrammu, lai izmantotu OpenCode: Chrome vai Edge 114, Firefox 112, Safari 17.4 vai jaunāku. iPhone un iPad ierīcēs katrai pārlūkprogrammai ir nepieciešama iOS 17.4.",
   "rune.web.signOut": "Izrakstīties",
   "session.markRead": "Atzīmēt kā lasītu",
   "session.markUnread": "Atzīmēt kā nelasītu",

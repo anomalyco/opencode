@@ -7,12 +7,13 @@
 
 use std::collections::HashMap;
 
+use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::{Highlight, cycle};
 use rune::machine::Attempt;
-use rune::{Key, KeyEvent, Latest, TextEdit, Tx, Waker};
+use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
 
 mod machine;
 
@@ -133,7 +134,7 @@ pub struct HomeSearch {
     /// The exact match, as a list: what [`Search::exact`] holds, for readers that look sessions up.
     pub loaded: Vec<SessionInfo>,
     /// The id lookup on its worker: its attempt and what it found.
-    lookup: Latest<(Attempt, Option<SessionInfo>)>,
+    lookup: AsyncLatest<(Attempt, Option<SessionInfo>)>,
     /// Scoped session fetch for the selected Home project (`projectSessionsQuery`).
     pub project_sessions: crate::home_project_sessions::ProjectSessions,
     /// Debounced server-side title search across all sessions (`homeSessionSearchQuery`, `opencode#68892`).
@@ -149,7 +150,7 @@ impl Default for HomeSearch {
             alt_held: false,
             hold: HomeHold::Free,
             loaded: Vec::new(),
-            lookup: Latest::default(),
+            lookup: AsyncLatest::default(),
             project_sessions: crate::home_project_sessions::ProjectSessions::default(),
             remote_search: crate::remote_search::RemoteSearch::default(),
         }
@@ -158,7 +159,7 @@ impl Default for HomeSearch {
 
 impl HomeSearch {
     pub fn set_waker(&mut self, waker: Waker) {
-        self.lookup = Latest::new(waker.clone());
+        self.lookup = AsyncLatest::new(waker.clone());
         self.project_sessions.set_waker(waker.clone());
         self.remote_search.set_waker(waker);
     }
@@ -261,8 +262,8 @@ fn home_search_step(host: &mut dyn HomeSearchHost, event: Event<'_>, tx: &mut Tx
         match effect {
             Effect::Lookup { attempt, id } => {
                 let Some(server) = host.live_server() else { continue };
-                host.home_search_mut().lookup.request(id, move |id| {
-                    let found = server.fetch_session(&id).ok();
+                host.home_search_mut().lookup.request(id, move |id| async move {
+                    let found = server.fetch_session(&id).await.ok();
                     // An archived session isn't one Home finds (`lookup`).
                     (attempt, found.filter(|s| !s.is_archived()))
                 });

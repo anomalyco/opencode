@@ -5,9 +5,9 @@ use rune::{Key, KeyEvent, KeyPlatform, Tx};
 
 use super::actions::{
     apply_preset, flip_speed, move_highlight, next_provider, open_speeds, remove_active_preset,
-    reorder_active_preset, set_effort, set_speed, set_view, toggle_favorite_row,
+    reorder_active_preset, set_effort, set_speed, toggle_favorite_row,
 };
-use super::state::{Entry, PresetView, SpeedEvent, SpeedMenu, active_row, effective_view, entries};
+use super::state::{Entry, SpeedEvent, SpeedMenu, active_row, entries};
 use super::{effort_scale, ordered_speeds, step_effort};
 use crate::pickers::{PickerHost, Pickers, menu};
 
@@ -53,7 +53,6 @@ enum KeyAction {
     Pass,
     Consume,
     PickNumber(usize),
-    ToggleView,
     ToggleFavorite,
     Reorder(i32),
     ToggleSpeedMenu,
@@ -81,9 +80,9 @@ fn classify_key(pk: &Pickers, ev: &KeyEvent, tx: &Tx) -> KeyAction {
         return KeyAction::PickNumber(num);
     }
 
-    // Mod+Enter toggles between Favorites and All views.
+    // Keep Mod+Enter from submitting the draft while the picker is open.
     if mod_down && !ev.mods.alt && !ev.mods.shift && ev.key == Key::Enter {
-        return KeyAction::ToggleView;
+        return KeyAction::Consume;
     }
 
     // Mod+F stars or unstars the active row.
@@ -91,7 +90,7 @@ fn classify_key(pk: &Pickers, ev: &KeyEvent, tx: &Tx) -> KeyAction {
         return KeyAction::ToggleFavorite;
     }
 
-    // Alt+Up / Alt+Down reorders a preset within its account group.
+    // Alt+Up / Alt+Down reorders a favorite.
     let alt_only = ev.mods.alt && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.logo;
     if alt_only && matches!(ev.key, Key::Up | Key::Down) {
         return KeyAction::Reorder(if ev.key == Key::Down { 1 } else { -1 });
@@ -150,10 +149,7 @@ fn classify_key(pk: &Pickers, ev: &KeyEvent, tx: &Tx) -> KeyAction {
     }
 
     // Backspace with empty search in Favorites removes the active preset.
-    if ev.key == Key::Backspace
-        && pk.search.text.is_empty()
-        && effective_view(pk) == PresetView::Presets
-    {
+    if ev.key == Key::Backspace && pk.search.text.is_empty() {
         return KeyAction::RemoveActive;
     }
 
@@ -184,7 +180,7 @@ fn step_speed_menu(pk: &mut Pickers, down: bool, offered: &[super::Speed], tx: &
     }
 }
 
-/// Handles a key press while the experimental model preset menu is open.
+/// Handles a key press while the model preset menu is open.
 pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The grip leaves focus in search. Don't let a shortcut change the list or the preset
     // under a held pointer. Rune normally handles Escape itself via a cancelled drag.
@@ -249,19 +245,6 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 apply_preset(s, &preset);
                 s.close_picker_with(menu::CloseReason::Picked, tx);
             }
-            true
-        }
-        KeyAction::ToggleView => {
-            // The one list has no other view.
-            if s.picker_presets_single_list() {
-                return true;
-            }
-            let next = if effective_view(s.pickers()) == PresetView::All {
-                PresetView::Presets
-            } else {
-                PresetView::All
-            };
-            set_view(s, next, tx);
             true
         }
         KeyAction::ToggleFavorite => {

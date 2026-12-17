@@ -365,11 +365,12 @@ pub use super::slots::{
     slot_with_orders, titlebar_items, window_overlay_slots,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::plugin_host) fn composer_pill_view(
-    app: &App, pl: &crate::plugin_host::Plugin, script: &dyn LiveVm, key: &'static str, session: &str, directory: &str,
+    app: &App, pl: &crate::plugin_host::Plugin, script: &dyn LiveVm, key: &'static str, session: &str, directory: &str, capture_runs: bool,
     get_show: impl FnOnce() -> Option<JsFn>,
 ) -> Option<opencode_plugin_spec::ComposerPillView> {
-    super::slots::cached_composer_pill(app, pl, script, key, session, directory, get_show).map(|(_, v)| v)
+    super::slots::cached_composer_pill(app, pl, script, key, session, directory, capture_runs, get_show).map(|(_, v)| v.view)
 }
 
 pub(crate) fn session_composer_pills_semantic_hash(app: &App, session: &str, pill_tip_ver: u64) -> u64 {

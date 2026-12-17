@@ -88,8 +88,8 @@ pub fn export_session_on(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
         return failed(host, &target, t!("toast.session.export.failed.description").to_owned());
     };
     let job = target.clone();
-    if let Err(e) = rune::task::spawn("session-export", move || {
-        let result = client.export_session(&job.1);
+    if let Err(e) = opencode_kit::async_task::spawn_async("session-export", async move {
+        let result = client.export_session(&job.1).await;
         deliver(Box::new(move |h, tx| match result {
             Ok((name, json)) if h.menus_mut().exports.step(&job, Event::Fetched) => save(h, tx, job, name, json),
             Err(e) => failed(h, &job, e.to_string()),

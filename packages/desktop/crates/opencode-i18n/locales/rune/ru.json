@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Не удалось установить обновление {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Не удалось проверить наличие обновлений. Повторите попытку позже.",
   "rune.web.loading": "Загрузка…",
-  "rune.web.needsJspi": "Обновите браузер, чтобы использовать OpenCode: Chrome или Edge 137, Firefox 153, Safari 27 или новее. На iPhone и iPad любому браузеру требуется iOS 27.",
+  "rune.web.needsWasm": "Обновите браузер, чтобы использовать OpenCode: Chrome или Edge 114, Firefox 112, Safari 17.4 или новее. На iPhone и iPad любому браузеру требуется iOS 17.4.",
   "rune.web.signOut": "Выйти",
   "session.markRead": "Отметить как прочитанное",
   "session.markUnread": "Отметить как непрочитанное",

@@ -741,21 +741,22 @@ impl App {
                     crate::code_view::data::review::FULL_DIFF_CONTEXT,
                 );
                 let _ = s.turn_diffs.step_key(key.clone(), StateEvent::Start);
-                s.job(move |server| {
+                s.job_async(move |server| async move {
                     let loaded = server
                         .get_json_within_with(&path, std::time::Duration::from_secs(30), |bytes| {
                             TurnDiffFile::parse_json_bytes(bytes).map(Some)
                         })
+                        .await
                         .ok()
                         .flatten()
                         .map(|diffs| {
                             let bytes = diffs_heap_bytes(&diffs);
                             (diffs, bytes)
                         });
-                    Box::new(move |s: &mut App, _| match loaded {
+                    Box::new(move |s: &mut App, _: &mut rune::Tx| match loaded {
                         Some((diffs, bytes)) => s.turn_diffs.insert_ready(key, diffs, bytes),
                         None => s.turn_diffs.insert_failed(key),
-                    })
+                    }) as crate::jobs::Apply
                 });
                 false
             })

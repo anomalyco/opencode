@@ -9,8 +9,8 @@
 
 use opencode_kit::client::Server;
 
+use super::replies::Resolver;
 use super::resolve::execute_check_code_file;
-use super::ReplyMatch;
 use crate::FilesHost;
 use crate::links::link_directory;
 
@@ -29,9 +29,12 @@ pub enum MediaProbe {
 }
 
 impl MediaProbe {
-    fn exists(&self, server: Option<&Server>) -> bool {
+    pub(super) async fn exists(&self, server: Option<&Server>) -> bool {
         match self {
-            Self::Listed { directory, path } => server.is_some_and(|srv| execute_check_code_file(srv, directory, path)),
+            Self::Listed { directory, path } => match server {
+                Some(srv) => execute_check_code_file(srv, directory, path).await,
+                None => false,
+            },
             Self::Within { root, path } => {
                 let within = |root: &str| {
                     browser_policy::verify_within_root(&opencode_kit::path::absolute(root, path), root, true).is_some()
@@ -73,12 +76,7 @@ pub fn reply_media_found(host: &dyn FilesHost, session: &str, probes: Vec<(Strin
     let home = host.home_directory();
     let waker = host.waker();
     let found = host.files_untracked().media.read(sid, keys, base, || link_directory(host, sid), &home, waker.as_ref(), || {
-        let server = server.cloned();
-        move |key: &str| {
-            let (_, probe) = probes.iter().find(|(k, _)| k == key)?;
-            // Where the file lies is the probe's own; a reply's links alone tell inside from out.
-            probe.exists(server.as_ref()).then_some(ReplyMatch::Exact { outside: false })
-        }
+        Resolver::Media { server: server.cloned(), probes }
     });
     found.map_or_else(Vec::new, |hits| hits.into_iter().map(|(key, _)| key).collect())
 }

@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Update {{version}} konnte nicht installiert werden ({{why}}).",
   "rune.updater.checkFailed": "Es konnte nicht nach Updates gesucht werden. Versuchen Sie es später erneut.",
   "rune.web.loading": "Wird geladen…",
-  "rune.web.needsJspi": "Aktualisieren Sie Ihren Browser, um OpenCode zu verwenden: Chrome oder Edge 137, Firefox 153, Safari 27 oder neuer. Auf iPhone und iPad benötigt jeder Browser iOS 27.",
+  "rune.web.needsWasm": "Aktualisieren Sie Ihren Browser, um OpenCode zu verwenden: Chrome oder Edge 114, Firefox 112, Safari 17.4 oder neuer. Auf iPhone und iPad benötigt jeder Browser iOS 17.4.",
   "rune.web.signOut": "Abmelden",
   "session.markRead": "Als gelesen markieren",
   "session.markUnread": "Als ungelesen markieren",

@@ -167,6 +167,13 @@ impl TerminalSurfaceHost for App {
         rune::Tracked::untracked(&self.plugins).window_blurred.get()
     }
 
+    fn terminal_window_visible(&self) -> bool {
+        self.kernel
+            .slots
+            .try_untracked(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY)
+            .is_none_or(|v| v.is_visible())
+    }
+
     fn narrow_terminal_active(&self) -> bool {
         if self.fixture_run.stage.is_some()
             || self

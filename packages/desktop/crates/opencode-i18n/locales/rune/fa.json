@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "نصب به‌روزرسانی ⁨{{version}}⁩ انجام نشد (⁨{{why}}⁩).",
   "rune.updater.checkFailed": "بررسی به‌روزرسانی‌ها انجام نشد. بعداً دوباره تلاش کنید.",
   "rune.web.loading": "در حال بارگذاری…",
-  "rune.web.needsJspi": "برای استفاده از ⁦OpenCode⁩ مرورگر خود را به‌روزرسانی کنید: ⁦Chrome⁩ یا ⁦Edge 137⁩، ‏⁦Firefox 153⁩، ‏⁦Safari 27⁩ یا جدیدتر. در ⁦iPhone⁩ و ⁦iPad⁩ هر مرورگری به ⁦iOS 27⁩ نیاز دارد.",
+  "rune.web.needsWasm": "برای استفاده از ⁦OpenCode⁩ مرورگر خود را به‌روزرسانی کنید: ⁦Chrome⁩ یا ⁦Edge 114⁩، ‏⁦Firefox 112⁩، ‏⁦Safari 17.4⁩ یا جدیدتر. در ⁦iPhone⁩ و ⁦iPad⁩ هر مرورگری به ⁦iOS 17.4⁩ نیاز دارد.",
   "rune.web.signOut": "خروج",
   "session.markRead": "علامت‌گذاری به‌عنوان خوانده‌شده",
   "session.markUnread": "علامت‌گذاری به‌عنوان خوانده‌نشده",

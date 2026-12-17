@@ -2,7 +2,7 @@
 //! directory listing, file loading, opening files in tabs, sidebar filtering, search, and job execution.
 
 use opencode_code_view::prepared::Prior;
-use opencode_kit::client::Server;
+use opencode_kit::{async_task::spawn_async, client::Server};
 use rune::Tx;
 use rune::time::Instant;
 
@@ -13,14 +13,14 @@ use crate::{
 };
 
 /// Executes a [`FilesJob`] off the UI thread against the live [`Server`].
-pub fn execute_job(server: &Server, job: FilesJob) -> FilesReply {
+pub async fn execute_job(server: &Server, job: FilesJob) -> FilesReply {
     match job {
         FilesJob::CheckCodePath { session_id, server_base, doc_path, code, directory, target } => {
-            let exists = code_paths::execute_check_code_path(server, &directory, &target);
+            let exists = code_paths::execute_check_code_path(server, &directory, &target).await;
             FilesReply::CodePathChecked { session_id, server_base, directory, doc_path, code, exists }
         }
         FilesJob::ResolveCodeLink { session_id, server_base, directory, path, code, lines } => {
-            let target = code_paths::execute_resolve_code_link(server, &directory, &path);
+            let target = code_paths::execute_resolve_code_link(server, &directory, &path).await;
             FilesReply::CodeLinkResolved { session_id, server_base, directory, code, lines, target }
         }
     }
@@ -77,10 +77,10 @@ pub(crate) fn spawn_dir_batch(
         waker,
         pending: Some(DirBatch { session_id, dir_key, generation, is_refresh, results: fallback }),
     };
-    drop(rune::task::spawn("file-dir-list", move || {
+    drop(spawn_async("file-dir-list", async move {
         let mut results = Vec::with_capacity(dirs.len());
         for rel in dirs {
-            let entries = fetch_live_dir(&server, &directory, &rel);
+            let entries = fetch_live_dir(&server, &directory, &rel).await;
             results.push((rel, entries));
         }
         if let Some(batch) = guard.pending.as_mut() {

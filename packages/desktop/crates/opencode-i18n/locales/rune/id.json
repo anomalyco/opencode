@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Tidak dapat memasang pembaruan {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Tidak dapat memeriksa pembaruan. Coba lagi nanti.",
   "rune.web.loading": "Memuat…",
-  "rune.web.needsJspi": "Perbarui peramban Anda untuk menggunakan OpenCode: Chrome atau Edge 137, Firefox 153, Safari 27 atau lebih baru. Di iPhone dan iPad, setiap peramban memerlukan iOS 27.",
+  "rune.web.needsWasm": "Perbarui peramban Anda untuk menggunakan OpenCode: Chrome atau Edge 114, Firefox 112, Safari 17.4 atau lebih baru. Di iPhone dan iPad, setiap peramban memerlukan iOS 17.4.",
   "rune.web.signOut": "Keluar",
   "session.markRead": "Tandai telah dibaca",
   "session.markUnread": "Tandai belum dibaca",

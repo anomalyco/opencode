@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Nije moguće instalirati ažuriranje {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Provjera ažuriranja nije uspjela. Pokušajte ponovno kasnije.",
   "rune.web.loading": "Učitavanje…",
-  "rune.web.needsJspi": "Ažurirajte preglednik za korištenje aplikacije OpenCode: Chrome ili Edge 137, Firefox 153, Safari 27 ili noviji. Na iPhone i iPad uređajima svaki preglednik treba iOS 27.",
+  "rune.web.needsWasm": "Ažurirajte preglednik za korištenje aplikacije OpenCode: Chrome ili Edge 114, Firefox 112, Safari 17.4 ili noviji. Na iPhone i iPad uređajima svaki preglednik treba iOS 17.4.",
   "rune.web.signOut": "Odjava",
   "session.markRead": "Označi kao pročitano",
   "session.markUnread": "Označi kao nepročitano",

@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Навсозии {{version}}-ро насб кардан муяссар нашуд ({{why}}).",
   "rune.updater.checkFailed": "Санҷиши навсозиҳо муяссар нашуд. Дертар дубора кӯшиш кунед.",
   "rune.web.loading": "Бор карда мешавад…",
-  "rune.web.needsJspi": "Барои истифодаи OpenCode браузери худро навсозӣ кунед: Chrome ё Edge 137, Firefox 153, Safari 27 ё навтар. Дар iPhone ва iPad ҳар як браузер ба iOS 27 ниёз дорад.",
+  "rune.web.needsWasm": "Барои истифодаи OpenCode браузери худро навсозӣ кунед: Chrome ё Edge 114, Firefox 112, Safari 17.4 ё навтар. Дар iPhone ва iPad ҳар як браузер ба iOS 17.4 ниёз дорад.",
   "rune.web.signOut": "Баромадан",
   "session.markRead": "Ҳамчун хондашуда қайд кардан",
   "session.markUnread": "Ҳамчун хонданашуда қайд кардан",
