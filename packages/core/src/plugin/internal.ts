@@ -65,10 +65,10 @@ import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
+import { SessionContext } from "../session/context.js"
 import { SessionInstructions } from "../session/instructions.js"
 import { SessionSearch } from "../session/search.js"
 import { SessionSearchBuild } from "../session/search-build.js"
-import { SessionRunnerModel } from "../session/runner/model.js"
 import { SessionStore } from "../session/store.js"
 import { SubagentJob } from "../session/subagent-job.js"
 import { SharedCache } from "../shared-cache.js"
@@ -195,10 +195,10 @@ const nodes = [
   Automation.node,
   Session.node,
   SessionCompaction.node,
+  SessionContext.node,
   SessionInstructions.node,
   SessionSearch.node,
   SessionSearchBuild.node,
-  SessionRunnerModel.node,
   SessionStore.node,
   SubagentJob.node,
   SharedCache.node,

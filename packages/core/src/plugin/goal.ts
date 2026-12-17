@@ -6,17 +6,14 @@ import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
-import { Agent } from "../agent.js"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
-import { Model } from "../model.js"
 import { Session } from "../session.js"
+import { SessionContext } from "../session/context.js"
 import { SessionHistory } from "../session/history.js"
 import { SessionInbox } from "../session/inbox.js"
 import type { SessionMessage } from "../session/message.js"
-import { SessionRunnerModel } from "../session/runner/model.js"
-import { toLLMMessages } from "../session/runner/to-llm-message.js"
 import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
@@ -54,9 +51,7 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const sessions = yield* Session.Service
     const database = yield* Database.Service
-    const agents = yield* Agent.Service
-    const models = yield* Model.Service
-    const runner = yield* SessionRunnerModel.Service
+    const context = yield* SessionContext.Service
 
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
@@ -290,20 +285,10 @@ export const Plugin = define({
         const checkpoint = yield* SessionHistory.compactionBeforeStep(database.db, sessionID)
         if (!checkpoint || (yield* pending(sessionID, goal.id))) return
 
-        // Use the runner's replay boundary and renderer: native windows replace the summary and only
-        // replay on a compatible model and credential. Otherwise the original history is still visible.
-        const session = yield* sessions.get(sessionID)
-        const agent = yield* agents.select(session.agent)
-        const model = yield* runner.resolve(session, models.available, { kind: "primary", agent: agent.id })
-        const messages = yield* SessionHistory.load(database.db, sessionID, model)
-        if (messages[0]?.id !== checkpoint) return
+        const messages = yield* context.replay(sessionID, checkpoint)
+        if (!messages) return
         const objective = objectiveBlock(goal.objective)
-        if (
-          toLLMMessages(messages, model.ref).some(
-            (message) => message.role === "user" && Message.text(message).includes(objective),
-          )
-        )
-          return
+        if (messages.some((message) => message.role === "user" && Message.text(message).includes(objective))) return
         if (!(yield* round(sessionID, goal.id)).found || !sameRevision(yield* snapshot(sessionID), goal)) return
         event.messages.push({
           text: render(REMINDER, { objective: escape(goal.objective) }),
