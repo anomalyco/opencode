@@ -452,7 +452,7 @@ module.exports = plugin.defineApp((ctx) => {
                 return;
             }
             const marker = System.RandomId();
-            const [cfg] = await wsl(
+            const [cfg, cfgErr] = await wsl(
                 runtime.sh(runtime.serviceConfigScript(packaged, marker), distro),
                 runtime.SERVICE_CONFIG_TIMEOUT
             );
@@ -461,12 +461,19 @@ module.exports = plugin.defineApp((ctx) => {
                 stopped(side);
                 return;
             }
+            let serviceEnv = null;
+            if (!cfg) {
+                log(true, `wsl service config skipped for ${distro}: ${cfgErr || "unknown error"}`);
+            } else if (!cfg.ok) {
+                log(true, `wsl service config skipped for ${distro}: ${runtime.failed(cfg, "non-zero exit")}`);
+            } else {
+                serviceEnv = runtime.parseServiceEnv(cfg.stdout, marker);
+            }
             const port = System.FreePort();
             if (port === null || port === undefined) {
                 failStart(attempt, I18n.T("error.failedPort"));
                 return;
             }
-            const serviceEnv = cfg && cfg.ok ? runtime.parseServiceEnv(cfg.stdout, marker) : null;
             side.password = System.RandomId();
             side.url = `http://127.0.0.1:${port}`;
             const process = Process.Spawn({
