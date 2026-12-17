@@ -156,6 +156,7 @@ describe("Watcher lifecycle", () => {
               names: ["opencode.json", ".opencode"],
               ignore: [],
               publish: (update) => events.push(update),
+              fail: Effect.void,
             }),
             (subscription) => Effect.promise(() => subscription?.unsubscribe() ?? Promise.resolve()),
           )
@@ -233,6 +234,45 @@ describe("Watcher lifecycle", () => {
       yield* Fiber.interrupt(second)
       expect(counts.subscribes).toBe(1)
       expect(counts.unsubscribes).toBe(1)
+    }).pipe(withNative(native))
+  })
+
+  it.effect("reacquires a watch after a native failure instead of reusing the dead one", () => {
+    const counts = { subscribes: 0, unsubscribes: 0 }
+    const failures: Effect.Effect<void>[] = []
+    const native: Watcher.NativeInterface = {
+      subscribe: (input) =>
+        Effect.sync(() => {
+          counts.subscribes++
+          failures.push(input.fail)
+          return {
+            unsubscribe: () => {
+              counts.unsubscribes++
+              return Promise.resolve()
+            },
+          }
+        }),
+    }
+    return Effect.gen(function* () {
+      const watcher = yield* Watcher.Service
+      const first = yield* watcher
+        .subscribe({ path: "/broken", type: "directory" })
+        .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
+      yield* Effect.yieldNow
+      expect(counts.subscribes).toBe(1)
+
+      yield* failures[0]
+      yield* Fiber.join(first)
+      expect(counts.unsubscribes).toBe(1)
+
+      yield* watcher.subscribe({ path: "/broken", type: "directory" }).pipe(
+        Effect.flatMap(Stream.runDrain),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Effect.sync(() => counts.subscribes).pipe(
+        Effect.filterOrFail((count) => count === 2),
+        Effect.retry(Schedule.spaced("10 millis")),
+      )
     }).pipe(withNative(native))
   })
 

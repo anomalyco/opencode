@@ -52,7 +52,11 @@ type Target = {
 
 export interface NativeInterface {
   readonly subscribe: (
-    input: Target & { readonly publish: (update: Update) => void },
+    input: Target & {
+      readonly publish: (update: Update) => void
+      /** Ends subscriber streams and drops the cached watch after a native failure. */
+      readonly fail: Effect.Effect<void>
+    },
   ) => Effect.Effect<Subscription | undefined>
 }
 
@@ -89,14 +93,22 @@ export const layer = (options?: Options) =>
       const native = yield* Native
 
       // Keys compare structurally (effect Equal), so equivalent watches share one entry.
-      const watchers = yield* RcMap.make({
+      const watchers: RcMap.RcMap<Target, PubSub.PubSub<Update>> = yield* RcMap.make({
         lookup: (key: Target) =>
           Effect.gen(function* () {
             const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<Update>(), (pubsub) => PubSub.shutdown(pubsub))
+            // A backend can drop its native watch without unsubscribing (for example Parcel after a
+            // Windows overflow). End the subscriber streams and leave the cache so the next
+            // subscribe acquires a fresh watch instead of reusing the dead one.
+            const fail = Effect.gen(function* () {
+              yield* PubSub.shutdown(pubsub)
+              yield* RcMap.invalidate(watchers, key)
+            })
             const subscription = yield* Effect.acquireRelease(
               native.subscribe({
                 ...key,
                 publish: (update) => PubSub.publishUnsafe(pubsub, update),
+                fail,
               }),
               (subscription) =>
                 subscription
@@ -233,7 +245,15 @@ export const nativeLayer = Layer.effect(
             ),
           )
         }
-        return subscribeDirectory(watcher(), getBackend(), input.target, input.ignore, input.publish, runFork)
+        return subscribeDirectory(
+          watcher(),
+          getBackend(),
+          input.target,
+          input.ignore,
+          input.publish,
+          input.fail,
+          runFork,
+        )
       },
     })
   }),
@@ -253,6 +273,7 @@ function subscribeDirectory(
   directory: string,
   ignore: readonly string[],
   publish: (update: Update) => void,
+  fail: Effect.Effect<void>,
   runFork: (effect: Effect.Effect<void>) => unknown,
 ): Effect.Effect<Subscription | undefined> {
   if (!native || !backend) {
@@ -261,7 +282,10 @@ function subscribeDirectory(
     )
   }
   const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
-    if (error) runFork(Effect.logError("watcher callback failed", { error }))
+    if (error) {
+      runFork(Effect.logError("watcher callback failed", { directory, error }).pipe(Effect.andThen(fail)))
+      return
+    }
     for (const update of updates) publish(update)
   }
   // Copy `ignore`: it aliases the RcMap key, whose structural hash is cached,
