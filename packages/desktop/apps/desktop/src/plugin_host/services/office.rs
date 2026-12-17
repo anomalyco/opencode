@@ -4,7 +4,9 @@
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::ThreadId;
 
 use opencode_plugin_runtime::bindings::{
     TypedCompleter, records::office_document as doc_keys, services::office as binding,
@@ -31,6 +33,9 @@ const MAX_READ_BYTES: u64 = crate::office::MAX_BYTES as u64;
 const MAX_READ_BYTES: u64 = 64 << 20;
 
 static NEXT_OPEN_REQ: AtomicU64 = AtomicU64::new(1);
+/// Request ids whose `app.job` closure or reply dropped off the UI thread (for example on server
+/// removal, `401` `refit`, or worker unwind), drained via `deliverer` or the next UI-thread access.
+static ABANDONED_OPENS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// Open Office document ids owned by each plugin half VM: `doc_id -> (half_token, vm_id)`.
@@ -38,6 +43,58 @@ thread_local! {
     /// In-flight async `Office.OpenAsync` reads kept on the UI thread so background jobs only
     /// carry `Send` request ids while completions verify the original `Weak<Half>` and `adopted_vm`.
     static PENDING_OPENS: RefCell<FxHashMap<u64, (usize, u64, Weak<Half>)>> = RefCell::default();
+}
+
+fn drain_abandoned_opens(pending: &mut FxHashMap<u64, (usize, u64, Weak<Half>)>) {
+    let stale = {
+        let mut abandoned =
+            ABANDONED_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if abandoned.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *abandoned)
+    };
+    for req_id in stale {
+        pending.remove(&req_id);
+    }
+}
+
+/// Removes an in-flight `PENDING_OPENS` entry if its `app.job` closure or `Apply` reply is
+/// dropped before running (for example on server removal, `401` `refit`, or worker unwind).
+struct PendingOpenGuard<F: Fn(crate::jobs::Apply) + Send> {
+    req_id: Option<u64>,
+    ui_thread: ThreadId,
+    deliver: F,
+}
+
+impl<F: Fn(crate::jobs::Apply) + Send> PendingOpenGuard<F> {
+    fn disarm(mut self) -> Option<u64> {
+        self.req_id.take()
+    }
+}
+
+impl<F: Fn(crate::jobs::Apply) + Send> Drop for PendingOpenGuard<F> {
+    fn drop(&mut self) {
+        let Some(req_id) = self.req_id.take() else {
+            return;
+        };
+        if std::thread::current().id() == self.ui_thread {
+            match PENDING_OPENS.try_with(|pending| {
+                let Ok(mut pending) = pending.try_borrow_mut() else {
+                    return false;
+                };
+                pending.remove(&req_id);
+                true
+            }) {
+                Ok(true) | Err(_) => return,
+                Ok(false) => {}
+            }
+        }
+        ABANDONED_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(req_id);
+        (self.deliver)(Box::new(|_: &mut App, _: &mut rune::Tx| {
+            PENDING_OPENS.with_borrow_mut(drain_abandoned_opens);
+        }));
+    }
 }
 
 fn track_doc(token: usize, vm: u64, doc_id: u64) {
@@ -57,6 +114,7 @@ fn untrack_doc(doc_id: u64) {
 pub(crate) fn reap(half: &Half, keep_vm: Option<u64>) {
     let token = Rc::as_ptr(&half.token) as usize;
     PENDING_OPENS.with_borrow_mut(|pending| {
+        drain_abandoned_opens(pending);
         pending.retain(|_, (owner_tok, owner_vm, weak)| {
             weak.strong_count() > 0 && (*owner_tok != token || Some(*owner_vm) == keep_vm)
         });
@@ -231,9 +289,16 @@ fn open(
             )
         };
         let req_id = NEXT_OPEN_REQ.fetch_add(1, Ordering::Relaxed);
+        let deliver = app.deliverer();
         PENDING_OPENS.with_borrow_mut(|pending| {
+            drain_abandoned_opens(pending);
             pending.insert(req_id, (half_token, vm, half));
         });
+        let guard = PendingOpenGuard {
+            req_id: Some(req_id),
+            ui_thread: std::thread::current().id(),
+            deliver,
+        };
         app.job(move |srv| {
             let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).map_err(|e| {
                 let size = match e.kind {
@@ -243,6 +308,9 @@ fn open(
                 (size, e.to_string())
             });
             Box::new(move |_: &mut App, _: &mut rune::Tx| {
+                let Some(req_id) = guard.disarm() else {
+                    return;
+                };
                 let Some((_, _, half)) = PENDING_OPENS.with_borrow_mut(|pending| pending.remove(&req_id)) else {
                     return;
                 };
