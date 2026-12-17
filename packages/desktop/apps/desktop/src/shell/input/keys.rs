@@ -93,7 +93,7 @@ fn is_caret_key(ev: &KeyEvent, tx: &Tx) -> bool {
             | Key::PageUp
             | Key::PageDown
             | Key::Command('a' | 'c')
-    ) || ev.edit_command_on(tx.key_platform()) == Some('c')
+    ) || (!tx.key_modifier_state().hyper() && !tx.key_modifier_state().xkb_meta() && ev.edit_command_on(tx.key_platform()) == Some('c'))
         || matches!(ev.control_binding(), Some('a' | 'b' | 'e' | 'f' | 'p' | 'n'))
 }
 
