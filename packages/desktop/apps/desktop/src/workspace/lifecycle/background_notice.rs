@@ -187,7 +187,7 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) -> bool {
             .into_iter()
             .find(|e| e.target.as_deref() == Some("settings-keep-service-running"));
         match entry {
-            Some(e) => crate::settings::search::reveal(s, &e, tx),
+            Some(e) => crate::settings::reveal_setting(s, e, tx),
             None => s.open_settings_page(crate::settings::pages::Page::General, tx),
         }
     } else if should_quit {

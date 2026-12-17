@@ -413,7 +413,7 @@ impl App {
             crate::servers::runtime::switch(self, server);
         }
         tx.instant();
-        crate::settings::open_settings_on_server_tx(
+        crate::settings::open_settings_on_server(
             self,
             server.clone(),
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),

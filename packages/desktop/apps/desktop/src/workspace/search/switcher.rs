@@ -487,7 +487,7 @@ impl SwitcherHost for App {
 
     fn reveal_setting(&mut self, id: &str, tx: &mut Tx) {
         if let Some(e) = crate::settings::search::find_by_id(self, id) {
-            crate::settings::search::reveal(self, &e, tx);
+            crate::settings::reveal_setting(self, e, tx);
         }
     }
 

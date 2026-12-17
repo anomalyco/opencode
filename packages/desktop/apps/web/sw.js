@@ -11,9 +11,11 @@ const SHELL = __SHELL__;
 // `"build":"<BUILD>"` marker and `?v=<BUILD>` shell references so reverse proxies/CDNs that
 // inject beacons or minify HTML never break SW install.
 const DIGESTS = __DIGESTS__;
+// Content-addressed lazy split chunks emitted by `rune split` (`<name>[.<tag>].<hash12>.wasm`).
+const SPLIT_CHUNK_RE = /^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$/;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
 // lazy math/syntax/mermaid/themes/about assets, and Wasm.
-const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|plugins\/.*\.psbcpack$|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|terminal\.wasm$|app_bg\.wasm$)/;
+const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|plugins\/.*\.psbcpack$|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|terminal\.wasm$|app_bg\.wasm$|[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$)/;
 const scope = new URL(self.registration.scope);
 const INDEX_KEY = new URL('./', scope);
 const WASM_KEY = new URL('app_bg.wasm', scope);
@@ -43,7 +45,7 @@ const deferredPriorStageCaches = new Set();
 let servingCachePromise = null;
 
 const isVersionedAsset = path =>
-  path === 'boot.js' || path === 'warm.js' || path === 'app.js' || path === 'app_bg.wasm' || path === 'terminal.wasm' || path.startsWith('snippets/') || path.startsWith('plugins/');
+  path === 'boot.js' || path === 'warm.js' || path === 'app.js' || path === 'app_bg.wasm' || path === 'terminal.wasm' || path === 'chunk-loader.js' || path === 'split-manifest.json' || path.startsWith('snippets/') || path.startsWith('plugins/');
 
 const assetFetchUrl = (path, bust) => {
   if (path === '') return new URL(bust ? `./?v=${BUILD}` : './', scope);
@@ -63,9 +65,13 @@ async function sha256Hex(buffer) {
 
 const MAX_TERMINAL_WASM_BYTES = 8 * 1024 * 1024;
 const MAX_PLUGIN_PACK_BYTES = 4 * 1024 * 1024;
+const MAX_SPLIT_CHUNK_BYTES = 16 * 1024 * 1024;
+const MAX_SPLIT_MANIFEST_BYTES = 256 * 1024;
 const maxBytesFor = path => {
   if (path === 'terminal.wasm') return MAX_TERMINAL_WASM_BYTES;
   if (path.startsWith('plugins/') && path.endsWith('.psbcpack')) return MAX_PLUGIN_PACK_BYTES;
+  if (path === 'split-manifest.json') return MAX_SPLIT_MANIFEST_BYTES;
+  if (SPLIT_CHUNK_RE.test(path)) return MAX_SPLIT_CHUNK_BYTES;
   return null;
 };
 
@@ -140,6 +146,7 @@ async function verifyAndWrapIndexResponse(response) {
     'boot.js',
     'app.js',
     'app_bg.wasm',
+    ...(SHELL.includes('chunk-loader.js') ? ['chunk-loader.js'] : []),
     ...SHELL.filter(path => path.startsWith('snippets/')),
   ]);
   const seenPreloads = new Set();
@@ -522,6 +529,7 @@ self.addEventListener('fetch', event => {
           : request;
     const response = await fetch(fetchTarget, { cache: 'no-cache', credentials: 'omit' });
     if (!response.ok) return response;
+    if (SPLIT_CHUNK_RE.test(digestPath) && !DIGESTS[digestPath]) return response;
     if (isIndex || DIGESTS[digestPath]) {
       try {
         const verified = isIndex

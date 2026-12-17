@@ -22,6 +22,7 @@ fn main() {
     // before the fast exit (`launch::write_profile`).
     println!("cargo:rustc-check-cfg=cfg(pgo_generate)");
     println!("cargo:rustc-check-cfg=cfg(disk_builtins)");
+    println!("cargo:rustc-check-cfg=cfg(rune_wasm_split)");
     // A packaged macOS app carries its fonts and sounds as files in its bundle (`system::bundle`):
     // `build-app.sh` sets the variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1`
     // only externalizes non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts
