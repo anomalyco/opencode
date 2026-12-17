@@ -16,7 +16,7 @@ pub(super) use settled::sealed_row;
 use opencode_kit::model::{CompactionStatus, Message, Transcript};
 use rune::{El, col, el, row, text};
 
-use super::parts::{footer_top, last_reply_text, settled_hover, sources_of};
+use super::parts::{footer_top, settled_hover, sources_of};
 use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::run_state::{LiveActivity, TurnTailState};
@@ -129,24 +129,9 @@ pub(super) fn turn_footer_info<'a>(t: &'a Transcript, idx: usize, completed: boo
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TailFold { Actions, Landing }
 
-fn wrap_tail(lane: El, turn_media: Option<El>, extra: Vec<El>) -> El {
-    col().w_full().children(turn_media).child(lane.key("lane"))
+fn wrap_tail(lane: El, extra: Vec<El>) -> El {
+    col().w_full().child(lane.key("lane"))
         .children((!extra.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(extra)))
-}
-
-fn render_turn_media<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usize) -> Option<El> {
-    if !s.transcript_media() {
-        return None;
-    }
-    let cfg = crate::media::Config::read(true, s.knobs());
-    if !cfg.turn {
-        return None;
-    }
-    let range = crate::media::turn::turn_range(t, reply);
-    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_tick() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
-    let tid = crate::media::turn::turn_id(t, reply);
-    let media = crate::media::turn::gallery_for_turn(tid, &t.messages[range], &last_text, &cfg, s.timeline_detail(), s.reply_index(&t.session))?;
-    crate::media::gallery::turn_gallery(s, p, &t.session, &media, &cfg, crate::style::content_w().max(0.0))
 }
 
 /// Whether the active turn currently shows a running compaction row (`liveCompaction`,
@@ -315,8 +300,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), !live).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else { Vec::new() };
-    let media = reply.filter(|_| state.copy && !interrupted).and_then(|i| render_turn_media(s, p, t, i));
-    (wrap_tail(lane, media, plugin_footer), tail_fold)
+    (wrap_tail(lane, plugin_footer), tail_fold)
 }
 
 /// A wordless interruption replaces the status on its centre line, including

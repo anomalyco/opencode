@@ -188,17 +188,6 @@ pub fn media_mentions(markdown: &str) -> Vec<String> {
     out
 }
 
-/// Folder hints for each relative media mention in `markdown`.
-pub fn media_mention_folders(markdown: &str) -> HashMap<String, String> {
-    let spans = inline_code_spans(markdown);
-    let pairs: Vec<(&str, Option<String>)> = spans
-        .iter()
-        .map(|text| (text.as_str(), media_mention_path(text)))
-        .collect();
-    let refs: Vec<(&str, Option<&str>)> = pairs.iter().map(|(t, m)| (*t, m.as_deref())).collect();
-    media_folders(&refs)
-}
-
 /// Candidate paths to try for `path` given session `directory`, optional `folder_hint`, and
 /// `lookup` (`readLocalImage` + `readTargets` in `packages/app/src/runtime/server/image.ts`).
 pub fn candidate_paths(

@@ -1,4 +1,4 @@
-//! Click-to-load inline audio players for reply and turn media galleries
+//! Click-to-load inline audio players for referenced reply media galleries
 //! (`opencode#68464`). No audio file ever loads into OS decoders without a user click:
 //! before clicking Play, each entry renders a compact control disclosing the sanitized path;
 //! clicking Play verifies the target through `TimelineHost::load_reply_media` and starts

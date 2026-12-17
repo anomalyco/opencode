@@ -266,8 +266,6 @@ impl RowSpec {
                         .then(|| super::tail::turn_footer_info(t, reply.unwrap_or(anchor), true))
                         .flatten();
                     let ids = (t.messages[anchor].id(), reply.map(|i| t.messages[i].id()));
-                    let turn_media_ver = (!*interrupted && reply.is_some() && s.transcript_media())
-                        .then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
                     let sealing = s.working_state().sealed_footer_id(&t.session, &self.key)
                         .map(|id| (id, super::tail::extra_stamp(s, &t.session, &self.key)));
                     let draining = ids.1.is_some_and(|id| s.line_hold().is_draining(&t.session, id));
@@ -277,7 +275,7 @@ impl RowSpec {
                         ([*interrupted, *sources, keep_copy, draining], sealing, extra.to_bits()),
                         crate::copied::stamp(s),
                         (meta, chip),
-                        (favicons, footer_ver, footer_info, turn_media_ver),
+                        (favicons, footer_ver, footer_info),
                     );
                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_FOOTER, ver);
                     if let Some(w) = cache && sealing.is_none() && !draining {

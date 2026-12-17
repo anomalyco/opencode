@@ -105,44 +105,6 @@ pub(super) fn reply_strip_in(
                     found = found.or_else(|| find_item_from(&reply_items, before, target_id));
                 }
             }
-            crate::timeline::RowContent::TurnFooter {
-                reply: Some(reply),
-                interrupted: false,
-                ..
-            } if ctx.transcript_media => {
-                let cfg = crate::media::Config::read(true, ctx.knobs);
-                if cfg.turn {
-                    let idx = *reply as usize;
-                    let range = crate::media::turn::turn_range(t, idx);
-                    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx])
-                        .filter(|p| p.may_have_tick() || ctx.index.is_some())
-                        .map_or(
-                            std::borrow::Cow::Borrowed(""),
-                            opencode_kit::model::ProseText::as_cow,
-                        );
-                    if let Some(media) = crate::media::turn::gallery_for_turn(
-                        crate::media::turn::turn_id(t, idx),
-                        &t.messages[range],
-                        &last_text,
-                        &cfg,
-                        ctx.detail,
-                        ctx.index,
-                    ) {
-                        let before = reply_items.len();
-                        let gkey = format!("turn-media-{}", media.id);
-                        push_media_images(
-                            ctx.md,
-                            ctx.directory,
-                            ctx.index.is_none() && cfg.lookup,
-                            &gkey,
-                            &media.paths,
-                            &media.folders,
-                            &mut reply_items,
-                        );
-                        found = found.or_else(|| find_item_from(&reply_items, before, target_id));
-                    }
-                }
-            }
             crate::timeline::RowContent::ToolImages { start, end, tools } => {
                 let (start, end) = (
                     *start as usize,
