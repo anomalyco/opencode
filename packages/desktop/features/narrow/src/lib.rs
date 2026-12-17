@@ -48,9 +48,6 @@ pub struct Narrow {
     routed: RefCell<Option<String>>,
     /// The active server key the narrow shell last heard of (for cross-server cleanup).
     routed_server: RefCell<Option<String>>,
-    /// Earliest pending-view deadline queued without a [`Tx`] (from [`place_narrow`]), drained on
-    /// the next [`poll`].
-    pending_wake: Cell<Option<f64>>,
     pub tabs: TabsDrawer,
     /// The tabs drawer's close timers so far, naming the latest.
     tab_attempts: u32,
@@ -145,9 +142,7 @@ pub fn select_narrow_view(host: &mut dyn NarrowHost, session: &str, view: &str, 
     };
     let prev = std::mem::take(&mut host.narrow_state_mut().view);
     let (next, effect) = prev.step_with(event, &|a, b| host.same_server_key(a, b));
-    let narrow = host.narrow_state_mut();
-    narrow.view = next;
-    narrow.pending_wake.set(None);
+    host.narrow_state_mut().view = next;
     if let Some(ViewEffect::WakeAt(at)) = effect {
         schedule_wake(tx, at, now);
     }
@@ -175,25 +170,10 @@ pub fn place_narrow(host: &mut dyn NarrowHost, session: &str, key: &str) -> bool
         };
         let prev = std::mem::take(&mut host.narrow_state_mut().view);
         let (next, effect) = prev.step_with(event, &|a, b| host.same_server_key(a, b));
-        let narrow = host.narrow_state_mut();
-        narrow.view = next;
-        let should_wake = match effect {
-            Some(ViewEffect::WakeAt(at)) if at.is_finite() => {
-                let next_at = match narrow.pending_wake.get() {
-                    Some(cur) if cur.is_finite() => cur.min(at),
-                    _ => at,
-                };
-                narrow.pending_wake.set(Some(next_at));
-                true
-            }
-            _ => {
-                if !matches!(narrow.view, View::Pending { .. }) {
-                    narrow.pending_wake.set(None);
-                }
-                false
-            }
-        };
-        if should_wake && let Some(waker) = host.waker() {
+        host.narrow_state_mut().view = next;
+        if matches!(effect, Some(ViewEffect::WakeAt(at)) if at.is_finite())
+            && let Some(waker) = host.waker()
+        {
             waker();
         }
     }
@@ -271,7 +251,6 @@ fn expire_pending(host: &mut dyn NarrowHost, now: f64) {
         let view = std::mem::take(&mut narrow.view);
         let (view, _) = view.step(ViewEvent::Tick { now });
         narrow.view = view;
-        narrow.pending_wake.set(None);
     }
 }
 
@@ -299,11 +278,7 @@ pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     if view {
         let prev = std::mem::take(&mut host.narrow_state_mut().view);
         let (next, _) = prev.step_with(ViewEvent::RouteChanged { server, routed }, &|a, b| host.same_server_key(a, b));
-        let narrow = host.narrow_state_mut();
-        if !matches!(next, View::Pending { .. }) {
-            narrow.pending_wake.set(None);
-        }
-        narrow.view = next;
+        host.narrow_state_mut().view = next;
     }
     if tabs {
         tabs_drawer(host, TabsEvent::RouteChanged, tx);
@@ -316,17 +291,6 @@ pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
 
 /// Runs the machines' clocks and catches routes set outside session navigation.
 pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
-    // Drain any pending-view deadline queued without a `Tx` (such as from `place_narrow`),
-    // preferring the live `View::Pending` deadline so a coalesced earlier wake cannot leave
-    // a newer pending view without a wake when its own deadline arrives.
-    if let Some(at) = host.narrow_state().pending_wake.take()
-        && let View::Pending { due_at, .. } = host.narrow_state().view
-    {
-        let target = if due_at.is_finite() { due_at } else { at };
-        if now + 1e-9 < target {
-            schedule_wake(tx, target, now);
-        }
-    }
     let mut changed = settle(host, tx);
     host.sync_narrow_review_wrap();
     // The clock moves only a pending view and a drawer sliding out: polls borrow the shell to
@@ -334,6 +298,13 @@ pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
     // `follow_route` so a matching route arriving at or after `due_at` cannot promote it.
     expire_pending(host, now);
     changed |= follow_route(host, tx);
+    // Keep the expiry wake armed directly from `View::Pending` (covering views queued without
+    // a `Tx` via `place_narrow`, which only wakes the host) once expiry and routing settle.
+    if let View::Pending { due_at, .. } = host.narrow_state().view
+        && now + 1e-9 < due_at
+    {
+        schedule_wake(tx, due_at, now);
+    }
     let cur_tabs_drawer = host.narrow_state().tabs;
     if let TabsDrawer::ClosingToSettings { attempt, due_at } = cur_tabs_drawer
         && now + 1e-9 >= due_at
