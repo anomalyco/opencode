@@ -157,7 +157,23 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
 #[derive(Clone, Debug)]
 pub struct SideSnapshot {
     pub shared_open: Option<bool>,
+    default_session_width: Option<f32>,
     pub sessions: Vec<(String, SessionSideState)>,
+}
+
+fn side_json(shared_open: Option<bool>, default_width: Option<f32>, sessions: serde_json::Map<String, Value>) -> Value {
+    let mut side = json!({ "sessions": sessions });
+    if let Some(open) = shared_open {
+        side["sharedOpen"] = json!(open);
+    }
+    if let Some(width) = default_width {
+        side["defaultSessionWidth"] = json!(width);
+    }
+    side
+}
+
+fn default_width(v: &Value) -> Option<f32> {
+    v["defaultSessionWidth"].as_f64().map(|w| w as f32).filter(|w| w.is_finite() && *w > 0.0)
 }
 
 impl SideSnapshot {
@@ -168,10 +184,7 @@ impl SideSnapshot {
             .iter()
             .map(|(k, v)| (k.clone(), v.to_json()))
             .collect();
-        match self.shared_open {
-            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
-            None => json!({ "sessions": sessions }),
-        }
+        side_json(self.shared_open, self.default_session_width, sessions)
     }
 
     /// Serializes this snapshot directly to compact JSON text (for off-UI persistence workers).
@@ -181,7 +194,7 @@ impl SideSnapshot {
 }
 
 fn finish_side_stamp(
-    shared_open: Option<bool>,
+    layout: (Option<bool>, Option<u32>),
     count: usize,
     sum_a: u64,
     sum_b: u64,
@@ -189,7 +202,7 @@ fn finish_side_stamp(
     xor_b: u64,
 ) -> (u64, u64) {
     let mut out = DefaultHasher::new();
-    shared_open.hash(&mut out);
+    layout.hash(&mut out);
     count.hash(&mut out);
     sum_a.hash(&mut out);
     sum_b.hash(&mut out);
@@ -203,7 +216,7 @@ fn finish_side_stamp(
 
 impl SideState {
     /// Zero-allocation, order-independent 128-bit stamp over every persisted field of the sessions
-    /// matched by `keep` plus `shared_open`. Matches the logical output of
+    /// matched by `keep` plus the shared open state and default chat width. Matches the logical output of
     /// [`SideState::to_json_where`] so callers can skip building large `side.rest` JSON trees.
     pub fn stamp_hash_where(&self, keep: impl Fn(&str) -> bool) -> (u64, u64) {
         let mut count = 0usize;
@@ -223,10 +236,10 @@ impl SideState {
             xor_a ^= a;
             xor_b ^= b;
         }
-        finish_side_stamp(self.shared_open, count, sum_a, sum_b, xor_a, xor_b)
+        finish_side_stamp((self.shared_open, self.default_session_width.map(f32::to_bits)), count, sum_a, sum_b, xor_a, xor_b)
     }
 
-    /// Zero-allocation, order-independent 128-bit stamp over `shared_open` and the persisted
+    /// Zero-allocation, order-independent 128-bit stamp over the window settings and persisted
     /// fields of `keys` present in `self.sessions`, matching [`Self::stamp_hash_where`].
     pub fn stamp_hash_keys(&self, keys: &[&str]) -> (u64, u64) {
         let mut count = 0usize;
@@ -246,7 +259,7 @@ impl SideState {
             xor_a ^= a;
             xor_b ^= b;
         }
-        finish_side_stamp(self.shared_open, count, sum_a, sum_b, xor_a, xor_b)
+        finish_side_stamp((self.shared_open, self.default_session_width.map(f32::to_bits)), count, sum_a, sum_b, xor_a, xor_b)
     }
 
     /// Number of session entries in `self.sessions` matching `keep`.
@@ -303,7 +316,7 @@ impl SideState {
             .iter()
             .filter_map(|&k| self.sessions.get(k).map(|v| (k.to_owned(), v.clone())))
             .collect();
-        SideSnapshot { shared_open: self.shared_open, sessions }
+        SideSnapshot { shared_open: self.shared_open, default_session_width: self.default_session_width, sessions }
     }
 
     /// Builds canonical JSON only for the pre-sorted session keys in `keys`.
@@ -312,10 +325,7 @@ impl SideState {
             .iter()
             .filter_map(|&k| self.sessions.get(k).map(|v| (k.to_owned(), v.to_json())))
             .collect();
-        match self.shared_open {
-            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
-            None => json!({ "sessions": sessions }),
-        }
+        side_json(self.shared_open, self.default_session_width, sessions)
     }
 
     pub fn to_json(&self) -> Value {
@@ -331,15 +341,13 @@ impl SideState {
             .into_iter()
             .filter_map(|k| self.sessions.get(k).map(|v| (k.clone(), v.to_json())))
             .collect();
-        match self.shared_open {
-            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
-            None => json!({ "sessions": sessions }),
-        }
+        side_json(self.shared_open, self.default_session_width, sessions)
     }
 
     /// Takes the sessions `v` holds that aren't here yet (the window's `side.rest`, read after
     /// the first frame): what the first frame drew stays as it is.
     pub fn restore_rest(&mut self, v: &Value) {
+        self.default_session_width = self.default_session_width.or_else(|| default_width(v));
         if self.shared_open.is_none() {
             self.shared_open = v["sharedOpen"].as_bool();
         }
@@ -349,6 +357,7 @@ impl SideState {
     }
 
     pub fn restore_json(&mut self, v: &Value) {
+        self.default_session_width = default_width(v);
         self.shared_open = v["sharedOpen"].as_bool();
         if let Some(obj) = v["sessions"].as_object() {
             let map: HashMap<String, SessionSideState> = obj
