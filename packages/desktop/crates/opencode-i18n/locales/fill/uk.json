@@ -183,8 +183,6 @@
   "navigation.detached": "Від'єднано",
   "navigation.empty.description": "Розпочніть нову сесію, щоб побачити її тут.",
   "navigation.empty.title": "Сесій ще немає",
-  "navigation.experiment.description": "Вкладки або єдиний налаштовуваний список сесій. Замінює експерименти з бічною панеллю нижче.",
-  "navigation.experiment.title": "Нова навігація",
   "navigation.group.options": "Параметри групи",
   "navigation.group.unpin": "Відкріпити групу",
   "navigation.layout.description": "Перетягуйте елементи між рядками або скористайтеся меню елемента",

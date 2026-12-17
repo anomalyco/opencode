@@ -17,7 +17,9 @@ use self::ops::{
     should_poll_submenu, step_moved, step_submenu_cell, wake_at_secs,
 };
 use super::menu::Menu;
-use super::{MultiPick, Pick, PopupHost, Search, Shown, focus, submenu};
+use super::{PopupHost, Search, Shown, focus, submenu};
+
+type PickFn<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
 
 /// Moves focus onto the lit row of the menu `level` deep, as Kobalte's items take focus; a
 /// searchable menu keeps it in its field.
@@ -68,7 +70,7 @@ fn open_boxed<S: PopupHost + 'static>(
     menu: Menu,
     anchor: PopupAnchor,
     tx: &mut Tx,
-    pick: Pick<S>,
+    pick: PickFn<S>,
 ) {
     if s.native_menus() {
         let by_keys = tx.by_keys();
@@ -98,23 +100,6 @@ pub fn open_drawn<S: PopupHost + 'static>(
     pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
 ) {
     open_drawn_inner(s, menu, None, anchor.into(), tx, Box::new(pick));
-}
-
-/// A drawn menu whose repeatable picks refresh the rows in place. Return the new menu
-/// and its final callback together so captured action targets match the displayed rows.
-/// Return None for a final pick, which closes the menu before invoking that callback.
-/// Keep the open submenu path and picked row stable across updates.
-pub fn open_multi<S: PopupHost + 'static>(
-    s: &mut S,
-    (menu, pick): (Menu, Pick<S>),
-    anchor: impl Into<PopupAnchor>,
-    tx: &mut Tx,
-    update: MultiPick<S>,
-) {
-    open_drawn_inner(s, menu, None, anchor.into(), tx, pick);
-    if let Some(shown) = s.popup_mut().shown.as_mut() {
-        shown.update = Some(update);
-    }
 }
 
 /// Opens a drawn menu with a live search field focused above its rows: `rows` rebuilds the menu
@@ -178,7 +163,7 @@ fn open_with_field_boxed<S: PopupHost + 'static>(
     value: &str,
     anchor: PopupAnchor,
     tx: &mut Tx,
-    pick: Pick<S>,
+    pick: PickFn<S>,
 ) {
     open_drawn_inner(s, initial, Some(search), anchor, tx, pick);
     s.popup_mut().query = TextEdit::new(value);
@@ -191,7 +176,7 @@ fn open_drawn_inner<S: PopupHost + 'static>(
     search: Option<Search<S>>,
     anchor: PopupAnchor,
     tx: &mut Tx,
-    pick: Pick<S>,
+    pick: PickFn<S>,
 ) {
     close(s, None, focus::Reason::Outside, tx);
     let has_search = search.is_some();
@@ -218,7 +203,6 @@ fn open_drawn_inner<S: PopupHost + 'static>(
         opened: plan.opened,
         search,
         highlight: None,
-        update: None,
         pick,
     });
     s.popup().submenu.set(submenu::State::Steady);
@@ -286,7 +270,7 @@ pub(super) fn query_changed<S: PopupHost + 'static>(s: &mut S) {
     }
 }
 
-/// Applies a repeatable pick in place or closes the drawn menu. Focus goes where the menu machine
+/// Closes the drawn menu, answering `picked`, for `reason`; focus goes where the menu machine
 /// says ([`focus`]). Nothing when none is open.
 #[inline(never)]
 pub(super) fn close<S: PopupHost + 'static>(
@@ -297,26 +281,6 @@ pub(super) fn close<S: PopupHost + 'static>(
 ) {
     // Called with nothing shown too (every key): the popup is written only when one closes.
     if s.popup().shown.is_none() {
-        return;
-    }
-    if let Some(id) = picked
-        && let Some(update) = s.popup().shown.as_ref().and_then(|m| m.update)
-        && let Some((menu, pick)) = update(s, id, tx)
-    {
-        // Keep the original trigger and submenu stack. Drag releases can select a row
-        // before hover lights it, so locate the picked id in the refreshed menu.
-        let Some(shown) = s.popup_mut().shown.as_mut() else { return };
-        shown.menu = menu.hug();
-        shown.pick = pick;
-        let level = shown.subs.len();
-        if let Some(menu) = shown.menu_at(level)
-            && let Some(n) = (0..menu.entries.len()).find(|&n| menu.item_at(n).is_some_and(|item| item.id() == id))
-        {
-            shown.set_active(level, n);
-        }
-        s.popup().submenu.set(submenu::State::Steady);
-        focus_lit(s, level, tx.by_keys(), tx);
-        tx.instant();
         return;
     }
     let Some(shown) = s.popup_mut().shown.take() else {

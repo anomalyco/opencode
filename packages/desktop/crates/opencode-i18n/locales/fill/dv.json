@@ -183,8 +183,6 @@
   "navigation.detached": "ވަކިކޮށްފައި",
   "navigation.empty.description": "މިތަނުން ބެލުމަށް އާ ސެޝަނެއް ފަށާ.",
   "navigation.empty.title": "އަދި އެއްވެސް ސެޝަނެއް ނެތް",
-  "navigation.experiment.description": "ޓެބްތައް ނުވަތަ ކަސްޓަމައިޒްކުރެވޭ އެއް ސެޝަން ލިސްޓު. ތިރީގައިވާ ސައިޑްބާރ އެކްސްޕެރިމެންޓްތަކުގެ ބަދަލުގައި މި ބޭނުންކުރެވޭނެ.",
-  "navigation.experiment.title": "އާ ނެވިގޭޝަން",
   "navigation.group.options": "ގްރޫޕް އޮޕްޝަންތައް",
   "navigation.group.unpin": "ގްރޫޕް އަންޕިންކުރޭ",
   "navigation.layout.description": "ލައިންތަކުގެ ދެމެދަށް އައިޓަމްތައް ޑްރޭގްކޮށްލާ, ނުވަތަ އައިޓަމެއްގެ މެނޫ ބޭނުންކުރޭ",

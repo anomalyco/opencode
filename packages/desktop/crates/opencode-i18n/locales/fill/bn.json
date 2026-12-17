@@ -183,8 +183,6 @@
   "navigation.detached": "বিচ্ছিন্ন",
   "navigation.empty.description": "এখানে দেখতে একটি নতুন সেশন শুরু করুন।",
   "navigation.empty.title": "এখনো কোনো সেশন নেই",
-  "navigation.experiment.description": "ট্যাব বা একটি কাস্টমাইজযোগ্য সেশন তালিকা। এটি নিচের সাইডবার পরীক্ষাগুলোকে প্রতিস্থাপন করে।",
-  "navigation.experiment.title": "নতুন নেভিগেশন",
   "navigation.group.options": "গ্রুপের বিকল্পসমূহ",
   "navigation.group.unpin": "গ্রুপ আনপিন করুন",
   "navigation.layout.description": "লাইনগুলোর মধ্যে আইটেম টেনে আনুন, অথবা কোনো আইটেমের মেনু ব্যবহার করুন",

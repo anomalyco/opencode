@@ -183,8 +183,6 @@
   "navigation.detached": "Ayrılmış",
   "navigation.empty.description": "Burada görmək üçün yeni sessiya başladın.",
   "navigation.empty.title": "Hələ sessiya yoxdur",
-  "navigation.experiment.description": "Tablar və ya bir fərdiləşdirilə bilən sessiya siyahısı. Aşağıdakı yan panel eksperimentlərini əvəz edir.",
-  "navigation.experiment.title": "Yeni naviqasiya",
   "navigation.group.options": "Qrup seçimləri",
   "navigation.group.unpin": "Qrupun bərkidilməsini çıxar",
   "navigation.layout.description": "Elementləri sətirlər arasında sürükləyin və ya elementin menyusundan istifadə edin",

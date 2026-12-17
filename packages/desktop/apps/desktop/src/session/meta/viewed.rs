@@ -293,23 +293,8 @@ pub(crate) fn set_viewed_at(s: &mut App, idx: usize, viewed: opencode_kit::model
 /// (`markViewed`). The window shows it read at once.
 pub fn mark(s: &mut App, id: &str) {
     let root = s.root_of(id).to_owned();
-    if s.settings.new_navigation.enabled
-        && let Some(idle) = s.session(&root).filter(|i| i.parent.is_none() && !i.is_archived()).and_then(|i| i.idle.get())
-    {
-        let server = crate::servers::runtime::active(s).clone();
-        crate::session_menu::preferences::mark_read(s, &server, &root, idle);
-    }
-    report_view(s, &root);
-}
-
-/// A server refresh can race an explicit Mark read. A later idle event is still unread.
-pub(crate) fn cleared(server: &ServerKey, info: &SessionInfo) -> bool {
-    info.idle.is_some_and(|idle| crate::session_menu::preferences::read_through(server, &info.id, idle))
-}
-
-fn report_view(s: &mut App, root: &str) {
-    crate::notifications::seen(s, root);
-    let Some(idle) = s.session(root).filter(|i| i.unread()).and_then(|i| i.idle.get()) else { return };
+    crate::notifications::seen(s, &root);
+    let Some(idle) = s.session(&root).filter(|i| i.unread()).and_then(|i| i.idle.get()) else { return };
     let cell_id = rune::Tracked::id(&s.sessions);
     let before = rune::Tracked::version(&s.sessions);
     for info in s.sessions.iter_mut().filter(|i| i.id == root) {
@@ -320,7 +305,7 @@ fn report_view(s: &mut App, root: &str) {
     record_viewed_only_bump(cell_id, before, after);
     crate::windows::peer::touch(s);
     if matches!(*s.source, Source::Live { .. }) && s.fixture_run.stage.is_none() {
-        dispatch(s, root, Event::View { idle });
+        dispatch(s, &root, Event::View { idle });
     }
 }
 
@@ -522,8 +507,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let unread = if opened { s.session(s.root_of(&id)).is_some_and(SessionInfo::unread) } else { unread };
     if unread {
-        let root = s.root_of(&id).to_owned();
-        report_view(s, &root);
+        mark(s, &id);
     } else if opened {
         let root = s.root_of(&id).to_owned();
         crate::notifications::seen(s, &root);

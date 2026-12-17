@@ -183,8 +183,6 @@
   "navigation.detached": "Ayrılmış",
   "navigation.empty.description": "Burada görmek için yeni bir oturum başlatın.",
   "navigation.empty.title": "Henüz oturum yok",
-  "navigation.experiment.description": "Sekmeler veya özelleştirilebilir tek bir oturum listesi. Aşağıdaki kenar çubuğu deneylerinin yerini alır.",
-  "navigation.experiment.title": "Yeni gezinme",
   "navigation.group.options": "Grup seçenekleri",
   "navigation.group.unpin": "Grubun sabitlemesini kaldır",
   "navigation.layout.description": "Öğeleri satırlar arasında sürükleyin veya bir öğenin menüsünü kullanın",

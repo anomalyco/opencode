@@ -183,8 +183,6 @@
   "navigation.detached": "Odłączone",
   "navigation.empty.description": "Rozpocznij nową sesję, a pojawi się tutaj.",
   "navigation.empty.title": "Nie ma jeszcze sesji",
-  "navigation.experiment.description": "Karty lub jedna lista sesji z możliwością dostosowania. Zastępuje poniższe eksperymentalne opcje paska bocznego.",
-  "navigation.experiment.title": "Nowa nawigacja",
   "navigation.group.options": "Opcje grupy",
   "navigation.group.unpin": "Odepnij grupę",
   "navigation.layout.description": "Przeciągaj elementy między wierszami lub użyj menu elementu",

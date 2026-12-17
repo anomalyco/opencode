@@ -183,8 +183,6 @@
   "navigation.detached": "Detașat",
   "navigation.empty.description": "Începe o sesiune nouă pentru a o vedea aici.",
   "navigation.empty.title": "Nicio sesiune încă",
-  "navigation.experiment.description": "File sau o listă personalizabilă de sesiuni. Înlocuiește experimentele pentru bara laterală de mai jos.",
-  "navigation.experiment.title": "Navigare nouă",
   "navigation.group.options": "Opțiuni grup",
   "navigation.group.unpin": "Anulează fixarea grupului",
   "navigation.layout.description": "Trage elementele între linii sau folosește meniul unui element",

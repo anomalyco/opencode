@@ -183,8 +183,6 @@
   "navigation.detached": "Desvinculada",
   "navigation.empty.description": "Inicia una sessió nova per veure-la aquí.",
   "navigation.empty.title": "Encara no hi ha cap sessió",
-  "navigation.experiment.description": "Pestanyes o una llista de sessions personalitzable. Substitueix els experiments de la barra lateral següents.",
-  "navigation.experiment.title": "Navegació nova",
   "navigation.group.options": "Opcions del grup",
   "navigation.group.unpin": "Desfixa el grup",
   "navigation.layout.description": "Arrossega els elements entre les files o fes servir el menú d’un element",

@@ -100,30 +100,6 @@ pub(super) fn resolve_ancestors(
     out
 }
 
-/// Sessions with a running session in their subtree (including themselves), through idle ancestors.
-pub(super) fn running_subtree(input: &ViewInput, children: &FxHashMap<usize, Vec<usize>>) -> Vec<bool> {
-    if children.is_empty() {
-        return Vec::new();
-    }
-    let n = input.sessions.len();
-    let mut cache: Vec<Option<bool>> = vec![None; n];
-    fn compute(idx: usize, input: &ViewInput, children: &FxHashMap<usize, Vec<usize>>, cache: &mut [Option<bool>]) -> bool {
-        if let Some(v) = cache[idx] {
-            return v;
-        }
-        cache[idx] = Some(false);
-        let own = input.sessions[idx].status == Status::Working || input.sessions[idx].running_children > 0;
-        let v = own || children.get(&idx).is_some_and(|kids| kids.iter().any(|&c| compute(c, input, children, cache)));
-        cache[idx] = Some(v);
-        v
-    }
-    let mut out = vec![false; n];
-    for (idx, slot) in out.iter_mut().enumerate() {
-        *slot = compute(idx, input, children, &mut cache);
-    }
-    out
-}
-
 pub(super) fn must_show(
     input: &ViewInput,
     requests: &FxHashMap<usize, FamilyRequest>,

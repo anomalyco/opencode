@@ -183,8 +183,6 @@
   "navigation.detached": "แยกออก",
   "navigation.empty.description": "เริ่มเซสชันใหม่เพื่อดูที่นี่",
   "navigation.empty.title": "ยังไม่มีเซสชัน",
-  "navigation.experiment.description": "แท็บหรือรายการเซสชันเดียวที่ปรับแต่งได้ แทนที่การทดลองแถบด้านข้างด้านล่าง",
-  "navigation.experiment.title": "การนำทางแบบใหม่",
   "navigation.group.options": "ตัวเลือกกลุ่ม",
   "navigation.group.unpin": "เลิกปักหมุดกลุ่ม",
   "navigation.layout.description": "ลากรายการระหว่างบรรทัด หรือใช้เมนูของรายการ",

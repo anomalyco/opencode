@@ -34,8 +34,6 @@ struct Prefs {
     muted: Vec<String>,
     /// `sessionKey -> activity_ms` for New navigation's Hide until reply (`opencode#67795`).
     hidden_until_reply: BTreeMap<String, i64>,
-    /// Explicit reads survive a stale session snapshot while the server catches up.
-    read_through: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
 impl Prefs {
@@ -47,8 +45,7 @@ impl Prefs {
             .flatten()
             .filter_map(|(k, val)| Some((k.clone(), val.as_i64()?)))
             .collect();
-        let read_through = serde_json::from_value(v["readThrough"].clone()).unwrap_or_default();
-        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply, read_through }
+        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply }
     }
 
     fn to_json(&self) -> Value {
@@ -56,7 +53,6 @@ impl Prefs {
             "hidden": self.hidden,
             "muted": self.muted,
             "hiddenUntilReply": self.hidden_until_reply,
-            "readThrough": self.read_through,
         })
     }
 
@@ -84,29 +80,6 @@ impl Prefs {
         true
     }
 
-    fn read(&mut self, server: &str, id: &str, idle: Option<i64>) -> bool {
-        if let Some(idle) = idle {
-            let marks = self.read_through.entry(server.to_owned()).or_default();
-            if marks.get(id).is_some_and(|&seen| seen >= idle) {
-                return false;
-            }
-            marks.insert(id.to_owned(), idle);
-            // Older reports are already durable on the server. Bound the local fallback.
-            if marks.len() > 1024
-                && let Some(oldest) = marks.iter().min_by_key(|(_, at)| **at).map(|(id, _)| id.clone())
-            {
-                marks.remove(&oldest);
-            }
-            return true;
-        }
-        let Some(marks) = self.read_through.get_mut(server) else { return false };
-        let changed = marks.remove(id).is_some();
-        if marks.is_empty() {
-            self.read_through.remove(server);
-        }
-        changed
-    }
-
     fn show_again(&mut self, k: &str) -> bool {
         self.hidden_until_reply.remove(k).is_some()
     }
@@ -129,8 +102,6 @@ enum Event<'a> {
     Set(Kind, &'a str, bool),
     HideUntilReply(&'a str, i64),
     ShowAgain(&'a str),
-    Restore(&'a str),
-    Read(&'a str, &'a str, Option<i64>),
 }
 
 impl State {
@@ -152,7 +123,7 @@ impl State {
             }
             (
                 state @ (Self::Booted { .. } | Self::BootedDirty { .. } | Self::Ready { .. }),
-                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::ShowAgain(..) | Event::Restore(..) | Event::Read(..)),
+                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::ShowAgain(..)),
             ) => {
                 let (mut prefs, mut generation, booted) = match state {
                     Self::Booted { prefs, generation } => (prefs, generation, Some(true)),
@@ -164,8 +135,6 @@ impl State {
                     Event::Set(kind, k, on) => prefs.apply(kind, k, on),
                     Event::HideUntilReply(k, at) => prefs.hide_until_reply(k, at),
                     Event::ShowAgain(k) => prefs.show_again(k),
-                    Event::Restore(k) => prefs.show_again(k) | prefs.apply(Kind::Hidden, k, false),
-                    Event::Read(server, id, idle) => prefs.read(server, id, idle),
                     Event::HydrateBoot(_) | Event::HydrateReady(_) => unreachable!(),
                 };
                 let out = changed.then(|| {
@@ -283,8 +252,13 @@ pub fn silenced(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> boo
 }
 
 pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id: &str, on: bool) {
+    poll(host);
     let k = session_key(server.as_str(), id);
-    change(host, Event::Set(kind, &k, on));
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::Set(kind, &k, on))) {
+        host.storage_write_json(NAMESPACE, KEY, &value);
+        poll(host);
+        host.touch_peers();
+    }
 }
 
 /// Approximate heap bytes retained by the UI-thread per-session preferences cache.
@@ -310,12 +284,6 @@ pub fn estimated_bytes() -> usize {
                     .len()
                     .saturating_mul(size_of::<(String, i64)>().saturating_mul(2)),
             );
-        for (server, marks) in &prefs.read_through {
-            total = total.saturating_add(server.capacity() + std::mem::size_of_val(marks));
-            for id in marks.keys() {
-                total = total.saturating_add(id.capacity() + 2 * size_of::<(String, i64)>());
-            }
-        }
         for k in &prefs.hidden {
             total = total.saturating_add(k.capacity());
         }
@@ -351,39 +319,20 @@ pub fn hidden_at(server: &ServerKey, id: &str) -> Option<i64> {
 
 /// Hides `(server, id)` until its next reply after `activity_ms` (`hideUntilReply`, `opencode#67795`).
 pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, activity_ms: i64) {
+    poll(host);
     let k = session_key(server.as_str(), id);
-    change(host, Event::HideUntilReply(&k, activity_ms));
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntilReply(&k, activity_ms))) {
+        host.storage_write_json(NAMESPACE, KEY, &value);
+        poll(host);
+        host.touch_peers();
+    }
 }
 
 /// Clears any Hide-until-reply mark on `(server, id)` (`showAgain`, `opencode#67795`).
 pub fn show_again(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
-    let k = session_key(server.as_str(), id);
-    change(host, Event::ShowAgain(&k));
-}
-
-/// Explicit Show again also removes legacy Hide, in a single preference write.
-pub fn restore(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
-    let k = session_key(server.as_str(), id);
-    change(host, Event::Restore(&k));
-}
-
-pub fn read_through(server: &ServerKey, id: &str, idle: i64) -> bool {
-    PREFS.with_borrow(|state| {
-        let prefs = match state {
-            State::Waiting => return false,
-            State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => prefs,
-        };
-        prefs.read_through.get(server.as_str()).and_then(|m| m.get(id)).is_some_and(|&at| at >= idle)
-    })
-}
-
-pub fn mark_read(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, idle: i64) {
-    change(host, Event::Read(server.as_str(), id, Some(idle)));
-}
-
-fn change(host: &mut dyn SessionMenuHost, event: Event<'_>) {
     poll(host);
-    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(event)) {
+    let k = session_key(server.as_str(), id);
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::ShowAgain(&k))) {
         host.storage_write_json(NAMESPACE, KEY, &value);
         poll(host);
         host.touch_peers();
@@ -392,7 +341,7 @@ fn change(host: &mut dyn SessionMenuHost, event: Event<'_>) {
 
 /// A deleted session's preferences go (`forget`).
 pub fn forget(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
-    change(host, Event::Read(server.as_str(), id, None));
-    restore(host, server, id);
+    update(host, Kind::Hidden, server, id, false);
     update(host, Kind::Muted, server, id, false);
+    show_again(host, server, id);
 }

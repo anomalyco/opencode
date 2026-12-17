@@ -183,8 +183,6 @@
   "navigation.detached": "Одвојено",
   "navigation.empty.description": "Започните нову сесију да бисте је видели овде.",
   "navigation.empty.title": "Још нема сесија",
-  "navigation.experiment.description": "Картице или једна прилагодљива листа сесија. Замењује експерименте бочне траке испод.",
-  "navigation.experiment.title": "Нова навигација",
   "navigation.group.options": "Опције групе",
   "navigation.group.unpin": "Откачи групу",
   "navigation.layout.description": "Превуците ставке између редова или користите мени ставке",

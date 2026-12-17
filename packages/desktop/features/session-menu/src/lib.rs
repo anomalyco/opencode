@@ -244,7 +244,7 @@ fn asks(word: &str) -> String {
 /// show `t` itself.
 fn closable(host: &dyn SessionMenuHost, t: &Target) -> Vec<TabSummary> {
     let shown = host.strip_tabs();
-    if shown.iter().any(|x| t.matches_tab(x)) { shown } else { host.displayed_tabs() }
+    if shown.iter().any(|x| t.matches_tab(x)) { shown } else { host.tabs() }
 }
 
 /// The menu for `t`, as Desktop lists it. A tab's Rename and Delete wait for its session to
