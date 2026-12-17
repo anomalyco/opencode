@@ -84,15 +84,21 @@ impl TabScope {
         )
     }
 
+    /// Whether this caller is an active or in-flight built-in `browser` MCP tool call (including
+    /// after its first `await`, when `tool_sid` clears while `in_flight` stays populated).
+    pub(super) fn is_builtin_mcp(&self) -> bool {
+        self.is_builtin_browser && (self.tool_sid.is_some() || !self.in_flight.is_empty())
+    }
+
     /// Central enforcement for plugin access to `Browser.*` / `BrowserTab.*`:
-    /// - Built-in `browser` plugin UI callbacks outside MCP tool calls (`tool_sid.is_none() &&
-    ///   in_flight.is_empty()`) are permitted so the browser pane chrome stays functional.
+    /// - Built-in `browser` plugin UI callbacks outside MCP tool calls (`!self.is_builtin_mcp()`)
+    ///   are permitted so the browser pane chrome stays functional.
     /// - Every third-party plugin (`!self.is_builtin_browser`) — regardless of whether invoked
     ///   inside an MCP tool, via `task.delay`/`task.defer`/event handler, via another plugin's
     ///   `Contracts`, or outside MCP — AND every built-in MCP tool call is unconditionally gated
     ///   on remote-server refusal and `experimental.browser` suppression.
     pub(super) fn check_local_mcp_allowed(&self, app: &App) -> Result<(), String> {
-        if self.is_builtin_browser && self.tool_sid.is_none() && self.in_flight.is_empty() {
+        if self.is_builtin_browser && !self.is_builtin_mcp() {
             return Ok(());
         }
         let server_key = crate::servers::runtime::active(app);
