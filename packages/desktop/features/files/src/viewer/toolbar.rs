@@ -193,6 +193,21 @@ fn plain_error(raw: &str) -> String {
     opencode_kit::plain_error::plain_error(e)
 }
 
+/// Resolves `path` to the full path on `sid`'s server for copying to the clipboard, without
+/// requiring a local server or touching disk (`open_in_path` remains local-only for OS actions).
+fn copy_file_path(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
+    if crate::data::is_outside(path) {
+        return (!path.is_empty()).then(|| path.to_owned());
+    }
+    let full = match host.session_directory(sid).filter(|d| !d.is_empty()) {
+        Some(dir) => opencode_kit::path::join(dir, path),
+        None => host
+            .session_live_dir_key(sid)
+            .map_or_else(|| path.to_owned(), |(_, dir)| opencode_kit::path::join(&dir, path)),
+    };
+    (!full.is_empty()).then_some(full)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_artifact_menu(
     host: &mut dyn FilesHost,
@@ -235,8 +250,7 @@ fn open_artifact_menu(
                 Some("reveal") if opencode_kit::path::is_absolute(&at) => crate::links::reveal_outside_file(h, &at),
                 Some("reveal") => h.open_in_reveal(&at),
                 Some("copy") => {
-                    let full = if crate::data::is_outside(&at) { Some(at.clone()) } else { h.open_in_path(&at) };
-                    if let Some(full) = full {
+                    if let Some(full) = copy_file_path(h, &sid, &at) {
                         tx.copy(full);
                         h.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), String::new());
                     }
