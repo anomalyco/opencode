@@ -49,7 +49,7 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
         || s.kernel.slots.get(&crate::find::FIND).is_open()
         || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()
         || s.kernel.slots.get(&crate::quote::QUOTE).comment.key().is_some()
-        || s.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).active_card.is_some()
+        || s.active_line_comment_card_key().is_some()
         || !matches!(s.plugins.overlay, crate::plugin_host::Overlay::Closed)
         || crate::plugin_host::services::ui::any_dialog_open(s)
         || (s.narrow()

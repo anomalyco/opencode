@@ -193,9 +193,11 @@ pub fn set_focused_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
     let active = is_active_composer(host, server, sid);
     let Some(id) = id else {
         let bucket = session_bucket(host, server, sid);
-        if active || bucket.is_some() {
+        let clear_card = active
+            && host.line_comments_untracked().has_active_card_for(server, |a, b| host.same_peer_key(a, b));
+        if clear_card || bucket.is_some() {
             let lc = host.line_comments_mut();
-            if active {
+            if clear_card {
                 lc.active_card = None;
             }
             if let Some(bucket) = bucket
@@ -227,9 +229,16 @@ pub fn set_focused_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
     host.open_comment_source(server, sid, &file, origin, tx);
     let now = tx.clock();
     let bucket = resolve_bucket(host, server);
+    let clear_card = active
+        && card_key.is_none()
+        && host.line_comments_untracked().has_active_card_for(server, |a, b| host.same_peer_key(a, b));
     let lc = host.line_comments_mut();
     if active {
-        lc.active_card = card_key;
+        if let Some(key) = card_key {
+            lc.active_card = Some((bucket.clone(), key));
+        } else if clear_card {
+            lc.active_card = None;
+        }
     }
     step_focus(lc, &bucket, sid, focus::Event::Opened(focus::Target { file, id: id.to_owned() }, now), tx);
 }
@@ -246,10 +255,13 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
                 .map(|q| q.key)
         })
         .flatten();
+    let clear_card = removed_card.is_some_and(|key| {
+        host.line_comments_untracked().active_card_for(server, |a, b| host.same_peer_key(a, b)) == Some(key)
+    });
     let bucket = session_bucket(host, server, sid);
-    if removed_card.is_some() || bucket.is_some() {
+    if clear_card || bucket.is_some() {
         let lc = host.line_comments_mut();
-        if removed_card.is_some() && lc.active_card == removed_card {
+        if clear_card {
             lc.active_card = None;
         }
         if let Some(bucket) = bucket
@@ -278,28 +290,43 @@ pub fn clear_line_comments(host: &mut dyn LineCommentsHost, server: &ServerKey, 
     }
 }
 
+fn clear_active_card_if(host: &mut dyn LineCommentsHost, server: &ServerKey, key: u64) {
+    if host.line_comments_untracked().active_card_for(server, |a, b| host.same_peer_key(a, b)) == Some(key) {
+        host.line_comments_mut().active_card = None;
+    }
+}
+
 /// A composer card's click (`toggleContext`, `openComment`): it lights or goes dark, and the
 /// view the comment was written in opens its file and reveals it.
 pub fn open_line_comment_card(host: &mut dyn LineCommentsHost, key: u64, tx: &mut Tx) {
-    tx.instant();
-    {
-        let lc = host.line_comments_mut();
-        lc.active_card = if lc.active_card == Some(key) { None } else { Some(key) };
-    }
-    let Some(f) = host.quotes().items.iter().find(|q| q.key == key).and_then(|q| q.comment.file()).cloned() else { return };
-    let (Some(id), Some(sid)) = (f.id.clone(), host.active_session_id().map(str::to_owned)) else { return };
     let server = host.active_server();
-    if !is_active_composer(host, &server, &sid) {
+    let sid = host.active_session_id().map(str::to_owned);
+    let server_ok = match sid.as_deref() {
+        Some(sid) => is_active_composer(host, &server, sid),
+        None => host.spot_on_active_server(&Spot {
+            server: server.clone(),
+            session: String::new(),
+            surface: Surface::Files,
+            path: String::new(),
+        }),
+    };
+    if !server_ok {
         return;
     }
+    tx.instant();
+    let bucket = resolve_bucket(host, &server);
+    let is_same = host.line_comments_untracked().active_card_for(&server, |a, b| host.same_peer_key(a, b)) == Some(key);
+    host.line_comments_mut().active_card = if is_same { None } else { Some((bucket.clone(), key)) };
+    let Some(f) = host.quotes().items.iter().find(|q| q.key == key).and_then(|q| q.comment.file()).cloned() else { return };
+    let (Some(id), Some(sid)) = (f.id.clone(), sid) else { return };
     host.open_comment_source(&server, &sid, &f.path, f.origin, tx);
     let now = tx.clock();
-    let bucket = resolve_bucket(host, &server);
     step_focus(host.line_comments_mut(), &bucket, &sid, focus::Event::Opened(focus::Target { file: f.path, id }, now), tx);
 }
 
 /// The composer card's remove (`onContextRemove`): the comment goes too.
 pub fn remove_line_comment_card(host: &mut dyn LineCommentsHost, key: u64) {
+    let server = host.active_server();
     let Some(id) = host
         .quotes()
         .items
@@ -309,21 +336,17 @@ pub fn remove_line_comment_card(host: &mut dyn LineCommentsHost, key: u64) {
         .and_then(|f| f.id.clone())
     else {
         host.quotes_mut().remove(key);
+        clear_active_card_if(host, &server, key);
         return;
     };
     let Some(sid) = host.active_session_id().map(str::to_owned) else {
         host.quotes_mut().remove(key);
-        if host.line_comments().active_card == Some(key) {
-            host.line_comments_mut().active_card = None;
-        }
+        clear_active_card_if(host, &server, key);
         return;
     };
-    let server = host.active_server();
     if !is_active_composer(host, &server, &sid) {
         return;
     }
     remove_line_comment(host, &server, &sid, &id);
-    if host.line_comments().active_card == Some(key) {
-        host.line_comments_mut().active_card = None;
-    }
+    clear_active_card_if(host, &server, key);
 }

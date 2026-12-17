@@ -638,7 +638,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     let candidates = (!full_keep).then(|| collect_active_candidates(s));
     let mut acc = SweepAccum { keep_servers: keys.clone(), ..Default::default() };
     if full_keep {
-        soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+        soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     }
     for key in &keys {
         let is_initial = *key == initial_active;

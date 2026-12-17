@@ -293,27 +293,28 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                     delete_keys.push(key(&server, &sid));
                 }
             }
-            for (sid, list) in loaded.legacy {
-                let Some(server) = host.legacy_comment_server(&sid) else {
-                    continue;
-                };
-                if forgotten.iter().any(|f| host.same_peer_key(f, &server)) {
-                    delete_keys.push(legacy_key(&sid));
-                    continue;
-                }
-                let bucket = resolve_bucket(host, &server);
-                let lc = host.line_comments_mut();
-                if !list.is_empty() {
-                    let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
-                    for c in list {
-                        if !session.list.iter().any(|x| x.id == c.id) {
-                            session.list.push(c);
+            // Server removal drops tabs before `forget_server_state` runs; if any server was
+            // permanently removed while this boot read was in flight, leave legacy unscoped rows
+            // untouched rather than misassigning a removed server's row to a surviving server.
+            if forgotten.is_empty() {
+                for (sid, list) in loaded.legacy {
+                    let Some(server) = host.legacy_comment_server(&sid) else {
+                        continue;
+                    };
+                    let bucket = resolve_bucket(host, &server);
+                    let lc = host.line_comments_mut();
+                    if !list.is_empty() {
+                        let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
+                        for c in list {
+                            if !session.list.iter().any(|x| x.id == c.id) {
+                                session.list.push(c);
+                            }
                         }
+                        session.list.sort_by_key(|c| c.time);
                     }
-                    session.list.sort_by_key(|c| c.time);
+                    lc.saved.legacy_on_disk.insert(sid.clone(), bucket.clone());
+                    lc.saved.touch(&bucket, &sid);
                 }
-                lc.saved.legacy_on_disk.insert(sid.clone(), bucket.clone());
-                lc.saved.touch(&bucket, &sid);
             }
             host.line_comments_mut().saved.phase = Phase::Read;
             for dk in delete_keys {

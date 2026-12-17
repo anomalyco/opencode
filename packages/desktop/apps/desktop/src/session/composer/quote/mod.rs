@@ -197,7 +197,7 @@ impl QuoteHost for App {
     }
 
     fn active_line_comment_card(&self) -> Option<u64> {
-        self.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).active_card
+        self.active_line_comment_card_key()
     }
 
     fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {

@@ -255,8 +255,9 @@ pub struct LineComments {
     mention_for: Option<Spot>,
     /// Takes an edit that lands after its editor closed.
     pub(crate) spare: TextEdit,
-    /// The composer card the user opened last (`activeContextID`), lit until clicked again.
-    pub active_card: Option<u64>,
+    /// The composer card the user opened last (`activeContextID`) and its owning server, lit until
+    /// clicked again.
+    pub active_card: Option<(ServerKey, u64)>,
     /// A box opened or closed at this spot under a pointer that hasn't moved since: the gutter's
     /// `+` hides until it does (`LineNotes::plus_quiet`).
     pub plus_quiet: Option<Spot>,
@@ -299,6 +300,7 @@ impl LineComments {
             .saturating_mul(size_of::<(ServerKey, HashMap<String, SessionComments>)>() + 1)
             .saturating_add(self.spare.text.capacity())
             .saturating_add(self.mention_for.as_ref().map_or(0, spot_b))
+            .saturating_add(self.active_card.as_ref().map_or(0, |(srv, _)| srv.as_str().len()))
             .saturating_add(self.plus_quiet.as_ref().map_or(0, spot_b))
             .saturating_add(self.saved.estimated_bytes());
         match &self.selection {
@@ -617,6 +619,16 @@ impl LineComments {
         }
     }
 
+    /// Returns the active composer card key when owned by `server` (or an equivalent peer).
+    pub fn active_card_for(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<u64> {
+        self.active_card.as_ref().and_then(|(srv, key)| same_peer(srv, server).then_some(*key))
+    }
+
+    /// Whether an active composer card is currently lit for `server` (or an equivalent peer).
+    pub fn has_active_card_for(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.active_card_for(server, same_peer).is_some()
+    }
+
     pub fn has_server_selection(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
         matches!(&self.selection, selection::State::Settling { offer, .. } | selection::State::Shown(offer) if same_peer(&offer.spot.server, server))
     }
@@ -625,6 +637,7 @@ impl LineComments {
     pub fn has_server_state(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool, record_forgotten: bool) -> bool {
         self.by_server.keys().any(|k| same_peer(k, server))
             || self.has_server_mention(server, &same_peer)
+            || self.has_active_card_for(server, &same_peer)
             || self.plus_quiet.as_ref().is_some_and(|q| same_peer(&q.server, server))
             || self.has_server_selection(server, &same_peer)
             || self.saved.has_legacy_for_server(server, &same_peer)
@@ -661,6 +674,7 @@ impl LineComments {
         self.saved.touch_legacy_for_server(server, &same_peer);
         if record_forgotten { self.saved.record_forgotten(server, &same_peer); }
         self.cancel_server_mention(server, &same_peer);
+        if self.has_active_card_for(server, &same_peer) { self.active_card = None; }
         if self.plus_quiet.as_ref().is_some_and(|q| same_peer(&q.server, server)) { self.plus_quiet = None; }
         if changed { shrink_map(&mut self.by_server, 4); }
     }
