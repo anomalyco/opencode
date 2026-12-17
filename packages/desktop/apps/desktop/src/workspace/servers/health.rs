@@ -668,6 +668,7 @@ fn server_from_local(svc: opencode_kit::local_service::LocalService) -> opencode
 fn managed_sidecar_candidate(
     default: &opencode_kit::client::Server,
     sidecar_gen: u64,
+    skip_unreachable: bool,
 ) -> Option<opencode_kit::client::Server> {
     if sidecar_gen > 0
         && let Some(published) = super::sidecar::current()
@@ -679,10 +680,7 @@ fn managed_sidecar_candidate(
         |file| {
             opencode_kit::local_service::read_local_service_from(&[file])
                 .map(server_from_local)
-                .or_else(|| {
-                    (super::sidecar::bundled_probe_version().is_none() && !super::sidecar::is_starting())
-                        .then(|| opencode_kit::local_service::discover_local_server(default))
-                })
+                .filter(|c| !skip_unreachable || c.reachable())
         },
     );
     candidate.filter(super::sidecar::head_start_matches)
@@ -716,8 +714,10 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         let (mut sidecar_gen, mut notice_gen) =
             if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
         let managed = discover_sidecar && super::sidecar::managed();
-        let (server, accepted) = if managed {
-            if let Some(candidate) = managed_sidecar_candidate(&server, sidecar_gen) {
+        let unversioned_idle =
+            managed && super::sidecar::bundled_probe_version().is_none() && !super::sidecar::is_starting();
+        let (mut server, mut accepted) = if managed {
+            if let Some(candidate) = managed_sidecar_candidate(&server, sidecar_gen, unversioned_idle) {
                 (candidate, true)
             } else {
                 (server, false)
@@ -727,7 +727,21 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         } else {
             (server, true)
         };
-        let (result, pid) = if accepted { probe_http(&server, &conn) } else { (ProbeResult::Unreachable, None) };
+        let (mut result, mut pid) = if accepted { probe_http(&server, &conn) } else { (ProbeResult::Unreachable, None) };
+        if unversioned_idle
+            && (!accepted || matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized))
+            && !super::sidecar::is_starting()
+        {
+            let (fallback, up) = opencode_kit::local_service::discover_local_reach(&server, None);
+            if up != Some(false)
+                && (!accepted || fallback.base != server.base || fallback.auth_header() != server.auth_header())
+                && super::sidecar::head_start_matches(&fallback)
+            {
+                (result, pid) = probe_http(&fallback, &conn);
+                server = fallback;
+                accepted = true;
+            }
+        }
         let (server, result, pid, accepted) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
             && managed
             && !super::sidecar::is_starting()
