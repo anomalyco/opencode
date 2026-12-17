@@ -13,7 +13,6 @@ import {
   rankBy,
   statPeriodKey,
   statRowScope,
-  synthesizeAllTierRows,
   toStatBaseRow,
   UPSERT_CHUNK_SIZE,
   withUniqueUsersFallback,
@@ -277,10 +276,7 @@ function modelDailyScope() {
 }
 
 export function rowsFromAggregates(aggregates: ModelStatAggregate[]) {
-  const rows = collapseRows(aggregates.map(toRow), dimensionKey)
-  // Keep the speed-only Zen rows out of the synthetic all-tier usage totals and ranks.
-  const usage = rows.filter((row) => row.tier !== "Zen")
-  return [...rankRows(synthesizeAllTierRows(usage, dimensionKey)), ...rows.filter((row) => row.tier === "Zen")]
+  return rankRows(collapseRows(aggregates.map(toRow), dimensionKey))
 }
 
 function toRow(data: ModelStatAggregate): ModelStatRow {

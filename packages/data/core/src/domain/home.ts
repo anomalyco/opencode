@@ -7,7 +7,6 @@ import { isMissingRetentionTable } from "./retention"
 import { DATA_SITE_TIERS, normalizeTier, startOfIsoWeek, type StatGrain } from "./stat"
 
 export type UsageProduct = "All Users" | "Zen" | "Go" | "Enterprise"
-export type TokenProduct = "Zen" | "Go" | "Enterprise"
 export type UsageRange = "1D" | "1W" | "2W" | "1M" | "2M" | "3M" | "YTD" | "ALL"
 export type UsagePoint = { date: string; start: string; end: string; segments: { model: string; value: number }[] }
 export type MarketDay = {
@@ -168,9 +167,9 @@ export type StatsHomeData = {
   leaderboard: Record<UsageProduct, Record<UsageRange, LeaderboardEntry[]>>
   market: Record<UsageRange, MarketDay[]>
   weekly: { usage: UsagePoint[]; users: UsagePoint[]; market: MarketDay[] }
-  tokenCost: Record<TokenProduct, TokenCostEntry[]>
-  cacheRatio: Record<TokenProduct, CacheRatioEntry[]>
-  sessionCost: Record<TokenProduct, SessionCostEntry[]>
+  tokenCost: Record<UsageProduct, TokenCostEntry[]>
+  cacheRatio: Record<UsageProduct, CacheRatioEntry[]>
+  sessionCost: Record<UsageProduct, SessionCostEntry[]>
   speed: SpeedEntry[]
   retention: RetentionEntry[]
   country: CountryEntry[]
@@ -199,8 +198,12 @@ const WEEKLY_PAST_LEADER_LIMIT = 2
 const WEEKLY_BUCKETS = 20
 const QUERY_CACHE_TTL_MS = 5 * 60 * 1000
 const QUERY_CACHE_MAX_ENTRIES = 256
-// Preserve the response shape while the public site presents Go and Free as one cohort.
-const SITE_PRODUCT = "Go"
+const SITE_PRODUCT = "All Users"
+// The Honeycomb backfill through June 20 (W25) used a broader Paid tier. Its Zen and
+// all rows cannot distinguish paid inference from BYOK, so retain only Go and Free there.
+const SITE_USAGE_SCOPE = `(tier in ('Go', 'go', 'Free', 'free') or
+  (tier in ('Zen', 'zen', 'all') and ((grain = 'day' and period_key >= '2026-06-21')
+    or (grain = 'week' and period_key >= '2026-W26'))))`
 const SITE_TIER_PLACEHOLDERS = DATA_SITE_TIERS.map(() => "?").join(", ")
 const LEADERBOARD_CHANGE_MIN_MULTIPLE = 10
 const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] as const
@@ -217,6 +220,7 @@ type CountryTotalRow = {
   updatedAt: number
 }
 export type RetentionMetricRow = {
+  tier: string
   cohortDate: string
   updatedAt: number
   provider: string
@@ -261,12 +265,8 @@ export function getStatsHomeData(): Effect.Effect<StatsHomeData, StatsDataError>
         listRetentionWeekly(),
       ])
       const window = modelRowsWindow(modelRows, "2M")
-      if (!window) return emptyStatsHomeData()
-      const [geoRows, zenRows] = await Promise.all([
-        listCountryTotals(window),
-        listModelStats("day", { start: window.end - 7 * DAY_MS, end: window.end }),
-      ])
-      return buildStatsHomeData(modelRows, weekRows, geoRows, retentionRows, zenRows)
+      const geoRows = window ? await listCountryTotals(window) : []
+      return buildStatsHomeData(modelRows, weekRows, geoRows, retentionRows)
     },
     catch: (cause) => new StatsDataError(cause),
   })
@@ -283,7 +283,7 @@ export function getStatsModelData(
         listModelStats("week"),
         listRetentionWeekly(),
       ])
-      const normalized = normalizeStatRows(modelRows)
+      const normalized = combinedRows(normalizeStatRows(modelRows))
       const resolvedModel = resolveModelName(model, normalized, provider)
       if (!resolvedModel) return null
       const window = modelRowsWindow(modelRows, "2M")
@@ -325,7 +325,7 @@ export function getStatsModelUpdates() {
   return Effect.tryPromise({
     try: async () =>
       Object.values(
-        normalizeStatRows(await listModelStats("day")).reduce<
+        combinedRows(normalizeStatRows(await listModelStats("day"))).reduce<
           Record<string, { provider: string; model: string; updatedAt: number }>
         >((result, row) => {
           const key = modelKey(row.provider, row.model)
@@ -341,20 +341,14 @@ export function getStatsModelUpdates() {
   })
 }
 
-async function listModelStats(
-  grain: StatGrain,
-  zenWindow?: { start: number; end: number },
-): Promise<ModelStatMetric[]> {
-  const scope = zenWindow
-    ? "tier = 'Zen' and period_key >= ? and period_key < ?"
-    : `tier in (${SITE_TIER_PLACEHOLDERS})`
+async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
   return (
     await queryRows(
       `select period_key, updated_at, tier, provider, model, sessions, requests, unique_users, input_tokens,
     output_tokens, reasoning_tokens, cache_read_tokens, total_tokens, input_cost_microcents, output_cost_microcents,
     total_cost_microcents, avg_ttfb_ms, avg_output_tps from model_stat where grain = ? and dataset = 'zen' and client = 'all'
-    and source = 'all' and ${scope} and total_tokens > 0 order by period_key`,
-      zenWindow ? [grain, periodKey(zenWindow.start), periodKey(zenWindow.end)] : [grain, ...DATA_SITE_TIERS],
+    and source = 'all' and ${SITE_USAGE_SCOPE} and total_tokens > 0 order by period_key`,
+      [grain],
     )
   ).map((row) => ({
     periodKey: stringValue(row.period_key),
@@ -383,8 +377,7 @@ async function listProviderUsers(): Promise<ProviderUserRow[]> {
   return (
     await queryRows(
       `select grain, period_key, tier, provider, unique_users from provider_stat where dataset = 'zen'
-    and client = 'all' and source = 'all' and tier in (${SITE_TIER_PLACEHOLDERS})`,
-      DATA_SITE_TIERS,
+    and client = 'all' and source = 'all' and ${SITE_USAGE_SCOPE}`,
     )
   ).map((row) => ({
     grain: stringValue(row.grain),
@@ -425,11 +418,12 @@ async function listRetentionWeekly(): Promise<RetentionMetricRow[]> {
   try {
     return (
       await queryRows(
-        `select cohort_date, updated_at, provider, model, eligible_users, retained_users
-      from model_retention where dataset = 'zen' and tier = 'Go' order by cohort_date`,
+        `select cohort_date, tier, updated_at, provider, model, eligible_users, retained_users
+      from model_retention where dataset = 'zen' and tier in ('all', 'Go') order by cohort_date`,
       )
     ).map((row) => ({
       cohortDate: stringValue(row.cohort_date),
+      tier: stringValue(row.tier),
       updatedAt: dateValue(row.updated_at).getTime(),
       provider: stringValue(row.provider),
       model: stringValue(row.model),
@@ -519,7 +513,6 @@ export function buildStatsHomeData(
   weekRows: ModelStatMetric[],
   countryRows: CountryTotalRow[],
   retentionRows: RetentionMetricRow[],
-  zenRows: ModelStatMetric[] = [],
 ): StatsHomeData {
   const normalized = normalizeStatRows(modelRows)
   if (normalized.length === 0) return emptyStatsHomeData()
@@ -587,16 +580,16 @@ export function buildStatsHomeData(
       ),
       market: buildMarketShare(weekly, SITE_PRODUCT, weeks),
     },
-    tokenCost: createTokenProductRecord((product) =>
+    tokenCost: createUsageProductRecord((product) =>
       buildTokenCost(normalized, product, getWindow("1W", earliest, latest)),
     ),
-    cacheRatio: createTokenProductRecord((product) =>
+    cacheRatio: createUsageProductRecord((product) =>
       buildCacheRatio(normalized, product, getWindow("1W", earliest, latest)),
     ),
-    sessionCost: createTokenProductRecord((product) =>
+    sessionCost: createUsageProductRecord((product) =>
       buildSessionCost(normalized, product, getWindow("1W", earliest, latest)),
     ),
-    speed: buildModelSpeed([...normalized, ...normalizeStatRows(zenRows)], rankWindow),
+    speed: buildModelSpeed(normalized, rankWindow),
     retention: buildRetentionEntries(retentionRows)
       .filter((item) => item.rank !== null)
       .slice(0, RETENTION_MODEL_LIMIT),
@@ -681,7 +674,7 @@ export function buildStatsModelData(
   providerParam?: string,
   retentionRows: RetentionMetricRow[] = [],
 ): StatsModelData | null {
-  const normalized = normalizeStatRows(modelRows)
+  const normalized = combinedRows(normalizeStatRows(modelRows))
   if (normalized.length === 0) return null
 
   const model = resolveModelName(modelParam, normalized, providerParam)
@@ -759,7 +752,7 @@ export function buildStatsLabData(
   weekRows: ModelStatMetric[],
   userRows: ProviderUserRow[],
 ): StatsLabData | null {
-  const normalized = normalizeStatRows(modelRows)
+  const normalized = combinedRows(normalizeStatRows(modelRows))
   if (normalized.length === 0) return null
 
   const provider = resolveProviderName(providerParam, normalized)
@@ -843,9 +836,9 @@ function emptyStatsHomeData(): StatsHomeData {
     leaderboard: createUsageProductRecord(() => createRangeRecord(() => [])),
     market: createRangeRecord(() => []),
     weekly: { usage: [], users: [], market: [] },
-    tokenCost: createTokenProductRecord(() => []),
-    cacheRatio: createTokenProductRecord(() => []),
-    sessionCost: createTokenProductRecord(() => []),
+    tokenCost: createUsageProductRecord(() => []),
+    cacheRatio: createUsageProductRecord(() => []),
+    sessionCost: createUsageProductRecord(() => []),
     speed: [],
     retention: [],
     country: [],
@@ -855,8 +848,10 @@ function emptyStatsHomeData(): StatsHomeData {
 
 export function buildRetentionEntries(rows: RetentionMetricRow[]): RetentionEntry[] {
   const cohortDates = [...new Set(rows.map((row) => row.cohortDate))].toSorted().slice(-RETENTION_COHORT_WEEKS)
+  // A cohort is replaced atomically. Until its first combined sync, keep its old Go result.
+  const combined = new Set(rows.filter((row) => row.tier === "all").map((row) => row.cohortDate))
   const aggregate = rows
-    .filter((row) => cohortDates.includes(row.cohortDate))
+    .filter((row) => cohortDates.includes(row.cohortDate) && row.tier === (combined.has(row.cohortDate) ? "all" : "Go"))
     .reduce<Map<string, Omit<RetentionEntry, "author" | "rate" | "rank">>>((result, row) => {
       const current = result.get(row.model)
       result.set(row.model, {
@@ -1013,7 +1008,7 @@ function buildCountryStats(rows: CountryTotalRow[]) {
   }))
 }
 
-function buildTokenCost(rows: StatMetricRow[], product: TokenProduct, window: DateWindow) {
+function buildTokenCost(rows: StatMetricRow[], product: UsageProduct, window: DateWindow) {
   return topModelsByUsage(rows, product, window)
     .flatMap((item) => {
       const total = costPerMillion(item.totalCostMicrocents, item.totalTokens)
@@ -1030,7 +1025,7 @@ function buildTokenCost(rows: StatMetricRow[], product: TokenProduct, window: Da
     .toSorted((a, b) => a.total - b.total)
 }
 
-function buildCacheRatio(rows: StatMetricRow[], product: TokenProduct, window: DateWindow) {
+function buildCacheRatio(rows: StatMetricRow[], product: UsageProduct, window: DateWindow) {
   return topModelsByUsage(rows, product, window)
     .flatMap((item) => {
       const total = item.inputTokens + item.cacheReadTokens
@@ -1048,7 +1043,7 @@ function buildCacheRatio(rows: StatMetricRow[], product: TokenProduct, window: D
     .toSorted((a, b) => b.ratio - a.ratio || b.cached - a.cached)
 }
 
-function buildSessionCost(rows: StatMetricRow[], product: TokenProduct, window: DateWindow) {
+function buildSessionCost(rows: StatMetricRow[], product: UsageProduct, window: DateWindow) {
   return topModelsByUsage(rows, product, window)
     .flatMap((item) => {
       if (item.sessions === 0) return []
@@ -1063,7 +1058,7 @@ const SPEED_MIN_REQUESTS = 1_000
 
 // Rank only after choosing a metric and weights filter. A low-volume model can lead either chart.
 function buildModelSpeed(rows: StatMetricRow[], window: DateWindow): SpeedEntry[] {
-  const recent = rows.filter((row) => row.periodStart >= window.start && row.periodStart < window.end)
+  const recent = rowsForProduct(rows, SITE_PRODUCT, window.start, window.end)
   return aggregateByModel(recent).flatMap((item) => {
     if (item.requests < SPEED_MIN_REQUESTS || item.tpsWeight <= 0 || item.ttfbWeight <= 0) return []
     const tps = round(item.tpsWeightedSum / item.tpsWeight, 1)
@@ -1073,7 +1068,7 @@ function buildModelSpeed(rows: StatMetricRow[], window: DateWindow): SpeedEntry[
   })
 }
 
-function topModelsByUsage(rows: StatMetricRow[], product: TokenProduct, window: DateWindow) {
+function topModelsByUsage(rows: StatMetricRow[], product: UsageProduct, window: DateWindow) {
   return aggregateByModel(rowsForProduct(rows, product, window.start, window.end))
     .toSorted((a, b) => b.totalTokens - a.totalTokens)
     .slice(0, METRIC_MODEL_LIMIT)
@@ -1132,12 +1127,15 @@ function rowsForProduct<T extends { periodStart: number; tier: string }>(
   end: number,
 ) {
   const windowRows = rows.filter((row) => row.periodStart >= start && row.periodStart < end)
-  if (product === SITE_PRODUCT) return windowRows.filter((row) => row.tier === "Go" || row.tier === "Free")
-  if (product !== "All Users") return windowRows.filter((row) => row.tier === product)
+  return product === "All Users" ? combinedRows(windowRows) : windowRows.filter((row) => row.tier === product)
+}
 
-  const allRows = windowRows.filter((row) => row.tier === "all")
-  if (allRows.length > 0) return allRows
-  return windowRows.filter((row) => row.tier !== "all")
+// Prefer the cross-tier distinct counts, falling back per period for legacy rows.
+function combinedRows<T extends { periodStart: number; tier: string }>(rows: T[]) {
+  const combined = new Set(rows.filter((row) => row.tier === "all").map((row) => row.periodStart))
+  return rows.filter((row) =>
+    combined.has(row.periodStart) ? row.tier === "all" : DATA_SITE_TIERS.includes(row.tier),
+  )
 }
 
 function aggregateByModel(rows: StatMetricRow[]) {
@@ -1282,14 +1280,6 @@ function bucketDates(bucket: Bucket) {
 function createUsageProductRecord<T>(value: (product: UsageProduct) => T): Record<UsageProduct, T> {
   return {
     "All Users": value("All Users"),
-    Zen: value("Zen"),
-    Go: value("Go"),
-    Enterprise: value("Enterprise"),
-  }
-}
-
-function createTokenProductRecord<T>(value: (product: TokenProduct) => T): Record<TokenProduct, T> {
-  return {
     Zen: value("Zen"),
     Go: value("Go"),
     Enterprise: value("Enterprise"),
