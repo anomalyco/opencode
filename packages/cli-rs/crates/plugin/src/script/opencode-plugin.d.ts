@@ -1491,6 +1491,7 @@ declare module "opencode:plugin" {
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
+      compact_on_send?: boolean
       idle_compaction?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
@@ -3689,6 +3690,9 @@ declare module "opencode:plugin" {
     files?: PromptFileAttachment[]
     agents?: PromptAgentAttachment[]
     skills?: PromptSkillAttachment[]
+    experimental?: {
+      compact?: boolean
+    }
     metadata?: Record<string, unknown>
   }
 
@@ -6047,6 +6051,9 @@ declare module "opencode:plugin" {
         files?: PromptInputFileAttachment[]
         agents?: PromptAgentAttachment[]
         skills?: PromptInputSkillAttachment[]
+        experimental?: {
+          compact?: boolean
+        }
         metadata?: Record<string, unknown>
         delivery?: SessionInboxDelivery | null
         resume?: boolean | null

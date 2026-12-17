@@ -20,7 +20,7 @@
 "session.switchModel":{"sessionID":"s0","model":{"id":"s1","providerID":"s1","variant":"s1"}},
 "session.update":{"sessionID":"s0","title":"s1","metadata":{"key":"any"},"permissions":[{"action":"s3","resource":"s3","effect":"allow"}],"archived":true},
 "session.move":{"sessionID":"s0","directory":"s0","delivery":"steer"},
-"session.prompt":{"sessionID":"s0","id":"s1","text":"s0","files":[{"uri":"s2","source":{"type":"inline"},"name":"s2","description":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"agents":[{"name":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"skills":[{"id":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"metadata":{"key":"any"},"delivery":"steer","resume":true},
+"session.prompt":{"sessionID":"s0","id":"s1","text":"s0","files":[{"uri":"s2","source":{"type":"inline"},"name":"s2","description":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"agents":[{"name":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"skills":[{"id":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"experimental":{"compact":true},"metadata":{"key":"any"},"delivery":"steer","resume":true},
 "session.command":{"sessionID":"s0","name":"s0","text":"s0","files":[{"uri":"s2","source":{"type":"inline"},"name":"s2","description":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"agents":[{"name":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"skills":[{"id":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"delivery":"steer"},
 "session.synthetic":{"sessionID":"s0","id":"s1","text":"s0","description":"s1","metadata":{"key":"any"},"delivery":"steer","resume":true},
 "session.shell":{"sessionID":"s0","id":"s1","command":"s0"},

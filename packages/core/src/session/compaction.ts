@@ -74,11 +74,13 @@ export type Estimate = { readonly measured: number; readonly estimated: number }
 export type Trigger =
   /** `overflow`: the provider just rejected this context as too long. `estimate` is `estimatePrompt(context)`. */
   | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
+  /** A pending user prompt requests a portable checkpoint before delivery. */
+  | { readonly reason: "prompt"; readonly context: SessionContext.Loaded }
   /** `inputID` is the `/compact` inbox item, whose message shows the outcome. */
   | { readonly reason: "manual"; readonly context: SessionContext.Loaded; readonly inputID: SessionMessage.ID }
 
 export type Outcome =
-  /** Only `auto` skips: the context fits, or automatic compaction is off. */
+  /** Automatic compaction is unnecessary, or a pending prompt already has a checkpoint. */
   | { readonly status: "skipped" }
   | { readonly status: "completed" }
   | { readonly status: "failed"; readonly error: SessionError.Error }
@@ -315,9 +317,9 @@ export const layer = Layer.effect(
     const selectModel = Effect.fnUntraced(function* (
       context: SessionContext.Loaded,
       buffer: Settings["buffer"],
-      native: boolean,
+      pinned: boolean,
     ) {
-      const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
+      const agent = pinned ? undefined : yield* agents.get(Agent.ID.make("compaction"))
       const model =
         (agent?.model &&
           (yield* models
@@ -385,6 +387,7 @@ export const layer = Layer.effect(
       yield* FiberMap.remove(timers, context.session.id)
 
       // Only the user compacts when automatic compaction is off, overflow included.
+      if (trigger.reason === "prompt") return yield* beforePrompt(trigger, settings)
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
       if (
         trigger.reason === "auto" &&
@@ -419,6 +422,54 @@ export const layer = Layer.effect(
           onSuccess: (result) => publish(result.native === undefined ? selected : trigger, result),
           onFailure: (failure) => publish(selected, failure),
         }),
+      )
+    })
+
+    const beforePrompt = Effect.fnUntraced(function* (
+      trigger: Extract<Trigger, { reason: "prompt" }>,
+      settings: Settings,
+    ): Effect.fn.Return<Outcome> {
+      const context = trigger.context
+      // The runner loads only the history the destination can replay since its last checkpoint.
+      const last = context.messages.findLast(
+        (message) => message.type === "assistant" && message.time.completed !== undefined && !message.error,
+      )
+      if (last?.type !== "assistant") return { status: "skipped" }
+
+      const sessionID = context.session.id
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto" })
+      const held = precomputed.get(sessionID)
+      precomputed.delete(sessionID)
+      const previous = yield* models
+        .resolve({ ...context.session, model: last.model }, catalog.available, {
+          kind: "compaction",
+          agent: context.agent.id,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined))
+
+      // Native windows are tied to one model and credential. Only a text checkpoint can safely cross models.
+      const attempt = Effect.fnUntraced(function* (
+        model: Effect.Success<ReturnType<typeof selectModel>>,
+        cached?: Precomputed,
+      ) {
+        const selected = { ...trigger, context: model.context }
+        const ready = cached && (yield* usePrecomputed(selected, cached, model.cap, false))
+        const result = ready ?? (yield* summarize(selected, model.cap, settings.keep))
+        if (result.native || !result.text.trim())
+          return yield* Effect.fail<Failure>({
+            error: { type: "compaction.failed", message: "Expected a text summary" },
+          })
+        return yield* publish(selected, result)
+      })
+
+      const preferred = previous && (yield* selectModel({ ...context, model: previous }, settings.buffer, true))
+      const first = preferred && (yield* Effect.result(attempt(preferred, held)))
+      if (first && Result.isSuccess(first)) return first.success
+      const fallback = yield* selectModel(context, settings.buffer, false)
+      if (first && previous && Equal.equals(previous.ref, fallback.context.model.ref))
+        return yield* publish(trigger, first.failure)
+      return yield* attempt(fallback, first ? undefined : held).pipe(
+        Effect.catch((failure) => publish(trigger, failure)),
       )
     })
 

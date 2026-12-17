@@ -29,6 +29,7 @@ export type Input = {
   skills?: PromptInput.Prompt["skills"]
   metadata?: Record<string, unknown>
   delivery?: SessionInbox.Delivery
+  experimental?: SessionInbox.UserPayload["experimental"]
 }
 
 export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
@@ -53,7 +54,11 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   const prompt = yield* materialize(event.prompt, { stage: true })
   return {
     type: "user",
-    payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
+    payload: SessionInbox.UserPayload.make({
+      ...prompt,
+      metadata: event.metadata,
+      experimental: request.input.experimental,
+    }),
     delivery: event.delivery,
   } satisfies SessionInbox.Item
 })

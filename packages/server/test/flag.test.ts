@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
+import { OpenCode } from "@opencode/client"
 import { Flag } from "@opencode/core/flag"
 import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
@@ -27,7 +28,7 @@ const request = (input: { channel: "dev" | "latest"; overrides?: string; project
     const url = new URL("/api/experimental/flag", "http://opencode.local")
     url.searchParams.set("location[directory]", project)
     const response = yield* Effect.promise(() => handler(new Request(url)))
-    return { status: response.status, body: yield* Effect.promise(() => response.json()), project }
+    return { status: response.status, body: yield* Effect.promise(() => response.json()), project, handler }
   })
 
 it.live("reports full_codemode on by default in dev builds", () =>
@@ -42,6 +43,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
         env_secrets: false,
         sidebar_multi_select: true,
         no_project: true,
+        compact_on_send: true,
       },
     })
   }),
@@ -56,6 +58,7 @@ it.live("reports full_codemode off by default in releases", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      compact_on_send: false,
     })
   }),
 )
@@ -70,6 +73,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      compact_on_send: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -77,6 +81,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      compact_on_send: true,
     })
   }),
 )
@@ -95,6 +100,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      compact_on_send: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -102,9 +108,39 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      compact_on_send: true,
     })
   }),
 )
+
+for (const channel of ["dev", "latest"] as const) {
+  it.live(`compact on send respects the ${channel} flag before admitting a prompt`, () =>
+    Effect.gen(function* () {
+      const fixture = yield* request({ channel })
+      const api = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign(
+          (input: string | URL | Request, init?: RequestInit) => fixture.handler(new Request(input, init)),
+          {
+            preconnect: fetch.preconnect,
+          },
+        ),
+      })
+      yield* Effect.promise(async () => {
+        const session = await api.session.create({ location: { directory: fixture.project } })
+        const input = { sessionID: session.id, text: "Follow up", resume: false, experimental: { compact: true } }
+        if (channel === "latest") {
+          await expect(api.session.prompt(input)).rejects.toThrow("Compact & Send is disabled")
+          expect(await api.session.inbox.list(input)).toEqual([])
+          return
+        }
+        const admitted = await api.session.prompt(input)
+        expect(admitted.payload.experimental).toEqual({ compact: true })
+        expect(await api.session.inbox.list(input)).toEqual([admitted])
+      })
+    }),
+  )
+}
 
 it.live("only reports allowlisted flags", () =>
   Effect.gen(function* () {
@@ -115,6 +151,7 @@ it.live("only reports allowlisted flags", () =>
       "env_secrets",
       "sidebar_multi_select",
       "no_project",
+      "compact_on_send",
     ])
   }),
 )

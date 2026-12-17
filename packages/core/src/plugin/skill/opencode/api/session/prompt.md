@@ -10,6 +10,7 @@ Body:
 - `files?: PromptInput.FileAttachment[]`
 - `agents?: Prompt.AgentAttachment[]`
 - `skills?: PromptInput.SkillAttachment[]`
+- `experimental?: { compact?: boolean }`
 - `metadata?: Record<string, unknown>` Stored on the message. The model doesn't see it.
 - `delivery?: "steer" | "queue"` steer delivers before the agent's next model call, even mid-work. queue waits until the agent finishes its current work, then delivers one queued item at a time. Sending defaults to steer.
 - `resume?: boolean` false adds the message to the inbox without starting the agent; it is delivered the next time the session runs.
@@ -26,4 +27,4 @@ Returns: `{ data: Session.Inbox.User }`
 - `PromptInput.FileAttachment`: `{ uri: string; source?: Prompt.FileSource; name?: string; description?: string; mention?: Prompt.Mention }`
 - `PromptInput.SkillAttachment`: `{ id: string; mention?: Prompt.Mention }`
 - `Session.Inbox.User`: `{ id: string; sessionID: string; time: { created }; type: "user"; payload: Session.Inbox.UserPayload; delivery: "steer" | "queue" }`
-- `Session.Inbox.UserPayload`: `{ text: string; files?: Prompt.FileAttachment[]; agents?: Prompt.AgentAttachment[]; skills?: Prompt.SkillAttachment[]; metadata?: Record<string, unknown> }`
+- `Session.Inbox.UserPayload`: `{ text: string; files?: Prompt.FileAttachment[]; agents?: Prompt.AgentAttachment[]; skills?: Prompt.SkillAttachment[]; experimental?: { compact }; metadata?: Record<string, unknown> }`

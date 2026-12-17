@@ -839,6 +839,7 @@ export function make(options: ClientOptions) {
               files: input["files"],
               agents: input["agents"],
               skills: input["skills"],
+              experimental: input["experimental"],
               metadata: input["metadata"],
               delivery: input["delivery"],
               resume: input["resume"],

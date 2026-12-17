@@ -228,6 +228,19 @@ const layer = Layer.effect(
                     mediaLimits.clearSession(sessionID)
                     return undefined
                   }
+                  const compact = pending._tag === "Promote" && pending.items.some((item) => item.compact)
+                  if (compact) {
+                    const result = yield* compaction.compact({
+                      reason: "prompt",
+                      context: yield* context.load(selected),
+                    })
+                    if (result.status === "failed") return yield* new StepFailedError({ error: result.error })
+                    if (result.status === "completed") {
+                      mediaLimits.clearSession(sessionID)
+                      // Reload the checkpoint and selection before delivering any input.
+                      return undefined
+                    }
+                  }
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
                   yield* recordStep(
                     sessionID,
@@ -238,6 +251,7 @@ const layer = Layer.effect(
                   const promoted = yield* inbox.promote(
                     sessionID,
                     entering && at._tag !== "Continue" ? promotable : "steer",
+                    compact,
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
