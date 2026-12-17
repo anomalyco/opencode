@@ -51,6 +51,15 @@ export const ring = (db: DatabaseService, sessionID: SessionSchema.ID, scope: Pr
     .run()
     .pipe(Effect.orDie, Effect.asVoid)
 
+/** Widens a ringing `"steer"` doorbell to `"input"` without ringing a silent one. */
+export const widen = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+  db
+    .update(SessionTable)
+    .set({ doorbell: "input", time_updated: sql`${SessionTable.time_updated}` })
+    .where(and(eq(SessionTable.id, sessionID), eq(SessionTable.doorbell, "steer")))
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
+
 /** The doorbell's scope, without taking it. Muted while reverted. */
 export const peek = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
