@@ -23,6 +23,8 @@ impl App {
         self.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(open);
         if open {
             super::split::on_screen_opened_direct(self);
+        } else {
+            super::split::on_screen_closed_direct(self);
         }
     }
 

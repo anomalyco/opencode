@@ -418,10 +418,10 @@ const readU32 = (buf, at) => {
   for (;;) {
     if (p >= buf.length) throw new Error('truncated uleb128');
     const b = buf[p++];
+    if (shift > 28 || (shift === 28 && (b & 0xf0) !== 0)) throw new Error('uleb128 overflow');
     v |= (b & 0x7f) << shift;
     if ((b & 0x80) === 0) return [v >>> 0, p];
     shift += 7;
-    if (shift > 35) throw new Error('uleb128 overflow');
   }
 };
 for (const file of process.argv.slice(1)) {

@@ -1164,11 +1164,12 @@ function dispatchSwUpdate(event) {
     } else if (fx.type === 'reconcile') {
       reconcileSwUpdate?.(fx.target ?? null);
     } else if (fx.type === 'skipWaiting') {
-      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { reconcileSwUpdate?.(fx.worker); return; }
+      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { reconcileSwUpdate?.(fx.worker); return false; }
     } else if (fx.type === 'reload') {
       location.reload();
     }
   }
+  return true;
 }
 function registerWebSw() {
   if (isPlayground || !navigator.serviceWorker) return;
@@ -1183,7 +1184,11 @@ function registerWebSw() {
   };
   reportBuild(activeController);
   window.opencodeWebUpdateState = 'idle';
-  window.opencodeApplyWebUpdate = () => dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
+  window.opencodeApplyWebUpdate = () => {
+    if (swUpdateState.kind !== 'ready') return false;
+    const ok = dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
+    return ok && (swUpdateState.kind === 'applying' || swUpdateState.kind === 'activating' || swUpdateState.kind === 'reloading');
+  };
   const watchWorker = worker => {
     if (!worker || tracked.has(worker)) return;
     tracked.add(worker);
