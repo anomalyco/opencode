@@ -2487,32 +2487,29 @@ describe("ShellTool", () => {
     }),
   )
 
-  it.live("publishes a background command's completion for watchers", () =>
+  it.live("tells watchers a background command succeeded, before its notice", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
           const bus = yield* Bus.Service
-          const ended: unknown[] = []
-          yield* bus.subscribe(ShellCompletion.Ended).pipe(
-            Stream.filter((event) => event.data.sessionID === sessionID),
-            Stream.runForEach((event) => Effect.sync(() => void ended.push(event.data))),
-            Effect.forkScoped({ startImmediately: true }),
-          )
-          const result = yield* executeTool(
-            registry,
-            call({ command: helloCommand, background: true }, "call-background-completion"),
-          )
-          const id = ID.make(String(result.metadata?.shellID))
-          yield* waitUntil(Effect.sync(() => ended.length === 1))
-          expect(ended[0]).toEqual({
-            sessionID,
-            shellID: id,
-            jobID: id,
-            command: helloCommand,
-            state: "completed",
-            output: { exitCode: 0, output: "hello" },
+          const run = Effect.fnUntraced(function* (command: string, id: string) {
+            const events = yield* bus.subscribe([ShellCompletion.Succeeded, SessionEvent.InboxEnqueued]).pipe(
+              Stream.filter((event) => event.data.sessionID === sessionID),
+              Stream.takeUntil((event) => event.type === SessionEvent.InboxEnqueued.type),
+              Stream.runCollect,
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* executeTool(registry, call({ command, background: true }, id))
+            return (yield* Fiber.join(events)).map((event) =>
+              event.type === ShellCompletion.Succeeded.type ? event.data : event.type,
+            )
           })
+          expect(yield* run(helloCommand, "call-background-succeeded")).toEqual([
+            { sessionID, command: helloCommand, output: "hello" },
+            SessionEvent.InboxEnqueued.type,
+          ])
+          expect(yield* run("exit 3", "call-background-failed")).toEqual([SessionEvent.InboxEnqueued.type])
         }),
       )
     }),

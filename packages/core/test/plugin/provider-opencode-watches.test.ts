@@ -15,8 +15,8 @@ import { OpencodeWatches } from "@opencode/core/plugin/provider/opencode-watches
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SyntheticConflictError } from "@opencode/core/session/error"
-import { ShellCompletion } from "@opencode/core/shell/completion"
 import { SessionMessage } from "@opencode/core/session/message"
+import { ShellCompletion } from "@opencode/core/shell/completion"
 import { Tool } from "@opencode/core/tool"
 import { Agent } from "@opencode/core/agent"
 import { advance, drain } from "../lib/clock"
@@ -1160,101 +1160,7 @@ describe("OpencodePlugin event watches", () => {
     ),
   )
 
-  it.effect("watches a background shell command's work when its job settles, not from the running result", () =>
-    withConsole({}, (console) =>
-      Effect.gen(function* () {
-        const hooks = yield* PluginHooks.Service
-        const bus = yield* Bus.Service
-        const { host } = yield* start(console)
-        const session = yield* host.session.create({})
-        const created = () =>
-          console.state.requests.filter((request) => request.method === "POST" && request.path === "/api/event-watches")
-        const complete = (input: {
-          readonly command: string
-          readonly text: string
-          readonly exit?: number
-          readonly state?: "completed" | "cancelled" | "error"
-          readonly timeout?: boolean
-          readonly signal?: string
-        }) =>
-          bus.publish(ShellCompletion.Ended, {
-            sessionID: session.id,
-            shellID: "sh_job",
-            jobID: "sh_job",
-            command: input.command,
-            state: input.state ?? "completed",
-            ...(input.state === undefined || input.state === "completed"
-              ? {
-                  output: {
-                    exitCode: input.exit ?? null,
-                    output: input.text,
-                    ...(input.timeout === true ? { timeout: true } : {}),
-                    ...(input.signal === undefined ? {} : { signal: input.signal }),
-                  },
-                }
-              : {}),
-          })
-
-        yield* hooks.trigger("tool", "execute.after", {
-          tool: "shell",
-          codemode: false,
-          sessionID: session.id,
-          agent: Agent.ID.make("build"),
-          messageID: SessionMessage.ID.create(),
-          id: Tool.CallID.make("call_shell"),
-          input: { command: "git push -u origin feature && gh pr create --fill 2>&1" },
-          status: "completed",
-          result: {
-            output: {
-              exitCode: null,
-              output: "Command moved to the background (shell ID: sh_job).",
-              wallTimeSeconds: 1,
-            },
-          },
-        })
-        expect(created()).toEqual([])
-
-        yield* complete({
-          command: "git push -u origin feature && gh pr create --fill 2>&1",
-          text: "To github.com:Acme/App.git\n * [new branch] feature -> feature\nhttps://github.com/Acme/App/pull/42\n",
-          exit: 0,
-        })
-        yield* waitUntil(Effect.sync(() => created().length === 1))
-        expect(created()[0]?.body).toEqual({
-          sessionID: session.id,
-          target: "https://github.com/Acme/App/pull/42",
-        })
-
-        yield* complete({ command: "gh pr create --fill", text: "https://github.com/Acme/App/pull/43\n", exit: 7 })
-        yield* complete({
-          command: "gh pr create --fill",
-          text: "https://github.com/Acme/App/pull/44\n",
-          exit: 0,
-          timeout: true,
-        })
-        yield* complete({
-          command: "gh pr create --fill",
-          text: "https://github.com/Acme/App/pull/45\n",
-          exit: 0,
-          signal: "SIGTERM",
-        })
-        yield* complete({ command: "gh pr create --fill", text: "Command failed", state: "error" })
-        yield* complete({ command: "gh pr create --fill", text: "Cancelled", state: "cancelled" })
-        yield* complete({
-          command: "git push -u origin feature",
-          text: "To github.com:Acme/App.git\n * [new branch] feature -> feature\n",
-          exit: 0,
-        })
-        yield* waitUntil(Effect.sync(() => created().length === 2))
-        expect(created().map((request) => request.body)).toEqual([
-          { sessionID: session.id, target: "https://github.com/Acme/App/pull/42" },
-          { sessionID: session.id, target: { _tag: "GitHubBranch", repo: "acme/app", branch: "feature" } },
-        ])
-      }),
-    ),
-  )
-
-  it.effect("ignores background shell completions for sessions in another Location", () =>
+  it.effect("watches a background shell command's work when it succeeds, from the session's own Location", () =>
     withConsole({}, (console) =>
       Effect.gen(function* () {
         const bus = yield* Bus.Service
@@ -1262,30 +1168,27 @@ describe("OpencodePlugin event watches", () => {
         const { host } = yield* start(console)
         const created = () =>
           console.state.requests.filter((request) => request.method === "POST" && request.path === "/api/event-watches")
+        const succeeded = (sessionID: Session.ID) =>
+          bus.publish(
+            ShellCompletion.Succeeded,
+            {
+              sessionID,
+              command: "git push -u origin feature && gh pr create --fill 2>&1",
+              output:
+                "To github.com:Acme/App.git\n * [new branch] feature -> feature\nhttps://github.com/Acme/App/pull/42\n",
+            },
+            { global: true },
+          )
         const other = yield* sessions.create({
           title: "other location",
           location: Location.Ref.make({ directory: AbsolutePath.make("/elsewhere") }),
         })
-        yield* bus.publish(ShellCompletion.Ended, {
-          sessionID: other.id,
-          shellID: "sh_other",
-          jobID: "sh_other",
-          command: "gh pr create --fill",
-          state: "completed",
-          output: { exitCode: 0, output: "https://github.com/Acme/App/pull/41\n" },
-        })
+        yield* succeeded(other.id)
         yield* drain
         expect(created()).toEqual([])
 
         const session = yield* host.session.create({})
-        yield* bus.publish(ShellCompletion.Ended, {
-          sessionID: session.id,
-          shellID: "sh_own",
-          jobID: "sh_own",
-          command: "gh pr create --fill",
-          state: "completed",
-          output: { exitCode: 0, output: "https://github.com/Acme/App/pull/42\n" },
-        })
+        yield* succeeded(session.id)
         yield* waitUntil(Effect.sync(() => created().length === 1))
         expect(created().map((request) => request.body)).toEqual([
           { sessionID: session.id, target: "https://github.com/Acme/App/pull/42" },
@@ -1405,18 +1308,6 @@ describe("OpencodeWatches.shellTarget", () => {
       ).toBeUndefined()
       expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: "Everything up-to-date\n" })).toBeUndefined()
       expect(OpencodeWatches.shellTarget("echo git status", { exitCode: 0, output: push })).toBeUndefined()
-    }),
-  )
-
-  it.effect("prefers the pull request when one command pushes and opens it", () =>
-    Effect.sync(() => {
-      expect(
-        OpencodeWatches.shellTarget("git push -u origin feature && gh pr create --fill", {
-          exitCode: 0,
-          output:
-            "To github.com:acme/app.git\n * [new branch] feature -> feature\nhttps://github.com/acme/app/pull/42\n",
-        }),
-      ).toBe("https://github.com/acme/app/pull/42")
     }),
   )
 

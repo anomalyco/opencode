@@ -266,36 +266,20 @@ const notify = Effect.fnUntraced(function* (
   if (!info || info.status === "running") return
   // Worker teardown (`cancelSession`) cancels jobs without emitting cancel notices.
   if (input.worker && info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
-  if (
+  const closing =
     CodeModeAgents.isStopping(input.sessionID) ||
     (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID)) ||
     (input.isClosed !== undefined && (yield* input.isClosed()))
-  ) {
-    if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
-    return yield* input.release
-  }
-  const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
-  // Tell watchers the command itself settled, including when `wait` claims the result without a notice below.
-  yield* input.bus.publish(ShellCompletion.Ended, {
-    sessionID: input.sessionID,
-    shellID: input.shellID,
-    jobID: input.id,
-    command: input.command,
-    state: info.status,
-    ...(output
-      ? {
-          output: {
-            exitCode: output.exit ?? null,
-            output: output.output,
-            ...(output.timeout === true ? { timeout: true } : {}),
-            ...(output.signal === undefined ? {} : { signal: output.signal }),
-            ...(output.killed === undefined ? {} : { killed: true }),
-          },
-        }
-      : {}),
-  })
-  // `wait` returning this result inline claims the notice.
-  if (!(yield* jobs.deliver(input.id))) {
+  const output = info.status === "completed" && !closing ? yield* Deferred.await(input.settled) : undefined
+  // Before the notice, which `wait` may claim instead; global because the session's own Location acts on it.
+  if (output?.exit === 0 && ShellResult.notice(output) === undefined)
+    yield* input.bus.publish(
+      ShellCompletion.Succeeded,
+      { sessionID: input.sessionID, command: input.command, output: output.output },
+      { global: true },
+    )
+  // Teardown or `wait` already returning this result inline skips the notice.
+  if (closing || !(yield* jobs.deliver(input.id))) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
     return yield* input.release
   }

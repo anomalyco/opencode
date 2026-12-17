@@ -371,11 +371,6 @@ describe("WaitTool", () => {
       const sessions = yield* Session.Service
       const jobs = yield* Job.Service
       const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
-      const completed = yield* bus.subscribe(ShellCompletion.Ended).pipe(
-        Stream.filter((event) => event.data.sessionID === session.id),
-        Stream.runHead,
-        Effect.forkScoped({ startImmediately: true }),
-      )
       const started = yield* Deferred.make<void>()
       const finish = yield* Deferred.make<void>()
       const output = "x".repeat(8_100) + "\n\nExit code: 0"
@@ -420,13 +415,63 @@ describe("WaitTool", () => {
         `[output truncated to preview; full output saved to ${saved.path}]\n\nExit code: 7`,
       )
       expect(yield* sessions.inbox(session.id)).toHaveLength(0)
-      expect((yield* Fiber.join(completed)).valueOrUndefined?.data).toMatchObject({
+    }),
+  )
+
+  env.it.live("tells watchers a shell command succeeded when wait claims its result", () =>
+    Effect.gen(function* () {
+      const wait = yield* registerWait
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+      const succeeded = yield* bus.subscribe(ShellCompletion.Succeeded).pipe(
+        Stream.filter((event) => event.data.sessionID === session.id),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const started = yield* Deferred.make<void>()
+      const finish = yield* Deferred.make<void>()
+      const info = {
+        id: ID.create(),
+        status: "exited" as const,
+        command: "gh pr create --fill",
+        shell: "sh",
+        cwd: "/project",
+        file: "/project/pr.log",
+        metadata: {},
+        time: { started: 0, completed: 1 },
+        exit: 0,
+      }
+      const shell = yield* Shell.Service.pipe(
+        Effect.provide(
+          Layer.mock(Shell.Service, {
+            handoffPrepared: () => false,
+            get: () => Effect.succeed(info),
+            result: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.as({ info, capture: { output: "https://github.com/acme/app/pull/42\n", truncated: false } }),
+              ),
+            release: () => Effect.void,
+            stop: () => Effect.succeed(info),
+          }),
+        ),
+      )
+      const notifying = yield* Effect.forkChild(
+        ShellTool.reattach({ shell, jobs, sessions, bus, sessionID: session.id, info }),
+      )
+      yield* Deferred.await(started)
+      yield* wait!
+        .execute({}, ctxFor(session.id))
+        .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(finish, undefined)))
+      yield* Fiber.join(notifying)
+      // Claimed inline, so no notice was sent.
+      expect(yield* sessions.inbox(session.id)).toHaveLength(0)
+      expect((yield* Fiber.join(succeeded)).valueOrUndefined?.data).toEqual({
         sessionID: session.id,
-        shellID: info.id,
-        jobID: info.id,
-        command: "build",
-        state: "completed",
-        output: { exitCode: 7, output },
+        command: "gh pr create --fill",
+        output: "https://github.com/acme/app/pull/42\n",
       })
     }),
   )

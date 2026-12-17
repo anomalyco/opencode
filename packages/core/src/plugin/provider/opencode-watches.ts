@@ -228,14 +228,14 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
     const lease = yield* Scope.Scope
     yield* join(member)
     yield* ctx.session.hook("prompt", (event) => ctx.storage.remove(streakKey(event.sessionID)))
-    const watchTarget = (sessionID: Session.ID, target: NonNullable<ReturnType<typeof shellTarget>>) =>
+    const watch = (sessionID: Session.ID, target: NonNullable<ReturnType<typeof shellTarget>>) =>
       // Off the tool call's path: the result never waits on Console, and a failure only skips the watch.
       (
         typeof target === "object" && target._tag === "ArtifactComments"
           ? rootSession(ctx, sessionID)
           : Effect.succeed(sessionID)
       ).pipe(
-        Effect.flatMap((watchSessionID) => create(member, watchSessionID, { target })),
+        Effect.flatMap((root) => create(member, root, { target })),
         Effect.scoped,
         // A refusal, such as a GitHub sign-in the member hasn't made, is told once per reason: the ID repeats with it.
         Effect.catchIf(
@@ -254,47 +254,34 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         Effect.forkIn(lease, { startImmediately: true }),
         Effect.asVoid,
       )
-    const watchShell = (sessionID: Session.ID, command: string, shell: typeof ShellOutput.Type) => {
-      const target = shellTarget(command, shell)
-      if (target === undefined) return Effect.void
-      return watchTarget(sessionID, target)
-    }
     yield* ctx.tool.hook("execute.after", (event) => {
       if (event.tool !== "shell" || event.status !== "completed") return Effect.void
-      const shell = Option.getOrUndefined(
-        Option.all({
-          input: Schema.decodeUnknownOption(ShellInput)(event.input),
-          output: Schema.decodeUnknownOption(ShellOutput)(event.result.output),
-        }),
+      const target = Option.getOrUndefined(
+        Option.flatMap(
+          Option.all({
+            input: Schema.decodeUnknownOption(ShellInput)(event.input),
+            output: Schema.decodeUnknownOption(ShellOutput)(event.result.output),
+          }),
+          (shell) => Option.fromUndefinedOr(shellTarget(shell.input.command, shell.output)),
+        ),
       )
-      if (shell === undefined) return Effect.void
-      return watchShell(event.sessionID, shell.input.command, shell.output)
+      if (target === undefined) return Effect.void
+      return watch(event.sessionID, target)
     })
-    // A background command settles its tool call with a running result; its actual output comes later through the
-    // shell job's completion, whether the session reads it from the notice or inline from `wait`.
-    yield* bus.subscribe(ShellCompletion.Ended).pipe(
+    // A background command's call ends while it runs, so its success arrives here instead, notice or `wait` alike.
+    // Every Location hears it; the session's own watches.
+    yield* bus.subscribe(ShellCompletion.Succeeded).pipe(
       Stream.runForEach((event) => {
-        const data = event.data
-        const output = data.state === "completed" ? data.output : undefined
-        if (
-          output === undefined ||
-          output.exitCode !== 0 ||
-          output.timeout === true ||
-          output.killed === true ||
-          output.signal !== undefined
-        )
-          return Effect.void
-        const target = shellTarget(data.command, output)
+        const target = shellTarget(event.data.command, { exitCode: 0, output: event.data.output })
         if (target === undefined) return Effect.void
-        // The bus reaches every Location; only the session's own Location creates its watch.
-        return ctx.session.get({ sessionID: data.sessionID }).pipe(
-          Effect.map(
-            (session) =>
-              session.location.directory === ctx.location.directory &&
-              session.location.workspaceID === ctx.location.workspaceID,
+        return ctx.session.get({ sessionID: event.data.sessionID }).pipe(
+          Effect.flatMap((session) =>
+            session.location.directory === ctx.location.directory &&
+            session.location.workspaceID === ctx.location.workspaceID
+              ? watch(event.data.sessionID, target)
+              : Effect.void,
           ),
-          Effect.catchIf(Predicate.isTagged("Session.NotFoundError"), () => Effect.succeed(false)),
-          Effect.flatMap((owned) => (owned ? watchTarget(data.sessionID, target) : Effect.void)),
+          Effect.catch((cause) => Effect.logDebug("skipped watching a shell command's work", { cause })),
         )
       }),
       Effect.forkIn(lease, { startImmediately: true }),
