@@ -510,6 +510,8 @@ export const OpenAIPlugin = define({
       })
     for (const name of ["context", "compaction"] as const)
       yield* ctx.session.hook(name, omitOutputLimit, { providerID: Provider.ID.openai })
+    // Generate has no default limit to strip. Keep a limit another plugin set explicitly.
+    yield* ctx.session.hook("generate", () => Effect.void, { providerID: Provider.ID.openai })
     yield* ProviderRefresh.onSwitch(
       "openai",
       loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
