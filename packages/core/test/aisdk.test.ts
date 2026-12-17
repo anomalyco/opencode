@@ -334,6 +334,8 @@ it.effect("maps package-specific AI SDK provider option keys", () =>
       ["@jerome-benoit/sap-ai-provider-v2", "sap-ai", sapEffort],
       ["@jerome-benoit/sap-ai-provider", "sap-ai", sapEffort],
       ["ai-gateway-provider", "openaiCompatible", effort],
+      ["@ai-sdk/anthropic@ai-v6", "anthropic", { cacheControl: { type: "ephemeral" } }],
+      ["@ai-sdk/openai@3.0.0", "openai", effort, { ...effort, forceReasoning: true }],
     ] as const
     for (const [packageName, key, settings, expected = settings] of cases) {
       const resolved = yield* aisdk.model(model(packageName, settings))
