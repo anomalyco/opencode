@@ -636,6 +636,9 @@ pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
         OutboxAction::Retry => {
             if s.state() == State::Failed {
                 super::step_send(host, id, Event::Retry);
+                if s.prompt.as_ref().is_some_and(|p| p.compact) {
+                    super::move_to_inbox(host, &s, false);
+                }
                 if matches!(s.phase, Phase::Failed { restored: true, .. }) && matches_restored(host, &s) {
                     host.composer_mut().clear();
                     host.clear_composer_attachments_and_quotes();

@@ -569,6 +569,13 @@ pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, en
     }
 }
 
+/// A prompt may carry the experimental field only after this connection confirms support.
+pub(crate) fn compact_on_send(s: &App, directory: &str) -> bool {
+    let store = s.kernel.slots.get(&FLAGS);
+    let key = store.resolve_key(crate::servers::runtime::active(s), (!directory.is_empty()).then_some(directory));
+    matches!(store.entries.get(&key), Some(FlagEntry::Loaded(map)) if map.get("compact_on_send") == Some(&true))
+}
+
 /// Reads boolean flag `name` for `session`'s directory on the active server (`false` if unset).
 /// Before the session loads its tab's directory stands in; with neither known it reads `false`
 /// rather than the default location's flags.

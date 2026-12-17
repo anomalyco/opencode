@@ -8,7 +8,7 @@ pub(crate) mod stories;
 use std::collections::HashMap;
 
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
-use opencode_kit::model::{Attachment, Inbox, Message, ModelRef, PromptComment, Transcript};
+use opencode_kit::model::{Attachment, Inbox, Message, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
 use rune::task::Queue;
 use rune::{TextEdit, Tx};
@@ -328,8 +328,20 @@ impl SendFailedHost for App {
         true
     }
 
-    fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) {
-        crate::pickers::PickerHost::picked_choice(self)
+    fn matches_choice(&self, prompt: &Prompt) -> bool {
+        use crate::pickers::PickerHost as _;
+        let (agent, model) = self.picked_choice();
+        if agent == prompt.agent && model == prompt.model {
+            return true;
+        }
+        // The model switch can succeed before the prompt POST fails. Its echo removes the
+        // picker override, but Enter still retries the original compact request and ID.
+        if !prompt.compact {
+            return false;
+        }
+        let selected = self.selection();
+        prompt.agent.as_ref().map_or(agent.is_none(), |a| *a == selected.agent)
+            && prompt.model.as_ref().map_or(model.is_none(), |m| crate::pickers::same_model(m, &selected.model))
     }
 
     fn on_send_result(&mut self, id: &str, result: SendResult) {

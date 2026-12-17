@@ -565,7 +565,8 @@ impl Server {
     /// session) switches the session's agent, then its model, before it's admitted. A queued one
     /// mustn't reconfigure the turn it waits behind, so it only records its choice.
     pub(crate) fn apply_choice(&self, session: &str, prompt: &Prompt) -> Result<(), WireError> {
-        if prompt.delivery == Some(Delivery::Queue) {
+        // Compact & Send starts now, but uses the editable queue until the checkpoint succeeds.
+        if prompt.delivery == Some(Delivery::Queue) && !prompt.compact {
             return Ok(());
         }
         if let Some(agent) = &prompt.agent {

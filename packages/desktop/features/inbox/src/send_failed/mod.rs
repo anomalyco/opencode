@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
-use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, ModelRef, PromptComment, Transcript};
+use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
 use rune::TextEdit;
 use rune::task::Queue;
@@ -134,8 +134,8 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn remove_prompt_history(&mut self, _: &Entry) {}
     /// Restores a rejected prompt into a non-active `session`'s parked draft when empty; true if written.
     fn restore_inactive_draft(&mut self, _session: &str, _entry: Entry, _files: Vec<Attachment>, _paths: Vec<PathAttachment>, _quotes: Vec<PromptComment>) -> bool { false }
-    /// Currently selected composer `(agent, model)` pair (used by `retry_restored`).
-    fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { (None, None) }
+    /// Whether the restored prompt still has the composer's selection.
+    fn matches_choice(&self, prompt: &Prompt) -> bool;
     /// Notified when prompt `id`'s [`SendResult`] changes (e.g. quote comment editor send waiter).
     fn on_send_result(&mut self, _id: &str, _result: SendResult) {}
     /// Whether `session` currently has a live run under way (`App::busy`).

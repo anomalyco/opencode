@@ -69,7 +69,6 @@ pub(super) fn matches_restored(host: &dyn SendFailedHost, s: &Sent) -> bool {
 
 /// Enter on the untouched restored draft is Retry, not a second independently retryable bubble.
 pub fn retry_restored(host: &mut dyn SendFailedHost) -> bool {
-    let picked = host.picked_choice();
     let Some(id) = host
         .unsent()
         .sent
@@ -78,7 +77,7 @@ pub fn retry_restored(host: &mut dyn SendFailedHost) -> bool {
         .find(|s| {
             matches!(s.phase, Phase::Failed { restored: true, .. })
                 && matches_restored(host, s)
-                && s.prompt.as_ref().is_some_and(|p| (p.agent.clone(), p.model.clone()) == picked)
+                && s.prompt.as_ref().is_some_and(|p| host.matches_choice(p))
         })
         .map(|s| s.id.clone())
     else {
