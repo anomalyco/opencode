@@ -181,9 +181,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
                 if let RestoreRoute::Session { server: on, id } = &route
                     && (waiting || *on != own)
                     && !host.has_transcript(id)
-                    && preview::take_boot_preview(host, on, id)
+                    && let Some(used) = preview::take_boot_preview(host, on, id)
                 {
-                    let older = preview::older(host, id);
+                    let older = preview::older_on(host, &used, id);
                     host.set_cold_transcript(ColdTranscript { id: id.clone(), older });
                 }
                 host.set_route(route);
