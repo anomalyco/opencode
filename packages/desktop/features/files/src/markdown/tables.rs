@@ -18,7 +18,7 @@ use rune_kit::Markdown;
 use rune_kit::markdown::TablePlan;
 use rustc_hash::FxHashSet;
 
-use super::index::{RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
+use super::index::{FLAG_HAS_MATH, RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
 use super::configure_markdown_slice;
 use crate::FilesHost;
 
@@ -58,6 +58,17 @@ impl SplitTableMeta {
     pub(super) fn inherited_dir(&self) -> Option<Direction> {
         decode_dir_flag(self.flags)
     }
+
+    #[inline]
+    pub(super) fn has_math(&self) -> bool {
+        (self.flags & FLAG_HAS_MATH) != 0
+    }
+}
+
+/// Per-table `rune_kit::math` collector key used to invalidate cached `TablePlan` geometry when
+/// inline math inside any cell finishes rasterizing.
+pub(super) fn math_key(pane_tag: u64, table_idx: u16) -> String {
+    format!("md-tbl-{pane_tag:016x}-{table_idx}")
 }
 
 /// Emits split header + body-row [`RowEntry`] items for a tall top-level `Block::Table`.
@@ -79,11 +90,16 @@ pub(super) fn try_push_split_table(
         return false;
     };
     let table_idx = split_tables.len() as u16;
+    let table_flags = if src.get(src_range.clone()).is_some_and(rune_kit::math::may_have_math) {
+        flags | FLAG_HAS_MATH
+    } else {
+        flags
+    };
     split_tables.push(SplitTableMeta {
         src_start: src_range.start as u32,
         src_end: src_range.end as u32,
         body_rows: body_rows as u32,
-        flags,
+        flags: table_flags,
     });
     for (ordinal, piece) in piece_ranges.into_iter().enumerate() {
         let piece_top = if ordinal == 0 { top_margin } else { 0.0 };
@@ -377,8 +393,10 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
         }
         _ => (0..0, 0),
     };
+    let table_math_key = table.has_math().then(|| math_key(vdoc.pane_tag, table_idx));
+    let table_math_ver = table_math_key.as_deref().map_or(0, rune_kit::math::version);
     let mut sh = DefaultHasher::new();
-    (layout_stamp, f_stamp).hash(&mut sh);
+    (layout_stamp, f_stamp, table_math_ver).hash(&mut sh);
     let plan_stamp = sh.finish();
 
     let cached = cache.borrow_mut().get_with_stamp(table_idx, plan_stamp);
@@ -415,17 +433,23 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
                 .len()
                 .saturating_mul(4)
                 .saturating_add((table.body_rows as usize).saturating_mul(64));
-            let Some(built) = build_table_plan::<H>(
-                p,
-                read_w,
-                sid,
-                path,
-                base,
-                found,
-                render_src,
-                shifted_matches,
-                table.inherited_dir(),
-            ) else {
+            let build = || {
+                build_table_plan::<H>(
+                    p,
+                    read_w,
+                    sid,
+                    path,
+                    base,
+                    found,
+                    render_src,
+                    shifted_matches,
+                    table.inherited_dir(),
+                )
+            };
+            let Some(built) = (match table_math_key.as_deref() {
+                Some(key) => rune_kit::math::collect(key, build),
+                None => build(),
+            }) else {
                 return el();
             };
             if cache

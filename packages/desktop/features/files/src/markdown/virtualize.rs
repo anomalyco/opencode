@@ -46,6 +46,7 @@ struct SharedRowCtx {
     style_stamp: u64,
     table_layout_stamp: u64,
     paths_rev: Option<u64>,
+    math_gen: Option<u64>,
 }
 
 fn compute_env_stamp(p: &Pal) -> u64 {
@@ -102,6 +103,7 @@ fn prepare_body_ctx(
     );
     let base: Rc<str> = Rc::from(opencode_kit::path::parent(path));
     let found = slot.resolve_found(paths);
+    let math_gen = slot.doc.math.then(super::math_gen_tracked);
     Rc::new(SharedRowCtx {
         sid: sid.to_owned(),
         path: path.to_owned(),
@@ -113,6 +115,7 @@ fn prepare_body_ctx(
         style_stamp,
         table_layout_stamp,
         paths_rev,
+        math_gen,
     })
 }
 
@@ -167,6 +170,7 @@ fn finish_stack_body(
             ctx.read_w.to_bits(),
             rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
+            ctx.math_gen,
         ))
         .virtual_overscan(BLOCK_OVERSCAN_VP, BLOCK_EDGE_VP)
         .virtual_row_estimates_version((
@@ -174,6 +178,7 @@ fn finish_stack_body(
             vdoc.doc_rev,
             ctx.env_stamp,
             ctx.table_layout_stamp,
+            ctx.math_gen,
         ))
         .selection_copy(move |sel| {
             // Yield to Rune's native `CopyJoin` + `copy_html()` for all normal (`<= 10,000`-row)
@@ -280,6 +285,7 @@ struct PreparedRow {
     memo_stamp: u64,
     row_pictures: Option<super::FilePictures>,
     diagram_shown: Option<u64>,
+    collect_math: bool,
 }
 
 #[inline(never)]
@@ -320,14 +326,38 @@ fn prepare_virtual_row(
     // pieces get none: Rune's Markdown draws only an image that is its own block, and an image
     // in a table cell stays its alt text in a short document's table too (`lift_image` in
     // rune-kit's `markdown/parser/builder.rs`).
+    let body_str = vdoc.body_str(doc.text());
     let row_slice = (row_meta.table_piece().is_none() && row_meta.fence_piece().is_none())
-        .then(|| vdoc.body_str(doc.text()).and_then(|body| body.get(row_meta.src_range())))
+        .then(|| body_str.and_then(|body| body.get(row_meta.src_range())))
         .flatten();
     let row_pictures = (vdoc.images && row_slice.is_some_and(super::index::writes_image))
         .then(|| super::FilePictures::new(host, &ctx.sid))
         .flatten();
     let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
     let row_memo_key = vdoc.row_key(row_idx);
+    let (collect_math, math_stamp) = if !vdoc.math {
+        (false, (0u64, 0u64))
+    } else if let Some((table_idx, _)) = row_meta.table_piece() {
+        if vdoc
+            .split_tables
+            .get(table_idx as usize)
+            .is_some_and(super::tables::SplitTableMeta::has_math)
+        {
+            let tkey = super::tables::math_key(vdoc.pane_tag, table_idx);
+            let tver = super::math_key_version_tracked(&tkey);
+            let piece_math = body_str
+                .and_then(|body| body.get(row_meta.src_range()))
+                .is_some_and(rune_kit::math::may_have_math);
+            let rver = if piece_math { super::math_key_version_tracked(&row_memo_key) } else { 0 };
+            (piece_math, (tver, rver))
+        } else {
+            (false, (0u64, 0u64))
+        }
+    } else if row_slice.is_some_and(rune_kit::math::may_have_math) {
+        (true, (0u64, super::math_key_version_tracked(&row_memo_key)))
+    } else {
+        (false, (0u64, 0u64))
+    };
     let mut h = DefaultHasher::new();
     (
         vdoc.keys_rev,
@@ -346,6 +376,7 @@ fn prepare_virtual_row(
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(&ctx.sid, &ctx.path))),
             diagram_shown,
+            math_stamp,
         ),
     )
         .hash(&mut h);
@@ -357,6 +388,7 @@ fn prepare_virtual_row(
         memo_stamp: h.finish(),
         row_pictures,
         diagram_shown,
+        collect_math,
     })
 }
 
@@ -471,21 +503,28 @@ fn render_virtual_row<H: FilesHost + 'static>(
             };
             let find_view = ws.md.get(&ctx.path).filter(|_| doc.find_open());
             if let Some((table_idx, ordinal)) = prep.row_meta.table_piece() {
-                return super::tables::render_piece::<H>(
-                    &ctx.pal,
-                    ctx.read_w,
-                    &ctx.sid,
-                    &ctx.path,
-                    &ctx.base,
-                    &ctx.found,
-                    ctx.table_layout_stamp,
-                    vdoc,
-                    body,
-                    find_view,
-                    tables,
-                    table_idx,
-                    ordinal,
-                );
+                let build = || {
+                    super::tables::render_piece::<H>(
+                        &ctx.pal,
+                        ctx.read_w,
+                        &ctx.sid,
+                        &ctx.path,
+                        &ctx.base,
+                        &ctx.found,
+                        ctx.table_layout_stamp,
+                        vdoc,
+                        body,
+                        find_view,
+                        tables,
+                        table_idx,
+                        ordinal,
+                    )
+                };
+                return if prep.collect_math {
+                    rune_kit::math::collect(&prep.row_memo_key, build)
+                } else {
+                    build()
+                };
             }
             if let Some((fence_idx, ordinal)) = prep.row_meta.fence_piece() {
                 return super::index::fences::render_piece::<H>(
@@ -516,24 +555,31 @@ fn render_virtual_row<H: FilesHost + 'static>(
             ) else {
                 return el();
             };
-            build_markdown_slice::<H>(
-                &ctx.pal,
-                ctx.read_w,
-                &ctx.sid,
-                &ctx.path,
-                &ctx.base,
-                &ctx.found,
-                slice.render_src.as_ref(),
-                MdSliceOpts {
-                    highlights: slice.highlights,
-                    block_keys: slice.block_keys,
-                    inherited_dir: prep.row_meta.inherited_dir(),
-                    join_outer_selection: true,
-                    pictures: prep.row_pictures,
-                    row: row_idx,
-                    diagram_shown: prep.diagram_shown,
-                },
-            )
+            let build = || {
+                build_markdown_slice::<H>(
+                    &ctx.pal,
+                    ctx.read_w,
+                    &ctx.sid,
+                    &ctx.path,
+                    &ctx.base,
+                    &ctx.found,
+                    slice.render_src.as_ref(),
+                    MdSliceOpts {
+                        highlights: slice.highlights,
+                        block_keys: slice.block_keys,
+                        inherited_dir: prep.row_meta.inherited_dir(),
+                        join_outer_selection: true,
+                        pictures: prep.row_pictures,
+                        row: row_idx,
+                        diagram_shown: prep.diagram_shown,
+                    },
+                )
+            };
+            if prep.collect_math {
+                rune_kit::math::collect(&prep.row_memo_key, build)
+            } else {
+                build()
+            }
         },
     );
     wrap_virtual_row_shell(
