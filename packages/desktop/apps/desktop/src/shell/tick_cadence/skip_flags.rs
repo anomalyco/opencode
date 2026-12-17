@@ -101,7 +101,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "session_menu.unread" | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
         }
-        "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
+        "settings.split" | "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
         | "settings.project" | "settings.about" | "settings.theme_picker"
         | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,

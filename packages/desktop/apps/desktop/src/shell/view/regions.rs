@@ -131,6 +131,7 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         crate::speech::listening(s),
         (updater_rev, about_others, shortcuts_ver, active_renderer, project_servers_stamp()),
         crate::plugin_host::ui::view::settings_surfaces_version(s),
+        s.kernel.slots.version(&crate::settings::SETTINGS_SPLIT),
         [
             "settings",
             "settings-nav-groups",
@@ -140,5 +141,5 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         ]
         .map(|k| opencode_ui::scroller::gutter(k) > 0.0),
     );
-    rune::region_with("settings-page", inputs, || crate::settings::page(s, p, settings_sz))
+    rune::region_with("settings-page", inputs, || crate::settings::render_page_lazy(s, p, settings_sz))
 }

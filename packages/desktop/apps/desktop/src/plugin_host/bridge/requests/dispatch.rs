@@ -295,7 +295,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                         .into_iter()
                         .find(|e| e.page == page && e.target.as_deref() == Some(target))
                 {
-                    crate::settings::search::reveal(app, &entry, tx);
+                    crate::settings::reveal_setting(app, entry, tx);
                 } else {
                     app.open_settings_page(page, tx);
                 }
