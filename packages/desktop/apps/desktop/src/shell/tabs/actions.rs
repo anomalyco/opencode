@@ -78,15 +78,35 @@ impl App {
         }
     }
 
-    /// Returns the stable fixed-point root session ID for active-server session tab `t` when it
-    /// should be collapsed or promoted, or `None` when it is already a root, sits in/leads into a
-    /// lineage cycle (`root_of(root) != root`), or targets a known-missing root with no open tab.
+    /// Whether `start`'s parent chain (matching `session_state::ancestors_here`) enters a cycle.
+    fn in_parent_cycle(&self, start: &str) -> bool {
+        fn step<'a>(app: &'a App, cur: &str) -> Option<&'a str> {
+            match app.session_untracked(cur) {
+                Some(info) => info.parent.as_deref(),
+                None => crate::session_state::known_parent_here(app, cur),
+            }
+            .filter(|p| !p.is_empty() && *p != cur)
+        }
+        let (mut slow, mut fast) = (start, start);
+        while let Some(mid) = step(self, fast) {
+            let Some(next_fast) = step(self, mid) else { return false };
+            let Some(next_slow) = step(self, slow) else { return false };
+            slow = next_slow;
+            fast = next_fast;
+            if slow == fast { return true; }
+        }
+        false
+    }
+
+    /// Returns the root session ID for active-server session tab `t` when it should be collapsed
+    /// or promoted, or `None` when it is already a root, leads into a lineage cycle, or targets a
+    /// known-missing root with no open tab.
     fn child_tab_root<'a>(&'a self, here: &opencode_kit::servers::ServerKey, all_tabs: &[Tab], t: &'a Tab) -> Option<&'a str> {
         if t.kind != TabKind::Session || t.server != *here {
             return None;
         }
         let root = self.root_of(&t.id);
-        if root == t.id.as_str() || self.root_of(root) != root {
+        if root == t.id.as_str() || self.in_parent_cycle(root) {
             return None;
         }
         let has_root = all_tabs.iter().any(|o| o.kind == TabKind::Session && o.server == *here && o.id == root);
@@ -97,7 +117,7 @@ impl App {
     }
 
     /// Collapses or promotes any active-server session tab whose session resolves to a distinct
-    /// stable root (`root_of(&t.id) != t.id && root_of(root) == root`), including while an
+    /// acyclic root (`root_of(&t.id) != t.id && !in_parent_cycle(root)`), including while an
     /// intermediate ancestor is still loading so `current_tab()` and `close_tab()` stay aligned.
     pub(crate) fn reconcile_child_tabs(&mut self, mut tx: Option<&mut Tx>) -> bool {
         let here = self.checkout.active_untracked();
