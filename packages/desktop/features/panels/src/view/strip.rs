@@ -593,9 +593,11 @@ fn on_strip_layout(
 ) {
     let laid = laid_at[slot].laid.replace(Some((sid.to_owned(), w, lead)));
     let Some((_, was_w, was_lead)) = laid.filter(|l| l.0 == sid) else {
+        tx.live_only();
         return;
     };
     if w <= was_w {
+        tx.live_only();
         return;
     }
     tx.scroll_to(
