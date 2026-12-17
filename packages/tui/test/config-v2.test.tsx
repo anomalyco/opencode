@@ -167,12 +167,13 @@ test("uses command IDs as keybind keys", () => {
 test("preserves current navigation defaults", () => {
   const config = resolve({}, { terminalSuspend: true })
 
-  expect(config.keybinds.get("open.menu")).toMatchObject([{ key: "ctrl+o" }])
+  expect(config.keybinds.get("session.list")).toMatchObject([{ key: "<leader>l,ctrl+shift+f,super+shift+f" }])
+  expect(config.keybinds.get("open.menu")).toMatchObject([{ key: "ctrl+o,super+o" }])
   expect(config.keybinds.get("session.tab.next")).toMatchObject([{ key: "ctrl+tab,alt+down" }])
   expect(config.keybinds.get("session.tab.previous")).toMatchObject([{ key: "ctrl+shift+tab,alt+up" }])
   expect(config.keybinds.get("session.tab.next_unread")).toMatchObject([{ key: "alt+shift+down" }])
   expect(config.keybinds.get("session.tab.previous_unread")).toMatchObject([{ key: "alt+shift+up" }])
-  expect(config.keybinds.get("session.tab.reopen")).toMatchObject([{ key: "ctrl+shift+t" }])
+  expect(config.keybinds.get("session.tab.reopen")).toMatchObject([{ key: "ctrl+shift+t,super+shift+t" }])
   expect(config.keybinds.get("session.tab.select.10")).toMatchObject([{ key: "<leader>0,ctrl+0" }])
   expect(config.keybinds.get("session.message.next")).toEqual([])
   expect(config.keybinds.get("session.message.previous")).toEqual([])
@@ -189,7 +190,6 @@ test("preserves migrated v1 keybind defaults", () => {
     ["prompt.paste", "input_paste"],
     ["prompt.queue", "prompt_queue"],
     ["session.delete", "session_delete"],
-    ["session.list", "session_list"],
     ["agent.list", "agent_list"],
   ] as const
 
@@ -197,6 +197,7 @@ test("preserves migrated v1 keybind defaults", () => {
     expect(CommandMap[name]).toBe(command)
     expect(TuiKeybind.Definitions[command].default).toEqual(Definitions[name].default)
   })
+  expect(CommandMap.session_list).toBe("session.list")
 })
 
 test("accepts every v2-only named command ID", () => {
