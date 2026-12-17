@@ -306,6 +306,7 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
         if s.browser_unsupported() {
             return done.complete(Data::Nil);
         }
+        if let Err(err) = scope.check_local_mcp_allowed(s) { return done.reject(err); }
         let sid = scope.target_session(s, spec.session_id.as_deref());
         if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser || spec.session_id.is_some()) {
             return done.complete(Data::Nil);
