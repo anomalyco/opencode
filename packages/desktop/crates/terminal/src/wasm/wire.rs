@@ -15,7 +15,7 @@ use crate::types::{
 };
 
 /// Wire protocol version checked on snapshot decoding.
-pub(crate) const WIRE_VERSION: u32 = 1;
+pub(crate) const WIRE_VERSION: u32 = 2;
 /// Hard ceiling on a single host <-> guest payload (64 MiB).
 pub(crate) const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 /// Synchronized LRU cap for retained rows reused across snapshots.
