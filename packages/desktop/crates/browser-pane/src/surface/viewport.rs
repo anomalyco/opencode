@@ -26,11 +26,35 @@ const MAX_VIEWPORT_HOSTS: usize = 32;
 const SETTLE_DELAY: Duration = Duration::from_millis(32);
 const VIEWPORT_SETTLE_WAKE_KEY: WakeKey = WakeKey::new(0x6272_7773_7670_7374);
 
+type SettleKey = ([u32; 4], u32, u32);
+
+#[inline]
+fn f32_key(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+#[inline]
+fn settle_key(rect: [f32; 4], scale: f32, view_zoom: f32) -> SettleKey {
+    (rect.map(f32_key), f32_key(scale.max(1.0)), f32_key(view_zoom.max(0.01)))
+}
+
 #[derive(Clone, Copy, Default)]
 enum DrawnSettle {
     #[default]
     Idle,
-    Settling { rect: [f32; 4], bits: [u32; 4], due: Instant },
+    Settling { rect: [f32; 4], key: SettleKey, due: Instant },
+}
+
+#[derive(Clone, Copy)]
+struct UnsyncedDrawn {
+    tab_id: u64,
+    x: f32,
+    y: f32,
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+    z: f32,
+    debounce: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,10 +188,12 @@ impl ViewportFields {
     }
 
     #[inline]
-    fn needs_subsequent_resize(self, width_pt: f32, height_pt: f32, sc: f32) -> bool {
-        self.sent_resize.is_some_and(|(pw, ph, ps)| {
-            (pw - width_pt).abs() > 0.5 || (ph - height_pt).abs() > 0.5 || (ps - sc).abs() > 0.01
-        })
+    fn should_debounce(self, visible: bool, connected: bool, width_pt: f32, height_pt: f32, sc: f32) -> bool {
+        visible
+            && connected
+            && self.sent_resize.is_some_and(|(pw, ph, ps)| {
+                (pw - width_pt).abs() > 0.5 || (ph - height_pt).abs() > 0.5 || (ps - sc).abs() > 0.01
+            })
     }
 }
 
@@ -201,18 +227,6 @@ fn viewport_fields_match(
     origin_same && vp_same && !needs_resize
 }
 
-#[inline]
-fn tab_viewport_matches(
-    host: &BrowserHost,
-    t: &BrowserTab,
-    origin_zoom: ((f32, f32), f32),
-    width_pt: f32,
-    height_pt: f32,
-    sc: f32,
-) -> bool {
-    viewport_fields_match(host.is_connected(), ViewportFields::from_tab(t), origin_zoom, width_pt, height_pt, sc)
-}
-
 fn defer_drawn_viewport(
     host_key: usize,
     tab_id: u64,
@@ -221,7 +235,7 @@ fn defer_drawn_viewport(
     view_zoom: f32,
     now: Instant,
 ) -> DeferOutcome {
-    let bits = rect.map(f32::to_bits);
+    let key = settle_key(rect, scale, view_zoom);
     with_host_viewport_mut(host_key, |st| {
         let Some(entry) = st.drawn_rects.get_mut(&tab_id) else {
             return DeferOutcome::Missing;
@@ -229,9 +243,9 @@ fn defer_drawn_viewport(
         entry.scale = scale;
         entry.view_zoom = view_zoom;
         match entry.settle {
-            DrawnSettle::Settling { bits: prev, .. } if prev == bits => DeferOutcome::KeepDue,
+            DrawnSettle::Settling { key: prev, .. } if prev == key => DeferOutcome::KeepDue,
             _ => {
-                entry.settle = DrawnSettle::Settling { rect, bits, due: now + SETTLE_DELAY };
+                entry.settle = DrawnSettle::Settling { rect, key, due: now + SETTLE_DELAY };
                 DeferOutcome::Armed
             }
         }
@@ -266,7 +280,7 @@ fn probe_cached_layout(
             sent_resize: sv.sent_resize,
         };
         let same_tab = viewport_fields_match(snap.connected, cur, origin_zoom, width_pt, height_pt, sc);
-        let debounce = sv.visible && snap.connected && cur.needs_subsequent_resize(width_pt, height_pt, sc);
+        let debounce = cur.should_debounce(sv.visible, snap.connected, width_pt, height_pt, sc);
         Some((same_last && same_tab, debounce))
     })
 }
@@ -307,9 +321,7 @@ pub(super) fn on_surface_layout<S>(
                     let cur = ViewportFields::from_tab(t);
                     let connected = host.is_connected();
                     let same_tab = viewport_fields_match(connected, cur, ((x, y), z), width_pt, height_pt, sc);
-                    let debounce = host.visible_tabs.contains(&tab_id)
-                        && connected
-                        && cur.needs_subsequent_resize(width_pt, height_pt, sc);
+                    let debounce = cur.should_debounce(host.visible_tabs.contains(&tab_id), connected, width_pt, height_pt, sc);
                     (same_last && same_tab, debounce)
                 }
             })
@@ -329,11 +341,11 @@ pub(super) fn on_surface_layout<S>(
         }
         Some((false, false)) | None => {
             let host = access(s);
-            let debounce = host.visible_tabs.contains(&tab_id)
-                && host.is_connected()
-                && host.tab(tab_id).is_some_and(|t| {
-                    ViewportFields::from_tab(t).needs_subsequent_resize(width_pt, height_pt, sc)
-                });
+            let visible = host.visible_tabs.contains(&tab_id);
+            let connected = host.is_connected();
+            let debounce = host.tab(tab_id).is_some_and(|t| {
+                ViewportFields::from_tab(t).should_debounce(visible, connected, width_pt, height_pt, sc)
+            });
             if debounce {
                 match defer_drawn_viewport(host_key, tab_id, rect, scale, z, Instant::now()) {
                     DeferOutcome::Armed => tx.wake_at_key(VIEWPORT_SETTLE_WAKE_KEY, tx.clock() + SETTLE_DELAY.as_secs_f64()),
@@ -450,7 +462,7 @@ impl BrowserHost {
         raw: [f32; 4],
         scale: f32,
         view_zoom: f32,
-    ) -> Option<(u64, f32, f32, f32, f32, f32, f32)> {
+    ) -> Option<UnsyncedDrawn> {
         let [x, y, w, h] = raw;
         if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5) {
             return None;
@@ -461,8 +473,13 @@ impl BrowserHost {
             return None;
         }
         let t = self.tab(tab_id)?;
-        (!tab_viewport_matches(self, t, ((x, y), z), width_pt, height_pt, sc))
-            .then_some((tab_id, x, y, width_pt, height_pt, sc, z))
+        let cur = ViewportFields::from_tab(t);
+        let connected = self.is_connected();
+        if viewport_fields_match(connected, cur, ((x, y), z), width_pt, height_pt, sc) {
+            return None;
+        }
+        let debounce = cur.should_debounce(true, connected, width_pt, height_pt, sc);
+        Some(UnsyncedDrawn { tab_id, x, y, width_pt, height_pt, sc, z, debounce })
     }
 
     pub(super) fn sync_tab_viewport(
@@ -511,17 +528,20 @@ impl BrowserHost {
                     continue;
                 }
                 let raw = effective_rect(entry);
-                let unsynced = self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom).is_some();
-                if !unsynced {
+                let Some(unsynced) = self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom) else {
                     if !matches!(entry.settle, DrawnSettle::Idle) {
                         needs_mut = true;
                         break;
                     }
                     continue;
+                };
+                if !unsynced.debounce {
+                    ready = true;
+                    continue;
                 }
-                let bits = raw.map(f32::to_bits);
+                let key = settle_key(raw, entry.scale, entry.view_zoom);
                 match entry.settle {
-                    DrawnSettle::Settling { bits: prev, due, .. } if prev == bits => {
+                    DrawnSettle::Settling { key: prev, due, .. } if prev == key => {
                         if now >= due {
                             ready = true;
                         } else {
@@ -558,13 +578,17 @@ impl BrowserHost {
                     continue;
                 }
                 let raw = effective_rect(entry);
-                if self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom).is_none() {
+                let Some(unsynced) = self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom) else {
                     entry.settle = DrawnSettle::Idle;
                     continue;
+                };
+                if !unsynced.debounce {
+                    ready = true;
+                    continue;
                 }
-                let bits = raw.map(f32::to_bits);
+                let key = settle_key(raw, entry.scale, entry.view_zoom);
                 match entry.settle {
-                    DrawnSettle::Settling { bits: prev, due, .. } if prev == bits => {
+                    DrawnSettle::Settling { key: prev, due, .. } if prev == key => {
                         if now >= due {
                             ready = true;
                         } else {
@@ -573,7 +597,7 @@ impl BrowserHost {
                     }
                     _ => {
                         let due = now + SETTLE_DELAY;
-                        entry.settle = DrawnSettle::Settling { rect: raw, bits, due };
+                        entry.settle = DrawnSettle::Settling { rect: raw, key, due };
                         earliest = Some(earliest.map_or(due, |e| e.min(due)));
                     }
                 }
@@ -615,18 +639,22 @@ impl BrowserHost {
                     continue;
                 }
                 let raw = effective_rect(entry);
-                let Some(rect) = self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom) else {
+                let Some(unsynced) = self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom) else {
                     entry.settle = DrawnSettle::Idle;
                     continue;
                 };
-                let bits = raw.map(f32::to_bits);
+                if !unsynced.debounce {
+                    out.push(unsynced);
+                    continue;
+                }
+                let key = settle_key(raw, entry.scale, entry.view_zoom);
                 match entry.settle {
-                    DrawnSettle::Settling { bits: prev, due, .. } if prev == bits && now >= due => {
-                        out.push(rect);
+                    DrawnSettle::Settling { key: prev, due, .. } if prev == key && now >= due => {
+                        out.push(unsynced);
                     }
-                    DrawnSettle::Settling { bits: prev, .. } if prev == bits => {}
+                    DrawnSettle::Settling { key: prev, .. } if prev == key => {}
                     _ => {
-                        entry.settle = DrawnSettle::Settling { rect: raw, bits, due: now + SETTLE_DELAY };
+                        entry.settle = DrawnSettle::Settling { rect: raw, key, due: now + SETTLE_DELAY };
                     }
                 }
             }
@@ -638,8 +666,8 @@ impl BrowserHost {
         if pending.is_empty() {
             return false;
         }
-        for (tab_id, x, y, width_pt, height_pt, sc, z) in pending {
-            self.sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
+        for u in pending {
+            self.sync_tab_viewport(u.tab_id, ((u.x, u.y), u.z), u.width_pt, u.height_pt, u.sc);
         }
         true
     }
