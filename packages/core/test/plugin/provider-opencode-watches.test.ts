@@ -1270,6 +1270,60 @@ describe("OpencodeWatches.shellTarget", () => {
     }),
   )
 
+  it.effect("uses GitHub's moved repository location for a push target, and skips ambiguous notices", () =>
+    Effect.sync(() => {
+      const movedHttps = [
+        "remote: This repository moved. Please use the new location:",
+        "remote:   https://github.com/new-owner/new-repo.git",
+        "To https://github.com/old-owner/old-repo.git",
+        "   1111111..2222222  main -> main",
+        "",
+      ].join("\n")
+      expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: movedHttps })).toEqual({
+        _tag: "GitHubBranch",
+        repo: "new-owner/new-repo",
+        branch: "main",
+      })
+
+      const movedSsh = [
+        "remote: This repository moved. Please use the new location:",
+        "remote:   git@github.com:new-owner/new-repo.git",
+        "To github.com:old-owner/old-repo.git",
+        " * [new branch]      feature -> feature",
+        "",
+      ].join("\n")
+      expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: movedSsh })).toEqual({
+        _tag: "GitHubBranch",
+        repo: "new-owner/new-repo",
+        branch: "feature",
+      })
+
+      // Without a transfer notice, the legacy To line still determines the repository.
+      expect(
+        OpencodeWatches.shellTarget("git push", {
+          exitCode: 0,
+          output: "To https://github.com/Acme/App.git\n   1111111..2222222  main -> main\n",
+        }),
+      ).toEqual({ _tag: "GitHubBranch", repo: "acme/app", branch: "main" })
+
+      // Conflicting transfer notices are ambiguous, so no watch target is inferred.
+      expect(
+        OpencodeWatches.shellTarget("git push", {
+          exitCode: 0,
+          output: [
+            "remote: This repository moved. Please use the new location:",
+            "remote:   https://github.com/new-owner/new-repo.git",
+            "remote: This repository moved. Please use the new location:",
+            "remote:   https://github.com/other-owner/other-repo.git",
+            "To https://github.com/old-owner/old-repo.git",
+            "   1111111..2222222  main -> main",
+            "",
+          ].join("\n"),
+        }),
+      ).toBeUndefined()
+    }),
+  )
+
   it.effect("reads the slug an artifact share printed, and skips a failed or unclear one", () =>
     Effect.sync(() => {
       const share = "opencode-console artifact share ./plan"
