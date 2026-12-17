@@ -69,6 +69,11 @@ named_enum! {
     } optional
 }
 
+/// A saved row action: Archive, since replaced by Hide, becomes Hide.
+fn saved_row_action(name: &str) -> Option<RowAction> {
+    if name == "archive" { Some(RowAction::HideUntilReply) } else { RowAction::parse(name) }
+}
+
 /// Normalizes row actions to canonical `ROW_ACTIONS` order, deduplicated (`settings/model.tsx:420`).
 pub fn normalize_row_actions(actions: &[RowAction]) -> Vec<RowAction> {
     RowAction::ALL.into_iter().filter(|a| actions.contains(a)).collect()
@@ -208,7 +213,7 @@ impl NavigationSettings {
         }
         let actions = v["rowActions"]
             .as_array()
-            .map(|a| normalize_row_actions(&a.iter().filter_map(|x| RowAction::parse(x.as_str()?)).collect::<Vec<_>>()))
+            .map(|a| normalize_row_actions(&a.iter().filter_map(|x| saved_row_action(x.as_str()?)).collect::<Vec<_>>()))
             .unwrap_or(d.row_actions);
         // Side tabs were Tabs at the side; they're now the Sidebar sorted by Manual.
         let side_tabs = v["mode"].as_str() == Some("tabs") && v["tabPosition"].as_str() == Some("side");
