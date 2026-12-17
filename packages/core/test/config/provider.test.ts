@@ -1334,16 +1334,17 @@ describe("ConfigProviderPlugin.Plugin", () => {
       const aliasProviderID = Provider.ID.make("google-gen")
       const listed = Model.ID.make("gemini-listed")
       const unlisted = Model.ID.make("gemini-unlisted")
+      // Use reasoning defaults `respell` would overwrite (`"auto"` / `true`) to verify it does not run.
       const sentinel = [
         {
           id: Model.VariantID.make("high"),
-          settings: { thinkingLevel: "high", thinkingSummaries: "auto", sentinel: true },
+          settings: { thinkingLevel: "high", thinkingSummaries: "none", sentinel: true },
         },
       ]
       const genSentinel = [
         {
           id: Model.VariantID.make("high"),
-          settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" }, sentinel: true },
+          settings: { thinkingConfig: { includeThoughts: false, thinkingLevel: "high" }, sentinel: true },
         },
       ]
       yield* providers.transform((editor) => {
@@ -1383,6 +1384,261 @@ describe("ConfigProviderPlugin.Plugin", () => {
       expect(required(yield* models.get(providerID, unlisted)).variants).toEqual(sentinel)
       expect(required(yield* models.get(aliasProviderID, unlisted)).variants).toEqual(genSentinel)
     }),
+  )
+
+  it.effect("respells pre-existing listed models absent from their canonical source", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const googleID = Provider.ID.make("google")
+      const gatewayID = Provider.ID.make("gateway-google")
+      const promotedID = Provider.ID.make("promoted-google")
+      const gatewayOnly = Model.ID.make("gemini-gateway-only")
+      const gatewayPinned = Model.ID.make("gemini-gateway-pinned")
+      const localOnly = Model.ID.make("gemini-local-only")
+      const interactions = (id: string) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingLevel: id, thinkingSummaries: "auto" },
+      })
+      const openai = [{ id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } }]
+      yield* providers.transform((editor) => {
+        editor.update(googleID, (provider) => {
+          provider.package = "@opencode/ai/providers/google/interactions"
+        })
+        editor.update(gatewayID, (provider) => {
+          provider.canonical = googleID
+          provider.package = "@opencode/ai/providers/google/interactions"
+        })
+        editor.models.update(gatewayID, gatewayOnly, (model) => {
+          model.variants = ["low", "high"].map(interactions)
+        })
+        editor.models.update(gatewayID, gatewayPinned, (model) => {
+          model.package = "@opencode/ai/providers/openai-compatible"
+          model.variants = structuredClone(openai)
+        })
+        editor.update(promotedID, (provider) => {
+          provider.package = "@opencode/ai/providers/google/interactions"
+        })
+        editor.models.update(promotedID, localOnly, (model) => {
+          model.variants = ["low", "high"].map(interactions)
+        })
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              [gatewayID]: {
+                package: "@opencode/ai/providers/google",
+                models: {
+                  [gatewayOnly]: { name: "Gateway Only" },
+                  [gatewayPinned]: { name: "Gateway Pinned" },
+                },
+              },
+              [promotedID]: {
+                canonical: "google",
+                package: "@opencode/ai/providers/google",
+                models: { [localOnly]: { name: "Local Only" } },
+              },
+            },
+          }),
+        }),
+      ])
+
+      const gemini = (id: string) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: id } },
+      })
+      expect(required(yield* models.get(gatewayID, gatewayOnly)).variants).toEqual(["low", "high"].map(gemini))
+      expect(required(yield* models.get(gatewayID, gatewayPinned)).variants).toEqual(openai)
+      expect(required(yield* models.get(promotedID, localOnly)).variants).toEqual(["low", "high"].map(gemini))
+    }),
+  )
+
+  it.effect("preserves unrelated custom settings, body fields, and headers when respelling variants", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const googleID = Provider.ID.make("google")
+      const openaiID = Provider.ID.make("openai")
+      const bedrockID = Provider.ID.make("bedrock")
+      const googleModel = Model.ID.make("gemini-custom-fields")
+      const openaiModel = Model.ID.make("responses-custom-fields")
+      const bedrockModel = Model.ID.make("bedrock-custom-fields")
+      yield* providers.transform((editor) => {
+        editor.update(googleID, (provider) => {
+          provider.package = "@opencode/ai/providers/google/interactions"
+        })
+        editor.models.update(googleID, googleModel, (model) => {
+          model.variants = [
+            {
+              id: Model.VariantID.make("high"),
+              settings: {
+                thinkingLevel: "high",
+                thinkingSummaries: "auto",
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                topP: 0.9,
+              },
+              body: { user: "u-1", top_p: 0.9, thinking: { type: "enabled" } },
+              headers: { "x-custom": "1" },
+            },
+          ]
+        })
+        editor.update(openaiID, (provider) => {
+          provider.package = "@opencode/ai/providers/openai"
+        })
+        editor.models.update(openaiID, openaiModel, (model) => {
+          model.variants = [
+            {
+              id: Model.VariantID.make("low"),
+              settings: {
+                reasoningEffort: "low",
+                reasoningSummary: "auto",
+                include: ["reasoning.encrypted_content"],
+              },
+            },
+            {
+              id: Model.VariantID.make("high"),
+              settings: {
+                reasoningEffort: "high",
+                reasoningSummary: "auto",
+                include: ["reasoning.encrypted_content", "custom.item"],
+                temperature: 0.4,
+              },
+            },
+          ]
+        })
+        editor.update(bedrockID, (provider) => {
+          provider.package = "@opencode/ai/providers/amazon-bedrock"
+        })
+        editor.models.update(bedrockID, bedrockModel, (model) => {
+          model.variants = [
+            {
+              id: Model.VariantID.make("high"),
+              body: {
+                additionalModelRequestFields: {
+                  output_config: { effort: "high", format: "json" },
+                  customFlag: true,
+                },
+              },
+            },
+          ]
+        })
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              [googleID]: { package: "@opencode/ai/providers/google" },
+              [openaiID]: { package: "@opencode/ai/providers/google" },
+              [bedrockID]: { package: "@opencode/ai/providers/google" },
+            },
+          }),
+        }),
+      ])
+
+      expect(required(yield* models.get(googleID, googleModel)).variants).toEqual([
+        {
+          id: Model.VariantID.make("high"),
+          settings: {
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            topP: 0.9,
+            thinkingConfig: { includeThoughts: true, thinkingLevel: "high" },
+          },
+          headers: { "x-custom": "1" },
+          body: { user: "u-1", top_p: 0.9 },
+        },
+      ])
+      expect(required(yield* models.get(openaiID, openaiModel)).variants).toEqual([
+        {
+          id: Model.VariantID.make("low"),
+          settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } },
+        },
+        {
+          id: Model.VariantID.make("high"),
+          settings: {
+            include: ["custom.item"],
+            temperature: 0.4,
+            thinkingConfig: { includeThoughts: true, thinkingLevel: "high" },
+          },
+        },
+      ])
+      expect(required(yield* models.get(bedrockID, bedrockModel)).variants).toEqual([
+        {
+          id: Model.VariantID.make("high"),
+          settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } },
+          body: {
+            additionalModelRequestFields: {
+              output_config: { format: "json" },
+              customFlag: true,
+            },
+          },
+        },
+      ])
+    }),
+  )
+
+  it.effect(
+    "respells custom model variants generated by an earlier config layer when a later layer changes package",
+    () =>
+      Effect.gen(function* () {
+        const models = yield* Model.Service
+        const providerID = Provider.ID.make("custom")
+        const reasoner = Model.ID.make("custom-reasoner")
+        const defaulted = Model.ID.make("custom-defaulted")
+        const disabled = Model.ID.make("custom-disabled")
+        yield* addPlugin([
+          new Document({
+            type: "document",
+            info: decode({
+              providers: {
+                [providerID]: {
+                  package: "@opencode/ai/providers/google/interactions",
+                  models: {
+                    [reasoner]: {
+                      capabilities: { reasoning: { supported: true, effort: ["low", "high", "xhigh"] } },
+                      variants: [{ id: "high", headers: { "x-layer": "one" } }],
+                    },
+                    [defaulted]: { name: "Defaulted" },
+                    [disabled]: { capabilities: { reasoning: { supported: false } } },
+                  },
+                },
+              },
+            }),
+          }),
+          new Document({
+            type: "document",
+            info: decode({
+              providers: {
+                [providerID]: {
+                  models: {
+                    [reasoner]: { package: "@opencode/ai/providers/google" },
+                    [defaulted]: { package: "@opencode/ai/providers/google" },
+                    [disabled]: { package: "@opencode/ai/providers/google" },
+                  },
+                },
+              },
+            }),
+          }),
+        ])
+
+        const gemini = (id: string) => ({
+          id: Model.VariantID.make(id),
+          settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: id } },
+        })
+        expect(required(yield* models.get(providerID, reasoner)).variants).toEqual([
+          gemini("low"),
+          { ...gemini("high"), headers: { "x-layer": "one" } },
+          gemini("xhigh"),
+        ])
+        expect(required(yield* models.get(providerID, defaulted)).variants).toEqual(
+          ["low", "medium", "high"].map(gemini),
+        )
+        expect(required(yield* models.get(providerID, disabled)).variants).toEqual([])
+      }),
   )
 
   it.effect("keeps a moved catalog model without reasoning variants free of variants", () =>
