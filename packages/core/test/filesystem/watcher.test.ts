@@ -21,7 +21,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { initRepo } from "../fixture/git"
 import { location } from "../fixture/location"
-import { tmpdir } from "../fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
 
@@ -142,6 +142,31 @@ describe("Watcher lifecycle", () => {
       expect(counts.ready).toBe(0)
     }).pipe(withNative({ subscribe: () => Effect.undefined }))
   })
+
+  it.live("reports nested directory changes outside ignored paths and globs", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const watcher = yield* Watcher.Service
+      const files = ["ignored/a.ts", "src/node_modules/b.ts", "src/nested/c.ts"].map((file) =>
+        path.join(tmp.path, file),
+      )
+      yield* Effect.promise(async () => {
+        for (const file of files) await fs.mkdir(path.dirname(file), { recursive: true })
+      })
+      const updates = yield* watcher.subscribe(
+        { path: tmp.path, type: "directory", ignore: ["ignored", ...FSUtil.ignoreGlobs] },
+        Effect.promise(async () => {
+          for (const file of files) await fs.writeFile(file, "changed")
+        }),
+      )
+      // Some backends also report the parent directories created during setup.
+      const first = yield* updates.pipe(
+        Stream.filter((update) => files.includes(update.path)),
+        Stream.runHead,
+      )
+      expect(first.valueOrUndefined?.path).toBe(files[2])
+    }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
+  )
 
   it.live("watches only named immediate entries, including missing directories", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(

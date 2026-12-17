@@ -5,6 +5,7 @@ import { createWrapper } from "@parcel/watcher/wrapper.js"
 import type ParcelWatcher from "@parcel/watcher"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Glob } from "@opencode/util/glob"
 import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, FiberSet, Layer, PubSub, RcMap, Stream } from "effect"
 import { lazy } from "../util/lazy.js"
@@ -23,12 +24,11 @@ const watcher = lazy((): typeof ParcelWatcher | undefined => {
 })
 
 function getBackend() {
-  if (process.platform === "win32") return "windows"
   if (process.platform === "darwin") return "fs-events"
   if (process.platform === "linux") return "inotify"
 }
 
-export const hasNativeBinding = () => !!watcher()
+export const hasNativeBinding = () => process.platform === "win32" || !!watcher()
 export type Update = ParcelWatcher.Event
 
 export type WatchInput =
@@ -56,7 +56,7 @@ export interface NativeInterface {
   ) => Effect.Effect<Subscription | undefined>
 }
 
-/** Uses fs.watch for immediate entries and Parcel for recursive directories. */
+/** Uses fs.watch for immediate entries and Windows directories, Parcel for other directories. */
 export class Native extends Context.Service<Native, NativeInterface>()("@opencode/Watcher/Native") {}
 
 export interface Interface {
@@ -206,12 +206,28 @@ export const nativeLayer = Layer.effect(
     const runFork = yield* FiberSet.makeRuntime()
     return Native.of({
       subscribe: (input) => {
-        if (input.type === "file" || input.type === "entries") {
+        // Parcel on Windows can free a subscription before its pending directory read completes.
+        if (input.type !== "directory" || process.platform === "win32") {
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
-          const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
+          const names =
+            input.type === "directory"
+              ? undefined
+              : new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
+          const ignored = input.ignore.map((entry) => {
+            const pattern = (path.isAbsolute(entry) ? path.relative(directory, entry) : entry).replaceAll("\\", "/")
+            const matches = Glob.matcher(pattern)
+            return (file: string) => file.startsWith(pattern + "/") || matches(file)
+          })
           return Effect.try({
             try: () =>
-              watch(directory, { recursive: false }, (_event, file) => {
+              watch(directory, { recursive: !names }, (_event, file) => {
+                if (!names) {
+                  const relative = file?.replaceAll("\\", "/") ?? ""
+                  if (ignored.some((matches) => matches(relative))) return
+                  // Directory consumers rescan on changes and only need the affected path.
+                  input.publish({ path: path.join(directory, relative), type: "update" })
+                  return
+                }
                 if (file && !names.has(file)) return
                 for (const name of file ? [file] : names) {
                   input.publish({ path: path.join(directory, name), type: "update" })
