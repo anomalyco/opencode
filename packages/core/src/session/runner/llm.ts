@@ -222,7 +222,6 @@ const layer = Layer.effect(
                   if (compact) {
                     const result = yield* inbox.compact(sessionID, pending.items, compactBeforeDelivery(sessionID))
                     if (!result) return undefined
-                    if (result.status === "failed") return yield* new StepFailedError({ error: result.error })
                     if (result.status === "completed") {
                       mediaLimits.clearSession(sessionID)
                       // Reload the checkpoint and selection before delivering any input.
@@ -312,11 +311,13 @@ const layer = Layer.effect(
           attachmentPaths: yield* context.attachmentPaths(history.messages),
         }
       })
-      return yield* compaction.compact({
+      const result = yield* compaction.compact({
         reason: "prompt",
         context: yield* preview(),
         preview: (writer) => preview(writer).pipe(Effect.mapError((error) => ({ error: toSessionError(error) }))),
       })
+      if (result.status === "failed") return yield* new StepFailedError({ error: result.error })
+      return result
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {

@@ -3093,6 +3093,23 @@ describe("SessionRunnerLLM", () => {
       expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
     })
 
+    scenario("returns a failed Send retry to the editable queue", function* (s) {
+      yield* switchModel(s)
+      yield* s.llm.push(rejected(), rejected())
+      const item = yield* s.session.prompt({ ...followup, resume: false })
+      yield* s.session.steerInbox({ sessionID, inboxID: item.id })
+      yield* s.session.wait(sessionID)
+      expect(yield* s.inbox).toMatchObject([
+        { id: item.id, delivery: "queue", payload: { experimental: { compact: true } } },
+      ])
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.session.steerInbox({ sessionID, inboxID: item.id })
+      yield* s.session.wait(sessionID)
+      expect(yield* s.inbox).toEqual([])
+      expect(s.requests).toHaveLength(4)
+      expect(userTexts(s.requests[3])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
     for (const outcome of ["failed", "interrupted"]) {
       scenario(`keeps the prompt pending when summarization is ${outcome}`, function* (s) {
         yield* switchModel(s)

@@ -284,7 +284,22 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
       )
       if (!started) return
       return yield* Effect.raceFirst(run, Deferred.await(cancel))
-    }).pipe(Effect.ensuring(Effect.sync(() => active.delete(sessionID))))
+    }).pipe(
+      // Send on a parked row promotes it to a steer. A failed or stopped retry
+      // must leave it editable again, without touching unrelated steers.
+      Effect.onError(() =>
+        serialized(
+          sessionID,
+          Effect.gen(function* () {
+            for (const row of yield* pending(db, sessionID)) {
+              if (ids.has(row.id) && row.delivery === "steer")
+                yield* bus.publish(SessionEvent.InboxDeliveryChanged, { sessionID, inboxID: row.id, delivery: "queue" })
+            }
+          }),
+        ),
+      ),
+      Effect.ensuring(Effect.sync(() => active.delete(sessionID))),
+    )
   })
 
   const cancel = Effect.fn("SessionInbox.cancel")((input: PendingRef) =>
