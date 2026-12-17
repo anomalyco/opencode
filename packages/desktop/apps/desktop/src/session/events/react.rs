@@ -134,9 +134,29 @@ impl App {
                 *self.kernel.slots.get_mut(&TAIL_CHANGE) = TailChange::Live { route, from };
             }
         }
+        // Only a live creation can open a tab. Replaying history must respect closed tabs.
+        let opened = ty == "session.created" && !id.is_empty() && self.open_created_tab(id, &e.data);
         let reacted = self.react_with(e, Some(tx));
         // An inbox event can admit the next waiting Requeue; this commit still owns the `Tx`.
-        reacted | promoted | crate::queue::flush_descents(self, tx)
+        reacted | promoted | opened | crate::queue::flush_descents(self, tx)
+    }
+
+    fn open_created_tab(&mut self, id: &str, data: &Value) -> bool {
+        // Subagents inherit metadata. Only independent sessions get their own tab.
+        let Some(from) = data["metadata"]["sessionOrigin"]["sessionID"].as_str() else { return false };
+        if !data["parentID"].is_null() || self.uses_drafts_section() {
+            return false;
+        }
+        let server = servers::runtime::active(self);
+        let root = crate::launch::saved::page_tab::root_of(self, from);
+        if !super::incoming::has_session_tab(self, server, root) {
+            return false;
+        }
+        self.open_background_root(
+            id.to_owned(),
+            data["title"].as_str().unwrap_or_default(),
+            data["location"]["directory"].as_str().unwrap_or_default(),
+        )
     }
 
     pub(super) fn showing_here(&self, sid: &str) -> bool {
