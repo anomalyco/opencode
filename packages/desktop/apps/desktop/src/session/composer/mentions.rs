@@ -35,8 +35,20 @@ pub(crate) fn estimated_bytes(
         .kernel
         .slots
         .try_untracked(&SESSION_REFS)
-        .map_or(0, refs::Lookups::estimated_bytes);
+        .map_or(0, |r| r.estimated_bytes(seen_bytes));
     mentions.saturating_add(refs)
+}
+
+/// Drops cached mentions and session-ref lookups belonging to `key` (or an equivalent peer)
+/// without bumping `Tracked` slots when nothing for `key` is stored.
+pub(crate) fn forget_server(app: &mut App, key: &opencode_kit::servers::ServerKey) {
+    let same = crate::servers::runtime::same_peer_key;
+    if app.kernel.slots.try_untracked(&MENTIONS).is_some_and(|m| m.has_server(key, same)) {
+        app.kernel.slots.get_mut(&MENTIONS).forget_server(key, same);
+    }
+    if app.kernel.slots.try_untracked(&SESSION_REFS).is_some_and(|r| r.has_server(key, same)) {
+        app.kernel.slots.get_mut(&SESSION_REFS).forget_server(key, same);
+    }
 }
 
 impl MentionsHost for App {
@@ -66,6 +78,10 @@ impl MentionsHost for App {
 
     fn server_key(&self) -> opencode_kit::servers::ServerKey {
         crate::servers::runtime::active(self).clone()
+    }
+
+    fn same_peer_key(&self, a: &opencode_kit::servers::ServerKey, b: &opencode_kit::servers::ServerKey) -> bool {
+        crate::servers::runtime::same_peer_key(a, b)
     }
 
     fn active_directory(&self) -> String {
@@ -103,7 +119,10 @@ impl MentionsHost for App {
     }
 
     fn is_session_tab_open(&self, id: &str) -> bool {
-        self.tabs.iter().any(|t| t.id == id)
+        let active = crate::servers::runtime::active(self);
+        self.tabs
+            .iter()
+            .any(|t| !t.is_draft() && t.id == id && crate::servers::runtime::same_peer_key(&t.server, active))
     }
 
     fn sessions_stamp(&self) -> SessionsStamp {

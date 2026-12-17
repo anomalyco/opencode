@@ -398,7 +398,7 @@ impl App {
             close_detached(self, &mut Tx::default());
         }
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
-        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);
+        crate::mentions::forget_server(self, key);
         let mcp = self.kernel.slots.get_mut(&crate::mcp::MCP);
         let dropped_mcp = mcp.forget_server(key);
         let resync_mcp = mcp.open.as_ref().filter(|o| o.server == *key).map(|o| o.dir.clone());
