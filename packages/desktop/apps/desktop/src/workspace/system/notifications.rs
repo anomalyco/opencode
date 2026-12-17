@@ -8,7 +8,7 @@
 #[allow(unused_imports)]
 pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
-    Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, actions, answered, claim_plugin_notice,
+    Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, WaitState, actions, answered, claim_plugin_notice,
     clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
     has_extension_notifications, host, notify_event, notify_resync_request, notify_resync_session, on_action, poll, post_extension, post_plugin_os, quitting,
     seen, seen_if_shown, take_extension_evicted,
@@ -51,16 +51,14 @@ pub(crate) fn shows(s: &App) -> bool {
     s.kernel.slots.get(&NOTIFIER).shows()
 }
 
-/// Drops pending actionable-toast wait state and queued clicks targeting `server`.
+/// Drops queued actionable clicks (and their wait state) targeting `server`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn forget_server(s: &mut App, server: &ServerKey) {
-    if s.kernel.slots.try_untracked(&NOTIFIER).is_some() {
-        opencode_feature_notifications::forget_server(s, server);
-    }
+pub(crate) fn forget_server(s: &App, server: &ServerKey) {
+    opencode_feature_notifications::forget_server(s, server);
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn forget_server(_: &mut App, _: &opencode_kit::servers::ServerKey) {}
+pub(crate) fn forget_server(_: &App, _: &opencode_kit::servers::ServerKey) {}
 
 #[cfg(target_arch = "wasm32")]
 pub fn answered(_: &mut App, _: &str) {}

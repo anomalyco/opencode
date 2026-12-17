@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, Once, Weak};
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
-pub use actions::{Ask, Choice, Outcome};
+pub use actions::{Ask, Choice, Outcome, WaitState};
 pub use events::{notify_event, notify_resync_request, notify_resync_session};
 pub use extensions::{
     EXT_CAP, clear_all_extensions, clear_extension, extension_notifications_allowed,
@@ -130,8 +130,6 @@ pub struct Notifier {
     /// Registered `(id, waker)` keeping this window's weak entry in [`WAKERS`] alive for the
     /// lifetime of the window and unregistered on [`Drop`].
     waker: Option<(u64, Waker)>,
-    /// Active wait states for actionable toast clicks whose request is not loaded yet.
-    pub(crate) action_waits: Vec<actions::ActionWait>,
 }
 
 impl Drop for Notifier {
@@ -143,8 +141,9 @@ impl Drop for Notifier {
     }
 }
 
-/// Clicks from any thread, for whichever window they're for ([`actions::take`]).
-pub(crate) static CLICKS: Mutex<Vec<rune_notify::Click>> = Mutex::new(Vec::new());
+/// Clicks from any thread, for whichever window they're for ([`actions::take`]), paired with
+/// their retry [`WaitState`] so orphaned clicks keep their deadline across windows.
+pub(crate) static CLICKS: Mutex<Vec<actions::QueuedClick>> = Mutex::new(Vec::new());
 /// Live window wakers as weak references, pruned on [`Notifier::drop`] and during wakeups so
 /// closed windows never retain strong wakers or accumulate entries.
 static WAKERS: Mutex<Vec<(u64, WeakWaker)>> = Mutex::new(Vec::new());
@@ -275,7 +274,7 @@ impl Notifier {
 
     /// A click on a notification, from any thread: it waits for its window's poll.
     fn click(click: rune_notify::Click) {
-        CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(click);
+        CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(actions::QueuedClick::new(click));
         wake_all();
     }
 
@@ -512,14 +511,15 @@ pub fn quitting(host: &mut dyn NotificationsHost) {
     });
 }
 
-/// Drops pending wait/retry state and queued actionable clicks targeting `server`.
-pub fn forget_server(host: &mut dyn NotificationsHost, server: &ServerKey) {
+/// Drops queued actionable clicks (and their wait state) targeting `server`.
+pub fn forget_server(host: &dyn NotificationsHost, server: &ServerKey) {
     actions::forget_server(host, server);
 }
 
-/// Answers an actionable toast click (`permission` decision or `question` reply) against `host`.
-pub fn on_action(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> actions::Outcome {
-    actions::act(host, click)
+/// Answers an actionable toast click (`permission` decision or `question` reply) against `host`,
+/// advancing `wait` across polls.
+pub fn on_action(host: &mut dyn NotificationsHost, click: &rune_notify::Click, wait: &mut WaitState) -> actions::Outcome {
+    actions::act(host, click, wait)
 }
 
 /// Opens clicked notifications' sessions and keeps the system notification sink synced with
@@ -528,7 +528,8 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
     sync_sink(host, false);
     let mut opened = false;
     let mut waiting = false;
-    for mut click in actions::take(host) {
+    for mut queued in actions::take_queued(host) {
+        let click = &queued.click;
         if click.get("kind") == Some("plugin") {
             let plugin_id = click.get("plugin_id").unwrap_or("").to_owned();
             let callback_id = click.get("callback_id").unwrap_or("").to_owned();
@@ -565,18 +566,19 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
             continue;
         }
         // A button answers where the app is, without bringing it forward.
-        match on_action(host, &mut click) {
+        match on_action(host, &queued.click, &mut queued.wait) {
             actions::Outcome::Answered => {
                 opened = true;
                 continue;
             }
             actions::Outcome::Wait => {
-                CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(click);
+                CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(queued);
                 waiting = true;
                 continue;
             }
             actions::Outcome::Open => {}
         }
+        let click = &queued.click;
         let (session, from) = (click.get("session").unwrap_or(""), click.get("server").unwrap_or(""));
         if session.is_empty() {
             continue;
@@ -594,8 +596,6 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
     }
     if waiting {
         tx.wake_after(actions::POLL_INTERVAL);
-    } else if let Some(delay) = actions::prune_expired(host) {
-        tx.wake_after(delay);
     }
     opened
 }

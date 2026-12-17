@@ -128,11 +128,30 @@ pub fn buttons(n: rune_notify::Notification, ask: &Ask) -> rune_notify::Notifica
     }
 }
 
-/// The clicks for this window: those it posted, and those whose window is gone.
-pub fn take(host: &dyn NotificationsHost) -> Vec<rune_notify::Click> {
+/// Click held in the process-wide click queue alongside its [`WaitState`], so any window
+/// claiming or re-queueing an orphaned click inherits its remaining deadline and retry pacing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QueuedClick {
+    pub(crate) click: rune_notify::Click,
+    pub(crate) wait: WaitState,
+}
+
+impl QueuedClick {
+    pub(crate) fn new(click: rune_notify::Click) -> Self {
+        Self { click, wait: WaitState::Idle }
+    }
+}
+
+/// The queued clicks for this window: those it posted, and those whose window is gone,
+/// carrying any in-flight [`WaitState`].
+pub(crate) fn take_queued(host: &dyn NotificationsHost) -> Vec<QueuedClick> {
     let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if all.is_empty() {
+        return Vec::new();
+    }
     let window_id = host.window_id();
-    let mine = |c: &rune_notify::Click| {
+    let mine = |q: &QueuedClick| {
+        let c = &q.click;
         let orphan = |w: &str| w.is_empty() || !host.window_exists(w);
         // An extension toast's click goes to the window that posted it, or else to one whose
         // engine runs extensions: a window without one would drop it.
@@ -147,6 +166,11 @@ pub fn take(host: &dyn NotificationsHost) -> Vec<rune_notify::Click> {
     let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(mine);
     *all = kept;
     taken
+}
+
+/// The clicks for this window: those it posted, and those whose window is gone.
+pub fn take(host: &dyn NotificationsHost) -> Vec<rune_notify::Click> {
+    take_queued(host).into_iter().map(|q| q.click).collect()
 }
 
 /// What a click on a toast comes to in this window.
@@ -164,18 +188,9 @@ pub enum Outcome {
 /// Maximum time an actionable toast click waits for its pending request to appear.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Minimum spacing between `read_requests_on` calls while waiting (limits parked-server swaps).
-const SWAP_INTERVAL: Duration = Duration::from_millis(250);
+const RETRY_INTERVAL: Duration = Duration::from_millis(250);
 /// Wake interval used while an actionable toast click is waiting for its request.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Active wait entry owned by [`crate::Notifier`] while a click is in [`WaitState::Waiting`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ActionWait {
-    server: ServerKey,
-    request: String,
-    deadline: Instant,
-    next_swap_at: Instant,
-}
 
 /// Snapshot of the target request's availability used to advance [`WaitState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,12 +204,13 @@ enum TargetStatus {
 }
 
 /// Explicit lifecycle of an actionable toast click waiting for its pending request to load.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WaitState {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaitState {
     /// No wait has started yet.
+    #[default]
     Idle,
-    /// Waiting until `deadline`, pacing `read_requests_on` calls to `next_swap_at`.
-    Waiting { deadline: Instant, next_swap_at: Instant },
+    /// Waiting until `deadline`, pacing `read_requests_on` calls to `next_retry_at`.
+    Waiting { deadline: Instant, next_retry_at: Instant },
     /// Wait finished (ready to answer, unavailable, or deadline reached).
     Done,
 }
@@ -226,23 +242,28 @@ fn step_wait(state: &mut WaitState, WaitEvent::Check { now, status }: WaitEvent)
         }
         (WaitState::Idle, TargetStatus::Missing) => {
             let deadline = now.checked_add(WAIT_TIMEOUT).unwrap_or(now);
-            let next_swap_at = now.checked_add(SWAP_INTERVAL).unwrap_or(deadline).min(deadline);
-            *state = WaitState::Waiting { deadline, next_swap_at };
+            let next_retry_at = now.checked_add(RETRY_INTERVAL).unwrap_or(deadline).min(deadline);
+            *state = WaitState::Waiting { deadline, next_retry_at };
             WaitEffect::ReadAndWait
         }
-        (WaitState::Waiting { deadline, next_swap_at }, TargetStatus::Missing) => {
+        (WaitState::Waiting { deadline, next_retry_at }, TargetStatus::Missing) => {
             if now >= deadline {
                 *state = WaitState::Done;
                 WaitEffect::Open
-            } else if now >= next_swap_at {
-                let next_swap_at = now.checked_add(SWAP_INTERVAL).unwrap_or(deadline).min(deadline);
-                *state = WaitState::Waiting { deadline, next_swap_at };
+            } else if now >= next_retry_at {
+                let next_retry_at = now.checked_add(RETRY_INTERVAL).unwrap_or(deadline).min(deadline);
+                *state = WaitState::Waiting { deadline, next_retry_at };
                 WaitEffect::ReadAndWait
             } else {
                 WaitEffect::Wait
             }
         }
     }
+}
+
+fn has_queued_clicks() -> bool {
+    let all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    !all.is_empty()
 }
 
 fn is_actionable_for_server(click: &rune_notify::Click, own_base: Option<&str>, server: &ServerKey) -> bool {
@@ -252,51 +273,33 @@ fn is_actionable_for_server(click: &rune_notify::Click, own_base: Option<&str>, 
         && crate::click_server(own_base, click.get("server").unwrap_or("")) == *server
 }
 
-/// Drops waiting retry state and queued actionable clicks targeting `server`.
-pub(crate) fn forget_server(host: &mut dyn NotificationsHost, server: &ServerKey) {
-    if host.notifier().action_waits.iter().any(|w| w.server == *server) {
-        host.notifier_mut().action_waits.retain(|w| w.server != *server);
-    }
-    let own_base = host.own_server_base();
-    let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
-    all.retain(|c| !is_actionable_for_server(c, own_base.as_deref(), server));
-}
-
-/// Drops any active wait entry (and its queued actionable clicks) once `request` on `server`
-/// has been answered or settled.
-pub(crate) fn forget_request(host: &mut dyn NotificationsHost, server: &ServerKey, request: &str) {
-    if request.is_empty()
-        || !host.notifier().action_waits.iter().any(|w| w.server == *server && w.request == request)
-    {
+/// Drops queued actionable clicks (and their wait state) targeting `server`.
+pub(crate) fn forget_server(host: &dyn NotificationsHost, server: &ServerKey) {
+    if !has_queued_clicks() {
         return;
     }
-    host.notifier_mut().action_waits.retain(|w| !(w.server == *server && w.request == request));
     let own_base = host.own_server_base();
     let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
-    all.retain(|c| !(c.get("request") == Some(request) && is_actionable_for_server(c, own_base.as_deref(), server)));
+    all.retain(|q| !is_actionable_for_server(&q.click, own_base.as_deref(), server));
 }
 
-/// Removes expired wait entries (e.g. an orphan click claimed by another window) and returns
-/// the delay until the earliest still-active deadline, if any.
-pub(crate) fn prune_expired(host: &mut dyn NotificationsHost) -> Option<Duration> {
-    if host.notifier().action_waits.is_empty() {
-        return None;
+/// Drops queued actionable clicks (and their wait state) once `request` on `server`
+/// has been answered or settled.
+pub(crate) fn forget_request(host: &dyn NotificationsHost, server: &ServerKey, request: &str) {
+    if request.is_empty() || !has_queued_clicks() {
+        return;
     }
-    let now = Instant::now();
-    if host.notifier().action_waits.iter().any(|w| now >= w.deadline) {
-        host.notifier_mut().action_waits.retain(|w| now < w.deadline);
-    }
-    host.notifier()
-        .action_waits
-        .iter()
-        .map(|w| w.deadline)
-        .min()
-        .map(|deadline| deadline.saturating_duration_since(now).max(Duration::from_millis(1)))
+    let own_base = host.own_server_base();
+    let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|q| {
+        !(q.click.get("request") == Some(request) && is_actionable_for_server(&q.click, own_base.as_deref(), server))
+    });
 }
 
-/// Answers `click`'s button, when it's one this window can answer.
-pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> Outcome {
+/// Answers `click`'s button, when it's one this window can answer, advancing `wait` across polls.
+pub fn act(host: &mut dyn NotificationsHost, click: &rune_notify::Click, wait: &mut WaitState) -> Outcome {
     let (Some(action), Some(request)) = (click.action(), click.get("request")) else {
+        *wait = WaitState::Done;
         return Outcome::Open;
     };
     let own_base = host.own_server_base();
@@ -311,37 +314,7 @@ pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> 
     } else {
         TargetStatus::Unavailable
     };
-    let (existing, prev) = host
-        .notifier()
-        .action_waits
-        .iter()
-        .enumerate()
-        .find(|(_, w)| w.server == server && w.request == request)
-        .map_or((None, WaitState::Idle), |(i, w)| {
-            (Some(i), WaitState::Waiting { deadline: w.deadline, next_swap_at: w.next_swap_at })
-        });
-    let mut next = prev;
-    let effect = step_wait(&mut next, WaitEvent::Check { now: Instant::now(), status });
-    match (existing, next) {
-        (Some(i), WaitState::Done) => {
-            host.notifier_mut().action_waits.swap_remove(i);
-        }
-        (Some(i), WaitState::Waiting { deadline, next_swap_at }) if next != prev => {
-            let w = &mut host.notifier_mut().action_waits[i];
-            w.deadline = deadline;
-            w.next_swap_at = next_swap_at;
-        }
-        (None, WaitState::Waiting { deadline, next_swap_at }) => {
-            host.notifier_mut().action_waits.push(ActionWait {
-                server: server.clone(),
-                request: request.to_owned(),
-                deadline,
-                next_swap_at,
-            });
-        }
-        _ => {}
-    }
-    match effect {
+    match step_wait(wait, WaitEvent::Check { now: Instant::now(), status }) {
         WaitEffect::Answer => {}
         WaitEffect::ReadAndWait => {
             host.read_requests_on(&server, session);
