@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Typsnittet för kod och terminalen. Det bygger på Iosevka.",
   "settings.appearance.theme.clear": "Rensa filter",
   "settings.appearance.theme.search": "Sök teman",
-  "settings.experimental.row.modelPresets.description": "Byt modell, ansträngningsnivå och hastighet i en favoritmeny där alternativen grupperas efter vem du betalar",
-  "settings.experimental.row.modelPresets.title": "Modellfavoriter",
   "settings.experimental.row.modelRoles.description": "Tilldela specifika modeller till underagenter och bakgrundsuppgifter på sidan Roller",
   "settings.experimental.row.modelRoles.title": "Modellroller",
   "settings.experimental.row.newCodeModeTimeline.description": "Visa skript i kodläget som vanliga rader när Ny tidslinje är aktiverat",

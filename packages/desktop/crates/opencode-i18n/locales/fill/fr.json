@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "La police de code et de terminal, basée sur Iosevka.",
   "settings.appearance.theme.clear": "Effacer le filtre",
   "settings.appearance.theme.search": "Rechercher des thèmes",
-  "settings.experimental.row.modelPresets.description": "Changez de modèle, d’effort et de vitesse depuis un menu unique de favoris, regroupés selon le fournisseur auquel vous payez",
-  "settings.experimental.row.modelPresets.title": "Modèles favoris",
   "settings.experimental.row.modelRoles.description": "Attribuez des modèles spécifiques aux sous-agents et aux tâches en arrière-plan depuis une page dédiée aux rôles",
   "settings.experimental.row.modelRoles.title": "Rôles des modèles",
   "settings.experimental.row.newCodeModeTimeline.description": "Présente les scripts du mode Code sous forme de lignes natives dans la chronologie lorsque la nouvelle chronologie est activée",

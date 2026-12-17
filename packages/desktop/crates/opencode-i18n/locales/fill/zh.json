@@ -849,8 +849,6 @@
   "settings.about.notices.openMono": "代码和终端字体，基于 Iosevka 构建。",
   "settings.appearance.theme.clear": "清除筛选",
   "settings.appearance.theme.search": "搜索主题",
-  "settings.experimental.row.modelPresets.description": "在同一个收藏菜单中切换模型、推理强度和速度，按付费方分组",
-  "settings.experimental.row.modelPresets.title": "模型收藏",
   "settings.experimental.row.modelRoles.description": "在专属的角色页面中为子智能体和后台任务指定模型",
   "settings.experimental.row.modelRoles.title": "模型角色",
   "settings.experimental.row.newCodeModeTimeline.description": "启用“新版时间线”时，将 Code Mode 脚本展平为原生时间线行",

@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "فونت کد و ترمینال. بر پایه Iosevka ساخته شده است.",
   "settings.appearance.theme.clear": "پاک کردن فیلتر",
   "settings.appearance.theme.search": "جستجوی تم‌ها",
-  "settings.experimental.row.modelPresets.description": "تغییر مدل، میزان تلاش و سرعت از یک منوی برگزیده‌ها، گروه‌بندی‌شده بر اساس جایی که به آن پرداخت می‌کنید",
-  "settings.experimental.row.modelPresets.title": "مدل‌های برگزیده",
   "settings.experimental.row.modelRoles.description": "اختصاص مدل‌های مشخص به زیرعامل‌ها و وظایف پس‌زمینه در صفحه اختصاصی نقش‌ها",
   "settings.experimental.row.modelRoles.title": "نقش‌های مدل",
   "settings.experimental.row.newCodeModeTimeline.description": "نمایش مسطح اسکریپت‌های Code Mode در قالب ردیف‌های بومی خط زمانی، هنگام فعال بودن خط زمانی جدید",

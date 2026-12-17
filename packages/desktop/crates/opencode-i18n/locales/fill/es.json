@@ -909,8 +909,6 @@
   "settings.about.notices.openMono": "La fuente de código y terminal. Está basada en Iosevka.",
   "settings.appearance.theme.clear": "Borrar filtro",
   "settings.appearance.theme.search": "Buscar temas",
-  "settings.experimental.row.modelPresets.description": "Cambia el modelo, el nivel de esfuerzo y la velocidad desde un único menú de favoritos, agrupados según a quién pagas",
-  "settings.experimental.row.modelPresets.title": "Modelos favoritos",
   "settings.experimental.row.modelRoles.description": "Asigna modelos específicos a subagentes y tareas en segundo plano desde una página dedicada a los roles",
   "settings.experimental.row.modelRoles.title": "Roles de modelo",
   "settings.experimental.row.newCodeModeTimeline.description": "Muestra los scripts del Modo Código como filas nativas de la cronología cuando está activada la nueva cronología",

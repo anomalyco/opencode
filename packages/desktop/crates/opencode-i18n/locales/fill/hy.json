@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Կոդի և տերմինալի տառատեսակը։ Հիմնված է Iosevka-ի վրա։",
   "settings.appearance.theme.clear": "Մաքրել զտիչը",
   "settings.appearance.theme.search": "Որոնել թեմաներ",
-  "settings.experimental.row.modelPresets.description": "Փոխեք մոդելը, ջանքերը և արագությունը ընտրյալների մեկ ընտրացանկից՝ խմբավորված ըստ վճարման մատակարարի",
-  "settings.experimental.row.modelPresets.title": "Ընտրյալ մոդելներ",
   "settings.experimental.row.modelRoles.description": "Նշանակեք կոնկրետ մոդելներ ենթագործակալներին և ֆոնային առաջադրանքներին «Դերեր» հատուկ էջում",
   "settings.experimental.row.modelRoles.title": "Մոդելների դերեր",
   "settings.experimental.row.newCodeModeTimeline.description": "Հարթեցնել Code Mode սկրիպտները ժամանակագծի բնիկ տողերի մեջ, երբ միացված է «Նոր ժամանակագիծ»-ը",

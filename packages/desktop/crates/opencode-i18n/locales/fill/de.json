@@ -1521,8 +1521,6 @@
   "settings.appearance.theme.search": "Themes durchsuchen",
   "settings.experimental.row.foldUserMessages.description": "Ihre Nachrichten ab 12 Zeilen hinter einer Schaltfläche „Mehr lesen“ einklappen",
   "settings.experimental.row.foldUserMessages.title": "Lange Nachrichten einklappen",
-  "settings.experimental.row.modelPresets.description": "Wechsle Modell, Aufwand und Geschwindigkeit über ein Menü mit Favoriten, gruppiert nach Anbieter.",
-  "settings.experimental.row.modelPresets.title": "Modellfavoriten",
   "settings.experimental.row.modelRoles.description": "Weise Subagenten und Hintergrundaufgaben auf einer eigenen Seite bestimmte Modelle zu.",
   "settings.experimental.row.modelRoles.title": "Modellrollen",
   "settings.experimental.row.newCodeModeTimeline.description": "Code-Mode-Skripte als native Zeilen in der Zeitleiste darstellen, wenn die neue Zeitleiste aktiviert ist.",

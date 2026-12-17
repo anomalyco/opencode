@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Phông chữ cho mã nguồn và terminal. Được xây dựng dựa trên Iosevka.",
   "settings.appearance.theme.clear": "Xóa bộ lọc",
   "settings.appearance.theme.search": "Tìm giao diện",
-  "settings.experimental.row.modelPresets.description": "Chuyển đổi mô hình, mức suy luận và tốc độ từ một menu yêu thích, được nhóm theo nhà cung cấp bạn thanh toán",
-  "settings.experimental.row.modelPresets.title": "Mô hình yêu thích",
   "settings.experimental.row.modelRoles.description": "Gán mô hình cụ thể cho tác nhân phụ và tác vụ nền trên trang Vai trò riêng",
   "settings.experimental.row.modelRoles.title": "Vai trò mô hình",
   "settings.experimental.row.newCodeModeTimeline.description": "Làm phẳng tập lệnh Code Mode thành các hàng dòng thời gian gốc khi bật Dòng thời gian mới",

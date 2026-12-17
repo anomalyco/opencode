@@ -1512,8 +1512,6 @@
   "settings.appearance.theme.search": "搜尋佈景主題",
   "settings.experimental.row.foldUserMessages.description": "將超過 12 行的你的訊息摺疊到「閱讀更多」按鈕後",
   "settings.experimental.row.foldUserMessages.title": "摺疊長訊息",
-  "settings.experimental.row.modelPresets.description": "從單一「我的最愛」選單切換模型、思考強度與速度，並依付款對象分組",
-  "settings.experimental.row.modelPresets.title": "模型我的最愛",
   "settings.experimental.row.modelRoles.description": "在專屬的「角色」頁面中，為子代理程式和背景工作指派特定模型",
   "settings.experimental.row.modelRoles.title": "模型角色",
   "settings.experimental.row.newCodeModeTimeline.description": "啟用「新時間軸」時，將 Code Mode 腳本展平為原生時間軸列",

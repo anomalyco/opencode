@@ -197,9 +197,9 @@ pub struct PickersState {
     /// pointer lights in them.
     pub hover: hover::Hover,
     pub prefs: ModelPrefs,
-    /// Saved presets for the experimental model preset menu (`model.presets`).
+    /// Saved presets for the model preset menu (`model.presets`).
     pub presets_store: ModelPresetsStore,
-    /// Open state of the experimental model preset menu.
+    /// Open state of the model preset menu.
     pub preset_menu: presets::state::PresetMenuState,
     /// Manage models, while it's open.
     pub manage: Option<manage::Manage>,

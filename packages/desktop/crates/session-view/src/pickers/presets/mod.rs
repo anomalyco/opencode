@@ -1,4 +1,4 @@
-//! Experimental model preset menu with speeds and offers (`packages/app/src/providers/models/presets.ts`,
+//! Model preset menu with speeds and offers (`packages/app/src/providers/models/presets.ts`,
 //! `speed.ts`, `preset-store.ts`, `preset-menu.tsx`, `opencode#69456`).
 
 pub mod actions;

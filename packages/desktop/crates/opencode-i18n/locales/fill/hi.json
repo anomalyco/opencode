@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "कोड और टर्मिनल फ़ॉन्ट। यह Iosevka पर आधारित है।",
   "settings.appearance.theme.clear": "फ़िल्टर साफ़ करें",
   "settings.appearance.theme.search": "थीम खोजें",
-  "settings.experimental.row.modelPresets.description": "भुगतान प्रदाता के अनुसार समूहित पसंदीदा मेनू से मॉडल, प्रयास और गति बदलें",
-  "settings.experimental.row.modelPresets.title": "पसंदीदा मॉडल",
   "settings.experimental.row.modelRoles.description": "समर्पित भूमिकाएँ पृष्ठ पर सब-एजेंट और बैकग्राउंड कार्यों के लिए विशिष्ट मॉडल असाइन करें",
   "settings.experimental.row.modelRoles.title": "मॉडल भूमिकाएँ",
   "settings.experimental.row.newCodeModeTimeline.description": "नई टाइमलाइन सक्षम होने पर कोड मोड स्क्रिप्ट को नेटिव टाइमलाइन पंक्तियों में दिखाएँ",

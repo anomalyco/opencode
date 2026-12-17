@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "کوڈ اور ٹرمینل کا فونٹ۔ یہ Iosevka پر مبنی ہے۔",
   "settings.appearance.theme.clear": "فلٹر صاف کریں",
   "settings.appearance.theme.search": "تھیمز تلاش کریں",
-  "settings.experimental.row.modelPresets.description": "پسندیدہ کے ایک ہی مینو سے ماڈل، کوشش اور رفتار تبدیل کریں، جنہیں اس لحاظ سے گروپ کیا گیا ہے کہ آپ کسے ادائیگی کرتے ہیں",
-  "settings.experimental.row.modelPresets.title": "پسندیدہ ماڈلز",
   "settings.experimental.row.modelRoles.description": "کرداروں کے مختص صفحے پر ذیلی ایجنٹس اور پس منظر کے کاموں کو مخصوص ماڈلز تفویض کریں",
   "settings.experimental.row.modelRoles.title": "ماڈل کے کردار",
   "settings.experimental.row.newCodeModeTimeline.description": "نئی ٹائم لائن فعال ہونے پر Code Mode اسکرپٹس کو ٹائم لائن کی اصل قطاروں میں ہموار کریں",

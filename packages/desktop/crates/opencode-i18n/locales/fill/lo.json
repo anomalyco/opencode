@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "ຟອນໂຄ້ດ ແລະ ເທີມິນອນ. ສ້າງຂຶ້ນໂດຍອີງໃສ່ Iosevka.",
   "settings.appearance.theme.clear": "ລ້າງຕົວກອງ",
   "settings.appearance.theme.search": "ຄົ້ນຫາທີມ",
-  "settings.experimental.row.modelPresets.description": "ປ່ຽນຕົວແບບ, ລະດັບຄວາມພະຍາຍາມ ແລະ ຄວາມໄວຈາກເມນູລາຍການທີ່ມັກດຽວ, ຈັດກຸ່ມຕາມຜູ້ທີ່ທ່ານຊຳລະເງິນ",
-  "settings.experimental.row.modelPresets.title": "ຕົວແບບທີ່ມັກ",
   "settings.experimental.row.modelRoles.description": "ກຳນົດຕົວແບບສະເພາະໃຫ້ກັບຕົວແທນຍ່ອຍ ແລະ ວຽກພື້ນຫຼັງໃນໜ້າບົດບາດສະເພາະ",
   "settings.experimental.row.modelRoles.title": "ບົດບາດຕົວແບບ",
   "settings.experimental.row.newCodeModeTimeline.description": "ລວມສະຄຣິບ Code Mode ໃຫ້ເປັນແຖວໄທມ໌ໄລນ໌ແບບເນທີຟເມື່ອເປີດໃຊ້ໄທມ໌ໄລນ໌ໃໝ່",

@@ -110,7 +110,6 @@ fn preset(provider: &str, id: &str, variant: &str) -> Preset {
 
 fn seed(s: &mut App) {
     s.finish_stream();
-    s.settings.model_presets = Some(true);
     let (models, providers) = catalog();
     let pk = &mut s.composer_ext.pickers;
     pk.load_live(&models, &json!([{ "id": "build" }]));

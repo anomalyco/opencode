@@ -1,4 +1,4 @@
-//! UI for the experimental model preset control and popover menu
+//! UI for the model preset control and popover menu
 //! (`packages/app/src/providers/models/preset-menu.tsx` and `preset-menu.css`, `opencode#69456`).
 
 mod rows;
@@ -94,7 +94,7 @@ fn trigger_account(model: &Model) -> Option<&'static str> {
     (model.provider() == "claude-agent").then_some("Claude Agent")
 }
 
-/// Composer trigger for the experimental model preset menu (`ModelPresetControl`).
+/// Composer trigger for the model preset menu (`ModelPresetControl`).
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let open = s.pickers().open() == Some(Kind::Model);
     let sel = s.selection().model;

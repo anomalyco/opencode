@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Fontul pentru cod și terminal. Este construit pe baza Iosevka.",
   "settings.appearance.theme.clear": "Șterge filtrul",
   "settings.appearance.theme.search": "Caută teme",
-  "settings.experimental.row.modelPresets.description": "Schimbă modelul, efortul și viteza dintr-un singur meniu de favorite, grupate în funcție de cui plătești",
-  "settings.experimental.row.modelPresets.title": "Modele favorite",
   "settings.experimental.row.modelRoles.description": "Atribuie modele specifice subagenților și sarcinilor de fundal pe o pagină Roluri dedicată",
   "settings.experimental.row.modelRoles.title": "Roluri pentru modele",
   "settings.experimental.row.newCodeModeTimeline.description": "Aplatizează scripturile din Modul Cod în rânduri native de cronologie când Cronologie nouă este activată",

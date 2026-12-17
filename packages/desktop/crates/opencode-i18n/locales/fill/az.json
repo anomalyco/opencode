@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Kod və terminal şrifti. Iosevka əsasında qurulub.",
   "settings.appearance.theme.clear": "Filtri təmizlə",
   "settings.appearance.theme.search": "Mövzuları axtar",
-  "settings.experimental.row.modelPresets.description": "Ödəniş etdiyiniz tərəfə görə qruplaşdırılmış sevimlilər menyusundan modeli, səy səviyyəsini və sürəti dəyişin",
-  "settings.experimental.row.modelPresets.title": "Sevimli modellər",
   "settings.experimental.row.modelRoles.description": "Xüsusi Rollar səhifəsində alt-agentlərə və arxa plan tapşırıqlarına konkret modellər təyin edin",
   "settings.experimental.row.modelRoles.title": "Model rolları",
   "settings.experimental.row.newCodeModeTimeline.description": "Yeni zaman xətti aktiv olduqda Code Mode skriptlərini doğma zaman xətti sətirləri kimi göstərin",
