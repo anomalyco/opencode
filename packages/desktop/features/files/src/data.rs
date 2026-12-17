@@ -381,6 +381,8 @@ pub enum FilePayload {
     PdfTooLarge(usize),
     /// The path named a directory rather than a file (discovered after a 404 from `/api/fs/read/`).
     Directory,
+    /// An STL mesh's bounded bytes (`stl::is_stl`).
+    Stl(Vec<u8>),
     Missing,
     /// The read failed for another reason (the server away, a sign-in page answering): the raw
     /// error, which the panel says in words and which a reopen reads again. Desktop's
@@ -469,6 +471,8 @@ const MAX_REMOTE_IMAGE_BYTES: u64 = 64 << 20;
 fn file_read_limit(path: &str) -> Option<u64> {
     if super::pdf::is_pdf(path) {
         Some(super::pdf::MAX_PDF_BYTES as u64)
+    } else if super::stl::is_stl(path) {
+        Some(super::stl::MAX_STL_BYTES as u64)
     } else if super::image::is_image(path) {
         Some(MAX_REMOTE_IMAGE_BYTES)
     } else {
@@ -488,6 +492,12 @@ fn read_payload(path: &str, read: Result<Vec<u8>, opencode_kit::wire_error::Wire
         }) if super::pdf::is_pdf(path) => {
             FilePayload::PdfTooLarge(usize::try_from(length.unwrap_or(limit)).unwrap_or(usize::MAX))
         }
+        Err(opencode_kit::wire_error::WireError {
+            kind: opencode_kit::wire_error::WireKind::TooLarge { limit, length },
+            ..
+        }) if super::stl::is_stl(path) => FilePayload::Binary(
+            usize::try_from(length.unwrap_or(limit)).unwrap_or(usize::MAX),
+        ),
         Err(e) => FilePayload::Failed(e),
     }
 }
@@ -552,6 +562,13 @@ fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
             FilePayload::PdfTooLarge(bytes.len())
         } else {
             FilePayload::Pdf(bytes)
+        };
+    }
+    if super::stl::is_stl(path) {
+        return if bytes.len() > super::stl::MAX_STL_BYTES {
+            FilePayload::Binary(bytes.len())
+        } else {
+            FilePayload::Stl(bytes)
         };
     }
     if bytes.contains(&0) {

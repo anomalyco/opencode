@@ -393,6 +393,19 @@ impl SessionFiles {
         self.evicted_images.remove(path);
     }
 
+    /// Swaps in a re-rendered preview frame (an STL's rotated view) for `path`, keeping its zoom
+    /// and dropping the frame's old pixels off the UI thread.
+    pub(crate) fn swap_shown_image(&mut self, path: &str, image: rune::Image, bytes: u64, seq: u64) {
+        let mut next = FileImage::from_handle(image, bytes, false, seq);
+        if let Some(old) = self.images.remove(path) {
+            let zoom = old.zoom;
+            let dropped = old.decode.into_images();
+            opencode_code_view::drop_off_ui(dropped);
+            next.zoom = zoom;
+        }
+        self.images.insert(path.to_owned(), next);
+    }
+
     /// Evicts decoded pixel buffers for `path` off the UI thread, keeping zero-pixel metadata.
     pub(crate) fn evict_image(&mut self, path: &str) -> bool {
         if self.images.get(path).is_none_or(FileImage::has_error) {

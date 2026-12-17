@@ -169,6 +169,9 @@ pub(super) fn media_meta(s: &dyn FilesHost, ws: &SessionFiles, path: &str) -> Op
     if s.files().stage_size.get()[0] <= META_MIN_W {
         return None;
     }
+    if let Some(view) = ws.stl_views.get(path) {
+        return Some(view.meta());
+    }
     let picture = image::showing(ws, path);
     let evicted_picture = picture
         .is_none()
@@ -227,6 +230,7 @@ pub(super) struct CodeAreaHooks<'a> {
     pub(super) table: &'a dyn Fn(&Arc<delimited::Table>, u64, u64, &label_find::TableFind) -> El,
     pub(super) diagram: &'a dyn Fn(&Rc<mermaid::Diagram>, &label_find::DiagramFind) -> El,
     pub(super) image_stage: &'a dyn Fn(&image::FileImage) -> El,
+    pub(super) stl_stage: &'a dyn Fn() -> El,
     pub(super) video_stage: &'a dyn Fn(&video::FileVideo) -> El,
     pub(super) pdf_fallback: &'a dyn Fn(usize) -> El,
     pub(super) markdown: &'a dyn Fn(&CodeDocState) -> El,
@@ -357,6 +361,9 @@ pub(super) fn code_area_inner(
             &label_find::DiagramFind::Closed
         };
         return out.child(over((hooks.diagram)(&drawing, find), bar));
+    }
+    if picture.is_some() && ws.stl_views.contains_key(path) {
+        return out.child((hooks.stl_stage)());
     }
     if let Some(img) = picture {
         return out.child((hooks.image_stage)(img));

@@ -15,7 +15,7 @@ use crate::{
 mod images;
 mod land;
 
-use images::{evict_background_images, restore_evicted_image, touch_or_restore_image};
+use images::{evict_background_images, poll_stl_renders, restore_evicted_image, touch_or_restore_image};
 use land::land_read;
 
 /// Landing a positive path check changes a visible reply's plain code to a link, and a media
@@ -91,12 +91,20 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     while let Some(landed) = host.files().reads.take() {
-        let was_img = matches!(landed.body, content::Body::Image { .. } | content::Body::Svg { image: Some(_), .. });
+        let was_img = matches!(
+            landed.body,
+            content::Body::Image { .. }
+                | content::Body::Svg { image: Some(_), .. }
+                | content::Body::Stl { image: Some(_), .. }
+        );
         if land_read(host, landed, tx) {
             changed = true;
             should_trim_images |= was_img;
             should_trim_caches = true;
         }
+    }
+    if host.files().stl_renders.has_active() {
+        changed |= poll_stl_renders(host);
     }
     if !host.files().find_fetches.is_empty() {
         changed |= crate::data::poll_file_searches(host);

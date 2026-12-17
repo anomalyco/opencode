@@ -109,6 +109,9 @@ pub(crate) enum Body {
     Pdf { len: usize, data: Option<Arc<[u8]>> },
     /// The requested path resolved to a directory rather than a file.
     Directory,
+    /// An STL mesh parsed and rendered off the UI thread: its byte length, the parsed mesh, and
+    /// the opening-angle frame already queued in the image cache (`None` when no cache existed).
+    Stl { len: usize, mesh: Arc<super::stl::Mesh>, image: Option<rune::Image> },
     Missing,
     Failed(opencode_kit::wire_error::WireError),
 }
@@ -122,6 +125,7 @@ impl Body {
         find: Option<String>,
         prior: Prior,
         image_cache: Option<Arc<rune::ImageCache>>,
+        stage: [f32; 2],
     ) -> Body {
         match payload {
             FilePayload::Text(text) if super::image::is_svg(path) => {
@@ -151,6 +155,31 @@ impl Body {
             }
             FilePayload::PdfTooLarge(len) => Body::Pdf { len, data: None },
             FilePayload::Directory => Body::Directory,
+            FilePayload::Stl(bytes) => {
+                let len = bytes.len();
+                let mesh = super::stl::parse(&bytes).ok().filter(|m| !m.is_empty());
+                match mesh {
+                    Some(mesh) => {
+                        let mesh = Arc::new(mesh);
+                        let image = image_cache.map(|c| {
+                            let [w, h] = super::stl::render_size(stage);
+                            c.rgba(
+                                w,
+                                h,
+                                super::stl::render(
+                                    &mesh,
+                                    super::stl::DEFAULT_YAW,
+                                    super::stl::DEFAULT_PITCH,
+                                    w,
+                                    h,
+                                ),
+                            )
+                        });
+                        Body::Stl { len, mesh, image }
+                    }
+                    None => Body::Binary(len),
+                }
+            }
             FilePayload::Missing => Body::Missing,
             FilePayload::Failed(e) => Body::Failed(e),
         }
@@ -311,6 +340,7 @@ impl Reads {
         prior: Prior,
         image_cache: Option<Arc<rune::ImageCache>>,
         local_pdf: Option<String>,
+        stage: [f32; 2],
     ) {
         let key = (sid.to_owned(), path.to_owned());
         let (server, directory, sid, path) = (server.clone(), directory.to_owned(), sid.to_owned(), path.to_owned());
@@ -332,7 +362,7 @@ impl Reads {
                 }
             };
             let fetched = Instant::now();
-            let body = Body::prepare(&guard.sid, &guard.path, payload, find, prior, image_cache);
+            let body = Body::prepare(&guard.sid, &guard.path, payload, find, prior, image_cache, stage);
             guard.finish(body, [started, fetched, Instant::now()]);
         });
         if let Err(e) = spawned {

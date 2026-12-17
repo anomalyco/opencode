@@ -16,7 +16,7 @@ use rune::{El, Icon, TextEdit, Tx};
 use rune_theme_opencode::icons as ic;
 
 use crate::markdown::{self, READ_ICON};
-use crate::{FilesHost, FilesPane, SessionFiles, html, image, pdf, table_view, trace, video};
+use crate::{FilesHost, FilesPane, SessionFiles, html, image, pdf, stl, table_view, trace, video};
 use inner::{
     CodeAreaHooks, Route, code_area_inner, files_crumb, files_main_frame, files_placeholder,
     media_meta,
@@ -292,6 +292,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
                 drawing.view::<H>(s, session_id, path, p, |id| marks(drawing, id))
             },
             image_stage: &|img| image::stage(s, p, img),
+            stl_stage: &|| stl::stage(s, p, session_id, path, ws),
             video_stage: &|v| video::stage(s, p, session_id, path, v),
             pdf_fallback: &|size| pdf::fallback_stage(s, p, path, size),
             markdown: &|d| {

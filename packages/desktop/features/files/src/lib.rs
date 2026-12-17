@@ -24,6 +24,7 @@ pub mod ops;
 pub mod path_index;
 pub mod pdf;
 pub mod poll;
+pub mod stl;
 mod table_view;
 pub mod trace;
 mod tree_machine;
@@ -103,7 +104,7 @@ pub struct SessionFiles {
     /// Each Markdown file's inline code paths, checked (`code_paths`).
     pub code_paths: HashMap<String, code_paths::CodePaths>,
     /// Picture files (and SVGs) as decoded images, with their zoom.
-    pub images: HashMap<String, image::FileImage>,
+    pub images: HashMap<String, image::FileImage>, pub stl_views: HashMap<String, stl::StlView>,
     /// Evicted background picture metadata (0 decoded pixel bytes), mutually exclusive with `images`.
     pub(crate) evicted_images: HashMap<String, image::EvictedImage>,
     /// Evicted hidden CSV/TSV/HTML preview kinds, mutually exclusive with `tables` and `html`.
@@ -231,7 +232,7 @@ impl Default for SessionFiles {
             diagram_find: Default::default(),
             diagram: Default::default(),
             code_paths: HashMap::new(),
-            images: HashMap::new(),
+            images: HashMap::new(), stl_views: HashMap::new(),
             evicted_images: HashMap::new(),
             evicted_previews: HashMap::new(),
             evicted_docs: HashSet::new(),
@@ -351,19 +352,17 @@ impl SessionFiles {
     pub fn close_file(&mut self, path: &str) {
         self.clear_filtered_cache();
         self.invalidate_document(path);
-        self.remove_image(path);
+        self.remove_image(path); if let Some(view) = self.stl_views.remove(path) { opencode_code_view::drop_off_ui(view.mesh); }
         self.tab_opened.remove(path);
         self.script_loaded.remove(path);
         self.videos.remove(path);
         self.pending_jump.remove(path);
         self.link_opens.remove(path);
         macro_rules! shrink_empty {
-            ($($c:expr),+ $(,)?) => {
-                $(if $c.is_empty() && $c.capacity() > 8 { $c.shrink_to_fit(); })+
-            };
+            ($($c:expr),+ $(,)?) => { $(if $c.is_empty() && $c.capacity() > 8 { $c.shrink_to_fit(); })+ };
         }
         shrink_empty!(
-            self.docs, self.images, self.evicted_images, self.evicted_previews,
+            self.docs, self.images, self.stl_views, self.evicted_images, self.evicted_previews,
             self.doc_last_used, self.tables, self.html, self.videos, self.pdfs,
             self.code_paths, self.md, self.evicted_docs, self.tab_opened, self.script_loaded,
         );
@@ -553,6 +552,7 @@ pub struct FilesPane {
     /// Each file's reads (`content`), and each spawned read attempt's originating server base URL.
     pub reads: content::Reads,
     pub(crate) read_servers: HashMap<u64, String>,
+    pub stl_renders: stl::Renders,
     /// Authenticated remote video downloads (`Authorization` header -> `TempMediaFile`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) auth_videos: video::AuthVideoDownloads,
@@ -629,7 +629,7 @@ impl Default for FilesPane {
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
             reads: Default::default(),
-            read_servers: HashMap::new(),
+            read_servers: HashMap::new(), stl_renders: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             auth_videos: Default::default(),
             watches: Default::default(),
@@ -777,6 +777,7 @@ impl FilesPane {
     pub fn set_waker(&mut self, waker: Waker) {
         opencode_code_view::register_syntax_waker(waker.clone());
         self.reads.set_waker(waker.clone());
+        self.stl_renders.set_waker(waker.clone());
         self.find_fetches.values().for_each(|entry| entry.fetch.set_waker(waker.clone()));
         self.waker = Some(waker);
     }

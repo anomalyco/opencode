@@ -196,6 +196,7 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
             prev.cancel();
             shrink_if_empty(&mut pane.find_fetches);
         }
+        pane.stl_renders.forget_session(sid);
         pane.prune_dead_shared_dirs();
         if pane.shown_watched.as_ref().is_some_and(|(shown, _)| shown == sid) {
             pane.shown_watched = None;
@@ -537,7 +538,7 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
     {
         return;
     }
-    if !is_shown && crate::image::is_image(path) {
+    if !is_shown && (crate::image::is_image(path) || crate::stl::is_stl(path)) {
         let pane_ro = host.files();
         if let Some(ws) = pane_ro.sessions.get(sid) {
             // Skip already-evicted hidden rasters unless a reload is already in flight (in which

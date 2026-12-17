@@ -1,8 +1,10 @@
 //! Landing a background file read (`content`) into the session's documents and previews.
 
+use std::sync::Arc;
+
 use rune::Tx;
 
-use crate::{FilesHost, code_paths, content, data, image, links, ops, trace};
+use crate::{FilesHost, code_paths, content, data, image, links, ops, stl, trace};
 
 /// A read that came back (`content`): shown in place of what showed, keeping where the view is,
 /// unless a newer read superseded it. A refresh that fails keeps the text that shows, with no
@@ -134,6 +136,7 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         let wrap = pane.wrap;
         let seq = pane.next_image_seq();
         let dseq = pane.next_doc_seq();
+        let mut stl_capture: Option<(Arc<stl::Mesh>, usize)> = None;
         let (picture, svg_deferred, body) = match body {
             content::Body::Image { len, image } => (
                 image.map(|h| image::FileImage::from_handle(h, len as u64, false, seq)),
@@ -148,6 +151,16 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
                 ),
                 None => (None, Some(len as u64), content::Body::Text(text)),
             },
+            // An STL previews through the image stage (its opening-angle frame) with the binary
+            // stub doc behind it; the mesh and its angles join the session's `stl_views`.
+            content::Body::Stl { len, mesh, image } => {
+                stl_capture = Some((mesh, len));
+                (
+                    image.map(|h| image::FileImage::from_handle(h, len as u64, false, seq)),
+                    None,
+                    content::Body::Binary(len),
+                )
+            }
             other => (None, None, other),
         };
         let ws = pane.sessions.entry(sid.clone()).or_default();
@@ -156,6 +169,9 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             (Some(p), _) => ws.install_image(path.clone(), p),
             (None, Some(len)) => ws.defer_svg_image(path.clone(), len),
             (None, None) => ws.remove_image(&path),
+        }
+        if let Some((mesh, len)) = stl_capture {
+            ws.stl_views.insert(path.clone(), stl::StlView::new(mesh, len));
         }
         if matches!(body, content::Body::Missing) {
             ws.md.remove(&path);
@@ -199,7 +215,7 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
                         doc.set_failed(what, words);
                     }
                 }
-                content::Body::Pdf { .. } | content::Body::Directory => unreachable!(),
+                content::Body::Pdf { .. } | content::Body::Directory | content::Body::Stl { .. } => unreachable!(),
             }
             cleared
         };
