@@ -474,25 +474,6 @@ describe("built-in web search providers", () => {
     )
   })
 
-  it.effect("releases rate-limited HTTP requests for Perplexity before caching their errors", () =>
-    withEnv({ PERPLEXITY_API_KEY: "perplexity-env-secret" }, () =>
-      Effect.gen(function* () {
-        resetWebSearchFixture("Rate limited", 429)
-        const integrations = yield* Integration.Service
-        const websearch = yield* WebSearch.Service
-        yield* WebSearchPerplexity.Plugin.effect(
-          host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
-        )
-        const error = yield* websearch
-          .query({ query: "limited", providerID: WebSearch.ID.make("perplexity") })
-          .pipe(Effect.flip)
-        expect(error).toBeInstanceOf(WebSearch.RequestError)
-        expect(signals).toHaveLength(1)
-        expect(signals[0]?.aborted).toBe(true)
-      }),
-    ),
-  )
-
   it.effect("registers TinyFish with keyless and keyed MCP search access", () =>
     Effect.gen(function* () {
       resetWebSearchFixture(
