@@ -625,18 +625,31 @@ impl Checkout {
         let starts = Tracked::untracked(&s.queue.starts);
         self.slot.parked.iter().any(|(_, _, half)| {
             let link = Tracked::untracked(&half.store);
-            let Some(idles) = link.with_server_data(|sessions, _| {
+            let pending = match link.with_browser_rpc_data(|_, running, inboxes, _, requests| {
+                if !running.is_empty() || !requests.is_empty() { return Ok(true); }
+                let mut ids = Vec::new();
+                for (id, inbox) in inboxes {
+                    if inbox.steering().next().is_none() && inbox.compaction.is_none() { continue; }
+                    if starts.has(id) { return Ok(true); }
+                    ids.push(id.clone());
+                }
+                if ids.is_empty() { Ok(false) } else { Err(ids) }
+            }) {
+                Some(Ok(active)) => return active,
+                Some(Err(ids)) => ids,
+                None => return false,
+            };
+            let idles: std::collections::HashMap<String, Option<i64>> = link.with_server_data(|sessions, _| {
                 sessions
                     .iter()
+                    .filter(|info| pending.iter().any(|id| info.id.as_str() == id.as_str()))
                     .map(|info| (info.id.clone(), info.idle.get()))
-                    .collect::<std::collections::HashMap<_, _>>()
-            }) else {
-                return false;
-            };
-            link.with_browser_rpc_data(|_, running, inboxes, _, requests| {
-                !running.is_empty()
-                    || !requests.is_empty()
-                    || inboxes.iter().any(|(id, inbox)| {
+                    .collect()
+            })
+            .unwrap_or_default();
+            link.with_browser_rpc_data(|_, running, inboxes, _, _| {
+                pending.iter().any(|id| {
+                    inboxes.get(id).is_some_and(|inbox| {
                         opencode_kit::model::inbox_active_for(
                             Some(inbox),
                             running.contains(id),
@@ -645,6 +658,7 @@ impl Checkout {
                             idles.get(id.as_str()).copied().flatten(),
                         )
                     })
+                })
             })
             .unwrap_or(false)
         })
