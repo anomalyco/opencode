@@ -559,6 +559,20 @@ pub(super) fn prune_window_tables(
                 s, &acc.keep_servers, !review_gone.is_empty() || review_plan.check, &mut acc.kept_scoped,
             );
             soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
+            if acc.removed_any {
+                for key in &acc.keep_servers {
+                    let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
+                        let srv = crate::servers::runtime::active(s).clone();
+                        let other = windows::other_windows_shown(&win_id, &srv);
+                        let extra = soak::collect_server_ancestor_holds(
+                            s, &srv, &other, &mut acc.kept_ids, &mut acc.live_flag_dirs,
+                        );
+                        if !extra.is_empty() {
+                            acc.kept_scoped.entry(srv).or_default().extend(extra);
+                        }
+                    });
+                }
+            }
         }
         if full_rest || !review_gone.is_empty() || review_plan.check {
             trim::prune_review(s, &review_gone, &acc.kept_ids, &acc.keep_dirs, mode, review_plan);
