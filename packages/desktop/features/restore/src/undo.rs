@@ -221,59 +221,15 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
         return;
     }
     flush_parked_candidate(host);
-    if host.composer().is_secure() {
-        return;
+    // Borrowed O(1) fast path shared with `arm_undo_settle` before cloning `shown` or hashing text.
+    match check_undo_fast(host.restore(), host.window_id(), host.composer(), host.composer_version(), now, false) {
+        UndoFast::Skip => return,
+        UndoFast::Clear => { host.restore().undo.candidate.borrow_mut().clear(); return; }
+        UndoFast::WakeAt(at) => return tx.wake_at(at),
+        UndoFast::NeedsPoll | UndoFast::Changed => {}
     }
-    // Borrowed fast path before cloning `shown` or formatting `undo_document`.
-    let draft_state = {
-        let r = host.restore();
-        let Some(key) = r.shown.as_deref() else { return };
-        let state = r.undo.drafts.get(key).copied();
-        let composer = host.composer();
-        let len = composer.history_len();
-        let version = host.composer_version();
-        let restored = matches!(state, Some(Draft::Empty | Draft::Written { .. }));
-        if restored {
-            let cand = r.undo.candidate.borrow();
-            if cand.deferred_version == Some(version)
-                && let Some(at) = cand.settle.wake_if(|(k, _)| k.as_str() == key, now, SETTLE)
-            {
-                return tx.wake_at(at);
-            }
-            let idle = cand.settle.is_idle();
-            match state {
-                Some(Draft::Empty) => {
-                    if len == (0, 0) && idle {
-                        return;
-                    }
-                    if len != (0, 0)
-                        && let Some(pid) = r.undo.print.borrow().as_ref().filter(|p| p.key == key && p.version == version).map(|p| p.id)
-                        && let Some(at) = cand.settle.wake_if(|(k, pr)| k.as_str() == key && *pr == pid, now, SETTLE)
-                    {
-                        return tx.wake_at(at);
-                    }
-                }
-                Some(Draft::Written { len: wl, .. }) if len == (0, 0) && wl == (0, 0) && idle => return,
-                Some(Draft::Written { print: wp, .. }) => {
-                    let cached = r.undo.print.borrow().as_ref().filter(|p| p.key == key && p.version == version).map(|p| p.id);
-                    if let Some(pid) = cached {
-                        if pid == wp && idle {
-                            return;
-                        }
-                        if pid != wp
-                            && let Some(at) = cand.settle.wake_if(|(k, pr)| k.as_str() == key && *pr == pid, now, SETTLE)
-                        {
-                            return tx.wake_at(at);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        state
-    };
     let Some(key) = host.restore().shown.clone() else { return };
-    let restored = matches!(draft_state, Some(Draft::Empty | Draft::Written { .. }));
+    let restored = matches!(host.restore().undo.drafts.get(&key), Some(Draft::Empty | Draft::Written { .. }));
     if !restored {
         let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
         if !take_back_history(host, &key, &doc) {
@@ -510,6 +466,52 @@ fn shown_tab_key(r: &crate::Restore, key: &str, server: &ServerKey) -> TabKey {
     }
 }
 
+/// Outcome of the O(1) zero-hashing check shared by [`poll_undo`] and [`arm_undo_settle`].
+enum UndoFast { Skip, Clear, WakeAt(f64), NeedsPoll, Changed }
+
+fn check_undo_fast(
+    r: &crate::Restore,
+    window_id: &str,
+    composer: &rune::TextEdit,
+    version: u64,
+    now: f64,
+    skip_asked: bool,
+) -> UndoFast {
+    if window_id.is_empty() || composer.is_secure() {
+        return UndoFast::Skip;
+    }
+    let Some(key) = r.shown.as_deref() else { return UndoFast::Skip };
+    let cand = r.undo.candidate.borrow();
+    if matches!(&cand.settle, Settle::Waiting { value: (prev, _), .. } if prev.as_str() != key) {
+        return UndoFast::NeedsPoll;
+    }
+    let state = r.undo.drafts.get(key).copied();
+    match state {
+        Some(Draft::Asked) if skip_asked => return UndoFast::Skip,
+        None | Some(Draft::Asked) => return UndoFast::NeedsPoll,
+        Some(Draft::Empty | Draft::Written { .. }) => {}
+    }
+    if composer.history_len() == (0, 0)
+        && matches!(state, Some(Draft::Empty | Draft::Written { len: (0, 0), .. }))
+    {
+        return if cand.settle.is_idle() { UndoFast::Skip } else { UndoFast::Clear };
+    }
+    if cand.deferred_version == Some(version) {
+        return cand.settle.wake_if(|(k, _)| k.as_str() == key, now, SETTLE)
+            .map_or(UndoFast::NeedsPoll, UndoFast::WakeAt);
+    }
+    if cand.deferred_version.is_none()
+        && let Some(pid) = r.undo.print.borrow().as_ref().filter(|p| p.key == key && p.version == version).map(|p| p.id)
+    {
+        if matches!(state, Some(Draft::Written { print: wp, .. }) if wp == pid) && cand.settle.is_idle() {
+            return UndoFast::Skip;
+        }
+        return cand.settle.wake_if(|(k, pr)| k.as_str() == key && *pr == pid, now, SETTLE)
+            .map_or(UndoFast::NeedsPoll, UndoFast::WakeAt);
+    }
+    UndoFast::Changed
+}
+
 /// Arms or slides the [`SETTLE`] undo-history deadline in O(1) from `composer_version` without
 /// hashing `composer.text`, reading `Tracked` cells, or requesting a same-frame poll.
 /// Full-text digesting runs lazily in [`poll_undo`] / [`flush_undo`] when settling or switching.
@@ -522,47 +524,19 @@ pub fn arm_undo_settle(
     now: f64,
     tx: &mut Tx,
 ) {
-    if window_id.is_empty() || composer.is_secure() {
-        return;
-    }
-    let Some(key) = r.shown.as_deref() else { return };
-    let mut cand = r.undo.candidate.borrow_mut();
-    let cand = &mut *cand;
-    if matches!(&cand.settle, Settle::Waiting { value: (prev, _), .. } if prev.as_str() != key) {
-        tx.wake_after(std::time::Duration::ZERO);
-        return;
-    }
-    let state = r.undo.drafts.get(key).copied();
-    match state {
-        None => { tx.wake_after(std::time::Duration::ZERO); return; }
-        Some(Draft::Asked) => return,
-        Some(Draft::Empty | Draft::Written { .. }) => {}
-    }
-    if composer.history_len() == (0, 0)
-        && matches!(state, Some(Draft::Empty | Draft::Written { len: (0, 0), .. }))
-    {
-        if !cand.settle.is_idle() {
-            cand.clear();
-        }
-        return;
-    }
-    let same_ver = match cand.deferred_version {
-        Some(v) => v == composer_version && matches!(&cand.settle, Settle::Waiting { value: (k, _), .. } if k.as_str() == key),
-        None => r.undo.print.borrow().as_ref().is_some_and(|p| p.key == key && p.version == composer_version),
-    };
-    if same_ver {
-        if let Settle::Waiting { value: (k, _), since } = &cand.settle
-            && k.as_str() == key
-            && (!now.is_finite() || now - *since + 1e-9 >= SETTLE)
-        {
-            tx.wake_after(std::time::Duration::ZERO);
-        }
-        return;
+    match check_undo_fast(r, window_id, composer, composer_version, now, true) {
+        UndoFast::Skip | UndoFast::WakeAt(_) => return,
+        UndoFast::Clear => { r.undo.candidate.borrow_mut().clear(); return; }
+        UndoFast::NeedsPoll => { tx.wake_after(std::time::Duration::ZERO); return; }
+        UndoFast::Changed => {}
     }
     if !now.is_finite() {
         tx.wake_after(std::time::Duration::ZERO);
         return;
     }
+    let Some(key) = r.shown.as_deref() else { return };
+    let mut cand = r.undo.candidate.borrow_mut();
+    let cand = &mut *cand;
     match &mut cand.settle {
         Settle::Waiting { value: (k, pr), since } if k.as_str() == key => {
             *pr = 0;

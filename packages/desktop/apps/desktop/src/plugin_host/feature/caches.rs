@@ -192,7 +192,7 @@ impl PluginHostFeature {
             let mut panel_listed = plugins.panel_listed.borrow_mut();
             let before = panel_listed.len();
             panel_listed.retain(|key, _| key.session().is_empty() || keep(key.session()));
-            pruned |= panel_listed.len() != before;
+            if panel_listed.len() != before { pruned = true; crate::plugin_host::services::timeline::invalidate_reader_cache(); }
             shrink_map_slack(&mut panel_listed);
         }
         {
@@ -203,7 +203,7 @@ impl PluginHostFeature {
                 if panel_answers.len() > MAX_PANEL_ANSWERS {
                     panel_answers.clear();
                 }
-                pruned |= panel_answers.len() != before;
+                if panel_answers.len() != before { pruned = true; crate::plugin_host::services::timeline::invalidate_reader_cache(); }
             }
             shrink_map_slack(&mut panel_answers);
         }

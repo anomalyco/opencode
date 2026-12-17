@@ -2,7 +2,7 @@
 //! sanitized single-line, cleared on edit, submit, route switch, and plugin reload) and plugin
 //! composer attachments (strictly plugin-owned, unified with `features/annotations`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -100,6 +100,7 @@ pub struct GhostTextStore {
     version: u64,
     route_key: String,
     entries: BTreeMap<String, GhostPhase>,
+    cached_text_dep: Cell<Option<(u64, u64, bool)>>,
 }
 
 impl GhostTextStore {
@@ -217,6 +218,38 @@ pub fn active_ghost_text(app: &App) -> Option<(&str, &str)> {
 /// Version stamp for `composer_dock` memoization.
 pub fn ghost_version(app: &App) -> u64 {
     app.kernel.slots.untracked(&COMPOSER_GHOST).version()
+}
+
+/// Whether any running plugin subscribes to `Composer.TextChanged` or any mounted plugin
+/// surface or cached panel/titlebar/pill query reads `Dep::ComposerText` (untracked).
+/// Signal masks are checked directly via `Half::SIG_COMPOSER_TEXT`; `Dep::ComposerText` scans
+/// are cached per window against `(reader_cache_gen, contrib::epoch)`.
+pub(crate) fn has_composer_text_observers(app: &App) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.list.is_empty() {
+        return false;
+    }
+    use crate::plugin_host::cx::Dep;
+    use crate::plugin_host::plugin::Half;
+    if plugins.running().any(|(_, p)| (p.half.signal_mask.get() & Half::SIG_COMPOSER_TEXT) != 0) {
+        return true;
+    }
+    let key = (super::timeline::reader_cache_gen(), crate::plugin_host::contrib::epoch());
+    let slot = app.kernel.slots.try_untracked(&COMPOSER_GHOST);
+    if let Some((rg, ce, hit)) = slot.and_then(|s| s.cached_text_dep.get())
+        && (rg, ce) == key
+    {
+        return hit;
+    }
+    let hit = plugins.running().any(|(_, p)| p.half.reads.borrow().values().any(|d| d.contains(&Dep::ComposerText)))
+        || plugins.panel_answers.borrow().values().any(|(_, _, d)| d.contains(&Dep::ComposerText))
+        || plugins.panel_listed.borrow().values().any(|l| l.reads.contains(&Dep::ComposerText))
+        || plugins.pill_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::ComposerText))
+        || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::ComposerText));
+    if let Some(s) = slot {
+        s.cached_text_dep.set(Some((key.0, key.1, hit)));
+    }
+    hit
 }
 
 /// Maps plugin attachment string ids to `(owner_plugin, Pending.key)` and tracks same-turn

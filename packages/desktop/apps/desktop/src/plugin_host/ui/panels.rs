@@ -71,6 +71,7 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) ->
     } else {
         answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps));
     }
+    crate::plugin_host::services::timeline::invalidate_reader_cache();
     out
 }
 
@@ -264,6 +265,7 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
             Listed { asked, reads, read, tabs: Rc::clone(&tabs) },
         );
     }
+    crate::plugin_host::services::timeline::invalidate_reader_cache();
     Some(tabs)
 }
 

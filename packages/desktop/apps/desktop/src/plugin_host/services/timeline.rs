@@ -590,6 +590,8 @@ pub(crate) fn invalidate_reader_cache() {
     READER_CACHE_GEN.set(READER_CACHE_GEN.get().wrapping_add(1));
 }
 
+pub(crate) fn reader_cache_gen() -> u64 { READER_CACHE_GEN.get() }
+
 /// Current `Dep::TimelineActive` invalidation counter.
 pub fn active_version() -> u64 {
     ACTIVE_VERSION.get()

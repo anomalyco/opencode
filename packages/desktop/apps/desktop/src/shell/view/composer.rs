@@ -547,6 +547,9 @@ impl ComposerHost for App {
                     tx.invalidate_region(sidebar);
                 }
                 self.arm_composer_draft_persist(tx);
+                if crate::plugin_host::services::composer_state::has_composer_text_observers(self) {
+                    tx.request_poll();
+                }
             }
         }
     }
