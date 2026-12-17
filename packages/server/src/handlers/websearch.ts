@@ -38,7 +38,7 @@ export const WebSearchHandler = HttpApiBuilder.group(Api, "server.websearch", (h
                   new InvalidRequestError({ message: "Web search is disabled", kind: "websearch_disabled" }),
                 "WebSearch.Request": (error) =>
                   new ServiceUnavailableError({
-                    message: `Web search request failed: ${error.providerID}`,
+                    message: `Web search request failed: ${WebSearch.describeFailure(error)}`,
                     service: error.providerID,
                   }),
               }),

@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Context, Effect, Layer } from "effect"
-import type { HttpClientError } from "effect/http"
+import { HttpClientError, HttpClientRequest } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
@@ -47,7 +47,7 @@ class Fixture {
   formResponse: Form.TerminalState = { status: "cancelled" }
   formResponses: Form.TerminalState[] = []
   formWait = Effect.void
-  error: HttpClientError.HttpClientError | WebSearchMcp.ToolError | undefined
+  error: HttpClientError.HttpClientError | WebSearchMcp.ToolError | Error | undefined
   results: readonly WebSearch.Result[] = [
     { url: "https://example.com", title: "Search results", content: "search results", time: {} },
   ]
@@ -66,7 +66,7 @@ const setup = Effect.gen(function* () {
         execute: () =>
           Effect.gen(function* () {
             fixture.events.push("query")
-            if (fixture.error) return yield* fixture.error
+            if (fixture.error) return yield* Effect.fail(fixture.error)
             return fixture.results
           }),
       }),
@@ -429,7 +429,7 @@ describe("WebSearchTool registration", () => {
             .pipe(Effect.flip)
           expect(toSessionError(error)).toEqual({
             type: "tool.execution",
-            message: "Web search rate limited (HTTP 429)",
+            message: expect.stringMatching(/^Web search rate limited \(provider (exa|parallel), HTTP 429\)$/),
           })
           expect(error.metadata).toMatchObject({ provider: expect.stringMatching(/^(exa|parallel)$/) })
         }),
@@ -454,7 +454,7 @@ describe("WebSearchTool registration", () => {
         .pipe(Effect.flip)
       expect(toSessionError(error)).toEqual({
         type: "tool.execution",
-        message: "Web search failed: You've hit the free MCP rate limit.",
+        message: "Web search failed (provider exa, MCP tool error: You've hit the free MCP rate limit.)",
       })
       expect(error.metadata).toEqual({ provider: "exa" })
     }),
@@ -475,18 +475,22 @@ describe("WebSearchTool registration", () => {
 
       yield* Effect.forEach(
         [
-          { provider: "exa", status: 402, message: "Web search request failed (HTTP 402)" },
+          { provider: "exa", status: 402, message: "Web search failed (provider exa, HTTP 402)" },
           {
             provider: "opencode",
             status: 402,
             message:
-              "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in Console → Settings → Billing or choose another websearch.provider.",
+              "OpenCode Web Search requires payment. Check workspace credits in Console → Settings → Billing or choose another websearch.provider (provider opencode, HTTP 402)",
           },
-          { provider: "exa", status: 403, message: "Web search request failed (HTTP 403)" },
-          { provider: "exa", status: 429, message: "Web search rate limited (HTTP 429)" },
-          { provider: "exa", status: 401, message: "Web search authentication failed (HTTP 401)" },
-          { provider: "opencode", status: 401, message: "Web search authentication failed (HTTP 401)" },
-          { provider: "opencode", status: 429, message: "Web search rate limited (HTTP 429)" },
+          { provider: "exa", status: 403, message: "Web search failed (provider exa, HTTP 403)" },
+          { provider: "exa", status: 429, message: "Web search rate limited (provider exa, HTTP 429)" },
+          { provider: "exa", status: 401, message: "Web search authentication failed (provider exa, HTTP 401)" },
+          {
+            provider: "opencode",
+            status: 401,
+            message: "Web search authentication failed (provider opencode, HTTP 401)",
+          },
+          { provider: "opencode", status: 429, message: "Web search rate limited (provider opencode, HTTP 429)" },
         ],
         ({ provider, status, message }, index) =>
           Effect.gen(function* () {
@@ -512,6 +516,54 @@ describe("WebSearchTool registration", () => {
             expect(sessionError.message).not.toContain("secret")
             expect(error.metadata).toEqual({ provider })
             expect(progress).toEqual([{ provider }])
+          }),
+        { discard: true },
+      )
+    }),
+  )
+
+  it.effect("reports the provider, category, cause and Retry-After for request failures", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const tools = yield* fixture.registry.snapshot()
+      const secretUrl = "https://mcp.exa.ai/mcp?exaApiKey=secret"
+      const request = HttpClientRequest.post(secretUrl)
+      yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+      yield* Effect.forEach(
+        [
+          {
+            error: TestWebSearch.httpError(429, "30", secretUrl),
+            message: "Web search rate limited (provider exa, HTTP 429, Retry-After: 30)",
+          },
+          {
+            error: new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                cause: new Error(`Unable to connect to ${secretUrl}`),
+              }),
+            }),
+            message:
+              "Unable to search the web for effect (provider exa, TransportError: Unable to connect to https://mcp.exa.ai/mcp)",
+          },
+          {
+            error: new Error("Exa web search request timed out"),
+            message: "Unable to search the web for effect (provider exa, Error: Exa web search request timed out)",
+          },
+        ],
+        ({ error, message }, index) =>
+          Effect.gen(function* () {
+            fixture.error = error
+            const failure = yield* tools
+              .execute({
+                sessionID,
+                ...toolIdentity,
+                call: { type: "tool-call", id: `call-diag-${index}`, name: "websearch", input: { query: "effect" } },
+              })
+              .pipe(Effect.flip)
+            const sessionError = toSessionError(failure)
+            expect(sessionError).toEqual({ type: "tool.execution", message })
+            expect(sessionError.message).not.toContain("secret")
+            expect(failure.metadata).toEqual({ provider: "exa" })
           }),
         { discard: true },
       )

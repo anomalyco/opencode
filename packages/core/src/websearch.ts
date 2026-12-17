@@ -55,6 +55,43 @@ export class RequestError extends Schema.TaggedError<RequestError>()("WebSearch.
 
 export type Error = ProviderRequiredError | ProviderNotFoundError | DisabledError | RequestError
 
+/**
+ * Describes why a provider request failed: the provider, the HTTP status or failure category, a safe cause detail and
+ * any Retry-After header. URL query values (which may carry API keys) and response bodies are never included.
+ */
+export function describeFailure(error: RequestError) {
+  const cause = error.cause
+  const details = HttpClientError.isHttpClientError(cause)
+    ? [
+        cause.response ? `HTTP ${cause.response.status}` : undefined,
+        // Status, decode and empty-body failures can describe the response body, so only their category is kept.
+        cause.reason._tag === "StatusCodeError"
+          ? undefined
+          : "response" in cause.reason
+            ? cause.reason._tag
+            : [cause.reason._tag, cause.reason.description ?? errorMessage(cause.reason.cause)]
+                .filter((part) => part !== undefined)
+                .join(": "),
+        cause.response?.headers["retry-after"] && `Retry-After: ${cause.response.headers["retry-after"]}`,
+      ]
+    : [
+        Schema.is(WebSearchMcp.ToolError)(cause)
+          ? `MCP tool error: ${errorMessage(cause)}`
+          : Schema.isSchemaError(cause)
+            ? "invalid response"
+            : cause instanceof globalThis.Error
+              ? `${cause.name}: ${errorMessage(cause)}`
+              : "unknown error",
+      ]
+  return [`provider ${error.providerID}`, ...details].filter(Boolean).join(", ")
+}
+
+function errorMessage(cause: unknown) {
+  if (!(cause instanceof globalThis.Error) || !cause.message) return
+  const message = cause.message.replace(/(\bhttps?:\/\/[^\s?#"'<>]*)[?#][^\s"'<>]*/g, "$1")
+  return message.length > 300 ? `${message.slice(0, 300)}…` : message
+}
+
 export interface Interface extends State.Transformable<Editor> {
   readonly available: () => Effect.Effect<boolean>
   readonly providers: () => Effect.Effect<readonly Provider[]>
