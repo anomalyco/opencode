@@ -49,6 +49,24 @@ pub(super) struct RowShell<'a> {
     pub(super) focus_key: &'a str,
 }
 
+fn last_message_ms(messages: &[Message]) -> Option<i64> {
+    messages.iter().rev().find_map(|m| match m {
+        Message::Assistant(a) => {
+            let at = a.completed.unwrap_or(a.created);
+            (at > 0).then_some(at)
+        }
+        Message::Note { step, .. } => {
+            let at = step.completed.unwrap_or(step.created);
+            (at > 0).then_some(at)
+        }
+        Message::Compaction(c) => (c.created > 0).then_some(c.created),
+        Message::User { id, .. } => opencode_kit::mention::user_created(id)
+            .or_else(|| opencode_kit::model::user_created(id))
+            .filter(|&at| at > 0),
+        Message::Notice(_) => None,
+    })
+}
+
 impl RowSpec {
     /// Shared by the fast settled stamp lookup and the ordinary row memo, including closed groups.
     pub(super) fn host_version<S: TimelineHost>(&self, s: &S, session: &str) -> u64 {
@@ -394,7 +412,14 @@ impl RowSpec {
             }
             RowContent::Error { message, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => crate::turn_errors::error(s, p, a).pt(*pt),
-                Message::Notice(n) => crate::turn_errors::step_error(s, p, n.idle_error(), "", 0).pt(*pt),
+                Message::Notice(n) => {
+                    let base_ms = n
+                        .idle_error()
+                        .filter(|e| e.kind == "provider.go-limit")
+                        .and_then(|_| last_message_ms(&t.messages[..*message]))
+                        .unwrap_or(0);
+                    crate::turn_errors::step_error(s, p, n.idle_error(), "", base_ms).pt(*pt)
+                }
                 _ => unreachable!(),
             },
             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {

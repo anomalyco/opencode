@@ -165,12 +165,10 @@ pub(super) fn project_inner(
             // already reported (e.g. provider.no-route before creating an assistant message), and
             // with Changed files on, list the files it changed after its work.
             Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => {
-                let has_idle_err = n
-                    .idle_error()
-                    .is_some_and(|e| !interrupted(&e.kind))
-                    && !last_run_step_has_error(&messages[..mi]);
+                let is_failed_idle = n.idle_error().is_some_and(|e| !interrupted(&e.kind));
+                let has_idle_err = is_failed_idle && !last_run_step_has_error(&messages[..mi]);
                 let diff = run.take().filter(|r| turn_diffs && !r.1.is_empty());
-                if has_idle_err || diff.is_some() {
+                if is_failed_idle || diff.is_some() {
                     turn_build.flush(
                         &host.cache,
                         t,
