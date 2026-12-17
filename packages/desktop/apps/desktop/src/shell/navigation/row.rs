@@ -457,17 +457,16 @@ fn render_session_row(
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
-                    .gap(2.0)
                     .child(slot)
-                    .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.faint).truncate().dir(rune::Direction::Auto)),
+                    .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.icon_faint).truncate().dir(rune::Direction::Auto)),
                 None => slot,
             };
             let align = if subtitle.is_some() { row().grow(1.0).shrink().min_w(0.0).gap(8.0).items_start() } else { row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y() };
             align.children(leading.map(|l| if subtitle.is_some() { l.mt(1.0) } else { l })).child(body)
         };
 
-        let two_line = (detailed && visible_line_count > 1) || subtitle.is_some();
-        let h = if two_line { 44.0 } else { 28.0 };
+        // A subtitle row grows to fit its two lines instead of fixing a height they can outgrow.
+        let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
         let highlighted = sr.selected || multi_selected;
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
         let uid_press = sr.uid().to_owned();
@@ -481,7 +480,7 @@ fn render_session_row(
             .min_h(h)
             .pl(row_start(nesting, sr.depth))
             .pr(end_pad + if always_show_actions { end_clear } else { 0.0 })
-            .py(if detailed || subtitle.is_some() { 6.0 } else { 0.0 })
+            .py(if detailed { 6.0 } else if subtitle.is_some() { 5.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
             .focus_inset(p)
