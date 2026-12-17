@@ -525,7 +525,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
                 })
             };
             let Some((key, cp_id, has_menu, has_run)) = meta else { continue };
-            let Some(view) = ui::surfaces::composer_pill_view(app, pl, script, key, session, directory, || {
+            let Some(view) = ui::surfaces::composer_pill_view(app, pl, script, key, session, directory, !has_menu, || {
                 pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned())
             }) else {
                 continue;

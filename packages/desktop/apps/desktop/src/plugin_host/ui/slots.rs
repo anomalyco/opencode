@@ -23,7 +23,7 @@ mod pills;
 
 pub use self::pills::{pill_views, sidebar_items, titlebar_items};
 pub(crate) use self::pills::composer_pill_fresh;
-pub(super) use self::pills::cached_composer_pill;
+pub(super) use self::pills::{cached_composer_pill, pill_tone_ink};
 
 /// Memoized decoded result of a reactive plugin `show()` callback (titlebar items, composer pills).
 pub(crate) struct CachedView<T> {
@@ -34,7 +34,14 @@ pub(crate) struct CachedView<T> {
 }
 
 pub(crate) type TitlebarAnswerCache = Vec<(&'static str, CachedView<opencode_plugin_spec::TitlebarItemView>)>;
-pub(crate) type PillAnswerCache = Vec<((&'static str, String), CachedView<opencode_plugin_spec::ComposerPillView>)>;
+/// Decoded `ComposerPillView` plus pinned `row.run` callbacks (empty when `renderMenu` is set).
+#[derive(Clone)]
+pub(crate) struct CachedPillView {
+    pub(crate) view: opencode_plugin_spec::ComposerPillView,
+    pub(crate) row_runs: Vec<Option<JsFn>>,
+}
+
+pub(crate) type PillAnswerCache = Vec<((&'static str, String), CachedView<CachedPillView>)>;
 
 pub(super) type SlotHit = (usize, i64, Cow<'static, str>, Option<JsFn>);
 

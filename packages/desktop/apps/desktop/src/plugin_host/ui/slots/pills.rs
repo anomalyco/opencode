@@ -52,11 +52,19 @@ fn view_stamp(app: &App, half: &Half, script: &dyn LiveVm, scope_ep: u64, extra:
 
 /// Whether `entry` in `pill_answers` is still fresh for `pl`'s adopted VM on the active server and
 /// `directory`, matching [`cached_composer_pill`]'s exact cache key.
+pub(in crate::plugin_host::ui) fn pill_tone_ink(p: &Pal, tone: Option<opencode_plugin_spec::Tone>) -> rune::Color {
+    match tone {
+        Some(opencode_plugin_spec::Tone::Accent) => p.v2.icon_accent,
+        Some(t) => session_view::palette::token(p.dark, &format!("state-fg-{}", t.as_str())).unwrap_or(p.icon_muted),
+        None => p.icon_muted,
+    }
+}
+
 pub(crate) fn composer_pill_fresh(
     app: &App,
     pl: &Plugin,
     directory: &str,
-    entry: &CachedView<opencode_plugin_spec::ComposerPillView>,
+    entry: &CachedView<super::CachedPillView>,
 ) -> bool {
     let Some(script) = pl.adopted_script() else {
         return false;
@@ -193,6 +201,7 @@ pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
 /// Returns `(version, view)` for composer pill `key` on `(active server, session, directory)`,
 /// running `show()` only when the plugin's `surface_version`, `epoch()`, active server,
 /// `directory`, or a recorded `cx::Dep` moved.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::plugin_host::ui) fn cached_composer_pill(
     app: &App,
     pl: &Plugin,
@@ -200,8 +209,9 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     key: &'static str,
     session: &str,
     directory: &str,
+    capture_runs: bool,
     get_show: impl FnOnce() -> Option<JsFn>,
-) -> Option<(u64, opencode_plugin_spec::ComposerPillView)> {
+) -> Option<(u64, super::CachedPillView)> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let vm = script.vm_id();
     let dir_h = hash_of(&(app.checkout.active_untracked().as_str(), directory));
@@ -216,9 +226,10 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
         return val.map(|v| (ver, v));
     }
     let show = get_show()?;
-    let props = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
-    let (raw, deps) = cx::recording(|| cx::enter(app, || engine::ready(app).and_then(|e| (e.eval_fn)(script, &show, std::slice::from_ref(&props)))));
-    let value: Option<opencode_plugin_spec::ComposerPillView> = raw.and_then(|d| opencode_plugin_runtime::js::decode_data(&d).ok());
+    let (raw, deps) = cx::recording(|| {
+        cx::enter(app, || engine::ready(app).and_then(|e| (e.eval_composer_pill)(script, &show, session, directory, capture_runs)))
+    });
+    let value = raw.map(|(view, row_runs)| super::CachedPillView { view, row_runs });
     let ver = view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &deps);
     let entry = CachedView { vm, version: ver, deps, value: value.clone() };
     crate::plugin_host::services::timeline::invalidate_reader_cache();
@@ -280,8 +291,9 @@ impl App {
 }
 
 /// The pills plugins put in the composer lane after the app's own (`SessionPluginPills`): their
-/// dependency-memoized `show()` answer in the lane's capsule; a pill with `renderMenu` opens it as
-/// a popover above, one without runs `run`. Unchanged frames enter zero JS VMs.
+/// dependency-memoized `show()` answer in the lane's capsule; a pill with `renderMenu` (or
+/// non-empty `rows`) opens it as a popover above, one without runs `run`. Unchanged frames enter
+/// zero JS VMs.
 pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     if !sync_answer_vms!(app, plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
@@ -309,17 +321,19 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
         let Some(script) = pl.adopted_script() else { continue };
         drop(c);
         for idx in 0..count {
-            let Some(key) = pl.half.contribs.borrow().composer_pills.get(idx).map(|cp| cp.key) else { continue };
-            let Some((ver, view)) = cached_composer_pill(app, pl, script, key, session, directory, || {
+            let Some((key, render_menu)) = pl.half.contribs.borrow().composer_pills.get(idx).map(|cp| (cp.key, cp.f("renderMenu").is_some())) else { continue };
+            let Some((ver, cached)) = cached_composer_pill(app, pl, script, key, session, directory, !render_menu, || {
                 pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned())
             }) else {
                 continue;
             };
-            let (id, menu, run) = {
+            let view = cached.view;
+            let (id, run) = {
                 let c = pl.half.contribs.borrow();
                 let Some(cp) = c.composer_pills.get(idx) else { continue };
-                (cp.spec.id.clone(), cp.f("renderMenu").is_some(), cp.f("run").cloned())
+                (cp.spec.id.clone(), cp.f("run").cloned())
             };
+            let menu = render_menu || view.rows.as_ref().is_some_and(|rows| !rows.is_empty());
             let anchor = format!("plugin-pill-{session}-{key}");
             let plugin = pl.half.id.clone();
             let open = matches!(
@@ -330,11 +344,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
             let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
             out.push(rune::region_with(anchor.clone(), inputs, || {
                 let name = view.title.clone().unwrap_or_else(|| view.label.clone());
-                let ink = match view.tone {
-                    Some(opencode_plugin_spec::Tone::Accent) => p.v2.icon_accent,
-                    Some(t) => session_view::palette::token(p.dark, &format!("state-fg-{}", t.as_str())).unwrap_or(p.icon_muted),
-                    None => p.icon_muted,
-                };
+                let ink = pill_tone_ink(p, view.tone);
                 let mut pill = crate::subagents::chip(app, p, &anchor, name, open).shrink().min_w(0.0);
                 // A leading icon sits 8 pt from the edge and 6 pt from its label, in a 16 pt box
                 // (`composer-lane.css:62-66`, `plugin-pills.tsx`'s `PillIcon`).
