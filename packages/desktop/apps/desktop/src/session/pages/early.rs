@@ -127,15 +127,48 @@ impl Early {
     }
 }
 
+impl super::Pages {
+    pub(crate) fn live(server: Server, wake: rune::Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
+        let base = server.base.clone();
+        let lazy = Arc::default();
+        let mut pages = Self::new(fetch(server, Arc::clone(&lazy)), wake, images);
+        pages.lazy = lazy;
+        pages.server = base;
+        pages.early = early;
+        pages
+    }
+}
+
 /// The live reader's direct HTTP reads of `server`.
-pub(super) fn fetch(server: Server) -> Fetch {
+fn fetch(server: Server, lazy: Arc<AtomicBool>) -> Fetch {
     Arc::new(move |path, opts: FetchOpts| {
+        let lazy = lazy.load(Ordering::Relaxed);
         let (server, path) = (server.clone(), path.to_owned());
         Box::pin(async move {
-            server.read_message_page(&path, opts.explicit_open, opts.single_message).await.map(|(page, t)| {
+            server.read_history_page(&path, opts.explicit_open, opts.single_message, lazy).await.map(|(page, t)| {
                 crate::telemetry::note_read(t.first_byte, t.bytes, t.parsing);
                 page
             })
         })
     })
+}
+
+impl crate::App {
+    pub(super) fn lazy_history_enabled(&self) -> bool {
+        use session_view::detail::Category;
+        let detail = self.settings.timeline_detail;
+        self.settings.lazy_history() && !detail.expanded(Category::Shell) && !detail.expanded(Category::Thinking)
+    }
+
+    pub(crate) fn sync_lazy_history(&self) {
+        let lazy = self.lazy_history_enabled();
+        self.checkout.for_each_parked(|_, pages, _, _| {
+            if let Some(pool) = &pages.pool { pool.lazy.store(lazy, Ordering::Relaxed); }
+        });
+        let Some(pool) = &self.pages.pool else { return };
+        pool.lazy.store(lazy, Ordering::Relaxed);
+        if let crate::Route::Session { id, .. } = &*self.route {
+            self.hydrate_loaded(id);
+        }
+    }
 }

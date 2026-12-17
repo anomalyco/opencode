@@ -23,6 +23,7 @@ pub mod pose;
 mod projection;
 pub mod rhythm;
 mod row_build;
+pub(crate) use row_build::fold_span;
 mod row_height;
 mod shell_shape;
 mod span;

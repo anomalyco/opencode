@@ -20,6 +20,7 @@ use crate::jump::Ends;
 /// Read-only methods inspect `TimelineHost::expanded` and `TimelineHost::ends` without calling
 /// `expanded_mut` or `ends_mut` so tracked-state slots stay clean until a mutation happens.
 pub(super) trait DisclosureOps: 'static {
+    fn load_disclosure(&mut self, key: &str);
     fn expanded(&self) -> &Disclosures;
     fn expanded_mut(&mut self) -> &mut Disclosures;
     fn active_session_id(&self) -> Option<&str>;
@@ -36,6 +37,9 @@ pub(super) trait DisclosureOps: 'static {
 const _: Option<&dyn DisclosureOps> = None;
 
 impl<S: TimelineHost> DisclosureOps for S {
+    fn load_disclosure(&mut self, key: &str) {
+        TimelineHost::load_disclosure(self, key);
+    }
     fn expanded(&self) -> &Disclosures {
         <S as TimelineHost>::expanded(self)
     }
@@ -157,6 +161,7 @@ pub(super) fn toggle_expanded(s: &mut dyn DisclosureOps, key: &str) -> bool {
         if opening { Event::Open } else { Event::Forget },
     );
     apply_effects(s, None, None, fx);
+    if opening { s.load_disclosure(key); }
     s.expanded().set_fold_mask(key, !opening, false);
     opening
 }
@@ -215,6 +220,7 @@ fn shut_or_open(s: &mut dyn DisclosureOps, key: &str, open: bool, default_open: 
         },
     );
     apply_effects(s, None, None, fx);
+    if open { s.load_disclosure(key); }
     s.expanded().set_fold_mask(key, !open, false);
 }
 
@@ -519,6 +525,7 @@ fn fold_to(s: &mut dyn DisclosureOps, key: &str, opening: bool, default_open: bo
     let sid = s.active_session_id().map(str::to_owned);
     let fx = s.expanded_mut().step_for(sid.as_deref(), key, event);
     apply_effects(s, None, None, fx);
+    if opening { s.load_disclosure(key); }
     s.expanded().set_fold_mask(key, !opening, true);
     opening
 }

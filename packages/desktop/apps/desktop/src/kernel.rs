@@ -546,7 +546,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Known: `subagents.shells::followed` reads `expanded` before `disclosure.poll` drops closed folds.
     b.schedule(stage::DERIVE_TIMELINE, "disclosure.poll", crate::disclosure::poll).after("subagents.shells");
     // Known: `projection.rs` reads `expanded` updated by `disclosure.poll`.
-    b.schedule(stage::DERIVE_TIMELINE, "timeline.projection", |s, _, tx| session_view::timeline::projection_poll(s, tx))
+    b.schedule(stage::DERIVE_TIMELINE, "timeline.projection", |s, _, tx| s.poll_projection(tx))
         .after("disclosure.poll");
     b.schedule(stage::DERIVE_TIMELINE, "line_reveal.poll", |s, now, tx| {
         let outcome = crate::line_reveal::poll_outcome(s, now, tx);

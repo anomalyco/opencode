@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::{Message, Transcript};
 
-use super::super::super::entries_in;
+use super::super::super::entries_for;
 use super::super::super::group_hash::{ToolsAuxStamp, TurnStamp, steps_from_locs};
 use super::super::super::stamp_cache;
 use crate::detail::Detail;
@@ -236,7 +236,7 @@ pub(super) fn fold_span_inner<'a>(
     flags: [bool; 4],
 ) -> Vec<Block<'a>> {
     let [live, stopped, full_codemode, flatten_code_mode] = flags;
-    let entries = entries_in(visible, &t.messages[span.clone()], detail);
+    let entries = entries_for(t, visible.len(), &t.messages[span.clone()], detail);
     let phase = turns::Phase::of(&entries, live, span.end == visible.len() && stopped);
     turns::fold_turn(
         (&t.session, span.start),

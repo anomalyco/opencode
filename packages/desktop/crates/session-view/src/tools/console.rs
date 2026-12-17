@@ -78,6 +78,7 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     // Open, the console starts the small gap under the trigger's line, which ends 6 above the
     // trigger's foot (`timeline-next.css:395-402`, `:486-494`).
     let (line, decorated) = super::trigger_line(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
+    let line = crate::history::trigger::<S>(cx.session, c, line);
     if command.is_empty() {
         return disclosure(s, line, d, || {
             let out = shell_notice::current_output_shared(s, Some(cx.session), c);
@@ -609,7 +610,9 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
 }
 
 fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, (out, shared): (&str, Option<Arc<str>>), mut stack: El, fold: ConsoleFold) -> El {
-    if !out.is_empty() {
+    if let Some(status) = crate::history::output(s, p, session, id, out) {
+        stack = stack.child(col().key("result").w_full().fill(p.layer1).px(PAD_X).py(PAD_Y).child(status));
+    } else if !out.is_empty() {
         // A line break that ends the output opens no empty line, as in a `pre`.
         let words = output_view_opt::<S>(p, session, Some(id), out, shared, true);
         let (sess, cid) = (session.to_owned(), id.to_owned());

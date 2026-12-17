@@ -4,7 +4,8 @@ import { Effect, Option, Schema } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
-import { wantsMediaRefs } from "../media-uri"
+import { preview } from "../history-preview"
+import { hasCapability, wantsMediaRefs } from "../media-uri"
 import { InvalidCursorError } from "@opencode/protocol/errors"
 import { SessionMediaMessagesResponse } from "@opencode/protocol/groups/message"
 import { failedMessageDecode, missingSession } from "./session-error"
@@ -60,6 +61,7 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
             },
           }
         }
+        const lazy = hasCapability(ctx.request, "experimental-lazy-history")
         if (wantsMediaRefs(ctx.request)) {
           const messages = yield* session
             .messagesWithRefs(input)
@@ -67,7 +69,8 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
               Effect.catchTag("Session.NotFoundError", missingSession),
               Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
             )
-          return yield* HttpServerResponse.schemaJson(SessionMediaMessagesResponse)(page(messages)).pipe(Effect.orDie)
+          const data = lazy ? messages.map(preview) : messages
+          return yield* HttpServerResponse.schemaJson(SessionMediaMessagesResponse)(page(data)).pipe(Effect.orDie)
         }
         const messages = yield* session
           .messages(input)
@@ -75,7 +78,8 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
             Effect.catchTag("Session.NotFoundError", missingSession),
             Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
           )
-        return page(messages)
+        // Speculative reads keep inline media and avoid initializing a location.
+        return page(lazy ? messages.map(preview) : messages)
       }),
     )
   }),

@@ -90,6 +90,7 @@ impl App {
     /// Applies every live window side effect after `self.settings` changes from `prev`.
     pub(crate) fn apply_settings_diff(&mut self, prev: &crate::settings::Settings, tx: &mut rune::Tx) {
         tx.instant();
+        self.sync_lazy_history();
         #[cfg(windows)]
         if prev.close_to_tray && !self.settings.close_to_tray {
             self.reveal();

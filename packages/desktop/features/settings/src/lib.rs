@@ -106,6 +106,8 @@ pub struct Settings {
     pub snooze_tabs: Option<bool>,
     /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, default true, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
+    /// Load collapsed history on demand (experimental, on by default in local and dev builds).
+    pub lazy_history: Option<bool>,
     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
     pub transcript_media: Option<bool>,
     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
@@ -217,6 +219,7 @@ impl Default for Settings {
             styled_menus: None,
             snooze_tabs: None,
             new_code_mode_timeline: None,
+            lazy_history: None,
             transcript_media: None,
             model_roles: None,
             timeline_tiles: None,
@@ -269,6 +272,7 @@ impl Settings {
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.styled_menus { m.insert("styledMenus".into(), json!(on)); }
             if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
+            if let Some(on) = self.lazy_history { m.insert("lazyHistory".into(), json!(on)); }
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
             if let Some(on) = self.transcript_media { m.insert("transcriptMedia".into(), json!(on)); }
             if let Some(on) = self.model_roles { m.insert("modelRoles".into(), json!(on)); }
@@ -364,6 +368,7 @@ impl Settings {
             readability: v["readability"].as_bool(),
             styled_menus: v["styledMenus"].as_bool(),
             snooze_tabs: v["snoozeTabs"].as_bool(),
+            lazy_history: v["lazyHistory"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             transcript_media: v["transcriptMedia"].as_bool(),
             model_roles: v["modelRoles"].as_bool(),

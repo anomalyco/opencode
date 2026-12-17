@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc::{Receiver, Sender, channel}};
 use std::time::Duration;
 use rune::time::Instant;
 
-use opencode_kit::{client::Server, model::{Message, WireMessagePage}};
+use opencode_kit::model::{Message, WireMessagePage};
 use rune::Waker;
 
 const STILL_TRYING: &str = "OpenCode isn't answering. Still trying.";
@@ -290,6 +290,9 @@ pub(crate) struct Page {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Lane { Speculative, Resident, Foreground }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Single { Unsettled, Detail }
+
 struct Job {
     epoch: u64,
     key: Key,
@@ -297,7 +300,7 @@ struct Job {
     limit: usize,
     lane: Lane,
     had_resident: bool,
-    one: bool,
+    one: Option<Single>,
     retry: worker::RetryState,
     preloaded: Option<(WireMessagePage, Instant, Instant)>,
     flight: Option<shared::PageFlight>,
@@ -305,10 +308,10 @@ struct Job {
 
 impl Job {
     fn new(key: Key, lane: Lane, had_resident: bool, cursor: Option<String>, limit: usize) -> Self {
-        Self { epoch: 0, key, cursor, limit, lane, had_resident, one: false, retry: worker::RetryState::Ready, preloaded: None, flight: None }
+        Self { epoch: 0, key, cursor, limit, lane, had_resident, one: None, retry: worker::RetryState::Ready, preloaded: None, flight: None }
     }
-    fn one(key: Key, cursor: String) -> Self {
-        Self { one: true, ..Self::new(key, Lane::Speculative, false, Some(cursor), 1) }
+    fn one(key: Key, cursor: String, lane: Lane, kind: Single) -> Self {
+        Self { one: Some(kind), ..Self::new(key, lane, false, Some(cursor), 1) }
     }
     fn explicit_open(&self) -> bool { self.lane != Lane::Speculative || self.cursor.is_some() }
     fn active_key(&self) -> (u64, Key, Option<String>, bool) { (self.epoch, self.key.clone(), self.cursor.clone(), self.explicit_open()) }
@@ -405,6 +408,7 @@ pub(crate) type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, open
 pub(crate) type PageResult = (u64, PageOutcome);
 
 pub(crate) struct Pages {
+    lazy: Arc<std::sync::atomic::AtomicBool>,
     shared: Shared,
     pool: worker::PoolHandle,
     results: Receiver<DeliveredPage>,
@@ -449,15 +453,7 @@ impl Pages {
             let page = Arc::try_unwrap(arc).unwrap_or_else(|p| (*p).clone());
             q.ready.entries.push_back(ready::ReadyEntry::Cached { entry: Box::new(OwnedPage { page, prepared: None }), loaded_at: Instant::now() });
         }
-        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: None, server: String::new(), early: None, io: None }, send)
-    }
-
-    pub(crate) fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
-        let base = server.base.clone();
-        let mut pages = Self::new(early::fetch(server), wake, images);
-        pages.server = base;
-        pages.early = early;
-        pages
+        (Self { lazy: Arc::default(), shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: None, server: String::new(), early: None, io: None }, send)
     }
 
     pub(crate) fn new(fetch: Fetch, wake: Waker, images: Arc<rune::ImageCache>) -> Self {
@@ -465,7 +461,7 @@ impl Pages {
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
-        Self { shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
+        Self { lazy: Arc::default(), shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
     }
 
     pub(crate) fn has_loaded(&self, id: &str) -> bool { self.with_queue(false, |q| q.ready.entries.iter().any(|e| e.is_loaded() && e.page().key.id == id)) }
@@ -541,14 +537,14 @@ impl Pages {
         let speculative = !explicit;
         q.failed.retain(|_, until| *until > Instant::now());
         if speculative && (q.failed.contains_key(&job.key) || (job.key.updated != 0 && ready::has_key(&q.ready, &job.key, q.epoch))) { return; }
-        // A speculative in-flight read lacks explicit-open capabilities. It must not
-        // swallow the foreground read when the reader selects its session.
-        if q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), true))
+        // Single reads share by message ID across session updates; lists need matching capabilities.
+        if job.one.is_some() && q.active.iter().any(|(epoch, key, cursor, _)| *epoch == q.epoch && key.id == job.key.id && *cursor == job.cursor)
+            || q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), true))
             || (!explicit && q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), false))) { return; }
         job.flight = Some(self.shared.begin_flight());
         if job.lane == Lane::Foreground
             && job.cursor.is_none()
-            && !job.one
+            && job.one.is_none()
             && let (Some(early), Some((fetch, out, wake, images))) = (&self.early, &self.io)
         {
             let path = format!("/api/session/{}/message?limit={}&order=desc", job.key.id, job.limit.max(1));
@@ -570,14 +566,14 @@ impl Pages {
                 }
                 early::Claim::Attached => {
                     rune::marks::mark("session.read.sent");
-                    q.jobs.retain(|j| !(j.key.id == job.key.id && j.cursor.is_none() && !j.one));
+                    q.jobs.retain(|j| !(j.key.id == job.key.id && j.cursor.is_none() && j.one.is_none()));
                     q.active.insert((job.epoch, job.key.clone(), None, true));
                     return;
                 }
                 early::Claim::Miss => {}
             }
         }
-        if let Some(i) = q.jobs.iter().position(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
+        if let Some(i) = q.jobs.iter().position(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one.is_some() == job.one.is_some()) {
             if let Some(mut old) = q.jobs.remove(i) {
                 let promote = job.lane == Lane::Foreground;
                 if (promote && old.lane != Lane::Foreground) || job.preloaded.is_some() { old.retry = worker::RetryState::Ready; }
@@ -636,6 +632,7 @@ impl crate::App {
         crate::session_state::known(self, id, tx);
         self.composer_ext.attach.adopt(&page.images);
         let slice = owned.as_ref().map_or(page.messages.as_slice(), OwnedMessages::as_slice);
+        let previews = slice.iter().any(|m| matches!(m, Message::Assistant(a) if a.deferred()));
         self.note_start_page(id, slice.iter().any(|m| !matches!(m, Message::User { .. })), tx);
         let raw_len = slice.len();
         let added = slice.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();
@@ -773,6 +770,7 @@ impl crate::App {
         // true across boot preview -> `LATEST` -> `Filling` -> `Idle` without flipping the
         // `"above"` spacer or row 0's top spacing.
         self.schedule_history(page, tx);
+        if previews { self.hydrate_loaded(id); }
         if (first || cold || had_gap) && self.route == crate::Route::here(id.clone()) { session_view::line_reveal::settle(self, tx); session_view::jump::settle(self, tx); }
         // A place coming back whose row this page brought lands in this commit
         // (`session_view::returning`); one still further up waits on for the next.

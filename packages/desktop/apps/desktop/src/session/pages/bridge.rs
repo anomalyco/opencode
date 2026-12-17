@@ -9,12 +9,12 @@
 //! first read. A loaded message that was still running when its events were missed is read
 //! again by itself.
 
-use opencode_kit::model::{CompactionStatus, Message, Part, ToolStatus, Transcript};
+use opencode_kit::model::{CompactionStatus, HistoryDetails, Message, Part, ToolStatus, Transcript};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::time::Instant;
 
 use super::machines::{Bridge, BridgeEffect, BridgeEvent, HistoryEvent};
-use super::{Job, Key, OwnedMessages, OwnedPage, Page};
+use super::{Job, Key, Lane, OwnedMessages, OwnedPage, Page, Single};
 use crate::{App, Route};
 
 /// Which read a page answers.
@@ -26,14 +26,14 @@ pub enum ReadOf {
     /// The messages before this cursor.
     Before(String),
     /// One message, read again.
-    One,
+    One(String),
 }
 
 impl ReadOf {
     pub(super) fn of(cursor: Option<&str>, one: bool) -> Self {
         match cursor {
             None => Self::Newest,
-            Some(_) if one => Self::One,
+            Some(id) if one => Self::One(id.to_owned()),
             Some(cursor) => Self::Before(cursor.to_owned()),
         }
     }
@@ -114,8 +114,17 @@ impl App {
     pub(super) fn merge_page(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         let id = page.key.id.clone();
         match &page.read_of {
-            ReadOf::One => {
-                let messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
+            ReadOf::One(message) => {
+                // A revert or eviction may have removed the owner during a slow read.
+                if !self.transcripts.get(&id).is_some_and(|t| t.contains_hot_id(message)) { return; }
+                let mut messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
+                if !matches!(messages.as_slice(), [m] if m.id() == message) {
+                    self.detail_failed(&id, message);
+                    return;
+                }
+                // Single reads are full by contract, even if an imported message
+                // already carried the experimental list marker in its metadata.
+                if let [Message::Assistant(a)] = messages.as_mut_slice() { a.set_details(HistoryDetails::Full); }
                 self.transcript_edits.edit(&mut self.transcripts, &id, |t| {
                     let from = t.merge_from(messages);
                     ((from != usize::MAX).then_some(from), ())
@@ -344,13 +353,116 @@ impl App {
         changed
     }
 
+    // A reconnect starts a new read epoch. The refreshed newest page may have
+    // no previews even though an older, open row lost its read with the link.
+    pub(crate) fn reconnect_details(&mut self, id: &str) {
+        let Some(t) = self.transcripts.get(id) else { return };
+        let failed = |m: &Message| matches!(m, Message::Assistant(a) if a.details() == HistoryDetails::Failed);
+        if let Some(at) = t.messages.iter().position(failed) {
+            self.transcript_edits.edit(&mut self.transcripts, id, |t| {
+                for m in &mut t.messages[at..] {
+                    if let Message::Assistant(a) = m && a.details() == HistoryDetails::Failed {
+                        a.set_details(HistoryDetails::Preview);
+                    }
+                }
+                (Some(at), ())
+            });
+        }
+        self.hydrate_loaded(id);
+    }
+
+    // A partial projection only exposes the newest spans. Revisit open
+    // Thoughts when the older spans become available together.
+    pub(crate) fn poll_projection(&self, tx: &mut rune::Tx) -> bool {
+        let landed = session_view::timeline::projection_poll(self, tx);
+        if landed && self.lazy_history_enabled() && let Route::Session { id, .. } = &*self.route {
+            self.hydrate_loaded(id);
+        }
+        landed
+    }
+
+    // Refreshes, route changes and cold unpack have no disclosure press.
+    pub(super) fn hydrate_loaded(&self, id: &str) {
+        use session_view::history::{Demand, owners};
+        let Some(pool) = &self.pages.pool else { return };
+        if !matches!(&*self.route, Route::Session { id: active, .. } if active == id) { return; }
+        let demand = if self.lazy_history_enabled() { Demand::Open } else { Demand::Visible };
+        for a in owners(self, id, demand) {
+            if a.details() != HistoryDetails::Preview { continue; }
+            pool.enqueue(Job::one(self.page_key(id), a.id.clone(), Lane::Resident, Single::Detail));
+        }
+    }
+
+    pub(crate) fn open_details(&mut self, key: &str) {
+        use session_view::history::{Demand, owners};
+        let Some(id) = session_view::TimelineHost::displayed_session_id(self) else { return };
+        let messages: Vec<_> = owners(self, id, Demand::Disclosure(key)).iter().map(|a| a.id.clone()).collect();
+        if messages.is_empty() { return; }
+        let id = id.to_owned();
+        for message in messages { self.load_detail(&id, &message); }
+    }
+    fn details(&self, session: &str, message: &str) -> HistoryDetails {
+        let Some(t) = self.transcripts.get(session) else { return HistoryDetails::Full };
+        match t.hot_index_of(message).and_then(|i| t.messages.get(i)) {
+            Some(Message::Assistant(a)) => a.details(),
+            _ => HistoryDetails::Full,
+        }
+    }
+
+    pub(super) fn prefetch_detail(&self, session: &str, key: &str) {
+        if !self.lazy_history_enabled()
+            || session_view::TimelineHost::displayed_session_id(self) != Some(session)
+            || session_view::disclosure::is_open(self, key, false)
+        { return; }
+        let Some(pool) = &self.pages.pool else { return };
+        // Leave capacity for paging. Hover never builds a backlog behind a slow read.
+        if pool.with_queue(true, |q| q.jobs.iter().any(|j| j.cursor.is_some())
+            || q.active.iter().any(|(_, _, cursor, _)| cursor.is_some()))
+        { return; }
+        use session_view::history::{Demand, owners};
+        if let Some(a) = owners(self, session, Demand::Disclosure(key)).first()
+            && a.details() == HistoryDetails::Preview
+        {
+            pool.enqueue(Job::one(self.page_key(session), a.id.clone(), Lane::Speculative, Single::Detail));
+        }
+    }
+
+    pub(crate) fn load_detail(&mut self, session: &str, message: &str) {
+        if self.pages.pool.is_none() { return; }
+        match self.details(session, message) {
+            HistoryDetails::Full => return,
+            HistoryDetails::Failed => self.set_details(session, message, HistoryDetails::Preview),
+            HistoryDetails::Preview => {}
+        }
+        let Some(pool) = &self.pages.pool else { return };
+        pool.enqueue(Job::one(self.page_key(session), message.to_owned(), Lane::Foreground, Single::Detail));
+    }
+
+    pub(super) fn detail_failed(&mut self, session: &str, message: &str) -> bool {
+        if self.details(session, message) != HistoryDetails::Preview { return false; }
+        // A failed hover is invisible. If a click joined the same read, the
+        // disclosure is now open and must offer Retry.
+        use session_view::history::{Demand, owners};
+        if !owners(self, session, Demand::Open).iter().any(|a| a.id == message) { return false; }
+        self.set_details(session, message, HistoryDetails::Failed);
+        true
+    }
+
+    fn set_details(&mut self, session: &str, message: &str, details: HistoryDetails) {
+        self.transcript_edits.edit(&mut self.transcripts, session, |t| {
+            let at = t.hot_index_of(message);
+            if let Some(Message::Assistant(a)) = at.and_then(|i| t.messages.get_mut(i)) { a.set_details(details); }
+            (at, ())
+        });
+    }
+
     /// The loaded messages before `first_id` that were still running: events that changed them may
     /// have been missed, so each is read again (`data.ts` `unsettled`).
     fn read_unsettled(&self, key: &super::Key, first_id: Option<&str>) {
         let (Some(pool), Some(t), Some(first)) = (&self.pages.pool, self.transcripts.get(&key.id), first_id) else { return };
         let cut = t.hot_index_of(first).unwrap_or(0);
         for m in t.messages[..cut].iter().filter(|m| unsettled(m)).take(REFRESH) {
-            pool.enqueue(Job::one(key.clone(), m.id().to_owned()));
+            pool.enqueue(Job::one(key.clone(), m.id().to_owned(), Lane::Resident, Single::Unsettled));
         }
     }
 

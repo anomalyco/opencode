@@ -283,7 +283,11 @@ impl ColdPackHost for App {
         id: &str,
         edit: &mut dyn FnMut(&mut Transcript) -> Option<usize>,
     ) {
-        self.transcript_edits.edit(&mut self.transcripts, id, |t| (edit(t), ()));
+        let added = self.transcript_edits.edit(&mut self.transcripts, id, |t| {
+            let before = t.messages.len();
+            (edit(t), t.messages.len().saturating_sub(before))
+        });
+        if added.is_some_and(|n| n > 0) { self.hydrate_loaded(id); }
     }
 
     fn drop_messages_off_ui(&self, messages: Vec<Message>) {

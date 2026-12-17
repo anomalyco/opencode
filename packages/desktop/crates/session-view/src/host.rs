@@ -236,6 +236,9 @@ pub trait TimelineHost: Sized + 'static {
         None
     }
 
+    fn load_disclosure(&mut self, _key: &str) {}
+    fn hover_detail(&self, _session: &str, _key: &str, _inside: bool, _tx: &mut Tx) {}
+    fn retry_detail(&mut self, _session: &str, _message: &str) {}
     fn expanded(&self) -> &disclosure::Disclosures;
     fn expanded_mut(&mut self) -> &mut disclosure::Disclosures;
 

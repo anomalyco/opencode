@@ -20,6 +20,7 @@ pub mod composer;
 pub mod copied;
 pub mod diagram;
 pub mod disclosure;
+pub mod history;
 pub mod experiments;
 pub mod dock;
 pub mod fold;

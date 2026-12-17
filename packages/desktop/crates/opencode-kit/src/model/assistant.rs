@@ -8,9 +8,27 @@ use super::{
     Tokens,
 };
 
+/// A preview is rendered as loading only while its disclosure is open.
+/// A failed read leaves the original preview available for a manual retry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HistoryDetails {
+    #[default]
+    Full,
+    Preview,
+    Failed,
+}
+
+impl HistoryDetails {
+    pub fn from_preview(deferred: bool) -> Self {
+        if deferred { Self::Preview } else { Self::Full }
+    }
+}
+
 /// Sparse per-step fields boxed behind [`Assistant::cold`] (`None` on most healthy steps).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AssistantCold {
+    /// At least one collapsed part must be fetched before display.
+    pub details: HistoryDetails,
     /// Optional provider `native.phase` labels by `parts` index (empty unless the provider sent one).
     pub text_phases: Vec<(usize, TextPhase)>,
     pub error: Option<String>,
@@ -26,7 +44,7 @@ pub struct AssistantCold {
 
 impl AssistantCold {
     pub fn is_empty(&self) -> bool {
-        self.text_phases.is_empty()
+        self.details == HistoryDetails::Full && self.text_phases.is_empty()
             && self.error.is_none()
             && self.failure.is_none()
             && self.retry.is_none()
@@ -70,6 +88,16 @@ const _: () = {
 };
 
 impl Assistant {
+    pub fn details(&self) -> HistoryDetails { self.cold.as_ref().map_or(HistoryDetails::Full, |c| c.details) }
+    pub fn deferred(&self) -> bool { self.details() != HistoryDetails::Full }
+
+    pub fn set_details(&mut self, details: HistoryDetails) {
+        if self.details() == details { return; }
+        self.cold_mut().details = details;
+        self.prune_cold();
+        self.parts.restamp();
+    }
+
     pub fn part_gen(&self, part: usize) -> Option<NonZeroU64> {
         self.parts.gen_of(part)
     }

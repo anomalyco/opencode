@@ -69,10 +69,10 @@ fn pick_job_tier(q: &super::Queue, foreground: bool, tier: u8, at: Instant) -> O
         }
     } else {
         match tier {
-            0 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && !j.one && active == Some(j.key.id.as_str())),
-            1 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && active == Some(j.key.id.as_str())),
-            2 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && !j.one),
-            3 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && (j.cursor.is_some() || j.lane == Lane::Resident)),
+            0 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && j.one.is_none() && active == Some(j.key.id.as_str())),
+            1 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane == Lane::Resident && j.cursor.is_some() && active == Some(j.key.id.as_str())),
+            2 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && j.one.is_none()),
+            3 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane == Lane::Resident),
             4 => jobs.iter().rposition(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground),
             _ => None,
         }
@@ -287,8 +287,8 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
     let publish = |job: &mut Job, wire: WireMessagePage, mut read: crate::telemetry::Read, asked: usize| {
         if stopped(q) { return; }
         let parsing = Instant::now();
-        let cursor = effective_next_cursor(wire.next_cursor, wire.stubs.len(), asked, job.one);
-        let stubs = if job.one { Vec::new() } else { wire.stubs };
+        let cursor = effective_next_cursor(wire.next_cursor, wire.stubs.len(), asked, job.one.is_some());
+        let stubs = if job.one.is_some() { Vec::new() } else { wire.stubs };
         let mut messages = wire.messages;
         // Shrink excess parser slack off the UI thread so initial adoption and merges never reallocate.
         messages.shrink_to_fit();
@@ -327,7 +327,7 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                 epoch: job.epoch,
                 explicit_open,
                 key: job.key.clone(), messages, stubs, asked,
-                cursor, history, read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
+                cursor, history, read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one.is_some()),
                 bytes: wire_bytes + img_weight,
                 images: prepared_imgs,
                 read,
@@ -366,7 +366,7 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
         publish(&mut job, value, read, effective_limit);
         return true;
     }
-    let mut single_large = false;
+    let mut single_large = job.one.is_some();
     if first && matches!(job.retry, RetryState::Ready) { rune::marks::mark("session.read.sent"); }
     let mut start;
     #[cfg(target_arch = "wasm32")]
@@ -379,7 +379,7 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
     let answer = loop {
         if stopped(q) { return false; }
         let path = match &job.cursor {
-            Some(message) if job.one => format!("/api/session/{}/message/{message}", job.key.id),
+            Some(message) if job.one.is_some() => format!("/api/session/{}/message/{message}", job.key.id),
             Some(cursor) => format!("/api/session/{}/message?limit={effective_limit}&cursor={}", job.key.id, crate::switcher::encode(cursor)),
             None => format!("/api/session/{}/message?limit={effective_limit}&order=desc", job.key.id),
         };
@@ -431,10 +431,10 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                 }
                 match &error.kind {
                     opencode_kit::wire_error::WireKind::TooLarge { limit: cap, length } => {
-                        if !job.one && effective_limit > 1 { effective_limit = shrink_limit(effective_limit, *cap, *length); continue; }
+                        if job.one.is_none() && effective_limit > 1 { effective_limit = shrink_limit(effective_limit, *cap, *length); continue; }
                         if explicit_open && !single_large { single_large = true; continue; }
                     }
-                    opencode_kit::wire_error::WireKind::PartialOutput { .. } if !job.one && effective_limit > 1 => {
+                    opencode_kit::wire_error::WireKind::PartialOutput { .. } if job.one.is_none() && effective_limit > 1 => {
                         effective_limit = (effective_limit / 2).max(1);
                         continue;
                     }
@@ -444,7 +444,8 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                 let bg_retry = !foreground && job.lane == Lane::Resident && job.retry.attempts() < MAX_BG_TRANSIENT_RETRIES;
                 #[cfg(target_arch = "wasm32")]
                 let bg_retry = !foreground && job.lane == Lane::Resident && attempt < u32::from(MAX_BG_TRANSIENT_RETRIES);
-                if (!foreground && !bg_retry) || !error.transient() || epoch_changed(q, job.epoch) { break Err(error); }
+                // A single-message disclosure has its own inline retry action.
+                if job.one == Some(super::Single::Detail) || (!foreground && !bg_retry) || !error.transient() || epoch_changed(q, job.epoch) { break Err(error); }
                 eprintln!("opencode-rune: session read failed, retrying: {error}");
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -471,7 +472,7 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                                     }
                                     job.limit = effective_limit;
                                     job.retry = job.retry.after_transient(at);
-                                    if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
+                                    if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one.is_some() == job.one.is_some()) {
                                         inner.jobs.push_back(job);
                                     }
                                     Requeue::Requeued
@@ -552,7 +553,7 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                     inner.active.remove(&job.active_key());
                 }
             }
-            let read_of = bridge::ReadOf::of(job.cursor.as_deref(), job.one);
+            let read_of = bridge::ReadOf::of(job.cursor.as_deref(), job.one.is_some());
             let flight = job.flight.take();
             if out.send(((job.epoch, DeliveredOutcome::Err((job.key.clone(), read_of, explicit_open, error))), flight)).is_ok() { wake(); }
         }
@@ -583,7 +584,9 @@ fn epoch_changed(q: &Shared, epoch: u64) -> bool {
 pub(super) fn cancel_inactive_fg(q: &mut super::Queue, active: Option<&str>) {
     let mut dropped = false;
     q.jobs.retain_mut(|j| {
-        if j.lane != Lane::Foreground || j.cursor.is_some() || active == Some(j.key.id.as_str()) { return true; }
+        if j.lane != Lane::Foreground || active == Some(j.key.id.as_str()) { return true; }
+        if j.one.is_some() { j.lane = Lane::Resident; return true; }
+        if j.cursor.is_some() { return true; }
         if j.preloaded.is_some() || j.had_resident { j.lane = Lane::Resident; return true; }
         dropped = true;
         false
@@ -666,7 +669,7 @@ fn finish_inactive_fg(inner: &mut super::Queue, mut job: Job, effective_limit: u
         job.lane = Lane::Resident;
         job.limit = effective_limit;
         job.retry = RetryState::Ready;
-        if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
+        if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one.is_some() == job.one.is_some()) {
             inner.jobs.push_back(job);
         }
     }

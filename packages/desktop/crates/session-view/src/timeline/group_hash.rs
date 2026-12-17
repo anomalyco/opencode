@@ -311,7 +311,7 @@ fn detail_assistant_hash(
     mut part_detail: Option<&mut SessionLru<NonZeroU64, u64, PART_KEPT>>,
     h: &mut impl Hasher,
 ) {
-    (&a.id, a.completed, a.error(), a.text_phases(), a.parts.len()).hash(h);
+    (&a.id, a.details(), a.completed, a.error(), a.text_phases(), a.parts.len()).hash(h);
     if let Some(f) = a.failure() {
         (true, &f.kind, &f.message, f.status, f.retry_after_ms, &f.body).hash(h);
     } else {

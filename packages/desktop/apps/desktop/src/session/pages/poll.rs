@@ -297,6 +297,11 @@ impl crate::App {
                 _ => None,
             };
             pages.set_active(active_route);
+            // A parked tab may still hold summaries after the user changed
+            // timeline detail in another tab. Fetch them only when shown.
+            if let Some(id) = active_route && pages.sync_stamp.get().is_none_or(|stamp| stamp.0 != route_ver) {
+                self.hydrate_loaded(id);
+            }
             pages.sync_protected_tabs(tabs_ver, active_srv, Tracked::untracked(&self.tabs));
             pages.sync_stamp.set(Some(sync_key));
         }
@@ -509,7 +514,9 @@ impl crate::App {
                     DeliveredOutcome::Err((key, bridge::ReadOf::Before(cursor), _, error)) => {
                         changed |= self.before_page_failed(key, cursor, error, tx)
                     }
-                    DeliveredOutcome::Err(_) => {}
+                    DeliveredOutcome::Err((key, bridge::ReadOf::One(id), _, _)) => {
+                        changed |= self.detail_failed(&key.id, &id);
+                    }
                 }
             }
         }

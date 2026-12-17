@@ -85,6 +85,8 @@ impl FusedIterator for ProjectionIter<'_> {}
 
 impl Projection {
     #[inline]
+    pub(crate) fn turns(&self) -> &[super::TurnMeta] { &self.turns }
+    #[inline]
     pub fn len(&self) -> usize { self.len }
     #[inline]
     pub fn is_empty(&self) -> bool { self.len == 0 }

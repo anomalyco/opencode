@@ -2,7 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kit::model::ToolSummary;
+use opencode_kit::model::{HistoryDetails, ToolSummary};
 use rune_knobs::Knobs;
 
 use super::{
@@ -47,6 +47,7 @@ pub(super) trait ToolsOps: 'static {
     fn flatten_code_mode(&self) -> bool;
     fn expanded(&self) -> &Disclosures;
     fn tool_row_action_version(&self, id: &str) -> u64;
+    fn history_details(&self, session: &str, c: &Call<'_>) -> Option<HistoryDetails>;
     fn shown_calls(&self, id: &str) -> (usize, usize);
     fn can_view_code(&self, session: &str, id: &str) -> bool;
     fn shell_output_version(&self) -> u64;
@@ -70,6 +71,10 @@ impl<S: TimelineHost> ToolsOps for S {
     fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
     fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
     fn tool_row_action_version(&self, id: &str) -> u64 { <S as TimelineHost>::tool_row_action_version(self, id) }
+    fn history_details(&self, session: &str, c: &Call<'_>) -> Option<HistoryDetails> {
+        if !console::console_open(self, c) { return None; }
+        crate::history::tool_owner(self, session, c.id).map(|a| a.details())
+    }
     fn shown_calls(&self, id: &str) -> (usize, usize) { execute::shown_calls(self, id) }
     fn can_view_code(&self, session: &str, id: &str) -> bool { execute::can_view_code(self, session, id) }
     fn shell_output_version(&self) -> u64 { <S as TimelineHost>::shell_output_version(self) }
@@ -205,6 +210,10 @@ pub(super) fn cached_version(
     let any_touched = !expanded.none_touched();
     for c in calls {
         trigger_inner::hash_call_identity(&mut h, c, s.tool_row_action_version(c.id));
+        // Keep the memo root and keyboard focus when a preview becomes full.
+        if crate::history::placeholder(c) {
+            s.history_details(cx.session, c).hash(&mut h);
+        }
         if flat && c.name == "execute" {
             s.shown_calls(c.id).hash(&mut h);
         } else if (flatten || c.is_script_error()) && let Some(sid) = c.summary().source_call_id() {

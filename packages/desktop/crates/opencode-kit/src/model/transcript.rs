@@ -748,6 +748,10 @@ impl DeferredMerge {
 }
 
 fn replace_message(slot: &mut Message, mut m: Message, append_proofs: &mut TextAppendTracker) -> Option<Message> {
+    // A refresh cannot replace hydrated content or a visible Retry with a preview.
+    if let (Message::Assistant(old), Message::Assistant(new)) = (&*slot, &m)
+        && new.deferred() && old.details() != super::HistoryDetails::Preview
+        && old.completed.is_some() && old.completed == new.completed { return None; }
     let is_assistant = matches!(m, Message::Assistant(_)) || matches!(*slot, Message::Assistant(_));
     let mut keep_streaming: Vec<(bool, usize)> = Vec::new();
     // Keep live-streamed text when the fetched copy is behind.

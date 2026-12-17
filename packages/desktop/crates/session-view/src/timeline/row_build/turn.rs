@@ -204,7 +204,7 @@ impl RowSpec {
     }
 }
 
-pub(in crate::timeline) fn fold_span<'a, S: TimelineHost>(
+pub(crate) fn fold_span<'a, S: TimelineHost>(
     s: &S,
     t: &'a Transcript,
     visible: &'a [Message],

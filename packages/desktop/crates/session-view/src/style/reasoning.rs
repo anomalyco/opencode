@@ -372,6 +372,7 @@ mod ops {
 
     pub(super) trait ReasoningOps: 'static {
         fn thinking_default_open(&self) -> bool;
+        fn history_status(&self, p: &Pal, body: &opencode_kit::model::ReasoningText) -> Option<El>;
         fn is_shutting(&self, key: &str) -> bool;
         fn quiet(&self) -> bool;
         fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
@@ -395,6 +396,9 @@ mod ops {
     const _: Option<&dyn ReasoningOps> = None;
 
     impl<S: TimelineHost> ReasoningOps for S {
+        fn history_status(&self, p: &Pal, body: &opencode_kit::model::ReasoningText) -> Option<El> {
+            crate::history::thought(self, p, body)
+        }
         fn thinking_default_open(&self) -> bool {
             <S as TimelineHost>::timeline_detail(self).expanded(crate::detail::Category::Thinking)
         }
@@ -471,6 +475,7 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
     };
     let last_trim = std::cell::Cell::new(0.0_f32);
     let md = |i: usize, part: &ThoughtPart| {
+        if let Some(status) = s.history_status(p, part.body) { return status; }
         let style = outline::thought_markdown_style(p);
         // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
         // in newly arriving tokens, while the whole expanded section fades in at once below.

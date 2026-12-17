@@ -42,7 +42,7 @@ use super::{Message, Transcript};
 pub const COLD_CHUNK_TARGET_BYTES: usize = 64 * 1024;
 /// Soft cap when appending a 2nd+ turn so single chunks stay sub-millisecond to unpack.
 const COLD_CHUNK_MAX_MULTI_BYTES: usize = COLD_CHUNK_TARGET_BYTES * 2;
-const COLD_VERSION: u8 = 1;
+const COLD_VERSION: u8 = 2;
 
 static LIVE_COLD_USER_COUNT: AtomicUsize = AtomicUsize::new(0);
 

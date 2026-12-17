@@ -721,6 +721,7 @@ impl App {
             self.read_open_requests(id);
             self.ensure_session_worktrees(id, false);
             self.reload_session(id);
+            self.reconnect_details(id);
         }
         let to_reload: Vec<String> = rune::Tracked::untracked(&self.transcripts)
             .keys()

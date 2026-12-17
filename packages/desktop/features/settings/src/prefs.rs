@@ -199,6 +199,10 @@ impl crate::Settings {
         self.snooze_tabs.unwrap_or(false)
     }
 
+    pub fn lazy_history(&self) -> bool {
+        self.lazy_history.unwrap_or_else(|| matches!(crate::build_channel(), "local" | "dev"))
+    }
+
     /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
     /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on (on by
     /// default unless turned off).

@@ -132,7 +132,7 @@ impl Detail {
 
     /// Whether category `c` shows open: its own setting for shells, edits and thinking.
     pub fn expanded(&self, c: Category) -> bool {
-        c.has_details() && self.get(c).expanded
+        c.has_details() && self.placement(c) != Placement::Hidden && self.get(c).expanded
     }
 
     /// The preset this is (`timelinePreset`): a hidden category's details don't count.

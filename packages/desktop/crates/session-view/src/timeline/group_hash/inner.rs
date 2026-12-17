@@ -411,7 +411,7 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
         _ => None,
     };
     if let Some(a) = step {
-        (&a.id, a.completed, a.parts.len(), a.text_phases()).hash(&mut h);
+        (&a.id, a.details(), a.completed, a.parts.len(), a.text_phases()).hash(&mut h);
         for (pi, p) in a.parts.iter().enumerate() {
             match p {
                 Part::Tool(t) => {

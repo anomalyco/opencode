@@ -354,6 +354,15 @@ impl session_view::TimelineHost for App {
     fn for_each_tracked_session(&self, f: impl FnMut(&str)) {
         state::for_each_tracked_session(self, f);
     }
+    fn load_disclosure(&mut self, key: &str) {
+        self.open_details(key);
+    }
+    fn hover_detail(&self, session: &str, key: &str, inside: bool, tx: &mut rune::Tx) {
+        App::hover_detail(self, session, key, inside, tx);
+    }
+    fn retry_detail(&mut self, session: &str, message: &str) {
+        if self.displayed_session_id() == Some(session) { self.load_detail(session, message); }
+    }
     fn expanded(&self) -> &disclosure::Disclosures {
         state::expanded(self)
     }

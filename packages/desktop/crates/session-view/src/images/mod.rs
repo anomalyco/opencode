@@ -222,7 +222,14 @@ impl MediaStore {
     /// newest-first cap and pixel budget so excess screenshots stay demand-loaded on mount
     /// instead of hashing on the UI thread or self-evicting `PIXEL_BUDGET` while opening.
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] #[inline] pub fn transcript_ready(&self, t: &Transcript) -> bool { self.transcript_ready_impl(t) }
-    fn transcript_ready_impl(&self, t: &Transcript) -> bool {
+    fn transcript_ready_impl(&self, t: &Transcript) -> bool { self.images_ready(t, false) }
+
+    /// Native galleries reserve each tile's measured size before its pixels arrive.
+    /// Keep the opening hold for images whose geometry is still unknown.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn transcript_layout_ready(&self, t: &Transcript) -> bool { self.images_ready(t, true) }
+
+    fn images_ready(&self, t: &Transcript, layout_only: bool) -> bool {
         let scale = display_scale();
         let (mut ready, mut checked, mut weight) = (true, 0usize, 0usize);
         let window = &t.messages[t.messages.len().saturating_sub(LATEST)..];
@@ -232,10 +239,12 @@ impl MediaStore {
                 if !decodable(&f.mime) || (f.media.is_none() && f.bytes.is_empty()) || checked >= cache::PREPARE_MAX_IMAGES {
                     continue;
                 }
-                let w = scaled_weight(self.natural_size(f), max_px);
+                let size = self.natural_size(f);
+                let w = scaled_weight(size, max_px);
                 if checked > 0 && weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
                 checked += 1;
                 weight += w;
+                if layout_only && size.is_some() { continue; }
                 ready &= self.image_sized(f, max_pt).is_some_and(|i| i.is_ready())
                     || matches!(self.fetched(f), Some(Fetched::Failed(_)));
             }
