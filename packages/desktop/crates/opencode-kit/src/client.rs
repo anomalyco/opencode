@@ -569,6 +569,12 @@ impl Server {
         if prompt.delivery == Some(Delivery::Queue) && !prompt.compact {
             return Ok(());
         }
+        // A journaled prompt can outlive a server downgrade. Older decoders ignore
+        // unknown fields. The prompt handler checks the flag's value for this session.
+        let flags = "/api/experimental/flag";
+        if prompt.compact && !self.get(flags)?["data"]["compact_on_send"].is_boolean() {
+            return Err(WireError::new("GET", flags, WireKind::Shape("Compact before sending is unavailable".into())));
+        }
         if let Some(agent) = &prompt.agent {
             self.switch_agent(session, agent)?;
         }

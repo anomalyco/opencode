@@ -231,7 +231,7 @@ pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     let has_pills = e.pills().next().is_some();
     let has_newline = e.text.contains('\n');
     let mut h = DefaultHasher::new();
-    let slash = e.text.trim_start().starts_with('/');
+    let slash = opencode_feature_composer_input::slash::parse_slash(e.text.trim_start()).map(|(name, _)| name);
     (id, empty, blank, composing, focused, has_pills, has_newline, slash).hash(&mut h);
     h.finish()
 }

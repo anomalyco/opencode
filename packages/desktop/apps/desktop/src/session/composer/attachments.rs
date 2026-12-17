@@ -394,6 +394,7 @@ impl Feature<App> for ComposerInputFeature {
             .after("escape.quote"),
         );
         builder
+            .register_slot(&crate::session::composer::compact::CHOICES)
             .register_slot(&crate::prompt_history::PROMPTS)
             .register_slot(&crate::suggestions::SUGGEST)
             .register_slot(&crate::add_menu::ADD_MENU);

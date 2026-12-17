@@ -136,6 +136,7 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn restore_inactive_draft(&mut self, _session: &str, _entry: Entry, _files: Vec<Attachment>, _paths: Vec<PathAttachment>, _quotes: Vec<PromptComment>) -> bool { false }
     /// Whether the restored prompt still has the composer's selection.
     fn matches_choice(&self, prompt: &Prompt) -> bool;
+    fn compact_choice(&self) -> Option<bool>;
     /// Notified when prompt `id`'s [`SendResult`] changes (e.g. quote comment editor send waiter).
     fn on_send_result(&mut self, _id: &str, _result: SendResult) {}
     /// Whether `session` currently has a live run under way (`App::busy`).
@@ -544,7 +545,7 @@ pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -
             return true;
         }
         opencode_kernel::diag_eprintln!("opencode-rune: prompt send failed: {error}");
-        let why = if error.is_skill_load_error() {
+        let why = if error.is_compact_unavailable() { opencode_i18n::t!("rune.composer.compact.unavailable").to_owned() } else if error.is_skill_load_error() {
             error.message().map(str::to_owned).unwrap_or_else(|| reason::words(error).to_owned())
         } else {
             reason::words(error).to_owned()
@@ -557,7 +558,7 @@ pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -
                 outbox::Operation::Worktree { .. } | outbox::Operation::Revert => false,
                 _ => true,
             };
-            let verdict = if error.is_skill_load_error() || code.is_some_and(|n| (400..500).contains(&n) && !matches!(n, 408 | 425 | 429)) {
+            let verdict = if error.is_skill_load_error() || error.is_compact_unavailable() || code.is_some_and(|n| (400..500).contains(&n) && !matches!(n, 408 | 425 | 429)) {
                 Verdict::Rejected
             } else if code.is_none() && error.failed_for_sure() && not_started {
                 Verdict::Unsent

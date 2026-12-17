@@ -303,14 +303,7 @@ pub fn steer_first(host: &mut dyn QueueHost, session: &str) {
     let Some(first) = first_steerable(host, session) else {
         return;
     };
-    let promoted_waiting = host
-        .send_failed_mut()
-        .is_some_and(|sf| send_failed::steer_waiting_outbox(sf, session, &first.id));
-    if promoted_waiting {
-        host.on_steered(session, &first.id);
-        host.on_peer_touch();
-        return;
-    }
+    if steer_waiting(host, session, &first.id) { return; }
     let now = host.clock();
     step_queue(host, session, Event::SteerFirstRequested { now });
 }
@@ -325,7 +318,17 @@ pub fn first_steerable(host: &dyn QueueHost, session: &str) -> Option<machine::R
 
 /// Steers a queued prompt (sends it now when the turn has stopped).
 pub fn steer_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
+    if steer_waiting(host, session, id) { return; }
     queue_op(host, session, Operation::Steer { id: id.to_owned() });
+}
+
+fn steer_waiting(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
+    if !host.send_failed_mut().is_some_and(|sf| send_failed::steer_waiting_outbox(sf, session, id)) {
+        return false;
+    }
+    host.on_steered(session, id);
+    host.on_peer_touch();
+    true
 }
 
 /// Moves a pending steer back to the queue (its menu's Move to queue).

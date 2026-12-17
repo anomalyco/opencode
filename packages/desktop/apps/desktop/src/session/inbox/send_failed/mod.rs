@@ -328,6 +328,11 @@ impl SendFailedHost for App {
         true
     }
 
+    fn compact_choice(&self) -> Option<bool> {
+        use crate::pickers::PickerHost as _;
+        crate::session::composer::compact::offer(self, &self.selection().model).map(|offer| offer.enabled)
+    }
+
     fn matches_choice(&self, prompt: &Prompt) -> bool {
         use crate::pickers::PickerHost as _;
         let (agent, model) = self.picked_choice();
@@ -381,6 +386,9 @@ impl App {
         }
         if self.fail_pending_exec(id, error) {
             return true;
+        }
+        if (error.is_compact_unavailable() || error.status() == Some(400)) && self.unsent.get(id).and_then(|s| s.prompt.as_ref()).is_some_and(|p| p.compact) {
+            crate::session::meta::flags::reset_server(self);
         }
         send_failed(self, id, error)
     }

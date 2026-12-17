@@ -187,6 +187,8 @@
   "rune.command.window.reopenClosed": "Reopen closed window",
   "rune.composer.commandsNeedServer": "Commands need a server",
   "rune.composer.compact": "Compact before sending",
+  "rune.composer.compact.edit": "Edit the draft to send without compaction, or retry when compaction is available.",
+  "rune.composer.compact.unavailable": "Can’t compact this prompt right now",
   "rune.composer.compact.over": "This chat has {{tokens}} tokens. Summarize it to fit the new model’s {{limit}}-token window.",
   "rune.composer.compact.switch": "Switching models can resend {{tokens}} tokens. Summarize this chat to reduce input cost.",
   "rune.composer.directories": "Directories",

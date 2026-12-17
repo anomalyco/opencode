@@ -352,7 +352,7 @@ impl App {
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = launch_from.map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
-        let compact = clear_draft && command.is_none()
+        let compact = command.is_none()
             && compact::offer(self, &self.selection().model).is_some_and(|offer| offer.enabled);
         // The server's user message takes this id, so it replaces the local copy below.
         let prompt = Prompt {
@@ -424,7 +424,6 @@ impl App {
             if admitted {
                 crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
                 if clear_draft {
-                    compact::reset(self);
                     self.cancel_pending_draft_blobs(&id);
                 }
             }
@@ -574,7 +573,6 @@ impl App {
         }
         self.composer.clear();
         if clear_draft {
-            compact::reset(self);
             if let Some(prev) = prev_key.as_deref().filter(|p| *p != id) {
                 self.cancel_pending_draft_blobs(prev);
                 self.promote_draft_blobs(prev, &id);
