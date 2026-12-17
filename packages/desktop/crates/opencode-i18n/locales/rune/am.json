@@ -258,6 +258,7 @@
   "rune.updater.applyFailed": "ዝማኔ {{version}}ን መጫን አልተቻለም ({{why}})።",
   "rune.updater.checkFailed": "ዝማኔዎችን መፈተሽ አልተቻለም። በኋላ እንደገና ይሞክሩ።",
   "rune.web.loading": "በመጫን ላይ…",
+  "rune.web.needsWasm": "OpenCode ለመጠቀም አሳሽዎን ያዘምኑ፦ Chrome ወይም Edge 114፣ Firefox 112፣ Safari 17.4 ወይም አዲስ። በ iPhone እና iPad ላይ እያንዳንዱ አሳሽ iOS 17.4 ያስፈልገዋል።",
   "rune.web.signOut": "ውጣ",
   "session.markRead": "እንደተነበበ ምልክት አድርግ",
   "session.markUnread": "እንዳልተነበበ ምልክት አድርግ",

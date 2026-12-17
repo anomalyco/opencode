@@ -294,10 +294,10 @@ impl Drop for PendingReadGuard {
     }
 }
 
-/// Attaches a multi-select batch of picked [`rune::FileHandle`]s, preserving desktop fast paths
-/// for path-backed handles and executing all pathless handles (inline and uploaded) sequentially
-/// in one worker so mixed selections complete in strict selection order.
-pub(crate) fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHandle>) {
+/// Attaches a multi-select batch of picked or dropped [`rune::FileHandle`]s, preserving desktop
+/// fast paths for path-backed handles and executing all pathless handles (inline and uploaded)
+/// sequentially in one worker so mixed selections complete in strict selection order.
+pub fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHandle>) {
     let input = host.attachment_input();
     let live_server = host.live_server();
     let mut jobs = Vec::new();

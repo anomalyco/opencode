@@ -471,7 +471,7 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
         let last = t
             .messages
             .iter()
-            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle)))?;
+            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))?;
         let Message::Assistant(a) = last else { return None };
         let failure = a.failure()?;
         let completed = a.completed.get()?;

@@ -682,7 +682,7 @@ impl App {
 
     fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a Message> {
         t.messages.iter().rev().find(|m| {
-            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle))
+            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle(_)))
                 && !matches!(
                     self.unsent.state(m.id()),
                     Some(send_failed::State::Waiting | send_failed::State::Unconfirmed | send_failed::State::Failed),

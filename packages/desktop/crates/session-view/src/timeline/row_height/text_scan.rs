@@ -18,7 +18,7 @@
 mod live;
 mod reply;
 use reply::Reply;
-pub(in crate::timeline) use reply::reply_facts;
+pub(in crate::timeline) use reply::{reply_facts, thought_facts};
 
 use std::cell::RefCell;
 use std::hash::DefaultHasher;

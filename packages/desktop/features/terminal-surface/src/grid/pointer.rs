@@ -73,10 +73,6 @@ impl ViewportInput {
     }
 }
 
-fn primary_link_mod(mods: rune::Mods) -> bool {
-    if cfg!(target_os = "macos") { mods.cmd } else { mods.ctrl }
-}
-
 #[inline]
 fn pack_mouse_state(button: MouseBtn, shift: bool, ctrl: bool, alt: bool, cmd: bool) -> u8 {
     let btn = match button {
@@ -165,6 +161,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
     }
     let (lx, ly, col, row) = input.cell(d.x, d.y);
     let mods = tx.mods();
+    let primary_mod = links::primary_link_mod(mods, tx.key_platform());
     let button = tx.button();
     let outcome = {
         let pane = host.terminal_untracked();
@@ -258,7 +255,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 // as Desktop's click handler does whatever is selected (`terminal.tsx:312-340`).
                 Phase::Down
                     if mods.shift
-                        && !primary_link_mod(mods)
+                        && !primary_mod
                         && !mods.alt
                         && d.clicks == 1
                         && t.session.selected_text().is_some()
@@ -303,7 +300,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
                     // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
                     // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
-                    let follow = !mods.alt && (primary_link_mod(mods) || mods.shift);
+                    let follow = !mods.alt && (primary_mod || mods.shift);
                     if prev_drag.is_selecting() && !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
                         follow_link = true;
                     } else if t.retained.has_rendered_quote_corner()
@@ -499,7 +496,7 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
             return;
         }
         let prev_hover = t.hover.get();
-        let primary = primary_link_mod(mods);
+        let primary = links::primary_link_mod(mods, tx.key_platform());
         // Fast path: when Shift URL probing is unnecessary and the hovered cell + follow state are
         // unchanged, skip locking `session.peek()`, `links::span()`, and `terminal_mut()`.
         if mods.alt || primary || !mods.shift {

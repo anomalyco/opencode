@@ -29,7 +29,7 @@ pub use session_view::composer::attachments::{
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
-pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles};
+pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles, attach_handles};
 pub use transfer::{attach_path, cancel_upload, poll_uploads, stage_incompatible_audio, upload_clipboard};
 
 /// Active metadata for one in-flight remote upload, scoped to the [`ServerKey`] it started on so
