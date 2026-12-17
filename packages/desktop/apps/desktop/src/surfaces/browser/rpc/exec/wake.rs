@@ -445,10 +445,11 @@ fn session_or_subtree_busy_on(
     if super::super::reconcile::parked_session_busy(app, srv, sid) {
         return true;
     }
-    crate::servers::runtime::with_parked_browser_rpc_data(app, srv, |_, running, inboxes, pending, _| {
+    let starts = rune::Tracked::untracked(&app.queue.starts);
+    crate::servers::runtime::with_parked_browser_rpc_data(app, srv, |_, running, _inboxes, pending, _| {
         let descends = |x: &str| x != sid && crate::session_state::ancestors_any_on(app, srv, x, |a| a == sid);
         if running.iter().any(|x| descends(x))
-            || inboxes.iter().any(|(x, inbox)| super::super::comes_back::inbox_has_work(inbox) && descends(x))
+            || starts.ids_for(srv).any(|x| descends(x))
         {
             return true;
         }

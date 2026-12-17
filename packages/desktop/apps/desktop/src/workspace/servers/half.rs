@@ -462,6 +462,7 @@ impl Checkout {
                 Tracked::untracked(&half.branches).version(),
                 s.working_jobs_version(key),
                 (Tracked::id(&half.new_worktree), Tracked::version(&half.new_worktree)),
+                (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
                 cells,
             )
                 .hash(&mut h);
@@ -617,18 +618,17 @@ impl Checkout {
         xor
     }
 
-    /// Whether any parked server currently has running sessions, queued steering/compaction inbox
-    /// work, or in-flight requests (untracked, zero checkout swaps).
+    /// Whether any parked server currently has running sessions, pending starts, or in-flight
+    /// requests (untracked, zero checkout swaps).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_parked_active_work(&self) -> bool {
-        self.slot.parked.iter().any(|(_, _, half)| {
+    pub(crate) fn has_parked_active_work(&self, s: &App) -> bool {
+        let starts = Tracked::untracked(&s.queue.starts);
+        self.slot.parked.iter().any(|(key, _, half)| {
             Tracked::untracked(&half.store)
-                .with_browser_rpc_data(|_, running, inboxes, _, requests| {
+                .with_browser_rpc_data(|_, running, _inboxes, _, requests| {
                     !running.is_empty()
                         || !requests.is_empty()
-                        || inboxes
-                            .values()
-                            .any(|i| i.steering().next().is_some() || i.compaction.is_some())
+                        || starts.ids_for(key).next().is_some()
                 })
                 .unwrap_or(false)
         })

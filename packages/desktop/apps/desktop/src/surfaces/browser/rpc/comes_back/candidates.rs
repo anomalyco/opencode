@@ -4,9 +4,9 @@
 //! matching official behavior where child grants are not attached while user-owned browser tabs
 //! remain preserved independently.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
-use opencode_kit::model::{BrowserGrant, Inbox, Pending};
+use opencode_kit::model::{BrowserGrant, Pending};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 
@@ -45,24 +45,15 @@ pub(in super::super) fn is_child_session_on(
     })
 }
 
-/// Matches `App::inbox_busy` so parked `Delivery::Queue` items and synthetic waiting notices do
-/// not pin idle offscreen `browser-rpc-attach` threads.
-#[inline]
-pub(in super::super) fn inbox_has_work(inbox: &Inbox) -> bool {
-    inbox.steering().next().is_some() || inbox.compaction.is_some()
-}
-
 fn session_has_activity(
     sid: &str,
     starting: bool,
     running: &HashSet<String>,
-    inboxes: &HashMap<String, Inbox>,
     pending: &[Pending],
     requests: &HashSet<(String, String)>,
 ) -> bool {
     starting
         || running.contains(sid)
-        || inboxes.get(sid).is_some_and(inbox_has_work)
         || pending.iter().any(|p| p.session() == sid)
         || requests.iter().any(|(s, _)| s == sid)
 }
@@ -84,7 +75,6 @@ pub(in super::super) fn subagent_busy_or_unsynced(
             sid,
             starting,
             Tracked::untracked(&app.running),
-            Tracked::untracked(&app.inboxes),
             Tracked::untracked(&app.pending),
             Tracked::untracked(&app.requests),
         );
@@ -96,8 +86,8 @@ pub(in super::super) fn subagent_busy_or_unsynced(
     crate::servers::runtime::with_parked_browser_rpc_data(
         app,
         &key.0,
-        |synced, running, inboxes, pending, requests| {
-            !synced || session_has_activity(sid, starting, running, inboxes, pending, requests)
+        |synced, running, _inboxes, pending, requests| {
+            !synced || session_has_activity(sid, starting, running, pending, requests)
         },
     )
     .unwrap_or(true)

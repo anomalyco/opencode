@@ -69,7 +69,6 @@ mod imp {
         live: bool,
         running: (u64, u64),
         starts: (u64, u64),
-        inboxes: (u64, u64),
         requests: (u64, u64),
         checkout: (u64, u64),
         parked_rpc: u64,
@@ -92,7 +91,6 @@ mod imp {
                 live: false,
                 running: (0, 0),
                 starts: (0, 0),
-                inboxes: (0, 0),
                 requests: (0, 0),
                 checkout: (0, 0),
                 parked_rpc: 0,
@@ -103,7 +101,6 @@ mod imp {
             live: true,
             running: cell(&s.running),
             starts: cell(&s.queue.starts),
-            inboxes: cell(&s.inboxes),
             requests: cell(&s.requests),
             checkout: cell(s.checkout.tracked()),
             parked_rpc: s.checkout.parked_browser_rpc_stamp(),
@@ -118,13 +115,10 @@ mod imp {
         if !Tracked::untracked(&s.running).is_empty()
             || !Tracked::untracked(&s.queue.starts).is_empty()
             || !Tracked::untracked(&s.requests).is_empty()
-            || Tracked::untracked(&s.inboxes)
-                .values()
-                .any(|i| i.steering().next().is_some() || i.compaction.is_some())
         {
             return true;
         }
-        if s.checkout.has_parked_active_work() {
+        if s.checkout.has_parked_active_work(s) {
             return true;
         }
         crate::surfaces::browser::rpc::has_active_rpc_work(s)

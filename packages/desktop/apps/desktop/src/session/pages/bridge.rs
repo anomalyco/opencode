@@ -328,7 +328,7 @@ impl App {
         if self.running.contains(id) {
             crate::reconnect::request_active(self, false);
         }
-        if self.inbox_busy(id) {
+        if self.inboxes.get(id).is_some_and(crate::stop::resuming) {
             self.send_inbox_request(id);
         }
         self.reload_session(id);

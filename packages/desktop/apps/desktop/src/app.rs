@@ -213,8 +213,6 @@ pub(crate) fn auto_focus_composer(tx: &Tx) -> bool {
 
 fn clamp_zoom(z: f32) -> f32 { z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX) }
 
-fn inbox_active(i: &Inbox) -> bool { stop::resuming(i) }
-
 /// As in Desktop: the server's image for a project or its letter, never a file found in its
 /// folder (a repo may hold another app's icon, `~/code` every app's).
 fn desktop_icons() -> project_icon::Icons {
@@ -654,12 +652,6 @@ impl App {
 
     pub fn project(&self, id: &str) -> Option<&Project> { self.projects.iter().find(|p| p.id == id) }
 
-    /// Whether `id`'s inbox has steered prompts or a pending compaction waiting to run.
-    /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
-    /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
-    /// `packages/app/src/session/timeline/controller.tsx:217`).
-    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inboxes.get(id).is_some_and(inbox_active) }
-
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
     fn last_settled_for(&self, id: &str) -> Option<&Message> {
@@ -700,13 +692,12 @@ impl App {
         }
     }
 
-    /// Whether session `id` itself is busy: running on the server, waiting on steered
-    /// prompts or pending compaction in its inbox, starting a fresh session, or — before
-    /// `/api/session/active` has synced on a cold open/reconnect (or in fixture mode) — holding
-    /// an unsettled turn in its transcript.
+    /// Whether session `id` itself is busy: running on the server, starting a fresh session,
+    /// or — before `/api/session/active` has synced on a cold open/reconnect (or in fixture
+    /// mode) — holding an unsettled turn in its transcript.
     pub fn session_busy(&self, id: &str) -> bool {
         if self.stops.pending(id) { return false; }
-        if self.running.contains(id) || self.inbox_busy(id) || self.queue.starts.has(id) { return true; }
+        if self.running.contains(id) || self.queue.starts.has(id) { return true; }
         if self.stops.confirmed(id) { return false; }
         if self.active_unsynced() {
             return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
@@ -717,15 +708,16 @@ impl App {
             if matches!(self.unsent.state(id), Some(send_failed::State::Sending | send_failed::State::Accepted)))
     }
 
-    /// Whether `id` or any descendant sub-agent is busy (running, waiting on inbox/compaction
-    /// work, or waiting on a permission request). Used by the timeline so a parent with a running
-    /// or approval-waiting sub-agent never drops to idle/Copy (`session-request-tree.ts`,
+    /// Whether `id` or any descendant sub-agent is busy (running, starting, or waiting on a
+    /// permission request). Used by the timeline so a parent with a running or approval-waiting
+    /// sub-agent never drops to idle/Copy (`session-request-tree.ts`,
     /// `project-avatar-state.ts:98-114`).
     pub fn subtree_busy(&self, id: &str) -> bool {
         if self.session_busy(id) { return true; }
         if self.stops.pending(id) { return false; }
+        let starts = &*self.queue.starts;
         if self.running.iter().any(|x| x != id && self.descends(x, id))
-            || self.inboxes.iter().any(|(x, inbox)| x != id && inbox_active(inbox) && self.descends(x, id))
+            || starts.ids().any(|x| x != id && self.descends(x, id))
         {
             return true;
         }

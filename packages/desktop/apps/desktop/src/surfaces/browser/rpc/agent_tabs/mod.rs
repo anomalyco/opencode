@@ -16,7 +16,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{BROWSER_RPC, comes_back};
+use super::BROWSER_RPC;
 use crate::App;
 
 pub(super) use self::close::{
@@ -365,22 +365,15 @@ fn collect_subagent_chain_here(app: &App, start_sid: &str) -> Vec<String> {
 fn session_self_active_here(app: &App, sid: &str) -> bool {
     Tracked::untracked(&app.queue.starts).has(sid)
         || Tracked::untracked(&app.running).contains(sid)
-        || Tracked::untracked(&app.inboxes)
-            .get(sid)
-            .is_some_and(comes_back::inbox_has_work)
         || Tracked::untracked(&app.pending).iter().any(|p| p.session() == sid)
         || Tracked::untracked(&app.requests).iter().any(|(x, _)| x == sid)
 }
 
 fn subtree_active_here(app: &App, sid: &str) -> bool {
-    if Tracked::untracked(&app.queue.starts).has(sid) {
-        return true;
-    }
+    let starts = Tracked::untracked(&app.queue.starts);
     let in_subtree = |x: &str| x == sid || app.descends(x, sid);
-    Tracked::untracked(&app.running).iter().any(|x| in_subtree(x))
-        || Tracked::untracked(&app.inboxes)
-            .iter()
-            .any(|(x, inbox)| comes_back::inbox_has_work(inbox) && in_subtree(x))
+    starts.ids().any(|x| in_subtree(x))
+        || Tracked::untracked(&app.running).iter().any(|x| in_subtree(x))
         || Tracked::untracked(&app.pending).iter().any(|p| in_subtree(p.session()))
         || Tracked::untracked(&app.requests).iter().any(|(x, _)| in_subtree(x))
 }
@@ -392,18 +385,13 @@ fn deferred_readiness_parked(app: &App, server_key: &ServerKey, sid: &str) -> De
     let active_ids: Option<Vec<String>> = crate::servers::runtime::with_parked_browser_rpc_data(
         app,
         server_key,
-        |synced, running, inboxes, pending, requests| {
+        |synced, running, _inboxes, pending, requests| {
             if !synced {
                 return None;
             }
             let mut ids = Vec::new();
             for x in running {
                 ids.push(x.clone());
-            }
-            for (x, inbox) in inboxes {
-                if comes_back::inbox_has_work(inbox) {
-                    ids.push(x.clone());
-                }
             }
             for p in pending {
                 ids.push(p.session().to_owned());

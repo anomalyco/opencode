@@ -19,7 +19,7 @@ use super::session::SessionAttachment;
 use super::{BROWSER_RPC, BrowserRpcState, apply_batch_effects};
 use crate::App;
 
-pub(super) use candidates::{inbox_has_work, is_child_session_on, keep_subagents, subagent_busy_or_unsynced, unopened};
+pub(super) use candidates::{is_child_session_on, keep_subagents, subagent_busy_or_unsynced, unopened};
 
 type Key = (ServerKey, String);
 

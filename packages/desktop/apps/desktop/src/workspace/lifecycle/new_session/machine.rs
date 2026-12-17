@@ -218,6 +218,19 @@ impl Starts {
             .is_some_and(|(owner, _)| crate::servers::runtime::same_peer_key(owner, server))
     }
 
+    /// Every session with a pending or promoted start.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.starts.keys().map(String::as_str)
+    }
+
+    /// Sessions with a pending or promoted start owned by `server`.
+    pub(crate) fn ids_for<'a>(&'a self, server: &'a ServerKey) -> impl Iterator<Item = &'a str> + 'a {
+        self.starts
+            .iter()
+            .filter(move |(_, (owner, _))| crate::servers::runtime::same_peer_key(owner, server))
+            .map(|(id, _)| id.as_str())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.starts.is_empty()
     }

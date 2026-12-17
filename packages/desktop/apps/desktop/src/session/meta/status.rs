@@ -129,18 +129,15 @@ impl App {
         for sid in &*self.running {
             busy_roots.insert(self.root_of(sid));
         }
+        let starts = &*self.queue.starts;
+        for id in starts.ids() {
+            busy_roots.insert(self.root_of(id));
+        }
         let mut queued_by_root: FxHashMap<&str, usize> = FxHashMap::default();
         for (sid, inbox) in &*self.inboxes {
-            let resuming = crate::stop::resuming(inbox);
             let queued = inbox.queued().count();
-            if resuming || queued > 0 {
-                let root = self.root_of(sid);
-                if resuming {
-                    busy_roots.insert(root);
-                }
-                if queued > 0 {
-                    *queued_by_root.entry(root).or_insert(0) += queued;
-                }
+            if queued > 0 {
+                *queued_by_root.entry(self.root_of(sid)).or_insert(0) += queued;
             }
         }
         let pending = &*self.pending;
@@ -219,19 +216,19 @@ impl App {
         }
     }
 
-    /// Whether `id` itself runs, has a prompt or compaction waiting in its inbox, or holds a live
-    /// permission request waiting on approval (`sessionBusy` when `root` is false).
+    /// Whether `id` itself runs, is starting, or holds a live permission request waiting on
+    /// approval (`sessionBusy` when `root` is false).
     fn own_busy(&self, id: &str) -> bool {
         self.running.contains(id)
-            || self.inbox_busy(id)
+            || self.queue.starts.has(id)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && p.session() == id)
     }
 
-    /// Whether anything in `root`'s family runs, has a prompt or compaction waiting in its inbox,
-    /// or holds a live permission request waiting on approval (`sessionBusy`).
+    /// Whether anything in `root`'s family runs, is starting, or holds a live permission request
+    /// waiting on approval (`sessionBusy`).
     pub fn family_busy(&self, root: &str) -> bool {
         self.has_live_family(root)
-            || self.inboxes.iter().any(|(id, inbox)| crate::stop::resuming(inbox) && self.root_of(id) == root)
+            || self.queue.starts.ids().any(|id| self.root_of(id) == root)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
     }
 

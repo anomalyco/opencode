@@ -266,8 +266,8 @@ impl session_view::TimelineHost for App {
     }
     fn timeline_busy(&self, t: &Transcript) -> bool {
         // Unified busy definition (`App::timeline_live` / `App::session_busy`): covers server
-        // running set (with `/api/session/active` retry and SSE overlay), queued/steered/compaction
-        // inbox work (`project-avatar-state.ts:98-114`), approval-waiting sub-agents,
+        // running set (with `/api/session/active` retry and SSE overlay), starting sessions
+        // (`project-avatar-state.ts:98-114`), approval-waiting sub-agents,
         // and unsettled-turn fallback before `/api/session/active` syncs, while keeping settled
         // idle sessions idle (`message-timeline.tsx:468-483,549`, `turn-phase-machine.ts:57`).
         state::is_session_live(self, &t.session)

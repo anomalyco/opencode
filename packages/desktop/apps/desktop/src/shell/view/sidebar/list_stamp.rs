@@ -50,6 +50,7 @@ struct CacheKey {
     other_servers_hash: Option<u64>,
     running_ver: (u64, u64),
     working_jobs: u64,
+    starts_ver: (u64, u64),
     requests_ver: (u64, u64),
     pending_ver: (u64, u64),
     inboxes_ver: (u64, u64),
@@ -102,12 +103,13 @@ fn refresh_parked_nav_bounds(
     }
     let here = s.checkout.active_untracked();
     let archives = &s.sidebar_inbox.state_untracked().archives;
+    let queue_starts = Tracked::untracked(&s.queue.starts);
     for key in s.checkout.keys_untracked_ref() {
         if key == here {
             continue;
         }
         s.checkout.with_parked_nav(key, |link, _, _, _, _| {
-            link.with_nav_data(|_, sessions, recent_page, running, requests, pending, inboxes, _| {
+            link.with_nav_data(|_, sessions, recent_page, running, requests, pending, _inboxes, _| {
                 for info in sessions {
                     if include_subagents || info.parent.is_none() {
                         out.activity.push(recent_page.time(info));
@@ -142,10 +144,8 @@ fn refresh_parked_nav_bounds(
                 for rid in running {
                     push_chain(rid, &mut out.working_updated);
                 }
-                for (iid, ib) in inboxes {
-                    if !ib.items.is_empty() || ib.compaction.is_some() {
-                        push_chain(iid, &mut out.working_updated);
-                    }
+                for rid in queue_starts.ids_for(key) {
+                    push_chain(rid, &mut out.working_updated);
                 }
                 for p in pending {
                     if matches!(p, Pending::Permission { .. }) {
@@ -229,6 +229,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         other_servers_hash,
         running_ver: (Tracked::id(&s.running), Tracked::version(&s.running)),
         working_jobs: s.kernel.slots.version(&crate::subagents::WORKING_JOBS),
+        starts_ver: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
         requests_ver: (Tracked::id(&s.requests), Tracked::version(&s.requests)),
         pending_ver: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         inboxes_ver: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
@@ -329,18 +330,14 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         }
         {
             let running = Tracked::untracked(&s.running);
-            let inboxes = Tracked::untracked(&s.inboxes);
+            let starts = Tracked::untracked(&s.queue.starts);
             let pending = Tracked::untracked(&s.pending);
+            let active_srv = s.checkout.active_untracked();
             let working_iter = running
                 .iter()
                 .map(String::as_str)
-                .chain(s.working_jobs_on(s.checkout.active_untracked()).map(|j| j.session_id.as_str()))
-                .chain(
-                    inboxes
-                        .iter()
-                        .filter(|(_, ib)| !ib.items.is_empty() || ib.compaction.is_some())
-                        .map(|(id, _)| id.as_str()),
-                )
+                .chain(s.working_jobs_on(active_srv).map(|j| j.session_id.as_str()))
+                .chain(starts.ids_for(active_srv))
                 .chain(
                     pending
                         .iter()

@@ -25,7 +25,7 @@ pub enum InboxStatus {
     Approval,
     /// A question or form waits on you.
     Input,
-    /// Something in the family runs.
+    /// Something in the family runs or starts.
     Working,
     /// Parked ordinary prompts. No execution or second clock.
     Queued(usize),

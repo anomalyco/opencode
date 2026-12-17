@@ -68,7 +68,7 @@ struct SyncInputs {
     tabs: u64,
     sessions: (u64, u64),
     running: (u64, u64),
-    inboxes: (u64, u64),
+    starts: (u64, u64),
     pending: (u64, u64),
     launch: (u64, u64),
     busy_live: bool,
@@ -174,7 +174,7 @@ fn sync_inputs(s: &App) -> SyncInputs {
         tabs: Tracked::version(&s.tabs),
         sessions: crate::session_cost::sessions_lineage_version(s),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
-        inboxes: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
+        starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
         pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         launch: (Tracked::id(&s.launch), Tracked::version(&s.launch)),
         busy_live: background_busy_ready(s),
@@ -256,19 +256,17 @@ impl RuneMcpHost for App {
         let busy_live = background_busy_ready(self);
         let busy_roots: FxHashSet<&str> = if busy_live {
             let running = rune::Tracked::untracked(&self.running);
-            let inboxes = rune::Tracked::untracked(&self.inboxes);
+            let starts = rune::Tracked::untracked(&self.queue.starts);
             let pending = rune::Tracked::untracked(&self.pending);
-            if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
+            if running.is_empty() && starts.is_empty() && pending.is_empty() {
                 FxHashSet::default()
             } else {
                 let mut roots = FxHashSet::default();
                 for id in running {
                     roots.insert(App::root_of(self, id));
                 }
-                for (id, inbox) in inboxes {
-                    if !inbox.items.is_empty() || inbox.compaction.is_some() {
-                        roots.insert(App::root_of(self, id));
-                    }
+                for id in starts.ids_for(active) {
+                    roots.insert(App::root_of(self, id));
                 }
                 for p in pending {
                     if matches!(p, Pending::Permission { .. }) {

@@ -34,7 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::comes_back::{
     GrantOnDispose, MAX_ANCESTOR_DEPTH, dispose_keys, has_active_engine_browser_tab,
-    has_attachment_pin, inbox_has_work, is_sse_ready, subagent_busy_or_unsynced,
+    has_attachment_pin, is_sse_ready, subagent_busy_or_unsynced,
 };
 use super::reconcile::session_root_on;
 use super::session::SessionAttachment;
@@ -310,17 +310,12 @@ fn collect_parked_busy_ancestors(
         crate::servers::runtime::with_parked_browser_rpc_data(
             app,
             &srv,
-            |synced, running, inboxes, pending, requests| {
+            |synced, running, _inboxes, pending, requests| {
                 if !synced {
                     return;
                 }
                 for sid in running {
                     seeds.insert(sid.clone());
-                }
-                for (sid, inbox) in inboxes {
-                    if inbox_has_work(inbox) {
-                        seeds.insert(sid.clone());
-                    }
                 }
                 for p in pending {
                     seeds.insert(p.session().to_owned());

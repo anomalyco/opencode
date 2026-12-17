@@ -166,8 +166,9 @@ impl App {
 
     /// Roots with something working in their family.
     fn busy_roots(&self) -> HashSet<&str> {
-        let inboxes = self.inboxes.iter().filter(|(_, i)| !i.items.is_empty() || i.compaction.is_some()).map(|(id, _)| id);
-        self.running.iter().chain(inboxes).map(|id| self.root_of(id)).collect()
+        let running = self.running.iter().map(String::as_str);
+        let starts = &*self.queue.starts;
+        running.chain(starts.ids()).map(|id| self.root_of(id)).collect()
     }
 
     /// The pointer enters or leaves Home's list: entering holds its order, leaving lets it go.

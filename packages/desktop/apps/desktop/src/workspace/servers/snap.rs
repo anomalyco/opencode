@@ -23,7 +23,7 @@ pub(super) struct Snap {
     pub(super) project: Option<Arc<Project>>,
     /// Its server has its session.
     pub(super) known: bool,
-    /// Whether this tab's session family was actively busy (running, inbox pending, or permission)
+    /// Whether this tab's session family was actively busy (running, starting, or permission)
     /// once `active_sync` settled, independent of foreground badge hiding (`status_here`).
     pub(super) busy: bool,
     /// Whether this tab's session or its root was known archived (`Some(true)`), both the session
@@ -64,6 +64,7 @@ pub(crate) struct CoreServerStamp {
     projects: CellVer,
     running: CellVer,
     working_jobs: u64,
+    starts: CellVer,
     requests: CellVer,
     pending: CellVer,
     inboxes: CellVer,
@@ -84,6 +85,7 @@ impl CoreServerStamp {
             projects: cell(&s.projects),
             running: cell(&s.running),
             working_jobs: s.working_jobs_version(s.checkout.active_untracked()),
+            starts: cell(&s.queue.starts),
             requests: cell(&s.requests),
             pending: cell(&s.pending),
             inboxes: cell(&s.inboxes),
@@ -154,6 +156,7 @@ pub(super) fn is_parked_stale(
             projects: cells.projects,
             running: cells.running,
             working_jobs: s.working_jobs_version(key),
+            starts: cell(&s.queue.starts),
             requests: cells.requests,
             pending: cells.pending,
             inboxes: cells.inboxes,
