@@ -143,6 +143,17 @@ fn server_may_offer(srv: &ServerState) -> bool {
         && (srv.commands.is_empty() || srv.commands.values().any(|c| *c != CmdOffer::Absent))
 }
 
+fn endpoint_live(listed: &[crate::servers::runtime::Listed], key: &ServerKey, cur: Option<&Server>) -> bool {
+    let Some(cur) = cur else { return false };
+    let matches = |l: &crate::servers::runtime::Listed| {
+        !l.signed_out && cur.base == l.server.base && cur.auth_header() == l.server.auth_header()
+    };
+    listed.iter().find(|l| l.key == *key).map_or_else(
+        || listed.iter().any(|l| crate::servers::runtime::same_peer_key(&l.key, key) && matches(l)),
+        matches,
+    )
+}
+
 /// Invalidates cached `/automation` command availability for `server` and, when `refresh_list`
 /// is set, queues a list refresh without dirtying the tracked slot when nothing changes.
 pub fn invalidate_commands(
@@ -263,6 +274,7 @@ pub fn is_failed(s: &App) -> bool {
 
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let same = crate::servers::runtime::same_peer_key;
 
     let landed: Vec<BgResult> = {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
@@ -276,7 +288,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     };
     let any_landed = !landed.is_empty();
+    let listed = any_landed.then(crate::servers::runtime::listed);
     for msg in landed {
+        let cur_listed = listed.as_deref().unwrap_or(&[]);
         match msg {
             BgResult::List { server, token, res } => {
                 let accept = s
@@ -285,7 +299,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     .untracked(&AUTOMATIONS)
                     .servers
                     .get(&server)
-                    .is_some_and(|srv| srv.endpoint_token == token);
+                    .is_some_and(|srv| {
+                        srv.endpoint_token == token && endpoint_live(cur_listed, &server, srv.server.as_ref())
+                    });
                 if accept
                     && let Some(srv) = s
                         .kernel
@@ -339,6 +355,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     .get(&server)
                     .is_some_and(|srv| {
                         matches!(srv.commands.get(&directory), Some(CmdOffer::Pending(cur)) if cur == &token)
+                            && endpoint_live(cur_listed, &server, srv.server.as_ref())
                     });
                 if accept
                     && let Some(srv) = s
@@ -359,24 +376,19 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 op,
                 res,
             } => {
-                let same = crate::servers::runtime::same_peer_key;
-                let (matches_pending, matches_server) = {
+                let (matches_pending, live_ok) = {
                     let st = s.kernel.slots.untracked(&AUTOMATIONS);
                     let pending = matches!(
                         &st.mutate,
                         MutatePhase::Pending { server: cur, token: cur_tok, .. }
                             if same(cur, &server) && cur_tok == &token
                     );
-                    let srv_ok = st
-                        .servers
-                        .get(&server)
-                        .is_some_and(|srv| srv.endpoint_token == token);
+                    let srv_ok = st.servers.get(&server).is_some_and(|srv| {
+                        srv.endpoint_token == token && endpoint_live(cur_listed, &server, srv.server.as_ref())
+                    });
                     (pending, srv_ok)
                 };
-                let listed_ok = crate::servers::runtime::listed()
-                    .iter()
-                    .any(|l| !l.signed_out && same(&l.key, &server));
-                if !matches_pending || !matches_server || !listed_ok {
+                if !matches_pending || !live_ok {
                     if matches_pending {
                         s.kernel.slots.get_mut(&AUTOMATIONS).mutate = MutatePhase::Idle;
                         changed = true;
@@ -482,7 +494,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    let listed = crate::servers::runtime::listed();
+    let listed = listed.unwrap_or_else(crate::servers::runtime::listed);
     // Poll faster while a run is in progress so its output appears soon after it finishes (`opencode#68521`).
     // In the background, leave zero-row servers quiet until `/automation` is confirmed offered.
     let refresh_window = |srv: &ServerState| -> Option<(f64, f64)> {
@@ -514,14 +526,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // location (and its stdio MCP servers) in parallel.
     let warm_active_dir = open.then(|| return_tab_dir(s, &active_srv)).flatten();
     let active_dir = match &*s.route {
-        Route::Session { server, id }
-            if crate::servers::runtime::same_peer_key(server, &active_srv) =>
-        {
+        Route::Session { server, id } if same(server, &active_srv) => {
             s.session_untracked(id).map(|i| i.directory.clone())
         }
-        Route::Session { .. } => None,
-        Route::Draft(_) => Some(s.draft_dir().to_owned()),
-        Route::Home | Route::Automations => None,
+        Route::Draft(id) => rune::Tracked::untracked(&s.tabs)
+            .iter()
+            .find(|t| t.is_draft() && t.id == *id && same(&t.server, &active_srv))
+            .map(|t| t.directory.clone()),
+        Route::Session { .. } | Route::Home | Route::Automations => None,
     };
     let prefetch_ready = s.slash_prefetch_ready();
     let shared_dir = if *s.route == Route::Automations {
@@ -611,7 +623,6 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
 
     // Inspect untracked first so idle polls never bump the Tracked slot or allocate collections.
-    let same = crate::servers::runtime::same_peer_key;
     let is_listed = |k: &ServerKey| listed.iter().any(|l| !l.signed_out && same(&l.key, k));
     let needs_mut = {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
