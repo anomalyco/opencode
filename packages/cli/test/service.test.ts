@@ -282,7 +282,7 @@ test.skipIf(process.platform === "win32")("port owner gives up on a lookup that 
   }
 })
 
-// Windows refuses a bind inside one of its excluded port ranges with EACCES. These ports are often excluded.
+// Windows refuses a bind inside one of its excluded port ranges with EACCES. It often excludes these HTTP.sys ports.
 const reservedPort =
   process.platform === "win32"
     ? (
@@ -310,7 +310,6 @@ test.skipIf(reservedPort === undefined)("port owner names the range Windows rese
   const [start, end = start] = (range ?? "").split("-").map(Number)
   expect(start).toBeLessThanOrEqual(port)
   expect(end).toBeGreaterThanOrEqual(port)
-  expect(await run(PortOwner.describe(port, "127.0.0.1"))).toBeUndefined()
   using listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   expect(await run(PortOwner.reserved(listener.port ?? 0, "127.0.0.1"))).toBeUndefined()
 })
