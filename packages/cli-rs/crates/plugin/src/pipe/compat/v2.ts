@@ -37,18 +37,6 @@ import {
 
 type Json = any
 
-const EMITTER = new Set<string | symbol>([
-  "on",
-  "off",
-  "once",
-  "addListener",
-  "removeListener",
-  "prependListener",
-  "prependOnceListener",
-  "removeAllListeners",
-  "setMaxListeners",
-])
-
 // A hue's steps, and an action's states in the order TS's `state` asks them (`@opencode/theme`'s `HueStep`, `ActionState`).
 const STEPS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 const STATES = ["disabled", "pressed", "focused", "selected", "hovered"]
@@ -74,6 +62,40 @@ interface Registration {
 function within(target: unknown, node: VNode | undefined): boolean {
   for (let at = node; at; at = at.parent) if (at === target) return true
   return false
+}
+
+// Node's EventEmitter methods as OpenTUI's renderer and root renderables expose them, chaining back to the target.
+function emitterMethods(emitter: EventEmitter, self: () => Json) {
+  const method =
+    (name: "on" | "addListener" | "prependListener" | "prependOnceListener" | "once" | "off" | "removeListener") =>
+    (event: string | symbol, listener: (...args: Json[]) => void) => {
+      emitter[name](event, listener)
+      return self()
+    }
+  return {
+    on: method("on"),
+    addListener: method("addListener"),
+    prependListener: method("prependListener"),
+    prependOnceListener: method("prependOnceListener"),
+    once: method("once"),
+    off: method("off"),
+    removeListener: method("removeListener"),
+    removeAllListeners(event?: string | symbol) {
+      if (event === undefined) emitter.removeAllListeners()
+      else emitter.removeAllListeners(event)
+      return self()
+    },
+    setMaxListeners(count: number) {
+      emitter.setMaxListeners(count)
+      return self()
+    },
+    getMaxListeners: () => emitter.getMaxListeners(),
+    listeners: (event: string | symbol) => emitter.listeners(event),
+    rawListeners: (event: string | symbol) => emitter.rawListeners(event),
+    listenerCount: (event: string | symbol) => emitter.listenerCount(event),
+    eventNames: () => emitter.eventNames(),
+    emit: (event: string | symbol, ...args: Json[]) => emitter.emit(event, ...args),
+  }
 }
 
 export interface Carrier {
@@ -668,6 +690,43 @@ export function context(base: Base, carrier: Carrier) {
     height: () => info()?.size?.[1] || size[0]().height,
     renderer: {},
   }
+  const rendererEvents = new EventEmitter()
+  const rootEvents = new EventEmitter()
+  let useMouse = true
+  // Read the terminal size without adding an `info` watch the plugin did not ask for.
+  const dimensions = () => {
+    const host = carrier.read("info")
+    return { width: host?.size?.[0] || size[0]().width || 0, height: host?.size?.[1] || size[0]().height || 0 }
+  }
+  let layoutScheduled = false
+  const changedLayout = () => {
+    if (layoutScheduled) return
+    layoutScheduled = true
+    queueMicrotask(() => {
+      layoutScheduled = false
+      rootEvents.emit("layout-changed")
+    })
+  }
+  let sizeScheduled = false
+  let lastSize: { width: number; height: number } | undefined
+  const checkSize = () => {
+    if (sizeScheduled) return
+    sizeScheduled = true
+    queueMicrotask(() => {
+      sizeScheduled = false
+      const next = dimensions()
+      if (!next.width && !next.height) return
+      const previous = lastSize
+      lastSize = next
+      if (!previous || (previous.width === next.width && previous.height === next.height)) return
+      rendererEvents.emit("resize", next.width, next.height)
+      rootEvents.emit("resized", next)
+      changedLayout()
+    })
+  }
+  carrier.listen((key) => {
+    if (key === "info") checkSize()
+  })
   let claims = 0
   // A view can invalidate another mount while it draws.
   let drawing: string | undefined
@@ -704,6 +763,21 @@ export function context(base: Base, carrier: Carrier) {
       carrier.taking?.({ surface: index }, on)
     }
   }
+  const emitFocus = (previous: VNode | undefined, next: VNode | undefined) => {
+    const previousEditor = previous && FIELDS.has(previous.tag) ? previous : undefined
+    const editor = next && FIELDS.has(next.tag) ? next : undefined
+    if (previousEditor !== editor) rendererEvents.emit("focused_editor", editor, previousEditor)
+    rendererEvents.emit("focused_renderable", next, previous)
+  }
+  const changeFocus = (next: VNode | undefined) => {
+    if (focusedNode === next) return
+    const previous = focusedNode
+    focusedNode?.focusChanged(false)
+    focusedNode = next
+    next?.focusChanged(true)
+    taking()
+    emitFocus(previous, next)
+  }
   const mountOf = (node: VNode) => {
     const root = rootOf(node)
     for (const [at, entry] of rendered) {
@@ -715,10 +789,7 @@ export function context(base: Base, carrier: Carrier) {
   }
   const focus: Focus = {
     focus(node) {
-      if (focusedNode !== node) focusedNode?.focusChanged(false)
-      focusedNode = node
-      node.focusChanged(true)
-      taking()
+      changeFocus(node)
       if (!FOCUSABLE.has(node.tag)) return
       // The contract's focus of a field (`focus-input`) or a scroll, as the request of the mount whose tree holds it,
       // whichever call the plugin runs: the host gives it the focus, so what the user types goes into a field, and one
@@ -730,18 +801,13 @@ export function context(base: Base, carrier: Carrier) {
     },
     blur(node) {
       if (focusedNode !== node) return
-      focusedNode = undefined
-      node.focusChanged(false)
-      taking()
+      changeFocus(undefined)
       const mount = FOCUSABLE.has(node.tag) ? mountOf(node) : undefined
       if (mount) void carrier.effect({ type: "blur" }, mount)
     },
     detached(node) {
       if (!focusedNode || !within(node, focusedNode)) return
-      const was = focusedNode
-      focusedNode = undefined
-      was.focusChanged(false)
-      taking()
+      changeFocus(undefined)
     },
   }
   // Route edits and submissions to the field in the originating mount.
@@ -765,12 +831,7 @@ export function context(base: Base, carrier: Carrier) {
     const node = (event.type === "change" || event.type === "submit") && find(event.node)
     if (!node) return
     // The user edits it in the host's field, which has the focus then.
-    if (focusedNode !== node) {
-      focusedNode?.focusChanged(false)
-      focusedNode = node
-      node.focusChanged(true)
-      taking()
-    }
+    if (focusedNode !== node) changeFocus(node)
     node.typed = event.text
     if (event.type === "change") {
       // Heard once its handler ran: a tree made inside it, before the plugin's value follows, answers the edit before.
@@ -876,6 +937,7 @@ export function context(base: Base, carrier: Carrier) {
     const size = rect && `${rect.width}x${rect.height}`
     if (!size || sizes.get(node) === size) return
     sizes.set(node, size)
+    changedLayout()
     // A plugin can install the size callback on a renderable ref instead of a prop.
     const handler = node.props.onSizeChange ?? (node as Json).onSizeChange
     if (typeof handler === "function") handler.call(node)
@@ -970,7 +1032,11 @@ export function context(base: Base, carrier: Carrier) {
         rendered.set(key(cx), entry)
       }
       if (retry(entry)) return undefined
-      entry.root.room = { width: cx.input?.width ?? 0, height: cx.input?.height ?? 0 }
+      const room = { width: cx.input?.width ?? 0, height: cx.input?.height ?? 0 }
+      const previousRoom = entry.root.room
+      entry.root.room = room
+      if (!previousRoom || previousRoom.width !== room.width || previousRoom.height !== room.height) changedLayout()
+      checkSize()
       const reading = pressing(key(cx))
       // What reading the tree reads (where a node is) the mount keeps watching.
       const before = rendering
@@ -1360,7 +1426,8 @@ export function context(base: Base, carrier: Carrier) {
     ...(options.sessionID ? { session: options.sessionID } : {}),
   })
 
-  const root = {
+  const root: Json = {
+    ...emitterMethods(rootEvents, () => root),
     add() {},
     remove() {},
     insertBefore() {},
@@ -1368,29 +1435,41 @@ export function context(base: Base, carrier: Carrier) {
     findDescendantById: () => undefined,
     requestRender: () => invalidate(),
   }
-  const renderer = new Proxy(
+  const renderer: Json = new Proxy(
     {
+      ...emitterMethods(rendererEvents, () => renderer),
       requestRender: () => invalidate(),
       keyInput,
       get root() {
-        unsupported("renderer.root")
         return root
       },
       get currentFocusedEditor() {
-        unsupported("renderer.currentFocusedEditor")
-        return undefined
+        return focusedNode && FIELDS.has(focusedNode.tag) ? focusedNode : undefined
       },
       get currentFocusedRenderable() {
-        unsupported("renderer.currentFocusedRenderable")
-        return undefined
+        return focusedNode
       },
-      // Report terminal dimensions, not the dimensions of the current surface.
+      get useMouse() {
+        return useMouse
+      },
+      set useMouse(enabled: boolean) {
+        useMouse = enabled
+      },
       get width() {
         return info()?.size?.[0] || size[0]().width || 0
       },
       get height() {
         return info()?.size?.[1] || size[0]().height || 0
       },
+      copyToClipboardOSC52(text: string) {
+        void carrier.effect({ type: "copy", text: String(text ?? "") })
+        return true
+      },
+      clearClipboardOSC52() {
+        void carrier.effect({ type: "copy", text: "" })
+        return true
+      },
+      isOsc52Supported: () => true,
     } as Json,
     {
       // Missing renderer methods warn once. Preserve the chaining or promise return expected by callers.
@@ -1398,7 +1477,6 @@ export function context(base: Base, carrier: Carrier) {
         if (name in target || typeof name === "symbol") return target[name]
         unsupported(`renderer.${String(name)}`)
         if (!rendererMethods.includes(String(name))) return undefined
-        if (EMITTER.has(name)) return () => renderer
         return rendererPromises.includes(String(name)) ? async () => undefined : () => undefined
       },
     },

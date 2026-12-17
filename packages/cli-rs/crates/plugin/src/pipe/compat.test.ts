@@ -988,10 +988,7 @@ test("a built renderable added by a ref draws, and the renderer has a root", () 
   expect(renderer.root.findDescendantById("msg_1")).toBeUndefined()
   expect([undefined, renderer.root, refs.box].map(core.isRenderable)).toEqual([false, false, true])
   expect(renderer.currentFocusedEditor).toBeUndefined()
-  expect(fake.warnings()).toEqual([
-    "t.built: renderer.root is not supported by opencode-native yet",
-    "t.built: renderer.currentFocusedEditor is not supported by opencode-native yet",
-  ])
+  expect(fake.warnings()).toEqual([])
 })
 
 test("a disabled, declining or ended command answers false", () => {
@@ -1814,11 +1811,82 @@ test("the renderer's missing methods do nothing", async () => {
   expect(fake.warnings()).toEqual([
     "t.renderer: renderer.prependInputHandler is not supported by opencode-native yet",
     "t.renderer: renderer.setBackgroundColor is not supported by opencode-native yet",
-    "t.renderer: renderer.on is not supported by opencode-native yet",
-    "t.renderer: renderer.off is not supported by opencode-native yet",
     "t.renderer: renderer.notAMember is not supported by opencode-native yet",
     "t.renderer: renderer.idle is not supported by opencode-native yet",
   ])
+})
+
+test("the renderer's root and events report layout, size, focus and clipboard", async () => {
+  let info = { size: [40, 10] }
+  const fake = host((key) => (key === "info" ? info : []))
+  const ctx = plugin("t.events", fake)
+  const refs: Json = {}
+  ctx.ui.slot({
+    append: "home.footer",
+    render: () =>
+      h("box", {
+        ref: (el: Json) => (refs.box = el),
+        children: h("input", { ref: (el: Json) => (refs.input = el), value: "/help" }),
+      }),
+  })
+  const layouts: string[] = []
+  const resizes: Json[] = []
+  const editors: Json[] = []
+  const renderables: Json[] = []
+  const onLayout = () => layouts.push("layout")
+  const onResize = (width: number, height: number) => resizes.push([width, height])
+  ctx.renderer.root.on("layout-changed", onLayout)
+  ctx.renderer.on("resize", onResize)
+  ctx.renderer.on("focused_editor", (editor: Json, previous: Json) => editors.push([editor?.value, previous?.value]))
+  ctx.renderer.on("focused_renderable", (node: Json, previous: Json) => renderables.push([node?.value, previous?.value]))
+  const mount = view(fake, 0, "a")
+  mount.draw()
+  await turn()
+  expect(layouts).toEqual(["layout"])
+  expect(resizes).toEqual([])
+  expect(ctx.renderer.root.findDescendantById("msg_1")).toBeUndefined()
+  expect(ctx.renderer.currentFocusedRenderable).toBeUndefined()
+  expect(ctx.renderer.currentFocusedEditor).toBeUndefined()
+
+  refs.input.focus()
+  expect(ctx.renderer.currentFocusedRenderable).toBe(refs.input)
+  expect(ctx.renderer.currentFocusedEditor).toBe(refs.input)
+  expect(ctx.renderer.currentFocusedEditor.plainText).toBe("/help")
+  expect(editors).toEqual([["/help", undefined]])
+  expect(renderables).toEqual([["/help", undefined]])
+  refs.input.clear()
+  expect(refs.input.value).toBe("")
+  refs.input.blur()
+  expect(ctx.renderer.currentFocusedRenderable).toBeUndefined()
+  expect(ctx.renderer.currentFocusedEditor).toBeUndefined()
+  expect(editors).toEqual([
+    ["/help", undefined],
+    [undefined, ""],
+  ])
+
+  info = { size: [80, 24] }
+  fake.push("info", info)
+  await turn()
+  expect(ctx.renderer.width).toBe(80)
+  expect(ctx.renderer.height).toBe(24)
+  expect(resizes).toEqual([[80, 24]])
+  expect(layouts).toEqual(["layout", "layout"])
+
+  expect(ctx.renderer.copyToClipboardOSC52("copied")).toBe(true)
+  expect(ctx.renderer.isOsc52Supported()).toBe(true)
+  expect(ctx.renderer.useMouse).toBe(true)
+  ctx.renderer.useMouse = false
+  expect(ctx.renderer.useMouse).toBe(false)
+  expect(fake.effects).toContainEqual({ type: "copy", text: "copied" })
+
+  ctx.renderer.root.off("layout-changed", onLayout)
+  ctx.renderer.off("resize", onResize)
+  info = { size: [100, 30] }
+  fake.push("info", info)
+  await turn()
+  expect(resizes).toEqual([[80, 24]])
+  expect(layouts).toEqual(["layout", "layout"])
+  expect(fake.warnings()).toEqual([])
 })
 
 test("a plugin's files are inside its directory in every spelling Windows gives them", async () => {

@@ -179,6 +179,32 @@ export class VNode {
     touch(this)
   }
 
+  get plainText() {
+    return this.value
+  }
+
+  set plainText(text: string) {
+    this.value = text
+  }
+
+  clear() {
+    this.value = ""
+  }
+
+  setText(text: string) {
+    this.value = text
+  }
+
+  insertText(text: string) {
+    this.value = this.value + text
+  }
+
+  gotoBufferEnd() {}
+
+  get isDestroyed() {
+    return false
+  }
+
   // Geometry reads use the last settled host frame.
   measure(): Rect | undefined {
     if (!this.measured) {
