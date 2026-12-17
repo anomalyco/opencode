@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 
 /// Validates `path` for a Linux browser IPC socket and returns its absolutized form.
 ///
-/// On failure returns a user-facing message naming the offending directory, mode/owner, and
-/// remediation command.
+/// On failure returns a user-facing message naming the offending directory and mode/owner, plus a
+/// copyable `chmod` command only for permission-mode failures on valid UTF-8 paths (prose guidance
+/// otherwise).
 pub(crate) fn validate(path: &Path, uid: u32) -> Result<PathBuf, String> {
     const FALLBACK: &str =
         "the browser IPC directory must be owned by you with mode 0700 and have secure parent directories";
@@ -73,10 +74,10 @@ pub(crate) fn validate(path: &Path, uid: u32) -> Result<PathBuf, String> {
                 ));
             }
             if mode != 0o700 {
+                let hint = chmod_hint(&prefix, "0700", "set its mode to 0700");
                 return Err(format!(
-                    "browser IPC directory {} has mode {mode:04o}, expected 0700; run `chmod 0700 {}`",
+                    "browser IPC directory {} has mode {mode:04o}, expected 0700; {hint}",
                     prefix.display(),
-                    shell_quote(&prefix)
                 ));
             }
         } else if mode & 0o022 != 0 && mode & 0o1000 == 0 {
@@ -92,10 +93,10 @@ pub(crate) fn validate(path: &Path, uid: u32) -> Result<PathBuf, String> {
                 } else {
                     "group-writable"
                 };
+                let hint = chmod_hint(&prefix, "go-w", "remove group/other write permissions");
                 return Err(format!(
-                    "parent directory {} has mode {mode:04o} ({reason}); run `chmod go-w {}`",
+                    "parent directory {} has mode {mode:04o} ({reason}); {hint}",
                     prefix.display(),
-                    shell_quote(&prefix)
                 ));
             }
         }
@@ -204,10 +205,16 @@ fn parse_u32(bytes: &[u8]) -> Option<u32> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
-fn shell_quote(path: &Path) -> String {
-    let s = path.to_string_lossy();
+fn chmod_hint(path: &Path, args: &str, prose: &str) -> String {
+    match path.to_str() {
+        Some(s) => format!("run `chmod {args} {}`", shell_quote(s)),
+        None => prose.to_owned(),
+    }
+}
+
+fn shell_quote(s: &str) -> String {
     if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-:@%+".contains(&b)) {
-        s.into_owned()
+        s.to_owned()
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
