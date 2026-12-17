@@ -38,11 +38,7 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
         let Some((key, Some(menu), show)) = pill else { return Vec::new() };
         let pl = &app.plugins.list[i];
         let sid = menu_sid.unwrap_or("");
-        let fallback_dir = match data {
-            Data::Map(m) => match m.get("directory") { Some(Data::String(s)) => s.as_str(), _ => "" },
-            _ => "",
-        };
-        let dir = app.session(sid).map_or(fallback_dir, |s| s.directory.as_str());
+        let dir = app.composer_pill_directory(sid);
         let view = pl.adopted_script().and_then(|s| super::slots::cached_composer_pill(app, pl, s, key, sid, dir, || show)).map(|(_, v)| v);
         let Some(view) = view else { return Vec::new() };
         let content = render(app, p, i, &["pill:", id.as_str()].concat(), &menu, data.clone());

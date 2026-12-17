@@ -615,7 +615,7 @@ pub(super) fn has_visible_composer_pill(
     if c.composer_pills.is_empty() {
         return false;
     }
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let directory = app.composer_pill_directory(session);
     let answers = plugins.pill_answers.borrow();
     c.composer_pills.iter().any(|pill| {
         answers

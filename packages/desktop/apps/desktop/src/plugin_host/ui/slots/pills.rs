@@ -243,27 +243,29 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     value.map(|v| (ver, v))
 }
 
-/// The pills plugins put in the composer lane after the app's own (`SessionPluginPills`): their
-/// dependency-memoized `show()` answer in the lane's capsule; a pill with `renderMenu` opens it as
-/// a popover above, one without runs `run`. Unchanged frames enter zero JS VMs.
-pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    if !sync_answer_vms!(app, plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
-        return Vec::new();
-    }
-    let active_server = crate::servers::runtime::active(app);
-    let on_active = !app.live()
-        || !matches!(
-            &*app.route,
-            crate::Route::Session { server, .. }
-                if !crate::servers::runtime::same_peer_key(server, active_server)
-        );
-    let directory = if on_active {
-        app.session_untracked(session)
+impl App {
+    /// Server-aligned directory for `session`'s composer pills, without recording new `Tracked`
+    /// reads on `source`, `route`, `checkout`, `sessions`, or `tabs`. Returns `""` while a live
+    /// `Route::Session` targets a server other than the active checkout; otherwise returns the
+    /// loaded session's non-empty directory or falls back to the matching active-server non-draft
+    /// tab's non-empty directory.
+    pub(crate) fn composer_pill_directory(&self, session: &str) -> &str {
+        let active_server = self.checkout.active_untracked();
+        let live = matches!(rune::Tracked::untracked(&self.source), crate::Source::Live { .. });
+        let on_active = !live
+            || !matches!(
+                rune::Tracked::untracked(&self.route),
+                crate::Route::Session { server, .. }
+                    if !crate::servers::runtime::same_peer_key(server, active_server)
+            );
+        if !on_active {
+            return "";
+        }
+        self.session_untracked(session)
             .map(|s| s.directory.as_str())
             .filter(|d| !d.is_empty())
             .or_else(|| {
-                app.tabs
+                rune::Tracked::untracked(&self.tabs)
                     .iter()
                     .find(|t| {
                         !t.is_draft()
@@ -274,9 +276,18 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                     .filter(|d| !d.is_empty())
             })
             .unwrap_or("")
-    } else {
-        ""
-    };
+    }
+}
+
+/// The pills plugins put in the composer lane after the app's own (`SessionPluginPills`): their
+/// dependency-memoized `show()` answer in the lane's capsule; a pill with `renderMenu` opens it as
+/// a popover above, one without runs `run`. Unchanged frames enter zero JS VMs.
+pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if !sync_answer_vms!(app, plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
+        return Vec::new();
+    }
+    let directory = app.composer_pill_directory(session);
     let mut out = Vec::new();
     for (i, pl) in plugins.listed() {
         let c = pl.half.contribs.borrow();
@@ -336,7 +347,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                 pill.child(text(view.label).font(crate::view::UI).color(p.text).truncate().max_w(260.0).shrink().min_w(0.0))
                     .on_press(move |s: &mut App, tx: &mut Tx| {
                         tx.instant();
-                        let dir = s.session(&sid).map_or("", |info| info.directory.as_str()).to_owned();
+                        let dir = s.composer_pill_directory(&sid).to_owned();
                         let props = map([("sessionId", Data::String(sid.clone())), ("directory", Data::String(dir))]);
                         if menu {
                             if matches!(
