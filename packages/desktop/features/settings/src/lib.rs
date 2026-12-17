@@ -420,7 +420,15 @@ impl Settings {
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
             scroll_to_bottom_on_submit: v["scrollToBottomOnSubmit"].as_bool().unwrap_or(d.scroll_to_bottom_on_submit),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
-            new_navigation: new_navigation::NavigationSettings::from_json(&v["newNavigation"]),
+            new_navigation: new_navigation::NavigationSettings::from_json(
+                if v["newNavigation"].is_object() {
+                    &v["newNavigation"]
+                } else if v["navigation"].is_object() {
+                    &v["navigation"]
+                } else {
+                    &v["newNavigation"]
+                },
+            ),
         }
     }
 
@@ -617,6 +625,9 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
         p.console_expanded = false;
     }
     pages::go_usage::close(host);
+    if was_open && host.settings_pages().page == pages::Page::General {
+        pages::sidebar_nav::commit_show_days_on_leave(host);
+    }
     if was_open && host.settings_pages().page == pages::Page::Appearance {
         pages::appearance::commit_terminal_font_on_leave(host);
     }

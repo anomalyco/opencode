@@ -23,6 +23,8 @@ pub enum Was {
     Listed { tab: TabWas },
     /// Archived at this time (wall-clock ms), and listed again by the move.
     Archived(i64),
+    /// The navigation Restore action also unhides the session, but only after acceptance.
+    Restore { at: i64, hidden_at: Option<i64> },
 }
 
 /// The window's tab for a session when its archive closed it.
@@ -58,6 +60,7 @@ pub enum Event<'a> {
 
 #[derive(Debug)]
 pub enum Effect {
+    Unhide { server: ServerKey, session: String, hidden_at: Option<i64> },
     /// The server refused the move: show `session` on `server` as it `was`.
     PutBack { server: ServerKey, session: String, was: Was },
 }
@@ -78,7 +81,10 @@ impl Moves {
                 let at = self.0.iter().position(|m| m.server == *server && m.session == session && matches!(m.was, Was::Listed { .. }) == archive)?;
                 let Move { server, session, was } = self.0.remove(at);
                 if ok {
-                    return None;
+                    return match was {
+                        Was::Restore { hidden_at, .. } => Some(Effect::Unhide { server, session, hidden_at }),
+                        _ => None,
+                    };
                 }
                 // What the window did to the session after this move stood on it: those moves'
                 // answers put nothing back.
@@ -90,9 +96,39 @@ impl Moves {
 }
 
 impl App {
+    /// Navigation distinguishes a local Unhide from a server-backed Restore. An undo or
+    /// a search result's Unarchive continues to use the ordinary archive move.
+    pub(crate) fn restore_nav_session(&mut self, id: &str, tx: &mut Tx) {
+        let server = crate::servers::runtime::active(self).clone();
+        let Some(info) = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)) else { return };
+        let Some(at) = info.archived().get() else {
+            if !self.sidebar_inbox.moves.pending(&server, id) {
+                crate::shell::navigation::hide::restore(self, &server, id);
+            }
+            return;
+        };
+        if info.parent.is_some() {
+            return;
+        }
+        let hidden_at = crate::session_menu::preferences::hidden_at(&server, id);
+        self.unarchive_session_locally(id);
+        let sent = self.write(opencode_kit::client::Write::Unarchive(id.to_owned()));
+        self.archive_move_sent(id, Was::Restore { at, hidden_at }, sent, tx);
+    }
+
     /// Runs `event` through the moves in flight and carries out what it asks.
     pub(crate) fn archive_move(&mut self, event: Event<'_>, tx: &mut Tx) {
-        let Some(Effect::PutBack { server, session, was }) = self.sidebar_inbox.moves.step(event) else { return };
+        let (server, session, was) = match self.sidebar_inbox.moves.step(event) {
+            None => return,
+            Some(Effect::Unhide { server, session, hidden_at }) => {
+                // A new Hide command while the write was in flight takes precedence.
+                if crate::session_menu::preferences::hidden_at(&server, &session) == hidden_at {
+                    crate::shell::navigation::hide::restore(self, &server, &session);
+                }
+                return;
+            }
+            Some(Effect::PutBack { server, session, was }) => (server, session, was),
+        };
         if let Was::Listed { tab } = was {
             crate::servers::runtime::with_server(self, &server, |s| {
                 s.unarchive_session_locally(&session);
@@ -109,7 +145,7 @@ impl App {
         };
         crate::servers::runtime::with_server(self, &server, |s| match was {
             Was::Listed { .. } => {}
-            Was::Archived(at) => {
+            Was::Archived(at) | Was::Restore { at, .. } => {
                 // Search sessions' copies too, which its row's Unarchive cleared.
                 opencode_feature_switcher::SwitcherHost::switcher_mut(s).set_archived_on(
                     &active_server,

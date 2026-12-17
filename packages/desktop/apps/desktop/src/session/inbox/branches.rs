@@ -1,4 +1,6 @@
 //! Per-directory Git branch lookups for Inbox, Home, and draft pickers (`InboxBranchEntry`).
+mod coordinated;
+
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::io::Read;
@@ -6,11 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Source;
+use coordinated::CoordinatedRequest;
 
 const BRANCH_BATCH: usize = 4;
 /// Cap on `.git` pointer and `HEAD` reads so a malformed file never allocates unboundedly.
@@ -184,6 +188,11 @@ pub struct Branches {
     queue: Vec<(BranchKey, String)>,
     local_observed: Vec<(BranchKey, String)>,
     landed: Arc<Mutex<Vec<BranchResult>>>,
+    /// Owner-server requests queued from the read-only navigation poll through `&`. Poll drains
+    /// them into `by_dir`/`queue` with the owning `Server` handle kept per server key.
+    coordinated: Arc<Mutex<Vec<CoordinatedRequest>>>,
+    coordinated_keys: FxHashSet<BranchKey>,
+    owner_servers: FxHashMap<ServerKey, Server>,
     wake: BranchWake,
 }
 
@@ -196,6 +205,9 @@ impl Default for Branches {
             queue: Vec::new(),
             local_observed: Vec::new(),
             landed: Arc::default(),
+            coordinated: Arc::default(),
+            coordinated_keys: FxHashSet::default(),
+            owner_servers: FxHashMap::default(),
             wake: BranchWake::default(),
         }
     }
@@ -250,6 +262,17 @@ impl Branches {
                     });
             }
         }
+        total = total
+            .saturating_add(self.owner_servers.capacity().saturating_mul(size_of::<(ServerKey, Server)>() + 1))
+            .saturating_add(self.coordinated_keys.capacity().saturating_mul(size_of::<BranchKey>() + 1));
+        if let Ok(coordinated) = self.coordinated.try_lock() {
+            total = total.saturating_add(coordinated.capacity().saturating_mul(size_of::<CoordinatedRequest>()));
+            for req in coordinated.iter() {
+                total = total
+                    .saturating_add(branch_server_key_bytes(&req.server, seen_bytes))
+                    .saturating_add(req.dirs.capacity().saturating_mul(size_of::<String>()));
+            }
+        }
         total
     }
 
@@ -292,6 +315,9 @@ impl Branches {
     /// Read-only check matching [`Self::poll`]: `true` when calling `poll` would mutate nothing,
     /// arm no timer, spawn no worker, and return `false`.
     pub(crate) fn is_quiet(&self, server_key: &ServerKey, s: &Source, now: f64) -> bool {
+        if !self.coordinated.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return false;
+        }
         if !self.landed.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return false;
         }
@@ -330,12 +356,15 @@ impl Branches {
         if self.local_observed.iter().any(|((srv, _), _)| srv == server_key) {
             return false;
         }
-        !(self.loading() < BRANCH_BATCH && self.queue.iter().any(|((srv, _), _)| srv == server_key))
+        !(self.loading() < BRANCH_BATCH
+            && self.queue.iter().any(|((srv, _), _)| srv == server_key || self.owner_servers.contains_key(srv)))
     }
 
     /// Merely showing a row must not boot its server location: booting advances project recency.
     /// On a local server, [`poll`] resolves observed folders directly from `.git/HEAD` off-thread
     /// so Inbox and Home show the same branch mark as official without touching `/api/vcs`.
+    /// Remote servers only observe SSE updates: [`poll`] checks the source server's locality before
+    /// any local head read, so queued directories on a remote key are discarded unread.
     pub(super) fn observe(&mut self, server: &ServerKey, dirs: impl IntoIterator<Item = String>) {
         for dir in dirs {
             if dir.is_empty() {
@@ -413,10 +442,15 @@ impl Branches {
 
     /// A reconnect isn't a visit. Do not re-open locations for failed decoration reads.
     pub fn reconnected(&mut self, server: &ServerKey) {
+        let mut changed = false;
         for ((srv, _), b) in &mut self.by_dir {
             if srv == server && *b == Branch::Failed {
                 *b = Branch::Observed;
+                changed = true;
             }
+        }
+        if changed {
+            self.version = self.version.wrapping_add(1);
         }
     }
 
@@ -425,6 +459,9 @@ impl Branches {
             || self.queue.iter().any(|((srv, _), _)| srv == server)
             || self.local_observed.iter().any(|((srv, _), _)| srv == server)
             || self.landed.try_lock().is_ok_and(|l| l.iter().any(|(srv, _, _)| srv == server))
+            || self.owner_servers.contains_key(server)
+            || self.coordinated_keys.iter().any(|(srv, _)| srv == server)
+            || self.coordinated.try_lock().is_ok_and(|r| r.iter().any(|req| req.server == *server))
     }
 
     /// Drops every cached/queued branch entry belonging to removed server `server`.
@@ -437,6 +474,13 @@ impl Branches {
         });
         self.queue.retain(|((srv, _), _)| srv != server);
         self.local_observed.retain(|((srv, _), _)| srv != server);
+        self.coordinated_keys.retain(|(srv, _)| srv != server);
+        let _ = self.owner_servers.remove(server);
+        {
+            let mut coordinated = self.coordinated.lock().unwrap_or_else(|e| e.into_inner());
+            coordinated.retain(|req| req.server != *server);
+            let _ = shrink_vec(&mut *coordinated);
+        }
         {
             let mut landed = self.landed.lock().unwrap_or_else(|e| e.into_inner());
             landed.retain(|(srv, _, _)| srv != server);
@@ -446,6 +490,7 @@ impl Branches {
             self.wake = BranchWake::Idle;
         }
         let _ = shrink_map(&mut self.by_dir);
+        let _ = shrink_map(&mut self.owner_servers);
         let _ = shrink_vec(&mut self.queue);
         let _ = shrink_vec(&mut self.local_observed);
         if dropped_ok { self.version = self.version.wrapping_add(1); }
@@ -464,6 +509,9 @@ impl Branches {
             || self.queue.iter().any(|(k, _)| !keep_server(&k.0) || !self.by_dir.contains_key(k))
             || self.local_observed.iter().any(|(k, _)| !keep_server(&k.0) || !self.by_dir.contains_key(k))
             || self.landed.try_lock().is_ok_and(|l| has_slack(l.len(), l.capacity()) || l.iter().any(|(srv, _, _)| !keep_server(srv)))
+            || self.owner_servers.keys().any(|srv| !keep_server(srv))
+            || self.coordinated_keys.iter().any(|(srv, _)| !keep_server(srv))
+            || self.coordinated.try_lock().is_ok_and(|r| r.iter().any(|req| !keep_server(&req.server)))
     }
 
     /// Prunes settled branch entries for removed servers and inactive directories while retaining
@@ -473,7 +521,7 @@ impl Branches {
         keep_server: &dyn Fn(&ServerKey) -> bool,
         keep_dir: &dyn Fn(&ServerKey, &str) -> bool,
     ) -> bool {
-        let before = self.by_dir.len() + self.queue.len() + self.local_observed.len();
+        let before = self.by_dir.len() + self.queue.len() + self.local_observed.len() + self.owner_servers.len();
         let mut dropped_ok = false;
         self.by_dir.retain(|(srv, norm), b| {
             let keep = keep_server(srv) && (b.is_in_flight() || keep_dir(srv, norm));
@@ -482,6 +530,14 @@ impl Branches {
         });
         self.queue.retain(|(k, _)| keep_server(&k.0) && self.by_dir.contains_key(k));
         self.local_observed.retain(|(k, _)| keep_server(&k.0) && self.by_dir.contains_key(k));
+        self.coordinated_keys.retain(|k| keep_server(&k.0) && self.by_dir.contains_key(k));
+        self.owner_servers.retain(|srv, _| keep_server(srv));
+        let coordinated_changed = {
+            let mut coordinated = self.coordinated.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = coordinated.len();
+            coordinated.retain(|req| keep_server(&req.server));
+            (coordinated.len() != prev) | shrink_vec(&mut *coordinated)
+        };
         let landed_changed = {
             let mut landed = self.landed.lock().unwrap_or_else(|e| e.into_inner());
             let prev = landed.len();
@@ -491,9 +547,15 @@ impl Branches {
         if !self.by_dir.values().any(|b| matches!(b, Branch::Queued { .. } | Branch::Loading { .. } | Branch::Retrying { .. })) {
             self.wake = BranchWake::Idle;
         }
-        let shrunk = shrink_map(&mut self.by_dir) | shrink_vec(&mut self.queue) | shrink_vec(&mut self.local_observed);
+        let shrunk = shrink_map(&mut self.by_dir)
+            | shrink_map(&mut self.owner_servers)
+            | shrink_vec(&mut self.queue)
+            | shrink_vec(&mut self.local_observed);
         if dropped_ok { self.version = self.version.wrapping_add(1); }
-        (self.by_dir.len() + self.queue.len() + self.local_observed.len() != before) || landed_changed || shrunk
+        (self.by_dir.len() + self.queue.len() + self.local_observed.len() + self.owner_servers.len() != before)
+            || coordinated_changed
+            || landed_changed
+            || shrunk
     }
 
     fn loading(&self) -> usize {
@@ -504,6 +566,7 @@ impl Branches {
     pub(super) fn poll(&mut self, server_key: &ServerKey, s: &Source, waker: Option<&rune::Waker>, now: f64, tx: &mut Tx) -> bool {
         let landed = std::mem::take(&mut *self.landed.lock().unwrap_or_else(|e| e.into_inner()));
         let mut changed = !landed.is_empty();
+        self.drain_owner_requests();
         for (srv, dir, result) in landed {
             let k = branch_key(&srv, &dir);
             if let Some(slot) = self.by_dir.get_mut(&k) {
@@ -591,6 +654,8 @@ impl Branches {
                 changed = true;
             }
             self.local_observed.clear();
+            self.coordinated_keys.clear();
+            self.owner_servers.clear();
             return changed;
         };
         // Passive Inbox/Home rows on a local server read `.git/HEAD` directly off-thread,
@@ -638,8 +703,10 @@ impl Branches {
             }
         }
         while self.loading() < BRANCH_BATCH {
-            let Some(pos) = self.queue.iter().position(|((srv, _), _)| srv == server_key) else { break };
+            let Some(pos) = self.queue.iter().position(|((srv, _), _)| srv == server_key || self.owner_servers.contains_key(srv)) else { break };
             let (k, dir) = self.queue.remove(pos);
+            let coordinated = self.coordinated_keys.remove(&k);
+            let owner_key = k.0.clone();
             let Some(slot) = self.by_dir.get_mut(&k) else { continue };
             let Branch::Queued { failures, since, skeleton } = *slot else { continue };
             let since = since.unwrap_or(now);
@@ -648,27 +715,40 @@ impl Branches {
                 tx.wake_after(Duration::from_secs_f64((since + CHECKOUT_PLACEHOLDER_DELAY - now).max(0.0)));
             }
             *slot = Branch::Loading { failures, since, skeleton };
-            let (server, landed, wake) = (server.clone(), Arc::clone(&self.landed), waker.cloned());
-            let (srv_spawn, dir_spawn) = (server_key.clone(), dir.clone());
+            let owner = self.owner_servers.get(&owner_key).cloned().or_else(|| {
+                (owner_key == *server_key).then(|| server.clone())
+            });
+            let Some(owner) = owner else {
+                self.by_dir.insert(k, Branch::Failed);
+                continue;
+            };
+            let local = owner.is_local();
+            let landed = Arc::clone(&self.landed);
+            let wake = waker.cloned();
+            let (srv_spawn, dir_spawn) = (owner_key.clone(), dir.clone());
             let spawned = rune::task::spawn_background("inbox-branch", move || {
-                let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir_spawn));
-                // Non-git folders answer HTTP 200 with `{ branch: {} }` and no provider: settle
-                // immediately as `Ok(None)` instead of retrying 3× (and 3× again on reconnect).
-                // If a newly created git worktree's VCS provider loads later, `vcs.branch.updated`
-                // SSE populates it via `Branches::updated` (`packages/client/src/solid/data.ts:1475-1478`).
-                let result = server
-                    .get_json_within_with(
-                        &path,
-                        opencode_kit::project::VCS_TIMEOUT,
-                        opencode_kit::project::parse_vcs_bytes,
-                    )
-                    .map_err(|_| ())
-                    .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
-                        // A cold server can answer before the VCS plugin registers. Use the
-                        // same off-thread HEAD read as local Home rows until the SSE update.
-                        GitHead::None if server.is_local() => read_local_git_head(Path::new(&dir_spawn)),
-                        head => head,
-                    });
+                let result = if coordinated && local {
+                    Ok(read_local_git_head(Path::new(&dir_spawn)))
+                } else {
+                    let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir_spawn));
+                    // Non-git folders answer HTTP 200 with `{ branch: {} }` and no provider: settle
+                    // immediately as `Ok(None)` instead of retrying 3× (and 3× again on reconnect).
+                    // If a newly created git worktree's VCS provider loads later, `vcs.branch.updated`
+                    // SSE populates it via `Branches::updated` (`packages/client/src/solid/data.ts:1475-1478`).
+                    owner
+                        .get_json_within_with(
+                            &path,
+                            opencode_kit::project::VCS_TIMEOUT,
+                            opencode_kit::project::parse_vcs_bytes,
+                        )
+                        .map_err(|_| ())
+                        .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
+                            // A cold server can answer before the VCS plugin registers. Use the
+                            // same off-thread HEAD read as local Home rows until the SSE update.
+                            GitHead::None if local => read_local_git_head(Path::new(&dir_spawn)),
+                            head => head,
+                        })
+                };
                 landed.lock().unwrap_or_else(|e| e.into_inner()).push((srv_spawn, dir_spawn, result));
                 if let Some(w) = wake {
                     w();

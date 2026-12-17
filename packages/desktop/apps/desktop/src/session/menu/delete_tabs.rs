@@ -230,29 +230,9 @@ impl App {
                 .map(|_| uid)
         });
         let is_removed_tab = |t: &Tab| !t.is_draft() && t.server == *server && is_gone(&t.id);
-        let next_tab = if let Some(active_uid) = shown_uid.as_deref() {
-            let mut before_shown = 0usize;
-            let mut seen_shown = false;
-            let mut surviving_vis: Vec<String> = Vec::new();
-            for t in self.tabs.iter() {
-                if t.uid_eq(active_uid) {
-                    seen_shown = true;
-                }
-                if !self.tab_visible(t) || is_removed_tab(t) {
-                    continue;
-                }
-                if !seen_shown {
-                    before_shown += 1;
-                }
-                surviving_vis.push(t.uid());
-            }
-            (!surviving_vis.is_empty()).then(|| {
-                let idx = before_shown.min(surviving_vis.len() - 1);
-                surviving_vis.swap_remove(idx)
-            })
-        } else {
-            None
-        };
+        let next_tab = shown_uid
+            .as_deref()
+            .and_then(|active_uid| self.next_tab_after_removing(active_uid, |t| is_removed_tab(t)));
 
         self.clear_deleted_tab_refs(server, gone, tx);
         let removed_indices: Vec<usize> = self
@@ -278,14 +258,7 @@ impl App {
             }
             changed
         });
-        crate::shell::navigation::groups::update(self, |d| {
-            let mut changed = false;
-            for sid in gone {
-                let key = crate::shell::navigation::groups::nav_key(server, sid);
-                changed |= d.assign_group(&key, None);
-            }
-            changed
-        });
+        crate::shell::navigation::groups::prune_deleted(self, server, gone);
         crate::tabs::snooze::forget(self, server, gone);
         crate::servers::runtime::with_server(self, server, |s| {
             s.forget_history(|_, x| gone.iter().any(|g| g == x));
