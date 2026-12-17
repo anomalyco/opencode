@@ -432,6 +432,7 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             spellcheck: s.composer_spellcheck() && !shell,
         },
     )
+    .smart_period(!shell && rune::spell::system_substitution_prefs().smart_period)
     .on_edit(S::composer_edit_mut)
     .pill_style(composer_pill_style(
         p,

@@ -100,7 +100,7 @@ fn field_owns_key(ev: &KeyEvent) -> bool {
             return !matches!(ev.key, Key::Tab) && !matches!(&ev.key, Key::Text(s) if s == "`");
         }
     }
-    let cmd = if cfg!(target_os = "macos") { m.cmd && !m.ctrl } else { m.ctrl && !m.cmd };
+    let cmd = if cfg!(target_os = "macos") { m.cmd && !m.ctrl } else { m.ctrl && !m.logo };
     if cmd && !m.alt {
         if matches!(
             ev.key,
