@@ -111,6 +111,15 @@ fn bind_live_session_dir(host: &mut dyn FilesHost, sid: &str, server_base: &str,
     true
 }
 
+/// Whether `ws` matches the active `(server_base, directory)` for cached script-fallback reads.
+pub fn script_binding_matches(ws: &crate::SessionFiles, server_base: Option<&str>, directory: Option<&str>) -> bool {
+    match server_base {
+        Some(base) => !base.trim_end_matches('/').is_empty()
+            && directory.is_some_and(|dir| matches!(&ws.dir_binding, path_index::DirBinding::Shared(d) if d.borrow().key.matches_live(base, dir))),
+        None => !matches!(&ws.dir_binding, path_index::DirBinding::Shared(d) if d.borrow().key != path_index::DirKey::fixture(directory.unwrap_or(""))),
+    }
+}
+
 pub(crate) fn spawn_root_load(
     host: &mut dyn FilesHost,
     srv: Server,
