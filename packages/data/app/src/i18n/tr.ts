@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Elde tutma verisi yok",
   "home.noRetentionDescription": "Elde tutma verileri, tam bir geri dönüş haftası tamamlandığında görünür.",
   "home.comparisonsTitle": "Model Karşılaştırmaları",
-  "home.comparisonsDescription": "Son kullanıma göre popüler model çiftleri.",
+  "home.comparisonsDescription": "Tüm OpenCode ürünlerindeki kullanıma göre.",
   "table.rank": "Sıra",
   "newModels.releasedBy": "{{author}}, {{date}} tarihinde yayınlandı",
   "newModels.released": "{{date}} tarihinde yayınlandı",

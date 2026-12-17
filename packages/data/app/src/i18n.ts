@@ -156,7 +156,7 @@ const en = {
   "home.noRetentionTitle": "No retention data",
   "home.noRetentionDescription": "Retention appears after a complete return week is available.",
   "home.comparisonsTitle": "Model Comparisons",
-  "home.comparisonsDescription": "Popular model pairs by recent usage.",
+  "home.comparisonsDescription": "Based on usage across all OpenCode products.",
   "table.rank": "Rank",
   "newModels.releasedBy": "{{author}}, released {{date}}",
   "newModels.released": "Released {{date}}",

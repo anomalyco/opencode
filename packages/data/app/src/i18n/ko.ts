@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "유지율 데이터 없음",
   "home.noRetentionDescription": "한 주의 재방문 데이터가 완전히 확보되면 유지율이 표시됩니다.",
   "home.comparisonsTitle": "모델 비교",
-  "home.comparisonsDescription": "최근 사용량을 기준으로 선정한 인기 모델 조합입니다.",
+  "home.comparisonsDescription": "모든 OpenCode 제품의 사용량을 기준으로 비교합니다.",
   "table.rank": "순위",
   "newModels.releasedBy": "{{author}}, {{date}} 출시",
   "newModels.released": "{{date}} 출시",

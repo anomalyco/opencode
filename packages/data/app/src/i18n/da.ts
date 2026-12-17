@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Ingen fastholdelsesdata",
   "home.noRetentionDescription": "Fastholdelse vises, når der foreligger en fuld uge med tilbagevendende brug.",
   "home.comparisonsTitle": "Modelsammenligninger",
-  "home.comparisonsDescription": "Populære modelpar baseret på den seneste brug.",
+  "home.comparisonsDescription": "Baseret på brug på tværs af alle OpenCode-produkter.",
   "table.rank": "Rang",
   "newModels.releasedBy": "{{author}}, udgivet {{date}}",
   "newModels.released": "Udgivet {{date}}",

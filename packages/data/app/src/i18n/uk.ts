@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Немає даних утримання",
   "home.noRetentionDescription": "Утримання з'явиться, коли буде доступний повний тиждень повернення.",
   "home.comparisonsTitle": "Порівняння моделей",
-  "home.comparisonsDescription": "Пари популярних моделей за нещодавнім використанням.",
+  "home.comparisonsDescription": "За даними про використання в усіх продуктах OpenCode.",
   "table.rank": "Ранг",
   "newModels.releasedBy": "{{author}}, реліз {{date}}",
   "newModels.released": "Реліз {{date}}",

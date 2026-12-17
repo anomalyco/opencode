@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Nessun dato di fidelizzazione",
   "home.noRetentionDescription": "La fidelizzazione appare quando è disponibile una settimana di ritorno completa.",
   "home.comparisonsTitle": "Confronti tra modelli",
-  "home.comparisonsDescription": "Coppie di modelli popolari in base all’uso recente.",
+  "home.comparisonsDescription": "In base all’uso di tutti i prodotti OpenCode.",
   "table.rank": "Posizione",
   "newModels.releasedBy": "{{author}}, rilasciato il {{date}}",
   "newModels.released": "Rilasciato il {{date}}",

@@ -137,7 +137,7 @@ export const dict = {
   "home.noRetentionTitle": "暂无留存数据",
   "home.noRetentionDescription": "完整回访周的数据可用后，将显示留存情况。",
   "home.comparisonsTitle": "模型对比",
-  "home.comparisonsDescription": "根据近期用量选出的热门模型组合。",
+  "home.comparisonsDescription": "基于所有 OpenCode 产品的用量。",
   "table.rank": "排名",
   "newModels.releasedBy": "{{author}}，发布于 {{date}}",
   "newModels.released": "发布于 {{date}}",

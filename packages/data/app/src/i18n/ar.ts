@@ -137,7 +137,7 @@ export const dict = {
   "home.noRetentionTitle": "لا توجد بيانات احتفاظ",
   "home.noRetentionDescription": "تظهر بيانات الاحتفاظ بعد توفر أسبوع عودة مكتمل.",
   "home.comparisonsTitle": "مقارنات النماذج",
-  "home.comparisonsDescription": "أزواج نماذج شائعة حسب الاستخدام الأخير.",
+  "home.comparisonsDescription": "استنادًا إلى الاستخدام عبر جميع منتجات OpenCode.",
   "table.rank": "الترتيب",
   "newModels.releasedBy": "{{author}}، صدر في {{date}}",
   "newModels.released": "صدر في {{date}}",

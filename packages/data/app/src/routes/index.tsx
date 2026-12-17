@@ -1883,7 +1883,6 @@ function leaderboardRef(entry: HomeLeaderboardEntry, catalogLabs: readonly strin
     lab: entry.provider,
     slug: modelSlug(entry.model),
     labName: isKnownCatalogLab(entry.provider, catalogLabs) ? entry.author : undefined,
-    metric: `#${entry.rank} / ${formatBillions(entry.tokens)}`,
   }
 }
 

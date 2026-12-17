@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Ingen retensjonsdata",
   "home.noRetentionDescription": "Retensjon vises når en hel returuke er tilgjengelig.",
   "home.comparisonsTitle": "Modellsammenligninger",
-  "home.comparisonsDescription": "Populære modellpar basert på nylig bruk.",
+  "home.comparisonsDescription": "Basert på bruk på tvers av alle OpenCode-produkter.",
   "table.rank": "Rang",
   "newModels.releasedBy": "{{author}}, utgitt {{date}}",
   "newModels.released": "Utgitt {{date}}",

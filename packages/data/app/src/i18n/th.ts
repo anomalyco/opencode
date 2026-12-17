@@ -137,7 +137,7 @@ export const dict = {
   "home.noRetentionTitle": "ไม่มีข้อมูลการรักษาผู้ใช้",
   "home.noRetentionDescription": "ข้อมูลการรักษาผู้ใช้จะแสดงเมื่อมีข้อมูลการกลับมาครบสัปดาห์",
   "home.comparisonsTitle": "เปรียบเทียบโมเดล",
-  "home.comparisonsDescription": "คู่โมเดลยอดนิยมตามการใช้งานล่าสุด",
+  "home.comparisonsDescription": "อิงจากการใช้งานในผลิตภัณฑ์ OpenCode ทั้งหมด",
   "table.rank": "อันดับ",
   "newModels.releasedBy": "{{author}} เปิดตัว {{date}}",
   "newModels.released": "เปิดตัว {{date}}",

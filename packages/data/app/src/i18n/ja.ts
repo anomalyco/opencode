@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "継続率データがありません",
   "home.noRetentionDescription": "翌週分のデータが揃うと、継続率が表示されます。",
   "home.comparisonsTitle": "モデル比較",
-  "home.comparisonsDescription": "最近の利用状況に基づく人気モデルの組み合わせ。",
+  "home.comparisonsDescription": "すべてのOpenCode製品での利用状況に基づく比較。",
   "table.rank": "順位",
   "newModels.releasedBy": "{{author}}、{{date}}リリース",
   "newModels.released": "{{date}}リリース",

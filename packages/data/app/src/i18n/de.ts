@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Keine Bindungsdaten",
   "home.noRetentionDescription": "Nutzerbindung erscheint, sobald eine vollständige Folgewoche verfügbar ist.",
   "home.comparisonsTitle": "Modellvergleiche",
-  "home.comparisonsDescription": "Beliebte Modellpaare nach aktueller Nutzung.",
+  "home.comparisonsDescription": "Basierend auf der Nutzung aller OpenCode-Produkte.",
   "table.rank": "Rang",
   "newModels.releasedBy": "{{author}}, veröffentlicht am {{date}}",
   "newModels.released": "Veröffentlicht am {{date}}",
