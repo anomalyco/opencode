@@ -431,12 +431,16 @@ pub(crate) fn encode_slice(messages: &[Message]) -> &[Message] {
     &messages[messages.len().saturating_sub(MESSAGES)..]
 }
 
+fn is_same_peer_alias(host: &dyn RestoreHost, candidate: &ServerKey, canonical: &ServerKey) -> bool {
+    candidate != canonical && (host.same_peer_key(candidate, canonical) || host.normalize_peer_key(candidate) == *canonical)
+}
+
 fn clear_alias_pending(host: &mut dyn RestoreHost, canonical: &ServerKey, id: &str, up_to_seq: u64) {
     let stale: Vec<CopyKey> = {
         let pending = &host.restore().copies.pending;
         if pending.is_empty() { return; }
         pending.iter()
-            .filter(|((s, i), (_, seq))| i.as_str() == id && s != canonical && *seq <= up_to_seq && host.same_peer_key(s, canonical))
+            .filter(|((s, i), (_, seq))| i.as_str() == id && *seq <= up_to_seq && is_same_peer_alias(host, s, canonical))
             .map(|(k, _)| k.clone())
             .collect()
     };
@@ -446,20 +450,33 @@ fn clear_alias_pending(host: &mut dyn RestoreHost, canonical: &ServerKey, id: &s
     }
 }
 
+fn clear_alias_deferred(host: &mut dyn RestoreHost, canonical: &ServerKey, id: &str, up_to_seq: u64) {
+    let stale: Vec<CopyKey> = {
+        let deferred = &host.restore().copies.deferred;
+        if deferred.is_empty() { return; }
+        deferred.iter()
+            .filter(|((s, i), d)| i.as_str() == id && d.seq <= up_to_seq && is_same_peer_alias(host, s, canonical))
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    if !stale.is_empty() {
+        let deferred = &mut host.restore_mut().copies.deferred;
+        for k in stale { deferred.remove(&k); }
+    }
+}
+
 /// Encodes `messages` on a background worker thread and queues the compressed `v7` bytes for
 /// [`flush_encoded`].
 pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Vec<Message>) {
-    let norm = host.normalize_peer_key(&server);
-    clear_alias_pending(host, &norm, &id, u64::MAX);
+    let server = host.normalize_peer_key(&server);
+    clear_alias_pending(host, &server, &id, u64::MAX);
     let wake = host.waker();
     let (seq, encoded, has_encoded) = {
         let copies = &mut host.restore_mut().copies;
-        if norm != server { copies.pending.remove(&(server, id.clone())); }
         let seq = copies.bump_seq();
-        copies.pending.insert((norm.clone(), id.clone()), (stamp, seq));
+        copies.pending.insert((server.clone(), id.clone()), (stamp, seq));
         (seq, copies.encoded.clone(), copies.has_encoded.clone())
     };
-    let server = norm;
     host.run_background(Box::new(move || {
         rune::marks::mark("state.copy.encode");
         let bytes = encode(&messages);
@@ -580,10 +597,7 @@ fn store_or_defer_with_seq(host: &mut dyn RestoreHost, server: &ServerKey, id: &
     let norm = entry.0.clone();
     let clear_limit = seq.unwrap_or(u64::MAX);
     clear_alias_pending(host, &norm, id, clear_limit);
-    if norm != *server && !host.restore().copies.pending.is_empty() {
-        let raw = (server.clone(), id.to_owned());
-        if host.restore().copies.pending.get(&raw).is_some_and(|prev| prev.1 <= clear_limit) { host.restore_mut().copies.pending.remove(&raw); }
-    }
+    clear_alias_deferred(host, &norm, id, clear_limit);
     let sig = crate::preview::payload_sig(norm.as_str(), &bytes);
     let clock = host.clock();
     let is_shown = host
@@ -725,6 +739,13 @@ fn write_to_storage(
     clock: f64,
 ) {
     let entry = copy_key(host, server, id);
+    let stale = {
+        let copies = &host.restore().copies;
+        copies.latest_stored_seq(&entry) >= stamp.1
+            || copies.deferred.iter().any(|((s, i), d)| i.as_str() == id && d.seq > stamp.1 && is_same_peer_alias(host, s, &entry.0))
+    };
+    if stale { return; }
+    let sig = if *server == entry.0 { sig } else { crate::preview::payload_sig(entry.0.as_str(), &bytes) };
     let server = entry.0.clone();
     let unchanged = {
         let copies = &mut host.restore_mut().copies;
