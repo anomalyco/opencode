@@ -11,7 +11,7 @@ use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::groups;
@@ -43,6 +43,34 @@ fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
     } else {
         12.0
     }
+}
+
+/// Calls `tx.animated()` when `ingest` (server news, fixture playback) moved the list's rows:
+/// a session arriving, leaving, changing status section, or a section appearing or emptying.
+/// Rune lands what no input caused at once; this lets those moves ride the list's growth
+/// springs as a click's would. Edits that leave every row in place (a title, a spinner) stay
+/// instant, and the shown view is only re-read when `ingest` reports a change.
+pub fn animate_moves(s: &mut App, tx: &mut Tx, ingest: impl FnOnce(&mut App, &mut Tx) -> bool) -> bool {
+    let shown = super::state(s).view_cache.borrow().as_ref().map(|c| Rc::clone(&c.list));
+    let changed = ingest(s, tx);
+    if changed
+        && let Some(before) = shown
+        && s.nav_surface() == crate::tabs::actions::NavSurface::Sessions
+    {
+        let (_, after) = super::cached_view(s);
+        if !Rc::ptr_eq(&before, &after) && moved(&before, &after) {
+            tx.animated();
+        }
+    }
+    changed
+}
+
+fn moved(a: &ListView, b: &ListView) -> bool {
+    a.order != b.order
+        || a.lines_inline.1 != b.lines_inline.1
+        || a.lines_shelf.1 != b.lines_shelf.1
+        || a.sections.len() != b.sections.len()
+        || a.sections.iter().zip(&b.sections).any(|(x, y)| x.id != y.id || x.rows.len() != y.rows.len() || x.collapsed != y.collapsed)
 }
 
 /// Visible row UIDs in exact rendered top-to-bottom order (for `App::nav_order`).
@@ -285,7 +313,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             .key("nav-sessions-body")
             .w_full()
             .pb(8.0)
-            .growth(rune::GrowthSpec::default())
+            .growth(GrowthSpec::default())
             .virtual_rows_key_with(
                 n,
                 estimate,
@@ -295,7 +323,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                     let above = space_above(&built_view, &built_lines, i);
                     let child = match line {
                         NavLine::Header { sec } => {
-                            render_section_header(s, &pal, &built_view.sections[sec as usize])
+                            render_section_header(s, &pal, &built_view.sections[sec as usize]).transition(rune::Transition::opacity())
                         }
                         NavLine::Row { sec, row, pos, size } => {
                             let section = &built_view.sections[sec as usize];
@@ -381,14 +409,14 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(scroller)
         .children(shelf);
 
-    // Pinned sessions sit above the Sessions bar, apart from the scrolling list.
-    let pinned = list_view.pinned_idx.map(|idx| {
-        col()
-            .key("nav-pinned")
-            .w_full()
-            .mt(10.0)
-            .child(render_section_rows(s, p, &list_view.sections[idx], layout.as_ref(), &input.servers, &settings.row_actions))
+    // Pinned sessions sit above the Sessions bar, apart from the scrolling list. The block is a
+    // growth stack that stays mounted, so the first pin opens it and the last one closes it on
+    // the rows' springs while the bar and list slide.
+    let pinned_rows = list_view.pinned_idx.map(|idx| {
+        let rows = render_section_rows(s, p, &list_view.sections[idx], layout.as_ref(), &input.servers, &settings.row_actions);
+        el().key("nav-pinned-rows").w_full().pt(10.0).child(rows)
     });
+    let pinned = col().key("nav-pinned").w_full().growth(GrowthSpec::default()).children(pinned_rows);
 
     col()
         .key("nav-sessions-root")
@@ -397,7 +425,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .shrink()
         .min_h(0.0)
         .child(actions)
-        .children(pinned)
+        .child(pinned)
         .child(bar)
         .child(panes)
 }

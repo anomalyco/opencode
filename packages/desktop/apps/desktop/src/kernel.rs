@@ -516,8 +516,11 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         })
         .per_server(|s, _, tx| { s.poll_server_jobs(tx); false });
 
-    b.schedule(stage::INGEST_STREAM, "tick.stream", crate::tick::poll_stream).per_server(|s, _, tx| {
-        crate::incoming::poll_background(s, tx);
+    b.schedule(stage::INGEST_STREAM, "tick.stream", |s, now, tx| {
+        crate::shell::navigation::list::animate_moves(s, tx, |s, tx| crate::tick::poll_stream(s, now, tx))
+    })
+    .per_server(|s, _, tx| {
+        crate::shell::navigation::list::animate_moves(s, tx, crate::incoming::poll_background);
         crate::stop::poll(s);
         false
     });

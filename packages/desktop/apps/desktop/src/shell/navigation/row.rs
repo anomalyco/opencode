@@ -6,7 +6,7 @@ use opencode_feature_settings::row_layout::{FormItem, ItemForm, RowItem, RowLayo
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
@@ -45,23 +45,32 @@ pub(super) fn render_row(
     under_server: bool,
     actions: &[RowAction],
 ) -> El {
-    match r {
+    let el = match r {
         Row::Draft(d) => render_draft_row(s, p, d, pos, size),
         Row::Session(sr) => {
             let row_el = render_session_row(s, p, sr, next_depth, pos, size, layout, servers, under_project, under_server, actions);
             if sr.more.is_empty() {
-                return row_el;
+                row_el
+            } else {
+                let nesting = nesting_of(layout, under_project);
+                let mut stack = col().w_full().gap(ROW_GAP).child(row_el);
+                // push_node appends these as it returns from each subtree, deepest first.
+                for (i, more) in sr.more.iter().enumerate() {
+                    let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
+                    stack = stack.child(render_subagent_more(p, nesting, more, next));
+                }
+                stack
             }
-            let nesting = nesting_of(layout, under_project);
-            let mut stack = col().w_full().gap(ROW_GAP).child(row_el);
-            // push_node appends these as it returns from each subtree, deepest first.
-            for (i, more) in sr.more.iter().enumerate() {
-                let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
-                stack = stack.child(render_subagent_more(p, nesting, more, next));
-            }
-            stack
         }
-    }
+    };
+    // A row that changes status section, or crosses between the pinned block and the list,
+    // mounts under a new key: it flies from where it was drawn on the list's growth spring
+    // rather than fading out and in. A row new to the list slides down into its slot as the
+    // slot grows open. Reduce Motion turns both into Rune's short fade in place.
+    el.matched(["nav-fly-", r.uid()].concat())
+        .matched_crop()
+        .matched_motion(GrowthSpec::default().spring)
+        .transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()))
 }
 
 pub(super) fn render_section_rows(
@@ -75,7 +84,7 @@ pub(super) fn render_section_rows(
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
     let size = sec.rows.len();
-    let mut list = col().w_full().gap(ROW_GAP);
+    let mut list = col().w_full().gap(ROW_GAP).growth(GrowthSpec::default());
     for (idx, r) in sec.rows.iter().enumerate() {
         let next_depth = sec.rows.get(idx + 1).and_then(|n| match n {
             Row::Session(sr) => Some(sr.depth),

@@ -190,8 +190,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
         } else {
             if sec.collapsible {
-                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
+                // Folding rides the list's growth springs: the rows close or open as the
+                // sections below slide.
+                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, _: &mut Tx| {
                     let c = &mut state_mut(s).collapsed;
                     if !c.remove(&sec_id) {
                         c.insert(sec_id.clone());
