@@ -381,6 +381,15 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(scroller)
         .children(shelf);
 
+    // Pinned sessions sit above the Sessions bar, apart from the scrolling list.
+    let pinned = list_view.pinned_idx.map(|idx| {
+        col()
+            .key("nav-pinned")
+            .w_full()
+            .mt(10.0)
+            .child(render_section_rows(s, p, &list_view.sections[idx], layout.as_ref(), &input.servers, &settings.row_actions))
+    });
+
     col()
         .key("nav-sessions-root")
         .w_full()
@@ -388,6 +397,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .shrink()
         .min_h(0.0)
         .child(actions)
+        .children(pinned)
         .child(bar)
         .child(panes)
 }

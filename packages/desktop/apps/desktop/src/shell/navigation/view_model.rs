@@ -326,19 +326,25 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     match settings.group_by.effective(input.servers.len()) {
         GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_recent))),
         GroupBy::Status => {
-            let (mut attn, mut run, mut rec) = (Vec::new(), Vec::new(), Vec::new());
+            // Needs you: waiting on an approval or answer, failed, or finished and unread.
+            let (mut needs, mut run, mut idle) = (Vec::new(), Vec::new(), Vec::new());
             for idx in ungrouped_sessions {
-                if requests.contains_key(&idx) { attn.push(idx); }
-                else if status_of(idx, &input.sessions[idx]) == Status::Working { run.push(idx); }
-                else { rec.push(idx); }
+                match status_of(idx, &input.sessions[idx]) {
+                    Status::Approval | Status::Question | Status::Failed | Status::Unread => needs.push(idx),
+                    Status::Working => run.push(idx),
+                    Status::Idle => idle.push(idx),
+                }
             }
-            attn.sort_unstable_by(|&a, &b| {
-                requests.get(&a).map_or(0, |r| r.since).cmp(&requests.get(&b).map_or(0, |r| r.since))
-                    .then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key))
+            // Blocked on you first, oldest request first; then failed and unread, newest first.
+            needs.sort_unstable_by(|&a, &b| match (requests.get(&a), requests.get(&b)) {
+                (Some(ra), Some(rb)) => ra.since.cmp(&rb.since).then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key)),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => cmp_recent(&a, &b),
             });
-            specs.push(Spec::sessions("status:attention", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Attention)), flatten.flatten_roots(attn)));
+            specs.push(Spec::sessions("status:needs-you", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::NeedsYou)), flatten.flatten_roots(needs)));
             specs.push(Spec::sessions("status:running", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Running)), build_entries(run, &cmp_started)));
-            specs.push(Spec::sessions("status:recent", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Recent)), build_entries(rec, &cmp_recent)));
+            specs.push(Spec::sessions("status:idle", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Idle)), build_entries(idle, &cmp_recent)));
         }
         GroupBy::Project => {
             struct ProjectBucket {
@@ -477,13 +483,14 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let shelf = if shelf_idx.is_some() { build_lines(&sections, true) } else { (Rc::clone(&inline.0), inline.1) };
         (inline, shelf)
     };
-    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx }
+    let pinned_idx = sections.iter().position(|sec| sec.kind == SectionKind::Pinned && !sec.rows.is_empty());
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, pinned_idx }
 }
 
 fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
     let mut lines = Vec::new();
     for (sec_idx, sec) in sections.iter().enumerate() {
-        if skip_working && sec.kind == SectionKind::Working {
+        if (skip_working && sec.kind == SectionKind::Working) || sec.kind == SectionKind::Pinned {
             continue;
         }
         if sec.heading.is_some() {
@@ -541,6 +548,7 @@ pub(super) fn try_patch_selection(
             lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
             lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
             shelf_idx: prev_list.shelf_idx,
+            pinned_idx: prev_list.pinned_idx,
         });
     }
     let locate_safe = |key: &str| -> Option<(usize, usize)> {
@@ -591,6 +599,7 @@ pub(super) fn try_patch_selection(
         lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
         lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
         shelf_idx: prev_list.shelf_idx,
+        pinned_idx: prev_list.pinned_idx,
     })
 }
 

@@ -254,9 +254,9 @@ pub enum SectionKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusBucket {
-    Attention,
+    NeedsYou,
     Running,
-    Recent,
+    Idle,
 }
 
 /// Group by Date's sections: calendar days by last activity, from local midnight, with the week
@@ -502,6 +502,9 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
+    /// Index of the `SectionKind::Pinned` section, rendered above the Sessions bar instead of
+    /// in the virtualized lines.
+    pub pinned_idx: Option<usize>,
 }
 
 impl ListView {

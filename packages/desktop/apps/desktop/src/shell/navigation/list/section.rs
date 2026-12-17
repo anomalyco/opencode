@@ -16,9 +16,9 @@ use crate::App;
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
-        SectionHeading::Status(StatusBucket::Attention) => t!("navigation.section.attention").to_owned(),
+        SectionHeading::Status(StatusBucket::NeedsYou) => t!("rune.navigation.section.needsYou").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
-        SectionHeading::Status(StatusBucket::Recent) => t!("navigation.section.recent").to_owned(),
+        SectionHeading::Status(StatusBucket::Idle) => t!("rune.navigation.section.idle").to_owned(),
         SectionHeading::Date(date) => date_title(*date).to_owned(),
         SectionHeading::Project { name, .. } if name.is_empty() => t!("navigation.section.noProject").to_owned(),
         SectionHeading::Project { name, .. } | SectionHeading::Server { name } => name.clone(),

@@ -337,6 +337,8 @@
   "rune.message.quote": "Quote",
   "rune.model.favorited": "Favorited",
   "rune.navigation.mode.sidebar": "Sidebar",
+  "rune.navigation.section.idle": "Idle",
+  "rune.navigation.section.needsYou": "Needs you",
   "rune.notice.backgroundShell": "Background shell",
   "rune.notice.effortDefault": "Switched effort to Default",
   "rune.notice.effortSwitched": "Switched effort to {{effort}}",
