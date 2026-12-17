@@ -112,20 +112,19 @@ pub(super) fn spec_half(kind: Kind) -> opencode_plugin_spec::Half {
     }
 }
 
-/// Enforces fail-closed service-level capability gating and built-in-only admin lockouts.
+/// Enforces fail-closed service-level capability gating and built-in-only admin lockouts
+/// generated directly from `contract.json` metadata.
 fn check_service_capability(half: &Half, name: &str) -> JsResult<()> {
-    use opencode_plugin_spec::Capability;
-    match name {
-        "Process" | "Askpass" => half.require(Capability::Process, name),
-        "Http" | "WebSocket" => half.require(Capability::Network, name),
-        "Secrets" => half.require(Capability::Secrets, name),
-        "Power" => half.require(Capability::Power, name),
-        "Embeds" | "Browser" => half.require(Capability::Embeds, name),
-        "Windows" => half.require(Capability::Windows, name),
-        "Terminal" => half.require(Capability::Terminal, name),
-        "Updater" => half.require_builtin_tier(name),
-        _ => Ok(()),
+    let Some(svc) = opencode_plugin_spec::ServiceName::parse(name) else {
+        return Ok(());
+    };
+    if let Some(cap) = svc.required_capability() {
+        half.require(cap, name)?;
     }
+    if svc.requires_builtin_tier() {
+        half.require_builtin_tier(name)?;
+    }
+    Ok(())
 }
 
 /// `ctx.GetService(name)`, built once per VM.

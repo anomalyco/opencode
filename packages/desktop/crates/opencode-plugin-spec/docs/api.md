@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.21)
+# OpenCode plugin API reference (contract 1.22)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.21`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.22`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -84,11 +84,11 @@ What a plugin half's setup function receives.
 | `AddSlot` | `(spec: SlotSpec) => Contribution` | Fills one of the shell's slots. |
 | `AddTheme` | `(spec: ThemeSpec) => Contribution` | Adds a color theme. |
 | `AddFileViewer` | `(spec: FileViewerSpec) => Contribution` | Shows files with some extensions. |
-| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. |
+| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. Requires capability: `"servers"`. |
 | `AddDialog` | `(spec: DialogSpec) => Contribution` | Adds a modal dialog, opened with `Dialog.Open`. |
 | `AddPopover` | `(spec: PopoverSpec) => Contribution` | Adds popover content, opened with `Popover.Open` or `ui.flyoutRow`. |
 | `AddMcpTool` | `(spec: McpToolSpec) => Contribution` | Adds a tool to the app's client MCP server. |
-| `AddWindow` | `(spec: WindowSpec) => Contribution` | Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service. |
+| `AddWindow` | `(spec: WindowSpec) => Contribution` | Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service. Requires capability: `"windows"`. |
 | `Disposing` | `Signal<[DisposeReason]>` | Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. |
 | `FocusChanged` | `Signal<[boolean]>` | Fires as the window gains or loses focus. |
 
@@ -105,7 +105,7 @@ What a plugin half's setup function receives.
 | `services` | `AppServices` | Lazy host services map for destructuring (`const { Server, I18n } = ctx.services`). |
 | `GetService` | `(name) => <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Terminal`](#terminal), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Askpass`](#askpass), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Secrets`](#secrets). |
 | `AddMenubarItem` | `(spec: MenubarItemSpec) => Contribution` | Adds an item to the app menu bar. |
-| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. |
+| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. Requires capability: `"servers"`. |
 | `AddMcpTool` | `(spec: McpToolSpec) => Contribution` | Adds a tool to the app's client MCP server. |
 | `Disposing` | `Signal<[DisposeReason]>` | Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. |
 
@@ -129,11 +129,11 @@ Every `Add*` method returns a handle the host withdraws with the plugin half. Ca
 | `slot` | `AddSlot` | window | [`SlotSpec`](#slotspec) | Slot |
 | `theme` | `AddTheme` | window | [`ThemeSpec`](#themespec) | Theme |
 | `fileViewer` | `AddFileViewer` | window | [`FileViewerSpec`](#fileviewerspec) | FileViewer |
-| `serverSource` | `AddServerSource` | window, app | [`ServerSourceSpec`](#serversourcespec) | Server |
+| `serverSource` | `AddServerSource` | window, app | [`ServerSourceSpec`](#serversourcespec) | Server Requires capability: `"servers"`. |
 | `dialog` | `AddDialog` | window | [`DialogSpec`](#dialogspec) | — |
 | `popover` | `AddPopover` | window | [`PopoverSpec`](#popoverspec) | — |
 | `mcpTool` | `AddMcpTool` | window, app | [`McpToolSpec`](#mcptoolspec) | McpTool |
-| `window` | `AddWindow` | window | [`WindowSpec`](#windowspec) | — Since 1.14. |
+| `window` | `AddWindow` | window | [`WindowSpec`](#windowspec) | — Since 1.14. Requires capability: `"windows"`. |
 
 ## Services
 
@@ -179,8 +179,8 @@ The OpenCode server this window works with: the server of the session or draft i
 | `.IsLocal` | `() => boolean` | It runs on this machine. |
 | `.IsLive` | `() => boolean` | The window works with a live server rather than an offline fixture. Since 1.5. |
 | `.CanWrite` | `() => boolean` | The app may change things on it. |
-| `.PairAsync` | `(options?: ServerRequestOptions) => Promise<PairingCode \| null>` | Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null \| undefined` on failure. Async (`Promise`). Since 1.15. |
-| `.RpcAsync` | `(rpcId: string, method: string, input?: any, options?: ServerRequestOptions) => Promise<ServerResponse>` | Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async (`Promise`). Since 1.15. |
+| `.PairAsync` | `(options?: ServerRequestOptions) => Promise<PairingCode \| null>` | Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null \| undefined` on failure. Async (`Promise`). Since 1.15. Requires capability: `"server-write"`. |
+| `.RpcAsync` | `(rpcId: string, method: string, input?: any, options?: ServerRequestOptions) => Promise<ServerResponse>` | Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async (`Promise`). Since 1.15. Requires capability: `"server-write"`. |
 | `.Connected` | `Signal<[boolean]>` | Fires as its event connection goes up or down. |
 
 ### Servers
@@ -192,13 +192,13 @@ The servers the app lists. Halves: window, app.
 | `.List` | `() => ServerInfo[]` | Every listed server. |
 | `.Current` | `() => string \| null` | The key of the server this window works with now. |
 | `.Health` | `(key: string) => ServerHealth \| null` | A server's latest health check. |
-| `.Connect` | `(key: string) => void` | Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. |
+| `.Connect` | `(key: string) => void` | Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. Requires capability: `"servers"`. |
 | `.Endpoint` | `(key?: string) => ServerEndpointInfo \| null` | Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials. Since 1.15. |
 | `.Changed` | `Signal<[]>` | Fires when the list or a server's state changes. |
 
 ### Http
 
-HTTP requests off the UI thread. Halves: window, app.
+HTTP requests off the UI thread. Halves: window, app. Requires capability: `"network"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -206,7 +206,7 @@ HTTP requests off the UI thread. Halves: window, app.
 
 ### Process
 
-Child processes the host supervises. Halves: window, app.
+Child processes the host supervises. Halves: window, app. Requires capability: `"process"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -244,7 +244,7 @@ The plugin console. `console.log`, `console.info`, `console.debug`, `console.war
 | `.Error` | `(...args: any[]) => void` | Writes an error, without raising one. |
 | `.Lines` | `() => ConsoleLine[]` | Every plugin's lines, oldest first; a repeat of the last line counts up. Read in a render, it redraws as lines come. |
 | `.Clear` | `() => void` | Drops every line. |
-| `.Eval` | `(pluginId: string, source: string) => ConsoleEvalResult` | Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails. |
+| `.Eval` | `(pluginId: string, source: string) => ConsoleEvalResult` | Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails. Channels: `local`, `beta`. |
 
 ### Toast
 
@@ -400,7 +400,7 @@ The clipboard, the system browser and file manager, and the clock. Halves: windo
 | Member | Type | Description |
 |---|---|---|
 | `.CopyText` | `(text: string) => void` | Puts text on the clipboard. |
-| `.ClipboardImageAsync` | `() => Promise<ClipboardImageResult \| null>` | Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null \| undefined` when the clipboard has no image. Window half only. Async (`Promise`). Since 1.14. |
+| `.ClipboardImageAsync` | `() => Promise<ClipboardImageResult \| null>` | Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null \| undefined` when the clipboard has no image. Window half only. Async (`Promise`). Since 1.14. Requires capability: `"clipboard-read"`. |
 | `.OpenExternal` | `(url: string) => void` | Opens a URL in the system's browser. |
 | `.Reveal` | `(path: string) => void` | Shows a path in the system's file manager. |
 | `.Now` | `() => number` | The wall clock in milliseconds since the Unix epoch. |
@@ -424,25 +424,25 @@ Files in the workspace and the apps that open them. Halves: window, app.
 | Member | Type | Description |
 |---|---|---|
 | `.ReadFileAsync` | `(path: string) => Promise<ReadResult>` | Reads a UTF-8 text file strictly confined within the active local workspace (bounded to 32 MiB). Async (`Promise`). |
-| `.SaveDownloadAsync` | `(name: string, content: string) => Promise<SaveResult>` | Saves content as a file in the downloads folder. Async (`Promise`). |
+| `.SaveDownloadAsync` | `(name: string, content: string) => Promise<SaveResult>` | Saves content as a file in the downloads folder. Async (`Promise`). Requires capability: `"workspace-write"`. |
 | `.OpenDocument` | `(path: string) => CodeDocument` | Opens a file for `ui.codeView`. |
 | `.OpenTree` | `(directory: string) => FileTreeModel` | Opens a folder for `ui.fileTree`. |
 | `.OpenInApps` | `() => OpenInApp[]` | The installed apps that can open a path. |
-| `.OpenIn` | `(appId: string, path: string) => void` | Opens a path in one of those apps. |
+| `.OpenIn` | `(appId: string, path: string) => void` | Opens a path in one of those apps. Requires capability: `"workspace-write"`. |
 | `.Relative` | `(path: string, directory: string) => string \| null` | A path inside a workspace folder, relative to it with `/` between parts; `null \| undefined` for a path outside it. A relative path stays as it is. |
 | `.OpenFile` | `(sessionId: string, path: string, options?: OpenFileOptions) => void` | Opens workspace file `path` in a tab of the session's side region, leaving the keyboard where it was. |
-| `.WriteFileAsync` | `(path: string, content: string \| Uint8Array, opts?: WriteFileOptions) => Promise<WriteFileResult>` | Atomically writes text or binary content to a path confined within the active workspace. Async (`Promise`). Since 1.14. |
+| `.WriteFileAsync` | `(path: string, content: string \| Uint8Array, opts?: WriteFileOptions) => Promise<WriteFileResult>` | Atomically writes text or binary content to a path confined within the active workspace. Async (`Promise`). Since 1.14. Requires capability: `"workspace-write"`. |
 | `.ListDirAsync` | `(path?: string) => Promise<DirEntry[]>` | Lists entries in a directory confined within the active workspace (defaults to the workspace root). Async (`Promise`). Since 1.14. |
 | `.StatAsync` | `(path: string) => Promise<StatResult>` | Returns file metadata for a path confined within the active workspace. Async (`Promise`). Since 1.14. |
 | `.SearchFilesAsync` | `(query: string, opts?: SearchFilesOptions) => Promise<string[]>` | Searches files in the active workspace using the host file index. Async (`Promise`). Since 1.14. |
 | `.PickFileAsync` | `(opts?: PickFileOptions) => Promise<string[] \| null>` | Opens the native file picker and returns chosen path(s), or `null \| undefined` if cancelled. Async (`Promise`). Since 1.14. |
 | `.PickDirectoryAsync` | `(opts?: PickDirectoryOptions) => Promise<string \| null>` | Opens the native folder picker and returns the chosen directory path, or `null \| undefined` if cancelled. Async (`Promise`). Since 1.14. |
 | `.WatchPath` | `(path: string) => WatchHandle` | Watches a file or directory confined within the active workspace for on-disk changes. Since 1.14. |
-| `.CreateDirAsync` | `(path: string, opts?: CreateDirOptions) => Promise<WriteFileResult>` | Creates a directory strictly confined within the active local workspace. Async (`Promise`). Since 1.15. |
-| `.DeleteFileAsync` | `(path: string, opts?: DeleteFileOptions) => Promise<WriteFileResult>` | Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async (`Promise`). Since 1.15. |
-| `.RenameFileAsync` | `(from: string, to: string, opts?: RenameFileOptions) => Promise<WriteFileResult>` | Renames or moves a file or directory with both paths strictly confined within the active local workspace. Async (`Promise`). Since 1.15. |
+| `.CreateDirAsync` | `(path: string, opts?: CreateDirOptions) => Promise<WriteFileResult>` | Creates a directory strictly confined within the active local workspace. Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
+| `.DeleteFileAsync` | `(path: string, opts?: DeleteFileOptions) => Promise<WriteFileResult>` | Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
+| `.RenameFileAsync` | `(from: string, to: string, opts?: RenameFileOptions) => Promise<WriteFileResult>` | Renames or moves a file or directory with both paths strictly confined within the active local workspace. Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
 | `.ReadBytesAsync` | `(path: string) => Promise<Uint8Array \| null>` | Reads a binary file strictly confined within the active local workspace as a `Uint8Array` (bounded to 32 MiB). Async (`Promise`). Since 1.15. |
-| `.SaveFileAsAsync` | `(name: string, content: string \| Uint8Array) => Promise<boolean>` | Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Async (`Promise`). Since 1.15. |
+| `.SaveFileAsAsync` | `(name: string, content: string \| Uint8Array) => Promise<boolean>` | Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
 | `.FileChanged` | `Signal<[string]>` | Fires with a workspace path after it changes on disk. |
 | `.Removed` | `Signal<[WorkspaceRemoved]>` | Fires when a workspace or project is removed from the sidebar or server. Since 1.15. |
 
@@ -463,7 +463,7 @@ Session changes for `ui.diffView` and read-only workspace change summaries. Halv
 
 ### Terminal
 
-Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app.
+Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app. Requires capability: `"terminal"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -478,7 +478,7 @@ Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app.
 
 ### Browser
 
-Pages in this window's embedded browser, each a tab of a session's side region. Halves: window.
+Pages in this window's embedded browser, each a tab of a session's side region. Halves: window. Requires capability: `"embeds"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -527,11 +527,11 @@ The active session's or draft's composer. Halves: window.
 | `.AttachNote` | `(spec: ComposerNoteAttachmentSpec) => string \| null` | Attaches a structured note card to the active composer, returning its attachment id or `null \| undefined`. Since 1.15. |
 | `.UpdateAttachment` | `(id: string, patch: ComposerAttachmentPatch) => boolean` | Updates an existing composer attachment's comment or preview by id. Since 1.15. |
 | `.DetachAttachment` | `(id: string) => boolean` | Removes a composer attachment by id. Since 1.15. |
-| `.SendAttachment` | `(id: string) => boolean` | Sends a single composer attachment immediately using the active delivery mode without clearing the draft. Since 1.15. |
+| `.SendAttachment` | `(id: string) => boolean` | Sends a single composer attachment immediately using the active delivery mode without clearing the draft. Since 1.15. Requires capability: `"server-write"`. |
 
 ### Office
 
-Office documents laid out and drawn by the host, each on a thread of its own. Halves: window.
+Office documents laid out and drawn by the host, each on a thread of its own. Halves: window. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -543,7 +543,7 @@ Office documents laid out and drawn by the host, each on a thread of its own. Ha
 
 ### Updater
 
-The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Halves: window, app.
+The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Halves: window, app. Bundled plugins only. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -558,20 +558,20 @@ Process and developer diagnostics. Perf and PerfControl are available on every b
 
 | Member | Type | Description |
 |---|---|---|
-| `.Memory` | `() => Record<string, any> \| null` | The process's memory counters. |
-| `.Metrics` | `(pluginId?: string) => PluginMetrics \| null` | A plugin's live costs. Defaults to this plugin. |
+| `.Memory` | `() => Record<string, any> \| null` | The process's memory counters. Channels: `local`, `beta`. |
+| `.Metrics` | `(pluginId?: string) => PluginMetrics \| null` | A plugin's live costs. Defaults to this plugin. Channels: `local`, `beta`. |
 | `.Plugins` | `() => string[]` | The ids of the plugins running in this window, for a console's target. |
 | `.Get` | `(name: string) => any` | A developer setting: an experiment (`sources.enabled` `"on"` or `"off"`, `sources.icons` `"site"` or `"letters"`), the animation clock (`speed` a number, `slow` a boolean), the tuning panel (`knobs` a boolean), or memory diagnostics (`memoryLog` `"off"`, `"on"`, or `"env"` when the environment turned them on for this launch), and the layout tools: `direction` (`"ltr"` or `"rtl"`, the window's layout direction) and `forceFocus` (a boolean: every control draws its keyboard focus ring). Read in a render, it redraws as the setting changes. |
 | `.Set` | `(name: string, value: any) => void` | Changes a setting `Get` reads (`memoryLog` takes a boolean and keeps it across launches; `direction` overrides the language's direction for this launch, and setting the language's own direction drops the override), or opens a developer tool: `components` the components lab. |
 | `.HeapSnapshotAsync` | `() => Promise<SaveResult>` | Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it. Async (`Promise`). |
 | `.Perf` | `() => PerfSnapshot \| null` | Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance monitor is currently displayed in a visible window's `window.bottom` or `window.right` slot across any route or popped-out Settings window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null. Since 1.16. |
-| `.PerfControl` | `(action: PerfAction, arg?: PerfCapture) => PerfControlResult` | For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window. Since 1.16. |
+| `.PerfControl` | `(action: PerfAction, arg?: PerfCapture) => PerfControlResult` | For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window. Since 1.16. Privileged plugins only. |
 | `.PerfSummary` | `() => PerfSummary \| null` | Reads a compact scalar summary of the current window's last published performance snapshot, omitting `frames[]`, `recentBreaches[]`, per-stage `exclusiveMs` maps, and `process.samples[]`. Designed for 4 Hz rendering alongside native `ui.perfChart` GPU vector nodes. Shares the exact same gating as `Diagnostics.Perf()`. Since 1.19. |
-| `.PerfExportAsync` | `() => Promise<SaveResult>` | Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async (`Promise`). Since 1.18. |
+| `.PerfExportAsync` | `() => Promise<SaveResult>` | Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async (`Promise`). Since 1.18. Privileged plugins only. |
 
 ### Power
 
-Display sleep. Halves: window, app.
+Display sleep. Halves: window, app. Requires capability: `"power"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -579,7 +579,7 @@ Display sleep. Halves: window, app.
 
 ### Qr
 
-QR codes. Halves: window, app.
+QR codes. Halves: window, app. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -587,7 +587,7 @@ QR codes. Halves: window, app.
 
 ### Askpass
 
-Credential prompts from child processes such as `ssh`. Halves: app.
+Credential prompts from child processes such as `ssh`. Halves: app. Requires capability: `"process"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -642,7 +642,7 @@ Bidirectional audio: clip and in-memory buffer playback, cross-platform system T
 | `.Resume` | `() => void` | Resumes paused audio clip playback started by this plugin. Since 1.15. |
 | `.Stop` | `() => void` | Immediately stops any active audio clip playback started by this plugin. Since 1.14. |
 | `.ListInputDevicesAsync` | `() => Promise<AudioInputDevice[]>` | Lists available microphone input devices (empty on web builds). Async (`Promise`). Since 1.15. |
-| `.StartCaptureAsync` | `(opts?: AudioCaptureOptions) => Promise<AudioCaptureHandle \| null>` | Starts supervised microphone capture and returns a capture handle, or `null \| undefined` when unavailable. Async (`Promise`). Since 1.15. |
+| `.StartCaptureAsync` | `(opts?: AudioCaptureOptions) => Promise<AudioCaptureHandle \| null>` | Starts supervised microphone capture and returns a capture handle, or `null \| undefined` when unavailable. Async (`Promise`). Since 1.15. Requires capability: `"microphone"`. |
 
 ### I18n
 
@@ -664,7 +664,7 @@ The plugin's own messages in the interface language, and numbers, dates and list
 
 ### WebSocket
 
-Client WebSocket connections off the UI thread. Halves: window, app. Since 1.14.
+Client WebSocket connections off the UI thread. Halves: window, app. Since 1.14. Requires capability: `"network"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -677,12 +677,12 @@ Server plugin inventory and package update administration. Halves: window, app. 
 | Member | Type | Description |
 |---|---|---|
 | `.ListAsync` | `(dir?: string) => Promise<ServerPluginInfo[]>` | Lists plugins loaded by the active server (optionally scoped to `dir`). Returns an empty list if unsupported, offline, or failed. Async (`Promise`). Since 1.14. |
-| `.CheckUpdatesAsync` | `(target?: string) => Promise<ServerPluginInfo[]>` | Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Async (`Promise`). Since 1.14. |
-| `.UpdateAsync` | `(targets: string[]) => Promise<boolean>` | Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Async (`Promise`). Since 1.14. |
+| `.CheckUpdatesAsync` | `(target?: string) => Promise<ServerPluginInfo[]>` | Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Async (`Promise`). Since 1.14. Bundled plugins only. |
+| `.UpdateAsync` | `(targets: string[]) => Promise<boolean>` | Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Async (`Promise`). Since 1.14. Bundled plugins only. |
 
 ### Embeds
 
-Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. Halves: window. Since 1.14.
+Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. Halves: window. Since 1.14. Requires capability: `"embeds"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -704,7 +704,7 @@ Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embe
 
 ### Windows
 
-Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. Halves: window. Since 1.14.
+Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. Halves: window. Since 1.14. Requires capability: `"windows"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -745,7 +745,7 @@ Inline draft line comments unified with the host's code and diff comment store. 
 
 ### Secrets
 
-OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Halves: window, app. Since 1.15.
+OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Halves: window, app. Since 1.15. Requires capability: `"secrets"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -3697,7 +3697,7 @@ A page in the app's browser, for `ui.browserSurface`.
 | `.SetZoom` | `(direction: BrowserZoom) => void` | Zooms the page in or out a step, or back to 100%. The site keeps its zoom. |
 | `.Inspect` | `(enabled?: boolean) => void` | Starts or stops the element picker; without an argument, toggles it. A pick fires `Browser.Picked`. |
 | `.Viewport` | `() => BrowserViewport \| null` | The fixed CSS viewport, or `null \| undefined` when the page follows the pane. |
-| `.SetViewport` | `(viewport?: BrowserViewport) => void` | Apply a device viewport in a local or dev build, or `null \| undefined` to restore the page. |
+| `.SetViewport` | `(viewport?: BrowserViewport) => void` | Apply a device viewport in a local or dev build, or `null \| undefined` to restore the page. Channels: `local`, `dev`. |
 | `.Highlight` | `(nodeId?: number) => void` | Outlines the DevTools backend node `nodeId` in the page, or clears the outline. |
 | `.Show` | `(options?: BrowserShowOptions) => void` | Selects its tab in a session's side region, opening the region and adding the tab when it isn't there. |
 | `.Close` | `() => void` | Closes the page and its tab. |

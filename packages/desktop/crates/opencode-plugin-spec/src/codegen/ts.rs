@@ -4,7 +4,8 @@
 //! - `plugins/types/ui.d.ts` and `plugins/types/plugin.d.ts` (path-mapped module stubs)
 //! - `plugins/tsconfig.json` (`allowJs` editor configuration)
 
-use super::model::{Contract, HALVES, Member, MemberKind, TypeDef, TypeKind, context_type};
+use super::icons::BUILTIN_ICONS;
+use super::model::{Contract, Gate, HALVES, Member, MemberKind, TypeDef, TypeKind, context_type};
 use super::sig::{self, parse_sig, split_top, unwrap_parens};
 use super::{GENERATED, Out};
 
@@ -50,12 +51,30 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     for t in &c.types {
         match t.kind {
             TypeKind::Alias => {
-                jsdoc(&mut o, 0, &t.doc, None, None);
-                o.line(&format!("type {} = {};", t.name, sig::ts_type(t.ty.as_deref().unwrap_or("any"))));
+                if t.name == "IconName" {
+                    emit_builtin_icons(&mut o);
+                    jsdoc(&mut o, 0, &t.doc, None, None);
+                    o.line("type IconName = BuiltinIconName | `file:${string}` | `${string}:${string}` | (string & {});");
+                } else {
+                    jsdoc(&mut o, 0, &t.doc, None, None);
+                    o.line(&format!("type {} = {};", t.name, sig::ts_type(t.ty.as_deref().unwrap_or("any"))));
+                }
                 o.blank();
             }
-            TypeKind::Record => record(&mut o, c, t),
-            TypeKind::Object => object(&mut o, &t.name, t.generics.as_deref(), &t.doc, &t.members)?,
+            TypeKind::Record => {
+                if t.name == "MenuItemSpec" {
+                    emit_menu_item_spec(&mut o, c, t);
+                } else if t.name == "SlotSpec" {
+                    emit_slot_props_map(&mut o, c);
+                    emit_slot_spec(&mut o, c, t);
+                } else {
+                    record(&mut o, c, t);
+                }
+            }
+            TypeKind::Object => {
+                let generics = if t.name == "Live" { Some("T = any") } else { t.generics.as_deref() };
+                object(&mut o, &t.name, generics, &t.doc, Gate::default(), &t.members)?;
+            }
             TypeKind::Tokens | TypeKind::Opaque => {}
         }
     }
@@ -64,7 +83,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     for s in &c.services {
         let halves_note = if s.halves.len() == 2 { "Both halves".to_owned() } else { format!("The {} half only", s.halves.join(", ")) };
         let service_doc = format!("{} {halves_note}: `ctx.GetService(\"{}\")`.", s.doc, s.name);
-        object(&mut o, &s.type_name(), None, &service_doc, &s.members)?;
+        object(&mut o, &s.type_name(), None, &service_doc, s.gate(), &s.members)?;
     }
 
     o.section("Plugin contexts");
@@ -85,7 +104,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
         }
     }
     for m in &c.ui_extras {
-        member(&mut o, m, false)?;
+        member(&mut o, "UiLibrary", m, false)?;
     }
     jsdoc(&mut o, 1, "JSX element factory (`__rune_jsx`): creates a UI node or invokes a function component.", None, None);
     o.line("    h: typeof __rune_jsx;");
@@ -97,7 +116,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     jsdoc(&mut o, 0, "`require(\"@opencode/plugin\")`: defines a plugin's halves.", None, None);
     o.line("interface PluginLibrary {");
     for m in &c.plugin_module {
-        member(&mut o, m, false)?;
+        member(&mut o, "PluginLibrary", m, false)?;
     }
     o.line("}");
     o.blank();
@@ -121,7 +140,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
                     o.line("    readonly signal: AbortSignal;");
                 }
                 for m in &g.members {
-                    member(&mut o, m, false)?;
+                    member(&mut o, &lib_name, m, false)?;
                 }
                 o.line("}");
                 o.blank();
@@ -286,28 +305,27 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
 fn record(o: &mut Out, c: &Contract, t: &TypeDef) {
     let official = t.official.as_ref().map(|n| format!(" Desktop's plugin API calls it `{n}`.")).unwrap_or_default();
     jsdoc(o, 0, &format!("{}{official}", t.doc), None, None);
-    o.line(&format!("interface {} {{", t.name));
+    let type_params = ts_record_generics(&t.name);
+    o.line(&format!("interface {}{type_params} {{", t.name));
     for f in c.fields_of(t) {
         jsdoc(o, 1, &f.doc, f.since.as_deref(), f.deprecated.as_deref());
         let (inner, opt) = sig::strip_optional(&f.ty);
         let q = if opt { "?" } else { "" };
-        let ty = if t.name == "ServerSourceSpec" && f.name == "connect" {
-            "(id: string) => boolean | Promise<boolean>".to_owned()
-        } else {
-            sig::ts_type(inner)
-        };
+        let ty = ts_record_field_override(&t.name, &f.name)
+            .map(str::to_owned)
+            .unwrap_or_else(|| sig::ts_type(inner));
         o.line(&format!("    {}{q}: {ty};", f.name));
     }
     o.line("}");
     o.blank();
 }
 
-fn object(o: &mut Out, name: &str, generics: Option<&str>, docs: &str, members: &[Member]) -> Result<(), String> {
+fn object(o: &mut Out, name: &str, generics: Option<&str>, docs: &str, gate: Gate<'_>, members: &[Member]) -> Result<(), String> {
     let type_params = sig::ts_generics(generics, false);
-    jsdoc(o, 0, docs, None, None);
+    jsdoc_gated(o, 0, docs, None, None, gate);
     o.line(&format!("interface {name}{type_params} {{"));
     for m in members {
-        member(o, m, false)?;
+        member(o, name, m, false)?;
     }
     o.line("}");
     o.blank();
@@ -323,16 +341,16 @@ fn context(o: &mut Out, c: &Contract, half: &str) -> Result<(), String> {
     jsdoc(o, 0, &format!("Lazy host services available in the {half} half (`const {{ Server, I18n }} = ctx.services`).{note}"), None, None);
     o.line(&format!("interface {services_type} {{"));
     for s in c.services_for(half) {
-        jsdoc(o, 1, &s.doc, s.since.as_deref(), None);
+        jsdoc_gated(o, 1, &s.doc, s.since.as_deref(), None, s.gate());
         o.line(&format!("    readonly {}: {};", s.name, s.type_name()));
     }
     o.line("}");
     o.blank();
     let members: Vec<&Member> = c.context.members.iter().filter(|m| m.halves.is_empty() || m.halves.iter().any(|h| h == half)).collect();
     jsdoc(o, 0, &format!("{} The {half} half's: see `plugin.define{}`.", c.context.doc, if half == "app" { "App" } else { "Window" }), None, None);
-    o.line(&format!("interface {name} {{"));
+    o.line(&format!("interface {name}<TOptions = Record<string, unknown>> {{"));
     for m in members {
-        member(o, m, m.name == "CreateSignal")?;
+        member(o, "context", m, m.name == "CreateSignal")?;
     }
     jsdoc(o, 1, &format!("Lazy host services map: destructure services (`const {{ Server, I18n }} = ctx.services`) without eagerly initializing unused ones.{note}"), None, None);
     o.line(&format!("    readonly services: {services_type};"));
@@ -341,8 +359,8 @@ fn context(o: &mut Out, c: &Contract, half: &str) -> Result<(), String> {
         o.line(&format!("    GetService(name: \"{}\"): {};", s.name, s.type_name()));
     }
     for k in c.contributions_for(half) {
-        jsdoc(o, 1, &k.doc, k.since.as_deref(), None);
-        o.line(&format!("    {}(spec: {}): {};", k.method, k.spec, k.returns()));
+        jsdoc_gated(o, 1, &k.doc, k.since.as_deref(), None, k.gate());
+        o.line(&format!("    {}", ts_contribution_line(&k.method, &k.spec, k.returns())));
     }
     for e in c.events.iter().filter(|e| e.halves.iter().any(|h| h == half)) {
         jsdoc(o, 1, &e.doc, None, None);
@@ -353,9 +371,13 @@ fn context(o: &mut Out, c: &Contract, half: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn member(o: &mut Out, m: &Member, default_any_pack: bool) -> Result<(), String> {
+fn member(o: &mut Out, owner: &str, m: &Member, default_any_pack: bool) -> Result<(), String> {
     let docs = if m.yields { format!("{} Async: returns a Promise (call with `await` from an async handler, task or signal callback).", m.doc) } else { m.doc.clone() };
-    jsdoc(o, 1, &docs, m.since.as_deref(), m.deprecated.as_deref());
+    jsdoc_gated(o, 1, &docs, m.since.as_deref(), m.deprecated.as_deref(), m.gate());
+    if let Some(custom) = ts_member_override(owner, &m.name) {
+        o.line(&format!("    {custom}"));
+        return Ok(());
+    }
     let type_params = sig::ts_generics(m.generics.as_deref(), default_any_pack);
     let line = match m.kind {
         MemberKind::Field => {
@@ -376,10 +398,14 @@ fn member(o: &mut Out, m: &Member, default_any_pack: bool) -> Result<(), String>
 }
 
 fn jsdoc(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated: Option<&str>) {
+    jsdoc_gated(o, indent, text, since, deprecated, Gate::default());
+}
+
+fn jsdoc_gated(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated: Option<&str>, gate: Gate<'_>) {
     let pad = "    ".repeat(indent);
     let safe = text.replace("*/", "*\\/");
     let lines: Vec<&str> = safe.lines().collect();
-    if lines.len() <= 1 && since.is_none() && deprecated.is_none() {
+    if lines.len() <= 1 && since.is_none() && deprecated.is_none() && gate.is_empty() {
         let body = lines.first().copied().unwrap_or("");
         o.line(&format!("{pad}/** {body} */"));
         return;
@@ -388,6 +414,18 @@ fn jsdoc(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated
     for l in lines {
         o.line(&format!("{pad} * {l}"));
     }
+    if let Some(cap) = gate.capability {
+        o.line(&format!("{pad} * @capability {cap}"));
+    }
+    if let Some(tier) = gate.tier {
+        o.line(&format!("{pad} * @tier {tier}"));
+    }
+    if !gate.channels.is_empty() {
+        o.line(&format!("{pad} * @channel {}", gate.channels.join(", ")));
+    }
+    if !gate.platforms.is_empty() {
+        o.line(&format!("{pad} * @platform {}", gate.platforms.join(", ")));
+    }
     if let Some(v) = since {
         o.line(&format!("{pad} * @since {v}"));
     }
@@ -395,6 +433,223 @@ fn jsdoc(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated
         o.line(&format!("{pad} * @deprecated {}", reason.replace("*/", "*\\/")));
     }
     o.line(&format!("{pad} */"));
+}
+
+fn ts_record_generics(name: &str) -> &'static str {
+    match name {
+        "ServerResponse" | "HttpResponse" | "Resource" | "ServerEvent" => "<T = any>",
+        "DialogProps" | "DialogSpec" | "PopoverProps" | "PopoverOpenSpec" | "PopoverSpec" => {
+            "<TData = Record<string, any>>"
+        }
+        "McpToolSpec" => "<TArgs = Record<string, any>, TResult = any>",
+        _ => "",
+    }
+}
+
+fn ts_record_field_override(record_name: &str, field_name: &str) -> Option<&'static str> {
+    match (record_name, field_name) {
+        ("ServerSourceSpec", "connect") => Some("(id: string) => boolean | Promise<boolean>"),
+        ("ServerResponse" | "HttpResponse" | "Resource", "json") => Some("T"),
+        ("ServerEvent", "data") => Some("T"),
+        ("DialogProps" | "PopoverProps" | "PopoverOpenSpec", "data") => Some("TData"),
+        ("DialogSpec", "render") => Some("(view: View, props: DialogProps<TData>) => UiNode | null | undefined"),
+        ("PopoverSpec", "render") => Some("(view: View, props: PopoverProps<TData>) => UiNode | null | undefined"),
+        ("McpToolSpec", "call") => Some("(args: TArgs, context: McpCallContext) => TResult"),
+        _ => None,
+    }
+}
+
+fn ts_member_override(owner: &str, name: &str) -> Option<&'static str> {
+    match (owner, name) {
+        ("ServerService", "RequestAsync") => Some(
+            "RequestAsync<T = any>(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions): Promise<ServerResponse<T>>;",
+        ),
+        ("ServerService", "RpcAsync") => Some(
+            "RpcAsync<T = any, TInput = any>(rpcId: string, method: string, input?: TInput, options?: ServerRequestOptions): Promise<ServerResponse<T>>;",
+        ),
+        ("ServerService", "Resource") => Some(
+            "Resource<T = any>(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource<T>;",
+        ),
+        ("ServerService", "OnEvent") => Some(
+            "OnEvent<T = any>(prefix: string, options?: ServerEventOptions): Signal<[ServerEvent<T>]>;",
+        ),
+        ("HttpService", "FetchAsync") => Some("FetchAsync<T = any>(request: HttpRequest): Promise<HttpResponse<T>>;"),
+        ("ContractsService", "Provide") => Some("Provide<T = any>(id: string, value: T): Contribution;"),
+        ("ContractsService", "Use") => Some("Use<T = any>(id: string): Live<T>;"),
+        ("ContractsService", "Register") => Some("Register<T = any>(registryId: string, item: T): Contribution;"),
+        ("ContractsService", "List") => Some("List<T = any>(registryId: string): T[];"),
+        ("DialogService", "Open") => Some("Open<TData = Record<string, any>>(id: string, data?: TData): void;"),
+        ("PopoverService", "Open") => Some("Open<TData = Record<string, any>>(spec: PopoverOpenSpec<TData>): void;"),
+        ("PopoverService", "Toggle") => Some("Toggle<TData = Record<string, any>>(spec: PopoverOpenSpec<TData>): void;"),
+        ("PluginLibrary", "defineWindow") => {
+            Some("defineWindow<TOptions = Record<string, unknown>>(setup: (ctx: WindowContext<TOptions>) => void): PluginHalf;")
+        }
+        ("PluginLibrary", "defineApp") => {
+            Some("defineApp<TOptions = Record<string, unknown>>(setup: (ctx: AppContext<TOptions>) => void): PluginHalf;")
+        }
+        ("context", "options") => Some("readonly options: Readonly<TOptions>;"),
+        ("context", "BindHotState") => Some("BindHotState<T = any>(save: () => T, load: (state: T) => void): void;"),
+        _ => None,
+    }
+}
+
+fn ts_contribution_line(method: &str, spec: &str, returns: &str) -> String {
+    match method {
+        "AddSlot" => "AddSlot<K extends SlotName>(spec: SlotSpec<K>): Contribution;".to_owned(),
+        "AddDialog" => "AddDialog<TData = Record<string, any>>(spec: DialogSpec<TData>): Contribution;".to_owned(),
+        "AddPopover" => "AddPopover<TData = Record<string, any>>(spec: PopoverSpec<TData>): Contribution;".to_owned(),
+        "AddMcpTool" => {
+            "AddMcpTool<TArgs = Record<string, any>, TResult = any>(spec: McpToolSpec<TArgs, TResult>): Contribution;"
+                .to_owned()
+        }
+        _ => format!("{method}(spec: {spec}): {returns};"),
+    }
+}
+
+fn emit_builtin_icons(o: &mut Out) {
+    jsdoc(o, 0, "Built-in icon names shipped by the host theme and native plugin icons.", None, None);
+    o.line("type BuiltinIconName =");
+    for name in BUILTIN_ICONS {
+        o.line(&format!("    | \"{name}\""));
+    }
+    o.line(";");
+    o.blank();
+}
+
+fn emit_slot_props_map(o: &mut Out, c: &Contract) {
+    const DEFS: &[(&str, &str)] = &[
+        ("WindowEdgeSlotProps", "server?: string; directory?: string; sessionId?: string; width?: number; height?: number;"),
+        ("WindowOverlaySlotProps", "server?: string; directory?: string; sessionId?: string; width?: number; height?: number;"),
+        ("SessionHeaderSlotProps", "sessionId?: string; directory?: string; server?: string; active?: boolean; compact?: boolean;"),
+        ("SessionLocationMenuSlotProps", "sessionId?: string; directory?: string; server?: string; shown?: boolean;"),
+        ("SessionPanelEndSlotProps", "sessionId?: string; directory?: string; server?: string; pane?: string;"),
+        ("SessionPanelNewSlotProps", "sessionId?: string; directory?: string; server?: string; pane?: string; width?: number; focusToken?: number;"),
+        ("HomeSlotProps", "server?: string; directory?: string;"),
+        ("DraftSlotProps", "server?: string; directory?: string;"),
+        ("MessageFooterSlotProps", "sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean;"),
+        ("MessageMenuSlotProps", "sessionId: string; messageId: string; role: string; text: string;"),
+        ("SidebarSlotProps", "server?: string; directory?: string;"),
+    ];
+    for (name, body) in DEFS {
+        o.line(&format!("interface {name} {{ {body} }}"));
+    }
+    o.blank();
+    jsdoc(o, 0, "Maps each `SlotName` to the narrowed `props` shape passed to `SlotSpec.render`.", None, None);
+    o.line("interface SlotPropsMap {");
+    if let Some(slots) = c.enum_def("SlotName") {
+        for v in &slots.values {
+            let mapped = match v.value.as_str() {
+                "window.bottom" | "window.right" | "window.top" => "WindowEdgeSlotProps",
+                "window.overlay" => "WindowOverlaySlotProps",
+                "session.header" => "SessionHeaderSlotProps",
+                "session.location.menu" => "SessionLocationMenuSlotProps",
+                "session.panel.end" => "SessionPanelEndSlotProps",
+                "session.panel.new" | "session.panel.new.list" => "SessionPanelNewSlotProps",
+                "home.main" => "HomeSlotProps",
+                "new-session.composer.after" => "DraftSlotProps",
+                "session.message.footer" => "MessageFooterSlotProps",
+                "session.message.menu" => "MessageMenuSlotProps",
+                "sidebar.section" | "sidebar.header" | "sidebar.footer" => "SidebarSlotProps",
+                _ => "SlotProps",
+            };
+            o.line(&format!("    \"{}\": {mapped};", v.value));
+        }
+    }
+    o.line("}");
+    o.blank();
+}
+
+fn emit_slot_spec(o: &mut Out, c: &Contract, t: &TypeDef) {
+    let official = t.official.as_ref().map(|n| format!(" Desktop's plugin API calls it `{n}`.")).unwrap_or_default();
+    jsdoc(o, 0, &format!("{}{official}", t.doc), None, None);
+    o.line("interface SlotSpec<K extends SlotName = SlotName> {");
+    for f in c.fields_of(t) {
+        jsdoc(o, 1, &f.doc, f.since.as_deref(), f.deprecated.as_deref());
+        let (inner, opt) = sig::strip_optional(&f.ty);
+        let q = if opt { "?" } else { "" };
+        let ty = match f.name.as_str() {
+            "at" => "K".to_owned(),
+            "render" => "(view: View, props: SlotPropsMap[K]) => UiNode | null | undefined".to_owned(),
+            _ => sig::ts_type(inner),
+        };
+        o.line(&format!("    {}{q}: {ty};", f.name));
+    }
+    o.line("}");
+    o.blank();
+}
+
+fn emit_menu_item_spec(o: &mut Out, c: &Contract, t: &TypeDef) {
+    o.line("interface MenuItemSpecBase {");
+    o.line("    /** Its id within the plugin. */");
+    o.line("    id: string;");
+    o.line("    /** Its label. */");
+    o.line("    title: string;");
+    o.line("    /** Ascending order. */");
+    o.line("    order?: number;");
+    o.line("    /** Optional icon. */");
+    o.line("    icon?: IconName;");
+    o.line("}");
+    o.blank();
+    o.line("interface SessionPanelMenuItemSpec extends MenuItemSpecBase {");
+    o.line("    menu: \"session.panel\";");
+    o.line("    keybind?: string;");
+    o.line("    description?: string;");
+    o.line("    primary?: boolean;");
+    o.line("    when?: (sessionId: string) => boolean | null | undefined;");
+    o.line("    opened?: (sessionId: string) => boolean | null | undefined;");
+    o.line("    detail?: (sessionId: string) => string | null | undefined;");
+    o.line("    enabled?: (sessionId: string) => boolean | null | undefined;");
+    o.line("    hover?: (sessionId: string) => void;");
+    o.line("    run: (sessionId?: string) => void;");
+    o.line("}");
+    o.blank();
+    o.line("interface ServerAddMenuItemSpec extends MenuItemSpecBase {");
+    o.line("    menu: \"server.add\";");
+    o.line("    when?: () => boolean | null | undefined;");
+    o.line("    enabled?: () => boolean | null | undefined;");
+    o.line("    run: () => void;");
+    o.line("}");
+    o.blank();
+    o.line("interface ServerRowMenuItemSpec extends MenuItemSpecBase {");
+    o.line("    menu: \"server.row\";");
+    o.line("    when?: (serverKey: string) => boolean | null | undefined;");
+    o.line("    enabled?: (serverKey: string) => boolean | null | undefined;");
+    o.line("    run: (serverKey: string) => void;");
+    o.line("}");
+    o.blank();
+    o.line("interface SessionMessageMenuItemSpec extends MenuItemSpecBase {");
+    o.line("    menu: \"session.message\";");
+    o.line("    when?: (messageId: string, context?: MessageMenuContext) => boolean | null | undefined;");
+    o.line("    enabled?: (messageId: string, context?: MessageMenuContext) => boolean | null | undefined;");
+    o.line("    run: (messageId: string, context?: MessageMenuContext) => void;");
+    o.line("}");
+    o.blank();
+    let known = ["session.panel", "server.add", "server.row", "session.message"];
+    let has_extra = c
+        .enum_def("MenuName")
+        .is_some_and(|e| e.values.iter().any(|v| !known.contains(&v.value.as_str())));
+    let mut branches = vec![
+        "SessionPanelMenuItemSpec",
+        "ServerAddMenuItemSpec",
+        "ServerRowMenuItemSpec",
+        "SessionMessageMenuItemSpec",
+    ];
+    if has_extra {
+        o.line("interface GenericMenuItemSpec extends MenuItemSpecBase {");
+        o.line("    menu: Exclude<MenuName, \"session.panel\" | \"server.add\" | \"server.row\" | \"session.message\">;");
+        o.line("    description?: string;");
+        o.line("    detail?: string | ((target: string) => string | null | undefined);");
+        o.line("    when?: (target: string, context?: MessageMenuContext) => boolean | null | undefined;");
+        o.line("    enabled?: (target: string, context?: MessageMenuContext) => boolean | null | undefined;");
+        o.line("    run: (target?: string, context?: MessageMenuContext) => void;");
+        o.line("}");
+        o.blank();
+        branches.push("GenericMenuItemSpec");
+    }
+    let official = t.official.as_ref().map(|n| format!(" Desktop's plugin API calls it `{n}`.")).unwrap_or_default();
+    jsdoc(o, 0, &format!("{}{official}", t.doc), None, None);
+    o.line(&format!("type MenuItemSpec = {};", branches.join(" | ")));
+    o.blank();
 }
 
 fn pascal_first(s: &str) -> String {

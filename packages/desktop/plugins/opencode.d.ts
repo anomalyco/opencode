@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.21: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -345,8 +345,192 @@ type HexColor = `#${string}`;
 /** A semantic token, or a literal `#RRGGBB` / `#RRGGBBAA` hex color. */
 type Color = SemanticToken | HexColor;
 
+/** Built-in icon names shipped by the host theme and native plugin icons. */
+type BuiltinIconName =
+    | "align-right"
+    | "appearance"
+    | "archive"
+    | "arrow-down-to-line"
+    | "arrow-left"
+    | "arrow-right"
+    | "arrow-undo-down"
+    | "arrow-up"
+    | "arrow-up-right"
+    | "brain"
+    | "branch"
+    | "branch-out"
+    | "bubble-5"
+    | "bullet-list"
+    | "check"
+    | "check-small"
+    | "checklist"
+    | "chevron-double-right"
+    | "chevron-down"
+    | "chevron-grabber-vertical"
+    | "chevron-left"
+    | "chevron-right"
+    | "circle-ban-sign"
+    | "circle-ban-sign-bold"
+    | "circle-check"
+    | "circle-check-bold"
+    | "circle-exclamation"
+    | "circle-x"
+    | "circle-xmark"
+    | "clock"
+    | "close"
+    | "close-small"
+    | "cloud-upload"
+    | "code"
+    | "code-lines"
+    | "code-slash"
+    | "collapse"
+    | "comment"
+    | "console"
+    | "copy"
+    | "cube"
+    | "dash"
+    | "dash-bold"
+    | "discord"
+    | "dot-grid"
+    | "download"
+    | "edit"
+    | "edit-small-2"
+    | "enter"
+    | "expand"
+    | "extensions"
+    | "eye"
+    | "file-document"
+    | "file-tree"
+    | "file-tree-active"
+    | "filetree"
+    | "fill-triangle-down"
+    | "flask"
+    | "folder"
+    | "folder-add-left"
+    | "fork"
+    | "github"
+    | "glasses"
+    | "globe"
+    | "graduation-cap"
+    | "grid-plus"
+    | "help"
+    | "help-bold"
+    | "info"
+    | "keyboard"
+    | "layout-bottom"
+    | "layout-bottom-full"
+    | "layout-bottom-partial"
+    | "layout-left"
+    | "layout-left-full"
+    | "layout-left-partial"
+    | "layout-right"
+    | "layout-right-full"
+    | "layout-right-partial"
+    | "link"
+    | "lock"
+    | "magnifying-glass"
+    | "magnifying-glass-menu"
+    | "mcp"
+    | "menu"
+    | "minus"
+    | "models"
+    | "monitor"
+    | "new-session"
+    | "new-session-active"
+    | "notifications"
+    | "open-file"
+    | "outline-arrow-left"
+    | "outline-arrow-right"
+    | "outline-arrow-to-corner-top-right"
+    | "outline-arrow-up-right"
+    | "outline-audio"
+    | "outline-brain"
+    | "outline-browser-annotate"
+    | "outline-chevron-down"
+    | "outline-chevron-right"
+    | "outline-code-brackets"
+    | "outline-console"
+    | "outline-cookie"
+    | "outline-copy"
+    | "outline-dots"
+    | "outline-expand"
+    | "outline-eye"
+    | "outline-eye-slash"
+    | "outline-globe"
+    | "outline-globe-plus"
+    | "outline-hexagonal-warning"
+    | "outline-list-changelog"
+    | "outline-magnifier-minus"
+    | "outline-magnifier-plus"
+    | "outline-maximize"
+    | "outline-pair"
+    | "outline-photo"
+    | "outline-quote"
+    | "outline-reset"
+    | "outline-rotate-clockwise"
+    | "outline-share"
+    | "outline-sliders"
+    | "outline-square-arrow"
+    | "outline-steer"
+    | "outline-text"
+    | "outline-trash"
+    | "outline-undo"
+    | "outline-video"
+    | "outline-wave-audio"
+    | "outline-worktree"
+    | "outline-xmark"
+    | "pencil-line"
+    | "photo"
+    | "plus"
+    | "plus-small"
+    | "post-skill"
+    | "prompt"
+    | "providers"
+    | "refresh"
+    | "reset"
+    | "review"
+    | "review-active"
+    | "review-arrow-left"
+    | "review-arrow-right"
+    | "review-collapse-lines"
+    | "review-expand-lines"
+    | "review-split"
+    | "review-unified"
+    | "select-chevron"
+    | "select-element"
+    | "selector"
+    | "server"
+    | "settings-gear"
+    | "share"
+    | "shield"
+    | "sidebar"
+    | "sidebar-active"
+    | "sliders"
+    | "speech-bubble"
+    | "split"
+    | "square-arrow-top-right"
+    | "status"
+    | "status-active"
+    | "stop"
+    | "task"
+    | "terminal"
+    | "terminal-active"
+    | "text-wrap"
+    | "trash"
+    | "unified"
+    | "warning"
+    | "warning-bold"
+    | "waveform"
+    | "window-analytics"
+    | "window-cursor"
+    | "workspace"
+    | "workspace-isolated"
+    | "workspace-new"
+    | "xmark-small"
+;
+
 /** The name of one of the app's icons, such as `"circle-check"`, `file:<name>` for the type icon of a file so named, or `<plugin>:<name>` for an icon declared by another plugin. A plugin's own `icons/<name>.svg` files go by their file name and win over the app's wherever that plugin names an icon: its `ui.*` nodes and every icon field it hands the host (a settings page, composer pill, titlebar item, session panel tab, closed tab, launcher, mobile view, or code block action). Each is a sanitized SVG document whose `viewBox` (or `width` and `height`) frames safe vector geometry and optional SMIL animation elements (`animate`, `animateTransform`, `set`, held on frame 0 under reduced motion) drawn with `currentColor`. Malformed, oversized, or disallowed SVGs fall back to a default icon. */
-type IconName = string;
+type IconName = BuiltinIconName | `file:${string}` | `${string}:${string}` | (string & {});
 
 /** A memo's version. The host rebuilds the memo only when it changes. */
 type MemoVersion = string | number | boolean | null | undefined;
@@ -404,7 +588,7 @@ interface Contribution {
 }
 
 /** A contract another plugin provides, followed live. */
-interface Live<T> {
+interface Live<T = any> {
     /** The provider's state. */
     State(): LiveState;
     /** The provided value while the state is `active`. */
@@ -6184,11 +6368,11 @@ interface ComposerModel {
 }
 
 /** A cached server read. */
-interface Resource {
+interface Resource<T = any> {
     /** Its state. */
     status: ResourceStatus;
     /** The answer as JSON, when it is JSON and the read didn't ask for `items`. */
-    json?: any;
+    json?: T;
     /** For a read that asked for them, the items its answer lists (`{ "data": [...] }` or `[...]`), split off the UI thread; `json` is the rest of the answer then. */
     items?: ResourceItem[];
     /** The answer as text. */
@@ -6212,13 +6396,13 @@ interface ResourceItem {
 }
 
 /** A server's answer. */
-interface ServerResponse {
+interface ServerResponse<T = any> {
     /** A 2xx status. */
     ok: boolean;
     /** The HTTP status. 0 when nothing answered. */
     status: number;
     /** The body as JSON, when it is JSON. */
-    json?: any;
+    json?: T;
     /** The body as text. */
     text: string;
     /** Why it failed. */
@@ -6226,11 +6410,11 @@ interface ServerResponse {
 }
 
 /** One event from the server's event stream. */
-interface ServerEvent {
+interface ServerEvent<T = any> {
     /** The event type, such as `"session.updated"`. */
     type: string;
     /** The event's payload. */
-    data: any;
+    data: T;
     /** The key of the server that sent it: a `ServerInfo.key`, `local` for the app's own server. */
     serverId: string;
     /** The workspace folder it concerns. */
@@ -6330,7 +6514,7 @@ interface HttpRequest {
 }
 
 /** An HTTP answer. */
-interface HttpResponse {
+interface HttpResponse<T = any> {
     /** A 2xx status. */
     ok: boolean;
     /** The HTTP status. 0 when nothing answered. */
@@ -6340,7 +6524,7 @@ interface HttpResponse {
     /** The body as text. */
     text: string;
     /** The body as JSON, when it is JSON. */
-    json?: any;
+    json?: T;
     /** Why it failed. */
     error?: string;
     /**
@@ -6488,7 +6672,7 @@ interface ToastHandle {
 }
 
 /** Where to open one of this plugin's popovers. */
-interface PopoverOpenSpec {
+interface PopoverOpenSpec<TData = Record<string, any>> {
     /** The popover's id, from `ctx.AddPopover`. */
     id: string;
     /** The `key` of the element it opens beside. */
@@ -6502,7 +6686,7 @@ interface PopoverOpenSpec {
     /** Points between the anchor and the popover. */
     gap?: number;
     /** Passed to the popover's render as `props.data`. */
-    data?: Record<string, any>;
+    data?: TData;
     /** How it appears. */
     transition?: Transition;
 }
@@ -6948,7 +7132,10 @@ interface BrowserTab {
     Inspect(enabled?: boolean): void;
     /** The fixed CSS viewport, or `null | undefined` when the page follows the pane. */
     Viewport(): BrowserViewport | null;
-    /** Apply a device viewport in a local or dev build, or `null | undefined` to restore the page. */
+    /**
+     * Apply a device viewport in a local or dev build, or `null | undefined` to restore the page.
+     * @channel local, dev
+     */
     SetViewport(viewport?: BrowserViewport): void;
     /** Outlines the DevTools backend node `nodeId` in the page, or clears the outline. */
     Highlight(nodeId?: number): void;
@@ -7623,37 +7810,53 @@ interface MessageMenuContext {
     text: string;
 }
 
-/** An item of a host menu. Desktop's plugin API calls it `MenuItem`. */
-interface MenuItemSpec {
-    /** The menu. */
-    menu: MenuName;
+interface MenuItemSpecBase {
     /** Its id within the plugin. */
     id: string;
     /** Its label. */
     title: string;
     /** Ascending order. */
     order?: number;
-    /** `session.panel`: its icon. */
+    /** Optional icon. */
     icon?: IconName;
-    /** `session.panel`: a published command id whose shortcut it shows. */
-    keybind?: string;
-    /** `session.panel`: muted detail in launcher lists. */
-    description?: string;
-    /** `session.panel`: + runs this item directly. */
-    primary?: boolean;
-    /** `server.row`: lists it only for rows where it returns true. `session.panel`: lists it only where it returns true for the session id. `session.message`: lists it only where it returns true for the message (receives `(messageId, context)`). */
-    when?: (target: string, context?: MessageMenuContext) => boolean;
-    /** `session.panel`: what it opens is already in the session's strip, so the New tab view leaves it out. */
-    opened?: (sessionId: string) => boolean;
-    /** `session.panel`: muted detail for the session, instead of `description`. */
-    detail?: (sessionId: string) => string | null | undefined;
-    /** `server.row` and `session.message`: shows it disabled while it returns false (`session.message` receives `(messageId, context)`). */
-    enabled?: (target: string, context?: MessageMenuContext) => boolean;
-    /** `session.panel`: runs once when the pointer comes onto its row in the + menu or the New tab view, before any press: the moment to get ready for it, such as `Browser.Prepare`. */
-    hover?: (sessionId: string) => void;
-    /** Runs it. `server.row` passes the row's server key; `session.message` passes `(messageId, context)`. */
-    run: (target?: string, context?: MessageMenuContext) => void;
 }
+
+interface SessionPanelMenuItemSpec extends MenuItemSpecBase {
+    menu: "session.panel";
+    keybind?: string;
+    description?: string;
+    primary?: boolean;
+    when?: (sessionId: string) => boolean | null | undefined;
+    opened?: (sessionId: string) => boolean | null | undefined;
+    detail?: (sessionId: string) => string | null | undefined;
+    enabled?: (sessionId: string) => boolean | null | undefined;
+    hover?: (sessionId: string) => void;
+    run: (sessionId?: string) => void;
+}
+
+interface ServerAddMenuItemSpec extends MenuItemSpecBase {
+    menu: "server.add";
+    when?: () => boolean | null | undefined;
+    enabled?: () => boolean | null | undefined;
+    run: () => void;
+}
+
+interface ServerRowMenuItemSpec extends MenuItemSpecBase {
+    menu: "server.row";
+    when?: (serverKey: string) => boolean | null | undefined;
+    enabled?: (serverKey: string) => boolean | null | undefined;
+    run: (serverKey: string) => void;
+}
+
+interface SessionMessageMenuItemSpec extends MenuItemSpecBase {
+    menu: "session.message";
+    when?: (messageId: string, context?: MessageMenuContext) => boolean | null | undefined;
+    enabled?: (messageId: string, context?: MessageMenuContext) => boolean | null | undefined;
+    run: (messageId: string, context?: MessageMenuContext) => void;
+}
+
+/** An item of a host menu. Desktop's plugin API calls it `MenuItem`. */
+type MenuItemSpec = SessionPanelMenuItemSpec | ServerAddMenuItemSpec | ServerRowMenuItemSpec | SessionMessageMenuItemSpec;
 
 /** An item of the app menu bar. Desktop's plugin API calls it `MenubarItem`. */
 interface MenubarItemSpec {
@@ -7901,16 +8104,47 @@ interface SlotProps {
     text?: string;
 }
 
+interface WindowEdgeSlotProps { server?: string; directory?: string; sessionId?: string; width?: number; height?: number; }
+interface WindowOverlaySlotProps { server?: string; directory?: string; sessionId?: string; width?: number; height?: number; }
+interface SessionHeaderSlotProps { sessionId?: string; directory?: string; server?: string; active?: boolean; compact?: boolean; }
+interface SessionLocationMenuSlotProps { sessionId?: string; directory?: string; server?: string; shown?: boolean; }
+interface SessionPanelEndSlotProps { sessionId?: string; directory?: string; server?: string; pane?: string; }
+interface SessionPanelNewSlotProps { sessionId?: string; directory?: string; server?: string; pane?: string; width?: number; focusToken?: number; }
+interface HomeSlotProps { server?: string; directory?: string; }
+interface DraftSlotProps { server?: string; directory?: string; }
+interface MessageFooterSlotProps { sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean; }
+interface MessageMenuSlotProps { sessionId: string; messageId: string; role: string; text: string; }
+interface SidebarSlotProps { server?: string; directory?: string; }
+
+/** Maps each `SlotName` to the narrowed `props` shape passed to `SlotSpec.render`. */
+interface SlotPropsMap {
+    "window.bottom": WindowEdgeSlotProps;
+    "window.right": WindowEdgeSlotProps;
+    "session.header": SessionHeaderSlotProps;
+    "session.location.menu": SessionLocationMenuSlotProps;
+    "session.panel.end": SessionPanelEndSlotProps;
+    "session.panel.new": SessionPanelNewSlotProps;
+    "session.panel.new.list": SessionPanelNewSlotProps;
+    "home.main": HomeSlotProps;
+    "new-session.composer.after": DraftSlotProps;
+    "session.message.footer": MessageFooterSlotProps;
+    "session.message.menu": MessageMenuSlotProps;
+    "sidebar.section": SidebarSlotProps;
+    "sidebar.header": SidebarSlotProps;
+    "sidebar.footer": SidebarSlotProps;
+    "window.overlay": WindowOverlaySlotProps;
+}
+
 /** Content for one of the shell's slots. Desktop's plugin API calls it `Slot`. */
-interface SlotSpec {
+interface SlotSpec<K extends SlotName = SlotName> {
     /** Its id within the plugin. */
     id: string;
     /** The slot. */
-    at: SlotName;
+    at: K;
     /** Ascending order. */
     order?: number;
     /** Draws its content, or `null | undefined` for nothing. */
-    render: (view: View, props: SlotProps) => UiNode | null | undefined;
+    render: (view: View, props: SlotPropsMap[K]) => UiNode | null | undefined;
 }
 
 /** The seed colors a theme variant generates its scales from, as `#RRGGBB` strings. */
@@ -8099,13 +8333,13 @@ interface ServerSource {
 }
 
 /** What a dialog's render receives. */
-interface DialogProps {
+interface DialogProps<TData = Record<string, any>> {
     /** What `Dialog.Open` passed. */
-    data?: Record<string, any>;
+    data?: TData;
 }
 
 /** A modal dialog, opened with `Dialog.Open`. */
-interface DialogSpec {
+interface DialogSpec<TData = Record<string, any>> {
     /** Its id within the plugin. */
     id: string;
     /** Its heading and accessible name. */
@@ -8128,19 +8362,19 @@ interface DialogSpec {
      */
     hideScrollbar?: boolean;
     /** Draws its body inside the host's dialog frame: Desktop's dialog with the overlay elevation. A normal one is as tall as its content on layer-01 with 6-point corners; a tall one is as tall as its content up to its size's height on bg-base with 12-point corners, and what in it may shrink (`shrink: true`, `minH: 0`) gives way once it is that tall; a large or x-large one is its size's height on bg-base with 12-point corners, so its body can fill it (`h: "full"`). */
-    render: (view: View, props: DialogProps) => UiNode | null | undefined;
+    render: (view: View, props: DialogProps<TData>) => UiNode | null | undefined;
     /** Runs when Esc or a click outside closes it. */
     onDismiss?: () => void;
 }
 
 /** What a popover's render receives. */
-interface PopoverProps {
+interface PopoverProps<TData = Record<string, any>> {
     /** What `Popover.Open` or `ui.flyoutRow` passed. */
-    data?: Record<string, any>;
+    data?: TData;
 }
 
 /** Popover content, opened with `Popover.Open` or `ui.flyoutRow`. The host owns placement, focus and dismissal. */
-interface PopoverSpec {
+interface PopoverSpec<TData = Record<string, any>> {
     /** Its id within the plugin. */
     id: string;
     /** Its heading and accessible name. */
@@ -8148,11 +8382,11 @@ interface PopoverSpec {
     /** Its width in points. */
     width?: number;
     /** Draws its content. */
-    render: (view: View, props: PopoverProps) => UiNode | null | undefined;
+    render: (view: View, props: PopoverProps<TData>) => UiNode | null | undefined;
 }
 
 /** A tool on the app's client MCP server, named `<plugin>_<name>`. Desktop's plugin API calls it `McpTool`. */
-interface McpToolSpec {
+interface McpToolSpec<TArgs = Record<string, any>, TResult = any> {
     /** Its name within the plugin. */
     name: string;
     /** What it does, for the model. */
@@ -8160,7 +8394,7 @@ interface McpToolSpec {
     /** Its arguments' JSON Schema. */
     inputSchema: Record<string, any>;
     /** Runs it, as a task, and returns its result: a string, a plain object sent as JSON, or an `McpImage`. Throw an error to fail. It may be `async` (calling `...Async` methods with `await`): the call answers when it settles, or fails after 30 seconds. */
-    call: (args: Record<string, any>, context: McpCallContext) => any;
+    call: (args: TArgs, context: McpCallContext) => TResult;
 }
 
 /** An MCP tool result with an image: a text part and the image. */
@@ -9855,13 +10089,13 @@ interface ModelsService {
 /** The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server. Both halves: `ctx.GetService("Server")`. */
 interface ServerService {
     /** Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
-    RequestAsync(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions): Promise<ServerResponse>;
+    RequestAsync<T = any>(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions): Promise<ServerResponse<T>>;
     /** A GET of `path`, cached until `version` changes. Safe in a render: it is synchronous, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options object as the 3rd argument) with `server` to target any connected server. */
-    Resource(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource;
+    Resource<T = any>(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource<T>;
     /** Drops this plugin's cached reads whose path starts with `prefix`. */
     Invalidate(prefix: string): void;
     /** A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers. */
-    OnEvent(prefix: string, options?: ServerEventOptions): Signal<[ServerEvent]>;
+    OnEvent<T = any>(prefix: string, options?: ServerEventOptions): Signal<[ServerEvent<T>]>;
     /** Percent-encodes text for a path or query. */
     EncodeUri(text: string): string;
     /** The version it reported. */
@@ -9877,14 +10111,16 @@ interface ServerService {
     CanWrite(): boolean;
     /**
      * Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability server-write
      * @since 1.15
      */
     PairAsync(options?: ServerRequestOptions): Promise<PairingCode | null>;
     /**
      * Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability server-write
      * @since 1.15
      */
-    RpcAsync(rpcId: string, method: string, input?: any, options?: ServerRequestOptions): Promise<ServerResponse>;
+    RpcAsync<T = any, TInput = any>(rpcId: string, method: string, input?: TInput, options?: ServerRequestOptions): Promise<ServerResponse<T>>;
     /** Fires as its event connection goes up or down. */
     readonly Connected: Signal<[boolean]>;
 }
@@ -9897,7 +10133,10 @@ interface ServersService {
     Current(): string | null;
     /** A server's latest health check. */
     Health(key: string): ServerHealth | null;
-    /** Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. */
+    /**
+     * Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes.
+     * @capability servers
+     */
     Connect(key: string): void;
     /**
      * Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials.
@@ -9908,13 +10147,20 @@ interface ServersService {
     readonly Changed: Signal<[]>;
 }
 
-/** HTTP requests off the UI thread. Both halves: `ctx.GetService("Http")`. */
+/**
+ * HTTP requests off the UI thread. Both halves: `ctx.GetService("Http")`.
+ * @capability network
+ */
 interface HttpService {
     /** Sends a request. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
-    FetchAsync(request: HttpRequest): Promise<HttpResponse>;
+    FetchAsync<T = any>(request: HttpRequest): Promise<HttpResponse<T>>;
 }
 
-/** Child processes the host supervises. Both halves: `ctx.GetService("Process")`. */
+/**
+ * Child processes the host supervises. Both halves: `ctx.GetService("Process")`.
+ * @capability process
+ * @platform desktop
+ */
 interface ProcessService {
     /** Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error. */
     Spawn(spec: ProcessSpec): ProcessHandle;
@@ -9938,9 +10184,9 @@ interface StoreService {
 /** Typed values plugins share. A plugin may provide only ids under its own id. Both halves: `ctx.GetService("Contracts")`. */
 interface ContractsService {
     /** Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. */
-    Provide(id: string, value: any): Contribution;
+    Provide<T = any>(id: string, value: T): Contribution;
     /** Follows a contract another plugin provides. Keep working while it is not active. */
-    Use(id: string): Live<any>;
+    Use<T = any>(id: string): Live<T>;
     /** Every contract id this half sees, with its state. */
     Summary(): Record<string, LiveState>;
 }
@@ -9957,7 +10203,10 @@ interface ConsoleService {
     Lines(): ConsoleLine[];
     /** Drops every line. */
     Clear(): void;
-    /** Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails. */
+    /**
+     * Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails.
+     * @channel local, beta
+     */
     Eval(pluginId: string, source: string): ConsoleEvalResult;
 }
 
@@ -9976,9 +10225,9 @@ interface ToastService {
 /** This plugin's popovers. The host places them, moves focus and closes them. The window half only: `ctx.GetService("Popover")`. */
 interface PopoverService {
     /** Opens a popover beside an element, closing any other of this plugin's. */
-    Open(spec: PopoverOpenSpec): void;
+    Open<TData = Record<string, any>>(spec: PopoverOpenSpec<TData>): void;
     /** Opens it, or closes it when it is open. */
-    Toggle(spec: PopoverOpenSpec): void;
+    Toggle<TData = Record<string, any>>(spec: PopoverOpenSpec<TData>): void;
     /** Closes this plugin's open popover. */
     Close(): void;
     /** Whether a popover is open. */
@@ -9988,7 +10237,7 @@ interface PopoverService {
 /** This plugin's modal dialogs and host prompt helpers. The window half only: `ctx.GetService("Dialog")`. */
 interface DialogService {
     /** Opens a dialog, closing any other of this plugin's. */
-    Open(id: string, data?: Record<string, any>): void;
+    Open<TData = Record<string, any>>(id: string, data?: TData): void;
     /** Closes this plugin's open dialog. */
     Close(): void;
     /** Whether a dialog is open. */
@@ -10257,6 +10506,7 @@ interface SystemService {
     CopyText(text: string): void;
     /**
      * Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null | undefined` when the clipboard has no image. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability clipboard-read
      * @since 1.14
      */
     ClipboardImageAsync(): Promise<ClipboardImageResult | null>;
@@ -10289,7 +10539,10 @@ interface NotificationsService {
 interface WorkspaceService {
     /** Reads a UTF-8 text file strictly confined within the active local workspace (bounded to 32 MiB). Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     ReadFileAsync(path: string): Promise<ReadResult>;
-    /** Saves content as a file in the downloads folder. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /**
+     * Saves content as a file in the downloads folder. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
+     */
     SaveDownloadAsync(name: string, content: string): Promise<SaveResult>;
     /** Opens a file for `ui.codeView`. */
     OpenDocument(path: string): CodeDocument;
@@ -10297,7 +10550,10 @@ interface WorkspaceService {
     OpenTree(directory: string): FileTreeModel;
     /** The installed apps that can open a path. */
     OpenInApps(): OpenInApp[];
-    /** Opens a path in one of those apps. */
+    /**
+     * Opens a path in one of those apps.
+     * @capability workspace-write
+     */
     OpenIn(appId: string, path: string): void;
     /** A path inside a workspace folder, relative to it with `/` between parts; `null | undefined` for a path outside it. A relative path stays as it is. */
     Relative(path: string, directory: string): string | null;
@@ -10305,6 +10561,7 @@ interface WorkspaceService {
     OpenFile(sessionId: string, path: string, options?: OpenFileOptions): void;
     /**
      * Atomically writes text or binary content to a path confined within the active workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.14
      */
     WriteFileAsync(path: string, content: string | Uint8Array, opts?: WriteFileOptions): Promise<WriteFileResult>;
@@ -10340,16 +10597,19 @@ interface WorkspaceService {
     WatchPath(path: string): WatchHandle;
     /**
      * Creates a directory strictly confined within the active local workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     CreateDirAsync(path: string, opts?: CreateDirOptions): Promise<WriteFileResult>;
     /**
      * Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     DeleteFileAsync(path: string, opts?: DeleteFileOptions): Promise<WriteFileResult>;
     /**
      * Renames or moves a file or directory with both paths strictly confined within the active local workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     RenameFileAsync(from: string, to: string, opts?: RenameFileOptions): Promise<WriteFileResult>;
@@ -10360,6 +10620,7 @@ interface WorkspaceService {
     ReadBytesAsync(path: string): Promise<Uint8Array | null>;
     /**
      * Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     SaveFileAsAsync(name: string, content: string | Uint8Array): Promise<boolean>;
@@ -10407,7 +10668,10 @@ interface DiffService {
     readonly Changed: Signal<[]>;
 }
 
-/** Terminal sessions on the server, for `ui.terminalSurface`. Both halves: `ctx.GetService("Terminal")`. */
+/**
+ * Terminal sessions on the server, for `ui.terminalSurface`. Both halves: `ctx.GetService("Terminal")`.
+ * @capability terminal
+ */
 interface TerminalService {
     /** Starts a terminal session. */
     Create(spec: TerminalSpec): PtySession;
@@ -10427,7 +10691,11 @@ interface TerminalService {
     OpenAsync(sessionId: string, newTerminal?: boolean): Promise<TerminalOpened>;
 }
 
-/** Pages in this window's embedded browser, each a tab of a session's side region. The window half only: `ctx.GetService("Browser")`. */
+/**
+ * Pages in this window's embedded browser, each a tab of a session's side region. The window half only: `ctx.GetService("Browser")`.
+ * @capability embeds
+ * @platform desktop
+ */
 interface BrowserService {
     /** Opens a page in a new tab of a session's side region, and returns it once its tab is there, or `null` when unavailable. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     OpenAsync(spec: BrowserOpenSpec): Promise<BrowserTab | null>;
@@ -10583,12 +10851,16 @@ interface ComposerService {
     DetachAttachment(id: string): boolean;
     /**
      * Sends a single composer attachment immediately using the active delivery mode without clearing the draft.
+     * @capability server-write
      * @since 1.15
      */
     SendAttachment(id: string): boolean;
 }
 
-/** Office documents laid out and drawn by the host, each on a thread of its own. The window half only: `ctx.GetService("Office")`. */
+/**
+ * Office documents laid out and drawn by the host, each on a thread of its own. The window half only: `ctx.GetService("Office")`.
+ * @platform desktop
+ */
 interface OfficeService {
     /** Reads a file of the session's folder `directory` through the server and, when its bytes are a zip archive, opens and lays it out as `kind`. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     OpenAsync(path: string, directory: string, kind: OfficeKind): Promise<OfficeFile>;
@@ -10602,7 +10874,11 @@ interface OfficeService {
     Close(document: OfficeDocument): void;
 }
 
-/** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Both halves: `ctx.GetService("Updater")`. */
+/**
+ * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Both halves: `ctx.GetService("Updater")`.
+ * @tier bundled
+ * @platform desktop
+ */
 interface UpdaterService {
     /** Where it stands; `null | undefined` when no updater runs in this build. Read in a render, it redraws as it moves. */
     State(): UpdaterState | null;
@@ -10616,9 +10892,15 @@ interface UpdaterService {
 
 /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. Both halves: `ctx.GetService("Diagnostics")`. */
 interface DiagnosticsService {
-    /** The process's memory counters. */
+    /**
+     * The process's memory counters.
+     * @channel local, beta
+     */
     Memory(): Record<string, any> | null;
-    /** A plugin's live costs. Defaults to this plugin. */
+    /**
+     * A plugin's live costs. Defaults to this plugin.
+     * @channel local, beta
+     */
     Metrics(pluginId?: string): PluginMetrics | null;
     /** The ids of the plugins running in this window, for a console's target. */
     Plugins(): string[];
@@ -10635,6 +10917,7 @@ interface DiagnosticsService {
     Perf(): PerfSnapshot | null;
     /**
      * For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window.
+     * @tier privileged
      * @since 1.16
      */
     PerfControl(action: PerfAction, arg?: PerfCapture): PerfControlResult;
@@ -10645,24 +10928,36 @@ interface DiagnosticsService {
     PerfSummary(): PerfSummary | null;
     /**
      * Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @tier privileged
      * @since 1.18
      */
     PerfExportAsync(): Promise<SaveResult>;
 }
 
-/** Display sleep. Both halves: `ctx.GetService("Power")`. */
+/**
+ * Display sleep. Both halves: `ctx.GetService("Power")`.
+ * @capability power
+ * @platform desktop
+ */
 interface PowerService {
     /** Keeps the display awake until the lock is released or the plugin goes away. */
     KeepAwake(reason?: string): PowerLock;
 }
 
-/** QR codes. Both halves: `ctx.GetService("Qr")`. */
+/**
+ * QR codes. Both halves: `ctx.GetService("Qr")`.
+ * @platform desktop
+ */
 interface QrService {
     /** Encodes text as UTF-8 bytes at low error correction, in the smallest version that fits. */
     Encode(text: string): QrCode;
 }
 
-/** Credential prompts from child processes such as `ssh`. The app half only: `ctx.GetService("Askpass")`. */
+/**
+ * Credential prompts from child processes such as `ssh`. The app half only: `ctx.GetService("Askpass")`.
+ * @capability process
+ * @platform desktop
+ */
 interface AskpassService {
     /** Starts a loopback prompt endpoint. */
     Listen(): AskpassListener;
@@ -10804,6 +11099,7 @@ interface AudioService {
     ListInputDevicesAsync(): Promise<AudioInputDevice[]>;
     /**
      * Starts supervised microphone capture and returns a capture handle, or `null | undefined` when unavailable. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability microphone
      * @since 1.15
      */
     StartCaptureAsync(opts?: AudioCaptureOptions): Promise<AudioCaptureHandle | null>;
@@ -10835,7 +11131,10 @@ interface I18nService {
     readonly Changed: Signal<[LocaleInfo]>;
 }
 
-/** Client WebSocket connections off the UI thread. Both halves: `ctx.GetService("WebSocket")`. */
+/**
+ * Client WebSocket connections off the UI thread. Both halves: `ctx.GetService("WebSocket")`.
+ * @capability network
+ */
 interface WebSocketService {
     /**
      * Opens a WebSocket connection to a `ws://` or `wss://` URL.
@@ -10853,17 +11152,23 @@ interface PluginsService {
     ListAsync(dir?: string): Promise<ServerPluginInfo[]>;
     /**
      * Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @tier bundled
      * @since 1.14
      */
     CheckUpdatesAsync(target?: string): Promise<ServerPluginInfo[]>;
     /**
      * Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @tier bundled
      * @since 1.14
      */
     UpdateAsync(targets: string[]): Promise<boolean>;
 }
 
-/** Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. The window half only: `ctx.GetService("Embeds")`. */
+/**
+ * Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. The window half only: `ctx.GetService("Embeds")`.
+ * @capability embeds
+ * @platform desktop
+ */
 interface EmbedsService {
     /** Whether the host's web embed engine is available on this build and platform. */
     Available(): boolean;
@@ -10912,7 +11217,11 @@ interface EmbedsService {
     readonly Message: Signal<[string, any]>;
 }
 
-/** Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. The window half only: `ctx.GetService("Windows")`. */
+/**
+ * Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. The window half only: `ctx.GetService("Windows")`.
+ * @capability windows
+ * @platform desktop
+ */
 interface WindowsService {
     /** Opens (or focuses and updates) this plugin's contributed window `id`. */
     Open(id: string, opts?: WindowOpenOptions): void;
@@ -10964,7 +11273,10 @@ interface CommentsService {
     readonly Changed: Signal<[]>;
 }
 
-/** OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx.GetService("Secrets")`. */
+/**
+ * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx.GetService("Secrets")`.
+ * @capability secrets
+ */
 interface SecretsService {
     /**
      * True when an OS keyring backend is available on this platform.
@@ -11000,9 +11312,16 @@ interface WindowServices {
     readonly Server: ServerService;
     /** The servers the app lists. */
     readonly Servers: ServersService;
-    /** HTTP requests off the UI thread. */
+    /**
+     * HTTP requests off the UI thread.
+     * @capability network
+     */
     readonly Http: HttpService;
-    /** Child processes the host supervises. */
+    /**
+     * Child processes the host supervises.
+     * @capability process
+     * @platform desktop
+     */
     readonly Process: ProcessService;
     /** Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own. */
     readonly Store: StoreService;
@@ -11041,21 +11360,42 @@ interface WindowServices {
     readonly Workspace: WorkspaceService;
     /** Session changes for `ui.diffView` and read-only workspace change summaries. */
     readonly Diff: DiffService;
-    /** Terminal sessions on the server, for `ui.terminalSurface`. */
+    /**
+     * Terminal sessions on the server, for `ui.terminalSurface`.
+     * @capability terminal
+     */
     readonly Terminal: TerminalService;
-    /** Pages in this window's embedded browser, each a tab of a session's side region. */
+    /**
+     * Pages in this window's embedded browser, each a tab of a session's side region.
+     * @capability embeds
+     * @platform desktop
+     */
     readonly Browser: BrowserService;
     /** The active session's or draft's composer. */
     readonly Composer: ComposerService;
-    /** Office documents laid out and drawn by the host, each on a thread of its own. */
+    /**
+     * Office documents laid out and drawn by the host, each on a thread of its own.
+     * @platform desktop
+     */
     readonly Office: OfficeService;
-    /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
+    /**
+     * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.
+     * @tier bundled
+     * @platform desktop
+     */
     readonly Updater: UpdaterService;
     /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. */
     readonly Diagnostics: DiagnosticsService;
-    /** Display sleep. */
+    /**
+     * Display sleep.
+     * @capability power
+     * @platform desktop
+     */
     readonly Power: PowerService;
-    /** QR codes. */
+    /**
+     * QR codes.
+     * @platform desktop
+     */
     readonly Qr: QrService;
     /** Images for `ui.image`: loaded from a source or handed over, decoded off the UI thread by the window's image cache (PNG and APNG, JPEG, GIF, WebP, BMP, ICO, AVIF, ICNS and SVG). */
     readonly Images: ImagesService;
@@ -11073,6 +11413,7 @@ interface WindowServices {
     readonly I18n: I18nService;
     /**
      * Client WebSocket connections off the UI thread.
+     * @capability network
      * @since 1.14
      */
     readonly WebSocket: WebSocketService;
@@ -11083,11 +11424,15 @@ interface WindowServices {
     readonly Plugins: PluginsService;
     /**
      * Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload.
+     * @capability embeds
+     * @platform desktop
      * @since 1.14
      */
     readonly Embeds: EmbedsService;
     /**
      * Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`.
+     * @capability windows
+     * @platform desktop
      * @since 1.14
      */
     readonly Windows: WindowsService;
@@ -11103,13 +11448,14 @@ interface WindowServices {
     readonly Comments: CommentsService;
     /**
      * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
+     * @capability secrets
      * @since 1.15
      */
     readonly Secrets: SecretsService;
 }
 
 /** What a plugin half's setup function receives. The window half's: see `plugin.defineWindow`. */
-interface WindowContext {
+interface WindowContext<TOptions = Record<string, unknown>> {
     /** The plugin's id. */
     readonly id: string;
     /** Which half this is. */
@@ -11120,13 +11466,13 @@ interface WindowContext {
      * Read-only user-configured options for this plugin from `opencode.json` or package configuration.
      * @since 1.20
      */
-    readonly options: Readonly<Record<string, unknown>>;
+    readonly options: Readonly<TOptions>;
     /** A signal this plugin fires itself. */
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. */
     CreateEditor(initial?: string): Editor;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
-    BindHotState(save: () => any, load: (state: any) => void): void;
+    BindHotState<T = any>(save: () => T, load: (state: T) => void): void;
     /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The app half alone has: Askpass. */
     readonly services: WindowServices;
     /** Returns a host service by name; each overload narrows the type. The app half alone has: Askpass. */
@@ -11264,21 +11610,25 @@ interface WindowContext {
     /** Adds a button beside code blocks' Copy button. */
     AddCodeBlockAction(spec: CodeBlockActionSpec): Contribution;
     /** Fills one of the shell's slots. */
-    AddSlot(spec: SlotSpec): Contribution;
+    AddSlot<K extends SlotName>(spec: SlotSpec<K>): Contribution;
     /** Adds a color theme. */
     AddTheme(spec: ThemeSpec): Contribution;
     /** Shows files with some extensions. */
     AddFileViewer(spec: FileViewerSpec): Contribution;
-    /** Adds a source of servers. Add it in the app half so every window shares one list. */
+    /**
+     * Adds a source of servers. Add it in the app half so every window shares one list.
+     * @capability servers
+     */
     AddServerSource(spec: ServerSourceSpec): ServerSource;
     /** Adds a modal dialog, opened with `Dialog.Open`. */
-    AddDialog(spec: DialogSpec): Contribution;
+    AddDialog<TData = Record<string, any>>(spec: DialogSpec<TData>): Contribution;
     /** Adds popover content, opened with `Popover.Open` or `ui.flyoutRow`. */
-    AddPopover(spec: PopoverSpec): Contribution;
+    AddPopover<TData = Record<string, any>>(spec: PopoverSpec<TData>): Contribution;
     /** Adds a tool to the app's client MCP server. */
-    AddMcpTool(spec: McpToolSpec): Contribution;
+    AddMcpTool<TArgs = Record<string, any>, TResult = any>(spec: McpToolSpec<TArgs, TResult>): Contribution;
     /**
      * Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
+     * @capability windows
      * @since 1.14
      */
     AddWindow(spec: WindowSpec): Contribution;
@@ -11298,9 +11648,16 @@ interface AppServices {
     readonly Server: ServerService;
     /** The servers the app lists. */
     readonly Servers: ServersService;
-    /** HTTP requests off the UI thread. */
+    /**
+     * HTTP requests off the UI thread.
+     * @capability network
+     */
     readonly Http: HttpService;
-    /** Child processes the host supervises. */
+    /**
+     * Child processes the host supervises.
+     * @capability process
+     * @platform desktop
+     */
     readonly Process: ProcessService;
     /** Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own. */
     readonly Store: StoreService;
@@ -11320,22 +11677,41 @@ interface AppServices {
     readonly Notifications: NotificationsService;
     /** Files in the workspace and the apps that open them. */
     readonly Workspace: WorkspaceService;
-    /** Terminal sessions on the server, for `ui.terminalSurface`. */
+    /**
+     * Terminal sessions on the server, for `ui.terminalSurface`.
+     * @capability terminal
+     */
     readonly Terminal: TerminalService;
-    /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
+    /**
+     * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.
+     * @tier bundled
+     * @platform desktop
+     */
     readonly Updater: UpdaterService;
     /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. */
     readonly Diagnostics: DiagnosticsService;
-    /** Display sleep. */
+    /**
+     * Display sleep.
+     * @capability power
+     * @platform desktop
+     */
     readonly Power: PowerService;
-    /** QR codes. */
+    /**
+     * QR codes.
+     * @platform desktop
+     */
     readonly Qr: QrService;
-    /** Credential prompts from child processes such as `ssh`. */
+    /**
+     * Credential prompts from child processes such as `ssh`.
+     * @capability process
+     * @platform desktop
+     */
     readonly Askpass: AskpassService;
     /** The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format. */
     readonly I18n: I18nService;
     /**
      * Client WebSocket connections off the UI thread.
+     * @capability network
      * @since 1.14
      */
     readonly WebSocket: WebSocketService;
@@ -11346,13 +11722,14 @@ interface AppServices {
     readonly Plugins: PluginsService;
     /**
      * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
+     * @capability secrets
      * @since 1.15
      */
     readonly Secrets: SecretsService;
 }
 
 /** What a plugin half's setup function receives. The app half's: see `plugin.defineApp`. */
-interface AppContext {
+interface AppContext<TOptions = Record<string, unknown>> {
     /** The plugin's id. */
     readonly id: string;
     /** Which half this is. */
@@ -11363,11 +11740,11 @@ interface AppContext {
      * Read-only user-configured options for this plugin from `opencode.json` or package configuration.
      * @since 1.20
      */
-    readonly options: Readonly<Record<string, unknown>>;
+    readonly options: Readonly<TOptions>;
     /** A signal this plugin fires itself. */
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
-    BindHotState(save: () => any, load: (state: any) => void): void;
+    BindHotState<T = any>(save: () => T, load: (state: T) => void): void;
     /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
     readonly services: AppServices;
     /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
@@ -11431,10 +11808,13 @@ interface AppContext {
     GetService(name: "Secrets"): SecretsService;
     /** Adds an item to the app menu bar. */
     AddMenubarItem(spec: MenubarItemSpec): Contribution;
-    /** Adds a source of servers. Add it in the app half so every window shares one list. */
+    /**
+     * Adds a source of servers. Add it in the app half so every window shares one list.
+     * @capability servers
+     */
     AddServerSource(spec: ServerSourceSpec): ServerSource;
     /** Adds a tool to the app's client MCP server. */
-    AddMcpTool(spec: McpToolSpec): Contribution;
+    AddMcpTool<TArgs = Record<string, any>, TResult = any>(spec: McpToolSpec<TArgs, TResult>): Contribution;
     /** Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. */
     readonly Disposing: Signal<[DisposeReason]>;
 }
@@ -11617,9 +11997,9 @@ interface PluginLibrary {
     /** The contract version the host implements, such as `"1.0"`. */
     readonly contract: string;
     /** Defines the window half: `setup` runs once per window. Export the result from `init.js` (`module.exports = plugin.defineWindow(...)`). */
-    defineWindow(setup: (ctx: WindowContext) => void): PluginHalf;
+    defineWindow<TOptions = Record<string, unknown>>(setup: (ctx: WindowContext<TOptions>) => void): PluginHalf;
     /** Defines the app half: `setup` runs once per process, before any window half. Export the result from `app.js` (`module.exports = plugin.defineApp(...)`). */
-    defineApp(setup: (ctx: AppContext) => void): PluginHalf;
+    defineApp<TOptions = Record<string, unknown>>(setup: (ctx: AppContext<TOptions>) => void): PluginHalf;
 }
 
 /** `require("@rune/signal")`: creates plugin-owned script signals. */
