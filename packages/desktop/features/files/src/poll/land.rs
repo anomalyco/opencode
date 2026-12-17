@@ -49,8 +49,7 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
                 crate::path_index::DirBinding::Unbound(_) => true,
                 crate::path_index::DirBinding::Shared(dir) => server_base
                     .as_deref()
-                    .and_then(|base| host.session_dir_for_server(&sid, base).map(|d| (base, d)))
-                    .is_some_and(|(base, d)| dir.borrow().key.matches_live(base, &d)),
+                    .is_some_and(|base| dir.borrow().key.matches_server(base)),
             });
         if again.is_none() || clear_link {
             let pane = host.files_mut();

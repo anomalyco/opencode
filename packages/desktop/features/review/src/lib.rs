@@ -347,6 +347,20 @@ impl ReviewPane {
         }
     }
 
+    /// Whether any session on `live_base` has a deferred pane width waiting to flush.
+    pub fn has_deferred_pane_width(&self, live_base: Option<&str>) -> bool {
+        let base = live_base.unwrap_or("");
+        self.sessions.values().any(|sr| sr.server_base == base && sr.deferred_pane_width.get().is_some())
+    }
+
+    /// Clears deferred pane widths for every session on `live_base`.
+    pub fn clear_deferred_pane_widths(&self, live_base: Option<&str>) {
+        let base = live_base.unwrap_or("");
+        for sr in self.sessions.values().filter(|sr| sr.server_base == base) {
+            sr.deferred_pane_width.set(None);
+        }
+    }
+
     /// Effective diff layout style applied to session `sid`'s rendered review diff: forces
     /// [`DiffMode::Unified`] while that session's [`SessionReview::diff_width`] is
     /// [`DiffWidthMode::Compact`] (`< 680 pt`) without mutating the user's saved

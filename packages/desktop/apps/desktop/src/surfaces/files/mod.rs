@@ -110,44 +110,20 @@ impl FilesHost for App {
             found = Some((key, (!dir.is_empty()).then_some(dir)));
         }
         let (key, Some(dir)) = found? else { return None };
-        let base = parked_server_base(self, key)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let base = crate::servers::runtime::live_server_for_key(self, key)?.base;
+        #[cfg(target_arch = "wasm32")]
+        let base = {
+            if crate::servers::runtime::signed_out(key) {
+                return None;
+            }
+            crate::servers::runtime::listed()
+                .into_iter()
+                .find(|l| l.key == *key && !l.signed_out)
+                .map(|l| l.server.base)
+                .or_else(|| key.is_sidecar().then(crate::servers::runtime::own_server).flatten().map(|s| s.base))?
+        };
         Some((base, dir))
-    }
-
-    fn session_dir_for_server(&self, sid: &str, server_base: &str) -> Option<String> {
-        let want = server_base.trim_end_matches('/');
-        if want.is_empty() {
-            return None;
-        }
-        if let Some(srv) = self.live_server_ref()
-            && srv.base.trim_end_matches('/') == want
-            && let Some(info) = self.session_untracked(sid)
-        {
-            return (!info.directory.is_empty()).then(|| info.directory.as_str().to_owned());
-        }
-        let active = self.checkout.active_untracked();
-        for key in self.checkout.keys_untracked_ref().skip(1) {
-            if crate::servers::runtime::same_peer_key(key, active)
-                || parked_server_base(self, key)
-                    .is_none_or(|base| base.trim_end_matches('/') != want)
-            {
-                continue;
-            }
-            if let Some(dir) = self
-                .checkout
-                .with_parked_nav(key, |link, _, _, _, _| {
-                    link.with_home_data(|_, sessions, _, _, _| {
-                        sessions.iter().find(|s| s.id == sid).map(|s| s.directory.as_str().to_owned())
-                    })
-                })
-                .flatten()
-                .flatten()
-                .filter(|d| !d.is_empty())
-            {
-                return Some(dir);
-            }
-        }
-        None
     }
 
     fn session_physical_directory(&self, sid: &str) -> Option<String> {
@@ -598,25 +574,6 @@ impl FilesHost for App {
         if self.can_quote_markdown_selection(sid, path, selected) {
             crate::quote::quote_selected_from(self, selected, crate::quote::file_source(path), false, None, tx);
         }
-    }
-}
-
-fn parked_server_base(app: &App, key: &opencode_kit::servers::ServerKey) -> Option<String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::servers::runtime::live_server_for_key(app, key).map(|s| s.base)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        if crate::servers::runtime::signed_out(key) {
-            return None;
-        }
-        crate::servers::runtime::listed()
-            .into_iter()
-            .find(|l| l.key == *key && !l.signed_out)
-            .map(|l| l.server.base)
-            .or_else(|| key.is_sidecar().then(crate::servers::runtime::own_server).flatten().map(|s| s.base))
     }
 }
 

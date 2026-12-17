@@ -262,9 +262,7 @@ impl App {
     /// panel width on release so the upcoming settled pass measures the final width fresh).
     pub(crate) fn clear_deferred_review_pane_widths(&self) {
         if let Some(review) = self.kernel.slots.try_untracked(&REVIEW) {
-            for sr in review.sessions.values() {
-                sr.deferred_pane_width.set(None);
-            }
+            review.clear_deferred_pane_widths(self.live_review_base());
         }
     }
 
@@ -275,30 +273,32 @@ impl App {
         if self.review_width_flight_active() {
             return false;
         }
-        let mut changed = false;
-        let active_sid = if self.live_review_base().is_none() || self.route_matches_server() {
-            self.active_session_id().map(str::to_owned)
-        } else {
-            None
+        let live_base = self.live_review_base();
+        let active_sid = match rune::Tracked::untracked(&self.route) {
+            Route::Session { server, id }
+                if live_base.is_none()
+                    || crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked()) =>
+            {
+                id.clone()
+            }
+            _ => return false,
         };
-        let active_had_deferred = active_sid.as_deref().is_some_and(|sid| {
-            self.kernel
-                .slots
-                .try_untracked(&REVIEW)
-                .and_then(|r| r.session_for(sid, self.live_review_base()))
-                .is_some_and(|sr| sr.deferred_pane_width.get().is_some())
-        });
+        let mut changed = false;
+        let active_had_deferred = self
+            .kernel
+            .slots
+            .try_untracked(&REVIEW)
+            .and_then(|r| r.session_for(&active_sid, live_base))
+            .is_some_and(|sr| sr.deferred_pane_width.get().is_some());
         if self
             .kernel
             .slots
             .try_untracked(&REVIEW)
-            .is_some_and(|r| r.sessions.values().any(|sr| sr.deferred_pane_width.get().is_some()))
+            .is_some_and(|r| r.has_deferred_pane_width(live_base))
         {
             changed |= flush_deferred_pane_widths(self);
         }
-        if self.builtin_review_visible()
-            && let Some(sid) = active_sid
-        {
+        if self.builtin_review_visible() {
             let known_w = self.known_builtin_review_diff_width();
             if known_w > 0.0 {
                 if active_had_deferred {
@@ -306,12 +306,12 @@ impl App {
                         .kernel
                         .slots
                         .try_untracked(&REVIEW)
-                        .and_then(|r| r.session_for(&sid, self.live_review_base()))
+                        .and_then(|r| r.session_for(&active_sid, self.live_review_base()))
                     {
                         sr.seeded_pane_width.set(Some(known_w.to_bits()));
                     }
                 } else {
-                    changed |= self.seed_review_pane_width(&sid, known_w);
+                    changed |= self.seed_review_pane_width(&active_sid, known_w);
                 }
             }
         }

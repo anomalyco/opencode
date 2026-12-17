@@ -21,7 +21,7 @@ pub fn execute_job(server: &Server, job: FilesJob) -> FilesReply {
         }
         FilesJob::ResolveCodeLink { session_id, server_base, directory, path, code, lines } => {
             let target = code_paths::execute_resolve_code_link(server, &directory, &path);
-            FilesReply::CodeLinkResolved { session_id, server_base, code, lines, target }
+            FilesReply::CodeLinkResolved { session_id, server_base, directory, code, lines, target }
         }
     }
 }
@@ -32,8 +32,8 @@ pub fn apply_reply(host: &mut dyn FilesHost, reply: FilesReply, tx: &mut Tx) {
         FilesReply::CodePathChecked { session_id, server_base, directory, doc_path, code, exists } => {
             code_paths::apply_code_path_checked(host, &session_id, &server_base, &directory, &doc_path, code, exists, tx);
         }
-        FilesReply::CodeLinkResolved { session_id, server_base, code, lines, target } => {
-            code_paths::apply_code_link_resolved(host, &session_id, &server_base, &code, lines, target, tx);
+        FilesReply::CodeLinkResolved { session_id, server_base, directory, code, lines, target } => {
+            code_paths::apply_code_link_resolved(host, &session_id, &server_base, &directory, &code, lines, target, tx);
         }
     }
 }
@@ -105,9 +105,14 @@ pub(crate) fn spawn_root_load(
     directory: String,
     event: TreeLoadEvent,
 ) -> bool {
-    let Some(batch_gen) = path_index::prepare_root_load(host.files_mut(), sid, &srv.base, &directory, event) else {
-        return false;
-    };
+    let clear_pdfs = host.files_untracked().sessions.get(sid).is_some_and(|w| {
+        !w.pdfs.is_empty() && matches!(w.dir_binding, path_index::DirBinding::Shared(_)) && !w.matches_live_dir(&srv.base, &directory)
+    });
+    let batch_gen = path_index::prepare_root_load(host.files_mut(), sid, &srv.base, &directory, event);
+    if clear_pdfs {
+        host.forget_pdf_session(sid);
+    }
+    let Some(batch_gen) = batch_gen else { return false };
     spawn_dir_batch(host, srv, sid.to_owned(), directory, vec![String::new()], false, batch_gen);
     true
 }
@@ -272,6 +277,16 @@ pub fn toggle_workspace_dir(host: &mut dyn FilesHost, dir_path: &str) {
 
 pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str) {
     ensure_workspace_files(host, session_id);
+    let stale_binding = host.live_server().is_some_and(|srv| {
+        let dir = live_dir(host, session_id);
+        host.files().sessions.get(session_id).is_some_and(|w| match dir.as_deref() {
+            Some(d) => matches!(w.dir_binding, path_index::DirBinding::Shared(_)) && !w.matches_live_dir(&srv.base, d),
+            None => w.bound_to_other_server(&srv.base),
+        })
+    });
+    if stale_binding && host.files_mut().clear_session_binding(session_id, true) {
+        host.forget_pdf_session(session_id);
+    }
     let already = host.files().sessions.get(session_id).and_then(|w| w.docs.get(path))
         // One still loading asks again (it joins the read in flight), one whose read failed
         // reads again, and one a change left stale reads again.

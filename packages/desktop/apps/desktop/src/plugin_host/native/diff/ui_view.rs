@@ -8,7 +8,7 @@ use rune_kit::diff::DiffMode;
 use rune_psychoscript::NodeArgs;
 
 use super::super::{handle_field, p};
-use super::state::{live_review_base_of, session_review};
+use super::state::{ServerOrigin, live_review_base_of, session_review};
 use super::with_review_mut;
 use crate::App;
 use crate::code_view::find_bar::{FindBar, find_bar, over};
@@ -57,6 +57,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             let sr_stale_expand = sr.is_some_and(|sr| sr.diffs.expand_mode() != expand);
             if mode != review.diff_mode || expand != review.expand_mode || sr_stale_mode || sr_stale_expand || stale_file {
                 let id = sid.clone();
+                let origin = ServerOrigin::capture(app);
                 let known_w = (!app.review_width_flight_active())
                     .then(|| {
                         let panel_w = crate::plugin_host::native::sidebar::current_panel_width(app);
@@ -64,6 +65,9 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                     })
                     .filter(|&w| w > 0.0);
                 app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    if !origin.matches(s) {
+                        return;
+                    }
                     tx.instant();
                     if let Some(w) = known_w {
                         let _ = s.seed_review_pane_width(&id, w);
@@ -81,8 +85,9 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             let clear_only = file.is_none() && sr.diffs.only().is_some();
             if stale_mode || stale_expand || stale_file || clear_only {
                 let id = sid.clone();
+                let origin = ServerOrigin::capture(app);
                 app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                    if builtin_review_shown(s, &id) {
+                    if !origin.matches(s) || builtin_review_shown(s, &id) {
                         return;
                     }
                     if sync_session_diff(s, &id, mode, expand, file.as_deref(), true) {

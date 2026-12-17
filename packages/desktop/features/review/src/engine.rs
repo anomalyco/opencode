@@ -386,8 +386,9 @@ pub fn set_pane_width(
     width: f32,
     flight_active: bool,
 ) -> bool {
+    let live_base = host.live_server().map(|s| s.base.as_str());
     let review = host.review();
-    let Some(sr) = review.sessions.get(sid) else {
+    let Some(sr) = review.session_for(sid, live_base) else {
         return false;
     };
     if flight_active && width.is_finite() && width > 0.0 {
@@ -404,7 +405,8 @@ pub fn set_pane_width(
     let preferred = review.diff_mode;
     let prev_effective = sr.effective_diff_mode(preferred);
     let next_effective = next_width.effective(preferred);
-    let Some(sr_mut) = host.review_mut().sessions.get_mut(sid) else {
+    let live_base = live_base.map(str::to_owned);
+    let Some(sr_mut) = host.review_mut().session_for_mut(sid, live_base.as_deref()) else {
         return false;
     };
     sr_mut.diff_width = next_width;
@@ -423,7 +425,7 @@ pub fn seed_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool
     if !width.is_finite() || width <= 0.0 {
         return false;
     }
-    let Some(sr) = host.review().sessions.get(sid) else {
+    let Some(sr) = host.review().session_for(sid, host.live_server().map(|s| s.base.as_str())) else {
         return false;
     };
     if sr.deferred_pane_width.get().is_some() {
@@ -441,10 +443,12 @@ pub fn seed_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool
 /// horizontal layout flight or divider drag once settled. Returns `true` when any session's
 /// rendered diff changed mode and needs a redraw.
 pub fn flush_deferred_pane_widths(host: &mut dyn ReviewHost) -> bool {
+    let expected = host.live_server().map_or("", |s| s.base.as_str());
     let pending: Vec<(String, f32)> = host
         .review()
         .sessions
         .iter()
+        .filter(|(_, sr)| sr.server_base == expected)
         .filter_map(|(sid, sr)| sr.deferred_pane_width.take().map(|w| (sid.clone(), w)))
         .collect();
     let mut changed = false;

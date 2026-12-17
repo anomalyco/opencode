@@ -324,10 +324,12 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_code_link_resolved(
     host: &mut dyn FilesHost,
     sid: &str,
     server_base: &str,
+    directory: &str,
     code: &str,
     lines: Option<(u32, u32)>,
     target: Option<ResolvedCodeLink>,
@@ -336,6 +338,13 @@ pub(crate) fn apply_code_link_resolved(
     if host.checked_out_active_session_id() != Some(sid)
         || server_base.is_empty()
         || !crate::watch::matches_live_server(host, server_base)
+        || !crate::path_index::DirKey::live(server_base, directory)
+            .matches_live(server_base, &link_directory(host, sid))
+        || host
+            .files_untracked()
+            .sessions
+            .get(sid)
+            .is_some_and(|ws| !ws.matches_live_dir(server_base, directory))
     {
         return;
     }

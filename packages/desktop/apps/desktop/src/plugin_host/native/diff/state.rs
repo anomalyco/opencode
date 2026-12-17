@@ -28,6 +28,36 @@ pub(super) fn live_review_base_of(source: &crate::Source) -> Option<&str> {
     }
 }
 
+pub(super) struct ServerOrigin {
+    key: Option<opencode_kit::servers::ServerKey>,
+    base: Option<String>,
+}
+
+impl ServerOrigin {
+    pub(super) fn capture(app: &App) -> Self {
+        let base = app.live_server_ref().map(|s| s.base.clone());
+        let key = base.is_some().then(|| app.checkout.active_untracked().clone());
+        Self { key, base }
+    }
+
+    pub(super) fn matches(&self, app: &App) -> bool {
+        let cur_base = live_review_base_of(rune::Tracked::untracked(&app.source));
+        if cur_base.map(|s| s.trim_end_matches('/')) != self.base.as_deref().map(|s| s.trim_end_matches('/')) {
+            return false;
+        }
+        match &self.key {
+            Some(key) => {
+                crate::servers::runtime::same_peer_key(key, app.checkout.active_untracked())
+                    && !matches!(
+                        rune::Tracked::untracked(&app.route),
+                        crate::Route::Session { server, .. } if !crate::servers::runtime::same_peer_key(server, key)
+                    )
+            }
+            None => true,
+        }
+    }
+}
+
 pub(crate) fn session_review<'a>(app: &'a App, sid: &str) -> Option<&'a SessionReview> {
     app.kernel.slots.get(&crate::review::REVIEW).session_for(sid, live_review_base_of(&app.source))
 }
