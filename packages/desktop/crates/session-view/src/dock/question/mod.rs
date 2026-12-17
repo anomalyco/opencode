@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Field, FieldKind, Pending};
-use rune::{Key, KeyEvent, TextEdit, Tx};
+use rune::{Key, KeyEvent, KeyPlatform, TextEdit, Tx};
 use serde_json::Value;
 
 use super::{DockHost, knobs, morph};
@@ -20,8 +20,6 @@ mod composer_fold;
 pub use composer_fold::{
     ActiveForm, Effect, Event, FoldPhase, HeaderPointer, InputModality, State, step,
 };
-
-const MAC: bool = cfg!(target_os = "macos");
 
 /// Newly arrived questions ignore submit keys (`Enter`, `⌘↵` / `Ctrl+↵`, and single-choice `1–9`
 /// auto-submit) for 800 ms unless the user first navigates or clicks inside the
@@ -439,17 +437,21 @@ pub(super) fn enter_field<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     s.dock_mut().typed_mut(&f.id, &f.fields[tab].key).focused = true;
 }
 
-pub(super) fn back(ev: &KeyEvent) -> bool {
+pub(super) fn back(ev: &KeyEvent, tx: &Tx) -> bool {
     let m = ev.mods;
-    if MAC { matches!(ev.key, Key::Command('[')) && !m.ctrl && !m.alt } else { ev.key == Key::Left && m.alt && !m.ctrl && !m.cmd }
+    if tx.key_platform() == KeyPlatform::Mac {
+        matches!(ev.key, Key::Command('[')) && !m.ctrl && !m.alt
+    } else {
+        ev.key == Key::Left && m.alt && !m.ctrl && !m.cmd
+    }
 }
 
 pub(super) fn advance(ev: &KeyEvent) -> bool {
     ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt
 }
 
-pub(super) fn is_busy_key(ev: &KeyEvent) -> bool {
-    ev.key == Key::Escape || back(ev) || advance(ev)
+pub(super) fn is_busy_key(ev: &KeyEvent, tx: &Tx) -> bool {
+    ev.key == Key::Escape || back(ev, tx) || advance(ev)
 }
 
 pub(super) fn digit_option(ev: &KeyEvent) -> Option<usize> {
@@ -468,7 +470,7 @@ pub(super) fn step_back_or_advance<S: DockHost>(
     on_advance: fn(&mut S, &Form, usize, &mut Tx),
     tx: &mut Tx,
 ) -> bool {
-    if back(ev) {
+    if back(ev, tx) {
         if note_back {
             s.dock().note_interacted(&f.id);
         }
