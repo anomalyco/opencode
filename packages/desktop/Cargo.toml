@@ -108,7 +108,7 @@ license = "MIT"
 # retain `rune_text::compare_names`;
 # desktop-only features `accessibility`, `dbus`, `metal-backend`, `metal-wgsl-compiler` (keeps
 # `rune-gpu/wgsl-compiler` enabled for runtime custom WGSL shaders in `office`/`egg` after
-# anomalyco/rune#8182), `svg`, `x11`, Linux `gles`, macOS `ogg-audio`, and
+# anomalyco/rune#8182), `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`, and
 # Windows `windows-media`
 # are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `jspi`, `web-browser`, and
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
