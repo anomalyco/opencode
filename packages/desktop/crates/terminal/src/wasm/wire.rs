@@ -21,7 +21,10 @@ pub(crate) const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 /// Synchronized LRU cap for retained rows reused across snapshots.
 pub(crate) const ROW_CACHE_CAP: usize = 320;
 pub(crate) const MAX_TEXT_BYTES: usize = 1024 * 1024;
-const MAX_EVENTS: usize = 4_096;
+/// Maximum VT events transferred in a single `term_take_events` batch.
+pub(crate) const MAX_EVENT_BATCH: usize = 1_024;
+/// Sanity cap on consecutive `term_take_events` drain calls per host poll.
+pub(crate) const MAX_EVENT_DRAIN_ITERS: usize = 256;
 
 fn key_from_i32(raw: i32) -> Option<GhosttyKey> {
     use GhosttyKey as K;
@@ -373,26 +376,66 @@ pub(crate) fn decode_mouse(bytes: &[u8]) -> Option<MouseInput> {
     })
 }
 
-pub(crate) fn encode_events(events: &[VtEvent], out: &mut Vec<u8>) -> Option<()> {
+fn event_wire_len(ev: &VtEvent) -> Option<usize> {
+    match ev {
+        VtEvent::Bell => Some(1),
+        VtEvent::RenderHold(_) => Some(2),
+        VtEvent::TitleChanged(s) | VtEvent::PwdChanged(s) => {
+            (s.len() <= MAX_TEXT_BYTES).then(|| 5usize.checked_add(s.len())).flatten()
+        }
+    }
+}
+
+/// Encodes up to `max_batch` (clamped to [`MAX_EVENT_BATCH`]) leading events from `pending`
+/// that fit within [`MAX_WIRE_BYTES`], draining only the events actually encoded.
+pub(crate) fn encode_events_batch(
+    pending: &mut VecDeque<VtEvent>,
+    max_batch: usize,
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    let limit = max_batch.clamp(1, MAX_EVENT_BATCH);
+    let mut used = 5usize; // [has_more: u8][count: u32]
+    let mut take = 0usize;
+    for ev in pending.iter().take(limit) {
+        let len = event_wire_len(ev)?;
+        if used.checked_add(len).is_none_or(|total| total > MAX_WIRE_BYTES) {
+            break;
+        }
+        used += len;
+        take += 1;
+    }
+    if take == 0 && !pending.is_empty() {
+        return None;
+    }
+    let has_more = take < pending.len();
     let mut w = Writer(out);
-    w.u32(u32::try_from(events.len()).ok()?);
-    for ev in events {
+    w.bool(has_more);
+    w.u32(u32::try_from(take).ok()?);
+    for ev in pending.drain(..take) {
         match ev {
             VtEvent::Bell => w.u8(0),
-            VtEvent::TitleChanged(s) => { w.u8(1); w.str(s)?; }
-            VtEvent::PwdChanged(s) => { w.u8(2); w.str(s)?; }
-            VtEvent::RenderHold(held) => { w.u8(3); w.bool(*held); }
+            VtEvent::TitleChanged(s) => { w.u8(1); w.str(&s)?; }
+            VtEvent::PwdChanged(s) => { w.u8(2); w.str(&s)?; }
+            VtEvent::RenderHold(held) => { w.u8(3); w.bool(held); }
         }
+    }
+    if pending.is_empty() && pending.capacity() > 64 {
+        pending.shrink_to(0);
     }
     Some(())
 }
 
-pub(crate) fn decode_events(bytes: &[u8]) -> Option<Vec<VtEvent>> {
-    if bytes.is_empty() { return Some(Vec::new()); }
+/// Decodes one bounded event batch into `out` and returns `Some(has_more)`.
+/// Rejects `has_more == true` with `count == 0` so callers always make forward progress.
+pub(crate) fn decode_events_into(bytes: &[u8], out: &mut Vec<VtEvent>) -> Option<bool> {
+    if bytes.is_empty() { return Some(false); }
     let mut r = Reader::new(bytes);
+    let has_more = r.bool()?;
     let count = r.u32()? as usize;
-    if count > MAX_EVENTS { return None; }
-    let mut out = Vec::with_capacity(count);
+    if count > MAX_EVENT_BATCH || (has_more && count == 0) {
+        return None;
+    }
+    out.reserve(count);
     for _ in 0..count {
         out.push(match r.u8()? {
             0 => VtEvent::Bell,
@@ -403,5 +446,5 @@ pub(crate) fn decode_events(bytes: &[u8]) -> Option<Vec<VtEvent>> {
         });
     }
     r.finish()?;
-    Some(out)
+    Some(has_more)
 }

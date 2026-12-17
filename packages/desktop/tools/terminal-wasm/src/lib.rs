@@ -3,7 +3,8 @@
 //!
 //! Exports a minimal, zero-import C ABI (`memory`, `alloc`, `dealloc`, `out_ptr`, and `term_*`)
 //! reusing `crates/terminal/src/*` directly via `#[path]`. One `WebAssembly.Instance` owns at
-//! most one [`VtCore`], so dropping a browser terminal tab releases 100% of its linear memory.
+//! most one [`VtCore`], so dropping a browser terminal tab drops the `WebAssembly.Instance`
+//! references and lets the browser reclaim its linear memory.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -13,6 +14,7 @@ compile_error!("terminal-wasm only supports single-threaded wasm32");
 
 use std::alloc::{Layout, alloc as heap_alloc, dealloc as heap_dealloc};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 #[path = "../../../crates/terminal/src/ffi.rs"]
 mod ffi;
@@ -76,7 +78,8 @@ mod pty {
 }
 
 use crate::core::VtCore;
-use crate::wire::{MAX_WIRE_BYTES, WireRowCache};
+use crate::types::VtEvent;
+use crate::wire::{MAX_EVENT_BATCH, MAX_WIRE_BYTES, WireRowCache};
 
 /// Output buffer capacity retained between calls before shrinking back down.
 const KEEP_OUTPUT_CAP: usize = 64 * 1024;
@@ -86,6 +89,7 @@ const MAX_SCROLLBACK_LINES: usize = 100_000;
 struct GuestState {
     core: Option<VtCore>,
     row_cache: WireRowCache,
+    pending_events: VecDeque<VtEvent>,
     output: Vec<u8>,
 }
 
@@ -97,6 +101,7 @@ unsafe impl<T> Sync for SingleThread<T> {}
 static STATE: SingleThread<GuestState> = SingleThread(RefCell::new(GuestState {
     core: None,
     row_cache: WireRowCache::new(),
+    pending_events: VecDeque::new(),
     output: Vec::new(),
 }));
 
@@ -191,6 +196,8 @@ pub extern "C" fn term_new(ptr: u32, len: u32) -> i32 {
     let mut st = STATE.0.borrow_mut();
     st.core = Some(core);
     st.row_cache.clear();
+    st.pending_events.clear();
+    st.pending_events.shrink_to(0);
     prepare_output(&mut st.output);
     1
 }
@@ -200,6 +207,7 @@ pub extern "C" fn term_free() {
     let mut st = STATE.0.borrow_mut();
     st.core = None;
     st.row_cache.clear();
+    st.pending_events = VecDeque::new();
     st.output = Vec::new();
 }
 
@@ -260,15 +268,20 @@ pub extern "C" fn term_take_pty_writes() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn term_take_events() -> i32 {
+pub extern "C" fn term_take_events(max_batch: u32) -> i32 {
     let mut st = STATE.0.borrow_mut();
-    let GuestState { core, output, .. } = &mut *st;
+    let GuestState { core, pending_events, output, .. } = &mut *st;
     prepare_output(output);
-    let Some(core) = core.as_mut() else {
+    if let Some(core) = core.as_mut() {
+        pending_events.extend(core.take_events());
+    }
+    if pending_events.is_empty() {
         return 0;
-    };
-    let events = core.take_events();
-    if wire::encode_events(&events, output).is_none() || output.len() > MAX_WIRE_BYTES {
+    }
+    let limit = (max_batch as usize).clamp(1, MAX_EVENT_BATCH);
+    if wire::encode_events_batch(pending_events, limit, output).is_none()
+        || output.len() > MAX_WIRE_BYTES
+    {
         prepare_output(output);
         return -1;
     }
@@ -505,7 +518,7 @@ pub extern "C" fn term_serialize_vt(capped: u32, max_scrollback: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn term_snapshot(full: u32) -> i32 {
     let mut st = STATE.0.borrow_mut();
-    let GuestState { core, row_cache, output } = &mut *st;
+    let GuestState { core, row_cache, output, .. } = &mut *st;
     prepare_output(output);
     let Some(core) = core.as_mut() else {
         return -1;

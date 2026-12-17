@@ -38,7 +38,10 @@ pub(crate) use self::host::{ensure_loaded, status, subscribe};
 pub(crate) use self::state::{FrameCap, LoadStatus};
 
 const KEEP_SCRATCH_CAP: usize = 64 * 1024;
-const MAX_PENDING_STREAM_CMDS: usize = 512;
+/// Hard byte cap for commands buffered while a cold-loading stream terminal awaits `terminal.wasm`.
+const MAX_PENDING_STREAM_BYTES: usize = 8 * 1024 * 1024;
+const ENGINE_FAILED: &str = "Terminal engine failed";
+const STREAM_BUFFER_OVERFLOW: &str = "Terminal output exceeded buffer while loading engine";
 
 fn monotonic_ms() -> f64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -46,7 +49,8 @@ fn monotonic_ms() -> f64 {
 }
 
 /// Drop-in `wasm32` replacement for `crate::core::VtCore`, owning a dedicated `terminal.wasm`
-/// instance so dropping the session frees all of its Ghostty linear memory.
+/// instance so dropping the session drops its `WebAssembly.Instance` references and lets the
+/// browser reclaim its linear memory.
 pub struct WasmVtCore {
     inst: GuestInstance,
     row_cache: WireRowCache,
@@ -101,10 +105,31 @@ impl WasmVtCore {
         })
     }
 
+    /// Returns an error message once the underlying `terminal.wasm` instance has trapped,
+    /// run out of memory, or emitted malformed wire bytes.
+    pub(crate) fn failed_error(&self) -> Option<&'static str> {
+        self.inst.is_poisoned().then_some(ENGINE_FAILED)
+    }
+
+    fn read_required_out(&self, len: Option<i32>) -> Vec<u8> {
+        let Some(n) = len else {
+            return Vec::new();
+        };
+        if n < 0 {
+            self.inst.poison();
+            return Vec::new();
+        }
+        self.inst.read_out_vec(n).unwrap_or_default()
+    }
+
     pub fn set_theme(&mut self, theme: TerminalTheme) {
         wire::encode_theme(&theme, &mut self.in_buf);
-        if let Some(buf) = self.inst.stage(&self.in_buf) {
-            let _ = self.inst.call2_i32(&self.inst.term_set_theme, buf.ptr, buf.len);
+        let ok = self
+            .inst
+            .stage(&self.in_buf)
+            .is_some_and(|buf| self.inst.call2_i32(&self.inst.term_set_theme, buf.ptr, buf.len) == Some(1));
+        if !ok {
+            self.inst.poison();
         }
         self.theme = theme;
         self.row_cache.clear();
@@ -121,27 +146,52 @@ impl WasmVtCore {
         if bytes.is_empty() {
             return;
         }
-        if let Some(buf) = self.inst.stage(bytes) {
-            let _ = self.inst.call3_f64_i32(&self.inst.term_vt_write, buf.ptr, buf.len, monotonic_ms());
+        let ok = self
+            .inst
+            .stage(bytes)
+            .is_some_and(|buf| self.inst.call3_f64_i32(&self.inst.term_vt_write, buf.ptr, buf.len, monotonic_ms()) == Some(1));
+        if !ok {
+            self.inst.poison();
+            return;
         }
         self.guest_cache_warm = true;
     }
 
     pub fn take_pty_writes(&mut self) -> Vec<u8> {
-        self.inst
-            .call0_i32(&self.inst.term_take_pty_writes)
-            .and_then(|len| self.inst.read_out_vec(len))
-            .unwrap_or_default()
+        let len = self.inst.call0_i32(&self.inst.term_take_pty_writes);
+        self.read_required_out(len)
     }
 
     pub fn take_events(&mut self) -> Vec<VtEvent> {
-        let Some(len) = self.inst.call0_i32(&self.inst.term_take_events) else {
-            return Vec::new();
-        };
-        if len <= 0 || !self.inst.read_out_into(len, &mut self.out_buf) {
-            return Vec::new();
+        let mut out = Vec::new();
+        for iter in 0..wire::MAX_EVENT_DRAIN_ITERS {
+            let Some(len) = self.inst.call1_i32(&self.inst.term_take_events, wire::MAX_EVENT_BATCH as u32) else {
+                return Vec::new();
+            };
+            if len == 0 {
+                break;
+            }
+            if len < 0 || !self.inst.read_out_into(len, &mut self.out_buf) {
+                self.inst.poison();
+                return Vec::new();
+            }
+            let Some(has_more) = wire::decode_events_into(&self.out_buf, &mut out) else {
+                self.inst.poison();
+                return Vec::new();
+            };
+            if !has_more {
+                break;
+            }
+            if iter + 1 == wire::MAX_EVENT_DRAIN_ITERS {
+                self.inst.poison();
+                return Vec::new();
+            }
         }
-        wire::decode_events(&self.out_buf).unwrap_or_default()
+        if self.out_buf.capacity() > KEEP_SCRATCH_CAP {
+            self.out_buf.clear();
+            self.out_buf.shrink_to(KEEP_SCRATCH_CAP);
+        }
+        out
     }
 
     pub fn render_held(&self) -> bool {
@@ -278,7 +328,7 @@ impl WasmVtCore {
         };
         let len = self.inst.call2_i32(&self.inst.term_encode_key, buf.ptr, buf.len);
         drop(buf);
-        len.and_then(|n| self.inst.read_out_vec(n)).unwrap_or_default()
+        self.read_required_out(len)
     }
 
     pub fn encode_mouse(&mut self, input: MouseInput) -> Vec<u8> {
@@ -288,7 +338,7 @@ impl WasmVtCore {
         };
         let len = self.inst.call2_i32(&self.inst.term_encode_mouse, buf.ptr, buf.len);
         drop(buf);
-        len.and_then(|n| self.inst.read_out_vec(n)).unwrap_or_default()
+        self.read_required_out(len)
     }
 
     pub fn encode_paste(&self, text: &str) -> Vec<u8> {
@@ -300,7 +350,7 @@ impl WasmVtCore {
         };
         let len = self.inst.call2_i32(&self.inst.term_encode_paste, buf.ptr, buf.len);
         drop(buf);
-        len.and_then(|n| self.inst.read_out_vec(n)).unwrap_or_default()
+        self.read_required_out(len)
     }
 
     pub fn is_paste_safe(text: &str) -> bool {
@@ -308,18 +358,12 @@ impl WasmVtCore {
     }
 
     pub fn serialize_vt(&self) -> Vec<u8> {
-        self.inst
-            .call2_i32(&self.inst.term_serialize_vt, 0, 0)
-            .and_then(|n| self.inst.read_out_vec(n))
-            .unwrap_or_default()
+        self.read_required_out(self.inst.call2_i32(&self.inst.term_serialize_vt, 0, 0))
     }
 
     pub fn serialize_vt_capped(&self, max_scrollback: usize) -> Vec<u8> {
         let cap = max_scrollback.min(u32::MAX as usize) as u32;
-        self.inst
-            .call2_i32(&self.inst.term_serialize_vt, 1, cap)
-            .and_then(|n| self.inst.read_out_vec(n))
-            .unwrap_or_default()
+        self.read_required_out(self.inst.call2_i32(&self.inst.term_serialize_vt, 1, cap))
     }
 
     pub fn snapshot(&mut self) -> Arc<TerminalSnapshot> {
@@ -332,12 +376,14 @@ impl WasmVtCore {
         {
             return snap;
         }
+        self.inst.poison();
         Arc::new(TerminalSnapshot::blank(self.cols, self.rows, &self.theme))
     }
 
     fn fetch_snapshot(&mut self, full: bool) -> Option<Arc<TerminalSnapshot>> {
         let len = self.inst.call1_i32(&self.inst.term_snapshot, u32::from(full))?;
         if len <= 0 || !self.inst.read_out_into(len, &mut self.out_buf) {
+            self.inst.poison();
             return None;
         }
         let decoded = match decode_snapshot(&self.out_buf, &mut self.row_cache) {
@@ -361,8 +407,50 @@ impl WasmVtCore {
     }
 }
 
+fn stream_cmd_bytes(cmd: &WorkerCmd) -> usize {
+    let heap = match cmd {
+        WorkerCmd::WriteRaw(b) | WorkerCmd::Output(b) => b.len(),
+        WorkerCmd::Paste(s) => s.len(),
+        WorkerCmd::Find(Some(s)) => s.len(),
+        WorkerCmd::Key(k) => k.text.as_ref().map_or(0, String::len),
+        _ => 0,
+    };
+    std::mem::size_of::<WorkerCmd>().saturating_add(heap)
+}
+
+fn push_pending_stream(
+    pending: &mut VecDeque<WorkerCmd>,
+    pending_bytes: &mut usize,
+    cmd: WorkerCmd,
+) -> bool {
+    if matches!(cmd, WorkerCmd::Nudge) {
+        return true;
+    }
+    if let WorkerCmd::Output(chunk) = cmd {
+        if let Some(WorkerCmd::Output(prev)) = pending.back_mut() {
+            let Some(next) = pending_bytes.checked_add(chunk.len()) else { return false };
+            if next > MAX_PENDING_STREAM_BYTES { return false; }
+            prev.extend_from_slice(&chunk);
+            *pending_bytes = next;
+            return true;
+        }
+        let add = std::mem::size_of::<WorkerCmd>().saturating_add(chunk.len());
+        let Some(next) = pending_bytes.checked_add(add) else { return false };
+        if next > MAX_PENDING_STREAM_BYTES { return false; }
+        pending.push_back(WorkerCmd::Output(chunk));
+        *pending_bytes = next;
+        return true;
+    }
+    let Some(next) = pending_bytes.checked_add(stream_cmd_bytes(&cmd)) else { return false };
+    if next > MAX_PENDING_STREAM_BYTES { return false; }
+    pending.push_back(cmd);
+    *pending_bytes = next;
+    true
+}
+
 /// Runs a headless/story `StreamHandle` terminal on the browser event loop after lazily loading
-/// `terminal.wasm` (buffering commands while the module downloads).
+/// `terminal.wasm`, coalescing adjacent VT output under a strict byte budget and failing closed
+/// on overflow or guest engine failure.
 pub(crate) fn start_stream(
     config: TerminalConfig,
     restore: Option<RestoreState>,
@@ -372,17 +460,24 @@ pub(crate) fn start_stream(
     waker: Waker,
 ) {
     wasm_bindgen_futures::spawn_local(async move {
+        let fail = |msg: String| {
+            shared.set_status(SessionStatus::Failed(msg));
+            waker();
+        };
         let mut pending = VecDeque::new();
+        let mut pending_bytes = 0usize;
         let _ = ensure_loaded(&wait);
         loop {
             loop {
                 match rx.try_recv() {
                     Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return,
                     Ok(cmd) => {
-                        if pending.len() >= MAX_PENDING_STREAM_CMDS {
-                            pending.pop_front();
+                        if !push_pending_stream(&mut pending, &mut pending_bytes, cmd) {
+                            drop(pending);
+                            drop(rx);
+                            fail(STREAM_BUFFER_OVERFLOW.into());
+                            return;
                         }
-                        pending.push_back(cmd);
                     }
                     Err(TryRecvError::Empty) => break,
                 }
@@ -390,8 +485,8 @@ pub(crate) fn start_stream(
             match status() {
                 LoadStatus::Ready => break,
                 LoadStatus::Failed => {
-                    shared.set_status(SessionStatus::Failed("Failed to load terminal engine".into()));
-                    waker();
+                    drop(pending);
+                    fail("Failed to load terminal engine".into());
                     return;
                 }
                 LoadStatus::Loading => {
@@ -403,13 +498,18 @@ pub(crate) fn start_stream(
         let core = match build_core(&config, restore.as_ref()) {
             Ok(core) => core,
             Err(msg) => {
-                shared.set_status(SessionStatus::Failed(msg));
-                waker();
+                drop(pending);
+                fail(msg);
                 return;
             }
         };
         let mut screen = Screen::new(core, true);
         screen.changed(&shared, &waker);
+        if let Some(err) = screen.core.failed_error() {
+            drop(pending);
+            fail(err.into());
+            return;
+        }
         let mut sink = Vec::new();
         loop {
             let (mut dirty, mut show, burst, mut fed, mut more) = (DirtyKind::None, None, Instant::now(), 0usize, false);
@@ -439,6 +539,10 @@ pub(crate) fn start_stream(
                         }
                     }
                 }
+                if let Some(err) = screen.core.failed_error() {
+                    fail(err.into());
+                    return;
+                }
                 if fed >= COALESCE_MAX_BYTES || burst.elapsed() >= COALESCE_BUDGET {
                     more = true;
                     break;
@@ -454,6 +558,10 @@ pub(crate) fn start_stream(
             }
             if !more {
                 screen.tick_idle(&shared);
+            }
+            if let Some(err) = screen.core.failed_error() {
+                fail(err.into());
+                return;
             }
             let delay = more
                 .then_some(Duration::ZERO)

@@ -391,6 +391,8 @@ impl<'a> Worker<'a> {
         }
         let _ = screen.core.take_pty_writes();
         screen.changed(shared, waker);
+        #[cfg(target_arch = "wasm32")]
+        if screen.core.failed_error().is_some() { return None; }
         Some(Self {
             conn: Connection::new(),
             sizing: Sizing::Unmeasured,
@@ -675,6 +677,8 @@ impl<'a> Worker<'a> {
             .min()
             .map(|at| at.saturating_duration_since(Instant::now()))
         };
+        #[cfg(target_arch = "wasm32")]
+        if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
         Flow::Wait(timeout)
     }
 

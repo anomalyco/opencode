@@ -464,9 +464,9 @@ if (-not $NoBuild) {
     }
     if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) { throw "Missing compiled terminal-wasm module: $terminalBuilt" }
     if (-not $Dev -and $wasmOpt) {
-      $terminalOptArgs = @('-Oz', '--converge')
-      if ($Names) { $terminalOptArgs += '-g' }
-      $terminalOptArgs += @(
+      # terminal-wasm compiles with `strip = true`, so omit `-g` even when `-Names` is passed.
+      $terminalOptArgs = @(
+        '-Oz', '--converge',
         '--enable-bulk-memory',
         '--enable-nontrapping-float-to-int',
         '--enable-sign-ext',

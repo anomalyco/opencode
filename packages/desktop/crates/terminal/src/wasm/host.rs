@@ -3,14 +3,15 @@
 //! Fetches `terminal.wasm` anchored to `app.js`'s `import.meta.url` with `?v=<build>` read from
 //! `<script id="page">`, validates `Content-Type`, bounded size, `\0asm` header, exact required
 //! exports, and zero host imports, and instantiates one fresh `WebAssembly.Instance` per
-//! `WasmVtCore` so closing a terminal releases 100% of its linear memory.
+//! `WasmVtCore` so closing a terminal drops the `WebAssembly.Instance` references and lets the
+//! browser reclaim its linear memory.
 
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Weak};
 
-use js_sys::{ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array, WebAssembly};
+use js_sys::{ArrayBuffer, Function, Object, Reflect, Uint8Array, WebAssembly};
 use rune_core::web_promise::{JsFuture, spawn_local};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
@@ -177,15 +178,6 @@ impl Drop for FetchTimeoutGuard {
     }
 }
 
-fn supports_compile_streaming() -> bool {
-    let Ok(wasm_ns) = Reflect::get(&js_sys::global(), &JsValue::from_str("WebAssembly")) else {
-        return false;
-    };
-    wasm_ns.is_object()
-        && Reflect::get(&wasm_ns, &JsValue::from_str("compileStreaming"))
-            .is_ok_and(|v| v.is_instance_of::<Function>())
-}
-
 fn validate_compiled_module(module: &WebAssembly::Module) -> bool {
     if WebAssembly::Module::imports(module).length() != 0 {
         return false;
@@ -313,29 +305,12 @@ async fn fetch_and_compile(url: String) -> Option<WebAssembly::Module> {
         return None;
     }
 
-    if let Some(len) = declared_content_length(&headers) {
-        if len < MIN_WASM_BYTES as u64 || len > MAX_WASM_BYTES as u64 {
-            if let Some(ref guard) = timeout { guard.abort(); }
-            cancel_body(&response);
-            return None;
-        }
-        if supports_compile_streaming()
-            && let Ok(cloned) = response.clone()
-        {
-            let cloned_val: &JsValue = cloned.as_ref();
-            let resolved = Promise::resolve(cloned_val);
-            if let Ok(val) = JsFuture::from(WebAssembly::compile_streaming(&resolved)).await
-                && let Ok(module) = val.dyn_into::<WebAssembly::Module>()
-            {
-                cancel_body(&response);
-                return validate_compiled_module(&module).then_some(module);
-            }
-            cancel_body(&cloned);
-            if timeout.as_ref().is_some_and(|g| g.signal().aborted()) {
-                cancel_body(&response);
-                return None;
-            }
-        }
+    // Reject oversized declared payloads early, then always read through the bounded stream
+    // reader so compressed or chunked responses cannot bypass the `MAX_WASM_BYTES` decoded cap.
+    if declared_content_length(&headers).is_some_and(|len| len > MAX_WASM_BYTES as u64) {
+        if let Some(ref guard) = timeout { guard.abort(); }
+        cancel_body(&response);
+        return None;
     }
 
     let bytes = read_response_bounded(&response, timeout.as_ref()).await?;
@@ -478,6 +453,7 @@ impl GuestInstance {
             return None;
         };
         if ptr == 0 {
+            self.poison();
             return None;
         }
         let guard = GuestBuf { inst: self, ptr, len };

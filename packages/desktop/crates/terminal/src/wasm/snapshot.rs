@@ -17,7 +17,7 @@ use crate::types::{
 const MAX_ROWS: usize = 4_096;
 const MAX_CELLS_PER_ROW: usize = 4_096;
 const MAX_BG_SPANS: usize = 4_096;
-const MAX_FIND_HITS: usize = 65_536;
+const MAX_FIND_HITS: u32 = 131_072;
 const MAX_MARKS: usize = 4_096;
 
 const ROW_TAG_REUSE: u8 = 0;
@@ -116,8 +116,9 @@ pub(crate) fn encode_snapshot(
             w.u64(find.total as u64);
             w.bool(find.selected.is_some());
             if let Some(sel) = find.selected { w.u64(sel as u64); }
-            w.u32(u32::try_from(find.hits.len()).ok()?);
-            for h in &find.hits {
+            let hit_count = find.hits.len().min(MAX_FIND_HITS as usize);
+            w.u32(hit_count as u32);
+            for h in &find.hits[..hit_count] {
                 w.u16(h.row); w.u16(h.start); w.u16(h.end); w.bool(h.selected);
             }
         }
@@ -285,8 +286,9 @@ pub(crate) fn decode_snapshot(
 fn decode_find(r: &mut Reader<'_>, rows: u16) -> Option<FindView> {
     let total = usize::try_from(r.u64()?).ok()?;
     let selected = if r.bool()? { Some(usize::try_from(r.u64()?).ok()?) } else { None };
-    let hit_count = r.u32()? as usize;
+    let hit_count = r.u32()?;
     if hit_count > MAX_FIND_HITS { return None; }
+    let hit_count = hit_count as usize;
     let mut hits = Vec::with_capacity(hit_count);
     for _ in 0..hit_count {
         let row = r.u16()?;

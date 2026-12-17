@@ -61,10 +61,57 @@ async function sha256Hex(buffer) {
   return hex;
 }
 
+const MAX_TERMINAL_WASM_BYTES = 8 * 1024 * 1024;
+const maxBytesFor = path => (path === 'terminal.wasm' ? MAX_TERMINAL_WASM_BYTES : null);
+
+async function readBoundedBuffer(response, maxBytes, label) {
+  if (maxBytes === null) return response.arrayBuffer();
+  const rawCl = response.headers.get('content-length');
+  if (rawCl !== null && rawCl.split(',').some(part => {
+    const n = Number(part.trim());
+    return Number.isFinite(n) && n > maxBytes;
+  })) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${label}: content-length exceeds ${maxBytes} bytes`);
+  }
+  if (!response.body) {
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new Error(`${label}: body exceeds ${maxBytes} bytes`);
+    }
+    return buffer;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`${label}: body exceeds ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
 async function verifyAndWrapResponse(digestPath, response) {
   const expected = DIGESTS[digestPath];
   if (!expected) return response;
-  const buffer = await response.arrayBuffer();
+  const buffer = await readBoundedBuffer(response, maxBytesFor(digestPath), digestPath);
   const actual = await sha256Hex(buffer);
   if (actual !== expected) {
     throw new Error(`digest mismatch for ${digestPath}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`);
