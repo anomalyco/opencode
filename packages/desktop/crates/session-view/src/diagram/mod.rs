@@ -107,6 +107,15 @@ fn id_of(source: &str) -> u64 {
     h.finish()
 }
 
+fn style_hash(style: &MarkdownStyle) -> (u64, u64) {
+    use std::hash::DefaultHasher;
+    let mut fx = FxHasher::default();
+    style.hash(&mut fx);
+    let mut sip = DefaultHasher::new();
+    style.hash(&mut sip);
+    (fx.finish(), sip.finish())
+}
+
 impl Diagrams {
     pub fn is_open(&self) -> bool {
         self.open.is_some()
@@ -209,18 +218,30 @@ pub fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
         }
         return;
     }
-    if let Some(left) = close_later(s) {
+    let Some(left) = close_later(s) else { return };
+    if left.is_finite()
+        && let Ok(delay) = std::time::Duration::try_from_secs_f64(left.max(0.0))
+    {
         tx.animated();
-        tx.wake_after(std::time::Duration::from_secs_f64(left));
+        tx.wake_after(delay);
+    } else {
+        s.diagrams_mut().open = None;
+        tx.instant();
     }
 }
 
 /// [`close`] without a transaction (the modal's dismiss): the seconds until it lands, or
 /// `None` when it was already on its way.
 fn close_later<S: TimelineHost>(s: &mut S) -> Option<f64> {
+    if !s.diagrams().open.as_ref().is_some_and(|o| !matches!(o.phase, Phase::Closing { .. })) {
+        return None;
+    }
     let left = f64::from(lightbox::flight(s).duration) * 1.6;
     let until = s.clock() + left;
-    let o = s.diagrams_mut().open.as_mut().filter(|o| !matches!(o.phase, Phase::Closing { .. }))?;
+    if !left.is_finite() || !until.is_finite() {
+        return Some(f64::INFINITY);
+    }
+    let o = s.diagrams_mut().open.as_mut()?;
     o.phase = Phase::Closing { until };
     o.gesture = Gesture::Idle;
     Some(left)
@@ -229,8 +250,12 @@ fn close_later<S: TimelineHost>(s: &mut S) -> Option<f64> {
 /// Drops the diagram that has flown back, once it has landed.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let Some(Open { phase: Phase::Closing { until }, .. }) = &s.diagrams().open else { return false };
-    if now < *until {
-        tx.wake_after(std::time::Duration::from_secs_f64(until - now));
+    let until = *until;
+    if until.is_finite()
+        && now < until
+        && let Ok(delay) = std::time::Duration::try_from_secs_f64((until - now).max(0.0))
+    {
+        tx.wake_after(delay);
         return false;
     }
     s.diagrams_mut().open = None;
@@ -271,13 +296,23 @@ pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &R
     let card = wrap.radius(6.0)
         .label_static(opencode_i18n::t!("rune.diagram.openFullSize"))
         .on_layout_tx(move |s: &mut S, rect, tx| {
-            s.diagrams_mut().seen.insert(id, Seen { rect, drawing: drawing.clone() });
+            let unchanged = s.diagrams().seen.get(&id).is_some_and(|prev| {
+                prev.rect == rect
+                    && (Rc::ptr_eq(&prev.drawing.source, &drawing.source)
+                        || *prev.drawing.source == *drawing.source)
+                    && (Rc::ptr_eq(&prev.drawing.style, &drawing.style)
+                        || style_hash(&prev.drawing.style) == style_hash(&drawing.style))
+            });
+            if !unchanged {
+                s.diagrams_mut().seen.insert(id, Seen { rect, drawing: drawing.clone() });
+            }
             tx.live_only();
         })
         .on_hover_change(move |s: &mut S, on, tx| {
-            if on {
+            let hovered = s.diagrams().hovered;
+            if on && hovered != Some(id) {
                 s.diagrams_mut().hovered = Some(id);
-            } else if s.diagrams().hovered == Some(id) {
+            } else if !on && hovered == Some(id) {
                 s.diagrams_mut().hovered = None;
             }
             tx.live_only();

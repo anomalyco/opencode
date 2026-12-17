@@ -104,7 +104,7 @@ impl PinDrag {
             (Self::Pressed { uid, touch }, Event::Move { dx, dy, rows }) => {
                 let from = rows.iter().position(|(u, _)| *u == uid);
                 let slop = if touch { TOUCH_SLOP } else { MOUSE_SLOP };
-                let Some(from) = from.filter(|_| rows.len() > 1 && dx.hypot(dy) >= slop) else {
+                let Some(from) = from.filter(|_| rows.len() > 1 && dx.is_finite() && dy.is_finite() && dx.hypot(dy) >= slop) else {
                     *self = Self::Pressed { uid, touch };
                     return Effect::None;
                 };
@@ -114,7 +114,13 @@ impl PinDrag {
             }
             (Self::Lifted { uid, uids, slots, from, .. }, Event::Move { dy, .. }) => {
                 let (first, last, own) = (slots[0], slots[slots.len() - 1], slots[from]);
-                let dy = dy.clamp(first[0] - own[0], (last[0] + last[1]) - (own[0] + own[1]));
+                let min_dy = first[0] - own[0];
+                let max_dy = ((last[0] + last[1]) - (own[0] + own[1])).max(min_dy);
+                let dy = if dy.is_finite() && min_dy.is_finite() && max_dy.is_finite() {
+                    dy.clamp(min_dy, max_dy)
+                } else {
+                    0.0
+                };
                 let center = own[0] + own[1] / 2.0 + dy;
                 let to = slots.iter().enumerate().filter(|&(i, s)| i != from && s[0] + s[1] / 2.0 < center).count();
                 *self = Self::Lifted { uid, uids, slots, from, to, dy };
@@ -183,7 +189,7 @@ pub(crate) fn move_by(s: &mut App, server: &ServerKey, id: &str, delta: isize) {
 
 /// Records pinned row `uid`'s laid-out rect for the next lift.
 pub(crate) fn note_rect(s: &App, uid: &str, rect: [f32; 4]) {
-    if matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Lifted { .. }) {
+    if !rect.iter().all(|v| v.is_finite()) || matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Lifted { .. }) {
         return;
     }
     let live = s.kernel.slots.untracked(&PIN_LIVE);
