@@ -214,6 +214,17 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
         ""
     }
 
+    /// Whether two [`Self::server_scope`] values identify the same server (alias-aware when a host
+    /// maps multiple keys onto one shared peer). Empty fixture scopes match only each other.
+    fn same_server_scope(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
+    /// Whether the active route belongs to the currently checked-out server.
+    fn active_route_matches_server(&self) -> bool {
+        true
+    }
+
     /// Dedicated whole-second clock for the open activity panel's elapsed labels. Kept outside
     /// [`Shells`] so 1-second ticks dirty only the open panel, never the timeline (`ours.md` §3.2).
     fn activity_clock_sec(&self) -> i64 {
@@ -377,9 +388,10 @@ pub(crate) fn live_counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, 
     let scr = jobs::scripts(host, id);
     let media = jobs::media(host, id);
     let sh = shells::running_for(host, id);
+    let same_panel = host.same_server_scope(&host.shells().activity.panel_scope, host.server_scope());
     let (extra_scr, extra_sh) = match &host.shells().activity.panel {
-        activity::Panel::Script { script, .. } if script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
-        activity::Panel::Shell { shell, .. } if shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
+        activity::Panel::Script { script, .. } if same_panel && script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
+        activity::Panel::Shell { shell, .. } if same_panel && shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
         _ => (0, 0),
     };
     (subs.len(), scr.len() + media.len() + extra_scr, sh.len() + extra_sh)
