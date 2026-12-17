@@ -411,7 +411,8 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     let projected = run_effects(host, list, effects, fresh.as_ref(), Some(tx));
     if catalog_updated {
         if !projected { tx.instant(); }
-        crate::catalogs_changed(host, tx);
+        let server = host.server_key();
+        host.on_catalogs_changed(&server, tx);
     }
     // Home's provider tip (`home::tip`) waits on default-location integrations when only free
     // OpenCode models are present; deferred launches skip boot-time `sync_catalogs`, so fetch

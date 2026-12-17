@@ -140,7 +140,7 @@ export function stopCameraScanner() {
   try { current.video?.remove(); } catch {}
 }
 
-export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, onCameraError, onDecodeError) {
+export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onReady, onDetected, onCameraError, onDecodeError) {
   stopCameraScanner();
   const session = { stopped: false, stream: null, timer: null, video: null };
   activeScan = session;
@@ -189,6 +189,7 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
         failDecode();
         return;
       }
+      try { onNeedSoftware(); } catch {}
     }
 
     let stream = null;
@@ -285,6 +286,7 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
         #[wasm_bindgen(js_name = startCameraScanner)]
         fn start_camera_scanner_js(
             host_el: &JsValue,
+            on_need_software: &js_sys::Function,
             decode_software: &js_sys::Function,
             on_ready: &js_sys::Function,
             on_detected: &js_sys::Function,
@@ -297,7 +299,7 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
 
     /// Bundled pure-Rust QR decoder (`rqrr`) used on browsers without a native QR `BarcodeDetector`.
     /// Tries standard dark-on-light first, then inverted light-on-dark for terminal QR codes.
-    fn decode_qr_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
+    pub(crate) fn decode_qr_rgba_impl(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
         let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
         let needed = w.checked_mul(h)?.checked_mul(4)?;
         if w == 0 || h == 0 || rgba.len() < needed {
@@ -342,6 +344,7 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
 
     pub fn start_scanner(
         view: &rune::NativeView,
+        on_need_software: impl FnMut() + 'static,
         on_ready: impl FnMut() + 'static,
         on_detected: impl FnMut(String) + 'static,
         on_camera_error: impl FnMut() + 'static,
@@ -351,10 +354,14 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
             .html_element()
             .map(JsValue::from)
             .unwrap_or(JsValue::NULL);
+        let need_sw = Closure::<dyn FnMut()>::new(on_need_software);
         let decode_sw = Closure::<dyn FnMut(u32, u32, js_sys::Uint8Array) -> JsValue>::new(
             move |w: u32, h: u32, bytes: js_sys::Uint8Array| {
+                if !crate::connect::qr_decoder_ready() {
+                    return JsValue::NULL;
+                }
                 let buf = bytes.to_vec();
-                match decode_qr_rgba(w, h, &buf) {
+                match crate::connect::decode_qr_rgba(w, h, &buf) {
                     Some(text) => JsValue::from_str(&text),
                     None => JsValue::NULL,
                 }
@@ -366,12 +373,14 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
         let dec_err = Closure::<dyn FnMut()>::new(on_decode_error);
         start_camera_scanner_js(
             &host,
+            need_sw.as_ref().unchecked_ref(),
             decode_sw.as_ref().unchecked_ref(),
             ready.as_ref().unchecked_ref(),
             detected.as_ref().unchecked_ref(),
             cam_err.as_ref().unchecked_ref(),
             dec_err.as_ref().unchecked_ref(),
         );
+        need_sw.forget();
         decode_sw.forget();
         ready.forget();
         detected.forget();
@@ -396,6 +405,7 @@ mod native {
 
     pub fn start_scanner(
         _view: &rune::NativeView,
+        _on_need_software: impl FnMut() + 'static,
         _on_ready: impl FnMut() + 'static,
         _on_detected: impl FnMut(String) + 'static,
         _on_camera_error: impl FnMut() + 'static,
@@ -405,6 +415,8 @@ mod native {
     pub fn stop_scanner() {}
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::decode_qr_rgba_impl;
 #[cfg(target_arch = "wasm32")]
 pub(super) use web::{probe, start_scanner, stop_scanner, support};
 #[cfg(not(target_arch = "wasm32"))]

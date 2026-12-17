@@ -223,6 +223,7 @@ pub fn build() -> Kernel<App> {
     b.add_overlay_key_bands(crate::overlays::key_band::ALL);
     b.add_escape_bands(crate::overlays::escape_band::ALL);
     register_core_systems(&mut b);
+    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::diag_viewer::CaptureViewerFeature);
     b.with_feature(&crate::surfaces::automations::AutomationsFeature);
     b.with_feature(&crate::surfaces::egg::EggFeature);
@@ -441,7 +442,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         }
     });
     b.schedule(stage::INGEST_LOCAL, "knobs.sync", |s, _, tx| crate::knobs::sync(s, tx));
-    b.schedule(stage::INGEST_LOCAL, "glitch.poll", |s, _, tx| crate::glitch::poll(s, tx)).after("knobs.sync");
+    crate::glitch::register(b);
     // Precaution: `egg.poll` reads `reduced_motion`, which `appearance.poll` updates.
     let appearance_poll = b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, tx| crate::appearance::poll(s, tx));
     #[cfg(not(target_arch = "wasm32"))]

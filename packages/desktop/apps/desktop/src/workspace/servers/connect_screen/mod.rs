@@ -10,6 +10,8 @@
 mod camera;
 mod view;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use self::camera::decode_qr_rgba_impl;
 pub use self::view::view;
 
 use std::cell::Cell;
@@ -483,12 +485,21 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
             let Some(view) = s.kernel.slots.untracked(&CONNECT_SCREEN).session.open_ref().map(|o| o.scanner_view.clone()) else {
                 return;
             };
+            let d_sw = s.deliverer();
             let d_ready = s.deliverer();
             let d_det = s.deliverer();
             let d_cam = s.deliverer();
             let d_dec = s.deliverer();
             camera::start_scanner(
                 &view,
+                move || {
+                    #[cfg(target_arch = "wasm32")]
+                    d_sw(Box::new(|s: &mut App, tx: &mut Tx| {
+                        crate::connect::request_qr_decoder(s, tx);
+                    }) as Apply);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = &d_sw;
+                },
                 move || {
                     d_ready(Box::new(|s: &mut App, tx: &mut Tx| {
                         dispatch_screen(s, ScreenEvent::ScanCameraReady, tx);

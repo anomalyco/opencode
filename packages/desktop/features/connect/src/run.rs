@@ -219,6 +219,36 @@ fn dialog_matches(host: &dyn ConnectHost, reply_server: &ServerKey) -> bool {
     host.connect().dialog().is_some_and(|o| host.same_peer_key(&o.server, reply_server))
 }
 
+/// Executes Frame-0 catalog and picker read requests without referencing dialog sign-in code.
+/// Returns `Err(request)` for dialog and credential requests handled by [`execute_request`].
+pub fn execute_catalog_request(srv: &Server, request: ConnectRequest) -> Result<ConnectReply, ConnectRequest> {
+    match request {
+        ConnectRequest::SyncCatalogs { dir, after } => {
+            let read = catalog::fetch_read(srv, dir.as_deref());
+            Ok(ConnectReply::CatalogsSynced { dir, read, after })
+        }
+        ConnectRequest::PickerRead { generation, list, dir, read } => Ok(picker_reads::execute(srv, generation, list, dir, read)),
+        other => Err(other),
+    }
+}
+
+/// Applies Frame-0 catalog and picker replies without referencing dialog transition code.
+/// Returns `Some(reply)` when [`apply_reply_on`] is needed for an open dialog or account mutation.
+pub fn apply_catalog_reply_on(host: &mut dyn ConnectHost, reply_server: &ServerKey, reply: ConnectReply, tx: &mut Tx) -> Option<ConnectReply> {
+    match reply {
+        ConnectReply::PickerRead { generation, list, dir, read, value, client_error } => {
+            picker_reads::apply(host, picker_reads::PickerReadReply { generation, list, dir, read, value, client_error }, tx);
+            None
+        }
+        ConnectReply::CatalogsSynced { dir, read, after } if matches!(after, SyncAfter::None) || !dialog_matches(host, reply_server) => {
+            let _ = catalog::apply_read(host, reply_server, dir.as_deref(), read, tx);
+            None
+        }
+        ConnectReply::None => None,
+        other => Some(other),
+    }
+}
+
 /// Executes a [`ConnectRequest`] off the UI thread against the live [`Server`].
 pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
     match request {
