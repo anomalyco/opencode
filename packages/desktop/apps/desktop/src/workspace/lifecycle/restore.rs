@@ -109,7 +109,7 @@ fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
         route: rune::Tracked::version(&s.route), tabs: rune::Tracked::version(&s.tabs), checkout: s.checkout.version(),
         composer: rune::Tracked::version(&s.composer).wrapping_add(sl.version(&crate::queue::QUEUE_OPS)),
         attach: rune::Tracked::version(s.composer_ext.attach.queue_tracked()), quote: sl.version(&crate::quote::QUOTE),
-        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version(),
+        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version().wrapping_add(sl.try_untracked(&crate::queue::QUEUE_OPS).map_or(0, |q| q.parked_drafts_rev())),
     }
 }
 
@@ -220,6 +220,8 @@ impl RestoreHost for App {
         fn resume_queue_edit(&mut self, session: &str);
         fn leave_queue_edits(&mut self);
         fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)>;
+        fn has_parked_queue_drafts(&self) -> bool;
+        fn parked_queue_drafts(&self, out: &mut Vec<(ServerKey, String, String, Mode, Parked)>);
         fn suggest_drop(&mut self);
         fn read_toward_place(&mut self, id: &str, tx: &mut Tx) -> bool;
         fn restore_browser_tabs(&mut self, value: &Value) -> bool;
@@ -271,7 +273,7 @@ impl RestoreHost for App {
             side: slots.version(&crate::panels::SIDE),
             browser: rune::Tracked::version(&self.workspace_panes.browser),
             restore: slots.version(&RESTORE),
-            parked_drafts: slots.untracked(&RESTORE).parked_drafts_version(),
+            parked_drafts: slots.untracked(&RESTORE).parked_drafts_version().wrapping_add(slots.try_untracked(&crate::queue::QUEUE_OPS).map_or(0, |q| q.parked_drafts_rev())),
             add_menu: slots.version(&crate::add_menu::ADD_MENU),
             quote: slots.version(&crate::quote::QUOTE),
             home_state: slots.version(&crate::projects::HOME_STATE),

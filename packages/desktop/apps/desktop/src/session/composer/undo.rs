@@ -41,9 +41,9 @@ pub(crate) enum Undoable {
         hidden: Vec<opencode_kit::model::SessionInfo>,
         tabs: Vec<crate::session_menu::DeletedTab>,
     },
-    /// A queued prompt of `session`, removed: it goes back into the queue where it was (into the
-    /// composer once the session's turn has ended).
-    Unqueued { session: String, removed: opencode_feature_inbox::queue::Removed },
+    /// A queued prompt of `session` on `server`, removed: it goes back into the queue where it
+    /// was (into the composer once the session's turn has ended).
+    Unqueued { server: ServerKey, session: String, removed: opencode_feature_inbox::queue::Removed },
     /// A comment box closed with words in it (`what` says which): it opens again with them.
     Comment(crate::line_comments::Discarded),
     /// Sidebar sections as they were before one was removed: they come back, tabs and all.
@@ -423,6 +423,29 @@ pub(crate) fn prune_pending_deleted(
     removed
 }
 
+/// Drops pending [`Undoable::Unqueued`] offers belonging to `server` and dismisses their toasts.
+pub(crate) fn prune_unqueued_for_server(s: &mut App, server: &ServerKey) {
+    use crate::servers::runtime::same_peer_key;
+    let any = rune::Tracked::untracked(&s.composer_ext.undos).offers.iter().any(|offer| {
+        matches!(&offer.what, Undoable::Unqueued { server: srv, .. } if same_peer_key(srv, server))
+    });
+    if !any {
+        return;
+    }
+    let mut dismissed = Vec::new();
+    s.composer_ext.undos.offers.retain(|offer| {
+        if matches!(&offer.what, Undoable::Unqueued { server: srv, .. } if same_peer_key(srv, server)) {
+            dismissed.push(offer.toast);
+            false
+        } else {
+            true
+        }
+    });
+    for toast in dismissed {
+        crate::status_toast::dismiss_id(s, toast);
+    }
+}
+
 /// The app quits: everything still waiting on its toast is done now.
 pub(crate) fn commit_all(s: &mut App) {
     let toasts: Vec<u64> = s.composer_ext.undos.offers.iter().filter(|o| o.what.deferred()).map(|o| o.toast).collect();
@@ -448,7 +471,9 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
         Undoable::Archived => {}
         Undoable::Server { server, index } => crate::servers::put_back(server, index),
         Undoable::Deleted { server, session, hidden, tabs } => s.undelete(&server, &session, hidden, tabs, tx),
-        Undoable::Unqueued { session, removed } => s.unwithdraw(&session, removed),
+        Undoable::Unqueued { server, session, removed } => {
+            let _ = crate::servers::runtime::with_server(s, &server, |s| s.unwithdraw(&session, removed));
+        }
         Undoable::Comment(discarded) => s.restore_discarded_comment(discarded, tx),
         Undoable::Sections(doc) => crate::tabs::sections::put_back(s, *doc, toast),
         Undoable::DeletedMany(all) => {

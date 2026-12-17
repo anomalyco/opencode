@@ -594,6 +594,16 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     };
     if key == host.restore().shown || host.stage_active() {
         if !host.stage_active() && host.restore().shown_server != next_server {
+            if let Some(id) = key.as_deref()
+                && !id.starts_with("draft_")
+            {
+                if host.restore().shown_server.is_some() {
+                    host.park_queue_edit(id);
+                }
+                host.restore_mut().shown_server = next_server;
+                host.resume_queue_edit(id);
+                return true;
+            }
             host.restore_mut().shown_server = next_server;
         }
         return false;
