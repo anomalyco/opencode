@@ -100,7 +100,7 @@ pub struct GhostTextStore {
     version: u64,
     route_key: String,
     entries: BTreeMap<String, GhostPhase>,
-    cached_text_dep: Cell<Option<(u64, u64, bool)>>,
+    cached_text_observer: Cell<Option<((u64, u64, u64, u64), bool)>>,
 }
 
 impl GhostTextStore {
@@ -221,33 +221,36 @@ pub fn ghost_version(app: &App) -> u64 {
 }
 
 /// Whether any running plugin subscribes to `Composer.TextChanged` or any mounted plugin
-/// surface or cached panel/titlebar/pill query reads `Dep::ComposerText` (untracked).
-/// Signal masks are checked directly via `Half::SIG_COMPOSER_TEXT`; `Dep::ComposerText` scans
-/// are cached per window against `(reader_cache_gen, contrib::epoch)`.
+/// surface or cached panel/titlebar/pill query reads `Dep::ComposerText` (untracked, O(1) hit).
+/// Cached per window against `(reader_cache_gen, contrib::epoch, signal_epoch, plugins_version)`
+/// so steady-state keystrokes never scan `plugins.list`, signal masks, or dependency tables.
 pub(crate) fn has_composer_text_observers(app: &App) -> bool {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    if plugins.list.is_empty() {
-        return false;
-    }
-    use crate::plugin_host::cx::Dep;
-    use crate::plugin_host::plugin::Half;
-    if plugins.running().any(|(_, p)| (p.half.signal_mask.get() & Half::SIG_COMPOSER_TEXT) != 0) {
-        return true;
-    }
-    let key = (super::timeline::reader_cache_gen(), crate::plugin_host::contrib::epoch());
+    let key = (
+        super::timeline::reader_cache_gen(),
+        crate::plugin_host::contrib::epoch(),
+        crate::plugin_host::signal_epoch(),
+        rune::Tracked::version(&app.plugins),
+    );
     let slot = app.kernel.slots.try_untracked(&COMPOSER_GHOST);
-    if let Some((rg, ce, hit)) = slot.and_then(|s| s.cached_text_dep.get())
-        && (rg, ce) == key
+    if let Some((cached, hit)) = slot.and_then(|s| s.cached_text_observer.get())
+        && cached == key
     {
         return hit;
     }
-    let hit = plugins.running().any(|(_, p)| p.half.reads.borrow().values().any(|d| d.contains(&Dep::ComposerText)))
-        || plugins.panel_answers.borrow().values().any(|(_, _, d)| d.contains(&Dep::ComposerText))
-        || plugins.panel_listed.borrow().values().any(|l| l.reads.contains(&Dep::ComposerText))
-        || plugins.pill_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::ComposerText))
-        || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::ComposerText));
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let hit = !plugins.list.is_empty() && {
+        use crate::plugin_host::cx::Dep;
+        use crate::plugin_host::plugin::Half;
+        plugins.running().any(|(_, p)| {
+            (p.half.signal_mask.get() & Half::SIG_COMPOSER_TEXT) != 0
+                || p.half.reads.borrow().values().any(|d| d.contains(&Dep::ComposerText))
+        }) || plugins.panel_answers.borrow().values().any(|(_, _, d)| d.contains(&Dep::ComposerText))
+            || plugins.panel_listed.borrow().values().any(|l| l.reads.contains(&Dep::ComposerText))
+            || plugins.pill_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::ComposerText))
+            || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::ComposerText))
+    };
     if let Some(s) = slot {
-        s.cached_text_dep.set(Some((key.0, key.1, hit)));
+        s.cached_text_observer.set(Some((key, hit)));
     }
     hit
 }

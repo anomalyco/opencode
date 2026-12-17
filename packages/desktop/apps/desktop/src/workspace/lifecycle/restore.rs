@@ -705,23 +705,11 @@ impl App {
     pub(crate) fn draft_parked(&self, key: &str) -> Option<Parked> { draft_parked(self, key) }
     pub(crate) fn park_draft(&mut self, key: String, text: String, parked: Parked) { park_draft(self, key, text, parked); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
     pub(crate) fn draft_has_content(&self, key: &str) -> bool { draft_has_content(self, key) }
-    pub(crate) fn has_pending_draft_blobs(&self) -> bool {
-        let Some(key) = draft_key(&self.route) else { return false };
-        self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(&key)
-    }
-    pub(crate) fn has_any_draft_blobs(&self) -> bool {
-        let Some(key) = draft_key(&self.route) else { return false };
-        self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(&key)
-    }
-    pub(crate) fn cancel_draft_blobs(&mut self, key: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_draft_blobs(key); }
-    }
-    pub(crate) fn cancel_pending_draft_blobs(&mut self, key: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_pending_draft_blobs(key); }
-    }
-    pub(crate) fn promote_draft_blobs(&mut self, from: &str, to: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(from) { self.kernel.slots.get_mut(&RESTORE).promote_draft_blobs(from, to); }
-    }
+    pub(crate) fn has_pending_draft_blobs(&self) -> bool { draft_key(&self.route).is_some_and(|k| self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(&k)) }
+    pub(crate) fn has_any_draft_blobs(&self) -> bool { draft_key(&self.route).is_some_and(|k| self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(&k)) }
+    pub(crate) fn cancel_draft_blobs(&mut self, key: &str) { if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_draft_blobs(key); } }
+    pub(crate) fn cancel_pending_draft_blobs(&mut self, key: &str) { if self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_pending_draft_blobs(key); } }
+    pub(crate) fn promote_draft_blobs(&mut self, from: &str, to: &str) { if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(from) { self.kernel.slots.get_mut(&RESTORE).promote_draft_blobs(from, to); } }
     pub(crate) fn retry_unhydrated_draft_blobs(&mut self, key: &str, mark_retried: bool) -> bool {
         if !self.kernel.slots.untracked(&RESTORE).has_retryable_unhydrated_blobs(key) { return false; }
         let retried = retry_unhydrated_draft_files(self, key, mark_retried);

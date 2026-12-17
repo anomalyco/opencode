@@ -66,11 +66,8 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) ->
     }
     let v = base(&deps);
     let mut answers = plugins.panel_answers.borrow_mut();
-    if let Some(slot) = answers.get_mut(lookup) {
-        *slot = (v, out.clone(), deps);
-    } else {
-        answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps));
-    }
+    if let Some(slot) = answers.get_mut(lookup) { *slot = (v, out.clone(), deps); }
+    else { answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps)); }
     crate::plugin_host::services::timeline::invalidate_reader_cache();
     out
 }
@@ -257,14 +254,9 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
     let tabs: Rc<[PanelTab]> = answer.and_then(|d| d.decode::<Vec<PanelTab>>().ok()).unwrap_or_default().into();
     let read = stamp_surface_deps(app, plugins, &reads);
     let mut map = plugins.panel_listed.borrow_mut();
-    if let Some(slot) = map.get_mut(lookup) {
-        *slot = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
-    } else {
-        map.insert(
-            ListedKey { plugin: plugin.to_owned(), panel: panel.to_owned(), session: session.to_owned() },
-            Listed { asked, reads, read, tabs: Rc::clone(&tabs) },
-        );
-    }
+    let entry = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
+    if let Some(slot) = map.get_mut(lookup) { *slot = entry; }
+    else { map.insert(ListedKey { plugin: plugin.to_owned(), panel: panel.to_owned(), session: session.to_owned() }, entry); }
     crate::plugin_host::services::timeline::invalidate_reader_cache();
     Some(tabs)
 }
