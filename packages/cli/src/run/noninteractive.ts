@@ -180,7 +180,7 @@ export async function runNonInteractivePrompt(input: Input) {
   }
 
   // The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes
-  // is queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
+  // is active. A pending inbox row alone does not wake an idle Session, so it must not keep the run open.
   const background = async () => {
     const since = (await state.admission)?.time.created
     if (since === undefined) return undefined
@@ -200,11 +200,8 @@ export async function runNonInteractivePrompt(input: Input) {
       if (job.kind === "subagent") state.jobSessions.add(job.childSessionID)
     })
     if (running.length > 0) return running
-    const inboxes = await Promise.all(
-      [...state.jobSessions].map((sessionID) => input.client.session.inbox.list({ sessionID })),
-    )
-    if (inboxes.some((inbox) => inbox.length > 0)) return running
-    // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
+    // Only an active tracked session can still wake this run. A queued inbox row on an idle Session
+    // (for example a synthetic resume:false notice) will wait for that Session's next run instead.
     const active = await input.client.session.active()
     return Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID)) ? running : undefined
   }
