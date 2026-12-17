@@ -1,7 +1,8 @@
 //! Unified single-pass `serde::Deserializer` parsers for `/api/provider`, `/api/model`,
-//! `/api/agent`, and `/api/config` payloads, driving both zero-DOM `&str` inputs
-//! (`Pickers::load_*_str`) and cached/fixture `&serde_json::Value` inputs through the same
-//! visitors.
+//! `/api/agent`, and `/api/config` payloads. Live reads stream directly from `&str`
+//! (`Pickers::load_*_str`); cold fixture, story, and legacy `&serde_json::Value` helpers serialize
+//! to JSON text and reuse `decode_str` so visitors monomorphize once over `StrRead` instead of a
+//! second time over `&Value`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -25,10 +26,6 @@ fn decode_str<'de, V: Visitor<'de>>(raw: &'de str, visitor: V, fallback: impl Fn
         Ok(val) if de.end().is_ok() => val,
         _ => fallback(),
     }
-}
-
-fn decode_val<'de, V: Visitor<'de>>(val: &'de Value, visitor: V, fallback: impl FnOnce() -> V::Value) -> V::Value {
-    val.deserialize_any(visitor).unwrap_or_else(|_| fallback())
 }
 
 fn decode_model_ref_map<'de, A: MapAccess<'de>>(map: &mut A, id_key: &str) -> Result<ModelRef, A::Error> {
@@ -136,7 +133,10 @@ pub(super) fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[S
 pub(super) fn parse_providers_value(
     providers: &Value,
 ) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
-    decode_val(providers, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
+    let Ok(raw) = serde_json::to_string(providers) else {
+        return (HashMap::new(), Box::new([]), HashMap::new());
+    };
+    parse_providers_str(&raw)
 }
 
 // ── `/api/agent` ─────────────────────────────────────────────────────────────────────────────────
@@ -194,11 +194,17 @@ pub(super) fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, Mod
 }
 
 pub(super) fn parse_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    decode_val(agents, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), HashMap::new()))
+    let Ok(raw) = serde_json::to_string(agents) else {
+        return (Box::new([]), HashMap::new());
+    };
+    parse_agents_str(&raw)
 }
 
 pub(super) fn parse_fixture_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    decode_val(agents, AgentsVisitor(AgentParseMode::Fixture), || (Box::new([]), HashMap::new()))
+    let Ok(raw) = serde_json::to_string(agents) else {
+        return (Box::new([]), HashMap::new());
+    };
+    decode_str(&raw, AgentsVisitor(AgentParseMode::Fixture), || (Box::new([]), HashMap::new()))
 }
 
 // ── `/api/config` ────────────────────────────────────────────────────────────────────────────────
@@ -275,7 +281,8 @@ pub(super) fn parse_config_str(raw: &str) -> Option<ModelRef> {
 }
 
 pub(super) fn parse_config_value(config: &Value) -> Option<ModelRef> {
-    decode_val(config, ConfigVisitor, || None)
+    let raw = serde_json::to_string(config).ok()?;
+    parse_config_str(&raw)
 }
 
 // ── `/api/model` ─────────────────────────────────────────────────────────────────────────────────
@@ -706,11 +713,16 @@ pub(super) fn parse_models_value(
     now: i64,
     providers_cid: u64,
 ) -> ParsedModels {
-    decode_val(models, ModelsVisitor { mode: ModelParseMode::Live { names, now }, providers_cid }, || None)
-        .unwrap_or_else(|| ParsedModels::from_models(Vec::new(), providers_cid))
+    let Ok(raw) = serde_json::to_string(models) else {
+        return ParsedModels::from_models(Vec::new(), providers_cid);
+    };
+    parse_models_stream(&raw, names, now, providers_cid)
 }
 
 pub(super) fn parse_fixture_models_value(models: &Value) -> ParsedModels {
-    decode_val(models, ModelsVisitor { mode: ModelParseMode::Fixture, providers_cid: 0 }, || None)
+    let Ok(raw) = serde_json::to_string(models) else {
+        return ParsedModels::from_models(Vec::new(), 0);
+    };
+    decode_str(&raw, ModelsVisitor { mode: ModelParseMode::Fixture, providers_cid: 0 }, || None)
         .unwrap_or_else(|| ParsedModels::from_models(Vec::new(), 0))
 }
