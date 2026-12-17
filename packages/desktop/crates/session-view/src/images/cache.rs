@@ -130,8 +130,11 @@ impl super::MediaStore {
 /// 32-point steps so dragging a divider doesn't request a decode per pixel.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn tile_target([_, _, w, h]: super::bento::Tile, (sw, sh): (f32, f32), cap: f32) -> f32 {
+    let max = if cap.is_finite() { cap.max(32.0) } else { 32.0 };
+    if !sw.is_finite() || !sh.is_finite() || sw <= 0.0 || sh <= 0.0 { return 32.0; }
     let side = sw.max(sh) * (w / sw).max(h / sh);
-    ((side / 32.0).ceil() * 32.0).clamp(32.0, cap)
+    if !side.is_finite() { return 32.0; }
+    ((side / 32.0).ceil() * 32.0).clamp(32.0, max)
 }
 
 /// Target device pixel side matching `rune_image::ImageCache::load_scaled`.

@@ -33,7 +33,7 @@ struct Key {
 
 impl Key {
     fn matches(&self, server: &ServerKey, session: &str) -> bool {
-        &self.server == server && self.session.as_ref() == session
+        runtime::same_peer_key(&self.server, server) && self.session.as_ref() == session
     }
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn invalidate(app: &mut App, session: Option<&str>) {
     let Some(key) = app.kernel.slots.untracked(&INDEX).key() else {
         return;
     };
-    if key.server == *runtime::active(app) && session.is_none_or(|sid| key.session.as_ref() == sid) {
+    if runtime::same_peer_key(&key.server, runtime::active(app)) && session.is_none_or(|sid| key.session.as_ref() == sid) {
         app.kernel.slots.get_mut(&INDEX).step(if session.is_none() {
             Event::Leave
         } else {
@@ -158,8 +158,11 @@ pub(crate) fn poll(app: &mut App) -> bool {
     app.job(move |srv| {
         let rows = load(srv, &session);
         Box::new(move |app, tx| {
-            let state = app.kernel.slots.get_mut(&INDEX);
-            state.step(Event::Loaded(ticket, rows));
+            let state = app.kernel.slots.untracked(&INDEX);
+            if state.revision != ticket || !matches!(state.phase, Phase::Reading(_) | Phase::RefreshAfterRead(_)) {
+                return;
+            }
+            app.kernel.slots.get_mut(&INDEX).step(Event::Loaded(ticket, rows));
             tx.instant();
         })
     });
