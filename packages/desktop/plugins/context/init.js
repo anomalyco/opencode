@@ -88,7 +88,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.AddDialog({
         id: "raw",
-        title: "Raw context",
+        title: I18n.T("rawModal.title"),
         size: "x-large",
         render: (view) => ensureTab().rawDialog(env, view),
         onDismiss: () => {

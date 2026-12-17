@@ -142,7 +142,8 @@ indicator.menu = function (env, view, props) {
 indicator.label = function (env, view, props) {
     const session = env.Sessions.Get(props.sessionId);
     const percent = session ? (indicator.usage(env, session).percent ?? 0) : 0;
-    return view.Memo("tab-label", `${percent}:${themeKey(env)}`, () => {
+    const localeId = env.I18n.Locale().id;
+    return view.Memo("tab-label", `${percent}:${themeKey(env)}:${localeId}`, () => {
         return ui.row({ shrink: true, minW: 0, gap: 8, align: "center" }, [
             ring(percent),
             ui.text(env.I18n.T("tab.title"), {

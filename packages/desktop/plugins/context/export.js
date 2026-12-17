@@ -54,9 +54,9 @@ function startExport(env, sid, bump) {
         done();
         if (saved.error) return env.Toast.Error(I18n.T("export.failed.title"), saved.error);
         const notes = [];
-        if (strippedMedia) notes.push("inline media omitted to fit memory");
-        if (truncated) notes.push("truncated at 12 MB");
-        env.Toast.Info(I18n.T("export.success.title"), notes.length ? `${name} (${notes.join(", ")})` : I18n.T("export.success.description", { filename: name }));
+        if (strippedMedia) notes.push(I18n.T("export.note.mediaOmitted"));
+        if (truncated) notes.push(I18n.T("export.note.truncated"));
+        env.Toast.Info(I18n.T("export.success.title"), notes.length ? I18n.T("export.success.withNotes", { filename: name, notes: notes.join(", ") }) : I18n.T("export.success.description", { filename: name }));
     });
 }
 
