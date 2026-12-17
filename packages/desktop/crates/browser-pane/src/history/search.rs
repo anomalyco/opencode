@@ -153,9 +153,12 @@ pub fn match_quality(query: &Query, text: &str) -> u8 {
             return MISS;
         };
         let starts_here = at > 0 && text.as_bytes()[at - 1] == 1;
+        // Look past the whole first char of the match: `at + 1` splits a multi-byte UTF-8 char
+        // (e.g. Cyrillic), which panics on slicing (#72056).
+        let after = at + term.inside.chars().next().map_or(1, char::len_utf8);
         let starts_word = match &term.start {
             None => false,
-            Some(start_pat) => starts_here || text[at + 1..].contains(start_pat.as_str()),
+            Some(start_pat) => starts_here || text[after..].contains(start_pat.as_str()),
         };
         if !starts_word {
             quality = INSIDE;
