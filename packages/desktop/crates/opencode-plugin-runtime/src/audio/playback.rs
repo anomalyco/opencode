@@ -138,6 +138,7 @@ pub(super) enum PlaybackEvent {
     PauseOwned { plugin: String },
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     ResumeOwned { plugin: String },
+    SetVolumeOwned { plugin: String, volume: f32 },
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopOwned { plugin: String },
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -221,6 +222,34 @@ pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> 
             } else {
                 *state = PlaybackState::Paused { id, plugin, vm, clip };
             }
+            PlaybackEffect::None
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        (PlaybackState::Playing { id, plugin, vm, mut clip }, PlaybackEvent::SetVolumeOwned { plugin: target, volume }) => {
+            if plugin == target {
+                match &mut clip {
+                    ActiveClip::Player { player, .. } => player.set_volume(volume),
+                    ActiveClip::Preparing { volume: current, .. } => *current = volume,
+                }
+            }
+            *state = PlaybackState::Playing { id, plugin, vm, clip };
+            PlaybackEffect::None
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        (PlaybackState::Paused { id, plugin, vm, mut clip }, PlaybackEvent::SetVolumeOwned { plugin: target, volume }) => {
+            if plugin == target {
+                match &mut clip {
+                    ActiveClip::Player { player, .. } => player.set_volume(volume),
+                    ActiveClip::Preparing { volume: current, .. } => *current = volume,
+                }
+            }
+            *state = PlaybackState::Paused { id, plugin, vm, clip };
+            PlaybackEffect::None
+        }
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
+        (PlaybackState::Playing { id, plugin, vm, clip }, PlaybackEvent::SetVolumeOwned { .. }) => {
+            // Subprocess players (Linux) take their volume when launched and cannot change it live.
+            *state = PlaybackState::Playing { id, plugin, vm, clip };
             PlaybackEffect::None
         }
         #[cfg(not(target_arch = "wasm32"))]

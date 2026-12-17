@@ -123,6 +123,10 @@ impl binding::Service for AudioHost {
         self.player("Audio.Stop", Audio::stop)
     }
 
+    fn set_volume(&self, _ctx: &mut HostCtx<'_>, volume: f64) -> JsResult<()> {
+        self.player("Audio.SetVolume", |audio, plugin| audio.set_volume(plugin, volume as f32))
+    }
+
     fn list_input_devices_async(&self, _ctx: &mut HostCtx<'_>, done: TypedCompleter<Vec<spec::AudioInputDevice>>) -> JsResult<()> {
         on_window("Audio.ListInputDevicesAsync needs a window", |app| {
             app.plugins.shared.audio.borrow().list_input_devices(done.into_raw());

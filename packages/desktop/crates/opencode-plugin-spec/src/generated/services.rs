@@ -580,6 +580,7 @@ pub static AUDIO_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "Pause", yields: false, halves: &[], params: &[], ret: "()" },
         MethodSpec { name: "Resume", yields: false, halves: &[], params: &[], ret: "()" },
         MethodSpec { name: "Stop", yields: false, halves: &[], params: &[], ret: "()" },
+        MethodSpec { name: "SetVolume", yields: false, halves: &[], params: &[ParamSpec { name: "volume", ty: "number", optional: false }], ret: "()" },
         MethodSpec { name: "ListInputDevicesAsync", yields: true, halves: &[], params: &[], ret: "{ AudioInputDevice }" },
         MethodSpec { name: "StartCaptureAsync", yields: true, halves: &[], params: &[ParamSpec { name: "opts", ty: "AudioCaptureOptions", optional: true }], ret: "AudioCaptureHandle?" },
     ],

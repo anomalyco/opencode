@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.21: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -10797,6 +10797,11 @@ interface AudioService {
      * @since 1.14
      */
     Stop(): void;
+    /**
+     * Sets the volume in `[0, 1]` for active clip playback started by this plugin, including a clip still preparing to play. Values outside the range are clamped, and it is a no-op when no clip is active or live gain is unsupported. Does not affect `SpeakAsync`.
+     * @since 1.22
+     */
+    SetVolume(volume: number): void;
     /**
      * Lists available microphone input devices (empty on web builds). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.15

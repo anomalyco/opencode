@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.21)
+# OpenCode plugin API reference (contract 1.22)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.21`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.22`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -641,6 +641,7 @@ Bidirectional audio: clip and in-memory buffer playback, cross-platform system T
 | `.Pause` | `() => void` | Pauses active audio clip playback started by this plugin. Since 1.15. |
 | `.Resume` | `() => void` | Resumes paused audio clip playback started by this plugin. Since 1.15. |
 | `.Stop` | `() => void` | Immediately stops any active audio clip playback started by this plugin. Since 1.14. |
+| `.SetVolume` | `(volume: number) => void` | Sets the volume in `[0, 1]` for active clip playback started by this plugin, including a clip still preparing to play. Values outside the range are clamped, and it is a no-op when no clip is active or live gain is unsupported. Does not affect `SpeakAsync`. Since 1.22. |
 | `.ListInputDevicesAsync` | `() => Promise<AudioInputDevice[]>` | Lists available microphone input devices (empty on web builds). Async (`Promise`). Since 1.15. |
 | `.StartCaptureAsync` | `(opts?: AudioCaptureOptions) => Promise<AudioCaptureHandle \| null>` | Starts supervised microphone capture and returns a capture handle, or `null \| undefined` when unavailable. Async (`Promise`). Since 1.15. |
 

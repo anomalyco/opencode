@@ -36,6 +36,7 @@ pub const KEY_PLAY_BYTES_ASYNC: Key = Key::new("PlayBytesAsync");
 pub const KEY_PAUSE: Key = Key::new("Pause");
 pub const KEY_RESUME: Key = Key::new("Resume");
 pub const KEY_STOP: Key = Key::new("Stop");
+pub const KEY_SET_VOLUME: Key = Key::new("SetVolume");
 pub const KEY_LIST_INPUT_DEVICES_ASYNC: Key = Key::new("ListInputDevicesAsync");
 pub const KEY_START_CAPTURE_ASYNC: Key = Key::new("StartCaptureAsync");
 
@@ -57,6 +58,8 @@ pub trait Service: 'static {
     fn resume(&self, ctx: &mut HostCtx<'_>) -> JsResult<()>;
     /// Immediately stops any active audio clip playback started by this plugin.
     fn stop(&self, ctx: &mut HostCtx<'_>) -> JsResult<()>;
+    /// Sets the volume in `[0, 1]` for active clip playback started by this plugin, including a clip still preparing to play. Values outside the range are clamped, and it is a no-op when no clip is active or live gain is unsupported. Does not affect `SpeakAsync`.
+    fn set_volume(&self, ctx: &mut HostCtx<'_>, volume: f64) -> JsResult<()>;
     /// Lists available microphone input devices (empty on web builds).
     fn list_input_devices_async(&self, ctx: &mut HostCtx<'_>, done: TypedCompleter<Vec<spec::AudioInputDevice>>) -> JsResult<()>;
 }
@@ -103,6 +106,11 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
     let svc_7 = Rc::clone(&svc);
     method(ctx, obj, KEY_STOP.as_str(), move |ctx, _args| {
         Ok(svc_7.stop(ctx)?.encode_val(ctx))
+    });
+    let svc_8 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_VOLUME.as_str(), move |ctx, args| {
+        let p0 = arg_f64(args, 0)?;
+        Ok(svc_8.set_volume(ctx, p0)?.encode_val(ctx))
     });
     async_method(ctx, obj, KEY_LIST_INPUT_DEVICES_ASYNC.as_str(), move |ctx, _args, done| {
         svc.list_input_devices_async(ctx, TypedCompleter::new(done))

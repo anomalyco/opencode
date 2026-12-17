@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.21",
+  "contract": "1.22",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -3000,6 +3000,7 @@
       { "name": "Pause", "kind": "method", "since": "1.15", "sig": "() -> ()", "doc": "Pauses active audio clip playback started by this plugin." },
       { "name": "Resume", "kind": "method", "since": "1.15", "sig": "() -> ()", "doc": "Resumes paused audio clip playback started by this plugin." },
       { "name": "Stop", "kind": "method", "since": "1.14", "sig": "() -> ()", "doc": "Immediately stops any active audio clip playback started by this plugin." },
+      { "name": "SetVolume", "kind": "method", "since": "1.22", "sig": "(volume: number) -> ()", "doc": "Sets the volume in `[0, 1]` for active clip playback started by this plugin, including a clip still preparing to play. Values outside the range are clamped, and it is a no-op when no clip is active or live gain is unsupported. Does not affect `SpeakAsync`." },
       { "name": "ListInputDevicesAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "() -> { AudioInputDevice }", "doc": "Lists available microphone input devices (empty on web builds)." },
       { "name": "StartCaptureAsync", "kind": "method", "rust": false, "rustReason": "wraps Promise in JS START_CAPTURE_JS to construct an AudioCaptureHandle with lazy Level signal", "since": "1.15", "yields": true, "sig": "(opts: AudioCaptureOptions?) -> AudioCaptureHandle?", "doc": "Starts supervised microphone capture and returns a capture handle, or `null | undefined` when unavailable." }
     ] },
