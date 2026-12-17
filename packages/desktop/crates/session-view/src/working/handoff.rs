@@ -91,7 +91,7 @@ fn resolve_turn_reply<'a>(
                     turn_start = None;
                 }
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => {
+            Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => {
                 if turn_diffs && has_changed {
                     turn_start = None;
                     has_changed = false;
@@ -145,7 +145,7 @@ fn active_turn_info<S: TimelineHost>(
             Message::User { .. } => {
                 let idle = vis[..last_anchor]
                     .iter()
-                    .rposition(|m| matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle))
+                    .rposition(|m| matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))
                     .map_or(0, |i| i + 1);
                 let rs = (idle..=last_anchor).find(|&i| matches!(vis[i], Message::User { .. })).unwrap_or(last_anchor);
                 (rs, vis[rs].id())

@@ -275,7 +275,7 @@ fn step_transcript(
                 turn_start = mi + 1;
                 break;
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => {
+            Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => {
                 // A second run can finish before this turn's earlier text has drained.
                 if last_idle.is_some() && !sess_has_drip {
                     break;
