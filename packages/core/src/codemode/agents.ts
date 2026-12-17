@@ -236,11 +236,22 @@ export const node = makeLocationNode({ service: Service, layer, deps: [] })
 /** For runs without the `agents` extension, whose environment still names this service. */
 export const unavailable = Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) })
 
+const agentChoices = (availableAgents: readonly string[] | undefined) => {
+  if (availableAgents === undefined) return 'default `"general"`, use `"explore"` for read-only work'
+  if (availableAgents.length === 0) return "no subagents are currently available"
+  const choices = `available: ${availableAgents.map((id) => `\`${id}\``).join(", ")}`
+  const notes = [
+    availableAgents.includes("general") ? 'default `"general"`' : undefined,
+    availableAgents.includes("explore") ? 'use `"explore"` for read-only work' : undefined,
+  ].filter((note): note is string => note !== undefined)
+  return [choices, ...notes].join("; ")
+}
+
 // prettier-ignore
-const guide = `## agent(), agent.start() and llm() in Code Mode
+const guide = (availableAgents?: readonly string[]) => `## agent(), agent.start() and llm() in Code Mode
 
 Scripts you run with \`execute\` also have these globals:
-- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` starts a subagent (default \`"general"\`, use \`"explore"\` for read-only work) in its own child session, waits for it, returns its final text or a value checked against \`schema\` (a JSON Schema object), and stops anything it left running.
+- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` starts a subagent (${agentChoices(availableAgents)}) in its own child session, waits for it, returns its final text or a value checked against \`schema\` (a JSON Schema object), and stops anything it left running.
 - \`await agent.start({ agent?, model?, label? })\` starts a reusable worker handle (\`id\`, \`await ask(message, { schema?, retries? })\`, \`await jobs()\`, \`await stop()\`, \`await close()\`). Handles close automatically when \`execute\` returns — put multi-turn \`w.ask()\` calls in the same \`execute\` script; closed workers stay readable in history, not promptable.
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant). Use it whenever the script already has the text to classify, extract, summarize or verify.
 
@@ -257,12 +268,19 @@ Scripts you run with \`execute\` also have this global:
 const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
-/** The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them. */
-export const instructions = (enabled: boolean, canSpawnAgents = true): Instructions.List =>
+/**
+ * The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them.
+ * When `availableAgents` is given, the guide names only those subagents the session can call.
+ */
+export const instructions = (
+  enabled: boolean,
+  canSpawnAgents = true,
+  availableAgents?: readonly string[],
+): Instructions.List =>
   Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide : llmOnlyGuide),
+    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide(availableAgents) : llmOnlyGuide),
     render: {
       initial: (text) => text,
       changed: (previous, current) =>

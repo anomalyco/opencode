@@ -433,6 +433,21 @@ describe("agent()", () => {
     }),
   )
 
+  e2e.live("lists the available agents when agent() is called with an unknown name", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `try { await agent("hi", { agent: "missing" }); return "no error" } catch (error) { return String(error) }`,
+        {},
+      )
+      expect(result).toBe("Error: Unknown agent: missing. Available agents: readonly, reviewer.")
+      const parent = (yield* h.llm.requests()).find((request) => request.model.id === "build")
+      expect(JSON.stringify(parent?.system)).toContain("(available: `readonly`, `reviewer`)")
+      expect(JSON.stringify(parent?.system)).not.toContain('"general"')
+      expect(JSON.stringify(parent?.system)).not.toContain('"explore"')
+    }),
+  )
+
   e2e.live("lets a deny-by-default subagent (like explore) call structured_output", () =>
     Effect.gen(function* () {
       const h = yield* harness()

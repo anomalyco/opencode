@@ -418,6 +418,22 @@ describe("instructions", () => {
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("agent.start(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")
   })
+
+  test("names only the subagents the session can call in the guide", async () => {
+    const only = await Effect.runPromise(CodeModeAgents.instructions(true, true, ["docs"])[0]!.read)
+    expect(typeof only === "string" && only).toContain("(available: `docs`)")
+    expect(typeof only === "string" && only).not.toContain('"general"')
+    expect(typeof only === "string" && only).not.toContain('"explore"')
+
+    const both = await Effect.runPromise(CodeModeAgents.instructions(true, true, ["general", "explore"])[0]!.read)
+    expect(typeof both === "string" && both).toContain(
+      '(available: `general`, `explore`; default `"general"`; use `"explore"` for read-only work)',
+    )
+
+    const none = await Effect.runPromise(CodeModeAgents.instructions(true, true, [])[0]!.read)
+    expect(typeof none === "string" && none).toContain("(no subagents are currently available)")
+    expect(typeof none === "string" && none).not.toContain('"general"')
+  })
 })
 
 describe("sessionMarker and isClosedWorker", () => {

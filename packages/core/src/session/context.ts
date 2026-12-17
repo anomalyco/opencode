@@ -235,6 +235,17 @@ const layer = Layer.effect(
       const delegate =
         !Permission.Policy.isActionDenied(policy, "subagent") &&
         (yield* SubagentDepth.reached(session, store, config)) === undefined
+      const subagents = delegate
+        ? (yield* agents.list())
+            .filter(
+              (candidate) =>
+                candidate.mode !== "primary" &&
+                !candidate.hidden &&
+                Permission.Policy.evaluate(policy, "subagent", candidate.id).effect !== "deny",
+            )
+            .map((candidate) => candidate.id)
+            .toSorted()
+        : []
       if (!delegate) available.hidden.add("subagent")
       const tools = yield* registry.snapshot(policy, {
         mode,
@@ -271,7 +282,11 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
+          CodeModeAgents.instructions(
+            codeModeAgents && tools.codeModeCatalog !== undefined,
+            delegate && subagents.length > 0,
+            subagents,
+          ),
           loaded.mcp,
           loaded.references,
           loaded.skills,
