@@ -141,7 +141,7 @@ impl LineCommentsHost for App {
         if self.session_untracked(session).is_some() {
             return Some(crate::servers::runtime::active(self).clone());
         }
-        Some(ServerKey::sidecar())
+        None
     }
 
     fn spot_on_active_server(&self, spot: &Spot) -> bool {

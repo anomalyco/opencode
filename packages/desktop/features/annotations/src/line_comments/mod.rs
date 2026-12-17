@@ -80,10 +80,10 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
     }
 
     /// Resolves the owning server for a legacy unscoped `comments:<session_id>` row, or `None`
-    /// when ownership is ambiguous across distinct non-aliased server tabs.
+    /// when ownership is unknown or ambiguous across distinct non-aliased server tabs or windows.
     fn legacy_comment_server(&self, session: &str) -> Option<ServerKey> {
         let _ = session;
-        Some(self.active_server())
+        None
     }
 
     /// Whether `spot` belongs to the currently active server.
