@@ -19,16 +19,18 @@ pub(super) struct ChildActivity {
 pub(super) fn child_activity(s: &App, id: &str, clock_visible: bool) -> ChildActivity {
     use crate::agent_rows::AgentRowsHost;
     let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+    let scope = AgentRowsHost::server_scope(s);
     let job = s.child_job_running(id);
-    let running =
-        job || rows.is_child_running(id) || rune::Tracked::untracked(&s.running).contains(id);
+    let running = job
+        || rows.is_child_running_in(scope, id)
+        || rune::Tracked::untracked(&s.running).contains(id);
     let clock = if running && clock_visible {
         rows.polled_ms()
     } else {
         None
     };
     ChildActivity {
-        stamp: rows.child_stamp(id),
+        stamp: rows.child_stamp_in(scope, id),
         job,
         clock,
         running,

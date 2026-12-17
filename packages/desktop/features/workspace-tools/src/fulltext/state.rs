@@ -4,6 +4,22 @@ use std::sync::Arc;
 
 use super::{MIN_CHARS, Row, Shown};
 
+/// Surface-level search filter scope paired with each full-text query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueryScope {
+    pub server: String,
+    pub include_archived: bool,
+    pub project: Option<String>,
+}
+
+impl QueryScope {
+    pub(super) fn matches(&self, server: &str, include_archived: bool, project: Option<&str>) -> bool {
+        self.server == server
+            && self.include_archived == include_archived
+            && self.project.as_deref() == project
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Coverage {
@@ -17,9 +33,9 @@ pub(super) enum Coverage {
 pub(super) enum State {
     #[default]
     Idle,
-    Asking { query: String, shown: Last },
-    Answered { query: String, rows: Arc<[Row]>, coverage: Coverage },
-    Off { query: String },
+    Asking { query: String, scope: QueryScope, shown: Last },
+    Answered { query: String, scope: QueryScope, rows: Arc<[Row]>, coverage: Coverage },
+    Off { query: String, scope: QueryScope },
 }
 
 /// What the last answer was, shown while the next question is out so a key doesn't blink.
@@ -32,71 +48,93 @@ pub(super) enum Last {
 }
 
 pub(super) enum Event {
-    Typed(String),
-    /// An answer for `query`: its rows ranked, or the reason there are none.
-    Landed { query: String, rows: Result<(Coverage, Vec<Row>), String> },
+    Typed { query: String, scope: QueryScope },
+    /// An answer for `(query, scope)`: its rows ranked, or the reason there are none.
+    Landed { query: String, scope: QueryScope, rows: Result<(Coverage, Vec<Row>), String> },
 }
 
 pub(super) enum Effect {
-    Ask(String),
+    Ask { query: String, scope: QueryScope },
     Cancel,
 }
 
-fn too_short(q: &str) -> bool {
+pub(super) fn too_short(q: &str) -> bool {
     q.len() < MIN_CHARS || q.chars().take(MIN_CHARS).count() < MIN_CHARS
 }
 
 impl State {
-    fn query(&self) -> &str {
+    pub(super) fn query(&self) -> &str {
         match self {
             State::Idle => "",
-            State::Asking { query, .. } | State::Answered { query, .. } | State::Off { query } => query,
+            State::Asking { query, .. } | State::Answered { query, .. } | State::Off { query, .. } => query,
         }
     }
 
-    /// Returns `true` iff `step(Event::Typed(q))` would change state or return an effect.
-    pub(super) fn needs_typed(&self, q: &str) -> bool {
-        if q == self.query() {
-            return false;
+    fn matches(&self, q: &str, scope: &QueryScope) -> bool {
+        match self {
+            State::Idle => false,
+            State::Asking { query, scope: cur, .. }
+            | State::Answered { query, scope: cur, .. }
+            | State::Off { query, scope: cur } => query == q && cur == scope,
         }
-        !(matches!(self, State::Idle) && too_short(q))
+    }
+
+    /// Returns `true` iff `step(Event::Typed { query: q, scope })` would change state or return an effect.
+    pub(super) fn needs_typed(&self, q: &str, server: &str, include_archived: bool, project: Option<&str>) -> bool {
+        match self {
+            State::Idle => !too_short(q),
+            State::Asking { query, scope, .. }
+            | State::Answered { query, scope, .. }
+            | State::Off { query, scope } => q != query || !scope.matches(server, include_archived, project),
+        }
     }
 
     pub(super) fn step(&mut self, event: Event) -> Option<Effect> {
         match (std::mem::take(self), event) {
-            (state, Event::Typed(q)) if q == state.query() => {
+            (state, Event::Typed { query: q, scope }) if state.matches(&q, &scope) => {
                 *self = state;
                 None
             }
             // Too short to ask: a question out is cancelled once, and an idle surface stays idle
             // (no effect, so the poll asks for no frame).
-            (state, Event::Typed(q)) if too_short(&q) => {
+            (state, Event::Typed { query: q, .. }) if too_short(&q) => {
                 (!matches!(state, State::Idle)).then_some(Effect::Cancel)
             }
-            (state, Event::Typed(q)) => {
+            (state, Event::Typed { query: q, scope }) => {
                 let shown = match state {
                     State::Idle => Last::Nothing,
-                    State::Asking { shown, .. } => shown,
-                    State::Answered { rows, coverage, .. } => Last::Rows(rows, coverage),
-                    State::Off { .. } => Last::Off,
+                    State::Asking { scope: prev, shown, .. } if prev == scope => shown,
+                    State::Answered { scope: prev, rows, coverage, .. } if prev == scope => Last::Rows(rows, coverage),
+                    State::Off { scope: prev, .. } if prev == scope => Last::Off,
+                    State::Asking { .. } | State::Answered { .. } | State::Off { .. } => Last::Nothing,
                 };
-                *self = State::Asking { query: q.clone(), shown };
-                Some(Effect::Ask(q))
+                *self = State::Asking { query: q.clone(), scope: scope.clone(), shown };
+                Some(Effect::Ask { query: q, scope })
             }
-            (State::Asking { query, .. } | State::Answered { query, coverage: Coverage::Partial, .. }, Event::Landed { query: answered, rows: Ok((coverage, rows)) }) if answered == query => {
-                *self = State::Answered { query, rows: Arc::from(rows), coverage };
+            (
+                State::Asking { query, scope, .. }
+                | State::Answered { query, scope, coverage: Coverage::Partial, .. },
+                Event::Landed { query: answered, scope: answered_scope, rows: Ok((coverage, rows)) },
+            ) if answered == query && answered_scope == scope => {
+                *self = State::Answered { query, scope, rows: Arc::from(rows), coverage };
                 None
             }
-            (State::Answered { query, coverage: Coverage::Partial, .. }, Event::Landed { query: answered, rows: Err(_) }) if answered == query => {
-                *self = State::Off { query };
+            (
+                State::Answered { query, scope, coverage: Coverage::Partial, .. },
+                Event::Landed { query: answered, scope: answered_scope, rows: Err(_) },
+            ) if answered == query && answered_scope == scope => {
+                *self = State::Off { query, scope };
                 None
             }
-            (State::Asking { query, shown }, Event::Landed { query: answered, rows: Err(why) }) if answered == query => {
+            (
+                State::Asking { query, scope, shown },
+                Event::Landed { query: answered, scope: answered_scope, rows: Err(why) },
+            ) if answered == query && answered_scope == scope => {
                 // Said once, when it turns off, not on every question.
                 if !matches!(shown, Last::Off) {
                     opencode_kernel::diag_eprintln!("opencode-rune: message text isn't searched: {why}");
                 }
-                *self = State::Off { query };
+                *self = State::Off { query, scope };
                 None
             }
             (state, Event::Landed { .. }) => {

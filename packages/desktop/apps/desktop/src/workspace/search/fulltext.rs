@@ -3,14 +3,17 @@
 
 pub use opencode_feature_workspace_tools::fulltext::*;
 
+use std::borrow::Cow;
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_storage::Storage;
 
 use crate::App;
+use crate::servers::runtime::same_peer_key;
 
 pub(crate) static FULLTEXT: opencode_kernel::Slot<Surfaces> = opencode_kernel::Slot::new();
 
@@ -76,8 +79,22 @@ impl FulltextHost for App {
         crate::servers::runtime::active(self).as_str()
     }
 
+    fn surface_server_key(&self, which: Surface) -> Cow<'_, str> {
+        match which {
+            Surface::Palette => Cow::Borrowed(FulltextHost::active_server_key(self)),
+            Surface::Home => Cow::Owned(crate::projects::home::server(self).as_str().to_owned()),
+        }
+    }
+
     fn palette_archived(&self) -> bool {
         self.kernel.slots.get(&crate::switcher::SWITCHER).mode == crate::switcher::SwitcherMode::Archived
+    }
+
+    fn surface_archived(&self, which: Surface) -> bool {
+        match which {
+            Surface::Palette => FulltextHost::palette_archived(self),
+            Surface::Home => self.settings.new_navigation_enabled() && self.settings.new_navigation.archived,
+        }
     }
 
     fn home_selected_id(&self) -> Option<String> {
@@ -101,9 +118,19 @@ impl FulltextHost for App {
     }
 
     fn tab_title_and_dir(&self, session_id: &str) -> Option<(&str, &str)> {
+        FulltextHost::tab_title_and_dir_for(self, FulltextHost::active_server_key(self), session_id)
+    }
+
+    fn tab_title_and_dir_for(&self, server: &str, session_id: &str) -> Option<(&str, &str)> {
+        let target = ServerKey::new(server);
         self.tabs
             .iter()
-            .find(|t| t.id == session_id && !t.title.is_empty())
+            .find(|t| {
+                !t.is_draft()
+                    && t.id == session_id
+                    && !t.title.is_empty()
+                    && same_peer_key(&t.server, &target)
+            })
             .map(|t| (t.title.as_str(), t.directory.as_str()))
     }
 

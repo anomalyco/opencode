@@ -4,7 +4,7 @@ use opencode_kit::model::{SessionInfo, SharedStr, intern_directory};
 use opencode_search::fulltext::{self, Kind};
 
 use super::plain::plain;
-use super::{FulltextHost, ROWS, Row, Surface};
+use super::{FulltextHost, QueryScope, ROWS, Row};
 
 /// Characters of context a snippet shows around its first match.
 const SNIPPET: usize = 90;
@@ -30,12 +30,12 @@ fn kind(stored: &str) -> Kind {
     }
 }
 
-/// Ranks what storage found for `query`: the rows of root sessions the surface lists, with a
-/// session's title as the list has it now, each with its line of context.
-pub(super) fn fulltext_rank(host: &dyn FulltextHost, which: Surface, query: &str, stored: Vec<Stored>) -> Vec<Row> {
-    let server = host.active_server_key();
-    let archived = which == Surface::Palette && host.palette_archived();
-    let home_project = (which == Surface::Home).then(|| host.home_selected_id()).flatten();
+/// Ranks what storage found for `(query, scope)`: the rows of root sessions the surface lists,
+/// with a session's title as the list has it now, each with its line of context.
+pub(super) fn fulltext_rank(host: &dyn FulltextHost, scope: &QueryScope, query: &str, stored: Vec<Stored>) -> Vec<Row> {
+    let server = scope.server.as_str();
+    let archived = scope.include_archived;
+    let home_project = scope.project.as_deref();
     let here = host
         .active_session_id()
         .and_then(|id| host.session(id))
@@ -50,10 +50,10 @@ pub(super) fn fulltext_rank(host: &dyn FulltextHost, which: Surface, query: &str
         }
         // A session the list doesn't have is shown as its tab saved it, or with storage's title.
         let listed = host.search_session(host.root_of(&h.session));
-        let fallback = listed.is_none().then(|| fulltext_fallback(host, h)).flatten();
+        let fallback = listed.is_none().then(|| fulltext_fallback(host, server, h)).flatten();
         let Some(info) = listed.or(fallback.as_ref()) else { continue };
         let project = host.project_for_session(info).map(|p| p.id.as_str());
-        if info.is_archived() != archived || home_project.as_deref().is_some_and(|p| Some(p) != project) {
+        if info.is_archived() != archived || home_project.is_some_and(|p| Some(p) != project) {
             continue;
         }
         let title = if h.title.is_empty() { info.title.to_string() } else { h.title.clone() };
@@ -64,7 +64,7 @@ pub(super) fn fulltext_rank(host: &dyn FulltextHost, which: Surface, query: &str
             title,
             body: plain(&h.body),
             updated_ms: h.updated_ms,
-            active_project: project.is_some() && project == home_project.as_deref().or(here.as_deref()),
+            active_project: project.is_some() && project == home_project.or(here.as_deref()),
         });
         kept.push((i, fallback));
     }
@@ -83,8 +83,8 @@ pub(super) fn fulltext_rank(host: &dyn FulltextHost, which: Surface, query: &str
 
 /// Stored row `h`'s session when the list doesn't have it: as a tab saved it (its title and
 /// folder), else with storage's title. None with neither.
-fn fulltext_fallback(host: &dyn FulltextHost, h: &Stored) -> Option<SessionInfo> {
-    let tab = host.tab_title_and_dir(&h.session).filter(|(title, _)| !title.is_empty());
+fn fulltext_fallback(host: &dyn FulltextHost, server: &str, h: &Stored) -> Option<SessionInfo> {
+    let tab = host.tab_title_and_dir_for(server, &h.session).filter(|(title, _)| !title.is_empty());
     let (title, directory) = match tab {
         Some((t, d)) => (t.to_owned(), d.to_owned()),
         None if !h.title.is_empty() => (h.title.clone(), String::new()),
