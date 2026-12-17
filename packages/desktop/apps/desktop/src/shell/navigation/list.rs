@@ -587,14 +587,13 @@ fn actions(s: &App, p: &Pal, enabled: bool) -> El {
     let search = action_btn(
         p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false, enabled.then_some(Bind::SessionSearch),
     );
-    let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active, None);
-    let settings = action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open(), enabled.then_some(Bind::Settings))
-        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
-    let settings = if enabled {
-        el().w_full().child(settings.pr(32.0))
+    let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active, None)
+        .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx));
+    let automations = if enabled {
+        el().w_full().child(automations.pr(32.0))
             .child(customize::button(s, p).pin(None, Some(2.0), Some(2.0), None))
     } else {
-        settings
+        automations
     };
     col().key("nav-sessions-actions").w_full().gap(3.0)
         .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
@@ -602,8 +601,7 @@ fn actions(s: &App, p: &Pal, enabled: bool) -> El {
             s.toggle_home(tx);
         }))
         .child(search.on_press(App::open_session_search))
-        .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)))
-        .child(settings)
+        .child(automations)
 }
 
 fn action_btn(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &'static str, pressed: bool, bind: Option<crate::keymap::Bind>) -> El {
