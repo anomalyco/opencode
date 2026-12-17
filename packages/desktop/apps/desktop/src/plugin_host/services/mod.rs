@@ -202,14 +202,103 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         return Ok(s.val(ctx));
     }
     let sig_fn = vmx.script_signal.val(ctx);
-    let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let mut s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let track_listeners = name == "Composer.TextChanged";
+    if track_listeners {
+        let half = Rc::downgrade(&vmx.half);
+        let on_change = ctx.new_local_fn("composer_text_signal_active", move |ctx, args| {
+            let active = arg_bool(args, 0).map_err(|e| e.to_val(ctx))?;
+            if let Some(half) = half.upgrade()
+                && half.set_composer_text_listening(vm, active)
+            {
+                crate::plugin_host::bump_signal_epoch();
+                cx::with_app(|app| {
+                    half.seen.borrow_mut().remove("Composer.TextChanged");
+                    if active {
+                        watch::baseline(app, &half, "Composer.TextChanged");
+                    }
+                    composer_state::refresh_composer_text_observers(app);
+                });
+            }
+            Ok(Val::UNDEFINED)
+        });
+        s = opencode_plugin_runtime::chunk::eval_call(ctx, "=track_signal", TRACK_SIGNAL_JS, &[s, on_change])?;
+    }
     let pin = JsVal::pin(ctx, s)
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
     vmx.half.signals.borrow_mut().entry(vm).or_default().insert(name.to_owned(), pin);
-    vmx.half.note_signal(name);
+    if !track_listeners {
+        vmx.half.note_signal(name);
+    }
     crate::plugin_host::bump_signal_epoch();
     Ok(s)
 }
+
+/// Wraps a `Composer.TextChanged` signal so `onChange(true/false)` fires strictly on `0 -> 1` and
+/// `1 -> 0` listener transitions across `Connect`, `Once`, `Wait`, and `Disconnect` / `Fire`.
+const TRACK_SIGNAL_JS: &str = r#"
+return (function(sig, onChange) {
+  let count = 0;
+  let onceDrops = [];
+  const inc = () => { count += 1; if (count === 1) onChange(true); };
+  const dec = () => { if (count > 0) { count -= 1; if (count === 0) onChange(false); } };
+  const origConnect = sig.Connect;
+  const origOnce = sig.Once;
+  const origWait = sig.Wait;
+  const origFire = sig.Fire;
+  const makeOnceDrop = () => {
+    let alive = true;
+    const drop = () => {
+      if (!alive) return;
+      alive = false;
+      const idx = onceDrops.indexOf(drop);
+      if (idx >= 0) onceDrops.splice(idx, 1);
+      dec();
+    };
+    onceDrops.push(drop);
+    return drop;
+  };
+  sig.Connect = function(fn) {
+    const c = origConnect(fn);
+    let alive = true;
+    inc();
+    const origDisc = c.Disconnect;
+    c.Disconnect = function() {
+      origDisc();
+      if (alive) { alive = false; dec(); }
+    };
+    return c;
+  };
+  sig.Once = function(fn) {
+    if (typeof fn !== "function") return origOnce(fn);
+    const c = origOnce(fn);
+    const drop = makeOnceDrop();
+    inc();
+    const origDisc = c.Disconnect;
+    c.Disconnect = function() {
+      origDisc();
+      drop();
+    };
+    return c;
+  };
+  sig.Wait = function() {
+    const p = origWait();
+    const drop = makeOnceDrop();
+    inc();
+    p.then(drop, drop);
+    return p;
+  };
+  sig.Fire = function(...args) {
+    if (onceDrops.length > 0) {
+      const drops = onceDrops;
+      onceDrops = [];
+      for (let i = 0; i < drops.length; i++) drops[i]();
+    }
+    return origFire(...args);
+  };
+  return sig;
+});
+"#;
 
 /// Alias matching existing callers of `services::signal`.
 pub use make_signal as signal;

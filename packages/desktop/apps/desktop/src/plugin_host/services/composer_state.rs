@@ -2,7 +2,7 @@
 //! sanitized single-line, cleared on edit, submit, route switch, and plugin reload) and plugin
 //! composer attachments (strictly plugin-owned, unified with `features/annotations`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -100,6 +100,7 @@ pub struct GhostTextStore {
     version: u64,
     route_key: String,
     entries: BTreeMap<String, GhostPhase>,
+    has_text_observer: Cell<bool>,
 }
 
 impl GhostTextStore {
@@ -195,7 +196,8 @@ pub fn poll_route(app: &mut App) -> bool {
     false
 }
 
-/// Reaps a plugin's ghost text on stop or hot reload.
+/// Reaps a plugin's ghost text and cached panel query deps on stop or hot reload, then
+/// refreshes the precomputed composer-text observer flag.
 pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
     if app.kernel.slots.untracked(&COMPOSER_GHOST).entries.contains_key(plugin) {
         app.kernel.slots.get_mut(&COMPOSER_GHOST).step(GhostEvent::ReapPlugin {
@@ -203,6 +205,10 @@ pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
             keep_vm,
         });
     }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    plugins.panel_answers.borrow_mut().retain(|k, _| k.plugin() != plugin);
+    plugins.panel_listed.borrow_mut().retain(|k, _| k.plugin() != plugin);
+    refresh_composer_text_observers(app);
 }
 
 /// Active ghost text for `ComposerHost::composer_ghost_text`.
@@ -217,6 +223,73 @@ pub fn active_ghost_text(app: &App) -> Option<(&str, &str)> {
 /// Version stamp for `composer_dock` memoization.
 pub fn ghost_version(app: &App) -> u64 {
     app.kernel.slots.untracked(&COMPOSER_GHOST).version()
+}
+
+/// Whether any live, running plugin observes `Composer.TextChanged` or `Dep::ComposerText`.
+/// Strictly O(1) and untracked: reads a precomputed flag maintained eagerly by
+/// [`refresh_composer_text_observers`] (zero loops or fallback scans on the keystroke path).
+#[inline]
+pub(crate) fn has_composer_text_observers(app: &App) -> bool {
+    app.kernel.slots.try_untracked(&COMPOSER_GHOST).is_some_and(|s| s.has_text_observer.get())
+}
+
+/// Eagerly recomputes `has_text_observer` after plugin lifecycle, signal registration, or
+/// surface/panel/titlebar/pill dependency-cache updates. Requires owning plugins to be currently
+/// running with a matching adopted VM so stale cache entries cannot leave the flag stuck `true`.
+pub(crate) fn refresh_composer_text_observers(app: &App) {
+    let Some(slot) = app.kernel.slots.try_untracked(&COMPOSER_GHOST) else { return };
+    slot.has_text_observer.set(compute_composer_text_observers(rune::Tracked::untracked(&app.plugins).as_ref()));
+}
+
+fn compute_composer_text_observers(plugins: &crate::plugin_host::PluginHost) -> bool {
+    use crate::plugin_host::cx::Dep;
+    use crate::plugin_host::plugin::Half;
+    if plugins.list.is_empty() {
+        return false;
+    }
+    let is_live = |p: &crate::plugin_host::Plugin| {
+        p.half.adopted_vm.get().is_some() && p.adopted_script().is_some()
+    };
+    let live_plugin = |id: &str| {
+        plugins.running().any(|(_, p)| is_live(p) && p.half.id.as_ref() == id)
+    };
+    plugins.running().any(|(_, p)| {
+        is_live(p)
+            && ((p.half.signal_mask.get() & Half::SIG_COMPOSER_TEXT) != 0
+                || p.half.reads.borrow().values().any(|d| d.contains(&Dep::ComposerText)))
+    }) || plugins.panel_answers.borrow().iter().any(|(k, (_, _, d))| {
+        d.contains(&Dep::ComposerText) && live_plugin(k.plugin())
+    }) || plugins.panel_listed.borrow().iter().any(|(k, l)| {
+        l.reads.contains(&Dep::ComposerText) && live_plugin(k.plugin())
+    }) || plugins.pill_answers.borrow().iter().any(|((k, _), e)| {
+        e.deps.contains(&Dep::ComposerText)
+            && e.vm.is_some()
+            && plugins.running().any(|(_, p)| {
+                is_live(p)
+                    && p.half.adopted_vm.get() == e.vm
+                    && p.half.contribs.borrow().composer_pills.iter().any(|cp| cp.key == *k)
+            })
+    }) || plugins.titlebar_answers.borrow().iter().any(|(k, e)| {
+        e.deps.contains(&Dep::ComposerText)
+            && e.vm.is_some()
+            && plugins.running().any(|(_, p)| {
+                is_live(p)
+                    && p.half.adopted_vm.get() == e.vm
+                    && p.half.contribs.borrow().titlebar_items.iter().any(|ti| ti.key == *k)
+            })
+    }) || plugins.command_answers.borrow().iter().any(|(k, a)| {
+        a.reads().contains(&Dep::ComposerText)
+            && a.vm().is_some()
+            && k.strip_prefix("command:")
+                .and_then(|r| r.rsplit_once(':'))
+                .is_some_and(|(cmd_key, _)| {
+                    plugins.running().any(|(_, p)| {
+                        is_live(p)
+                            && p.half.adopted_vm.get() == a.vm()
+                            && p.half.contribs.borrow().commands.iter().any(|c| c.key == cmd_key)
+                    })
+                })
+    })
 }
 
 /// Maps plugin attachment string ids to `(owner_plugin, Pending.key)` and tracks same-turn

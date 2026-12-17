@@ -17,7 +17,7 @@ use crate::plugin_host::{Half, Overlay, Plugin, SurfaceScope, commands, cx, dorm
 /// Hashes every listed plugin's adopted VM and `$items` keys into `plugins.$vms`; when that moves,
 /// drops `$answers` entries whose VM or key went away. Evaluates to whether any plugin has `$items`.
 macro_rules! sync_answer_vms {
-    ($plugins:expr, $items:ident, $vms:ident, $answers:ident, $key:pat, $k:ident) => {{
+    ($app:expr, $plugins:expr, $items:ident, $vms:ident, $answers:ident, $key:pat, $k:ident) => {{
         let plugins = $plugins;
         let (mut vm_h, mut has_any) = (std::hash::DefaultHasher::new(), false);
         for (_, pl) in plugins.listed() {
@@ -38,6 +38,7 @@ macro_rules! sync_answer_vms {
                 })
             });
             crate::plugin_host::services::timeline::invalidate_reader_cache();
+            crate::plugin_host::services::composer_state::refresh_composer_text_observers($app);
         }
         has_any
     }};
@@ -94,7 +95,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
         out.push(titlebar_pill::view(app, p, vertical, pill, Some(crate::updater::web_update_pill_pressed)));
     }
     let plugins = rune::Tracked::untracked(&app.plugins);
-    if !sync_answer_vms!(plugins, titlebar_items, titlebar_vms, titlebar_answers, k, k) {
+    if !sync_answer_vms!(app, plugins, titlebar_items, titlebar_vms, titlebar_answers, k, k) {
         return out;
     }
     let open_pill = titlebar_pill::overlay_owner(plugins);
@@ -143,7 +144,9 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                     } else {
                         cache.push((key, entry));
                     }
+                    drop(cache);
                     crate::plugin_host::services::timeline::invalidate_reader_cache();
+                    crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
                     (value, reads_popover)
                 }
             };
@@ -233,6 +236,8 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
         }
         cache.push(((key, session.to_owned()), entry));
     }
+    drop(cache);
+    crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
     value.map(|v| (ver, v))
 }
 
@@ -241,7 +246,7 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
 /// a popover above, one without runs `run`. Unchanged frames enter zero JS VMs.
 pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
     let plugins = rune::Tracked::untracked(&app.plugins);
-    if !sync_answer_vms!(plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
+    if !sync_answer_vms!(app, plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
         return Vec::new();
     }
     let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
