@@ -569,6 +569,24 @@ const videos: ReadonlyArray<Case<VideoModel>> = [
     url: "https://api.x.ai/v1/videos/generations",
     auth: ["authorization", "Bearer xai-key"],
   },
+  {
+    name: "meta",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "meta-key" })
+    },
+    url: "https://api.meta.ai/v1/videos",
+    auth: ["authorization", "Bearer meta-key"],
+  },
+  {
+    name: "meta (opencode)",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "zen-key", baseURL: "https://opencode.ai/inference/meta/v1" })
+    },
+    url: "https://opencode.ai/inference/meta/v1/videos",
+    auth: ["authorization", "Bearer zen-key"],
+  },
 ]
 
 describe("video entrypoints", () => {
