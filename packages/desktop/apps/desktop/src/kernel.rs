@@ -727,6 +727,11 @@ fn poll_dock_morph(s: &mut App, tx: &mut rune::Tx) -> bool {
         }
     }
     session_view::dock::permission::sync(s);
+    if let Some(id) = s.popup.tag_str().and_then(|tag| tag.strip_prefix(crate::permission::MENU_TAG))
+        && s.dock_face_str() != Some(id)
+    {
+        crate::popup::dismiss(s, tx);
+    }
     if s.dock_face_changed_since_stream() {
         s.morph(tx);
     }

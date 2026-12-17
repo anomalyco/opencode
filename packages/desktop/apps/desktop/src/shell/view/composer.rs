@@ -156,6 +156,12 @@ impl session_view::dock::DockHost for App {
             crate::settings::QuestionSubmitKey::ModEnter => session_view::dock::question::SubmitKey::ModEnter,
         }
     }
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
+        crate::permission::menu_button(self, id, trigger)
+    }
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String {
+        crate::automations::format::pending_trigger_label(trigger)
+    }
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         self.reply_permission(id, decision);
     }
