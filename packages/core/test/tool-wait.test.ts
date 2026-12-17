@@ -12,6 +12,7 @@ import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Shell } from "@opencode/core/shell"
+import { ShellCompletion } from "@opencode/core/shell/completion"
 import { ShellResult } from "@opencode/core/shell/result"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
@@ -24,7 +25,7 @@ import { ID } from "@opencode/schema/shell"
 import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { DateTime, Deferred, Effect, Fiber, Layer, Scope } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Scope, Stream } from "effect"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { waitUntil } from "./lib/eventually"
@@ -366,9 +367,15 @@ describe("WaitTool", () => {
   env.it.live("keeps the shell exit after a character-limited preview claimed during wait", () =>
     Effect.gen(function* () {
       const wait = yield* registerWait
+      const bus = yield* Bus.Service
       const sessions = yield* Session.Service
       const jobs = yield* Job.Service
       const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+      const completed = yield* bus.subscribe(ShellCompletion.Ended).pipe(
+        Stream.filter((event) => event.data.sessionID === session.id),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      )
       const started = yield* Deferred.make<void>()
       const finish = yield* Deferred.make<void>()
       const output = "x".repeat(8_100) + "\n\nExit code: 0"
@@ -399,7 +406,7 @@ describe("WaitTool", () => {
         ),
       )
       const notifying = yield* Effect.forkChild(
-        ShellTool.reattach({ shell, jobs, sessions, sessionID: session.id, info }),
+        ShellTool.reattach({ shell, jobs, sessions, bus, sessionID: session.id, info }),
       )
       yield* Deferred.await(started)
       const result = yield* wait!
@@ -413,6 +420,14 @@ describe("WaitTool", () => {
         `[output truncated to preview; full output saved to ${saved.path}]\n\nExit code: 7`,
       )
       expect(yield* sessions.inbox(session.id)).toHaveLength(0)
+      expect((yield* Fiber.join(completed)).valueOrUndefined?.data).toMatchObject({
+        sessionID: session.id,
+        shellID: info.id,
+        jobID: info.id,
+        command: "build",
+        state: "completed",
+        output: { exitCode: 7, output },
+      })
     }),
   )
 
@@ -727,6 +742,7 @@ describe("ShellTool.notify persistent shells", () => {
   const reattachShell = (sessionID: Session.ID, marked = false) =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
       const real = yield* Session.Service
       const recorded: Array<Parameters<Session.Interface["synthetic"]>[0]> = []
       const sessions = {
@@ -757,7 +773,7 @@ describe("ShellTool.notify persistent shells", () => {
           }),
         ),
       )
-      yield* ShellTool.reattach({ shell, jobs, sessions, sessionID, info })
+      yield* ShellTool.reattach({ shell, jobs, sessions, bus, sessionID, info })
       return recorded
     })
 

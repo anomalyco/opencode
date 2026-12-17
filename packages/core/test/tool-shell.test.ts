@@ -57,6 +57,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
+import { ShellCompletion } from "@opencode/core/shell/completion"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { ShellResult } from "@opencode/core/shell/result"
 import { ID } from "@opencode/schema/shell"
@@ -2481,6 +2482,37 @@ describe("ShellTool", () => {
             Effect.retry({ times: 20 }),
             Effect.flatMap((error) => (error instanceof Shell.NotFoundError ? Effect.void : Effect.fail(error))),
           )
+        }),
+      )
+    }),
+  )
+
+  it.live("publishes a background command's completion for watchers", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const ended: unknown[] = []
+          yield* bus.subscribe(ShellCompletion.Ended).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID),
+            Stream.runForEach((event) => Effect.sync(() => void ended.push(event.data))),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: helloCommand, background: true }, "call-background-completion"),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          yield* waitUntil(Effect.sync(() => ended.length === 1))
+          expect(ended[0]).toEqual({
+            sessionID,
+            shellID: id,
+            jobID: id,
+            command: helloCommand,
+            state: "completed",
+            output: { exitCode: 0, output: "hello" },
+          })
         }),
       )
     }),

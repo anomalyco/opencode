@@ -9,8 +9,10 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
+import { Bus } from "../../bus.js"
 import { ConsoleAccess } from "../../console-access.js"
 import { WebSocketConstructor } from "../../effect/websocket-constructor.js"
+import { ShellCompletion } from "../../shell/completion.js"
 
 /** The `GET /api/v2/config` response header Console sends while the workspace has event watches. */
 export const header = "x-opencode-event-watches"
@@ -103,17 +105,6 @@ const Poll = Schema.Struct({ cursor: Schema.String, events: Schema.Array(WatchEv
 const Problem = Schema.Struct({ message: Schema.optional(Schema.String), limit: Schema.optional(Schema.Number) })
 const ShellInput = Schema.Struct({ command: Schema.String })
 const ShellOutput = Schema.Struct({ exitCode: Schema.NullOr(Schema.Number), output: Schema.String })
-const ShellNotice = Schema.Struct({
-  source: Schema.Literal("shell"),
-  state: Schema.Literal("completed"),
-  exit: Schema.Literal(0),
-  timeout: Schema.optional(Schema.Boolean),
-  killed: Schema.optional(Schema.Boolean),
-  signal: Schema.optional(Schema.String),
-  shellID: Schema.String,
-  jobID: Schema.String,
-})
-const decodeCompletedShellNotice = Schema.decodeUnknownOption(ShellNotice)
 
 interface Member {
   console: Console
@@ -135,6 +126,7 @@ const hubs = new Map<string, Hub>()
  */
 export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.HttpClient) {
   const scope = yield* Scope.Scope
+  const bus = yield* Bus.Service
   let current: { readonly member: Member; readonly lease: Scope.Closeable } | undefined
   const streakKey = (sessionID: string) => `watch-streak:${sessionID}`
   const deletedKey = (sessionID: string) => `watch-deleted:${sessionID}`
@@ -236,11 +228,9 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
     const lease = yield* Scope.Scope
     yield* join(member)
     yield* ctx.session.hook("prompt", (event) => ctx.storage.remove(streakKey(event.sessionID)))
-    const watchShell = (sessionID: Session.ID, command: string, shell: typeof ShellOutput.Type) => {
-      const target = shellTarget(command, shell)
-      if (target === undefined) return Effect.void
+    const watchTarget = (sessionID: Session.ID, target: NonNullable<ReturnType<typeof shellTarget>>) =>
       // Off the tool call's path: the result never waits on Console, and a failure only skips the watch.
-      return (
+      (
         typeof target === "object" && target._tag === "ArtifactComments"
           ? rootSession(ctx, sessionID)
           : Effect.succeed(sessionID)
@@ -264,6 +254,10 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         Effect.forkIn(lease, { startImmediately: true }),
         Effect.asVoid,
       )
+    const watchShell = (sessionID: Session.ID, command: string, shell: typeof ShellOutput.Type) => {
+      const target = shellTarget(command, shell)
+      if (target === undefined) return Effect.void
+      return watchTarget(sessionID, target)
     }
     yield* ctx.tool.hook("execute.after", (event) => {
       if (event.tool !== "shell" || event.status !== "completed") return Effect.void
@@ -276,25 +270,32 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
       if (shell === undefined) return Effect.void
       return watchShell(event.sessionID, shell.input.command, shell.output)
     })
-    // A command that moved to the background settles its tool call with a running result; its actual output arrives
-    // later in the completion notice enqueued for the session. Watch that completed work from the notice so immediate
-    // results and background completions never both create a watch.
-    yield* ctx.event.subscribe({ types: ["session.inbox.enqueued"] }).pipe(
+    // A background command settles its tool call with a running result; its actual output comes later through the
+    // shell job's completion, whether the session reads it from the notice or inline from `wait`.
+    yield* bus.subscribe(ShellCompletion.Ended).pipe(
       Stream.runForEach((event) => {
-        const item = event.data.item
-        if (item.type !== "synthetic") return Effect.void
-        const notice = Option.getOrUndefined(decodeCompletedShellNotice(item.payload.metadata))
+        const data = event.data
+        const output = data.state === "completed" ? data.output : undefined
         if (
-          notice === undefined ||
-          item.payload.description === undefined ||
-          notice.timeout === true ||
-          notice.killed === true ||
-          notice.signal !== undefined
+          output === undefined ||
+          output.exitCode !== 0 ||
+          output.timeout === true ||
+          output.killed === true ||
+          output.signal !== undefined
         )
           return Effect.void
-        const output = backgroundOutput(item.payload.text, item.payload.description, notice)
-        if (output === undefined) return Effect.void
-        return watchShell(event.data.sessionID, item.payload.description, { exitCode: 0, output })
+        const target = shellTarget(data.command, output)
+        if (target === undefined) return Effect.void
+        // The bus reaches every Location; only the session's own Location creates its watch.
+        return ctx.session.get({ sessionID: data.sessionID }).pipe(
+          Effect.map(
+            (session) =>
+              session.location.directory === ctx.location.directory &&
+              session.location.workspaceID === ctx.location.workspaceID,
+          ),
+          Effect.catchIf(Predicate.isTagged("Session.NotFoundError"), () => Effect.succeed(false)),
+          Effect.flatMap((owned) => (owned ? watchTarget(data.sessionID, target) : Effect.void)),
+        )
       }),
       Effect.forkIn(lease, { startImmediately: true }),
     )
@@ -828,18 +829,6 @@ export function shellTarget(command: string, shell: typeof ShellOutput.Type) {
   const branch = branches[0]?.[1]
   if (remotes.length !== 1 || branches.length !== 1 || !repo || !branch) return undefined
   return { _tag: "GitHubBranch", repo: repo.toLowerCase(), branch }
-}
-
-/** The output inside a shell completion notice's wrapper, or undefined when the notice is not shaped as expected. */
-function backgroundOutput(
-  text: string,
-  command: string,
-  notice: { readonly jobID: string; readonly state: "completed" },
-) {
-  const open = `<background-result kind="shell" id="${notice.jobID}" state="${notice.state}" command="${command}">\n`
-  const close = "\n</background-result>"
-  if (!text.startsWith(open) || !text.endsWith(close)) return undefined
-  return text.slice(open.length, text.length - close.length)
 }
 
 /** What a watch follows, for the agent: a Slack or GitHub key as it reads, another server's event type by name. */

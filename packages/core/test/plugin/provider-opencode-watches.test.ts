@@ -2,21 +2,24 @@ import { describe, expect } from "bun:test"
 import type { Plugin as PluginContext } from "@opencode/plugin/effect"
 import { DateTime, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
+import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/core/credential"
 import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
+import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
 import { OpencodeWatches } from "@opencode/core/plugin/provider/opencode-watches"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SyntheticConflictError } from "@opencode/core/session/error"
-import { ShellResult } from "@opencode/core/shell/result"
+import { ShellCompletion } from "@opencode/core/shell/completion"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
 import { Agent } from "@opencode/core/agent"
-import { advance } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { eventually, waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
 import { noToolCalls } from "../lib/tool"
@@ -1157,10 +1160,11 @@ describe("OpencodePlugin event watches", () => {
     ),
   )
 
-  it.effect("watches a background shell command's work from its completion notice, not the running result", () =>
+  it.effect("watches a background shell command's work when its job settles, not from the running result", () =>
     withConsole({}, (console) =>
       Effect.gen(function* () {
         const hooks = yield* PluginHooks.Service
+        const bus = yield* Bus.Service
         const { host } = yield* start(console)
         const session = yield* host.session.create({})
         const created = () =>
@@ -1173,28 +1177,22 @@ describe("OpencodePlugin event watches", () => {
           readonly timeout?: boolean
           readonly signal?: string
         }) =>
-          host.session.synthetic({
+          bus.publish(ShellCompletion.Ended, {
             sessionID: session.id,
-            description: input.command,
-            ...ShellResult.notification({
-              jobID: "sh_job",
-              shellID: "sh_job",
-              command: input.command,
-              state: input.state ?? "completed",
-              text: input.text,
-              ...(input.state === undefined || input.state === "completed"
-                ? {
-                    output: {
-                      output: input.text,
-                      truncated: false,
-                      ...(input.exit === undefined ? {} : { exit: input.exit }),
-                      ...(input.timeout === true ? { timeout: true } : {}),
-                      ...(input.signal === undefined ? {} : { signal: input.signal }),
-                    },
-                  }
-                : {}),
-            }),
-            resume: false,
+            shellID: "sh_job",
+            jobID: "sh_job",
+            command: input.command,
+            state: input.state ?? "completed",
+            ...(input.state === undefined || input.state === "completed"
+              ? {
+                  output: {
+                    exitCode: input.exit ?? null,
+                    output: input.text,
+                    ...(input.timeout === true ? { timeout: true } : {}),
+                    ...(input.signal === undefined ? {} : { signal: input.signal }),
+                  },
+                }
+              : {}),
           })
 
         yield* hooks.trigger("tool", "execute.after", {
@@ -1251,6 +1249,46 @@ describe("OpencodePlugin event watches", () => {
         expect(created().map((request) => request.body)).toEqual([
           { sessionID: session.id, target: "https://github.com/Acme/App/pull/42" },
           { sessionID: session.id, target: { _tag: "GitHubBranch", repo: "acme/app", branch: "feature" } },
+        ])
+      }),
+    ),
+  )
+
+  it.effect("ignores background shell completions for sessions in another Location", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const sessions = yield* Session.Service
+        const { host } = yield* start(console)
+        const created = () =>
+          console.state.requests.filter((request) => request.method === "POST" && request.path === "/api/event-watches")
+        const other = yield* sessions.create({
+          title: "other location",
+          location: Location.Ref.make({ directory: AbsolutePath.make("/elsewhere") }),
+        })
+        yield* bus.publish(ShellCompletion.Ended, {
+          sessionID: other.id,
+          shellID: "sh_other",
+          jobID: "sh_other",
+          command: "gh pr create --fill",
+          state: "completed",
+          output: { exitCode: 0, output: "https://github.com/Acme/App/pull/41\n" },
+        })
+        yield* drain
+        expect(created()).toEqual([])
+
+        const session = yield* host.session.create({})
+        yield* bus.publish(ShellCompletion.Ended, {
+          sessionID: session.id,
+          shellID: "sh_own",
+          jobID: "sh_own",
+          command: "gh pr create --fill",
+          state: "completed",
+          output: { exitCode: 0, output: "https://github.com/Acme/App/pull/42\n" },
+        })
+        yield* waitUntil(Effect.sync(() => created().length === 1))
+        expect(created().map((request) => request.body)).toEqual([
+          { sessionID: session.id, target: "https://github.com/Acme/App/pull/42" },
         ])
       }),
     ),
