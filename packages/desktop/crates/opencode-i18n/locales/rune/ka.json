@@ -258,6 +258,7 @@
   "rune.updater.applyFailed": "განახლება {{version}}-ის დაყენება ვერ მოხერხდა ({{why}}).",
   "rune.updater.checkFailed": "განახლებების შემოწმება ვერ მოხერხდა. სცადეთ მოგვიანებით.",
   "rune.web.loading": "იტვირთება…",
+  "rune.web.needsWasm": "განაახლეთ ბრაუზერი OpenCode-ის გამოსაყენებლად: Chrome ან Edge 114, Firefox 112, Safari 17.4 ან უფრო ახალი. iPhone და iPad მოწყობილობებზე ყველა ბრაუზერს სჭირდება iOS 17.4.",
   "rune.web.signOut": "გასვლა",
   "session.markRead": "წაკითხულად მონიშვნა",
   "session.markUnread": "წაუკითხავად მონიშვნა",

@@ -258,6 +258,7 @@
   "rune.updater.applyFailed": "Не можеше да се инсталира ажурирањето {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Не можеше да се проверат ажурирања. Обидете се повторно подоцна.",
   "rune.web.loading": "Се вчитува…",
+  "rune.web.needsWasm": "Ажурирајте го прелистувачот за да користите OpenCode: Chrome или Edge 114, Firefox 112, Safari 17.4 или понов. На iPhone и iPad секој прелистувач бара iOS 17.4.",
   "rune.web.signOut": "Одјави се",
   "session.markRead": "Означи како прочитано",
   "session.markUnread": "Означи како непрочитано",
