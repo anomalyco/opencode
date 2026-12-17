@@ -59,10 +59,10 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
 }
 
 #[inline(never)]
-pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
+pub(super) fn timeline_stack_base(fade_floor: f32, native_assistive: bool) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
-    col()
+    let base = col()
         .key("timeline")
         .w_full()
         .center()
@@ -78,12 +78,23 @@ pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
             .max(fade_floor))
         // One selection across the whole timeline, as a page's: a drag runs from a prompt
         // through tools and replies, Cmd+A takes every message, and Shift+Arrow / Home / End
-        // extend it (Rune's `selection_extend_key`, as a browser's page). No caret browsing: a
-        // click in a reply drew a text caret there, as if the reply could be typed into, while
-        // typing went to the composer.
+        // extend it (Rune's `selection_extend_key`, as a browser's page). Caret browsing stays off
+        // without a native assistive client so a click in a reply does not draw a text caret while
+        // typing goes to the composer.
         .selection_group(true)
-        .tab_index(-1)
-        .no_focus_ring()
+        .no_focus_ring();
+    if native_assistive {
+        // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
+        // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
+        // and `landmark_entry()` lets F6 / Shift+F6 land here from the labelled `region` shell.
+        base.caret_browsing(true)
+            .role("document")
+            .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
+            .landmark_entry()
+            .tab_index(0)
+    } else {
+        base.tab_index(-1)
+    }
 }
 
 #[inline(never)]
