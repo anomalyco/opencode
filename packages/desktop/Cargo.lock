@@ -1856,12 +1856,12 @@ name = "opencode-kit"
 version = "0.0.1"
 dependencies = [
  "base64",
- "flate2",
  "getrandom 0.4.3",
  "js-sys",
  "net-trust",
  "polling",
  "rune-core",
+ "rune-deflate",
  "rune-text",
  "rustc-hash",
  "serde",
@@ -2466,17 +2466,6 @@ dependencies = [
  "unicode-normalization",
  "url",
  "web-time",
-]
-
-[[package]]
-name = "pulldown-cmark"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "278e9268c93b9e498a2da46c34d90ba93a3255eb99009646398f34bc73ab36eb"
-dependencies = [
- "bitflags",
- "memchr",
- "unicase",
 ]
 
 [[package]]
@@ -3522,10 +3511,10 @@ dependencies = [
  "opencode-runtime",
  "opencode-search",
  "opencode-ui",
- "pulldown-cmark",
  "rune",
  "rune-kit-core",
  "rune-knobs",
+ "rune-markdown",
  "rune-parts",
  "rune-theme-opencode",
  "rustc-hash",
@@ -3896,12 +3885,6 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "unicase"
-version = "2.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-id-start"

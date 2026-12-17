@@ -62,10 +62,7 @@ pub(super) fn compress_smaller(body: &[u8]) -> Option<(u8, Vec<u8>)> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        use std::io::Write as _;
-        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        enc.write_all(body).ok()?;
-        let c = enc.finish().ok()?;
+        let c = rune_deflate::compress_raw(body, 1);
         (c.len() < body.len()).then_some((CODEC_DEFLATE, c))
     }
 }
@@ -76,14 +73,14 @@ fn try_compress(body: &[u8]) -> Option<(u8, Vec<u8>)> {
 }
 
 fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
-    use std::io::Read as _;
     if src.is_empty() { return None; }
     let cap = src.len().saturating_mul(4).min(max_bytes).min(64 * 1024);
     let mut out = Vec::with_capacity(cap);
-    let limit = (max_bytes as u64).saturating_add(1);
     #[cfg(not(target_arch = "wasm32"))]
     {
+        use std::io::Read as _;
         if codec != CODEC_ZSTD { return None; }
+        let limit = (max_bytes as u64).saturating_add(1);
         let mut dec = zstd::stream::read::Decoder::with_buffer(src).ok()?.single_frame();
         dec.window_log_max(ZSTD_WINDOW_LOG_MAX).ok()?;
         dec.by_ref().take(limit).read_to_end(&mut out).ok()?;
@@ -92,9 +89,8 @@ fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     #[cfg(target_arch = "wasm32")]
     {
         if codec != CODEC_DEFLATE { return None; }
-        let mut dec = flate2::bufread::DeflateDecoder::new(src);
-        dec.by_ref().take(limit).read_to_end(&mut out).ok()?;
-        (out.len() <= max_bytes && dec.into_inner().is_empty()).then_some(out)
+        let consumed = rune_deflate::decompress_raw_into(src, &mut out, max_bytes).ok()?;
+        (consumed == src.len()).then_some(out)
     }
 }
 
