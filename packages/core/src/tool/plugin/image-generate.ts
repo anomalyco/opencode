@@ -258,7 +258,7 @@ export const Plugin = {
         })
         yield* jobs.completeBackground(input.notificationID)
       },
-      Effect.forkIn(scope, { startImmediately: true }),
+      (notify, input) => jobs.withOwnership(input.id, notify).pipe(Effect.forkIn(scope, { startImmediately: true })),
     )
 
     // On by default. `experimental.image_generate: false` is still honored for configs from when the tool was opt-in;

@@ -162,7 +162,7 @@ const deliver = (input: {
   const active = deliveries.get(input.sessionID) ?? new Set<Deferred.Deferred<void>>()
   active.add(done)
   deliveries.set(input.sessionID, active)
-  return Effect.gen(function* () {
+  const delivery = Effect.gen(function* () {
     const { info } = yield* input.jobs.wait({ id: input.id })
     // Session removal or worker teardown cancels the job and removes its outbox row. A quiet cancel maps its info to
     // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
@@ -183,7 +183,8 @@ const deliver = (input: {
       })
       .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
     yield* input.jobs.completeBackground(input.notificationID)
-  }).pipe(
+  })
+  return input.jobs.withOwnership(input.id, delivery).pipe(
     Effect.interruptible,
     Effect.ensuring(
       Effect.sync(() => {

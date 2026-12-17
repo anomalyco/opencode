@@ -4,6 +4,7 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
 
 /** Serializes execution for each key while allowing different keys to run concurrently. */
+type ExecutionScope<E> = (work: Effect.Effect<void, E>) => Effect.Effect<void, E>
 export interface Coordinator<Key, E, Reason = never> {
   /** Snapshots keys with an execution owned by this coordinator. */
   readonly active: Effect.Effect<ReadonlySet<Key>>
@@ -17,7 +18,10 @@ export interface Coordinator<Key, E, Reason = never> {
    * Starts an execution while idle, or joins the active execution and returns its exit.
    * `continued` starts it inside an interrupted turn instead of at fresh work.
    */
-  readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
+  readonly run: (
+    key: Key,
+    options?: { readonly continued?: boolean; readonly scope?: ExecutionScope<E> },
+  ) => Effect.Effect<void, E>
   /** Rings the doorbell, then pokes the key. */
   readonly wake: (key: Key) => Effect.Effect<void>
   /**
@@ -89,6 +93,8 @@ type Execution<E, Reason> = {
  */
 export const make = <Key, E, Reason = never>(options: {
   readonly drain: (key: Key, force: boolean, continued: boolean) => Effect.Effect<void, E>
+  /** Wraps one busy period, from the started hook through the settled hook. */
+  readonly scope?: (key: Key, force: boolean) => ExecutionScope<E>
   /**
    * Runs once when a process-local busy period begins, before its first drain. An unforced start
    * must take the doorbell: return `true`, or `"silenced"` when it no longer rings. Once `live`
@@ -166,7 +172,7 @@ export const make = <Key, E, Reason = never>(options: {
         }),
       )
 
-    const start = (key: Key, force: boolean, continued = false) => {
+    const start = (key: Key, force: boolean, continued = false, wrap = options.scope?.(key, force)) => {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
         stopping: false,
@@ -184,32 +190,31 @@ export const make = <Key, E, Reason = never>(options: {
       // Drains start one tick after wake; callers observe progress through events or run.
       // An interrupt that lands before the first drain still waits for the started hook, so the
       // settled hook always sees the busy period it terminates.
-      execution.owner = fork(
-        Effect.uninterruptibleMask((restore) =>
-          Effect.yieldNow.pipe(
-            Effect.andThen(
-              begin(key, execution, force, continued).pipe(
-                Effect.flatMap((started) => {
-                  // Silenced by an interrupt: let it land so waiters see the interrupt exit. Otherwise a
-                  // stop silenced the doorbell, so joiners re-enter run after this execution settles.
-                  if (!started) {
-                    if (!execution.stopping) execution.silenced = true
-                    return execution.stopping ? restore(Effect.void) : Effect.void
-                  }
-                  return restore(loop(key, execution, force, continued)).pipe(
-                    Effect.onExit((exit) =>
-                      Effect.sync(() => {
-                        execution.owner = undefined
-                      }).pipe(
-                        Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void),
-                      ),
-                    ),
-                  )
-                }),
-              ),
+      const work = Effect.uninterruptibleMask((restore) =>
+        Effect.yieldNow.pipe(
+          Effect.andThen(
+            begin(key, execution, force, continued).pipe(
+              Effect.flatMap((started) => {
+                // Silenced by an interrupt: let it land so waiters see the interrupt exit. Otherwise a
+                // stop silenced the doorbell, so joiners re-enter run after this execution settles.
+                if (!started) {
+                  if (!execution.stopping) execution.silenced = true
+                  return execution.stopping ? restore(Effect.void) : Effect.void
+                }
+                return restore(loop(key, execution, force, continued)).pipe(
+                  Effect.onExit((exit) =>
+                    Effect.sync(() => {
+                      execution.owner = undefined
+                    }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
+                  ),
+                )
+              }),
             ),
           ),
-        ).pipe(
+        ),
+      )
+      execution.owner = fork(
+        (wrap ? wrap(work) : work).pipe(
           Effect.onExit((exit) => settle(key, execution, exit)),
           Effect.exit,
           Effect.asVoid,
@@ -276,7 +281,10 @@ export const make = <Key, E, Reason = never>(options: {
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
 
-    const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
+    const run = (
+      key: Key,
+      runOptions?: { readonly continued?: boolean; readonly scope?: ExecutionScope<E> },
+    ): Effect.Effect<void, E> =>
       Effect.suspend(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
@@ -289,7 +297,7 @@ export const make = <Key, E, Reason = never>(options: {
             Effect.flatMap(() => (execution.silenced ? run(key, runOptions) : Effect.void)),
           )
         }
-        return Deferred.await(start(key, true, runOptions?.continued).done)
+        return Deferred.await(start(key, true, runOptions?.continued, runOptions?.scope).done)
       })
 
     const poke = (key: Key) =>
