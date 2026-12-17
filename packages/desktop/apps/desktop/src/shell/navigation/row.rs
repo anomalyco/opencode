@@ -82,9 +82,9 @@ pub(super) fn has_compact_subtitle(
 
 /// Dual-layer zero-rebuild hover swap (`sidebar.rs` `action_row` / `sections/row.rs` pattern):
 /// `rest` stays in flow at full width to drive row height; `hovered` overlays inset by
-/// `end_clear` so truncation shifts left of the action bar without rebuilds or layout shifts.
-fn hover_swap(key: &'static str, rest_el: El, hovered_el: El, end_clear: f32) -> El {
-    let hovered = row().key("hovered").pin(Some(0.0), Some(0.0), Some(end_clear), Some(0.0)).center_y().a11y_hidden().group_opacity(0.0, 1.0).child(hovered_el);
+/// `end_inset` so truncation shifts left of the action bar without rebuilds or layout shifts.
+fn hover_swap(key: &'static str, rest_el: El, hovered_el: El, end_inset: f32) -> El {
+    let hovered = row().key("hovered").pin(Some(0.0), Some(0.0), Some(end_inset), Some(0.0)).center_y().a11y_hidden().group_opacity(0.0, 1.0).child(hovered_el);
     el().key(key).grow(1.0).shrink().min_w(0.0).child(row().key("rest").w_full().center_y().group_opacity(1.0, 0.0).child(rest_el)).child(hovered)
 }
 
@@ -172,6 +172,10 @@ pub(super) fn render_section_rows(
 }
 
 const TOGGLE_SIZE: f32 = 20.0;
+/// A trailing draft or muted mark's slot on a row's first line.
+const MARK_SLOT: f32 = 16.0;
+/// `muted_mark`'s bell, which compact rows place without a slot.
+const MUTED_MARK: f32 = 14.0;
 
 fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView, first_line: bool) -> El {
     let key = sr.session.key.clone();
@@ -400,6 +404,7 @@ fn render_session_row(
                 el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(32.0).child(bar)
             } else { bar });
         let highlighted = sr.selected || multi_selected;
+        let mut always_clear = end_clear;
         let make_title = |hovered: bool| {
             let label = text(title.clone())
                 .font(if sr.selected { UI_MED } else { UI })
@@ -426,6 +431,16 @@ fn render_session_row(
 
             let hint_before_title = hint.filter(|_| !ctx.named_project || !lines.iter().any(|line| line.contains(&RowItem::ProjectName)));
             let cell_gap = if enabled { 8.0 } else { 6.0 };
+            // While the actions show, the draft and muted marks at the end of the first line keep
+            // their place and slide under the action buttons instead of pushing left of them.
+            let hover_status = !enabled && !in_slot && !matches!(sr.status, Status::Idle | Status::Working) && status_mark(p, sr.status).is_some();
+            let hover_muted = muted && !hover_status && sr.status != Status::Working && (!enabled || sr.status == Status::Idle);
+            let occluded_w = if hover_status || (!enabled && lines.len() > 1) {
+                0.0
+            } else {
+                (usize::from(has_draft) + usize::from(hover_muted)) as f32 * (MARK_SLOT + cell_gap)
+            };
+            let actions_inset = (end_clear - occluded_w).max(0.0);
             let build_stack = |include_spinner: bool| {
                 let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(if enabled { 6.0 } else { 1.0 });
                 for (line_idx, line) in lines.iter().enumerate() {
@@ -455,24 +470,27 @@ fn render_session_row(
                             if enabled && include_spinner && let Some(label) = items::location(sr).filter(|_| sr.surfaced || !info.archived) {
                                 cells.push(text(label).font(opencode_ui::style::UI_SMALL).color(p.faint).truncate());
                             }
+                            let occlude = !include_spinner && occluded_w > 0.0;
                             if has_draft {
-                                cells.push(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p)));
+                                let cell = el().key("nav-row-draft").size(MARK_SLOT, MARK_SLOT).center();
+                                cells.push(if occlude { cell } else { cell.child(crate::view::sidebar::pins::draft_mark(p)) });
                             }
                             if !in_slot && sr.status != Status::Idle && (include_spinner || (!enabled && sr.status != Status::Working))
                                 && let Some(m) = status_mark(p, sr.status)
                             {
                                 cells.push(el().key("nav-row-status").size(16.0, 16.0).center().child(m));
                             } else if muted && sr.status != Status::Working && (!enabled || sr.status == Status::Idle) {
-                                cells.push(el().key("nav-row-muted").size(16.0, 16.0).center().child(crate::view::sidebar::pins::muted_mark(p)));
+                                let cell = el().key("nav-row-muted").size(MARK_SLOT, MARK_SLOT).center();
+                                cells.push(if occlude { cell } else { cell.child(crate::view::sidebar::pins::muted_mark(p)) });
                             }
                         }
                         let lane = row().w_full().gap(cell_gap).center_y().children(cells);
                         if enabled { lane.h(16.0).clip_x() } else { lane }
                     };
                     let lane = if enabled && line_idx == 0 && hover_actions {
-                        row().w_full().h(16.0).child(hover_swap("first-line", build_line(true), build_line(false), end_clear))
+                        row().w_full().h(16.0).child(hover_swap("first-line", build_line(true), build_line(false), actions_inset))
                     } else if enabled && line_idx == 0 && always_show_actions {
-                        row().w_full().h(16.0).pr(end_clear).child(build_line(false))
+                        row().w_full().h(16.0).pr(actions_inset).child(build_line(false))
                     } else {
                         build_line(include_spinner)
                     };
@@ -486,7 +504,7 @@ fn render_session_row(
                 }
                 stack
             };
-            if !enabled && hover_actions { hover_swap("body", build_stack(true), build_stack(false), end_clear) } else { build_stack(true) }
+            if !enabled && hover_actions { hover_swap("body", build_stack(true), build_stack(false), actions_inset) } else { build_stack(true) }
         } else {
             let with_draft = |extra: Option<El>| match (has_draft, extra) {
                 (true, Some(e)) => Some(row().gap(4.0).center_y().child(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))).child(e)),
@@ -498,13 +516,28 @@ fn render_session_row(
             // inline actions take its place instead of overlapping; the project icon stays put.
             let has_status = sr.status != Status::Idle;
             let show_muted = !has_status && muted;
+            // A one-line row's trailing draft and muted marks keep their place under the action
+            // buttons while they show; the hovered title still ends clear of the buttons.
+            let trailing_w = match (has_draft, show_muted) {
+                (true, true) => MARK_SLOT + 4.0 + MUTED_MARK,
+                (true, false) => MARK_SLOT,
+                (false, true) => MUTED_MARK,
+                (false, false) => 0.0,
+            };
+            let occluded_w = if subtitle.is_none() && trailing_w > 0.0 { trailing_w + 8.0 } else { 0.0 };
+            let actions_inset = (end_clear - occluded_w).max(0.0);
+            if enabled && always_show_actions { always_clear = actions_inset; }
             let leading = (hint.is_some() || !(under_project || sr.depth > 0)).then(|| {
                 if let Some(number) = hint { return crate::icons::shortcut_badge(p, number); }
                 let project = session_project(s, sr);
                 el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name))
             });
             let build_compact = |hovered: bool| -> El {
-                let trailing_mark = with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
+                let trailing_mark = if hovered && occluded_w > 0.0 {
+                    Some(el().key("nav-row-marks").size(trailing_w, MARK_SLOT))
+                } else {
+                    with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)))
+                };
                 let content = match &subtitle {
                     Some(sub) => col()
                         .grow(1.0)
@@ -528,7 +561,7 @@ fn render_session_row(
                 row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(content).children(location).children(status)
             };
             let body = if hover_actions {
-                hover_swap("body", build_compact(false), build_compact(true), end_clear)
+                hover_swap("body", build_compact(false), build_compact(true), actions_inset)
             } else {
                 build_compact(enabled && always_show_actions)
             };
@@ -552,7 +585,7 @@ fn render_session_row(
             .w_full()
             .min_h(h)
             .pl(row_start(nesting, sr.depth))
-            .pr(end_pad + if always_show_actions && !(enabled && detailed) { end_clear } else { 0.0 })
+            .pr(end_pad + if always_show_actions && !(enabled && detailed) { always_clear } else { 0.0 })
             .py(if enabled && detailed { 8.0 } else if detailed || subtitle.is_some() { 6.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
