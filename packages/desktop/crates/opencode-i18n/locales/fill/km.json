@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "កំពុងរង់ចាំភ្នាក់ងាររងទាំងឡាយ",
   "rune.settings.developer.rewind.title": "ត្រឡប់ថយក្រោយ",
   "rune.settings.developer.title": "អ្នកអភិវឌ្ឍន៍",
-  "rune.settings.experimental.row.modelPresetsList.description": "បង្ហាញម៉ូដែលសំណព្វ ម៉ូដែលថ្មីៗ និងម៉ូដែលទាំងអស់ក្នុងបញ្ជីតែមួយ ដោយគ្មានទិដ្ឋភាព សំណព្វ និង ទាំងអស់",
-  "rune.settings.experimental.row.modelPresetsList.title": "ម៉ូដែលសំណព្វក្នុងបញ្ជីតែមួយ",
   "rune.settings.experimental.row.readability.description": "ទទឹងអត្ថបទតូចជាងមុន កូដក្នុងបន្ទាត់ស្រទន់ជាងមុន និងការកែសម្រួលអក្សរ និងចន្លោះតារាង។",
   "rune.settings.experimental.row.readability.title": "បន្ទាត់ពេលវេលាងាយស្រួលអានខ្ពស់",
   "rune.settings.experimental.row.sidebarSections.description": "ជ្រើសរើសផ្ទាំងចំហៀងច្រើនដោយប្រើ ⌘/⇧-click ដំណើរការសកម្មភាពជាក្រុម និងដាក់ជាក្រុមក្រោមក្បាលដែលអាចបង្រួមបាន។",

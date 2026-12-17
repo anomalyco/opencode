@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "সাব-এজেন্টগুলোর জন্য অপেক্ষা করা হচ্ছে",
   "rune.settings.developer.rewind.title": "রিওয়াইন্ড",
   "rune.settings.developer.title": "ডেভেলপার",
-  "rune.settings.experimental.row.modelPresetsList.description": "পছন্দসই, সাম্প্রতিক মডেল এবং প্রতিটি মডেলকে এক তালিকায় দেখান, কোনো পছন্দসই ও সব ভিউ ছাড়াই",
-  "rune.settings.experimental.row.modelPresetsList.title": "এক তালিকায় পছন্দের মডেলসমূহ",
   "rune.settings.experimental.row.readability.description": "সংকীর্ণ লেখার প্রস্থ, শান্ত ইনলাইন কোড এবং পরিমার্জিত টাইপোগ্রাফি ও টেবিল স্পেসিং।",
   "rune.settings.experimental.row.readability.title": "উচ্চ-পাঠযোগ্য টাইমলাইন",
   "rune.settings.experimental.row.sidebarSections.description": "⌘/⇧-ক্লিক দিয়ে একাধিক সাইড ট্যাব নির্বাচন করুন, ব্যাচ অ্যাকশন চালান এবং ছোট সংকোচনযোগ্য হেডারের নিচে সেগুলো গ্রুপ করুন।",

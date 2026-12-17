@@ -1041,8 +1041,6 @@
   "rune.session.status.waitingSubagents": "ސަބްއޭޖެންޓުތަކަށް މަޑުކުރަނީ",
   "rune.settings.developer.rewind.title": "ރިވައިންޑް",
   "rune.settings.developer.title": "ޑިވެލޮޕަރ",
-  "rune.settings.experimental.row.modelPresetsList.description": "ވަކި ފޭވަރިޓްސް އަދި ހުރިހާ ވިއުތަކަކާ ނުލައި, ފޭވަރިޓްސްއާއި ފަހުގެ މޮޑެލްތަކާއި ހުރިހާ މޮޑެލްތަކެއް އެއް ލިސްޓަކުން ދައްކާ",
-  "rune.settings.experimental.row.modelPresetsList.title": "މޮޑެލް ފޭވަރިޓްސް އެއް ލިސްޓެއްގައި",
   "rune.settings.experimental.row.readability.description": "ހަނި ލިޔުމުގެ ފުޅާމިނާއި, ލޮލަށް ފަސޭހަ އިންލައިން ކޯޑާއި, އަދި ހެޔޮވަރުކޮށްފައިވާ ޓައިޕޯގްރަފީއާއި ތާވަލުތަކުގެ ދުރުމިން.",
   "rune.settings.experimental.row.readability.title": "ކިޔަން ފަސޭހަ ޓައިމްލައިން",
   "rune.settings.experimental.row.sidebarSections.description": "⌘/⇧-ކްލިކް ބޭނުންކޮށްގެން އެތައް ސައިޑް ޓެބްތަކެއް ހޮވައި, ބެޗް އެކްޝަންތައް ހިންގައި, އަދި ކުރުކޮށްލެވޭ ސާދާ ހެޑަރތަކެއްގެ ދަށުން އެ ތަކެތި ގްރޫޕްކޮށްލާ.",

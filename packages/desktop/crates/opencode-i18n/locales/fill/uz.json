@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Subagentlar kutilmoqda",
   "rune.settings.developer.rewind.title": "Orqaga qaytarish",
   "rune.settings.developer.title": "Dasturchi",
-  "rune.settings.experimental.row.modelPresetsList.description": "Sevimlilar, yaqinda ishlatilgan modellar va barcha modellarni Sevimlilar va Barchasi koʻrinishlarisiz bitta roʻyxatda koʻrsatish",
-  "rune.settings.experimental.row.modelPresetsList.title": "Sevimli modellar bitta roʻyxatda",
   "rune.settings.experimental.row.readability.description": "Matn satri kengligini toraytirish, satr ichidagi kodni sokinroq qilish hamda tipografika va jadval oraliqlarini moslash.",
   "rune.settings.experimental.row.readability.title": "Oʻqishga qulay vaqt jadvali",
   "rune.settings.experimental.row.sidebarSections.description": "⌘/⇧ bilan bosib bir nechta yon yorliqni tanlang, ommaviy amallarni bajaring va ularni ixcham yigʻiladigan sarlavhalar ostida guruhlang.",

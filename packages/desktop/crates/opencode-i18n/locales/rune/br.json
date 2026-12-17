@@ -523,8 +523,6 @@
   "rune.session.untitled": "Sessão sem título",
   "rune.settings.developer.rewind.title": "Retroceder",
   "rune.settings.developer.title": "Desenvolvedor",
-  "rune.settings.experimental.row.modelPresetsList.description": "Mostra favoritos, modelos recentes e todos os modelos em uma única lista, sem as visualizações Favoritos e Todos",
-  "rune.settings.experimental.row.modelPresetsList.title": "Favoritos de modelos em uma única lista",
   "rune.settings.experimental.row.readability.description": "Texto mais estreito, código embutido mais discreto e tipografia e espaçamento de tabelas ajustados.",
   "rune.settings.experimental.row.readability.title": "Linha do tempo com alta legibilidade",
   "rune.settings.experimental.row.sidebarSections.description": "Selecione várias abas laterais com ⌘/⇧+clique, execute ações em lote e agrupe-as em cabeçalhos recolhíveis minimalistas.",

@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Изчакване на подагенти",
   "rune.settings.developer.rewind.title": "Превъртане назад",
   "rune.settings.developer.title": "За разработчици",
-  "rune.settings.experimental.row.modelPresetsList.description": "Показване на любимите, скорошните и всички модели в един списък, без изгледи „Любими“ и „Всички“",
-  "rune.settings.experimental.row.modelPresetsList.title": "Любими модели в един списък",
   "rune.settings.experimental.row.readability.description": "По-тясна колона на текста, по-ненатрапчив вграден код и прецизирана типография и отстояния в таблиците.",
   "rune.settings.experimental.row.readability.title": "Хронология с висока четливост",
   "rune.settings.experimental.row.sidebarSections.description": "Избирайте множество странични раздели чрез щракване с ⌘/⇧, изпълнявайте пакетни действия и ги групирайте под минималистични свиваеми заглавки.",

@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Čaká sa na podagentov",
   "rune.settings.developer.rewind.title": "Návrat späť",
   "rune.settings.developer.title": "Pre vývojárov",
-  "rune.settings.experimental.row.modelPresetsList.description": "Zobrazí obľúbené, nedávno použité aj všetky ostatné modely v jednom zozname bez samostatných zobrazení Obľúbené a Všetky.",
-  "rune.settings.experimental.row.modelPresetsList.title": "Obľúbené modely v spoločnom zozname",
   "rune.settings.experimental.row.readability.description": "Kratšie riadky textu, menej výrazný kód v texte a upravená typografia a rozostupy v tabuľkách.",
   "rune.settings.experimental.row.readability.title": "Čitateľnejšia časová os",
   "rune.settings.experimental.row.sidebarSections.description": "Kliknutím s klávesom ⌘ alebo ⇧ vyberiete viac kariet na bočnom paneli. Potom s nimi môžete pracovať naraz alebo ich zoskupiť do zbaliteľných sekcií s jednoduchými hlavičkami.",

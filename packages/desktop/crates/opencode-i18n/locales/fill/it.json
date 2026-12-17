@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "In attesa dei subagenti",
   "rune.settings.developer.rewind.title": "Ripristino",
   "rune.settings.developer.title": "Sviluppatore",
-  "rune.settings.experimental.row.modelPresetsList.description": "Mostra preferiti, modelli recenti e tutti i modelli in un unico elenco, senza le viste Preferiti e Tutti",
-  "rune.settings.experimental.row.modelPresetsList.title": "Preferiti dei modelli in un unico elenco",
   "rune.settings.experimental.row.readability.description": "Testo più stretto, codice in linea meno invasivo e tipografia e spaziatura delle tabelle ottimizzate.",
   "rune.settings.experimental.row.readability.title": "Timeline più leggibile",
   "rune.settings.experimental.row.sidebarSections.description": "Seleziona più schede laterali con ⌘/⇧-clic, esegui azioni in batch e raggruppale sotto intestazioni minimali comprimibili.",

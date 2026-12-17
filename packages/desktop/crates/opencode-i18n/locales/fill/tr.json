@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Alt ajanlar bekleniyor",
   "rune.settings.developer.rewind.title": "Geri sar",
   "rune.settings.developer.title": "Geliştirici",
-  "rune.settings.experimental.row.modelPresetsList.description": "Favorileri, son kullanılan modelleri ve tüm modelleri Favoriler ve Tümü görünümleri olmadan tek bir listede göster",
-  "rune.settings.experimental.row.modelPresetsList.title": "Model favorileri tek listede",
   "rune.settings.experimental.row.readability.description": "Daha dar metin genişliği, daha sakin satır içi kod ve ayarlanmış tipografi ile tablo aralığı.",
   "rune.settings.experimental.row.readability.title": "Yüksek okunabilirlikli zaman çizelgesi",
   "rune.settings.experimental.row.sidebarSections.description": "⌘/⇧-tıklama ile birden fazla yan sekme seçin, toplu işlemler çalıştırın ve bunları sade, daraltılabilir başlıklar altında gruplayın.",

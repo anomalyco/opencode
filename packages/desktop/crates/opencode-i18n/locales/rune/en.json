@@ -469,8 +469,6 @@
   "rune.settings.experimental.row.mcpApps.description": "Show the interactive views MCP servers attach to their tools. Changing it reloads this computer's server.",
   "rune.settings.experimental.row.mcpApps.overridden": "OPENCODE_FLAGS or a project's config sets MCP Apps, so this setting has no effect.",
   "rune.settings.experimental.row.mcpApps.title": "MCP Apps",
-  "rune.settings.experimental.row.modelPresetsList.description": "Show favorites, recent models and every model in one list, with no Favorites and All views",
-  "rune.settings.experimental.row.modelPresetsList.title": "Model favorites in one list",
   "rune.settings.experimental.row.snoozeTabs.description": "Right-click a tab to put it away for a while. It comes back on its own.",
   "rune.settings.experimental.row.snoozeTabs.title": "Snooze tabs",
   "rune.settings.experimental.row.findPreviews.description": "Hover over the match count in Find to preview results before jumping.",
