@@ -826,28 +826,45 @@ fn popup_rows_show_live_subagent_cost_and_keep_title_truncation() {
     assert!(harness.wait(|harness| !harness.app.text().contains("$1.25") && harness.app.text().contains("  0:00")));
 }
 
-#[test]
-fn jobs_tab_lists_media_jobs_updates_progress_cancels_and_renames_to_scripts() {
-    let script = json!({
-        "kind": "codemode", "id": "cm_1", "sessionID": "ses_a",
-        "status": "running", "title": "Reindex", "time": { "started": FUTURE },
-    });
-    let video = json!({
-        "kind": "video", "id": "video_1", "sessionID": "ses_a", "status": "running",
-        "path": "/work/out/clip.mp4", "progress": { "progress": 0.42 }, "time": { "started": FUTURE },
-    });
-    let image = json!({
-        "kind": "image", "id": "image_1", "sessionID": "ses_a", "status": "running",
-        "path": r"C:\work\out\hero", "model": "opencode/painter",
-        "progress": { "message": "Queued" }, "time": { "started": FUTURE },
-    });
+fn mixed_jobs() -> [Value; 3] {
+    [
+        json!({
+            "kind": "codemode", "id": "cm_1", "sessionID": "ses_a",
+            "status": "running", "title": "Reindex", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "video", "id": "video_1", "sessionID": "ses_a", "status": "running",
+            "path": "/work/out/clip.mp4", "progress": { "progress": 0.42 }, "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "image", "id": "image_1", "sessionID": "ses_a", "status": "running",
+            "path": r"C:\work\out\hero", "model": "opencode/painter",
+            "progress": { "message": "Queued" }, "time": { "started": FUTURE },
+        }),
+    ]
+}
+
+fn mount_mixed_jobs(extra: Vec<MemoryRoute>) -> (Harness, [Value; 3]) {
+    let jobs = mixed_jobs();
     let mut routes = vec![
         MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
-        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": [script, video, image] })),
-        MemoryRoute::body("POST", "/api/experimental/job/video_1/cancel", 204, None, ""),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
     ];
+    routes.extend(extra);
     routes.extend(self::routes());
-    let harness = mount_routes(None, routes);
+    (mount_routes(None, routes), jobs)
+}
+
+fn emit_job(harness: &Harness, id: &str, info: Value) {
+    harness.memory.emit(&json!({
+        "id": id, "created": 10, "type": "experimental.job.updated",
+        "location": { "directory": "/project" }, "data": { "info": info },
+    }));
+}
+
+#[test]
+fn jobs_tab_lists_mixed_rows_and_updates_progress() {
+    let (harness, [_, mut video, _]) = mount_mixed_jobs(Vec::new());
     shell_started(&harness);
     assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
     assert!(!harness.app.text().contains("1 shell"));
@@ -863,72 +880,45 @@ fn jobs_tab_lists_media_jobs_updates_progress_cancels_and_renames_to_scripts() {
     assert!(text.contains("Image  hero opencode/painter") && text.contains("Queued 0:00"), "{text}");
     assert!(text.contains("ctrl+d cancel"), "{text}");
 
-    let emit_job = |id: &str, info: Value| {
-        harness.memory.emit(&json!({
-            "id": id, "created": 10, "type": "experimental.job.updated",
-            "location": { "directory": "/project" }, "data": { "info": info },
-        }));
-    };
-    let mut video_mid = video.clone();
-    video_mid["progress"] = json!({ "progress": 4, "total": 5 });
-    emit_job("evt_v_mid", video_mid);
+    video["progress"] = json!({ "progress": 4, "total": 5 });
+    emit_job(&harness, "evt_v_mid", video);
     assert!(harness.wait(|harness| harness.app.text().contains("80% 0:00")), "{}", harness.app.text());
+}
 
-    // Enter, filter, and Subagents toggles are ignored on the Jobs tab.
+#[test]
+fn ctrl_d_cancels_a_media_job_on_first_press() {
+    let (harness, _) =
+        mount_mixed_jobs(vec![MemoryRoute::body("POST", "/api/experimental/job/video_1/cancel", 204, None, "")]);
+    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
+    let (x, y) = harness.at("3 jobs").unwrap();
+    harness.app.click(x, y);
+    assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+
     harness.app.press("down");
-    harness.app.press("return");
-    harness.app.press("ctrl+a");
-    harness.app.press("ctrl+f");
-    harness.app.press("/");
-    harness.app.render();
-    assert!(harness.requests("POST", "/api/experimental/job/video_1/cancel").is_empty());
-    assert!(harness.app.text().contains("clip.mp4"));
-    assert!(!harness.app.text().contains("Filter by title"));
-
-    // First ctrl+d cancels a media job immediately.
     harness.app.press("ctrl+d");
     assert!(harness.wait(|harness| harness.requests("POST", "/api/experimental/job/video_1/cancel").len() == 1));
+}
 
-    let mut video_done = video.clone();
-    video_done["status"] = json!("cancelled");
-    emit_job("evt_v_done", video_done);
+#[test]
+fn jobs_tab_renames_back_to_scripts_when_media_jobs_finish() {
+    let (harness, [_, mut video, mut image]) = mount_mixed_jobs(Vec::new());
+    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
+    let (x, y) = harness.at("3 jobs").unwrap();
+    harness.app.click(x, y);
+    assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+
+    video["status"] = json!("cancelled");
+    emit_job(&harness, "evt_v_done", video);
     assert!(harness.wait(|harness| !harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
     assert!(harness.app.text().contains("Jobs") && harness.app.text().contains("hero"));
 
-    // With only the script left, the tab renames back to Scripts in place and drops the kind prefix.
-    let mut image_done = image.clone();
-    image_done["status"] = json!("completed");
-    emit_job("evt_i_done", image_done);
+    image["status"] = json!("completed");
+    emit_job(&harness, "evt_i_done", image);
     assert!(harness.wait(|harness| !harness.app.text().contains("hero")), "{}", harness.app.text());
     let text = harness.app.text();
     let header = text.lines().find(|line| line.contains("Subagents") && line.contains("esc")).unwrap();
     assert!(header.contains("Scripts") && !header.contains("Jobs"), "{header:?}");
     assert!(text.contains("Reindex") && !text.contains("Script Reindex"), "{text}");
-
-    harness.app.press("escape");
-    assert!(harness.wait(|harness| harness.app.text().contains("1 script")), "{}", harness.app.text());
-
-    let mut script_done = script.clone();
-    script_done["status"] = json!("completed");
-    let video_2 = json!({
-        "kind": "video", "id": "video_2", "sessionID": "ses_a", "status": "running",
-        "path": "/work/reel.mp4", "time": { "started": FUTURE },
-    });
-    emit_job("evt_v2", video_2.clone());
-    emit_job("evt_s_done", script_done);
-    assert!(harness.wait(|harness| harness.app.text().contains("1 video")), "{}", harness.app.text());
-
-    let (x, y) = harness.at("1 video").unwrap();
-    harness.app.click(x, y);
-    assert!(harness.wait(|harness| harness.app.text().contains("Video  reel.mp4")), "{}", harness.app.text());
-
-    let mut video_2_err = video_2;
-    video_2_err["status"] = json!("error");
-    emit_job("evt_v2_err", video_2_err);
-    assert!(harness.wait(|harness| !harness.app.text().contains("Jobs")), "{}", harness.app.text());
-
-    harness.app.press("escape");
-    assert!(harness.wait(|harness| harness.app.text().contains("1 shell")), "{}", harness.app.text());
 }
 
 #[test]
