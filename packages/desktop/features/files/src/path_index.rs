@@ -350,6 +350,14 @@ impl FilesPane {
             let dir_changed = old_rc.borrow().key.dir != key.dir;
             drop(old_rc);
             self.clear_session_binding(sid, dir_changed);
+        } else if matches!(&key.scope, DirScope::Live(base) if !base.is_empty()) {
+            // First live bind: drop any pre-existing unbound docs, previews, or pending reads so
+            // entries cached before binding can never survive into the newly bound server.
+            if self.sessions.contains_key(sid) {
+                self.clear_session_binding(sid, false);
+            } else {
+                self.reads.forget_session(sid);
+            }
         }
         self.prune_dead_shared_dirs();
         let existing = self.shared_dirs.get(&key).and_then(std::rc::Weak::upgrade);
