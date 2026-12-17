@@ -380,10 +380,26 @@ impl App {
     /// Reads `dir`'s integrations, providers, and model list again.
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }
 
-    /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags)
-    /// when `key`'s connection is removed or replaced in `servers::runtime::refit`.
+    /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags,
+    /// limit panels, missing-location checks, and start directory) when `key`'s connection is
+    /// replaced in `servers::runtime::refit`. Preserves viewed state, unsent composer secrets,
+    /// turn diffs, and context windows while resetting interrupted secret saves and in-flight
+    /// turn-diff loads so the server's tabs and open reading stay intact without stalling.
     pub(crate) fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str) {
-        self.kernel.slots.get_mut(&CATALOGS).invalidate(key, None);
+        self.forget_server_state(key, old_base, false, &mut Tx::default());
+    }
+
+    /// Unified server cache teardown shared by connection replacement (`refit`) and permanent
+    /// removal (`remove_server_tabs`). Open MCP sheets resync only when `!permanent`; viewed state
+    /// (`VIEWING` and `REPORTS`), composer secrets, turn diffs, and context windows are cleared
+    /// only when `permanent` so `refit` (`peer::keep_reading`) keeps unsent secret chips, retry
+    /// state, and still-open session views intact. When `!permanent`, interrupted composer secret
+    /// saves (`busy`) and `TurnDiffs` `Loading` entries are still reset because `refit` drops the
+    /// old server's job queue.
+    pub(crate) fn forget_server_state(&mut self, key: &ServerKey, old_base: &str, permanent: bool, tx: &mut Tx) {
+        if let Some(catalogs) = self.kernel.slots.try_get_mut(&CATALOGS) {
+            catalogs.invalidate(key, None);
+        }
         if self
             .kernel
             .slots
@@ -391,13 +407,27 @@ impl App {
             .and_then(Connect::dialog)
             .is_some_and(|o| crate::servers::runtime::same_peer_key(&o.server, key))
         {
-            close_detached(self, &mut Tx::default());
+            close_detached(self, tx);
         }
-        self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
+        if self
+            .kernel
+            .slots
+            .try_untracked(&crate::add_menu::ADD_MENU)
+            .is_some_and(|m| m.slash.has_server(key))
+        {
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
+        }
         crate::mentions::forget_server(self, key);
-        let mcp = self.kernel.slots.get_mut(&crate::mcp::MCP);
-        let dropped_mcp = mcp.forget_server(key);
-        let resync_mcp = mcp.open.as_ref().filter(|o| o.server == *key).map(|o| o.dir.clone());
+        let (dropped_mcp, resync_mcp) = self.kernel.slots.try_get_mut(&crate::mcp::MCP).map_or_else(
+            || (Vec::new(), None),
+            |mcp| {
+                let dropped = mcp.forget_server(key);
+                let resync = (!permanent)
+                    .then(|| mcp.open.as_ref().filter(|o| o.server == *key).map(|o| o.dir.clone()))
+                    .flatten();
+                (dropped, resync)
+            },
+        );
         if !dropped_mcp.is_empty() || resync_mcp.is_some() {
             let target = key.clone();
             self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
@@ -419,6 +449,25 @@ impl App {
         self.forget_server_jobs(key);
         self.forget_server_permission_sent(key);
         crate::notifications::forget_server(self, key);
+        crate::free_limit::forget_server(self, key);
+        crate::go_limit::forget_server(self, key);
+        crate::location_missing::forget_server(self, key);
+        crate::start_location::forget_server(self, key);
+        if permanent {
+            crate::session_viewed::forget_server(self, key);
+            crate::session::composer::secrets::forget_server(self, key);
+            if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
+                self.turn_diffs.forget_server(key);
+            }
+            if rune::Tracked::untracked(&self.context_windows).has_server(key) {
+                self.context_windows.forget_server(key);
+            }
+        } else {
+            crate::session::composer::secrets::cancel_pending_saves(self, key);
+            if rune::Tracked::untracked(&self.turn_diffs).has_loading(key) {
+                self.turn_diffs.cancel_loading(key);
+            }
+        }
         if !old_base.is_empty() {
             crate::terminal::invalidate_terminal_shell(self, Some(old_base));
             if self
@@ -430,7 +479,9 @@ impl App {
                 self.kernel.slots.get_mut(&crate::files::FILES).forget_server_searches(old_base);
             }
         }
-        crate::session::meta::flags::connection_replaced(self, key);
+        if self.kernel.slots.try_untracked(&crate::session::meta::flags::FLAGS).is_some() {
+            crate::session::meta::flags::connection_replaced(self, key);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::surfaces::browser::rpc::on_server_replaced(self, key, old_base);
     }

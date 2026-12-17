@@ -8,6 +8,7 @@
 
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::servers::ServerKey;
@@ -101,6 +102,51 @@ enum State {
     Loading,
     Ready { diffs: Box<[TurnDiffFile]>, bytes: usize, seq: Cell<u64>, seen_epoch: Cell<u64> },
     Failed { seq: Cell<u64> },
+}
+
+enum StateEvent {
+    Start,
+    Loaded { diffs: Box<[TurnDiffFile]>, bytes: usize, seq: u64, seen_epoch: u64 },
+    Failed { seq: u64 },
+    CancelLoading,
+    Forget,
+}
+
+enum StateEffect {
+    Retire { diffs: Box<[TurnDiffFile]>, bytes: usize },
+}
+
+impl State {
+    /// Explicit transition for a single diff cache entry (`None` represents the idle/absent slot).
+    fn step(slot: &mut Option<Self>, event: StateEvent) -> Option<StateEffect> {
+        if matches!(event, StateEvent::CancelLoading) && !matches!(slot, Some(Self::Loading)) {
+            return None;
+        }
+        let next = match event {
+            StateEvent::Start => Some(Self::Loading),
+            StateEvent::Loaded { diffs, bytes, seq, seen_epoch } => {
+                Some(Self::Ready { diffs, bytes, seq: Cell::new(seq), seen_epoch: Cell::new(seen_epoch) })
+            }
+            StateEvent::Failed { seq } => Some(Self::Failed { seq: Cell::new(seq) }),
+            StateEvent::CancelLoading | StateEvent::Forget => None,
+        };
+        match std::mem::replace(slot, next) {
+            Some(Self::Ready { diffs, bytes, .. }) => Some(StateEffect::Retire { diffs, bytes }),
+            _ => None,
+        }
+    }
+}
+
+fn step_occupied(state: &mut State, event: StateEvent) -> (bool, Option<StateEffect>) {
+    let mut slot = Some(std::mem::replace(state, State::Loading));
+    let effect = State::step(&mut slot, event);
+    match slot {
+        Some(next) => {
+            *state = next;
+            (true, effect)
+        }
+        None => (false, effect),
+    }
 }
 
 /// Exact heap bytes owned by the typed `TurnDiffFile` slice and its boxed strings.
@@ -234,13 +280,33 @@ impl TurnDiffs {
         }
     }
 
+    fn step_key(&mut self, key: Key, event: StateEvent) -> Option<StateEffect> {
+        match self.states.entry(key) {
+            Entry::Occupied(mut occ) => {
+                let (stay, effect) = step_occupied(occ.get_mut(), event);
+                if !stay {
+                    occ.remove();
+                }
+                effect
+            }
+            Entry::Vacant(vac) => {
+                let mut slot = None;
+                let effect = State::step(&mut slot, event);
+                if let Some(next) = slot {
+                    vac.insert(next);
+                }
+                effect
+            }
+        }
+    }
+
     fn insert_ready(&mut self, key: Key, diffs: Box<[TurnDiffFile]>, bytes: usize) {
-        let seq = Cell::new(self.next_seq());
-        let seen_epoch = Cell::new(self.epoch.get());
+        let seq = self.next_seq();
+        let seen_epoch = self.epoch.get();
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
-        if let Some(State::Ready { diffs: old, bytes: old_bytes, .. }) =
-            self.states.insert(key.clone(), State::Ready { diffs, bytes, seq, seen_epoch })
+        if let Some(StateEffect::Retire { diffs: old, bytes: old_bytes }) =
+            self.step_key(key.clone(), StateEvent::Loaded { diffs, bytes, seq, seen_epoch })
         {
             evicted_bytes = evicted_bytes.saturating_add(old_bytes);
             evicted.push(old);
@@ -251,10 +317,10 @@ impl TurnDiffs {
     }
 
     fn insert_failed(&mut self, key: Key) {
-        let seq = Cell::new(self.next_seq());
+        let seq = self.next_seq();
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
-        if let Some(State::Ready { diffs, bytes, .. }) = self.states.insert(key.clone(), State::Failed { seq }) {
+        if let Some(StateEffect::Retire { diffs, bytes }) = self.step_key(key.clone(), StateEvent::Failed { seq }) {
             evicted_bytes = bytes;
             evicted.push(diffs);
         }
@@ -400,7 +466,8 @@ impl TurnDiffs {
     pub fn retry(&mut self, session: &str, from: &str) {
         let server = crate::servers::runtime::current();
         let lookup: &dyn PromptKey = &KeyRef(server.as_str(), session, from);
-        if let Some(State::Ready { diffs, bytes, .. }) = self.states.remove(lookup) {
+        let mut slot = self.states.remove(lookup);
+        if let Some(StateEffect::Retire { diffs, bytes }) = State::step(&mut slot, StateEvent::Forget) {
             retire_diffs(vec![diffs], bytes);
         }
         maybe_shrink_states(&mut self.states);
@@ -417,11 +484,12 @@ impl TurnDiffs {
             if keep(&k.1) {
                 return true;
             }
-            if let State::Ready { diffs, bytes, .. } = state {
-                evicted_bytes = evicted_bytes.saturating_add(*bytes);
-                evicted.push(std::mem::take(diffs));
+            let (stay, effect) = step_occupied(state, StateEvent::Forget);
+            if let Some(StateEffect::Retire { diffs, bytes }) = effect {
+                evicted_bytes = evicted_bytes.saturating_add(bytes);
+                evicted.push(diffs);
             }
-            false
+            stay
         });
         maybe_shrink_states(&mut self.states);
         retire_diffs(evicted, evicted_bytes);
@@ -429,6 +497,59 @@ impl TurnDiffs {
 
     pub fn forget(&mut self, session: &str) {
         self.retain(&|s| s != session);
+    }
+
+    /// True when any in-flight `State::Loading` fetch belongs to `server` (or an aliased peer).
+    pub(crate) fn has_loading(&self, server: &ServerKey) -> bool {
+        let same = crate::servers::runtime::same_peer_key;
+        self.states.iter().any(|(k, st)| matches!(st, State::Loading) && same(&k.0, server))
+    }
+
+    /// Drops interrupted `State::Loading` entries for `server` via [`State::step`] while keeping
+    /// `Ready` and `Failed` entries intact after `refit` drops the old server's job queue.
+    pub(crate) fn cancel_loading(&mut self, server: &ServerKey) {
+        let same = crate::servers::runtime::same_peer_key;
+        self.states.retain(|k, state| {
+            if !matches!(state, State::Loading) || !same(&k.0, server) {
+                return true;
+            }
+            let (stay, _) = step_occupied(state, StateEvent::CancelLoading);
+            stay
+        });
+        maybe_shrink_states(&mut self.states);
+    }
+
+    /// True when any cached diff state or queued fetch belongs to `server` (or an aliased peer).
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        let same = crate::servers::runtime::same_peer_key;
+        self.states.keys().any(|k| same(&k.0, server))
+            || self.wanted.borrow().iter().any(|k| same(&k.0, server))
+    }
+
+    /// Drops cached diff states and queued fetches for `server`, retiring evicted slices off the UI
+    /// thread when they reach [`OFF_THREAD_DROP_BYTES`].
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        let same = crate::servers::runtime::same_peer_key;
+        let wanted = self.wanted.get_mut();
+        wanted.retain(|k| !same(&k.0, server));
+        if wanted.is_empty() && wanted.capacity() > 0 {
+            wanted.shrink_to_fit();
+        }
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0usize;
+        self.states.retain(|k, state| {
+            if !same(&k.0, server) {
+                return true;
+            }
+            let (stay, effect) = step_occupied(state, StateEvent::Forget);
+            if let Some(StateEffect::Retire { diffs, bytes }) = effect {
+                evicted_bytes = evicted_bytes.saturating_add(bytes);
+                evicted.push(diffs);
+            }
+            stay
+        });
+        maybe_shrink_states(&mut self.states);
+        retire_diffs(evicted, evicted_bytes);
     }
 
     /// Fast read-only pre-check for [`Self::trim_cold`] so clean windows never bump `Tracked`.
@@ -619,7 +740,7 @@ impl App {
                     crate::switcher::encode(&key.2),
                     crate::code_view::data::review::FULL_DIFF_CONTEXT,
                 );
-                s.turn_diffs.states.insert(key.clone(), State::Loading);
+                let _ = s.turn_diffs.step_key(key.clone(), StateEvent::Start);
                 s.job(move |server| {
                     let loaded = server
                         .get_json_within_with(&path, std::time::Duration::from_secs(30), |bytes| {

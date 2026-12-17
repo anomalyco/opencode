@@ -20,7 +20,34 @@ pub struct ServerDirectories {
     refreshed_empty: FxHashSet<ServerKey>,
 }
 
+impl ServerDirectories {
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        let same = crate::servers::runtime::same_peer_key;
+        self.dirs.keys().any(|k| same(k, server))
+            || self.refreshed_empty.iter().any(|k| same(k, server))
+    }
+
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        let same = crate::servers::runtime::same_peer_key;
+        self.dirs.retain(|k, _| !same(k, server));
+        self.refreshed_empty.retain(|k| !same(k, server));
+        if self.dirs.is_empty() && self.dirs.capacity() > 0 {
+            self.dirs.shrink_to_fit();
+        }
+        if self.refreshed_empty.is_empty() && self.refreshed_empty.capacity() > 0 {
+            self.refreshed_empty.shrink_to_fit();
+        }
+    }
+}
+
 pub(crate) static SERVER_DIRECTORIES: opencode_kernel::Slot<ServerDirectories> = opencode_kernel::Slot::new();
+
+/// Drops the cached default directory and one-shot empty-catalog refresh flag for `server`.
+pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
+    if app.kernel.slots.try_untracked(&SERVER_DIRECTORIES).is_some_and(|d| d.has_server(server)) {
+        app.kernel.slots.get_mut(&SERVER_DIRECTORIES).forget_server(server);
+    }
+}
 
 /// Asks the server the turn works against for its default directory.
 pub(crate) fn ask(s: &App) {
@@ -34,10 +61,12 @@ pub(crate) fn answered(s: &mut App, directory: String) {
         return;
     }
     let server = crate::servers::runtime::current();
-    let prev = s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone());
+    let unchanged = s.kernel.slots.untracked(&SERVER_DIRECTORIES).dirs.get(&server) == Some(&directory);
+    let is_first = !unchanged
+        && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone()).is_none();
     // Web has no local home. Its first draft can open without a directory before the
     // server replies, even when that server already lists projects.
-    if prev.is_none() && crate::arg("--directory").is_none() {
+    if is_first && crate::arg("--directory").is_none() {
         let home = (*s.home).clone();
         let fallback = s.projects.is_empty();
         let pending = |dir: &str| dir.is_empty() || (fallback && dir == home);
@@ -58,8 +87,9 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     // Retry empty model catalogs at most once per server on initial `DefaultDirectory` so a server
     // with zero configured models does not fire four catalog GETs on every reconnect.
     if s.composer_ext.pickers.catalog.models.is_empty()
-        && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).refreshed_empty.insert(server)
+        && !s.kernel.slots.untracked(&SERVER_DIRECTORIES).refreshed_empty.contains(&server)
     {
+        s.kernel.slots.get_mut(&SERVER_DIRECTORIES).refreshed_empty.insert(server);
         crate::connect::picker_reads::refresh(s);
     }
 }

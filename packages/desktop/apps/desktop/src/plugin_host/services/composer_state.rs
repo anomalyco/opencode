@@ -48,16 +48,27 @@ fn sanitize_ghost_text(raw: &str) -> String {
 
 pub fn current_route_key(app: &App) -> String {
     match &*app.route {
-        Route::Session { id, .. } => format!("session:{id}"),
-        Route::Draft(dir) => format!("draft:{dir}"),
+        Route::Session { server, id } => format!("session:{}\0{id}", server.as_str()),
+        Route::Draft(id) => {
+            let srv = app.tabs.iter().find(|t| t.is_draft() && t.id == *id).map_or_else(|| crate::servers::runtime::active(app), |t| &t.server);
+            format!("draft:{}\0{id}", srv.as_str())
+        }
         _ => String::new(),
     }
 }
 
-fn route_key_matches(app: &App, key: &str) -> bool {
+pub(crate) fn route_key_matches(app: &App, key: &str) -> bool {
+    let matches_pair = |prefix: &str, expected_id: &str, target: &opencode_kit::servers::ServerKey| {
+        key.strip_prefix(prefix).and_then(|r| r.split_once('\0')).is_some_and(|(srv, id)| {
+            id == expected_id && (srv == target.as_str() || (cfg!(target_arch = "wasm32") && crate::servers::runtime::same_peer_key(&opencode_kit::servers::ServerKey::new(srv), target)))
+        })
+    };
     match &*app.route {
-        Route::Session { id, .. } => key.strip_prefix("session:") == Some(id.as_str()),
-        Route::Draft(dir) => key.strip_prefix("draft:") == Some(dir.as_str()),
+        Route::Session { server, id } => matches_pair("session:", id.as_str(), server),
+        Route::Draft(id) => {
+            let srv = app.tabs.iter().find(|t| t.is_draft() && t.id == *id).map_or_else(|| crate::servers::runtime::active(app), |t| &t.server);
+            matches_pair("draft:", id.as_str(), srv)
+        }
         _ => key.is_empty(),
     }
 }

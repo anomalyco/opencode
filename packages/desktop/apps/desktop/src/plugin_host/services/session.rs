@@ -19,7 +19,7 @@ use rune::Tx;
 pub(crate) use super::session_peer::{live_server, resolve_server_key};
 pub use super::session_peer::{model_version, models_version};
 pub(super) use super::session_peer::session_status_for;
-use super::session_peer::{build_models, build_servers, build_theme, peer_session_value, push_peer_sessions};
+use super::session_peer::{build_models, build_servers, build_theme, distinct_other_listed_keys, peer_session_value, push_peer_sessions};
 use super::{
     Data, HostCtx, JsError, JsResult, JsVal, Val, arg_str, arg_val, call_fn_val,
     lazy_signals, method, spec_half, with_app,
@@ -47,7 +47,7 @@ impl sessions_binding::Service for SessionsHost {
     fn get(&self, ctx: &mut HostCtx<'_>, id: String, server: Option<String>) -> JsResult<Encoded<Option<spec::Session>>> {
         with_app("Sessions.Get", |app| {
             let active = crate::servers::runtime::active(app);
-            if let Some(key) = server.as_deref().filter(|s| !s.is_empty()).map(resolve_server_key).filter(|k| k != active) {
+            if let Some(key) = server.as_deref().filter(|s| !s.is_empty()).map(resolve_server_key).filter(|k| !crate::servers::runtime::same_peer_key(k, active)) {
                 cx::read(Dep::Servers);
                 cx::read(Dep::PeerSessions(key.clone()));
                 peer_session_value(ctx, app, &key, &id).map(Encoded::Ready)
@@ -81,12 +81,10 @@ impl sessions_binding::Service for SessionsHost {
                 cx::read(Dep::Servers);
                 cx::read(Dep::AllSessions);
                 push_active(ctx, &mut items)?;
-                for listed in crate::servers::runtime::listed() {
-                    if !listed.signed_out && listed.key != active {
-                        push_peer_sessions(ctx, &mut items, &listed.key, dir_filter)?;
-                    }
+                for key in distinct_other_listed_keys(&active) {
+                    push_peer_sessions(ctx, &mut items, &key, dir_filter)?;
                 }
-            } else if let Some(key) = srv_opt.map(resolve_server_key).filter(|k| *k != active) {
+            } else if let Some(key) = srv_opt.map(resolve_server_key).filter(|k| !crate::servers::runtime::same_peer_key(k, &active)) {
                 cx::read(Dep::Servers);
                 cx::read(Dep::PeerSessions(key.clone()));
                 push_peer_sessions(ctx, &mut items, &key, dir_filter)?;
@@ -117,7 +115,7 @@ impl sessions_binding::Service for SessionsHost {
             for tab in app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session) {
                 // A tab of another server is what the window last read of it (its title and folder,
                 // its mark): the window works with one server at a time.
-                if tab.server == active {
+                if crate::servers::runtime::same_peer_key(&tab.server, &active) {
                     if let Some(v) = session_value(ctx, app, &tab.id)?.as_some() {
                         items.push(v);
                     }
@@ -406,7 +404,7 @@ fn messages_version_for(
 }
 
 /// Session `id` as a `Session` record, kept per VM while its version and the server hold.
-fn session_value(ctx: &mut HostCtx<'_>, app: &App, id: &str) -> JsResult<TypedVal<Option<spec::Session>>> {
+pub(super) fn session_value(ctx: &mut HostCtx<'_>, app: &App, id: &str) -> JsResult<TypedVal<Option<spec::Session>>> {
     let mut h = std::hash::DefaultHasher::new();
     (session_version(app, id), &app.server_key()).hash(&mut h);
     TypedVal::snapshot(

@@ -178,10 +178,28 @@ impl App {
                 crate::servers::runtime::switch(self, next_key);
             }
         }
-        self.forget_server_queues(key);
-        self.forget_server_jobs(key);
-        self.forget_server_permission_sent(key);
-        crate::notifications::forget_server(self, key);
+        let old_base = if self.checkout.slot.active == *key {
+            self.checkout.slot.meta.base.clone()
+        } else {
+            self.checkout
+                .slot
+                .parked
+                .iter()
+                .find(|(k, ..)| k == key)
+                .map(|(_, meta, _)| meta.base.clone())
+                .or_else(|| {
+                    super::runtime::listed()
+                        .into_iter()
+                        .find(|l| l.key == *key)
+                        .map(|l| l.server.base)
+                })
+                .or_else(|| {
+                    (!key.is_sidecar()
+                        && (key.as_str().starts_with("http://") || key.as_str().starts_with("https://")))
+                        .then(|| key.as_str().to_owned())
+                })
+                .unwrap_or_default()
+        };
         if rune::Tracked::untracked(&self.location).has_server(key)
             && self.location.forget_server(key)
         {
@@ -195,15 +213,7 @@ impl App {
                 half.branches.forget_server(key);
             }
         }
-        if self
-            .kernel
-            .slots
-            .try_untracked(&crate::add_menu::ADD_MENU)
-            .is_some_and(|m| m.slash.has_server(key))
-        {
-            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
-        }
-        crate::mentions::forget_server(self, key);
+        self.forget_server_state(key, &old_base, true, tx);
     }
 }
 
