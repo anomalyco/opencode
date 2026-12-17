@@ -412,6 +412,7 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
             host.blur_panel_fields();
             tx.return_focus("prompt", tx.focus_visible());
         }
+        tx.request_cold_trim();
         animate_if_panes_moved(host, was, tx);
         host.on_side_visibility_changed(tx);
         return;
@@ -459,6 +460,7 @@ pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
             host.blur_panel_fields();
             tx.return_focus("prompt", tx.focus_visible());
         }
+        tx.request_cold_trim();
         animate_if_panes_moved(host, was, tx);
         host.on_side_visibility_changed(tx);
         return;

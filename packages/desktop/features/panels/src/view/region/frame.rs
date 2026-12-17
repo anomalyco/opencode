@@ -6,7 +6,7 @@ use std::rc::Rc;
 use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{Anim, Curve, Easing, El, col, el};
 
-use super::super::{SIDE_SPRING, toggle_in_strip};
+use super::super::{SIDE_SPRING, toggle_in_strip, toggle_in_strip_when_open};
 use super::slot::SLOT_EPS;
 use super::{side_needs_bucket_commits, visible_side_panes};
 use crate::drag::note_zones;
@@ -312,7 +312,6 @@ pub(super) fn prepare_open_side_body<'a>(
     let reg = resolve_side_region(host);
     let unlisted = crate::state::routed_unlisted(host);
     let bottom_w = (side.laid_w.get() - host.sidebar_shown_w() - 16.0).max(0.0);
-    let side_compact = compact_side.is_some();
     let (panes, held, cs_key, csp_key, pose_target, active_follows_open, reg_stamp) =
         match reg.as_deref() {
             Some(r) => {
@@ -361,13 +360,7 @@ pub(super) fn prepare_open_side_body<'a>(
     let body_in_strip = if active_follows_open || prep.col_open {
         prep.in_strip
     } else {
-        host.active_session_id().is_some_and(|sid| {
-            !host.settings_open()
-                && !host.narrow()
-                && !host.stage_active()
-                && host.session_has_header(sid)
-        }) && !side_compact
-            && crate::width::session_row_available(host, side.laid_w.get()) > 0.0
+        toggle_in_strip_when_open(host)
     };
     let bottom_corners = side_bottom_corners(panes, pose_target);
     let mut h = DefaultHasher::new();

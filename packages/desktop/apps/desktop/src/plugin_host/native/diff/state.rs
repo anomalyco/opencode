@@ -114,11 +114,7 @@ pub(crate) fn prepare_route(app: &mut App, sid: &str) {
         return;
     }
     let mode = saved_review_mode(app, sid);
-    if app.review_surface_visible() && session_review(app, sid).is_some_and(|sr| sr.mode == mode) {
-        app.refresh_review_on_open(sid);
-    } else {
-        app.set_session_change_mode(sid, mode);
-    }
+    app.set_session_change_mode(sid, mode);
 }
 
 /// Hydrates or refreshes `sid`'s built-in Review synchronously when the Review panel opens or

@@ -158,11 +158,7 @@ pub fn side_region<H: PanelsHost + 'static>(
             );
             let bottom_corners = open.bottom_corners;
             // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
-            // Retained `review`/`file` bodies hash every input in `open.body_inputs` outside the
-            // region; pause direct `Tracked` recording so toggle-only `SIDE` reads (including
-            // inside plugin panel render wrappers) cannot invalidate the retained region.
             let body = rune::region_with(body_key, open.body_inputs, || {
-                let _paused = (!open.active_follows_open).then(rune::tracked::Paused::new);
                 let inner = match open.reg.as_deref() {
                     Some(reg) => region_body(
                         host,

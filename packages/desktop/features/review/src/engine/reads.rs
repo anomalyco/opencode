@@ -78,151 +78,15 @@ pub fn note_branch_updated(host: &mut dyn ReviewHost, directory: &str, branch: O
     }
 }
 
-fn event_targets<'a>(host: &'a dyn ReviewHost, data: &'a Value) -> (Option<&'a str>, Option<&'a str>) {
-    let non_empty = |v: &'a Value| v.as_str().filter(|s| !s.is_empty());
-    let sid = non_empty(&data["sessionID"]);
-    let dir = non_empty(&data["eventLocation"]["directory"])
-        .or_else(|| non_empty(&data["directory"]))
-        .or_else(|| sid.and_then(|s| host.session_directory(s)).filter(|d| !d.is_empty()));
-    (sid, dir)
-}
-
-fn event_matches_session(
-    host: &dyn ReviewHost,
-    sid: &str,
-    event_sid: Option<&str>,
-    event_dir: Option<&str>,
-) -> bool {
-    if event_sid == Some(sid) {
-        return true;
-    }
-    let Some(cur_dir) = host.session_directory(sid).filter(|d| !d.is_empty()) else {
-        return event_sid.is_none();
-    };
-    event_dir.is_none_or(|ed| {
-        super::related_directory(ed, cur_dir)
-            || host
-                .session_project_root(sid)
-                .is_some_and(|root| !root.is_empty() && super::related_directory(ed, &root))
-    })
-}
-
-pub(super) fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {
-    let Some(active_sid) = host.active_session_id() else {
-        return false;
-    };
-    let (event_sid, event_dir) = event_targets(host, data);
-    event_matches_session(host, active_sid, event_sid, event_dir)
-}
-
-fn mark_session_stale(sr: &mut SessionReview, min_rev: Option<u64>) {
-    if let Load::Ready { revision, .. }
-    | Load::NoVcs { revision, .. }
-    | Load::Failed { revision, .. } = &mut sr.load
-        && min_rev.is_none_or(|min| *revision >= min)
-    {
-        *revision = 0;
-        sr.file_text_failures.clear_failures();
-    }
-}
-
-/// Marks cached sessions (and any matching in-flight diff read) on the currently checked-out
-/// server stale without bumping the shared [`ReviewPane::revision`], so unrelated sessions and
-/// servers stay valid. When `data` is `Some`, only sessions matching that event (by `sessionID`,
-/// related directory / project root, or missing scope) are invalidated; when `None`, every session
-/// bound to the server is invalidated.
-pub(super) fn invalidate_server_sessions(host: &mut dyn ReviewHost, data: Option<&Value>) {
-    let (stale_asked, stale_ids): (bool, Vec<String>) = {
-        let h: &dyn ReviewHost = &*host;
-        let Some(base) = h.live_server().map(|s| s.base.as_str()).filter(|b| !b.is_empty()) else {
-            return;
-        };
-        let r = h.review_untracked();
-        if r.sessions.is_empty() && r.asked.is_none() {
-            return;
-        }
-        let target = data.map(|d| event_targets(h, d));
-        let matches = |sid: &str| match target {
-            None => true,
-            Some((esid, edir)) => event_matches_session(h, sid, esid, edir),
-        };
-        let rev = r.revision;
-        let on_server = |sr: &SessionReview| sr.server_base == base;
-        let stale_asked = r.asked.as_ref().is_some_and(|(sid, _, asked_rev, _)| {
-            *asked_rev >= rev
-                && r.sessions.get(sid.as_str()).is_some_and(on_server)
-                && matches(sid.as_str())
-        });
-        let stale_ids = r
-            .sessions
-            .iter()
-            .filter(|(sid, sr)| {
-                on_server(sr)
-                    && sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev)
-                    && matches(sid.as_str())
-            })
-            .map(|(sid, _)| sid.clone())
-            .collect();
-        (stale_asked, stale_ids)
-    };
-    if !stale_asked && stale_ids.is_empty() {
-        return;
-    }
-    let review = host.review_mut();
-    let rev = review.revision;
-    if stale_asked {
-        review.clear_asked();
-    }
-    for sid in stale_ids {
-        if let Some(sr) = review.sessions.get_mut(&sid) {
-            mark_session_stale(sr, Some(rev));
-        }
-    }
-}
-
-/// Ensures `sid`'s full diffs are loaded when the Review panel opens or reopens: reopening the
-/// most recently used session at the current revision stays intact without forcing a reload
-/// (`note_event` and `note_branch_updated` advance `revision` or invalidate matching sessions when
-/// needed), while returning to a previously inactive session refreshes it in the background while
-/// keeping already-loaded diffs painted.
+/// Refreshes `sid` when the Review panel opens or reopens: already-loaded diffs stay painted
+/// immediately while a background refresh runs (`packages/gui-plugins/src/review/model.ts:427-443`,
+/// `machine.ts:116-117, 228`).
 pub fn refresh_on_open(host: &mut dyn ReviewHost, sid: &str) {
-    let stale_inactive = host.is_live() && {
-        let r = host.review_untracked();
-        r.sessions.get(sid).is_some_and(|sr| {
-            sr.last_used != r.session_seq
-                && sr.satisfies_read(sr.mode, r.revision, ReviewFetchScope::Full)
-        })
-    };
-    if stale_inactive {
-        host.review_mut().invalidate_session(sid);
+    let rev = host.review().revision;
+    if host.review().sessions.get(sid).is_some_and(|sr| sr.satisfies_read(sr.mode, rev, ReviewFetchScope::Full)) {
+        host.review_mut().revision += 1;
     }
     ensure_session(host, sid);
-}
-
-impl ReviewPane {
-    /// Whether `sid` holds a fresh cached read or in-flight request at the current `revision`
-    /// that should be invalidated when navigating back to `sid` from another route.
-    pub fn needs_route_invalidation(&self, sid: &str) -> bool {
-        let rev = self.revision;
-        self.asked
-            .as_ref()
-            .is_some_and(|(id, _, asked_rev, _)| id == sid && *asked_rev >= rev)
-            || self
-                .sessions
-                .get(sid)
-                .is_some_and(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev))
-    }
-
-    /// Marks `sid`'s cached read and matching in-flight request stale without bumping the shared
-    /// `revision` or affecting other sessions. Already-loaded diffs stay painted until the next
-    /// read lands.
-    pub fn invalidate_session(&mut self, sid: &str) {
-        let rev = self.revision;
-        self.clear_asked_for(sid);
-        if let Some(sr) = self.sessions.get_mut(sid) {
-            mark_session_stale(sr, Some(rev));
-        }
-    }
 }
 
 /// Ensures session `session_id`'s full diffs are loaded for its current mode and revision.
