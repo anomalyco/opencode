@@ -94,6 +94,14 @@ see [CLI plugins](https://opencode.ai/docs/build/plugins/cli) for TUI
 extensions and [RPC](https://opencode.ai/docs/build/plugins/rpc) for custom
 methods and events shared across plugins or clients.
 
+For server plugins that edit the system prompt, tools, or shared messages,
+register `ctx.session.hook("context", …)`. It runs on primary steps and, by
+default, on compaction (including background summaries) and generation with
+history. A matching `"compaction"` or `"generate"` hook **replaces** that
+plugin's context hooks for that kind and provider. Reapply the same prefix
+edits there, in the same order: even one changed tool description can cost a
+prompt-cache hit. Titles and generation without history have no fallback.
+
 ## [Service](https://opencode.ai/docs/troubleshooting#check-the-background-service)
 
 Clients such as the TUI connect to a shared background service that owns

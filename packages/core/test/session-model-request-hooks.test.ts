@@ -1,12 +1,15 @@
 import { describe, expect } from "bun:test"
 import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import { compileRequest } from "@opencode/ai/testing"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
-import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
+import type { SessionContext, SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -54,6 +57,92 @@ const transport = SessionModelTransport.Service.of({
   context: () => Context.empty(),
   close: () => Effect.void,
   closeAll: Effect.void,
+})
+
+describe("Session request prefixes", () => {
+  it.effect("keeps context-only edits around a plugin with a dedicated compaction hook", () =>
+    Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      const host = yield* PluginHost.makeFactory(plugins)
+      const shared = host("shared")
+      const specialized = host("specialized")
+      const calls: string[] = []
+      const edit = (name: string) => (event: SessionContext) =>
+        Effect.sync(() => {
+          calls.push(name)
+          event.system.push(SystemPart.make("Specialized"))
+        })
+      yield* shared.session.hook("context", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("Shared"))
+          event.tools.lookup!.description += " with filters"
+          event.messages.splice(1, 0, Message.user("Shared reminder"))
+        }),
+      )
+      yield* specialized.session.hook("context", edit("context"))
+      yield* specialized.session.hook("compaction", edit("compaction"))
+      yield* shared.session.hook("context", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("Last"))
+        }),
+      )
+
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prefixes = yield* Effect.forEach(["primary", "compaction", "generate"] as const, (kind) =>
+        Effect.gen(function* () {
+          const prepared = yield* requests[kind]({
+            session,
+            agent: Agent.ID.make("build"),
+            model,
+            system: [SystemPart.make("Instructions")],
+            messages: [Message.user("Question"), Message.assistant("Answer")],
+            tools: {
+              definitions: [
+                new ToolDefinition({ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }),
+              ],
+              execute: () => Effect.die("unused tool execution"),
+            },
+          })
+          const { body } = yield* compileRequest(prepared.request)
+          // Chat Completions encodes the system prompt in messages.
+          return JSON.stringify([body.tools, body.messages])
+        }),
+      )
+      expect(prefixes[0]).toContain("Lookup with filters")
+      expect(prefixes[0]).toContain("Shared reminder")
+      expect(prefixes[0]).toMatch(/Shared.*Specialized.*Last/)
+      expect(prefixes).toEqual([prefixes[0], prefixes[0], prefixes[0]])
+      expect(calls).toEqual(["context", "compaction", "context"])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("honors provider-specific opt-outs until disposed and keeps standalone requests isolated", () =>
+    Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugins, "shared")
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const input = () => ({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [Message.user("Original")],
+      })
+      yield* host.session.hook("context", (event) =>
+        Effect.sync(() => {
+          event.messages = [Message.user("Edited")]
+        }),
+      )
+      yield* host.session.hook("compaction", () => Effect.void, { providerID: "other" })
+      const optOut = yield* host.session.hook("compaction", () => Effect.void, { providerID: "test" })
+      expect((yield* requests.compaction(input())).request.messages).toEqual(input().messages)
+      yield* optOut.dispose
+      expect((yield* requests.compaction(input())).request.messages).toEqual([Message.user("Edited")])
+      expect((yield* requests.generate(input())).request.messages).toEqual([Message.user("Edited")])
+      expect((yield* requests.generate({ ...input(), history: false })).request.messages).toEqual(input().messages)
+      expect((yield* requests.title(input())).request.messages).toEqual(input().messages)
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
 })
 
 describe("SessionModelRequest HTTP hooks", () => {

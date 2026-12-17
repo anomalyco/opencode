@@ -3365,8 +3365,7 @@ describe("SessionRunnerLLM", () => {
             event.tools.echo.description = "Hook-provided tool description"
             event.options.maxTokens = 4_000
           })
-        yield* hooks.register("session", "context", hook)
-        yield* hooks.register("session", "compaction", hook)
+        yield* hooks.register("session", "context", hook, { pluginID: "prefix" })
         yield* hooks.register("session", "model.request", (event) =>
           Effect.sync(() => {
             requestAgents.push(event.agent)

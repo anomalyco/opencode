@@ -36,7 +36,12 @@ interface Failures extends Record<keyof Domains, unknown> {
 const MESSAGE_HOOKS = new Set<PropertyKey>(["context", "compaction", "generate", "title"])
 
 type Callback<Event, Error> = (event: Event) => Effect.Effect<void, Error>
-type Entry = { readonly callback: Function; readonly options?: ModelHookOptions }
+type Options = ModelHookOptions & { readonly pluginID?: string }
+type Entry = {
+  readonly callback: Function
+  readonly options?: Options
+  readonly order: number
+}
 
 const eventProviderID = (event: unknown) => {
   if (typeof event !== "object" || event === null || !("model" in event)) return undefined
@@ -50,12 +55,13 @@ export interface Interface {
     domain: Domain,
     name: keyof Domains[Domain] & keyof Failures[Domain],
     providerID?: string,
+    history?: boolean,
   ) => Effect.Effect<boolean>
   readonly register: <Domain extends keyof Domains, Name extends keyof Domains[Domain] & keyof Failures[Domain]>(
     domain: Domain,
     name: Name,
     callback: Callback<Domains[Domain][Name], Failures[Domain][Name]>,
-    options?: ModelHookOptions,
+    options?: Options,
   ) => Effect.Effect<State.Registration, never, Scope.Scope>
   readonly trigger: <Domain extends keyof Domains, Name extends keyof Domains[Domain] & keyof Failures[Domain]>(
     domain: Domain,
@@ -72,12 +78,13 @@ const layer = Layer.effect(
     const callbacks = new Map<string, Entry[]>()
     const key = (domain: keyof Domains, name: PropertyKey) => `${domain}.${String(name)}`
 
+    let order = 0
     const register: Interface["register"] = Effect.fn("PluginHooks.register")(
       function* (domain, name, callback, options) {
         const scope = yield* Scope.Scope
         const id = key(domain, name)
         let active = true
-        const entry = { callback, options }
+        const entry = { callback, options, order: order++ }
         callbacks.set(id, [...(callbacks.get(id) ?? []), entry])
         const dispose = Effect.sync(() => {
           if (!active) return
@@ -91,8 +98,26 @@ const layer = Layer.effect(
       },
     )
 
+    const inherits = (domain: keyof Domains, name: PropertyKey, history?: boolean) =>
+      domain === "session" && (name === "compaction" || (name === "generate" && history !== false))
+    const applies = (entry: Entry, providerID?: string) =>
+      entry.options?.providerID === undefined || entry.options.providerID === providerID
+
+    // A matching specialized hook replaces only its own plugin's context hooks. Merge in registration
+    // order so a shared edit stays in the same place relative to other plugins' edits.
+    const withContext = (explicit: Entry[], providerID?: string) => {
+      const owners = new Set(
+        explicit.filter((entry) => applies(entry, providerID)).map((entry) => entry.options?.pluginID),
+      )
+      const shared = (callbacks.get("session.context") ?? []).filter((entry) => !owners.has(entry.options?.pluginID))
+      return shared.length ? [...explicit, ...shared].sort((a, b) => a.order - b.order) : explicit
+    }
+
     const trigger: Interface["trigger"] = Effect.fnUntraced(function* (domain, name, event) {
-      for (const entry of callbacks.get(key(domain, name)) ?? []) {
+      const entries = callbacks.get(key(domain, name)) ?? []
+      const history = name === "generate" ? (event as SessionHooks["generate"]).history : undefined
+      const selected = inherits(domain, name, history) ? withContext(entries, eventProviderID(event)) : entries
+      for (const entry of selected) {
         if (entry.options?.providerID !== undefined && entry.options.providerID !== eventProviderID(event)) continue
         const result: Effect.Effect<void, Failures[typeof domain][typeof name]> = entry.callback(event)
         yield* result
@@ -106,12 +131,12 @@ const layer = Layer.effect(
       return event
     })
 
-    const has: Interface["has"] = (domain, name, providerID) =>
-      Effect.sync(() =>
-        (callbacks.get(key(domain, name)) ?? []).some(
-          (entry) => entry.options?.providerID === undefined || entry.options.providerID === providerID,
-        ),
-      )
+    const has: Interface["has"] = (domain, name, providerID, history) =>
+      Effect.sync(() => {
+        const matches = (entry: Entry) => applies(entry, providerID)
+        if (callbacks.get(key(domain, name))?.some(matches)) return true
+        return inherits(domain, name, history) && !!callbacks.get("session.context")?.some(matches)
+      })
 
     return Service.of({ has, register, trigger })
   }),

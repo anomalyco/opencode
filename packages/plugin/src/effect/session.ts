@@ -56,7 +56,10 @@ export interface SessionCompaction extends SessionContext {
   result?: SessionCompactionResult
 }
 
-export interface SessionGenerate extends SessionContext {}
+export interface SessionGenerate extends SessionContext {
+  /** False for a standalone generation that excludes the Session's history. */
+  readonly history?: boolean
+}
 
 export interface SessionTitle extends SessionRequest {
   /** Set to use this title and skip the model request. */

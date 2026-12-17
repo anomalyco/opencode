@@ -110,11 +110,20 @@ await ctx.aisdk.hook("language", (event) => {
 })
 ```
 
+Use `context` for edits shared by primary steps, compaction (including background summaries), and generation with
+Session history. For each provider, a plugin's matching `compaction` or `generate` hooks replace **all** its `context`
+hooks for that request kind. Other plugins still get their own hooks. To opt out for one kind, register a no-op for it.
+Titles and standalone generation (`history: false`) run only their dedicated hooks.
+
+Keep system text, tool definitions, and shared messages byte-for-byte identical and in the same order across these
+requests so the provider can reuse its prompt cache. If you need a dedicated hook, repeat any shared edits there.
+Compaction runs before the summary prompt is appended. Generation already includes the transient prompt at the end.
+
 Session context is mutable immediately before provider dispatch:
 
 ```ts
 await ctx.session.hook("context", (event) => {
-  event.tools.read.description = "Read a file using narrow line ranges."
+  if (event.tools.read) event.tools.read.description = "Read a file using narrow line ranges."
   delete event.tools.write
 })
 

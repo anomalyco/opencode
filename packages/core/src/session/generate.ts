@@ -101,6 +101,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           )
           const req = yield* context.request.generate({
             session: input.session,
+            history: false,
             agent,
             model,
             tools: input.output === undefined ? undefined : outputTools(input.output),

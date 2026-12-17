@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
 import { AIError, type LLMRequest, Message } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -329,6 +329,53 @@ describe("goal plugin", () => {
           message.type === "synthetic" ? [message.description] : [],
         ),
       ).toEqual(["Goal: Rename the module"])
+    }),
+  )
+
+  it.live("keeps the active goal in the shared prefix for compaction and review", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const active = setGoal(session.id, {
+        id: "goal-prefix",
+        objective: "Make CI green",
+        status: "active",
+        rounds: 2,
+        maxRounds: 50,
+        boot: "an-earlier-process",
+        updatedAt: 0,
+      })
+      yield* serve(() => TestLLM.text("## Objective\n- Make CI green", "work"))
+      yield* sessions.prompt({ sessionID: session.id, text: "Check CI" })
+      yield* sessions.wait(session.id)
+      const before = (yield* llm.requests()).length
+      yield* active
+      yield* sessions.prompt({ sessionID: session.id, text: "Carry on" })
+      yield* sessions.wait(session.id)
+      // The idle hook pauses goals from an earlier process. Restore the same goal for the auxiliary requests.
+      yield* active
+      yield* sessions.generate({
+        sessionID: session.id,
+        prompt: "Review\n<untrusted_objective>\nMake CI green\n</untrusted_objective>",
+      })
+      yield* sessions.generate({ sessionID: session.id, prompt: "Standalone", history: false })
+      yield* sessions.compact({ sessionID: session.id })
+      yield* sessions.wait(session.id)
+
+      const [primary, review, standalone, compact] = (yield* llm.requests()).slice(before)
+      // Chat Completions encodes the system prompt in messages.
+      const messages = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))
+      const first = (yield* compileRequest(primary!)).body
+      const expected = JSON.stringify([first.tools, first.messages])
+      expect(expected).toContain("Keep working toward it.")
+      for (const request of [review!, compact!]) {
+        const body = (yield* compileRequest(request)).body
+        expect(JSON.stringify([body.tools, messages(body.messages).slice(0, messages(first.messages).length)])).toBe(
+          expected,
+        )
+      }
+      expect(JSON.stringify(standalone!.messages)).not.toContain("Make CI green")
     }),
   )
 

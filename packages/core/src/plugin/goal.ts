@@ -2,7 +2,7 @@ export * as GoalPlugin from "./goal.js"
 
 import { AIError, Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
+import type { SessionContext, SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
@@ -254,12 +254,12 @@ export const Plugin = define({
     // Until the next continuation restates the objective, a compacted history may not show it. Add it right after the
     // first message, the compaction summary, without persisting it. The last message carries the conversation's cache
     // point, so a reminder at the tail would move every step and no request would reuse the previous one's cache.
-    yield* ctx.session.hook("context", (event) =>
+    const remind = (event: SessionContext, history = event.messages) =>
       read(event.sessionID).pipe(
         Effect.map((goal) => {
           if (goal?.status !== "active") return
           const objective = objectiveBlock(goal.objective)
-          if (event.messages.some((message) => message.role === "user" && textOf(message).includes(objective))) return
+          if (history.some((message) => message.role === "user" && textOf(message).includes(objective))) return
           event.messages.splice(
             Math.min(1, event.messages.length),
             0,
@@ -267,7 +267,12 @@ export const Plugin = define({
           )
         }),
         Effect.catchCause((cause) => Effect.logWarning("failed to remind the model of the goal", { cause })),
-      ),
+      )
+    yield* ctx.session.hook("context", remind)
+    yield* ctx.session.hook("compaction", remind)
+    // The review prompt repeats the objective, but it isn't part of the shared history.
+    yield* ctx.session.hook("generate", (event) =>
+      event.history === false || event.messages.length < 2 ? Effect.void : remind(event, event.messages.slice(0, -1)),
     )
 
     // An active goal only sits idle while it waits on background work, whose notice wakes the Session. If nothing has
