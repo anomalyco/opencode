@@ -2,10 +2,12 @@
 //! (`Surface`): a terminal mounts once it shows and stays mounted, so switching tabs keeps its
 //! screen. One whose socket ended stays to say why while it shows and leaves once it doesn't, so
 //! showing it again mounts a new attachment; one that ended under an older server connection
-//! (before a restart) mounts again once the newer connection lists it. Like the TUI, a terminal
-//! never reconnects by itself.
+//! (before a restart) mounts again once the newer connection lists it. On web the socket alone
+//! can drop while the event stream stays healthy. Give the visible pane three attempts to recover.
 //!
 //! The grid the pane last asked for, and a press selecting text, are explicit too.
+
+use std::time::Duration;
 
 use rune::machine::Effects;
 use terminal::MouseBtn;
@@ -15,6 +17,10 @@ use terminal::MouseBtn;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mount {
     Live { connection: u32 },
+    Backoff { connection: u32, attempt: u8, due: Duration },
+    Retrying { connection: u32, attempt: u8 },
+    /// Opening a socket is not enough to reset the budget: it may immediately drop again.
+    Settling { connection: u32, attempt: u8, due: Duration },
     /// The socket ended while the terminal showed; its last screen stays under the reason.
     Failed { connection: u32 },
     /// Not attached: showing it mounts a new attachment.
@@ -26,7 +32,10 @@ pub enum MountEvent {
     /// Where the terminal is now: whether its pane shows it, and the server's connection.
     Sync { shown: bool, connection: u32 },
     /// The attachment's socket ended (`surface.failed`).
-    Failed { shown: bool, connection: u32 },
+    Failed { shown: bool, connection: u32, retryable: bool, now: Duration },
+    RetryDue,
+    Connected { now: Duration },
+    Stable,
     /// Cold background server-backed PTY exceeded LRU and idle thresholds; release local session.
     IdleDetach,
 }
@@ -40,17 +49,47 @@ pub enum MountEffect {
 }
 
 impl Mount {
+    pub fn deadline(self) -> Option<f64> {
+        match self {
+            Self::Backoff { due, .. } | Self::Settling { due, .. } => Some(due.as_secs_f64()),
+            _ => None,
+        }
+    }
+
     pub fn step(&mut self, event: MountEvent) -> Effects<MountEffect> {
+        use Mount::*;
         let (next, effects) = match (*self, event) {
-            (Mount::Live { connection: was }, MountEvent::Failed { shown: true, connection }) if connection > was => {
-                (Mount::Live { connection }, Effects::one(MountEffect::Mount))
+            (Live { connection: was } | Retrying { connection: was, .. } | Settling { connection: was, .. },
+                MountEvent::Failed { shown: true, connection, .. }) if connection > was => {
+                (Live { connection }, Effects::one(MountEffect::Mount))
             }
-            (Mount::Live { connection }, MountEvent::Failed { shown: true, .. }) => (Mount::Failed { connection }, Effects::none()),
-            (Mount::Live { .. }, MountEvent::Failed { shown: false, .. }) => (Mount::Unmounted, Effects::one(MountEffect::Detach)),
-            (Mount::Live { .. }, MountEvent::IdleDetach) => (Mount::Unmounted, Effects::one(MountEffect::Detach)),
-            (Mount::Failed { .. }, MountEvent::Sync { shown: false, .. }) => (Mount::Unmounted, Effects::one(MountEffect::Detach)),
-            (Mount::Failed { connection: was }, MountEvent::Sync { shown: true, connection }) if connection > was => {
-                (Mount::Live { connection }, Effects::one(MountEffect::Mount))
+            (Live { connection } | Retrying { connection, .. } | Settling { connection, .. },
+                MountEvent::Failed { shown: true, retryable, now, .. }) => {
+                let attempts = match *self {
+                    Retrying { attempt, .. } | Settling { attempt, .. } => attempt,
+                    _ => 0,
+                };
+                if retryable && attempts < 3 {
+                    let due = now + Duration::from_secs(1 << attempts);
+                    (Backoff { connection, attempt: attempts + 1, due }, Effects::none())
+                } else {
+                    (Failed { connection }, Effects::none())
+                }
+            }
+            (Backoff { connection, attempt, .. }, MountEvent::RetryDue) => {
+                (Retrying { connection, attempt }, Effects::one(MountEffect::Mount))
+            }
+            (Retrying { connection, attempt }, MountEvent::Connected { now }) => {
+                (Settling { connection, attempt, due: now + Duration::from_secs(10) }, Effects::none())
+            }
+            (Settling { connection, .. }, MountEvent::Stable) => (Live { connection }, Effects::none()),
+            (Live { .. } | Retrying { .. } | Settling { .. }, MountEvent::Failed { shown: false, .. })
+            | (Live { .. }, MountEvent::IdleDetach)
+            | (Failed { .. } | Backoff { .. } | Retrying { .. }, MountEvent::Sync { shown: false, .. }) => {
+                (Unmounted, Effects::one(MountEffect::Detach))
+            }
+            (Failed { connection: was } | Backoff { connection: was, .. }, MountEvent::Sync { shown: true, connection }) if connection > was => {
+                (Live { connection }, Effects::one(MountEffect::Mount))
             }
             (Mount::Unmounted, MountEvent::Sync { shown: true, connection }) => (Mount::Live { connection }, Effects::one(MountEffect::Mount)),
             (same, _) => (same, Effects::none()),

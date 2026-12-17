@@ -85,6 +85,10 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         true
     }
 
+    /// Background browser tabs suspend automatic terminal retries.
+    fn terminal_window_visible(&self) -> bool {
+        true
+    }
     /// Whether the host window has lost OS focus (for `?1004` focus-out reports).
     fn is_window_blurred(&self) -> bool {
         false
