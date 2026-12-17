@@ -143,8 +143,6 @@ pub fn face_transition(k: &rune_knobs::Knobs) -> Transition {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Variant {
     Ghost,
-    /// A muted ghost button (`button-v2` ghost-muted).
-    GhostMuted,
     Neutral,
     Submit,
     /// `contrast`: a contrast-filled Submit, on `bg-contrast` rather than Submit's
@@ -156,7 +154,6 @@ pub enum Variant {
 pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&str>, live: bool) -> El {
     let (fill, fg) = match variant {
         Variant::Ghost => (Color::TRANSPARENT, p.text),
-        Variant::GhostMuted => (Color::TRANSPARENT, p.muted),
         // Dark's neutral fill is translucent (`alpha-light-6`), and the theme flattens it over
         // `bg-base`; the docks it sits on are `layer-01`, so it's laid over that instead.
         Variant::Neutral if p.dark && p.theme == 0 => (flat(Color::WHITE.alpha(0.06), p.layer1), p.text),
@@ -184,11 +181,11 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
     let (hover, pressed) = match variant {
         Variant::Submit if p.dark => (Color::BLACK.alpha(0x14 as f32 / 255.0), p.v2.contrast_pressed),
         Variant::Submit | Variant::Contrast => (p.v2.contrast_hover, p.v2.contrast_pressed),
-        Variant::Ghost | Variant::GhostMuted | Variant::Neutral => (p.hover, p.pressed),
+        Variant::Ghost | Variant::Neutral => (p.hover, p.pressed),
     };
     b = if live { b.focus_default(p).hover(hover).press(pressed) } else { b.opacity(dim).disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed) };
     match variant {
-        Variant::Ghost | Variant::GhostMuted => {}
+        Variant::Ghost => {}
         Variant::Neutral => b = b.elevate(opencode_ui::toast::neutral_lift(p)),
         // `--v2-elevation-button-contrast` under the top-lit highlight (`--submit-highlight`,
         // brighter on dark's light Submit fill).
