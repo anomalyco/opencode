@@ -1307,6 +1307,22 @@ describe("OpencodeWatches.shellTarget", () => {
         }),
       ).toEqual({ _tag: "GitHubBranch", repo: "acme/app", branch: "main" })
 
+      // Repeated notices for the same repository (ignoring case) are not ambiguous.
+      expect(
+        OpencodeWatches.shellTarget("git push", {
+          exitCode: 0,
+          output: [
+            "remote: This repository moved. Please use the new location:        ",
+            "remote:   https://github.com/New-Owner/New-Repo.git        ",
+            "remote: This repository moved. Please use the new location:        ",
+            "remote:   https://github.com/new-owner/new-repo.git        ",
+            "To https://github.com/old-owner/old-repo.git",
+            "   1111111..2222222  main -> main",
+            "",
+          ].join("\n"),
+        }),
+      ).toEqual({ _tag: "GitHubBranch", repo: "new-owner/new-repo", branch: "main" })
+
       // Conflicting transfer notices are ambiguous, so no watch target is inferred.
       expect(
         OpencodeWatches.shellTarget("git push", {
