@@ -740,6 +740,7 @@ async fn wait_started_async(
 /// Runs `fetch` asynchronously, resolving on poll #1 before any `.await` when an already-settled
 /// prefetch is adopted (skipped when `opts.omit_credentials` is set).
 async fn fetch_async(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, opts: FetchOpts) -> Result<RawAnswer, Error> {
+    if abort::is_current_aborted() { return Err(Error::Io("request aborted".to_owned())); }
     let requested_limit = effective_limit(url, opts.max_body_bytes);
     if let Some(started) = (method == "GET" && body.is_none() && !opts.omit_credentials).then(|| take_started(url, headers, requested_limit)).flatten() {
         // In already: return before any `.await` so `try_block_on_ready` resolves on poll #1.
@@ -759,11 +760,11 @@ async fn fetch_async(method: &str, url: &str, headers: &[(&str, &str)], body: Op
     if opts.timeout.is_some_and(|d| d.is_zero()) { return Err(Error::Timeout(Timeout)); }
     let Some(window) = web_sys::window() else { return Err(Error::Io(CONN_FAILED.to_owned())); };
     let Ok(abort) = web_sys::AbortController::new() else { return Err(Error::Io(CONN_FAILED.to_owned())); };
-    let promise = match build(method, url, headers, body, Some(&abort.signal()), opts.manual_redirect, opts.omit_credentials) {
-        Ok(request) => window.fetch_with_request(&request),
-        Err(_) => return Err(Error::Io(CONN_FAILED.to_owned())),
+    let Ok(request) = build(method, url, headers, body, Some(&abort.signal()), opts.manual_redirect, opts.omit_credentials) else {
+        return Err(Error::Io(CONN_FAILED.to_owned()));
     };
     let (mut in_flight, aborted_flag) = abort::register_in_flight_abort(Some(&abort));
+    let promise = window.fetch_with_request(&request);
     let guard = opts.timeout.and_then(|limit| arm_timeout(&window, &abort, limit));
     let entry = read_ahead(&promise, url, js_limit_arg(requested_limit));
     let result: js_sys::Promise = field(&entry, "promise").unchecked_into();

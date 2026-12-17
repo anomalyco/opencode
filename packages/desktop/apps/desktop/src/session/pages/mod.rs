@@ -595,16 +595,7 @@ impl Pages {
         drop(guard);
         self.pool.notify();
         #[cfg(target_arch = "wasm32")]
-        if let Some((fetch, out, wake, images)) = self.io.clone() {
-            let shared = self.shared.clone();
-            opencode_kit::async_task::spawn_async("session-pages", async move {
-                for foreground in [true, false] {
-                    while let Some(job) = worker::take_now(&shared, foreground) {
-                        if !worker::read(&shared, &fetch, &out, &wake, &images, foreground, job).await { return; }
-                    }
-                }
-            }).ok();
-        }
+        if let Some(io) = &self.io { worker::pump_web(&self.shared, io); }
     }
 }
 

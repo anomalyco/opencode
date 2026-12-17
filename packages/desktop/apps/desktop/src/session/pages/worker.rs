@@ -12,10 +12,10 @@ use opencode_kit::model::{Transcript, WireMessagePage};
 use rune::Waker;
 use rune::time::Instant;
 
-use super::{DeliveredOutcome, DeliveredPage, ENTRIES, Fetch, FetchOpts, Job, Lane, LaneHealthEvent, MEMORY_BYTES, OwnedPage, Page, QueueEvent, QueueState, Shared, bridge, now};
+use super::{DeliveredOutcome, DeliveredPage, ENTRIES, Fetch, FetchOpts, Job, Lane, LaneHealthEvent, MEMORY_BYTES, OwnedPage, Page, QueueEvent, QueueState, Shared, WorkerIo, bridge, now};
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::{SharedQueue, WorkerIo};
+use super::SharedQueue;
 
 /// Explicit scheduling state for a queued page-fetch job.
 /// On native targets, transient foreground failures requeue with `Backoff` instead of sleeping on
@@ -150,9 +150,90 @@ impl Drop for PoolHandle {
     }
 }
 
+/// Spawns bounded `wasm32` page-fetch drains (`4` shared + `2` foreground-reserved = `6` max
+/// concurrent per server) so speculative prefetches cannot starve foreground reads or spike memory.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn pump_web(shared: &Shared, io: &WorkerIo) {
+    use std::cell::RefCell;
+    use rustc_hash::FxHashMap;
+
+    const MAX_FG_RESERVED: usize = 2;
+    const MAX_SHARED: usize = 4;
+
+    thread_local! {
+        static LIVE: RefCell<FxHashMap<u64, (usize, usize)>> = RefCell::new(FxHashMap::default());
+    }
+
+    struct DrainGuard { pool_id: u64, fg_only: bool }
+    impl Drop for DrainGuard {
+        fn drop(&mut self) {
+            LIVE.with_borrow_mut(|map| {
+                if let Some(counts) = map.get_mut(&self.pool_id) {
+                    if self.fg_only { counts.0 = counts.0.saturating_sub(1); } else { counts.1 = counts.1.saturating_sub(1); }
+                    if counts.0 == 0 && counts.1 == 0 { map.remove(&self.pool_id); }
+                }
+            });
+        }
+    }
+
+    let (pool_id, mut pending_fg, mut pending_bg) = {
+        let g = shared.lock();
+        let QueueState::Running(inner) = &*g else { return };
+        let (mut fg, mut bg) = (0usize, 0usize);
+        for j in &inner.jobs {
+            if j.lane == Lane::Foreground { fg += 1; } else { bg += 1; }
+        }
+        (inner.pool_id.0, fg, bg)
+    };
+    if pending_fg == 0 && pending_bg == 0 { return; }
+
+    let (spawn_shared, spawn_fg) = LIVE.with_borrow_mut(|map| {
+        let counts = map.entry(pool_id).or_insert((0, 0));
+        let mut s = 0usize;
+        while counts.1 < MAX_SHARED && (pending_fg + pending_bg) > 0 {
+            counts.1 += 1;
+            s += 1;
+            if pending_fg > 0 { pending_fg -= 1; } else { pending_bg -= 1; }
+        }
+        let mut f = 0usize;
+        while counts.0 < MAX_FG_RESERVED && pending_fg > 0 {
+            counts.0 += 1;
+            f += 1;
+            pending_fg -= 1;
+        }
+        if counts.0 == 0 && counts.1 == 0 { map.remove(&pool_id); }
+        (s, f)
+    });
+
+    for (count, fg_only) in [(spawn_shared, false), (spawn_fg, true)] {
+        for _ in 0..count {
+            let guard = DrainGuard { pool_id, fg_only };
+            let shared = shared.clone();
+            let io = io.clone();
+            opencode_kit::async_task::spawn_async("session-pages", async move {
+                let mut stopped = false;
+                loop {
+                    let next = take_now(&shared, true)
+                        .map(|job| (true, job))
+                        .or_else(|| (!guard.fg_only).then(|| take_now(&shared, false).map(|job| (false, job))).flatten());
+                    let Some((foreground, job)) = next else { break };
+                    if !read(&shared, &io.0, &io.1, &io.2, &io.3, foreground, job).await {
+                        stopped = true;
+                        break;
+                    }
+                }
+                let recheck = guard.fg_only && !stopped;
+                drop(guard);
+                if recheck { pump_web(&shared, &io); }
+            })
+            .ok();
+        }
+    }
+}
+
 /// The next job for the lane, if one waits: the web's lanes take what's queued and stop.
 #[cfg(target_arch = "wasm32")]
-pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
+fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
     let mut state = q.lock_mut();
     let QueueState::Running(inner) = &mut *state else { return None };
     let at = now();

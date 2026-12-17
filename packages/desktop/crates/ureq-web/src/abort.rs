@@ -60,6 +60,11 @@ impl Drop for InFlightAbortGuard {
     }
 }
 
+/// Returns `true` when the enclosing [`with_abort_tag_async`] scope has already been aborted.
+pub(crate) fn is_current_aborted() -> bool {
+    ABORT_TAG.with_borrow(|slot| slot.as_ref().is_some_and(|(_, flag)| flag.get()))
+}
+
 pub(crate) fn register_in_flight_abort(
     controller: Option<&web_sys::AbortController>,
 ) -> (InFlightAbortGuard, Option<Rc<Cell<bool>>>) {

@@ -96,10 +96,11 @@ pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
     let Some((signal, waker)) = guard.0.as_ref() else {
         unreachable!("Restore initialized with Some");
     };
+    // Clear any stale notification once with Acquire ordering before entering the poll loop.
+    let _ = signal.notified.swap(false, Ordering::Acquire);
     let mut cx = Context::from_waker(waker);
     let mut fut = std::pin::pin!(fut);
     loop {
-        signal.notified.store(false, Ordering::Relaxed);
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(out) => return out,
             Poll::Pending => {
@@ -201,6 +202,7 @@ pub async fn sleep_async(wait: Duration) {
         return;
     };
     let mut handle = None;
+    let mut resolve_fn = None;
     let ms = wait.as_millis().min(i32::MAX as u128) as i32;
     let timer = js_sys::Promise::new(&mut |resolve, _| {
         handle = window
@@ -208,21 +210,30 @@ pub async fn sleep_async(wait: Duration) {
             .ok();
         if handle.is_none() {
             resolve.call0(&wasm_bindgen::JsValue::NULL).ok();
+        } else {
+            resolve_fn = Some(resolve);
         }
     });
     struct ClearTimeout {
         window: web_sys::Window,
         handle: Option<i32>,
+        resolve: Option<js_sys::Function>,
     }
     impl Drop for ClearTimeout {
         fn drop(&mut self) {
-            if let Some(h) = self.handle {
+            if let Some(h) = self.handle.take() {
                 self.window.clear_timeout_with_handle(h);
+            }
+            // Settle the pending Promise on cancellation so `JsFuture` drops its `Rc` callbacks and waker.
+            if let Some(resolve) = self.resolve.take() {
+                resolve.call0(&wasm_bindgen::JsValue::NULL).ok();
             }
         }
     }
-    let _clear = ClearTimeout { window, handle };
+    let mut clear = ClearTimeout { window, handle, resolve: resolve_fn };
     wasm_bindgen_futures::JsFuture::from(timer).await.ok();
+    clear.handle = None;
+    clear.resolve = None;
 }
 
 /// Sender for a serial async queue returned by [`async_queue`]. Dropping the last sender lets
@@ -344,8 +355,23 @@ mod web_queue {
             let Some(mut each) = handler.borrow_mut().take() else {
                 return;
             };
+            struct CloseOnDrop<T>(Option<Arc<Inner<T>>>);
+            impl<T> Drop for CloseOnDrop<T> {
+                fn drop(&mut self) {
+                    if let Some(inner) = self.0.take() {
+                        let dropped = {
+                            let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.phase = Phase::Closed;
+                            std::mem::take(&mut st.pending)
+                        };
+                        remove_starter(inner.id);
+                        drop(dropped);
+                    }
+                }
+            }
             let slot = Rc::clone(&handler);
             wasm_bindgen_futures::spawn_local(async move {
+                let mut close_guard = CloseOnDrop(Some(Arc::clone(&inner)));
                 loop {
                     let next = {
                         let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -358,25 +384,12 @@ mod web_queue {
                             // always observes it present.
                             *slot.borrow_mut() = Some(each);
                             st.phase = Phase::Idle;
+                            close_guard.0 = None;
                             return;
                         }
                     };
-                    let Some(item) = next else {
-                        drop(each);
-                        remove_starter(inner.id);
-                        return;
-                    };
-                    if each(item).await.is_break() {
-                        let dropped = {
-                            let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                            st.phase = Phase::Closed;
-                            std::mem::take(&mut st.pending)
-                        };
-                        drop(each);
-                        remove_starter(inner.id);
-                        drop(dropped);
-                        return;
-                    }
+                    let Some(item) = next else { return };
+                    if each(item).await.is_break() { return; }
                 }
             });
         });
@@ -625,7 +638,19 @@ mod web_latest {
             };
             let state = Arc::clone(&self.state);
             let debounce = self.debounce;
+            struct ClearOnDrop<T>(Option<(Arc<Mutex<State<T>>>, u64)>);
+            impl<T> Drop for ClearOnDrop<T> {
+                fn drop(&mut self) {
+                    if let Some((state, attempt)) = self.0.take() {
+                        let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        if matches!(st.request, Request::Running(a) if a == attempt) {
+                            st.request = Request::Settled(None);
+                        }
+                    }
+                }
+            }
             wasm_bindgen_futures::spawn_local(async move {
+                let mut clear_guard = ClearOnDrop(Some((Arc::clone(&state), attempt)));
                 if !debounce.is_zero() {
                     super::sleep_async(debounce).await;
                 }
@@ -634,6 +659,7 @@ mod web_latest {
                     Request::Running(a) if a == attempt
                 );
                 if !still_current {
+                    clear_guard.0 = None;
                     drop(work);
                     drop(input);
                     return;
@@ -649,6 +675,7 @@ mod web_latest {
                         (None, out)
                     }
                 };
+                clear_guard.0 = None;
                 drop(stale);
                 if let Some(wake) = waker {
                     wake();
