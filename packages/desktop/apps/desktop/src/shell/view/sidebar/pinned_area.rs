@@ -188,7 +188,12 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[String]) -> SessionD
     });
     let muted = preferences::muted(&r.server, &r.session_id);
     let active = pins::is_current(s, r);
-    let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(&r.server, &r.session_id, u)).map(|i| i + 1);
+    let shortcut = nav_order
+        .iter()
+        .take(9)
+        .position(|u| crate::tabs::session_uid_eq(&r.server, &r.session_id, u))
+        .filter(|&i| crate::keymap::Bind::TABS[i].has_default_chord())
+        .map(|i| i + 1);
     SessionDisplay { title, project, status, muted, active, shortcut }
 }
 
@@ -285,7 +290,7 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_h
     let has_draft = super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
-    let avatar = if d.status == Some(TabItemStatus::Busy) && !show_hints {
+    let avatar = if d.status == Some(TabItemStatus::Busy) && !(show_hints && d.shortcut.is_some()) {
         session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)
     } else {
         crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, show_hints)

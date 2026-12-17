@@ -103,8 +103,12 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
         let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
         // The default first highlight isn't a keyboard choice.
         let keyboard = matches!(&open.active, Highlight::Chosen { key, by: Lit::Keys } if key == &r.key);
-        let line = draw_row(s, p, r, active, q, w, numbered && !keyboard)
-            .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)));
+        let line = draw_row(s, p, r, active, q, w, numbered && !keyboard).children(
+            shortcut
+                .map(Bind::keycaps)
+                .filter(|caps| !caps.is_empty())
+                .map(|caps| keycap::chord(p, caps, KeycapSize::Md, tone)),
+        );
         list = list.child(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
         content_h += 34.0;
     }

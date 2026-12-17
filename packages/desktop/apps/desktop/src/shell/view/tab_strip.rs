@@ -373,7 +373,14 @@ fn strip(
         indices
             .iter()
             .filter_map(|&i| tabs_ref.get(i))
-            .map(|t| nav_order.iter().take(9).position(|u| u.as_str() == t.uid_str()).map(|i| i + 1))
+            .map(|t| {
+                nav_order
+                    .iter()
+                    .take(9)
+                    .position(|u| u.as_str() == t.uid_str())
+                    .filter(|&i| crate::keymap::Bind::TABS[i].has_default_chord())
+                    .map(|i| i + 1)
+            })
             .collect()
     });
     let sel_on = vertical && super::sidebar::selection::enabled(s);
