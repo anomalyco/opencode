@@ -105,3 +105,37 @@ test.skipIf(!node)("offline archive includes WAL rows and restores them only int
   expect(mismatch.stderr.toString()).toContain("SHA-256 mismatch")
   expect(mismatch.exitCode).toBe(1)
 })
+
+test.skipIf(!node)("offload keeps ordinary active rows writable, then restores alongside later edits", async () => {
+  await using dir = await tmpdir()
+  const f = await fixture(dir.path)
+  using db = f.db
+  const run = (...args: string[]) => $`${node} ${script} ${args}`.cwd(dir.path).quiet().nothrow()
+  db.exec("UPDATE session_v2 SET parent_id='ses_old' WHERE id='ses_live'")
+  expect((await run("offload", f.source, "ses_old", "linked")).exitCode).toBe(1)
+  expect(await Bun.file(join(dir.path, "linked/opencode.db")).exists()).toBeFalse()
+  db.exec("UPDATE session_v2 SET parent_id=NULL")
+  const result = await run("offload", f.source, "ses_old", "split")
+  expect(result.exitCode, result.stderr.toString()).toBe(0)
+  const split = result.json()
+  expect(db.query("SELECT count(*) AS n FROM session_v2").get()).toEqual({ n: 2 })
+  using current = new Sqlite(join(dir.path, split.output))
+  expect(current.query("SELECT id FROM session_v2").all()).toEqual([{ id: "ses_live" }])
+  expect(current.query("SELECT count(*) AS n FROM session_search WHERE session_search MATCH 'inline'").get()).toEqual({
+    n: 0,
+  })
+  current.exec("UPDATE session_v2 SET title='new title' WHERE id='ses_live'")
+  const recovered = await run("restore", split.output, split.archive, "recovered")
+  expect(recovered.exitCode, recovered.stderr.toString()).toBe(0)
+  using restored = new Sqlite(join(dir.path, recovered.json().output), { readonly: true })
+  expect(restored.query("SELECT id,title FROM session_v2 ORDER BY id").all()).toEqual([
+    { id: "ses_live", title: "new title" },
+    { id: "ses_old", title: null },
+  ])
+  expect(restored.query("SELECT count(*) AS n FROM session_search WHERE session_search MATCH 'inline'").get()).toEqual({
+    n: 1,
+  })
+  current.exec("UPDATE blob SET data = x'00'")
+  expect((await run("restore", split.output, split.archive, "conflict")).exitCode).toBe(1)
+  expect(await Bun.file(join(dir.path, "conflict/opencode.db")).exists()).toBeFalse()
+})

@@ -20,3 +20,14 @@ sqlite3 -readonly session.sqlite 'PRAGMA integrity_check; SELECT id,type,seq FRO
 ```
 
 Legacy v1 rows remain in place. Finish any v1 import before archiving. The archive stores raw rows, including separate parts, instruction history, events and referenced SQLite blobs. It excludes unrelated projects, credentials and other sessions. It needs the original database for a runnable restore. External files stay in place. Sessions with v2 media dependencies, links to parents, children or forks, queued work, jobs, automations, shares or artifacts stay in the active database.
+
+## Create a smaller active copy
+
+```sh
+node history-archive.mjs offload source.db SESSION_ID split
+node history-archive.mjs restore split/opencode.db split/session-*.sqlite.gz recovered
+```
+
+`offload` works on a private backup. It publishes the verified archive, removes the selected session and its event sequence from the backup, then runs `VACUUM` and integrity checks before publishing `split/opencode.db`. Allow room for the copy, another copy during `VACUUM`, and the archive plus two uncompressed staging files. Shared blobs stay in the active copy.
+
+Older builds see ordinary active history. They cannot list or open the offloaded session. Restore using the most recent compatible active database, including edits made in the meantime. A successful command produces a snapshot, and any later writes to the source stay there. The tool never switches databases for you.
