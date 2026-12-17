@@ -709,6 +709,7 @@
   "rune.video.playInline": "Reproduzir vídeo",
   "rune.video.seek": "Mover reprodução",
   "rune.web.loading": "Carregando…",
+  "rune.web.needsWasm": "Atualize seu navegador para usar o OpenCode: Chrome ou Edge 114, Firefox 112, Safari 17.4 ou mais recente. No iPhone e no iPad, todo navegador precisa do iOS 17.4.",
   "rune.web.signOut": "Sair",
   "session.markRead": "Marcar como lida",
   "session.markUnread": "Marcar como não lida",
