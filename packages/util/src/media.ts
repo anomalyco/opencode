@@ -1,4 +1,5 @@
 import path from "node:path"
+import { parseMachinePath } from "./path.js"
 
 /**
  * The images, videos, audio files and documents that sessions show, and the files a reply names. Shared by the server's
@@ -111,32 +112,13 @@ export interface Mention {
  * (`project/out/a.png`, `/workspace/project/out/a.png`).
  */
 export function mentionedAssets(texts: ReadonlyArray<string>, directory: string, home?: string): Mention[][] {
-  const flavor = pathFlavor(directory)
-  // The last absolute folder named, as in "saved to `~/renders/`: `a.png`, `b.png`".
-  let folder: string | undefined
-  return texts.map((text) => {
-    const found = new Map<string, Mention>()
-    // Code blocks hold commands and output, not files the reply shows.
-    for (const line of text.replace(FENCED_CODE, "").split("\n")) {
-      for (const mention of mentions(line)) {
-        const file = mentionPath(mention, flavor, home)
-        if (!file) continue
-        const mime = assetMime(file, flavor)
-        if (!mime) {
-          if (flavor.isAbsolute(file) && /[\\/]$/.test(mention)) folder = file
-          continue
-        }
-        if (found.has(file) || networkPath(file)) continue
-        const candidates = [
-          ...(folder && !flavor.isAbsolute(file) ? [flavor.join(folder, file)] : []),
-          flavor.resolve(directory, file),
-          ...stitched(file, directory, flavor),
-        ]
-        found.set(file, { text: mention, mime, candidates: [...new Set(candidates)] })
-      }
-    }
-    return [...found.values()]
-  })
+  return mentionedReplyAssets(texts, directory, home).map((mentions) =>
+    mentions.flatMap((mention) =>
+      mention.kind === "local"
+        ? [{ text: mention.text, mime: mention.mime, candidates: mention.candidates }]
+        : [],
+    ),
+  )
 }
 
 // The project-rooted and project-folder forms of a path, as the desktop's media lookup tries them. An absolute path
@@ -153,6 +135,114 @@ function stitched(file: string, directory: string, flavor: typeof path.posix) {
     ...(flavor.isAbsolute(file) ? [flavor.join(directory, ...parts)] : []),
     ...(project === -1 ? [] : [flavor.join(directory, ...parts.slice(project + 1))]),
   ]
+}
+
+/** One media file a reply names in another environment, as `linux:/work/a.png` or `win:C:\out\a.png`. */
+export interface PrefixedMention {
+  /** The mention as the reply wrote it. */
+  readonly text: string
+  readonly mime: string
+  /** The environment the file lives in, as `linux`, `macbook-m5` or `win`. */
+  readonly environment: string
+  /** The path in that environment, rooted. */
+  readonly path: string
+}
+
+/** A media file a reply names: one on the server (`local`) or in another environment (`prefixed`). */
+export type ReplyMention = (Mention & { readonly kind: "local" }) | (PrefixedMention & { readonly kind: "prefixed" })
+
+/**
+ * The media files each of `texts` names, local and in other environments together, one list per text, each file
+ * once in it, in the exact order the reply mentions them.
+ */
+export function mentionedReplyAssets(texts: ReadonlyArray<string>, directory: string, home?: string): ReplyMention[][] {
+  const flavor = pathFlavor(directory)
+  // The last absolute folder named, as in "saved to `~/renders/`: `a.png`, `b.png`".
+  let folder: string | undefined
+  return texts.map((text) => {
+    const found = new Map<string, ReplyMention>()
+    // Code blocks hold commands and output, not files the reply shows.
+    for (const line of text.replace(FENCED_CODE, "").split("\n")) {
+      for (const mention of mentions(line)) {
+        const prefixed = prefixedMention(mention)
+        if (prefixed) {
+          const key = `prefixed:${prefixed.environment}:${prefixed.path}`
+          if (found.has(key)) continue
+          found.set(key, {
+            kind: "prefixed",
+            text: prefixed.text,
+            mime: prefixed.mime,
+            environment: prefixed.environment,
+            path: prefixed.path,
+          })
+          continue
+        }
+        const file = mentionPath(mention, flavor, home)
+        if (!file) continue
+        const mime = assetMime(file, flavor)
+        if (!mime) {
+          if (flavor.isAbsolute(file) && /[\\/]$/.test(mention)) folder = file
+          continue
+        }
+        const key = `local:${file}`
+        if (found.has(key) || networkPath(file)) continue
+        const candidates = [
+          ...(folder && !flavor.isAbsolute(file) ? [flavor.join(folder, file)] : []),
+          flavor.resolve(directory, file),
+          ...stitched(file, directory, flavor),
+        ]
+        found.set(key, { kind: "local", text: mention, mime, candidates: [...new Set(candidates)] })
+      }
+    }
+    return [...found.values()]
+  })
+}
+
+/**
+ * The media files each of `texts` names in another environment, one list per text, each file once in it, first
+ * mention first. A mention is `environment:path`, as in `linux:/work/a.png`, `macbook-m5:~/renders/clip.mp4` or
+ * `win:C:\Users\me\deck.pptx`. A URL's scheme, a network path, a relative path and a drive-relative one name no file.
+ */
+export function mentionedPrefixedAssets(texts: ReadonlyArray<string>): PrefixedMention[][] {
+  return texts.map((text) => {
+    const found = new Map<string, PrefixedMention>()
+    // Code blocks hold commands and output, not files the reply shows.
+    for (const line of text.replace(FENCED_CODE, "").split("\n")) {
+      if (!ASSET_EXTENSION.test(line)) continue
+      for (const mention of mentions(line)) {
+        const prefixed = prefixedMention(mention)
+        if (!prefixed) continue
+        const key = `${prefixed.environment}:${prefixed.path}`
+        if (found.has(key)) continue
+        found.set(key, prefixed)
+      }
+    }
+    return [...found.values()]
+  })
+}
+
+// `environment:path`, when the environment is a machine's or workspace's name, or `local`, and the path is rooted.
+function prefixedPath(mention: string) {
+  // A glob, or a URL's query, names no one file; `@shot.png` is a mention of an attachment and `-o.mp4` a flag.
+  if (/[*?]/.test(mention) || /^[@-]/.test(mention)) return undefined
+  // A `file:` URL names a file on the server, not a machine called `file`.
+  if (/^file:/i.test(mention)) return undefined
+  if (mention.startsWith("local:")) {
+    const rest = mention.slice("local:".length)
+    if (!/^(?:\/|~(?:$|[\\/]))/.test(rest) || networkPath(rest)) return undefined
+    return { environment: "local", path: rest }
+  }
+  const parsed = parseMachinePath(mention)
+  if (!parsed) return undefined
+  return { environment: parsed.machine, path: parsed.path }
+}
+
+function prefixedMention(mention: string): PrefixedMention | undefined {
+  const prefixed = prefixedPath(mention)
+  if (!prefixed) return undefined
+  const mime = assetMime(prefixed.path, pathFlavor(prefixed.path))
+  if (!mime) return undefined
+  return { text: mention, mime, environment: prefixed.environment, path: prefixed.path }
 }
 
 const FENCED_CODE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\1[^\n]*$|(?![\s\S]))/gm
