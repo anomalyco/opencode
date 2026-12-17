@@ -19,7 +19,11 @@ const STRIP_KEY: &str = "nav-tabs-list";
 const VERTICAL_GAP: f32 = 3.0;
 const GROUP_HDR_H: f32 = 24.0;
 const GROUP_GAP_TOP: f32 = 5.0;
+// Vertical `TabStrip` adds `VERTICAL_GAP / 2` padding on each side of a break and its neighbors
+// (6 pt total), so 2 pt restores the 8 pt gap after a collapsed group header and 18 pt restores
+// the 24 pt gap (8 pt body gap + 16 pt strip bottom fade padding) after an expanded group.
 const REST_GAP_H: f32 = 2.0;
+const REST_GAP_EXPANDED_H: f32 = 18.0;
 
 struct StripLayout<'a> {
     row_h: f32,
@@ -106,6 +110,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
     let mut header_anchors = Vec::new();
     let mut sections = tab_strip::Sections::default();
     let mut break_room = 0.0f32;
+    let mut last_group_expanded = false;
     for g in &doc.groups {
         let indices: Vec<usize> = unpinned
             .iter()
@@ -201,6 +206,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         header_anchors.push((g.id.as_str(), hdr_y));
         sections.push_break(["nav-tabgrp-", g.id.as_str()].concat(), shown.len(), hdr, hdr_len);
         break_room += hdr_len + VERTICAL_GAP;
+        last_group_expanded = !collapsed;
         if !collapsed {
             let base_y = shown.len() as f32 * pitch + break_room;
             tab_ys.extend((0..indices.len()).map(|k| base_y + k as f32 * pitch));
@@ -215,9 +221,10 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         .collect();
     if !ungrouped.is_empty() {
         if !sections.breaks.is_empty() {
-            let gap = el().key("nav-tabs-rest-gap").w_full().h(REST_GAP_H).a11y_hidden();
-            sections.push_break("nav-tabs-rest", shown.len(), gap, REST_GAP_H);
-            break_room += REST_GAP_H + VERTICAL_GAP;
+            let rest_gap_h = if last_group_expanded { REST_GAP_EXPANDED_H } else { REST_GAP_H };
+            let gap = el().key("nav-tabs-rest-gap").w_full().h(rest_gap_h).a11y_hidden();
+            sections.push_break("nav-tabs-rest", shown.len(), gap, rest_gap_h);
+            break_room += rest_gap_h + VERTICAL_GAP;
         }
         let base_y = shown.len() as f32 * pitch + break_room;
         tab_ys.extend((0..ungrouped.len()).map(|k| base_y + k as f32 * pitch));
