@@ -86,6 +86,7 @@ pub const NEXT_ATTENTION: u16 = 405;
 pub const CLOSE_TAB: u16 = 410;
 pub const CLOSE_SESSION_TAB: u16 = 420;
 pub const REOPEN_TAB: u16 = 430;
+pub const TAB_CLOSED_SEARCH: u16 = 435;
 #[cfg(not(target_arch = "wasm32"))]
 pub const REOPEN_WINDOW: u16 = 440;
 pub const ZOOM_IN: u16 = 450;
