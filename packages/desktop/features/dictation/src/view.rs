@@ -10,7 +10,7 @@ use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
 use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, el, icon, row, text};
 
 use crate::machine::{Notice, Phase, Words};
-use crate::{DictationHost, apply_fix, dismiss_error, dismiss_notice, resolve_backend, toggle};
+use crate::{DictationHost, apply_fix, dismiss_notice, resolve_backend, toggle};
 
 pub(crate) use opencode_ui::style::DICTATION_HEARD as HEARD_KEY;
 
@@ -142,11 +142,7 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 let tip = notice_surface(p, "dictation-error", max_w)
                     .role("status")
                     .label(problem.says.clone())
-                    .on_press(|s: &mut H, tx: &mut Tx| {
-                        if dismiss_error(s) {
-                            tx.follow_edge();
-                        }
-                    })
+                    .on_press(|_: &mut H| {})
                     .child(
                         text(problem.says.clone())
                             .key("dictation-error-text")
@@ -155,20 +151,7 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                             .wrap_anywhere()
                             .max_w((max_w - 20.0).max(0.0)),
                     );
-                // Clicking anywhere dismisses the transient tooltip early.
-                let scrim = el()
-                    .key("dictation-error-scrim")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .focusable(false)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut H, tx: &mut Tx| {
-                        if dismiss_error(s) {
-                            tx.follow_edge();
-                        }
-                    });
-                vec![scrim, anchored_notice(tip, anchor)]
+                vec![anchored_notice(tip, anchor)]
             }
         },
         _ => Vec::new(),

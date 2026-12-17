@@ -85,6 +85,11 @@ pub fn key_up(_: &mut App, _: &rune::KeyEvent, _: &mut rune::Tx) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub fn window_press(_: &App) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn dismiss_error(_: &mut App) -> bool {
     false
 }
