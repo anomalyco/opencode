@@ -171,11 +171,7 @@ impl App {
 
     /// A root session's state and when its age counts from, on the server the window works
     /// against.
-    pub(super) fn inbox_status(&self, session: &SessionInfo) -> (InboxStatus, Option<i64>) {
-        self.inbox_status_with(session, None)
-    }
-
-    fn inbox_status_with(
+    pub(super) fn inbox_status_with(
         &self,
         session: &SessionInfo,
         marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
@@ -183,12 +179,14 @@ impl App {
         let root = session.id.as_str();
         let (permission, form) = marks.map_or_else(|| self.family_requests(root), |m| m.family_requests(root));
         let busy = || marks.map_or_else(|| self.family_busy(root), |m| m.family_busy(root));
+        let job = marks.map_or_else(|| self.working_job(root), |m| m.working_job(root));
+        let job_since = job.flatten();
         let queued = || marks.map_or_else(|| self.family_queued(root), |m| m.family_queued(root));
         let status = if permission.is_some() {
             InboxStatus::Approval
         } else if form.is_some() {
             InboxStatus::Input
-        } else if busy() {
+        } else if busy() || job.is_some() {
             InboxStatus::Working
         } else if session.unread() || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
             if session.outcome_str() == Some("failed") { InboxStatus::Failed } else { InboxStatus::Done }
@@ -199,10 +197,10 @@ impl App {
         };
         // A waiting session ages from the request it shows, not from one auto-accept answers.
         let since = match status {
-            InboxStatus::Working => working_since(session),
+            InboxStatus::Working => working_since(session).or(job_since),
             InboxStatus::Approval | InboxStatus::Input => {
                 let request = if status == InboxStatus::Approval { permission } else { form };
-                request.and_then(|id| self.sidebar_inbox.asked.get(id).copied()).or_else(|| working_since(session)).or(Some(session.updated))
+                request.and_then(|id| self.sidebar_inbox.asked.get(id).copied()).or_else(|| working_since(session)).or(job_since).or(Some(session.updated))
             }
             _ => session.idle.or(Some(session.updated)),
         };
@@ -579,10 +577,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     s.record_inbox_shown_with(&order);
     let now_ms = *s.now_ms;
     let working_sub_minute = order.rows.iter().any(|r| {
-        r.working
-            && s.inbox_entry_of(&r.server, &r.id)
-                .and_then(|e| e.since)
-                .is_some_and(|since| now_ms.saturating_sub(since) < 60_000)
+        r.working_since.is_some_and(|since| now_ms.saturating_sub(since) < 60_000)
     });
     // The rows' folders go to the branch reads once per reading of the rows, not every poll.
     // Check untracked so idle polls never bump `Tracked`, and write through `DerefMut` when

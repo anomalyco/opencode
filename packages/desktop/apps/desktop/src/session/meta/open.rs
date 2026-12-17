@@ -685,6 +685,7 @@ impl App {
         self.forget_refreshed_worktrees();
         crate::subagents::shells::forget_lists(self);
         crate::subagents::jobs::reset(self);
+        crate::subagents::jobs::list_all(self);
         crate::subagents::marks::reset(self);
         let active_srv = crate::servers::runtime::active(self).clone();
         let open_id = match &*self.route {
@@ -695,7 +696,6 @@ impl App {
             crate::subagents::shells::list(self, &dir);
         }
         if let Some(id) = &open_id {
-            crate::subagents::jobs::list(self, id);
             self.send_inbox_request(id);
             self.list_children(id);
             self.read_open_requests(id);

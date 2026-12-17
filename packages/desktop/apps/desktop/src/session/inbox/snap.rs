@@ -164,13 +164,14 @@ pub fn snap(s: &mut App) {
     let mut rows: Vec<Row> = {
         let app: &App = s;
         let mut resolver = ProjectResolver::new(app);
+        let marks = app.marks_snapshot();
         let mut shared_projects: HashMap<usize, Arc<Project>> = HashMap::new();
         app.sessions
             .iter()
             .filter(|i| i.parent.is_none())
             .chain(app.inbox_archived().iter().filter(|a| app.session(&a.id).is_none()))
             .map(|i| {
-                let (status, since) = app.inbox_status(i);
+                let (status, since) = app.inbox_status_with(i, Some(&marks));
                 let project = resolver.resolve(app, i);
                 let worktree = is_worktree(project, &i.directory);
                 let session = SessionInfo { updated: app.recent_page.active_ms(i), ..i.clone() };

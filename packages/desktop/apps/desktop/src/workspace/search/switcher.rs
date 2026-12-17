@@ -603,7 +603,13 @@ impl SwitcherHost for App {
     }
 
     fn remote_session_marks(&self, server: &ServerKey, id: &str, remote: Option<&SessionInfo>) -> SessionMarks {
-        SessionMarks { attention: false, busy: self.checkout.snap_busy(server, id), unread: remote.is_some_and(SessionInfo::unread) }
+        let _ = self.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+        let busy = self.checkout.snap_busy(server, id)
+            || self.checkout.snap(server, id) == Some(crate::TabStatus::Busy)
+            || self.working_jobs_on(server).any(|job| {
+                job.session_id == id || crate::session_state::tab_root_of(self, server, &job.session_id) == id
+            });
+        SessionMarks { attention: false, busy, unread: remote.is_some_and(SessionInfo::unread) }
     }
 
     fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {

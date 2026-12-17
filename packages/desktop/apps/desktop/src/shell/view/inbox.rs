@@ -242,6 +242,7 @@ impl InboxSnapshot {
             &*s.source, &*s.route, &*s.sidebar_inbox, &*s.sidebar_inbox.branches, &*s.running,
             &*s.requests, &*s.pending, &*s.inboxes, &*s.projects, &*s.settings, s.settings_open(),
             &*s.appearance_state.icons,
+            s.kernel.slots.get(&crate::subagents::WORKING_JOBS),
             s.kernel.slots.get(&crate::permission::PERMISSION_SENT),
             s.kernel.slots.get(&crate::session_menu::MENUS),
             s.kernel.slots.get(&crate::tabs::pins::PINS),

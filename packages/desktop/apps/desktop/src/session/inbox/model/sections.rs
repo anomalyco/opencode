@@ -93,7 +93,7 @@ impl App {
         // `time.updated` moves with every message of a run, so Working keeps run-start order.
         let mut working: Vec<_> = active().filter(|e| e.status == InboxStatus::Working).collect();
         working.sort_unstable_by(|a, b| {
-            let start = |e: &Entry<'_>| working_since(e.session).unwrap_or(i64::MAX);
+            let start = |e: &Entry<'_>| e.since.or_else(|| working_since(e.session)).unwrap_or(i64::MAX);
             start(a).cmp(&start(b)).then_with(|| a.session.id.cmp(&b.session.id))
         });
         let mut filed: Vec<_> = rest.iter().filter(|e| e.session.is_archived() && !e.waiting() && (self.inbox_selected(e) || cutoff::archived_passes(e.session, cutoff::for_server(self, e.server)))).copied().collect();

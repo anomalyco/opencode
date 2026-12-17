@@ -543,6 +543,9 @@ pub fn switch(s: &mut App, key: &ServerKey) {
     crate::plugin_host::dormant::bump_goal_epoch(s);
     s.pages.set_active(None); snap::snap(s); peer::leave(s);
     swap_to(s, key, true); set_current(key); peer::enter(s);
+    if matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
+        crate::subagents::jobs::list_all(s);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if is_local_sidecar(key) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, key); }
 }
