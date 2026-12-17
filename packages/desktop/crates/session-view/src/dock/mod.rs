@@ -57,16 +57,6 @@ pub trait DockHost: ComposerHost {
     fn dock_auto_accept(&self, _session: &str) -> bool {
         false
     }
-    /// Whether questions answer from the composer (Desktop's Settings › Experimental ›
-    /// New question UI, `general.questionComposer`, `opencode#66825`) instead of Classic.
-    fn dock_question_composer(&self) -> bool {
-        false
-    }
-    /// The key that moves the question dock on, or submits it on the last question (Desktop's
-    /// Settings › General › Submit question answers with, `general.questionSubmitKey`).
-    fn dock_question_submit(&self) -> question::SubmitKey {
-        question::SubmitKey::Enter
-    }
     /// Anchor the host's approval menu to the split button for this request.
     fn dock_permission_menu(&self, id: &str, trigger: El) -> El;
     fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;
@@ -107,8 +97,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p))
 }
 
-/// Whether the face draws its own surfaces instead of the composer's card: both the Classic and
-/// composer-integrated question docks (`opencode#66825`) and the permission dock draw their own cards.
+/// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
+/// question dock (`opencode#66825`) and the permission dock draw their own cards.
 pub fn bare<S: DockHost>(s: &S) -> bool {
     question::id(s).is_some() || secret::id(s).is_some() || permission::asked(s).is_some()
 }
@@ -153,11 +143,11 @@ pub fn face_transition(k: &rune_knobs::Knobs) -> Transition {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Variant {
     Ghost,
-    /// A ghost button in a question's footer, which mutes it (`question-footer > ghost`).
+    /// A muted ghost button (`button-v2` ghost-muted).
     GhostMuted,
     Neutral,
     Submit,
-    /// `contrast`: the Classic question's Submit, on `bg-contrast` rather than Submit's
+    /// `contrast`: a contrast-filled Submit, on `bg-contrast` rather than Submit's
     /// `bg-icon-button-contrast` (the two differ in dark).
     Contrast,
 }

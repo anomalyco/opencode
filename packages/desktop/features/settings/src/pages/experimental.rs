@@ -1,4 +1,4 @@
-//! Settings › Experimental (`settings/experimental/experimental.tsx`): New question UI, and Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
+//! Settings › Experimental (`settings/experimental/experimental.tsx`): Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
 
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
@@ -15,10 +15,6 @@ fn model_presets_list_visible(st: &Settings, _: &dyn SettingsHost) -> bool {
     st.model_presets()
 }
 
-fn question_composer_visible(_: &Settings, _: &dyn SettingsHost) -> bool {
-    crate::question_composer_available()
-}
-
 const fn exp_switch(
     target: &'static str,
     control: &'static str,
@@ -33,8 +29,6 @@ const fn exp_switch(
 
 /// Static descriptors shared between the Experimental page and Settings search (`search::index`).
 pub const PREFERENCES: &[PreferenceRow] = &[
-    exp_switch("settings-question-composer", "question-composer-switch", key!("settings.experimental.row.questionComposer.title"), key!("settings.experimental.row.questionComposer.description"), Settings::question_composer, |x, on| x.question_composer = Some(on), "question answers composer dock redesign")
-        .visible(question_composer_visible),
     exp_switch("settings-new-code-mode-timeline", "new-code-mode-timeline-switch", key!("settings.experimental.row.newCodeModeTimeline.title"), key!("settings.experimental.row.newCodeModeTimeline.description"), Settings::new_code_mode_timeline, |x, on| x.new_code_mode_timeline = Some(on), "new code mode timeline flatten execute scripts tools"),
     exp_switch("settings-transcript-media", "transcript-media-switch", key!("settings.experimental.row.transcriptMedia.title"), key!("settings.experimental.row.transcriptMedia.description"), Settings::transcript_media, |x, on| x.transcript_media = Some(on), "media images video audio gallery screenshots timeline transcript"),
     exp_switch("settings-model-presets", "model-presets-switch", key!("settings.experimental.row.modelPresets.title"), key!("settings.experimental.row.modelPresets.description"), Settings::model_presets, |x, on| x.model_presets = Some(on), "model picker selector presets effort variant speed fast provider loadout"),
