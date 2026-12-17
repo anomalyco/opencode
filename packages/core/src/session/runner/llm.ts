@@ -218,6 +218,17 @@ const layer = Layer.effect(
               }
               const ready = yield* restore(
                 Effect.gen(function* () {
+                  const compact = pending._tag === "Promote" && pending.items.some((item) => item.compact)
+                  if (compact) {
+                    const result = yield* inbox.compact(sessionID, pending.items, compactBeforeDelivery(sessionID))
+                    if (!result) return undefined
+                    if (result.status === "failed") return yield* new StepFailedError({ error: result.error })
+                    if (result.status === "completed") {
+                      mediaLimits.clearSession(sessionID)
+                      // Reload the checkpoint and selection before delivering any input.
+                      return undefined
+                    }
+                  }
                   const selected = yield* prepareContext(sessionID)
                   // Keep new input (especially attachments) out of the checkpoint's text-only recent history.
                   if (
@@ -227,19 +238,6 @@ const layer = Layer.effect(
                   ) {
                     mediaLimits.clearSession(sessionID)
                     return undefined
-                  }
-                  const compact = pending._tag === "Promote" && pending.items.some((item) => item.compact)
-                  if (compact) {
-                    const result = yield* compaction.compact({
-                      reason: "prompt",
-                      context: yield* context.load(selected),
-                    })
-                    if (result.status === "failed") return yield* new StepFailedError({ error: result.error })
-                    if (result.status === "completed") {
-                      mediaLimits.clearSession(sessionID)
-                      // Reload the checkpoint and selection before delivering any input.
-                      return undefined
-                    }
                   }
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
                   yield* recordStep(
@@ -292,6 +290,33 @@ const layer = Layer.effect(
         }),
       )
       return event.messages.length > 0
+    })
+
+    const compactBeforeDelivery = Effect.fn("SessionRunner.compactBeforeDelivery")(function* (
+      sessionID: SessionSchema.ID,
+    ) {
+      // Preview before admitting the destination's instruction changes. Tools and encrypted
+      // windows belong to the writer's model and credential, even when it is a fallback.
+      const preview = Effect.fnUntraced(function* (writer?: SessionContext.Loaded["model"]) {
+        const selected = yield* context.select(sessionID, writer?.ref)
+        const model =
+          writer ?? (yield* context.resolveModel(selected.session, { kind: "primary", agent: selected.agent.id }))
+        const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
+        return {
+          session: selected.session,
+          agent: selected.agent,
+          tools: selected.tools,
+          model,
+          initial: history.initial,
+          messages: history.messages,
+          attachmentPaths: yield* context.attachmentPaths(history.messages),
+        }
+      })
+      return yield* compaction.compact({
+        reason: "prompt",
+        context: yield* preview(),
+        preview: (writer) => preview(writer).pipe(Effect.mapError((error) => ({ error: toSessionError(error) }))),
+      })
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {

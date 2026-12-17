@@ -1,7 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
 import { and, asc, eq, inArray, lte, or } from "drizzle-orm"
-import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
+import { absurd, Array, Context, DateTime, Deferred, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Compaction,
@@ -262,13 +262,46 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     )
   })
 
+  // A compacting prompt is still pending. Removing the last requester stops only its
+  // summary; other prompts at this boundary remain eligible for the next delivery pass.
+  const active = new Map<SessionSchema.ID, { ids: Set<SessionMessage.ID>; cancel: Deferred.Deferred<void> }>()
+  const compact = Effect.fn("SessionInbox.compact")(function* <A, E>(
+    sessionID: SessionSchema.ID,
+    items: readonly Prompt[],
+    run: Effect.Effect<A, E>,
+  ) {
+    const ids = new Set(items.filter((item) => item.compact).map((item) => item.id))
+    const cancel = yield* Deferred.make<void>()
+    return yield* Effect.gen(function* () {
+      const started = yield* serialized(
+        sessionID,
+        Effect.gen(function* () {
+          const rows = yield* pending(db, sessionID)
+          if (!rows.some((row) => ids.has(row.id))) return false
+          active.set(sessionID, { ids, cancel })
+          return true
+        }),
+      )
+      if (!started) return
+      return yield* Effect.raceFirst(run, Deferred.await(cancel))
+    }).pipe(Effect.ensuring(Effect.sync(() => active.delete(sessionID))))
+  })
+
   const cancel = Effect.fn("SessionInbox.cancel")((input: PendingRef) =>
     publishMutation(
       input,
-      bus.publish(SessionEvent.InboxCancelled, {
-        sessionID: input.sessionID,
-        inboxID: input.id,
-      }),
+      bus
+        .publish(SessionEvent.InboxCancelled, {
+          sessionID: input.sessionID,
+          inboxID: input.id,
+        })
+        .pipe(
+          Effect.tap(() => {
+            const summary = active.get(input.sessionID)
+            if (summary?.ids.delete(input.id) && !summary.ids.size) return Deferred.succeed(summary.cancel, undefined)
+            return Effect.void
+          }),
+        ),
     ),
   )
 
@@ -308,6 +341,8 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   return {
     list: (sessionID: SessionSchema.ID) => list(db, sessionID),
     serialized,
+    compact,
+    compacting: (sessionID: SessionSchema.ID) => active.has(sessionID),
     promote,
     reconcile,
     admit,

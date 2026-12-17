@@ -75,7 +75,11 @@ export type Trigger =
   /** `overflow`: the provider just rejected this context as too long. `estimate` is `estimatePrompt(context)`. */
   | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
   /** A pending user prompt requests a portable checkpoint before delivery. */
-  | { readonly reason: "prompt"; readonly context: SessionContext.Loaded }
+  | {
+      readonly reason: "prompt"
+      readonly context: SessionContext.Loaded
+      readonly preview: (writer: SessionRunnerModel.Resolved) => Effect.Effect<SessionContext.Loaded, Failure>
+    }
   /** `inputID` is the `/compact` inbox item, whose message shows the outcome. */
   | { readonly reason: "manual"; readonly context: SessionContext.Loaded; readonly inputID: SessionMessage.ID }
 
@@ -434,25 +438,29 @@ export const layer = Layer.effect(
       const last = context.messages.findLast(
         (message) => message.type === "assistant" && message.time.completed !== undefined && !message.error,
       )
-      if (last?.type !== "assistant") return { status: "skipped" }
+      if (!last && !context.messages.some(SessionRecentText.messageToText)) return { status: "skipped" }
 
       const sessionID = context.session.id
       yield* bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto" })
       const held = precomputed.get(sessionID)
       precomputed.delete(sessionID)
-      const previous = yield* models
-        .resolve({ ...context.session, model: last.model }, catalog.available, {
-          kind: "compaction",
-          agent: context.agent.id,
-        })
-        .pipe(Effect.orElseSucceed(() => undefined))
+      const previous =
+        last?.type === "assistant"
+          ? yield* models
+              .resolve({ ...context.session, model: last.model }, catalog.available, {
+                kind: "compaction",
+                agent: context.agent.id,
+              })
+              .pipe(Effect.orElseSucceed(() => undefined))
+          : undefined
 
       // Native windows are tied to one model and credential. Only a text checkpoint can safely cross models.
       const attempt = Effect.fnUntraced(function* (
         model: Effect.Success<ReturnType<typeof selectModel>>,
         cached?: Precomputed,
       ) {
-        const selected = { ...trigger, context: model.context }
+        const writer = model.context.model
+        const selected = { ...trigger, context: writer === context.model ? context : yield* trigger.preview(writer) }
         const ready = cached && (yield* usePrecomputed(selected, cached, model.cap, false))
         const result = ready ?? (yield* summarize(selected, model.cap, settings.keep))
         if (result.native || !result.text.trim())
@@ -690,7 +698,7 @@ export const layer = Layer.effect(
 
       const previous = previousCompaction(messages)
       const prompt = buildPrompt(
-        previous !== undefined,
+        previous !== undefined && !SessionHistory.isNativeCompaction(previous),
         previous?.summary.includes(LEGACY_HEADING) ?? false,
         yield* flags.enabled("compaction_jobs"),
       )

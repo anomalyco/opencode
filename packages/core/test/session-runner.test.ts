@@ -3019,6 +3019,56 @@ describe("SessionRunnerLLM", () => {
       expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
     })
 
+    scenario("uses the destination to summarize a conversation with only a failed response", function* (s) {
+      yield* s.llm.push(rejected())
+      yield* s.runPrompt("Earlier task").pipe(Effect.flip)
+      yield* s.bus.publish(SessionEvent.ModelSelected, {
+        sessionID,
+        model: { id: ID.make("replacement"), providerID: Provider.ID.make("fake") },
+      })
+      s.requests.length = 0
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.session.prompt(followup)
+      yield* s.session.wait(sessionID)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel, replacementModel])
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("only the original model receives its native checkpoint", function* (s) {
+      yield* s.runPrompt("Original request")
+      const window = Message.assistant(CompactionPart.make({ provider: model.provider, encrypted: "checkpoint" }))
+      yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID,
+        reason: "manual",
+        model: Model.Ref.make({ id: ID.make(model.id), providerID: Provider.ID.make(model.provider) }),
+        text: "",
+        native: { messages: JSON.parse(JSON.stringify([window])) },
+      })
+      yield* switchModel(s)
+      yield* s.llm.push(rejected(), TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.session.prompt(followup)
+      yield* s.session.wait(sessionID)
+      expect(s.requests[0].messages[0]).toEqual(window)
+      expect(userTexts(s.requests[1])).toContain("Original request")
+      expect(userTexts(s.requests[2])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("cancelling the pending prompt aborts its summary and leaves no checkpoint", function* (s) {
+      yield* switchModel(s)
+      yield* s.llm.push(TestLLM.text(summary, "summary"))
+      const gate = yield* s.llm.gate()
+      const prompt = yield* s.session.prompt(followup)
+      yield* gate.started
+      yield* s.session.cancelInbox({ sessionID, inboxID: prompt.id })
+      yield* s.session.wait(sessionID)
+      yield* gate.release
+      expect(s.requests.map((request) => request.model)).toEqual([model])
+      expect(yield* s.inbox).toEqual([])
+      expect((yield* s.messages).filter((message) => message.type === "compaction")).toMatchObject([
+        { status: "failed", error: { type: "compaction.interrupted" } },
+      ])
+    })
+
     scenario("rechecks a compacting steer admitted during context preparation", function* (s) {
       yield* switchModel(s)
       yield* s.admit("First steer")
