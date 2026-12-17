@@ -92,7 +92,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     if !host.files().find_fetches.is_empty() {
-        changed |= crate::data::poll_file_searches(host);
+        changed |= crate::data::poll_file_searches(host, tx);
     }
     // A picture's size is known once it decodes: its stage lays out again.
     let (images_changed, images_landed) = poll_decoded_images(host);

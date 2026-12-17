@@ -751,36 +751,5 @@ pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &s
         ws.search_seq = pane.find_seq;
         pane.find_seq
     };
-    if !crate::data::ensure_find_timer() {
-        if let Some(prev) = pane.find_fetches.remove(&sid) {
-            prev.cancel();
-            crate::shrink_if_empty(&mut pane.find_fetches);
-        }
-        if let Some(ws) = pane.sessions.get_mut(&sid) {
-            ws.search.answered(&q, Vec::new());
-        }
-        return;
-    }
-    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let waker = pane.waker.as_ref();
-    let entry = match pane.find_fetches.entry(sid.clone()) {
-        std::collections::hash_map::Entry::Occupied(o) => {
-            let entry = o.into_mut();
-            entry.active.store(false, std::sync::atomic::Ordering::Release);
-            entry.active = std::sync::Arc::clone(&active);
-            entry.server_base = server_base;
-            entry
-        }
-        std::collections::hash_map::Entry::Vacant(v) => v.insert(crate::data::FindFetch {
-            server_base,
-            fetch: waker
-                .cloned()
-                .map_or_else(rune::Latest::default, rune::Latest::new)
-                .debounce(std::time::Duration::from_millis(100)),
-            active: std::sync::Arc::clone(&active),
-        }),
-    };
-    entry.fetch.request((srv, directory, sid, seq, q, active), |(srv, dir, sid, seq, q, active)| {
-        crate::data::run_live_find(srv, dir, sid, seq, q, active)
-    });
+    crate::data::submit_file_search(pane, sid, server_base, srv, directory, seq, q);
 }
