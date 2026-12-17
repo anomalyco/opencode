@@ -2466,6 +2466,42 @@ describe("SessionRestart background recovery", () => {
 })
 
 describe("SessionExecution interrupt continuation", () => {
+  it.effect("interrupt with continue leaves the steer being compacted pending", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_stop_compact")
+      yield* seedSessions(database, [sessionID])
+      const inbox = yield* SessionInbox.Service
+      const item = yield* inbox.admit({
+        sessionID,
+        id: SessionMessage.ID.create(),
+        item: { type: "user", delivery: "steer", payload: { text: "Next" } },
+      })
+      const drains: Session.ID[] = []
+      const started = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () =>
+        Effect.gen(function* () {
+          drains.push(sessionID)
+          if (drains.length > 1) return
+          yield* inbox.compact(
+            sessionID,
+            [item],
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+          )
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      yield* execution.interrupt(sessionID, { resume: true })
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toEqual([sessionID])
+      expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([{ id: item.id, delivery: "steer" }])
+    }),
+  )
+
   it.effect("resumes only steering input after an interrupt with continue", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

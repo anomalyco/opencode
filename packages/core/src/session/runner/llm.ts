@@ -218,7 +218,32 @@ const layer = Layer.effect(
               }
               const ready = yield* restore(
                 Effect.gen(function* () {
-                  const selected = yield* prepareContext(sessionID)
+                  const selection = yield* selectContext(sessionID)
+                  // Resolve before promotion so an unavailable destination leaves the prompt pending.
+                  // Compare the actual route, including any model changes made by a plugin.
+                  const previous = pending._tag === "Promote" && (yield* compaction.previousModel(selection.session))
+                  const resolved =
+                    previous &&
+                    (yield* context.resolveModel(selection.session, { kind: "primary", agent: selection.agent.id }))
+                  const selected = resolved ? { ...selection, resolved } : selection
+                  if (
+                    pending._tag === "Promote" &&
+                    previous &&
+                    resolved &&
+                    (previous.providerID !== resolved.ref.providerID || previous.id !== resolved.ref.id)
+                  ) {
+                    const result = yield* inbox.compact(
+                      sessionID,
+                      pending.items,
+                      compactBeforeDelivery(selected, resolved),
+                    )
+                    if (!result) return undefined
+                    if (result.status === "completed") {
+                      mediaLimits.clearSession(sessionID)
+                      return undefined
+                    }
+                  }
+                  yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
                   // Keep new input (especially attachments) out of the checkpoint's text-only recent history.
                   if (
                     pending._tag === "Promote" &&
@@ -280,10 +305,44 @@ const layer = Layer.effect(
       return event.messages.length > 0
     })
 
-    const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
+    const compactBeforeDelivery = Effect.fn("SessionRunner.compactBeforeDelivery")(function* (
+      destination: SessionContext.Selection,
+      target: SessionContext.Loaded["model"],
+    ) {
+      const sessionID = destination.session.id
+      // Preview before admitting the destination's instruction changes. Tools and encrypted
+      // windows belong to the writer's model and credential, even when it is a fallback.
+      const preview = Effect.fnUntraced(function* (writer?: SessionContext.Loaded["model"]) {
+        const selected = writer ? yield* context.select(sessionID, writer.ref) : destination
+        const model = writer ?? target
+        const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
+        return {
+          session: selected.session,
+          agent: selected.agent,
+          tools: selected.tools,
+          model,
+          initial: history.initial,
+          messages: history.messages,
+          attachmentPaths: yield* context.attachmentPaths(history.messages),
+        }
+      })
+      const result = yield* compaction.compact({
+        reason: "switch",
+        context: yield* preview(),
+        preview: (writer) => preview(writer).pipe(Effect.mapError((error) => ({ error: toSessionError(error) }))),
+      })
+      if (result.status === "failed") return yield* new StepFailedError({ error: result.error })
+      return result
+    })
+
+    const selectContext = Effect.fn("SessionRunner.selectContext")(function* (sessionID: SessionSchema.ID) {
       // Plugins can reload mid-turn; each step and retry must read the settled agents, models and skills.
       yield* plugins.awaitActivation
-      const selected = yield* context.select(sessionID)
+      return yield* context.select(sessionID)
+    })
+
+    const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
+      const selected = yield* selectContext(sessionID)
       // A blocked initial instruction baseline must leave admitted input pending.
       yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
       return selected
@@ -456,7 +515,7 @@ const layer = Layer.effect(
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
-                { idle: outcome.cache },
+                { idle: outcome.cache && { ...outcome.cache, id: assistantMessageID } },
               )
             return outcome.needsContinuation
           }),

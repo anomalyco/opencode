@@ -90,14 +90,14 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
     sameCredential(message.credentialID, boundary.credentialID) &&
     decodesWindow(message.native.messages))
 
-const latestCompaction = Effect.fnUntraced(function* (
+export const latestCompaction = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   boundary: Boundary,
   before?: number,
 ) {
   return yield* db
-    .select({ seq: SessionMessageTable.seq })
+    .select({ id: SessionMessageTable.id, seq: SessionMessageTable.seq })
     .from(SessionMessageTable)
     .where(
       and(

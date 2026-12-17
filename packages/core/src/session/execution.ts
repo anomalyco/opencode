@@ -264,8 +264,11 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
+          // A stopped pre-delivery summary leaves its prompt pending. Waking that same
+          // steer here would immediately start the summary the user just stopped.
+          const compacting = inbox.compacting(sessionID)
           const interrupted = yield* stop(sessionID, "user")
-          if (!options?.resume) return interrupted
+          if (!options?.resume || compacting) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
           // promotes them, and a control item behind a queued prompt waits its turn.

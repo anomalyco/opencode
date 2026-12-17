@@ -252,6 +252,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     compaction,
     experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
+    selectionError: undefined as SessionRunnerModel.ModelUnavailableError | undefined,
     systemBaseline: "Initial context",
     systemRemoved: false,
     systemUnavailable: false,
@@ -369,7 +370,8 @@ const layer = Layer.unwrap(
     const echoNode = makeLocationNode({ name: "test/session-runner-tools", layer: echo, deps: [Tool.node] })
     const models = Layer.mock(SessionRunnerModel.Service)({
       select: (session) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
+          if (state.selectionError) return yield* state.selectionError
           const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
           return {
             info: Model.Info.default(Provider.ID.make(selected.provider), Model.ID.make(selected.id)),
@@ -2941,6 +2943,422 @@ describe("SessionRunnerLLM", () => {
     expect(
       (yield* s.session.context(fork.id)).flatMap((message) => (message.type === "system" ? [message.text] : [])),
     ).toEqual(["Replacement context"])
+  })
+
+  describe("model switch compaction", () => {
+    const summary = "## Objective\n- Finish earlier work"
+    const followup = { sessionID, text: "Next task", delivery: "queue" as const }
+    const rejected = () => TestLLM.failAfter(providerRejected({ message: "Summary unavailable" }))
+    const answer = (tokens: number, signal: "read" | "write" | "none" = "read", text = "Earlier answer") =>
+      TestLLM.complete(
+        {
+          reason: "stop",
+          usage: {
+            inputTokens: tokens,
+            nonCachedInputTokens: signal === "none" ? tokens : 0,
+            cacheReadInputTokens: signal === "read" ? tokens : 0,
+            cacheWriteInputTokens: signal === "write" ? tokens : 0,
+            native:
+              signal === "write"
+                ? { openai: { input_tokens_details: { cache_write_tokens_details: { ttl_30m_tokens: tokens } } } }
+                : undefined,
+          },
+        },
+        StreamEvent.textStart({ id: "earlier" }),
+        StreamEvent.textDelta({ id: "earlier", text }),
+        StreamEvent.textEnd({ id: "earlier" }),
+      )
+    const switchModel = Effect.fnUntraced(function* (
+      s: Scenario,
+      tokens = 170_000,
+      signal: "read" | "write" | "none" = "read",
+    ) {
+      s.experimental = new ConfigExperimental.Info({ model_switch_compaction: true })
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ background: false }))
+      yield* s.llm.push(answer(tokens, signal))
+      yield* s.runPrompt("Earlier task")
+      yield* s.bus.publish(SessionEvent.ModelSelected, {
+        sessionID,
+        model: { id: ID.make("replacement"), providerID: Provider.ID.make("fake") },
+      })
+      s.requests.length = 0
+    })
+
+    scenario("sends directly below the destination threshold even above 25k tokens", function* (s) {
+      yield* switchModel(s, 120_000)
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel])
+      expect(userTexts(s.requests[0])).toEqual(["Earlier task", followup.text])
+    })
+
+    scenario("keeps full history when only the previous model reached its threshold", function* (s) {
+      s.currentModel = smallWindowModel
+      yield* switchModel(s, 55_000)
+      expect(s.requests).toHaveLength(0)
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel])
+      expect(userTexts(s.requests[0])).toEqual(["Earlier task", followup.text])
+    })
+
+    for (const [signal, minutes, warm] of [
+      ["none", 0, false],
+      ["read", 4, true],
+      ["read", 4.75, false],
+      ["read", 5, false],
+      ["write", 20, true],
+      ["write", 30, false],
+    ] as const) {
+      scenario(`chooses the summary writer after ${minutes} minutes with cache signal: ${signal}`, function* (s) {
+        s.currentModel = largeOutputModel
+        yield* switchModel(s, 170_000, signal)
+        yield* TestClock.adjust(minutes * 60_000)
+        yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+        yield* s.runPrompt(followup.text)
+        expect(s.requests.map((request) => request.model)).toEqual([
+          warm ? largeOutputModel : replacementModel,
+          replacementModel,
+        ])
+        expect(userTexts(s.requests[0])).not.toContain(followup.text)
+        expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
+      })
+    }
+
+    scenario("keeps the prompt pending if cold destination compaction fails", function* (s) {
+      yield* switchModel(s, 170_000, "none")
+      yield* s.llm.push(rejected())
+      yield* s.runPrompt(followup.text).pipe(Effect.flip)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel])
+      expect(yield* s.inbox).toMatchObject([{ payload: { text: followup.text } }])
+    })
+
+    scenario("uses the destination when the previous credential changed", function* (s) {
+      s.credentialID = Credential.ID.make("cred_first")
+      yield* switchModel(s)
+      s.credentialID = Credential.ID.make("cred_second")
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel, replacementModel])
+    })
+
+    scenario("uses the previous model's background summary before delivering the new prompt", function* (s) {
+      s.experimental = new ConfigExperimental.Info({ model_switch_compaction: true })
+      yield* s.llm.push(
+        TestLLM.textWithUsage("Earlier answer", "earlier", 170_000),
+        TestLLM.text(summary, "summary"),
+        TestLLM.text("Done", "reply"),
+      )
+      yield* s.runPrompt("Earlier task")
+      yield* s.llm.wait(2)
+      yield* s.bus.publish(SessionEvent.ModelSelected, {
+        sessionID,
+        model: { id: ID.make("replacement"), providerID: Provider.ID.make("fake") },
+      })
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([model, model, replacementModel])
+      expect(userTexts(s.requests[2])).toEqual([expect.stringContaining(summary), followup.text])
+      expect(userTexts(s.requests[2])[0]).toContain("Earlier answer")
+      expect((yield* s.messages).find((item) => item.type === "compaction")).toMatchObject({ model: { id: model.id } })
+    })
+
+    scenario("a failed destination request does not hide the last warm model", function* (s) {
+      s.currentModel = largeOutputModel
+      yield* switchModel(s)
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ auto: false }))
+      yield* s.llm.push(rejected())
+      yield* s.runPrompt("Failed request").pipe(Effect.flip)
+      yield* compaction.transform((editor) => editor.configure({ auto: true }))
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel, largeOutputModel, replacementModel])
+      expect(userTexts(s.requests[2])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("checks the background summary's retained text against the smaller destination", function* (s) {
+      s.experimental = new ConfigExperimental.Info({ model_switch_compaction: true })
+      s.currentModel = smallWindowModel
+      yield* s.bus.publish(SessionEvent.ModelSelected, {
+        sessionID,
+        model: { id: ID.make("replacement"), providerID: Provider.ID.make("fake") },
+      })
+      yield* s.llm.push(
+        answer(170_000, "read", "Long response ".repeat(8_000)),
+        TestLLM.text("## Objective\n- Background", "background"),
+        TestLLM.text(summary, "summary"),
+        TestLLM.text("Done", "reply"),
+      )
+      yield* s.runPrompt("Earlier task")
+      yield* s.llm.wait(2)
+      yield* s.bus.publish(SessionEvent.ModelSelected, {
+        sessionID,
+        model: { id: ID.make(smallWindowModel.id), providerID: Provider.ID.make("fake") },
+      })
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([
+        replacementModel,
+        replacementModel,
+        replacementModel,
+        smallWindowModel,
+      ])
+      expect(userTexts(s.requests[3])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("counts raw history when a same-provider switch cannot replay a native checkpoint", function* (s) {
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ background: false }))
+      yield* s.llm.push(TestLLM.text("Earlier work ".repeat(70_000), "long"))
+      yield* s.runPrompt("Original task")
+      const window = Message.assistant(CompactionPart.make({ provider: model.provider, encrypted: "checkpoint" }))
+      yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID,
+        reason: "manual",
+        model: Model.Ref.make({ id: ID.make(model.id), providerID: Provider.ID.make(model.provider) }),
+        text: "",
+        native: { messages: JSON.parse(JSON.stringify([window])) },
+      })
+      yield* switchModel(s, 20_000)
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([model, replacementModel])
+      expect(s.requests[0].messages[0]).toEqual(window)
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("keeps input pending until the destination is available", function* (s) {
+      yield* switchModel(s)
+      s.selectionError = new SessionRunnerModel.ModelUnavailableError({
+        providerID: Provider.ID.make("fake"),
+        modelID: ID.make("replacement"),
+      })
+      s.modelResolveHook = Effect.fail(s.selectionError)
+      const item = yield* s.admit(followup.text)
+      expect(yield* Effect.exit(s.resume)).toMatchObject({ _tag: "Failure" })
+      expect(yield* s.inbox).toMatchObject([{ id: item.id }])
+      expect(s.requests).toHaveLength(0)
+      s.selectionError = undefined
+      s.modelResolveHook = Effect.void
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.resume
+      expect(s.requests.map((request) => request.model)).toEqual([model, replacementModel])
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("compacts before a background notice starts the new model", function* (s) {
+      s.currentModel = largeOutputModel
+      yield* switchModel(s)
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.session.synthetic({ sessionID, text: "Command finished", resume: false })
+      yield* s.resume
+      expect(s.requests.map((request) => request.model)).toEqual([largeOutputModel, replacementModel])
+      expect(userTexts(s.requests[0])).not.toContain("Command finished")
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), "Command finished"])
+    })
+
+    scenario("preserves steer order across a failed compaction", function* (s) {
+      yield* switchModel(s)
+      yield* s.llm.push(rejected(), rejected())
+      yield* s.runPrompt("First prompt").pipe(Effect.flip)
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.runPrompt("Second prompt")
+      expect(userTexts(s.requests[3])).toEqual([expect.stringContaining(summary), "First prompt", "Second prompt"])
+    })
+
+    scenario("counts cache reads across providers", function* (s) {
+      s.currentModel = openai().model("replacement-provider")
+      yield* switchModel(s)
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([s.currentModel, replacementModel])
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("respects the configured destination buffer", function* (s) {
+      s.currentModel = largeOutputModel
+      yield* switchModel(s)
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ buffer: "10%" }))
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel])
+    })
+
+    scenario("leaves ordinary post-delivery compaction alone with the switch setting off", function* (s) {
+      yield* switchModel(s)
+      s.experimental = new ConfigExperimental.Info({ model_switch_compaction: false })
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel, replacementModel])
+      expect(userTexts(s.requests[0])).toContain(followup.text)
+    })
+
+    scenario("skips the switch check with automatic compaction off", function* (s) {
+      yield* switchModel(s)
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ auto: false }))
+      yield* s.runPrompt(followup.text)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel])
+      expect(userTexts(s.requests[0])).toEqual(["Earlier task", followup.text])
+    })
+
+    for (const fallback of [false, true]) {
+      scenario(`summarizes once with the ${fallback ? "fallback" : "previous"} model before delivery`, function* (s) {
+        yield* switchModel(s)
+        if (fallback) yield* s.llm.push(rejected())
+        yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+        const item = yield* s.session.prompt({ ...followup, resume: false })
+        yield* s.session.prompt({ sessionID, id: item.id, text: "Ignored retry", resume: false })
+        yield* s.resume
+        yield* s.session.prompt({ ...followup, id: item.id })
+        yield* s.session.wait(sessionID)
+
+        const writer = fallback ? replacementModel : model
+        expect(s.requests.map((request) => request.model)).toEqual(
+          fallback ? [model, replacementModel, replacementModel] : [model, replacementModel],
+        )
+        for (const request of s.requests.slice(0, -1)) {
+          expect(userTexts(request)).toContain("Earlier task")
+          expect(userTexts(request).join("\n")).not.toContain(followup.text)
+        }
+        expect(userTexts(s.requests[s.requests.length - 1])).toEqual([expect.stringContaining(summary), followup.text])
+        expect((yield* s.messages).filter((message) => message.type === "compaction")).toMatchObject([
+          { status: "completed", model: { id: writer.id }, summary },
+        ])
+        const events = yield* recordedEventTypes(sessionID)
+        expect(
+          events.filter((type) => type === "session.inbox.delivered.1" || type === "session.compaction.ended.1"),
+        ).toEqual(["session.inbox.delivered.1", "session.compaction.ended.1", "session.inbox.delivered.1"])
+        expect(yield* s.inbox).toEqual([])
+      })
+    }
+
+    scenario("falls back when the previous model is no longer available", function* (s) {
+      yield* switchModel(s)
+      // The destination resolves first, then the previous model is requested for compaction only.
+      s.modelResolveHook = Effect.sync(() => {
+        s.modelResolveHook = Effect.suspend(() => {
+          s.modelResolveHook = Effect.void
+          return Effect.fail(
+            new SessionRunnerModel.ModelUnavailableError({
+              providerID: Provider.ID.make("fake"),
+              modelID: ID.make(model.id),
+            }),
+          )
+        })
+      })
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.session.prompt(followup)
+      yield* s.session.wait(sessionID)
+      expect(s.requests.map((request) => request.model)).toEqual([replacementModel, replacementModel])
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("a variant-only change uses ordinary automatic compaction", function* (s) {
+      yield* switchModel(s)
+      yield* s.bus.publish(SessionEvent.ModelSelected, {
+        sessionID,
+        model: {
+          id: ID.make(model.id),
+          providerID: Provider.ID.make(model.provider),
+          variant: Model.VariantID.make("high"),
+        },
+      })
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.runPrompt(followup.text)
+      expect(userTexts(s.requests[0])).toContain(followup.text)
+    })
+
+    scenario("only the original model receives its native checkpoint", function* (s) {
+      yield* s.runPrompt("Original request")
+      const window = Message.assistant(CompactionPart.make({ provider: model.provider, encrypted: "checkpoint" }))
+      yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID,
+        reason: "manual",
+        model: Model.Ref.make({ id: ID.make(model.id), providerID: Provider.ID.make(model.provider) }),
+        text: "",
+        native: { messages: JSON.parse(JSON.stringify([window])) },
+      })
+      yield* switchModel(s)
+      yield* s.llm.push(rejected(), TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.session.prompt(followup)
+      yield* s.session.wait(sessionID)
+      expect(s.requests[0].messages[0]).toEqual(window)
+      expect(userTexts(s.requests[1])).toContain("Original request")
+      expect(userTexts(s.requests[2])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("cancelling the pending prompt aborts its summary and leaves no checkpoint", function* (s) {
+      yield* switchModel(s)
+      yield* s.llm.push(TestLLM.text(summary, "summary"))
+      const gate = yield* s.llm.gate()
+      const prompt = yield* s.session.prompt(followup)
+      yield* gate.started
+      yield* s.session.cancelInbox({ sessionID, inboxID: prompt.id })
+      yield* s.session.wait(sessionID)
+      yield* gate.release
+      expect(s.requests.map((request) => request.model)).toEqual([model])
+      expect(yield* s.inbox).toEqual([])
+      expect((yield* s.messages).filter((message) => message.type === "compaction")).toMatchObject([
+        { status: "failed", error: { type: "compaction.interrupted" } },
+      ])
+    })
+
+    scenario("keeps steers admitted during preparation outside the checkpoint", function* (s) {
+      yield* switchModel(s)
+      yield* s.admit("First steer")
+      s.systemLoadHook = Effect.gen(function* () {
+        s.systemLoadHook = Effect.void
+        yield* s.session.prompt({ ...followup, delivery: "steer", resume: false }).pipe(Effect.orDie)
+      })
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.resume
+      expect(s.requests.map((request) => request.model)).toEqual([model, replacementModel])
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), "First steer", followup.text])
+    })
+
+    scenario("reuses the last compaction when there has been no new work", function* (s) {
+      yield* switchModel(s)
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.session.compact({ sessionID })
+      yield* s.resume
+      yield* s.session.prompt(followup)
+      yield* s.session.wait(sessionID)
+      expect(s.requests).toHaveLength(2)
+      expect(userTexts(s.requests[1])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    scenario("keeps a steered retry pending until compaction succeeds", function* (s) {
+      yield* switchModel(s)
+      yield* s.llm.push(rejected(), rejected())
+      const item = yield* s.session.prompt({ ...followup, resume: false })
+      yield* s.session.steerInbox({ sessionID, inboxID: item.id })
+      yield* s.session.wait(sessionID)
+      expect(yield* s.inbox).toMatchObject([{ id: item.id, delivery: "steer", payload: { text: followup.text } }])
+      yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.text("Done", "reply"))
+      yield* s.resume
+      expect(yield* s.inbox).toEqual([])
+      expect(s.requests).toHaveLength(4)
+      expect(userTexts(s.requests[3])).toEqual([expect.stringContaining(summary), followup.text])
+    })
+
+    for (const outcome of ["failed", "interrupted"]) {
+      scenario(`keeps the prompt pending when summarization is ${outcome}`, function* (s) {
+        yield* switchModel(s)
+        yield* s.llm.push(rejected(), rejected())
+        const gate = outcome === "interrupted" ? yield* s.llm.gate() : undefined
+        const item = yield* s.session.prompt(followup)
+        if (gate) {
+          yield* gate.started
+          yield* s.session.interrupt(sessionID)
+          yield* gate.release
+        }
+        yield* s.session.wait(sessionID)
+
+        expect(s.requests.map((request) => request.model)).toEqual(gate ? [model] : [model, replacementModel])
+        for (const request of s.requests) expect(userTexts(request).join("\n")).not.toContain(followup.text)
+        expect(yield* s.inbox).toMatchObject([{ id: item.id, type: "user", payload: { text: followup.text } }])
+        expect((yield* s.messages).some((message) => message.id === item.id)).toBeFalse()
+      })
+    }
   })
 
   for (const order of ["before", "between", "after"] as const) {

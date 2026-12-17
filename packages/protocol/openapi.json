@@ -21927,6 +21927,9 @@
               "opencode_api": {
                 "type": "boolean"
               },
+              "model_switch_compaction": {
+                "type": "boolean"
+              },
               "idle_compaction": {
                 "type": "boolean"
               },

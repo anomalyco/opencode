@@ -12,8 +12,10 @@ import {
 } from "@opencode/ai/effect"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
+  Cache,
   Cause,
   Clock,
   Context,
@@ -74,23 +76,31 @@ export type Estimate = { readonly measured: number; readonly estimated: number }
 export type Trigger =
   /** `overflow`: the provider just rejected this context as too long. `estimate` is `estimatePrompt(context)`. */
   | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
+  /** A model switch may need a portable checkpoint before the next prompt is delivered. */
+  | {
+      readonly reason: "switch"
+      readonly context: SessionContext.Loaded
+      readonly preview: (writer: SessionRunnerModel.Resolved) => Effect.Effect<SessionContext.Loaded, Failure>
+    }
   /** `inputID` is the `/compact` inbox item, whose message shows the outcome. */
   | { readonly reason: "manual"; readonly context: SessionContext.Loaded; readonly inputID: SessionMessage.ID }
 
 export type Outcome =
-  /** Only `auto` skips: the context fits, or automatic compaction is off. */
+  /** Automatic compaction is unnecessary, or a pending prompt already has a checkpoint. */
   | { readonly status: "skipped" }
   | { readonly status: "completed" }
   | { readonly status: "failed"; readonly error: SessionError.Error }
 
 type Preparation = {
   readonly estimate?: Estimate
-  readonly idle?: { readonly started: number; readonly ttl?: string }
+  readonly idle?: { readonly id?: SessionMessage.ID; readonly started: number; readonly ttl?: string }
 }
 
 type IdleWindow = { readonly id: SessionMessage.ID; readonly start: number; readonly expires: number }
 
 export interface Interface extends State.Transformable<Editor> {
+  /** The last successful model when automatic switch compaction is enabled. */
+  readonly previousModel: (session: SessionSchema.Info) => Effect.Effect<Model.Ref | undefined>
   /** Take a ready idle summary before promoting the next prompt. */
   readonly resume: <E>(
     sessionID: SessionSchema.ID,
@@ -138,6 +148,7 @@ type Background = {
 
 /** A background summary of everything before `keepID`, held until automatic compaction is due. */
 type Precomputed = {
+  readonly writer: Pick<SessionRunnerModel.Resolved, "ref" | "credentialID">
   idle?: IdleWindow
   readonly firstID: SessionMessage.ID | undefined
   readonly keepID: SessionMessage.ID
@@ -298,6 +309,11 @@ export const layer = Layer.effect(
     const store = yield* SessionStore.Service
 
     const scope = yield* Scope.Scope
+    // Provider-reported write lifetimes are transient. After reload use the model's TTL.
+    const expiries = yield* Cache.make<SessionMessage.ID, number | undefined>({
+      capacity: 512,
+      lookup: () => Effect.succeed(undefined),
+    })
     const precomputed = new Map<SessionSchema.ID, Precomputed>()
     const timers = yield* FiberMap.make<SessionSchema.ID>()
 
@@ -315,9 +331,9 @@ export const layer = Layer.effect(
     const selectModel = Effect.fnUntraced(function* (
       context: SessionContext.Loaded,
       buffer: Settings["buffer"],
-      native: boolean,
+      pinned: boolean,
     ) {
-      const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
+      const agent = pinned ? undefined : yield* agents.get(Agent.ID.make("compaction"))
       const model =
         (agent?.model &&
           (yield* models
@@ -386,6 +402,7 @@ export const layer = Layer.effect(
 
       // Only the user compacts when automatic compaction is off, overflow included.
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
+      if (trigger.reason === "switch") return yield* onSwitch(trigger, settings)
       if (
         trigger.reason === "auto" &&
         !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
@@ -422,6 +439,82 @@ export const layer = Layer.effect(
       )
     })
 
+    const previousModel = Effect.fnUntraced(function* (session: SessionSchema.Info) {
+      if (!state.get().auto || session.parentID || !(yield* flags.enabled("model_switch_compaction"))) return
+      return yield* store.lastModel(session.id, "successful")
+    })
+
+    const onSwitch = Effect.fnUntraced(function* (
+      trigger: Extract<Trigger, { reason: "switch" }>,
+      settings: Settings,
+    ): Effect.fn.Return<Outcome> {
+      const context = trigger.context
+      // The runner loads only the history the destination can replay since its last checkpoint.
+      const last = context.messages.findLast(
+        (message) => message.type === "assistant" && message.time.completed !== undefined && !message.error,
+      )
+      const to = context.model.ref
+      if (last?.type !== "assistant" || (last.model.providerID === to.providerID && last.model.id === to.id))
+        return { status: "skipped" }
+
+      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      if (!last.tokens || TokenUsage.total(last.tokens) < ceiling) {
+        // Counts after a skipped native checkpoint cover the compressed window. Even a
+        // model on the same provider may have to replay the entire transcript instead.
+        const latest = yield* SessionHistory.latestCompaction(db, context.session.id, "latest")
+        const expanded = latest && latest.id !== context.messages[0]?.id
+        if (expanded ? total(estimatePrompt(context, "expanded")) < ceiling : !due(context, ceiling))
+          return { status: "skipped" }
+      }
+
+      const sessionID = context.session.id
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto" })
+      const held = precomputed.get(sessionID)
+      precomputed.delete(sessionID)
+
+      if (held) {
+        const ready = yield* usePrecomputed(trigger, held, ceiling, false)
+        if (ready && !ready.native && ready.text.trim()) return yield* publish(trigger, ready, held.writer)
+      }
+
+      // A switch needs a portable text checkpoint even on routes with native compaction.
+      const attempt = Effect.fnUntraced(function* (input: SessionContext.Loaded) {
+        const writer = yield* selectModel(input, settings.buffer, true)
+        const selected = { ...trigger, context: input }
+        const result = yield* summarize(selected, writer.cap, settings.keep)
+        if (result.native || !result.text.trim())
+          return yield* Effect.fail<Failure>({
+            error: { type: "compaction.failed", message: "Expected a text summary" },
+          })
+        return yield* publish(selected, result)
+      })
+
+      const previous = yield* warmWriter(context, last)
+      if (previous) {
+        const first = yield* Effect.result(trigger.preview(previous).pipe(Effect.flatMap(attempt)))
+        if (Result.isSuccess(first)) return first.success
+      }
+      return yield* attempt(context).pipe(Effect.catch((failure) => publish(trigger, failure)))
+    })
+
+    const warmWriter = Effect.fnUntraced(function* (context: SessionContext.Loaded, last: SessionMessage.Assistant) {
+      // No provider guarantees a hit. Require observed cache usage on the same route and
+      // account, with the same time margin as background compaction.
+      const cache = last.tokens?.cache
+      if (!cache || cache.read + cache.write <= 0 || last.agent !== context.agent.id) return
+      const previous = yield* models
+        .resolve({ ...context.session, model: last.model }, catalog.available, {
+          kind: "compaction",
+          agent: context.agent.id,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined))
+      if (!previous || !Equal.equals(previous.ref, last.model) || previous.credentialID !== last.credentialID) return
+      const expires =
+        (yield* Cache.get(expiries, last.id)) ??
+        DateTime.toEpochMillis(last.time.created) + cacheLifetime(previous.cache?.ttl)
+      if ((yield* Clock.currentTimeMillis) <= expires - CACHE_MARGIN) return previous
+    })
+
     /**
      * Once the context is within `PRECOMPUTE_LEAD` of the ceiling, summarizes everything before the latest response
      * in the background. That is the prefix the provider just processed, so the summary request reads it from the
@@ -437,6 +530,8 @@ export const layer = Layer.effect(
       options?: Preparation,
     ) {
       const settings = state.get()
+      if (options?.idle?.id && options.idle.ttl)
+        yield* Cache.set(expiries, options.idle.id, options.idle.started + cacheLifetime(options.idle.ttl))
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
@@ -545,6 +640,7 @@ export const layer = Layer.effect(
         Effect.forkIn(scope),
       )
       precomputed.set(sessionID, {
+        writer: { ref: model.context.model.ref, credentialID: model.context.model.credentialID },
         idle: window,
         firstID: context.messages[0]?.id,
         keepID: anchor.id,
@@ -639,7 +735,7 @@ export const layer = Layer.effect(
 
       const previous = previousCompaction(messages)
       const prompt = buildPrompt(
-        previous !== undefined,
+        previous !== undefined && !SessionHistory.isNativeCompaction(previous),
         previous?.summary.includes(LEGACY_HEADING) ?? false,
         yield* flags.enabled("compaction_jobs"),
       )
@@ -1075,6 +1171,7 @@ export const layer = Layer.effect(
     const publish = Effect.fnUntraced(function* (
       trigger: Trigger,
       outcome: Result | Failure,
+      writer: Precomputed["writer"] = trigger.context.model,
     ): Effect.fn.Return<Outcome> {
       const context = trigger.context
       const sessionID = context.session.id
@@ -1107,8 +1204,8 @@ export const layer = Layer.effect(
         {
           sessionID,
           reason,
-          model: context.model.ref,
-          credentialID: context.model.credentialID,
+          model: writer.ref,
+          credentialID: writer.credentialID,
           native: outcome.native,
           text: outcome.text,
           ...usage,
@@ -1132,6 +1229,7 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      previousModel,
       resume,
     })
   }),
@@ -1320,8 +1418,11 @@ const total = (estimate: Estimate) => estimate.measured + estimate.estimated
 export const estimateContext = (context: SessionContext.Loaded) => total(estimatePrompt(context))
 
 /** The size of the prompt `context` sends. */
-export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
-  const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
+export const estimatePrompt = (context: SessionContext.Loaded, history?: "expanded"): Estimate => {
+  const anchorIndex =
+    history === "expanded"
+      ? -1
+      : context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
   const anchor = context.messages[anchorIndex]
   const base = transcript(context, context.messages.slice(Math.max(0, anchorIndex)))
   // TODO: Pass compaction history the runner has already shaped. This and `recentUserMessages` repeat the

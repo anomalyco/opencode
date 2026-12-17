@@ -62,7 +62,7 @@ export interface Interface {
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   /** The model the Session's latest assistant message ran on, read without loading the message. */
-  readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
+  readonly lastModel: (sessionID: Session.ID, filter?: "successful") => Effect.Effect<Model.Ref | undefined>
   /**
    * The newest completed, error-free assistant message above the sequence
    * bound. Reads newest-first in pages so a long run of incomplete steps does
@@ -233,11 +233,19 @@ const layer = Layer.effect(
         )
       }),
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
-      lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
+      lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID, filter) {
         const row = yield* db
           .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
           .from(SessionMessageTable)
-          .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, sessionID),
+              eq(SessionMessageTable.type, "assistant"),
+              filter === "successful"
+                ? sql`json_extract(${SessionMessageTable.data}, '$.time.completed') is not null and json_extract(${SessionMessageTable.data}, '$.error') is null`
+                : undefined,
+            ),
+          )
           .orderBy(desc(SessionMessageTable.seq))
           .limit(1)
           .get()

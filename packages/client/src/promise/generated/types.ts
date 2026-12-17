@@ -3187,6 +3187,7 @@ export type ConfigEntry =
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
+          model_switch_compaction?: boolean
           idle_compaction?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean

@@ -50,6 +50,8 @@ import type { AttachmentPaths } from "./runner/to-llm-message.js"
 import { SubagentDepth } from "./subagent-depth.js"
 
 export interface Selection {
+  /** Reuse a destination already resolved for the pre-delivery compaction check. */
+  readonly resolved?: SessionRunnerModel.Resolved
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
@@ -76,7 +78,7 @@ export interface Loaded {
  */
 export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
-  readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
+  readonly select: (sessionID: SessionSchema.ID, model?: Model.Ref) => Effect.Effect<Selection, AgentNotFoundError>
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
   /**
@@ -182,9 +184,10 @@ const layer = Layer.effect(
       return { agent, primary, selected }
     })
 
-    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
-      const session = yield* store.get(sessionID)
-      if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID, writer?: Model.Ref) {
+      const stored = yield* store.get(sessionID)
+      if (!stored) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+      const session = writer ? { ...stored, model: writer } : stored
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
 
@@ -282,7 +285,8 @@ const layer = Layer.effect(
     })
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
-      const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
+      const model =
+        selection.resolved ?? (yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id }))
       const history = yield* SessionHistory.entriesForRunner(db, selection.session.id, selection.instructions, model)
       const messages = history.entries.map((entry) => entry.message)
       return {
