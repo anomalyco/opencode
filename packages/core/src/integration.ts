@@ -432,6 +432,18 @@ const layer = Layer.effect(
         readonly saved: readonly Credential.Info[]
       }>,
     ) => {
+      // A saved credential whose method this integration does not register (a legacy import can
+      // strand one there) is not a connection: listing or activating it would send its token
+      // through a method the integration cannot consume. It stays in the store, removable by ID.
+      const usable = (item: Credential.Info) => {
+        if (!entry) return true
+        const value = item.value
+        if (value.type === "oauth")
+          return entry.methods.some((method) => method.type === "oauth" && method.id === value.methodID)
+        if (value.type === "external")
+          return entry.methods.some((method) => method.type === "external" && method.id === value.methodID)
+        return true
+      }
       const credential = (item: Credential.Info) => ({
         type: "credential" as const,
         id: item.id,
@@ -451,7 +463,7 @@ const layer = Layer.effect(
             })
             .toReversed(),
         ),
-        ...saved.map(credential).toReversed(),
+        ...saved.filter(usable).map(credential).toReversed(),
       ]
       const env = (entry?.methods ?? [])
         .filter((method) => method.type === "env")
