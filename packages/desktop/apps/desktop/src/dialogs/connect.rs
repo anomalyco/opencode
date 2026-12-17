@@ -23,10 +23,23 @@ pub(crate) fn catalogs_estimated_bytes(app: &App) -> usize {
 
 fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: String, variant: String) {
     crate::model_prefs::ensure_loaded(s);
-    let mut selection = s.selection();
+    let session = s.session(&scope);
+    let draft = session.is_none();
+    let mut selection = if crate::pickers::PickerHost::picker_scope(s) == scope {
+        s.selection()
+    } else if let Some(pick) = s.composer_ext.pickers.selections.get(&scope).cloned() {
+        s.with_inherited(pick)
+    } else {
+        let agent = s.composer_ext.pickers.effective_agent(session.map_or("", |i| i.agent.as_str()), s.settings.show_agent).to_owned();
+        let effort = if session.and_then(|i| i.model.as_deref()).is_some_and(|m| !m.id.is_empty()) {
+            session_view::pickers::Effort::Chosen
+        } else {
+            session_view::pickers::Effort::Inherited
+        };
+        session_view::pickers::Selection { model: opencode_kit::model::ModelRef::default(), agent, effort }
+    };
     selection.model = opencode_kit::model::ModelRef { id, provider, variant };
     s.composer_ext.pickers.prefs.picked(key);
-    let draft = s.session(&scope).is_none();
     s.composer_ext.pickers.pick(scope.clone(), selection, draft);
     crate::pickers::saved::save(s, &scope);
 }
@@ -94,6 +107,13 @@ impl ConnectHost for App {
     }
     crate::kernel::impl_app_field_methods!(jobs.server.picker_reads => get: picker_reads, mut: picker_reads_mut -> crate::connect::PickerReads);
     crate::kernel::delegate_app_host_methods!(window_id, can_write, models);
+
+    fn models_for(&self, server: &ServerKey) -> &[opencode_kit::model::Model] {
+        if crate::servers::runtime::same_peer_key(crate::servers::runtime::active(self), server) {
+            return &self.composer_ext.pickers.catalog.models;
+        }
+        self.checkout.parked_models(server).unwrap_or(&[])
+    }
 
     fn console_desktop_return(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -250,30 +270,40 @@ impl ConnectHost for App {
     }
 
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
-        let Some(m) = self.composer_ext.pickers.catalog.models.iter().find(|m| m.key.as_ref() == key).cloned() else { return };
-        let model = opencode_kit::model::ModelRef {
+        let server = crate::servers::runtime::active(self).clone();
+        self.apply_connected_model_on(&server, key, variant, scope, tx);
+    }
+
+    fn apply_connected_model_on(&mut self, server: &ServerKey, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
+        let Some(target) = self.checkout.resolve_server(server) else { return };
+        let Some(model) = self.models_for(&target).iter().find(|m| m.key.as_ref() == key).map(|m| opencode_kit::model::ModelRef {
             id: m.id().to_owned(),
             provider: m.provider().to_owned(),
             variant: variant.unwrap_or_default().to_owned(),
+        }) else {
+            return;
         };
         if let Some(scope) = scope {
-            pick_model(self, scope.to_owned(), key, model.provider, model.id, model.variant);
+            crate::servers::runtime::with_server(self, &target, |s| {
+                pick_model(s, scope.to_owned(), key, model.provider, model.id, model.variant);
+            });
             return;
         }
-        let dir = connected_start_dir(self);
         #[cfg(not(target_arch = "wasm32"))]
         if self.window.is_settings() {
-            let server = crate::servers::runtime::active(self).clone();
+            let dir = crate::servers::runtime::with_server_no_snap(self, &target, |s| connected_start_dir(s)).flatten();
             let key = key.to_owned();
             if let Some((_, handle, app)) = crate::windows::focused_main() {
                 handle.focus();
                 app.update(move |win, tx| {
-                    crate::servers::runtime::switch(win, &server);
+                    crate::servers::runtime::switch(win, &target);
                     open_connected_draft(win, dir, &key, model, tx);
                 });
             }
             return;
         }
+        crate::servers::runtime::switch(self, &target);
+        let dir = connected_start_dir(self);
         open_connected_draft(self, dir, key, model, tx);
     }
 
@@ -295,10 +325,11 @@ impl ConnectHost for App {
     }
 
     fn spawn_job_on(&mut self, server: &ServerKey, job: ConnectJob) {
-        let target = server.clone();
+        let Some(target) = self.checkout.resolve_server(server) else { return };
         match job {
             ConnectJob::Server { delay, request } => {
-                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                let key = target.clone();
+                crate::servers::runtime::with_server_no_snap(self, &key, |s| {
                     s.job_after(delay, move |srv| {
                         let reply = execute_request(srv, request);
                         Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
@@ -306,14 +337,21 @@ impl ConnectHost for App {
                 });
             }
             ConnectJob::Timer { delay, reply } => {
-                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                let key = target.clone();
+                crate::servers::runtime::with_server_no_snap(self, &key, |s| {
                     s.job_after(delay, move |_| {
                         Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
                     });
                 });
             }
             ConnectJob::Defer { reply } => {
+                let Some(token) = crate::servers::runtime::with_server_no_snap(self, &target, |s| s.server_jobs_token()) else {
+                    return;
+                };
                 self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    if token.strong_count() == 0 {
+                        return;
+                    }
                     crate::servers::runtime::with_server(s, &target, |s| apply_reply_on(s, &target, reply, tx));
                 }) as Apply);
             }
@@ -357,7 +395,7 @@ impl App {
             .and_then(Connect::dialog)
             .is_some_and(|o| crate::servers::runtime::same_peer_key(&o.server, key))
         {
-            close(self, &mut Tx::default());
+            close_detached(self, &mut Tx::default());
         }
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);

@@ -433,7 +433,7 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, server: &ServerKey, dir: Op
                 description,
             );
         }
-        Effect::Apply { key, variant } => host.apply_connected_model(&key, variant.as_deref(), scope, tx),
+        Effect::Apply { key, variant } => host.apply_connected_model_on(server, &key, variant.as_deref(), scope, tx),
         Effect::Close => crate::close(host, tx),
     }
 }

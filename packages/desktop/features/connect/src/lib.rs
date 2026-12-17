@@ -388,6 +388,11 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
 
     /// Models currently known to the composer's pickers.
     fn models(&self) -> &[Model];
+    /// Models currently known for `server` (defaults to [`Self::models`]).
+    fn models_for(&self, server: &ServerKey) -> &[Model] {
+        let _ = server;
+        self.models()
+    }
     /// Updates the host's picker providers list from `/api/provider`.
     fn load_providers(&mut self, list: &Value);
     /// Updates the host's picker config from `/api/config`.
@@ -437,6 +442,18 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     /// Applies the model picked on the final Models step (into `scope`, or starts a new session
     /// when `scope` is `None`).
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx);
+    /// Like [`Self::apply_connected_model`], pinned to `server`.
+    fn apply_connected_model_on(
+        &mut self,
+        server: &ServerKey,
+        key: &str,
+        variant: Option<&str>,
+        scope: Option<&str>,
+        tx: &mut Tx,
+    ) {
+        let _ = server;
+        self.apply_connected_model(key, variant, scope, tx);
+    }
     /// Notified after catalog/model data changes (optional hook for host picker/UI refreshes).
     fn on_models_changed(&mut self, tx: &mut Tx) {
         let _ = tx;
@@ -575,6 +592,16 @@ pub fn close(host: &mut dyn ConnectHost, tx: &mut Tx) {
     apply_modal(host, ModalEvent::CloseDialog { show_welcome }, tx);
 }
 
+/// Closes the Connect dialog UI without dispatching `Event::Disposed` (so no remote sign-in
+/// cancellation is sent), for callers tearing down a dialog whose server was removed or replaced.
+pub fn close_detached(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    if !host.connect().is_open() {
+        return;
+    }
+    tx.instant();
+    apply_modal(host, ModalEvent::CloseDialog { show_welcome: false }, tx);
+}
+
 /// Opens the Connect dialog directly onto a synthetic `provider` + `step` (for scene previews).
 pub fn preview_step(host: &mut dyn ConnectHost, provider: &str, step: Step) {
     open(host, None, false, &mut Tx::default());
@@ -689,7 +716,11 @@ pub(crate) fn catalogs_changed_on(host: &mut dyn ConnectHost, server: &ServerKey
 pub fn connection_models(host: &dyn ConnectHost, id: &str) -> Vec<Model> {
     let infos = catalog::dialog_provider_infos(host).unwrap_or_default();
     let of = |provider: &str| provider == id || infos.iter().any(|p| p.id == provider && p.integration.as_deref() == Some(id));
-    host.models().iter().filter(|m| of(m.provider())).cloned().collect()
+    let models = match host.connect().dialog() {
+        Some(open) => host.models_for(&open.server),
+        None => host.models(),
+    };
+    models.iter().filter(|m| of(m.provider())).cloned().collect()
 }
 
 /// Whether the connection offers any models to pick from (`controller.ts:hasModels`).
