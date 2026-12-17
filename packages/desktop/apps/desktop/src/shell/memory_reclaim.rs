@@ -2,12 +2,13 @@
 //! tab close / tab switch, on a quiet 30-second active sweep, and on a 5-minute active maintenance
 //! cadence (`maintenance`) so animations or live overlays never starve safe rest-only cleanups.
 
-mod keep;
+pub(crate) mod keep;
 mod maintenance;
 mod slice;
+pub(crate) use maintenance::SweepMode;
 mod soak;
 mod sweep;
-mod trim;
+pub(crate) mod trim;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
@@ -19,7 +20,7 @@ use self::keep::{
 #[cfg(target_arch = "wasm32")]
 use self::maintenance::drop_transcripts_now as drop_transcripts_sync;
 use self::maintenance::{
-    MaintenanceState, SweepMode, commit_phase, drop_transcripts_off_ui as offload_transcripts,
+    MaintenanceState, commit_phase, drop_transcripts_off_ui as offload_transcripts,
     reset_on_rest, run_tail_hooks, take_periodic_mode, take_rested_due, trim_media_after_tab_close,
 };
 use self::slice::{SliceRunner, SweepAccum, prune_window_tables, sweep_current_server};
@@ -327,6 +328,10 @@ fn set_heavy_surfaces(s: &mut App, bits: u8) {
 }
 
 fn sweep_code_view_after_close(s: &App, files_vis: bool, review_vis: bool) {
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_sweep_after_close)(s, files_vis, review_vis); }
+}
+
+pub(crate) fn sweep_code_view_after_close_impl(s: &App, files_vis: bool, review_vis: bool) {
     if !files_vis && files::markdown::has_trimmable_cache() {
         files::markdown::rest_trim_cache();
     }
@@ -424,16 +429,7 @@ pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
     let (prev_files, prev_review) = if (prev & HEAVY_TRACKED_BIT) != 0 {
         ((prev & HEAVY_FILES_BIT) != 0, (prev & HEAVY_REVIEW_BIT) != 0)
     } else {
-        (
-            s.kernel
-                .slots
-                .try_untracked(&files::FILES)
-                .is_some_and(files::FilesPane::has_shown_surface),
-            s.kernel
-                .slots
-                .try_untracked(&crate::review::REVIEW)
-                .is_some_and(crate::review::ReviewPane::has_heavy_diffs),
-        )
+        crate::files::split::ready_module(s).map_or((false, false), |m| (m.mr_heavy_flags)(s))
     };
     let files_hid = !files_vis && prev_files;
     let review_hid = !review_vis && prev_review;
@@ -550,8 +546,7 @@ pub(crate) fn on_tab_closed(
         if open_elsewhere {
             continue;
         }
-        s.kernel.slots.get_mut(&crate::review::REVIEW).remove_session(sid);
-        forget_files_session_all(s, sid);
+        if let Some(m) = crate::files::split::ready_module(s) { (m.mr_forget_closed_session)(s, sid); }
         s.turn_diffs.forget(sid);
         Tracked::untracked(&s.timeline_fx.ends).recall.clear_contacts(sid);
         if Tracked::untracked(&s.timeline_fx.working).has_session_data(sid) {
@@ -651,7 +646,18 @@ pub(super) fn trim_view_tls_and_web_fetch(s: &App) {
     crate::view::tab_strip::cache::rest_trim(Tracked::id(&s.tabs));
 }
 
+pub(crate) fn heavy_flags_impl(s: &App) -> (bool, bool) {
+    (
+        s.kernel.slots.try_untracked(&files::FILES).is_some_and(files::FilesPane::has_shown_surface),
+        s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(crate::review::ReviewPane::has_heavy_diffs),
+    )
+}
+
 pub(super) fn forget_files_session_all(s: &mut App, sid: &str) {
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_forget_files_session)(s, sid); }
+}
+
+pub(crate) fn forget_files_session_all_impl(s: &mut App, sid: &str) {
     let f = s.kernel.slots.get_mut(&files::FILES);
     f.remove_session(sid);
     f.reads.forget_session(sid);

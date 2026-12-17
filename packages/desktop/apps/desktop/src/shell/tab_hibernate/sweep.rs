@@ -168,65 +168,14 @@ pub(super) fn run_all_servers(
             .filter(|id| !open_tab_ids.contains(*id) && !keep_review.contains(*id))
             .collect();
         let keep_refs: HashSet<&str> = warm.iter().map(String::as_str).collect();
-        let touch_review = s
-            .kernel
-            .slots
-            .try_untracked(&crate::review::REVIEW)
-            .is_some_and(|r| {
-                drop_non_tab.iter().any(|id| r.sessions.contains_key(*id))
-                    || r.has_prunable_cache(&keep_refs, &dirs)
-            });
-        if touch_review {
-            let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-            for id in &drop_non_tab {
-                review.remove_session(*id);
-            }
-            review.prune_cache(&keep_refs, &dirs);
+        if let Some(m) = crate::files::split::ready_module(s) {
+            (m.th_hibernate)(s, &drop_non_tab, &keep_refs, &dirs, &drop_global, &evicted_by_server);
         }
         if Tracked::untracked(&s.turn_diffs).has_any(&|id| drop_global.contains(id)) {
             s.turn_diffs.retain(&|id| !drop_global.contains(id));
         }
-        if Tracked::untracked(&s.launch)
-            .cold_transcripts
-            .keys()
-            .any(|id| drop_global.contains(id))
-        {
-            s.launch
-                .cold_transcripts
-                .retain(|id, _| !drop_global.contains(id));
-        }
-        if s.kernel
-            .slots
-            .try_untracked(&crate::files::FILES)
-            .is_some_and(|f| !f.sessions.is_empty())
-        {
-            for (srv_key, srv_evicted) in &evicted_by_server {
-                let sids: Vec<&str> = srv_evicted
-                    .iter()
-                    .filter(|id| drop_global.contains(id.as_str()))
-                    .map(String::as_str)
-                    .collect();
-                if sids.is_empty() {
-                    continue;
-                }
-                let _ = crate::servers::runtime::with_server_no_snap(s, srv_key, |s| {
-                    let is_live = matches!(*Tracked::untracked(&s.source), Source::Live { .. });
-                    let targets: Vec<&str> = s
-                        .kernel
-                        .slots
-                        .try_untracked(&crate::files::FILES)
-                        .map(|f| {
-                            sids.iter()
-                                .copied()
-                                .filter(|sid| f.has_hibernatable_payloads(sid, is_live))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if !targets.is_empty() {
-                        let _ = crate::files::hibernate_sessions(s, &targets);
-                    }
-                });
-            }
+        if Tracked::untracked(&s.launch).cold_transcripts.keys().any(|id| drop_global.contains(id)) {
+            s.launch.cold_transcripts.retain(|id, _| !drop_global.contains(id));
         }
         for sid in &drop_global {
             Tracked::untracked(&s.timeline_fx.ends).recall.clear_contacts(sid);
@@ -738,5 +687,36 @@ fn min_due(a: Option<f64>, b: Option<f64>) -> Option<f64> {
         (Some(x), Some(y)) => Some(x.min(y)),
         (x, None) => x,
         (None, y) => y,
+    }
+}
+
+pub(crate) fn hibernate_impl(
+    s: &mut App,
+    drop_non_tab: &[&String],
+    keep_refs: &HashSet<&str>,
+    dirs: &HashSet<String>,
+    drop_global: &FxHashSet<String>,
+    evicted_by_server: &[(ServerKey, Vec<String>)],
+) {
+    let touch_review = s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| {
+        drop_non_tab.iter().any(|id| r.sessions.contains_key(*id)) || r.has_prunable_cache(keep_refs, dirs)
+    });
+    if touch_review {
+        let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
+        for id in drop_non_tab { review.remove_session(*id); }
+        review.prune_cache(keep_refs, dirs);
+    }
+    if s.kernel.slots.try_untracked(&crate::files::FILES).is_some_and(|f| !f.sessions.is_empty()) {
+        for (srv_key, srv_evicted) in evicted_by_server {
+            let sids: Vec<&str> = srv_evicted.iter().filter(|id| drop_global.contains(id.as_str())).map(String::as_str).collect();
+            if sids.is_empty() { continue; }
+            let _ = crate::servers::runtime::with_server_no_snap(s, srv_key, |s| {
+                let is_live = matches!(*Tracked::untracked(&s.source), Source::Live { .. });
+                let targets: Vec<&str> = s.kernel.slots.try_untracked(&crate::files::FILES)
+                    .map(|f| sids.iter().copied().filter(|sid| f.has_hibernatable_payloads(sid, is_live)).collect())
+                    .unwrap_or_default();
+                if !targets.is_empty() { let _ = crate::files::hibernate_sessions(s, &targets); }
+            });
+        }
     }
 }

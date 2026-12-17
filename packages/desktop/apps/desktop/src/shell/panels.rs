@@ -287,12 +287,8 @@ impl PanelsHost for App {
         if let Some(tid) = key.strip_prefix("browser:").and_then(|s| s.parse::<u64>().ok()) {
             crate::surfaces::browser::rpc::on_user_selected_tab(self, tid);
         }
-        if !key.starts_with("file:") {
-            self.kernel
-                .slots
-                .get_mut(&crate::files::FILES)
-                .filter
-                .focused = false;
+        if !key.starts_with("file:") && let Some(m) = crate::files::split::ready_module(self) {
+            let _ = (m.blur_files_filter)(self);
         }
     }
 
@@ -315,10 +311,8 @@ impl PanelsHost for App {
             .strip_prefix("file:")
             .and_then(crate::files::data::file_tab_path)
         {
-            for sid in targets.into_iter().flatten() {
-                self.kernel.slots.get_mut(&crate::files::FILES).close_file_tab(sid, &path);
-                crate::surfaces::files::pdf::close_preview(self, sid, &path);
-                crate::files::watch::unwatch(self, sid, &path);
+            if let Some(m) = crate::files::split::ready_module(self) {
+                for sid in targets.into_iter().flatten() { (m.close_file_tab)(self, sid, &path); }
             }
             crate::shell::memory_reclaim::on_heavy_view_closed(self, tx);
             return;

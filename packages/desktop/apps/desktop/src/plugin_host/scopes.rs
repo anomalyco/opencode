@@ -317,7 +317,7 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     (scope_epoch(scope), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion).hash(&mut h);
     if scope == SurfaceScope::Panels {
         (
-            crate::files::view::tree_width_generation(),
+            crate::files::split::ready_module(app).map_or(0, |m| (m.tree_width_generation)()),
             plugins.panel_scale.get().to_bits(),
             plugins.panel_width.get().to_bits(),
             plugins.last_sidebar_panel_w.get().to_bits(),

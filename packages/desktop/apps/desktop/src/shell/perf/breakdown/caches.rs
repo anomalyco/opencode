@@ -23,9 +23,7 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
     push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
         "app.plugins.custom_diffs",
-        slots
-            .try_untracked(&crate::plugin_host::native::custom_diff::CUSTOM_DIFFS)
-            .map_or(0, |s| s.estimated_bytes()),
+        crate::files::split::ready_module(app).map_or(0, |m| (m.perf_bytes)(app)[6]),
     );
     push(
         "app.plugins.code_field_gutter",
@@ -52,7 +50,7 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
             .try_untracked(&crate::files::pdf::PDF_PREVIEWS)
             .map_or(0, |p| p.estimated_bytes()),
     );
-    push("app.files.tree_tls", crate::files::tree_scroll_tls_bytes());
+    push("app.files.tree_tls", crate::files::split::ready_module(app).map_or(0, |m| (m.perf_bytes)(app)[7]));
     let view_tls = crate::view::sidebar::list_stamp::estimated_bytes()
         .saturating_add(crate::view::tab_strip::cache::estimated_bytes())
         .saturating_add(crate::view::stamps::estimated_bytes());

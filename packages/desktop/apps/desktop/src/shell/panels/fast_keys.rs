@@ -173,12 +173,14 @@ pub(super) fn capture_panels_poll_fast_key(app: &App) -> PanelsPollFastKey {
         side_struct: structural_version(app),
         sessions_struct: crate::session_cost::sessions_structural_version(app),
         plugins: tracked_stamp(&app.plugins),
-        terminal: slots
-            .try_tracked(&crate::terminal::TERMINAL)
-            .map_or((0, 0), tracked_stamp),
-        files: slots
-            .try_tracked(&crate::files::FILES)
-            .map_or((0, 0), tracked_stamp),
+        terminal: {
+            let (id, v) = slots.try_tracked(&crate::terminal::TERMINAL).map_or((0, 0), tracked_stamp);
+            (id, v ^ slots.version(&crate::terminal::TERMINAL_SURFACE_SPLIT).rotate_left(17))
+        },
+        files: {
+            let (id, v) = slots.try_tracked(&crate::files::FILES).map_or((0, 0), tracked_stamp);
+            (id, v ^ slots.version(&crate::files::split::WORKSPACE_CODE_SPLIT).rotate_left(17))
+        },
         plugin_epoch: crate::plugin_host::epoch(),
         contrib_epoch: crate::plugin_host::contrib::epoch(),
         store_gen: crate::plugin_host::services::store::generation(),
@@ -275,8 +277,7 @@ fn watch_signal_bit(name: &str) -> u32 {
 
 #[inline]
 fn slot_stamp<T: 'static>(app: &App, slot: &'static Slot<T>) -> (u64, u64) {
-    let slots = &app.kernel.slots;
-    (slots.cell_id(slot), slots.version(slot))
+    app.kernel.slots.try_tracked(slot).map_or((0, 0), tracked_stamp)
 }
 
 #[inline]
@@ -452,7 +453,12 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u32) -> WatchedFa
         } else {
             (0, 0)
         },
-        review: if signal_mask & WATCH_DIFF != 0 { slot_stamp(app, &crate::review::REVIEW) } else { (0, 0) },
+        review: if signal_mask & WATCH_DIFF != 0 {
+            let (id, v) = slot_stamp(app, &crate::review::REVIEW);
+            (id, v ^ app.kernel.slots.version(&crate::files::split::WORKSPACE_CODE_SPLIT).rotate_left(17))
+        } else {
+            (0, 0)
+        },
         server_links: if signal_mask & WATCH_SERVER_CONNECTED != 0 {
             tracked_stamp(&app.services.server_links)
         } else {
@@ -610,7 +616,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
         tracked_stamp(&app.tabs).hash(&mut h);
     }
     if mask & WATCH_DIFF != 0 {
-        slot_stamp(app, &crate::review::REVIEW).hash(&mut h);
+        (slot_stamp(app, &crate::review::REVIEW), app.kernel.slots.version(&crate::files::split::WORKSPACE_CODE_SPLIT)).hash(&mut h);
     }
     if mask & (WATCH_SERVER_CONNECTED | WATCH_DIFF | WATCH_TIMELINE) != 0 {
         match Tracked::untracked(&app.source) {

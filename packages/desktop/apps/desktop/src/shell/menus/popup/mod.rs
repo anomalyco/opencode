@@ -224,7 +224,7 @@ pub(crate) fn modal_open_below_popup(s: &App) -> bool {
     s.kernel.overlays.entries().iter().any(|e| e.id != crate::settings::OVERLAY_ID)
         || s.composer_ext.attach.store.viewing.is_some()
         || s.timeline_fx.diagram.is_open()
-        || s.kernel.slots.get(&crate::files::FILES).has_fullscreen_video()
+        || crate::files::split::ready_module(s).is_some_and(|m| (m.has_fullscreen_video)(s))
         || session_view::tools::details_open(s)
         || (!s.narrow() && !s.picker_uses_presets() && s.pickers().open() == Some(crate::pickers::Kind::Model))
         || s.pickers().manage.is_some()

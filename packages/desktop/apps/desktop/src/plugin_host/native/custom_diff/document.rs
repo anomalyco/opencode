@@ -13,7 +13,7 @@ use super::super::tree::{TreeKind, make_model};
 use super::super::super::cx::{self, Dep, Request};
 use super::super::super::services::{signal, with_app};
 use super::super::super::vm::Vmx;
-use super::with_owned_entry;
+// Custom diff lookups dispatch through `crate::files::split`.
 
 fn file_status_str(status: FileStatus) -> &'static str {
     match status {
@@ -34,53 +34,25 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
     method(ctx, obj, "Totals", move |ctx, _| {
         cx::read(Dep::CustomDiff(id));
         let (files, added, removed) = with_app("DiffDocument.Totals", |app| {
-            Ok(with_owned_entry(app, &p_tot, id, |e| {
-                let mut a = 0usize;
-                let mut d = 0usize;
-                for f in e.diffs.files() {
-                    a = a.saturating_add(f.additions());
-                    d = d.saturating_add(f.deletions());
-                }
-                (e.diffs.files().len(), a, d)
-            })
-            .unwrap_or((0, 0, 0)))
+            Ok(crate::files::split::ready_module(app).map_or((0, 0, 0), |m| (m.custom_diff_totals)(app, &p_tot, id)))
         })?;
-        Ok(data_to_val(
-            ctx,
-            &map([
-                ("files", Data::Integer(files as i64)),
-                ("added", Data::Integer(added as i64)),
-                ("removed", Data::Integer(removed as i64)),
-            ]),
-        ))
+        Ok(data_to_val(ctx, &map([("files", Data::Integer(files as i64)), ("added", Data::Integer(added as i64)), ("removed", Data::Integer(removed as i64))])))
     });
 
     let p_files = plugin.clone();
     method(ctx, obj, "Files", move |ctx, _| {
         cx::read(Dep::CustomDiff(id));
         let list = with_app("DiffDocument.Files", |app| {
-            Ok(with_owned_entry(app, &p_files, id, |e| {
-                e.diffs
-                    .files()
-                    .iter()
-                    .map(|f| {
-                        map([
-                            ("path", Data::String(f.path().to_owned())),
-                            ("status", Data::String(file_status_str(f.status).into())),
-                            ("added", Data::Integer(f.additions() as i64)),
-                            ("removed", Data::Integer(f.deletions() as i64)),
-                        ])
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default())
+            Ok(crate::files::split::ready_module(app)
+                .map_or_else(Vec::new, |m| (m.custom_diff_files)(app, &p_files, id))
+                .into_iter()
+                .map(|f| map([("path", Data::String(f.path)), ("status", Data::String(file_status_str(f.status).into())), ("added", Data::Integer(f.additions as i64)), ("removed", Data::Integer(f.deletions as i64))]))
+                .collect::<Vec<_>>())
         })?;
         Ok(data_to_val(ctx, &Data::List(list)))
     });
 
-    method(ctx, obj, "Source", |ctx, _| {
-        Ok(ctx.new_str(spec::DiffSource::Custom.as_str()))
-    });
+    method(ctx, obj, "Source", |ctx, _| Ok(ctx.new_str(spec::DiffSource::Custom.as_str())));
     method(ctx, obj, "Sources", |ctx, _| Ok(ctx.new_array(0)));
     method(ctx, obj, "Status", |ctx, _| Ok(ctx.new_str("ready")));
     method(ctx, obj, "Error", |_, _| Ok(Val::NULL));
@@ -90,7 +62,7 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
     method(ctx, obj, "Version", move |_, _| {
         cx::read(Dep::CustomDiff(id));
         let v = with_app("DiffDocument.Version", |app| {
-            Ok(with_owned_entry(app, &p_ver, id, |e| e.stamp).unwrap_or(0) as f64)
+            Ok(crate::files::split::ready_module(app).map_or(0, |m| (m.custom_diff_stamp)(app, &p_ver, id)) as f64)
         })?;
         Ok(Val::num(v))
     });
@@ -99,7 +71,7 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
     method(ctx, obj, "Active", move |ctx, _| {
         cx::read(Dep::CustomDiff(id));
         let active = with_app("DiffDocument.Active", |app| {
-            Ok(with_owned_entry(app, &p_act, id, |e| e.active_path.clone()).flatten())
+            Ok(crate::files::split::ready_module(app).and_then(|m| (m.custom_diff_active)(app, &p_act, id)))
         })?;
         Ok(opt_str_val(ctx, active.as_deref()))
     });

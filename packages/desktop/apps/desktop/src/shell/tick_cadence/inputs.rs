@@ -46,12 +46,8 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
 /// True when `files.poll` has active syntax highlighting, PDF previews, reads, tree work, videos,
 /// or decodes that should not defer on `PollMode::Quiet` ticks (never scanned on `Full` ticks).
 pub(crate) fn files_has_pending_work(s: &App) -> bool {
-    opencode_code_view::any_pending_docs()
-        || crate::surfaces::files::pdf::has_pending_work(s)
-        || s.kernel
-            .slots
-            .try_tracked(&crate::files::FILES)
-            .is_some_and(|t| Tracked::untracked(t).has_pending_work_versioned(Tracked::version(t)))
+    crate::files::split::split_needs_poll(s)
+        || crate::files::split::ready_module(s).is_some_and(|m| (m.has_pending_work)(s))
 }
 
 /// O(1) untracked structural stamp that escalates `PollMode::Quiet` immediately to `Full` on any

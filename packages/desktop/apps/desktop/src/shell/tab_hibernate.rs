@@ -30,7 +30,7 @@
 
 #![forbid(unsafe_code)]
 
-mod sweep;
+pub(crate) mod sweep;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;

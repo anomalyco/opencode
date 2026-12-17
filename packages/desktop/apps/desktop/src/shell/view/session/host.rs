@@ -1,6 +1,6 @@
 //! The Desktop window as a host for the shared session timeline.
 
-mod state;
+pub(crate) mod state;
 
 pub(crate) use state::CodeWrapState;
 
@@ -370,7 +370,7 @@ impl session_view::TimelineHost for App {
             settings::FileLinks::SidePanel => crate::files::ReplyFileClick::SidePanel,
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
         };
-        crate::files::click_reply_link(self, url, click, tx);
+        crate::files::split::click_reply_link(self, url, click, tx);
     }
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         crate::open_in::open_external(tx, url);
@@ -402,7 +402,7 @@ impl session_view::TimelineHost for App {
         crate::files::reply::video(self, session, url)
     }
     fn fullscreen_reply_video(&mut self, name: &str, clip: std::rc::Rc<dyn AsRef<rune::Player>>, tx: &mut Tx) {
-        crate::files::video::enter_reply_fullscreen(self, name, clip, tx);
+        crate::files::split::enter_reply_fullscreen(self, name, clip, tx);
     }
     fn load_reply_video(
         &mut self,
@@ -457,10 +457,10 @@ impl session_view::TimelineHost for App {
         crate::session::media::index(self, session)
     }
     fn reply_link_help(url: &str) -> Option<String> {
-        crate::files::link_tip::tip(url, "")
+        crate::files::split::link_tip(url)
     }
     fn reply_link_help_version() -> Option<u64> {
-        Some(crate::files::link_tip::version())
+        Some(crate::files::split::link_tip_version())
     }
     fn code_block_actions(p: &palette::Pal, language: Option<&str>, source: &str) -> Vec<rune::El> {
         plugin_host::code_block_actions(p, language, source)

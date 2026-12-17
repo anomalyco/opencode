@@ -187,8 +187,7 @@ fn hydrate_store(s: &mut App, store: Store) {
         Store::NavSubagents => crate::shell::navigation::subagents::restore(s),
         Store::OpenIn => s.load_open_in(),
         Store::WrapPrefs => {
-            let wrap = crate::files::markdown::WrapPrefs::load(s);
-            s.kernel.slots.get_mut(&crate::files::FILES).wrap = wrap;
+            if let Some(m) = crate::files::split::ready_module(s) { (m.reload_wrap_prefs)(s); }
         }
         Store::PanelSidebar => {
             *s.workspace_panes.panel_sidebar =

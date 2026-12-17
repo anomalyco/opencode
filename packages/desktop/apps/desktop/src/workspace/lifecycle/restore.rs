@@ -476,7 +476,7 @@ impl RestoreHost for App {
 
     fn flush_persisted_terminals(&mut self) {
         self.queue_terminal_save();
-        crate::terminal::persist::flush();
+        crate::terminal::flush_persisted();
     }
 
     fn with_storage(&self, op: Box<dyn FnOnce(&Storage) + Send>) { crate::storage::with_storage(move |s| op(s)); }

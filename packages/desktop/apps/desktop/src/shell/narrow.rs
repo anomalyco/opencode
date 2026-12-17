@@ -295,11 +295,8 @@ impl NarrowHost for App {
     }
 
     fn sync_narrow_review_wrap(&mut self) {
-        let wrap = self.settings.mobile_diff_wrap;
-        if self.kernel.slots.get(&crate::review::REVIEW).sessions.values().any(|sr| sr.narrow.wraps_otherwise(wrap)) {
-            for sr in self.kernel.slots.get_mut(&crate::review::REVIEW).sessions.values_mut() {
-                sr.narrow.set_wrap(wrap);
-            }
+        if let Some(m) = crate::files::split::ready_module(self) {
+            (m.sync_narrow_review_wrap)(self);
         }
     }
 
