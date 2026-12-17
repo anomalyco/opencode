@@ -67,9 +67,6 @@ impl Live {
         for key in self.called.keys() {
             total = total.saturating_add(pair_bytes(key));
         }
-        if let Ok(scope) = self.active_scope.try_borrow() {
-            total = total.saturating_add(scope.capacity());
-        }
         if let Ok(cache) = self.poll_cache.try_borrow()
             && let Some(state) = cache.as_ref()
         {

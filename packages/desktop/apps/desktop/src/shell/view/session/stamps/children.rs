@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use super::tls::{SubagentChildrenEntry, with_subagent_children_cache_mut};
 use crate::App;
 
-/// Per-child activity stamp for subagent rows (`child_stamp`, background job running, running
+/// Per-child activity stamp for subagent rows (`child_stamp_in`, background job running, running
 /// flag, and 1 Hz `polled_ms` gated on `clock_visible`).
 #[derive(Clone, Copy, Hash)]
 pub(super) struct ChildActivity {

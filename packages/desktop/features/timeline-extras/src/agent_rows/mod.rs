@@ -126,8 +126,6 @@ pub struct Live {
     pub(crate) ends: HashMap<(String, String), VecDeque<(i64, bool)>>,
     /// When each `(scope, subagent call)` began, by its tool part, for calls made while we watched.
     pub called: HashMap<(String, String), i64>,
-    /// Most recent matched server scope updated by [`poll`], for unscoped compatibility readers.
-    active_scope: RefCell<String>,
     /// The last poll's clock while a running time is shown (`None` while hidden so idle sessions
     /// incur zero 1 Hz writes and fallback reads never see a stale timestamp).
     polled: Option<i64>,
@@ -139,22 +137,12 @@ pub struct Live {
 }
 
 impl Live {
-    fn set_active_scope(&self, scope: &str) {
-        let mut cur = self.active_scope.borrow_mut();
-        if cur.as_str() != scope { scope.clone_into(&mut cur); }
-    }
-
     /// When subagent session `id`'s current live run in `scope` started, if observed live.
     pub fn started_at_in(&self, scope: &str, id: &str) -> Option<i64> {
         match get_scoped(&self.runs, scope, id) {
             Some(LiveRun::Running { started_at }) => Some(*started_at),
             Some(LiveRun::Ended { .. }) | None => None,
         }
-    }
-
-    /// When subagent session `id`'s current live run started (active scope), if observed live.
-    pub fn started_at(&self, id: &str) -> Option<i64> {
-        self.started_at_in(&self.active_scope.borrow(), id)
     }
 
     /// Last 1 Hz polled wall clock while any running subagent tile is visible (`None` when idle).
@@ -183,10 +171,6 @@ impl Live {
         matches!(get_scoped(&self.runs, scope, id), Some(LiveRun::Running { .. }))
     }
 
-    /// True when subagent `id` currently has a `LiveRun::Running` observation in the active scope.
-    #[inline]
-    pub fn is_child_running(&self, id: &str) -> bool { self.is_child_running_in(&self.active_scope.borrow(), id) }
-
     /// Narrow stamp of live subagent step logs, start/end records, and run state for `(scope, id)`.
     pub fn child_stamp_in(&self, scope: &str, id: &str) -> u64 {
         let (steps, began, run, ends) = (
@@ -206,9 +190,6 @@ impl Live {
         ).hash(&mut h);
         h.finish().max(1)
     }
-
-    /// Narrow stamp of live subagent step logs, start/end records, and run state for `id` (active scope).
-    pub fn child_stamp(&self, id: &str) -> u64 { self.child_stamp_in(&self.active_scope.borrow(), id) }
 
     pub(super) fn ended_run(&self, scope: &str, id: &str) -> Option<(i64, &RunOutcome)> {
         match get_scoped(&self.runs, scope, id) {
@@ -578,7 +559,6 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         clear_and_disarm(host, tx);
         return false;
     }
-    host.agent_rows().set_active_scope(host.server_scope());
     let now_clock = tx.clock();
     let mut cached_now_ms: Option<i64> = None;
     // Skip `SystemTime::now()` for 1-hour expiry unless at least one ended entry exists and its
