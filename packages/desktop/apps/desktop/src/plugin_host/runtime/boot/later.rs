@@ -129,11 +129,13 @@ pub fn ensure_plugin_running(app: &mut App, id: &str) -> bool {
     doze_owed(app);
     if let Some(i) = app.plugins.find(id) {
         #[cfg(target_arch = "wasm32")]
-        if app.plugins.sleep_after_record.remove(id) {
-            super::super::engine::mark_explicit(app);
-        }
+        app.plugins.sleep_after_record.remove(id);
         if app.plugins.list[i].running() {
             return true;
+        }
+        if matches!(app.plugins.list[i].life, Life::Loading) {
+            super::super::engine::mark_explicit(app);
+            return false;
         }
         if matches!(app.plugins.list[i].life, Life::Dormant) {
             return dormant::wake(app, id, dormant::Why::Use);
@@ -145,8 +147,16 @@ pub fn ensure_plugin_running(app: &mut App, id: &str) -> bool {
         }
         return false;
     }
-    adopt_later_id(app, id)
-        && app.plugins.find(id).is_some_and(|i| app.plugins.list[i].running())
+    if !adopt_later_id(app, id) {
+        return false;
+    }
+    let Some(i) = app.plugins.find(id) else {
+        return false;
+    };
+    if matches!(app.plugins.list[i].life, Life::Loading) {
+        super::super::engine::mark_explicit(app);
+    }
+    app.plugins.list[i].running()
 }
 
 /// Adopts queued plugin `id` from `later` immediately when its enabled/trust records are known.

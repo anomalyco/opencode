@@ -182,9 +182,11 @@ fn enqueue_for_loading(app: &mut App, plugin: &str, action: PendingAction) -> Op
     if !is_loading_plugin(app, plugin) {
         return Some(action);
     }
+    let user_action = !matches!(action, PendingAction::Mcp { .. });
     match app.plugins.pending_wakes.push(plugin, action) {
         Ok(evicted) => {
-            if app.plugins.sleep_after_record.remove(plugin) {
+            app.plugins.sleep_after_record.remove(plugin);
+            if user_action {
                 super::super::engine::mark_explicit(app);
             }
             if let Some(evicted) = evicted {
