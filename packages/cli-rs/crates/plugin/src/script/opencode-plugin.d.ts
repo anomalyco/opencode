@@ -4513,6 +4513,11 @@ declare module "opencode:plugin" {
     spent?: MoneyUSD
   }
 
+  export type UsageLimitsFree = {
+    used: number
+    resetsAt: number
+  }
+
   export type UsageLimitsGo = {
     rolling: UsageLimitsMeter
     weekly: UsageLimitsMeter
@@ -4520,13 +4525,14 @@ declare module "opencode:plugin" {
   }
 
   export type UsageLimitsInfo = {
-    workspace: {
+    workspace?: {
       id: string
       name?: string
       usageURL: string
     }
     go?: UsageLimitsGo
     budgets: UsageLimitsBudget[]
+    free?: UsageLimitsFree
   }
 
   export type UsageLimitsMeter = {

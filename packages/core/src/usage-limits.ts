@@ -10,6 +10,7 @@ import { Context, Clock, Duration, Effect, Layer, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "./console-access.js"
 import type { Credential } from "./credential.js"
+import { FreeUsage } from "./free-usage.js"
 import { Integration } from "./integration.js"
 import { ProviderRefresh } from "./plugin/provider/refresh.js"
 
@@ -21,8 +22,8 @@ export class UnavailableError extends Schema.TaggedError<UnavailableError>()("Us
 }) {}
 
 export interface Interface {
-  /** The usage limits of the OpenCode Console workspace this location is signed in to, if it is. */
-  readonly get: () => Effect.Effect<Info | undefined, UnavailableError>
+  /** The usage limits of the OpenCode Console workspace this location is signed in to, plus locally counted free usage. */
+  readonly get: () => Effect.Effect<Info, UnavailableError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/UsageLimits") {}
@@ -33,6 +34,7 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const http = yield* HttpClient.HttpClient
     const refreshes = yield* ProviderRefresh.Service
+    const freeUsage = yield* FreeUsage.Service
     // A Console config fetched before the workspace subscribed to Go still lacks its provider, so the first read that
     // reports Go asks the provider plugin to reload. Once a minute per workspace keeps checkout polling, which reads
     // this every few seconds, from re-fetching while Console still lags behind the purchase.
@@ -46,14 +48,15 @@ export const layer = Layer.effect(
     })
 
     const get = Effect.fn("UsageLimits.get")(function* () {
+      const free = yield* freeUsage.today()
       const connection = yield* integrations.connection.active(Integration.ID.make("opencode"))
-      if (!connection) return undefined
+      if (!connection) return { budgets: [], free }
       const credential = yield* integrations.connection
         .resolve(connection)
         .pipe(Effect.mapError((error) => new UnavailableError({ message: error.message })))
-      if (!credential || credential.type === "external") return undefined
+      if (!credential || credential.type === "external") return { budgets: [], free }
       const workspaceID = credential.metadata?.orgID
-      if (typeof workspaceID !== "string") return undefined
+      if (typeof workspaceID !== "string") return { budgets: [], free }
       const server = ConsoleAccess.server(credential)
       const [budgets, go] = yield* Effect.all(
         [readBudgets(http, server, credential), readGo(http, server, credential, workspaceID)],
@@ -73,6 +76,7 @@ export const layer = Layer.effect(
         },
         ...(go === undefined ? {} : { go }),
         budgets,
+        free,
       }
     })
 
@@ -83,7 +87,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, ProviderRefresh.node, httpClient],
+  deps: [FreeUsage.node, Integration.node, ProviderRefresh.node, httpClient],
 })
 
 // One budget as `GET /api/policies/current-budgets` describes it.

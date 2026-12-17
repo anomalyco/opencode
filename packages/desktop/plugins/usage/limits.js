@@ -42,7 +42,7 @@ limits.parseInfo = function (raw) {
     }
     const v = raw.workspace == null && raw.data && typeof raw.data === "object" ? raw.data : raw;
     const w = v.workspace;
-    if (!w || typeof w !== "object" || typeof w.usageURL !== "string") {
+    if (w != null && (typeof w !== "object" || typeof w.usageURL !== "string")) {
         return null;
     }
     if (!Array.isArray(v.budgets)) {
@@ -57,6 +57,18 @@ limits.parseInfo = function (raw) {
         if (rolling && weekly && monthly) {
             go = { rolling, weekly, monthly };
         }
+    }
+
+    let free = null;
+    if (
+        v.free &&
+        typeof v.free === "object" &&
+        typeof v.free.used === "number" &&
+        Number.isInteger(v.free.used) &&
+        v.free.used >= 0 &&
+        typeof v.free.resetsAt === "number"
+    ) {
+        free = { used: v.free.used, resetsAt: Math.floor(v.free.resetsAt) };
     }
 
     const budgets = [];
@@ -106,12 +118,16 @@ limits.parseInfo = function (raw) {
     }
 
     return {
-        workspace: {
-            name: typeof w.name === "string" ? w.name : null,
-            usageUrl: w.usageURL,
-        },
+        workspace:
+            w != null
+                ? {
+                      name: typeof w.name === "string" ? w.name : null,
+                      usageUrl: w.usageURL,
+                  }
+                : null,
         go,
         budgets,
+        free,
     };
 };
 
@@ -312,7 +328,9 @@ limits.view = function (info, model, credits) {
     const goRows = info.go != null ? limits.goRows(info.go) : null;
 
     let footer;
-    if (info.budgets.length === 0) {
+    if (info.workspace == null) {
+        footer = info.free != null ? { kind: "free-reset", at: info.free.resetsAt } : { kind: "none" };
+    } else if (info.budgets.length === 0) {
         footer = { kind: "credits-only" };
     } else if (credits) {
         footer = { kind: "budgets-reset", at: resetsAt };
@@ -321,7 +339,9 @@ limits.view = function (info, model, credits) {
     }
 
     return {
-        workspace: info.workspace.name,
+        workspace: info.workspace ? info.workspace.name : null,
+        detailsUrl: info.workspace ? info.workspace.usageUrl : null,
+        free: info.free,
         callout,
         go: goRows,
         budgets: rows,

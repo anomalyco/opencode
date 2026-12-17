@@ -243,6 +243,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const { Agent } = await import("../src/agent")
   const { Bus } = await import("../src/bus")
   const { Database } = await import("../src/database/database")
+  const { FreeUsage } = await import("../src/free-usage")
   const { Project } = await import("../src/project")
   const { ProjectTable } = await import("../src/project/sql")
   const { Session } = await import("../src/session")
@@ -332,7 +333,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
       Effect.provide(layer),
       Effect.provide(
         Layer.merge(
-          AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
+          AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node, FreeUsage.node]), [
             Bus.node.replace(Bus.configured({ persist: true })),
           ]),
           TestLLM.layer(),
