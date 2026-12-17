@@ -85,7 +85,7 @@ pub enum NoticeKind {
     /// The run ended (an `idle` message): never shown as a notice, it closes the turn whose changed
     /// files Changed files lists, and carries the structured error on `outcome: "failed"` when the
     /// turn failed (boxed so `size_of::<NoticeKind>()` and non-failed idles stay unchanged).
-    Idle(Option<Box<StepError>>),
+    Idle(Option<Box<(StepError, i64)>>),
 }
 
 impl NoticeKind {
@@ -97,8 +97,16 @@ impl NoticeKind {
     #[inline]
     pub fn idle_error(&self) -> Option<&StepError> {
         match self {
-            Self::Idle(err) => err.as_deref(),
+            Self::Idle(Some(pair)) => Some(&pair.0),
             _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn idle_created_ms(&self) -> i64 {
+        match self {
+            Self::Idle(Some(pair)) => pair.1,
+            _ => 0,
         }
     }
 }
@@ -113,6 +121,18 @@ impl Notice {
     pub fn idle_error(&self) -> Option<&StepError> {
         self.kind.idle_error()
     }
+
+    #[inline]
+    pub fn idle_created_ms(&self) -> i64 {
+        self.kind.idle_created_ms()
+    }
+}
+
+fn idle_created(v: &Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+        .filter(|&t| t > 0)
+        .unwrap_or(0)
 }
 
 /// A synthetic message a background shell or subagent sends back when it ends, as Desktop's
@@ -247,7 +267,10 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
     Some(match ty {
         "idle" => NoticeKind::Idle(
             (m["outcome"].as_str() == Some("failed"))
-                .then(|| StepError::parse(&m["error"]).filter(|e| !e.message.trim().is_empty()).map(Box::new))
+                .then(|| {
+                    let err = StepError::parse(&m["error"]).filter(|e| !e.message.trim().is_empty())?;
+                    Some(Box::new((err, idle_created(&m["time"]["created"]))))
+                })
                 .flatten(),
         ),
         "agent-switched" => NoticeKind::Agent { agent: s(&m["agent"]), previous: m["previous"].as_str().map(str::to_owned) },
@@ -371,7 +394,10 @@ impl Transcript {
             return false;
         }
         let error = failed
-            .then(|| StepError::parse(&d["error"]).filter(|e| !e.message.trim().is_empty()).map(Box::new))
+            .then(|| {
+                let err = StepError::parse(&d["error"]).filter(|e| !e.message.trim().is_empty())?;
+                Some(Box::new((err, idle_created(&d["eventCreated"]))))
+            })
             .flatten();
         self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle(error) }));
         true
