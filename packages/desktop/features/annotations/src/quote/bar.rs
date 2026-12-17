@@ -1,6 +1,6 @@
 //! The floating Quote button over a settled timeline selection, and the bar a terminal shares.
 
-use rune::{Cx, El, TextStyle, Transition, Tx, icon, row, text};
+use rune::{Cx, El, TextStyle, Transition, Tx, el, icon, row, text};
 use session_view::composer::composer_fill;
 use session_view::palette::{Elevate as _, Pal};
 
@@ -131,13 +131,35 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
             hover_none: cx.hover_none(),
         },
     )?;
-    Some(
-        bar_with::<H>(p, placed.truncated, |s: &mut H, tx: &mut Tx| add(s, !tx.mods().alt, tx))
-            .absolute(placed.x, placed.y)
-            .unmirrored()
-            .paint_contained_self()
-            .opacity(placed.opacity),
-    )
+    let mut bar = bar_with::<H>(p, placed.truncated, |s: &mut H, tx: &mut Tx| add(s, !tx.mods().alt, tx));
+    if matches!(offer.origin, super::Origin::Timeline)
+        && s.quotes().selection.as_ref().is_some_and(|h| !h.truncated)
+    {
+        let label = opencode_i18n::t!("ui.message.copy");
+        let copy = el()
+            .key("selection-copy")
+            .role("button")
+            .label_static(label)
+            .help(label)
+            .size(24.0, 24.0)
+            .radius(4.0)
+            .center()
+            .hover(p.hover)
+            .press(p.pressed)
+            .child(icon(&rune_theme_opencode::icons::OUTLINE_COPY, 16.0).color(p.text))
+            .on_press(|s: &mut H, tx: &mut Tx| {
+                // Quote normalizes whitespace and caps length. Copy the original selection.
+                if let Some(h) = &s.quotes().selection
+                    && h.origin == super::Origin::Timeline
+                    && !h.truncated
+                    && super::origin_valid(s, &h.session, &h.origin)
+                {
+                    tx.copy(h.text.clone());
+                }
+            });
+        bar = bar.child(copy);
+    }
+    Some(bar.absolute(placed.x, placed.y).unmirrored().paint_contained_self().opacity(placed.opacity))
 }
 
 /// The element the quoted lines are measured from, which moves with them: the timeline row the
