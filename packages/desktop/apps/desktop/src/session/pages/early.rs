@@ -128,11 +128,30 @@ impl Early {
 }
 
 /// The live reader's direct HTTP reads of `server`.
-pub(super) fn fetch(server: Server) -> Fetch {
+pub(super) fn fetch(server: Server, lazy: Arc<AtomicBool>) -> Fetch {
     Arc::new(move |path, opts: FetchOpts| {
-        server.read_message_page(path, opts.explicit_open, opts.single_message).map(|(page, t)| {
+        server.read_history_page(path, opts.explicit_open, opts.single_message, lazy.load(Ordering::Relaxed)).map(|(page, t)| {
             crate::telemetry::note_read(t.first_byte, t.bytes, t.parsing);
             page
         })
     })
+}
+
+impl crate::App {
+    pub(super) fn lazy_history_enabled(&self) -> bool {
+        use session_view::detail::Category;
+        let detail = self.settings.timeline_detail;
+        self.settings.lazy_history && !detail.expanded(Category::Shell) && !detail.expanded(Category::Thinking)
+    }
+
+    pub(crate) fn sync_lazy_history(&self) {
+        let lazy = self.lazy_history_enabled();
+        self.checkout.for_each_parked(|_, pages, _, _| {
+            if let Some(pool) = &pages.pool { pool.lazy.store(lazy, Ordering::Relaxed); }
+        });
+        let Some(pool) = &self.pages.pool else { return };
+        if pool.lazy.swap(lazy, Ordering::Relaxed) && !lazy && let crate::Route::Session { id, .. } = &*self.route {
+            self.hydrate_loaded(id, usize::MAX);
+        }
+    }
 }

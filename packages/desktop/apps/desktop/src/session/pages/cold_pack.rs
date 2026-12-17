@@ -186,6 +186,7 @@ impl App {
         if added == 0 {
             return false;
         }
+        self.hydrate_loaded(id, added);
         // Enter `Settling` just like `land_polled_page` on `page.history`: wait one frame for
         // anchoring to commit, then reconcile proximity from raw state and drawn rects.
         self.pages.note_page_landed(id, tx);
@@ -200,13 +201,14 @@ impl App {
         if !Tracked::untracked(&self.transcripts).get(id).is_some_and(Transcript::has_cold) {
             return false;
         }
-        self.transcript_edits
+        let added = self.transcript_edits
             .edit(&mut self.transcripts, id, |t| {
                 let n = t.unpack_all();
                 ((n > 0).then_some(0), n)
             })
-            .unwrap_or(0)
-            > 0
+            .unwrap_or(0);
+        if added > 0 { self.hydrate_loaded(id, added); }
+        added > 0
     }
 
     /// Unpacks the cold suffix needed for a staged/committed revert `boundary` (down to the
@@ -262,6 +264,7 @@ impl App {
                 })
                 .unwrap_or((0, 0));
             if added == 0 { break; }
+            self.hydrate_loaded(id, added);
             unpacked_any = true;
             let reached = target_idx.is_none_or(|idx| left <= idx);
             if reached {

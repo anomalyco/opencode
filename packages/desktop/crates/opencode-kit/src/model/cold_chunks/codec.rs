@@ -118,7 +118,7 @@ pub(in crate::model) fn read_compaction(r: &mut R<'_>, strict: bool) -> Option<C
 pub(in crate::model) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_cold: bool) {
     let Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold } = a;
     let empty_cold;
-    let AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: _ } = match cold.as_deref() {
+    let AssistantCold { details, text_phases, error, failure, retry, changed, tokens_overflow: _ } = match cold.as_deref() {
         Some(c) => c,
         None => { empty_cold = AssistantCold::default(); &empty_cold }
     };
@@ -143,6 +143,7 @@ pub(in crate::model) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_
     w.i(*created); w.oi(first_token.get()); w.oi(streamed.get());
     write_model(w, model.as_deref()); w.os(agent.as_deref());
     w.n(changed.len()); for c in changed { w.s(c); }
+    w.b(*details != crate::model::HistoryDetails::Full);
 }
 
 pub(in crate::model) fn read_assistant_core(
@@ -189,7 +190,8 @@ pub(in crate::model) fn read_assistant_core(
         read_model(r)?, r.os()?.map(|s| intern_agent(&s)),
     );
     let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
-    let mut cold = AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: None };
+    let deferred = preview_version.is_none_or(|v| v >= 8) && r.b()?;
+    let mut cold = AssistantCold { details: crate::model::HistoryDetails::from_preview(deferred), text_phases, error, failure, retry, changed, tokens_overflow: None };
     let tokens = PackedTokens::pack_with_cold(raw_tokens, &mut cold);
     Some(Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold: Assistant::box_cold(cold) })
 }

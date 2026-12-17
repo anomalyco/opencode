@@ -65,7 +65,7 @@ impl std::fmt::Write for StackKey {
 /// Formats `args` into a 128-byte stack buffer for probe-only `&str` lookups, falling back to
 /// a heap `String` only when the formatted key exceeds 128 bytes.
 #[inline]
-pub(super) fn with_key<R>(args: std::fmt::Arguments<'_>, f: impl FnOnce(&str) -> R) -> R {
+pub fn with_key<R>(args: std::fmt::Arguments<'_>, f: impl FnOnce(&str) -> R) -> R {
     let mut buf = StackKey::new();
     if std::fmt::write(&mut buf, args).is_ok()
         && let Some(s) = buf.as_str()
@@ -325,7 +325,23 @@ pub(super) fn thoughts_in_row<S: TimelineHost>(
     with_key(format_args!("r-{msg}-{index}"), |key| {
         let open =
             crate::disclosure::is_open(s, key, s.timeline_detail().expanded(Category::Thinking));
+        // One disclosure may span several assistant messages. The primary key
+        // already requests the first; include each additional owner on open.
+        let mut previous = *msg;
+        let mut additional = Vec::new();
+        for step in steps.iter().skip(1) {
+            if !open && let Step::Thought { msg, index, .. } = step && *msg != previous {
+                previous = *msg;
+                if let Some(t) = s.displayed_session_id().and_then(|id| s.transcript(id))
+                    && let Some(Message::Assistant(a)) = t.hot_index_of(msg).and_then(|i| t.messages.get(i))
+                    && a.deferred()
+                {
+                    additional.push(format!("r-{msg}-{index}"));
+                }
+            }
+        }
         reasoning_in_row::<S>(
+            additional,
             s,
             p,
             key,

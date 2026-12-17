@@ -9,7 +9,7 @@
 //! first read. A loaded message that was still running when its events were missed is read
 //! again by itself.
 
-use opencode_kit::model::{CompactionStatus, Message, Part, ToolStatus, Transcript};
+use opencode_kit::model::{CompactionStatus, HistoryDetails, Message, Part, ToolStatus, Transcript};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::time::Instant;
 
@@ -26,14 +26,14 @@ pub enum ReadOf {
     /// The messages before this cursor.
     Before(String),
     /// One message, read again.
-    One,
+    One(String),
 }
 
 impl ReadOf {
     pub(super) fn of(cursor: Option<&str>, one: bool) -> Self {
         match cursor {
             None => Self::Newest,
-            Some(_) if one => Self::One,
+            Some(id) if one => Self::One(id.to_owned()),
             Some(cursor) => Self::Before(cursor.to_owned()),
         }
     }
@@ -114,8 +114,14 @@ impl App {
     pub(super) fn merge_page(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         let id = page.key.id.clone();
         match &page.read_of {
-            ReadOf::One => {
+            ReadOf::One(message) => {
+                // A revert or eviction may have removed the owner during a slow read.
+                if !self.transcripts.get(&id).is_some_and(|t| t.contains_hot_id(message)) { return; }
                 let messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
+                if !matches!(messages.as_slice(), [m] if m.id() == message && !matches!(m, Message::Assistant(a) if a.deferred())) {
+                    self.detail_failed(&id, message);
+                    return;
+                }
                 self.transcript_edits.edit(&mut self.transcripts, &id, |t| {
                     let from = t.merge_from(messages);
                     ((from != usize::MAX).then_some(from), ())
@@ -333,6 +339,131 @@ impl App {
         }
         self.reload_session(id);
         changed
+    }
+
+    // Restored disclosures and cold chunks have no press to trigger their read.
+    // Consecutive thoughts share the first thought's disclosure across messages.
+    pub(super) fn hydrate_open(&self, key: &Key, messages: &[Message]) {
+        use session_view::{detail::Category, disclosure::is_open, turns::with_key};
+        let Some(pool) = &self.pages.pool else { return };
+        if !messages.iter().any(|m| matches!(m, Message::Assistant(a) if a.deferred())) { return }
+        let detail = self.settings.timeline_detail;
+        let mut run_open = false;
+        for message in messages {
+            let Message::Assistant(a) = message else {
+                if !matches!(message, Message::Notice(_)) { run_open = false; }
+                continue;
+            };
+            let mut thought = 0;
+            let mut open = !self.lazy_history_enabled();
+            for part in &a.parts {
+                if matches!(part, Part::Reasoning { .. }) {
+                    run_open = run_open
+                        || with_key(format_args!("r-{}-{thought}", a.id), |k| is_open(self, k, detail.expanded(Category::Thinking)))
+                        || with_key(format_args!("th-{}-{thought}", a.id), |k| is_open(self, k, false));
+                    thought += 1;
+                    open |= run_open;
+                    continue;
+                }
+                // Hidden activity and blank text may sit inside one Thought row.
+                if matches!(part, Part::Text { text } if !text.is_blank()) { run_open = false; }
+                if let Part::Tool(c) = part && a.deferred() {
+                    let shell = matches!(c.name.as_str(), "shell" | "bash") && detail.expanded(Category::Shell);
+                    open |= with_key(format_args!("tool:{}", c.id), |k| is_open(self, k, shell))
+                        || with_key(format_args!("tool:{}/output", c.id), |k| is_open(self, k, false));
+                }
+            }
+            if !open || !a.deferred() { continue; }
+            // merge_from preserves full content and manual retry state on refresh.
+            if let Some(t) = self.transcripts.get(&key.id)
+                && let Some(Message::Assistant(old)) = t.hot_index_of(&a.id).and_then(|i| t.messages.get(i))
+                && old.details() != HistoryDetails::Preview && old.completed.is_some() && old.completed == a.completed
+            { continue; }
+            let mut job = Job::one(key.clone(), a.id.clone());
+            job.lane = super::Lane::Resident;
+            pool.enqueue(job);
+        }
+    }
+
+    pub(super) fn hydrate_loaded(&self, id: &str, count: usize) {
+        if let Some(t) = self.transcripts.get(id) {
+            self.hydrate_open(&self.page_key(id), &t.messages[..count.min(t.messages.len())]);
+        }
+    }
+
+    /// Only hot messages have interactive rows: cold chunks thaw before layout.
+    /// Keep reads in the page pool so server switches and epochs apply.
+    pub(crate) fn disclosure_owner(&self, key: &str) -> Option<(String, String)> {
+        if !self.settings.lazy_history { return None; }
+        let session = session_view::TimelineHost::displayed_session_id(self)?;
+        let t = self.transcripts.get(session)?;
+        let owner = if let Some(tool) = key.strip_prefix("tool:") {
+            t.messages.iter().rev().find(|m| matches!(m, Message::Assistant(a) if a.deferred()
+                && a.parts.iter().any(|p| matches!(p, Part::Tool(c)
+                    if tool.strip_prefix(c.id.as_ref()).is_some_and(|tail| tail.is_empty() || tail == "/output")))))?
+        } else {
+            let (id, _) = key.strip_prefix("r-").or_else(|| key.strip_prefix("th-"))?.rsplit_once('-')?;
+            t.messages.get(t.hot_index_of(id)?)?
+        };
+        let Message::Assistant(a) = owner else { return None };
+        a.deferred().then(|| (session.to_owned(), a.id.clone()))
+    }
+
+    fn details(&self, session: &str, message: &str) -> HistoryDetails {
+        let Some(t) = self.transcripts.get(session) else { return HistoryDetails::Full };
+        match t.hot_index_of(message).and_then(|i| t.messages.get(i)) {
+            Some(Message::Assistant(a)) => a.details(),
+            _ => HistoryDetails::Full,
+        }
+    }
+
+    pub(super) fn prefetch_detail(&self, session: &str, key: &str) {
+        if !self.lazy_history_enabled()
+            || session_view::TimelineHost::displayed_session_id(self) != Some(session)
+            || session_view::disclosure::is_open(self, key, false)
+        { return; }
+        let Some(pool) = &self.pages.pool else { return };
+        // Leave capacity for paging. Hover never builds a backlog behind a slow read.
+        if pool.with_queue(true, |q| q.jobs.iter().any(|j| j.cursor.is_some())
+            || q.active.iter().any(|(_, _, cursor, _)| cursor.is_some()))
+        { return; }
+        if let Some((_, message)) = self.disclosure_owner(key)
+            && self.details(session, &message) == HistoryDetails::Preview
+        {
+            pool.enqueue(Job::one(self.page_key(session), message));
+        }
+    }
+
+    pub(crate) fn load_detail(&mut self, session: &str, message: &str) {
+        if self.pages.pool.is_none() { return; }
+        match self.details(session, message) {
+            HistoryDetails::Full => return,
+            HistoryDetails::Failed => self.set_details(session, message, HistoryDetails::Preview),
+            HistoryDetails::Preview => {}
+        }
+        let Some(pool) = &self.pages.pool else { return };
+        let mut job = Job::one(self.page_key(session), message.to_owned());
+        job.lane = super::Lane::Foreground;
+        pool.enqueue(job);
+    }
+
+    pub(super) fn detail_failed(&mut self, session: &str, message: &str) -> bool {
+        if self.details(session, message) != HistoryDetails::Preview { return false; }
+        self.set_details(session, message, HistoryDetails::Failed);
+        true
+    }
+
+    fn set_details(&mut self, session: &str, message: &str, details: HistoryDetails) {
+        self.transcript_edits.edit(&mut self.transcripts, session, |t| {
+            let at = t.hot_index_of(message);
+            if let Some(Message::Assistant(a)) = at.and_then(|i| t.messages.get_mut(i))
+                && let Some(cold) = a.cold.as_mut()
+            {
+                cold.details = details;
+                a.parts.restamp();
+            }
+            (at, ())
+        });
     }
 
     /// The loaded messages before `first_id` that were still running: events that changed them may

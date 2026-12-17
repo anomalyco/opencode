@@ -70,9 +70,9 @@ fn pick_job_tier(q: &super::Queue, foreground: bool, tier: u8, at: Instant) -> O
     } else {
         match tier {
             0 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && !j.one && active == Some(j.key.id.as_str())),
-            1 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && active == Some(j.key.id.as_str())),
+            1 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane == Lane::Resident && j.cursor.is_some() && active == Some(j.key.id.as_str())),
             2 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && j.cursor.is_some() && !j.one),
-            3 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground && (j.cursor.is_some() || j.lane == Lane::Resident)),
+            3 => jobs.iter().position(|j| j.retry.is_ready(at) && j.lane == Lane::Resident),
             4 => jobs.iter().rposition(|j| j.retry.is_ready(at) && j.lane != Lane::Foreground),
             _ => None,
         }
@@ -366,7 +366,8 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                 let bg_retry = !foreground && job.lane == Lane::Resident && job.retry.attempts() < MAX_BG_TRANSIENT_RETRIES;
                 #[cfg(target_arch = "wasm32")]
                 let bg_retry = !foreground && job.lane == Lane::Resident && attempt < u32::from(MAX_BG_TRANSIENT_RETRIES);
-                if (!foreground && !bg_retry) || !error.transient() || epoch_changed(q, job.epoch) { break Err(error); }
+                // A single-message disclosure has its own inline retry action.
+                if (foreground && job.one) || (!foreground && !bg_retry) || !error.transient() || epoch_changed(q, job.epoch) { break Err(error); }
                 eprintln!("opencode-rune: session read failed, retrying: {error}");
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -508,7 +509,9 @@ fn epoch_changed(q: &Shared, epoch: u64) -> bool {
 pub(super) fn cancel_inactive_fg(q: &mut super::Queue, active: Option<&str>) {
     let mut dropped = false;
     q.jobs.retain_mut(|j| {
-        if j.lane != Lane::Foreground || j.cursor.is_some() || active == Some(j.key.id.as_str()) { return true; }
+        if j.lane != Lane::Foreground || active == Some(j.key.id.as_str()) { return true; }
+        if j.one { j.lane = Lane::Resident; return true; }
+        if j.cursor.is_some() { return true; }
         if j.preloaded.is_some() || j.had_resident { j.lane = Lane::Resident; return true; }
         dropped = true;
         false

@@ -106,6 +106,7 @@ pub struct Settings {
     pub snooze_tabs: Option<bool>,
     /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, default true, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
+    pub lazy_history: bool,
     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
     pub transcript_media: Option<bool>,
     /// Experimental › Model favorites preset menu (`general.modelPresets`, `opencode#69456`).
@@ -220,6 +221,7 @@ impl Default for Settings {
             styled_menus: None,
             snooze_tabs: None,
             new_code_mode_timeline: None,
+            lazy_history: false,
             transcript_media: None,
             model_presets: None,
             model_presets_list: None,
@@ -273,6 +275,7 @@ impl Settings {
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.styled_menus { m.insert("styledMenus".into(), json!(on)); }
             if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
+            m.insert("lazyHistory".into(), self.lazy_history.into());
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
             if let Some(on) = self.transcript_media { m.insert("transcriptMedia".into(), json!(on)); }
             if let Some(on) = self.model_presets { m.insert("modelPresets".into(), json!(if on { "group" } else { "off" })); }
@@ -369,6 +372,7 @@ impl Settings {
             readability: v["readability"].as_bool(),
             styled_menus: v["styledMenus"].as_bool(),
             snooze_tabs: v["snoozeTabs"].as_bool(),
+            lazy_history: v["lazyHistory"].as_bool().unwrap_or(false),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             transcript_media: v["transcriptMedia"].as_bool(),
             model_presets: v["modelPresets"].as_str().map(|s| s != "off").or_else(|| v["modelPresets"].as_bool()),

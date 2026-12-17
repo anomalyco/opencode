@@ -271,11 +271,19 @@ impl Server {
         single_message: bool,
     ) -> Result<(crate::model::WireMessagePage, crate::client::ReadTiming), WireError> {
         let timeout = if single_message { Duration::from_secs(60) } else { Duration::from_secs(30) };
-        self.read_message_page_within(path, explicit_open, single_message, timeout)
+        self.read_message_page_within(path, explicit_open, single_message, timeout, false)
     }
 
     pub fn read_early_message_page(&self, path: &str) -> Result<crate::model::WireMessagePage, WireError> {
-        self.read_message_page_within(path, true, false, Duration::from_secs(15)).map(|(page, _)| page)
+        self.read_message_page_within(path, true, false, Duration::from_secs(15), false).map(|(page, _)| page)
+    }
+
+    /// Only transcript pages may negotiate partial content. Exports, launch previews
+    /// and single-message reads continue to return full history.
+    pub fn read_history_page(&self, path: &str, explicit: bool, single: bool, lazy: bool)
+        -> Result<(crate::model::WireMessagePage, crate::client::ReadTiming), WireError> {
+        let timeout = if single { Duration::from_secs(60) } else { Duration::from_secs(30) };
+        self.read_message_page_within(path, explicit, single, timeout, lazy && !single && path.contains("/message?"))
     }
 
     fn read_message_page_within(
@@ -284,13 +292,15 @@ impl Server {
         explicit_open: bool,
         single_message: bool,
         timeout: Duration,
+        lazy: bool,
     ) -> Result<(crate::model::WireMessagePage, crate::client::ReadTiming), WireError> {
-        let caps;
-        let headers: &[(&str, &str)] = if self.media_refs || explicit_open {
-            caps = [("X-OpenCode-Capabilities", crate::client::MEDIA_CAPABILITY)];
-            &caps
-        } else {
-            &[]
+        // Media negotiation can initialize a session's location. A speculative
+        // preview keeps the ordinary inline read unless refs were requested.
+        let headers: &[(&str, &str)] = match (self.media_refs || explicit_open, lazy) {
+            (true, true) => &[("X-OpenCode-Capabilities", "experimental-media-uri, experimental-lazy-history")],
+            (true, false) => &[("X-OpenCode-Capabilities", crate::client::MEDIA_CAPABILITY)],
+            (false, true) => &[("X-OpenCode-Capabilities", "experimental-lazy-history")],
+            (false, false) => &[],
         };
         let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
         let answer = self.exchange_with_limit("GET", path, None, Some(timeout), headers, limit)?;
