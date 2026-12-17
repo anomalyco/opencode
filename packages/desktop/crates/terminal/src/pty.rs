@@ -491,6 +491,11 @@ impl TerminalSession {
     }
 
     fn ask_worker<T>(&self, cmd: impl FnOnce(Sender<T>) -> WorkerCmd) -> Option<T> {
+        // A page's worker runs on the thread that would wait for it (`persistent_pty_web.rs` /
+        // `wasm/mod.rs`), so it cannot reply inline and `recv_timeout` panics on `wasm32`.
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         let (tx, rx) = mpsc::channel();
         self.inbox.send(cmd(tx)).then_some(())?;
         rx.recv_timeout(SHOW_WAIT).ok()
