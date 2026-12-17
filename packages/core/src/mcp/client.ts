@@ -538,6 +538,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const session: { transport?: StreamableHTTPClientTransport; expired?: () => void; reported: boolean } = {
     reported: false,
   }
+  const auth = options.authProvider
+  let closing = false
+  let bearer: string | undefined
   const failure = (error: unknown) => {
     // A tool call that relists first can fail with the list's already mapped expiry.
     if (error instanceof SessionExpiredError || error instanceof RequestInterruptedError) return error
@@ -604,7 +607,13 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
-        authProvider: options.authProvider,
+        authProvider: auth && {
+          token: async () => {
+            if (!closing) bearer = await auth.token()
+            return bearer
+          },
+          onUnauthorized: auth.onUnauthorized?.bind(auth),
+        },
         fetch,
       })
       return yield* initialize(session.transport, protocol, startup)
@@ -649,6 +658,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         // Close only aborts streams; the legacy session lives on until the server expires it unless
         // terminated explicitly. Terminate first: close aborts the signal the DELETE shares.
         const transport = session.transport
+        // The SDK asks for a token for DELETE. A refresh here can rotate it just as the process exits.
+        closing = true
         // Termination failures are logged below; onerror would report them a second time.
         client.onerror = undefined
         if (transport?.sessionId !== undefined && !session.reported)

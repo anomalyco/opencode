@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { serve } from "./fixture/http"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -613,6 +614,35 @@ const refreshes: ReadonlyArray<{
   readonly config?: (server: Server) => ConfigMCP.Remote
   readonly run: (server: Server, saved: Processes) => Promise<void>
 }> = [
+  {
+    name: "terminates a legacy session with its last bearer without rotating the refresh token",
+    run: async (server, saved) => {
+      const deleted: Array<string | null> = []
+      await saved.first.runPromise(
+        Effect.gen(function* () {
+          const fixture = yield* serve({ era: "legacy" })
+          fixture.intercept((request) => {
+            if (request.method === "DELETE") deleted.push(request.headers.get("authorization"))
+            return undefined
+          })
+          const endpoint = target(remote(fixture.url, { client_id: "client" }))
+          const credentials = yield* Credential.Service
+          const authProvider = yield* McpOAuth.connectProvider({
+            server: "test",
+            target: endpoint,
+            credential: yield* credentials.get(id),
+          })
+          yield* McpClient.connect({ server: "test", target: endpoint, directory: import.meta.dir, authProvider })
+          const discovery = { authorizationServer: server.origin, resource: fixture.url }
+          yield* credentials.update(id, {
+            value: credential({ url: fixture.url, expires: 1, metadata: { discovery } }).value,
+          })
+        }).pipe(Effect.scoped, Effect.provide(hostEnvironmentLayer)),
+      )
+      expect(server.state.tokens).toEqual([])
+      expect(deleted).toEqual(["Bearer a1"])
+    },
+  },
   {
     name: "refreshes a token that expires within 30 seconds with the saved discovery and granted scope (#66175), without probing the server",
     server: { as: "/as" },
