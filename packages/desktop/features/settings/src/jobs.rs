@@ -475,12 +475,12 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
                 "PATCH",
                 "/api/experimental/config",
                 Some(json!({ "experimental": { "mcp_apps": value } })),
-            ) {
+            ).await {
                 Err(McpAppsSaveError::Wire(e))
-            } else if let Err(e) = srv.write("POST", "/api/location/reload", None) {
+            } else if let Err(e) = srv.write("POST", "/api/location/reload", None).await {
                 Err(McpAppsSaveError::Wire(e))
             } else {
-                match srv.flags(None) {
+                match srv.flags(None).await {
                     opencode_kit::client::FlagsOutcome::Loaded { flags, .. }
                         if (flags.get("mcp_apps").copied() == Some(true)) != value =>
                     {
