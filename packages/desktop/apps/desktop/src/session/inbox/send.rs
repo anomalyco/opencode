@@ -447,6 +447,10 @@ impl App {
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
+                if !queue {
+                    self.stops.forget(&id);
+                    crate::rewind::take_back::forget(self, &id);
+                }
             }
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -563,7 +567,8 @@ impl App {
                 // A server admits every prompt to its inbox as a steer, then delivers it once
                 // the run takes it up, as a live one does.
                 let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display } } });
-                self.schedule(at + 0.05, "session.inbox.enqueued", serde_json::json!({ "sessionID": id, "inboxID": sent, "item": item }));
+                let event_created = *self.fixture_run.base_ms + ((at + 0.05) * 1000.0) as i64;
+                self.schedule(at + 0.05, "session.inbox.enqueued", serde_json::json!({ "sessionID": id, "inboxID": sent, "item": item, "eventCreated": event_created }));
                 self.schedule(at + 0.7, "session.inbox.delivered", serde_json::json!({ "sessionID": id, "inboxID": sent }));
                 self.wake_at_playback();
                 sent

@@ -652,13 +652,12 @@ impl App {
 
     pub fn project(&self, id: &str) -> Option<&Project> { self.projects.iter().find(|p| p.id == id) }
 
-    /// Whether `id`'s inbox has steered prompts or a pending compaction waiting to run.
-    /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
-    /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
-    /// `packages/app/src/session/timeline/controller.tsx:217`).
     /// Whether `id`'s pending inbox work keeps it busy (Working). Parked `Delivery::Queue` items
-    /// never count, and steers or compactions admitted at or before the last idle boundary while
-    /// neither running nor starting are stranded: visible in the inbox, not busy.
+    /// sit in the queue tray without keeping the session or timeline busy
+    /// (`packages/app/src/session/composer/adapter.ts:38`,
+    /// `packages/app/src/session/timeline/controller.tsx:217`), and steers or compactions admitted
+    /// at or before the last idle boundary while neither running nor starting are stranded:
+    /// visible in the inbox, not busy.
     pub(crate) fn inbox_active_for(&self, id: &str) -> bool {
         opencode_kit::model::inbox_active_for(
             self.inboxes.get(id),

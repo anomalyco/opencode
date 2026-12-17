@@ -7,6 +7,8 @@ use super::*;
 mod reads;
 use reads::PendingRead;
 pub use reads::InboxRead;
+#[cfg(test)]
+mod tests;
 
 const MAX_TOMBSTONES: usize = 64;
 
@@ -237,7 +239,9 @@ pub fn inbox_active_for(
         return false;
     }
     let Some(inbox) = inbox else { return false };
-    let live = |created: i64| running || starting || last_idle.is_none_or(|idle| created > idle);
+    let live = |created: i64| {
+        running || starting || created <= 0 || last_idle.is_none_or(|idle| idle <= 0 || created > idle)
+    };
     inbox.steering().any(|item| live(item.created))
         || inbox.compaction.as_ref().is_some_and(|_| live(inbox.compaction_created))
 }
@@ -479,23 +483,33 @@ impl Inbox {
         self.items.iter().filter(|i| i.delivery == Delivery::Steer)
     }
 
-    /// Adds `item`, or replaces the one with its id in place.
+    /// Adds `item`, or replaces the one with its id in place. An incoming unknown creation time
+    /// (0) keeps the existing item's non-zero time.
     pub fn upsert(&mut self, item: InboxItem) {
         sync_steer_files(&item);
         let _ = self.touch_item(&item.id);
         match self.items.iter_mut().find(|i| i.id == item.id) {
-            Some(slot) => *slot = item,
+            Some(slot) => {
+                let created = if item.created == 0 { slot.created } else { item.created };
+                *slot = item;
+                slot.created = created;
+            }
             None => self.items.push(item),
         }
     }
 
     /// Inserts `item` at `index` (clamped to `items.len()`), or updates an existing item with the
-    /// same id in place, stamping its item revision.
+    /// same id in place, stamping its item revision. An incoming unknown creation time (0) keeps
+    /// the existing item's non-zero time.
     pub fn insert_at(&mut self, index: usize, item: InboxItem) {
         sync_steer_files(&item);
         let _ = self.touch_item(&item.id);
         match self.items.iter_mut().find(|i| i.id == item.id) {
-            Some(slot) => *slot = item,
+            Some(slot) => {
+                let created = if item.created == 0 { slot.created } else { item.created };
+                *slot = item;
+                slot.created = created;
+            }
             None => self.items.insert(index.min(self.items.len()), item),
         }
     }
@@ -569,13 +583,25 @@ impl Inbox {
     }
 
     pub fn set_delivery(&mut self, id: &str, delivery: Delivery) -> bool {
+        self.set_delivery_with_created(id, delivery, None)
+    }
+
+    /// Changes `id`'s delivery and, when `created` is given, refreshes its admission time
+    /// (optimistic `i64::MAX` locally, the server's `eventCreated` on an SSE echo).
+    pub fn set_delivery_with_created(&mut self, id: &str, delivery: Delivery, created: Option<i64>) -> bool {
         let Some(at) = self.items.iter().position(|i| i.id == id) else {
             return false;
         };
-        let changed = std::mem::replace(&mut self.items[at].delivery, delivery) != delivery;
-        sync_steer_files(&self.items[at]);
+        let item = &mut self.items[at];
+        let changed = std::mem::replace(&mut item.delivery, delivery) != delivery;
+        let created_changed = created.is_some_and(|c| {
+            let changed = item.created != c;
+            item.created = c;
+            changed
+        });
+        sync_steer_files(item);
         let _ = self.touch_item(id);
-        changed
+        changed || created_changed
     }
 
     /// Reconciles the complete inbox returned by the server unconditionally (when no newer local
@@ -677,13 +703,23 @@ impl Inbox {
         };
         let moved = compaction != self.compaction;
         if moved {
+            let prev_created = self.compaction_created;
+            let incoming = d["eventCreated"].as_i64().or_else(|| d["created"].as_i64()).unwrap_or(0);
             self.compaction_created = if compaction.is_some() {
-                d["eventCreated"].as_i64().or_else(|| d["created"].as_i64()).unwrap_or(0)
+                if incoming == 0 && self.compaction == compaction { prev_created } else { incoming }
             } else {
                 0
             };
             self.compaction = compaction;
             self.compaction_rev = self.bump_revision();
+        } else if ty == "session.inbox.enqueued"
+            && d["item"]["type"] == "compaction"
+            && self.compaction.is_some()
+            && self.compaction_created == 0
+        {
+            if let Some(created) = d["eventCreated"].as_i64().or_else(|| d["created"].as_i64()).filter(|c| *c > 0) {
+                self.compaction_created = created;
+            }
         }
         let notices = self.notices.clone();
         match ty {
@@ -724,7 +760,13 @@ impl Inbox {
                 }
                 None => false,
             },
-            "session.inbox.delivery.changed" => Delivery::parse(&d["delivery"]).is_some_and(|to| self.set_delivery(id, to)),
+            "session.inbox.delivery.changed" => Delivery::parse(&d["delivery"]).is_some_and(|to| {
+                let created = (to == Delivery::Steer)
+                    .then(|| d["eventCreated"].as_i64().or_else(|| d["created"].as_i64()))
+                    .flatten()
+                    .filter(|c| *c > 0);
+                self.set_delivery_with_created(id, to, created)
+            }),
             "session.inbox.cancelled" => self.remove(id).is_some(),
             "session.inbox.delivered" => {
                 forget_inbox_payload(id);

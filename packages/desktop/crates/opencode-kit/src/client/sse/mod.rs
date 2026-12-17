@@ -537,6 +537,13 @@ fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
     {
         data["eventCreated"] = created.into();
     }
+    // Inbox admission time, so a local optimistic row keeps a real timestamp on its echo.
+    if ty.starts_with("session.inbox.")
+        && let Some(created) = v.get("created").and_then(framing::created_ms)
+        && data.is_object()
+    {
+        data["eventCreated"] = created.into();
+    }
     // The location an event is about (a branch change's folder, the location `location.shutdown`
     // evicted, a location-scoped catalog update).
     let location = v["location"].take();
@@ -544,4 +551,17 @@ fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
         data["eventLocation"] = location;
     }
     Ok(Some(Incoming::Event { ty, data }))
+}
+
+/// Feeds one real SSE wire block through the line accumulator for unit tests.
+#[cfg(test)]
+pub(crate) fn parse_sse_for_test(wire: &str) -> Result<Option<Incoming>, WireError> {
+    let mut acc = FrameAccumulator::new();
+    let mut out = None;
+    for line in wire.split('\n') {
+        if let Some(frame) = acc.step_borrowed(line, |frame| Ok(frame.into_incoming()))? {
+            out = Some(frame);
+        }
+    }
+    Ok(out)
 }

@@ -50,6 +50,7 @@ struct CacheKey {
     other_servers_hash: Option<u64>,
     running_ver: (u64, u64),
     working_jobs: u64,
+    starts_ver: (u64, u64),
     requests_ver: (u64, u64),
     pending_ver: (u64, u64),
     inboxes_ver: (u64, u64),
@@ -142,8 +143,16 @@ fn refresh_parked_nav_bounds(
                 for rid in running {
                     push_chain(rid, &mut out.working_updated);
                 }
+                let starts = Tracked::untracked(&s.queue.starts);
                 for (iid, ib) in inboxes {
-                    if !ib.items.is_empty() || ib.compaction.is_some() {
+                    let last_idle = sessions.iter().find(|info| info.id.as_str() == iid.as_str()).and_then(|info| info.idle.get());
+                    if opencode_kit::model::inbox_active_for(
+                        Some(ib),
+                        running.contains(iid),
+                        starts.has(iid),
+                        false,
+                        last_idle,
+                    ) {
                         push_chain(iid, &mut out.working_updated);
                     }
                 }
@@ -229,6 +238,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         other_servers_hash,
         running_ver: (Tracked::id(&s.running), Tracked::version(&s.running)),
         working_jobs: s.kernel.slots.version(&crate::subagents::WORKING_JOBS),
+        starts_ver: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
         requests_ver: (Tracked::id(&s.requests), Tracked::version(&s.requests)),
         pending_ver: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         inboxes_ver: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
@@ -335,12 +345,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
                 .iter()
                 .map(String::as_str)
                 .chain(s.working_jobs_on(s.checkout.active_untracked()).map(|j| j.session_id.as_str()))
-                .chain(
-                    inboxes
-                        .iter()
-                        .filter(|(_, ib)| !ib.items.is_empty() || ib.compaction.is_some())
-                        .map(|(id, _)| id.as_str()),
-                )
+                .chain(inboxes.keys().filter(|id| s.inbox_active_for(id.as_str())).map(String::as_str))
                 .chain(
                     pending
                         .iter()

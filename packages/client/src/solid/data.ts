@@ -498,12 +498,17 @@ export function createData(config: CreateDataInput) {
       })
   }
 
-  function updatePending(sessionID: string, inboxID: string, delivery: SessionInbox.Delivery) {
+  function updatePending(sessionID: string, inboxID: string, delivery: SessionInbox.Delivery, created: number) {
     const index = store.session.pending[sessionID]?.findIndex((item) => item.id === inboxID) ?? -1
     const item = store.session.pending[sessionID]?.[index]
-    pendingUpdates.get(sessionID)?.set(inboxID, item ? { ...item, delivery } : delivery)
-    if (index < 0 || !item || item.delivery === delivery) return
-    setStore("session", "pending", sessionID, index, { ...item, delivery })
+    if (index < 0 || !item) {
+      pendingUpdates.get(sessionID)?.set(inboxID, delivery)
+      return
+    }
+    const next = { ...item, delivery, ...(delivery === "steer" ? { time: { created } } : {}) }
+    pendingUpdates.get(sessionID)?.set(inboxID, next)
+    if (item.delivery === delivery && (delivery !== "steer" || item.time.created === created)) return
+    setStore("session", "pending", sessionID, index, next)
   }
 
   // Inbox IDs of optimistic admissions awaiting acknowledgement, so rejection
@@ -1078,7 +1083,7 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.inbox.delivery.changed":
-        updatePending(event.data.sessionID, event.data.inboxID, event.data.delivery)
+        updatePending(event.data.sessionID, event.data.inboxID, event.data.delivery, event.created)
         return
       case "session.inbox.cancelled": {
         retractLocal(event.data.sessionID, event.data.inboxID)
@@ -1881,7 +1886,12 @@ export function createData(config: CreateDataInput) {
           const messages = store.session.message[sessionID] ?? []
           const boundary = messages.findLastIndex((entry) => entry.type === "idle")
           if ((store.session.active[sessionID] ?? "idle") === "idle")
-            return boundary >= 0 && item.time.created <= messages[boundary].time.created ? "stranded" : "starting"
+            return boundary >= 0 &&
+              item.time.created > 0 &&
+              messages[boundary].time.created > 0 &&
+              item.time.created <= messages[boundary].time.created
+              ? "stranded"
+              : "starting"
           if (item.type !== "user") return "starting"
           return messages
             .slice(boundary + 1)

@@ -27,12 +27,12 @@ function fixture() {
         },
       },
     })
-    const emit = (type: string, payload: Record<string, unknown> = {}) => {
+    const emit = (type: string, payload: Record<string, unknown> = {}, created?: number) => {
       seq++
       const event = {
         id: `evt_${seq}`,
         type,
-        created: seq,
+        created: created ?? seq,
         durable: { aggregateID: sessionID, seq, version: 1 },
         data: { sessionID, ...payload },
       } as OpenCodeEvent
@@ -41,11 +41,15 @@ function fixture() {
     return {
       data,
       dispose,
-      enqueue: (id: string, delivery: "steer" | "queue" = "steer") =>
-        emit("session.inbox.enqueued", { inboxID: id, item: { type: "user", delivery, payload: { text: id } } }),
+      enqueue: (id: string, delivery: "steer" | "queue" = "steer", created?: number) =>
+        emit(
+          "session.inbox.enqueued",
+          { inboxID: id, item: { type: "user", delivery, payload: { text: id } } },
+          created,
+        ),
       deliver: (id: string) => emit("session.inbox.delivered", { inboxID: id }),
       started: () => emit("session.execution.started"),
-      settled: (outcome: "succeeded" | "failed" | "interrupted") =>
+      settled: (outcome: "succeeded" | "failed" | "interrupted", created?: number) =>
         emit(
           `session.execution.${outcome}`,
           outcome === "failed"
@@ -53,9 +57,10 @@ function fixture() {
             : outcome === "interrupted"
               ? { reason: "user" }
               : {},
+          created,
         ),
-      move: (id: string, delivery: "steer" | "queue") =>
-        emit("session.inbox.delivery.changed", { inboxID: id, delivery }),
+      move: (id: string, delivery: "steer" | "queue", created?: number) =>
+        emit("session.inbox.delivery.changed", { inboxID: id, delivery }, created),
       enqueueControl: (id: string, type: "compaction" | "move" = "compaction") =>
         emit("session.inbox.enqueued", { inboxID: id, item: { type, delivery: "steer", payload: {} } }),
       status: (id: string) => data.session.pending.status(sessionID, id),
@@ -186,6 +191,60 @@ test("an idle compaction or control row created at or before the last idle marke
     expect(setup.status("msg_move")).toBe("starting")
     setup.settled("succeeded")
     expect(setup.status("msg_move")).toBe("stranded")
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("an idle row created at the last idle millisecond is stranded, one millisecond later is starting", () => {
+  const setup = fixture()
+  try {
+    setup.enqueue("msg_first")
+    setup.started()
+    setup.settled("failed", 100)
+    expect(setup.data.session.status(sessionID)).toBe("idle")
+
+    setup.enqueue("msg_at_boundary", "steer", 100)
+    expect(setup.status("msg_at_boundary")).toBe("stranded")
+
+    setup.enqueue("msg_after_boundary", "steer", 101)
+    expect(setup.status("msg_after_boundary")).toBe("starting")
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("an idle row with unknown admission time is starting, not stranded", () => {
+  const setup = fixture()
+  try {
+    setup.enqueue("msg_first")
+    setup.started()
+    setup.settled("failed", 100)
+    setup.enqueue("msg_unknown", "steer", 0)
+    expect(setup.status("msg_unknown")).toBe("starting")
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("promoting a parked queue prompt to steer on an idle session refreshes its admission time", () => {
+  const setup = fixture()
+  try {
+    setup.enqueue("msg_first")
+    setup.started()
+    setup.settled("failed", 100)
+
+    setup.enqueue("msg_parked", "queue", 50)
+    expect(setup.status("msg_parked")).toBe("queued")
+
+    setup.move("msg_parked", "steer", 101)
+    expect(setup.status("msg_parked")).toBe("starting")
+
+    setup.move("msg_parked", "queue", 102)
+    expect(setup.status("msg_parked")).toBe("queued")
+
+    setup.move("msg_parked", "steer", 100)
+    expect(setup.status("msg_parked")).toBe("stranded")
   } finally {
     setup.dispose()
   }

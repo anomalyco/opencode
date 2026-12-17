@@ -354,7 +354,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                 && Tracked::untracked(&app.pending).is_empty()
                 && Tracked::untracked(&app.requests).is_empty()
                 && !Tracked::untracked(&app.inboxes).keys().any(|sid| app.inbox_active_for(sid))
-                && !app.checkout.has_parked_active_work()
+                && !app.checkout.has_parked_active_work(app)
                 && !st.sessions.values().any(|att| matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced })))
     });
     if defer_route {
@@ -419,7 +419,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         return changed;
     }
     let parked_unchanged = prev_stamp.is_some_and(|p| p.parked_unchanged(&cur_stamp));
-    let parked_idle = no_parked || (parked_unchanged && !app.checkout.has_parked_active_work());
+    let parked_idle = no_parked || (parked_unchanged && !app.checkout.has_parked_active_work(app));
     let sparse_text_only = active_idle && parked_idle && {
         let tabs = Tracked::untracked(&app.tabs);
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
