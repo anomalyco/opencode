@@ -121,9 +121,22 @@ const META_KEYS = Object.freeze({
 const LIVE_PREFIX = "live server \u00b7 ";
 const SER_PREFIX = "serialized into <recent-context> (";
 
-function formatMeta(env, meta) {
+const TOOL_DEFS_RE = /^Tool definitions \((\d+)\)$/;
+const TOOL_COUNT_RE = /^(\d+) tools?$/;
+const MODEL_SYS_RE = /^Model system prompt \((.+)\)$/;
+const AGENT_PROMPT_PREFIX = "Agent prompt: ";
+
+function isToolsEntry(it) {
+    return !!it && ((it.ref && it.ref.kind === "tools") || it.id === "tools" || it.wire === "tools.definitions[]");
+}
+
+function formatMeta(env, meta, ref) {
     if (!meta) return "";
     if (META_KEYS[meta]) return env.I18n.T(META_KEYS[meta]);
+    if (ref && ref.kind === "tools") {
+        const m = TOOL_COUNT_RE.exec(meta);
+        if (m) return env.I18n.T("rawModal.meta.toolCount", { count: Number(m[1]) });
+    }
     if (meta.startsWith(LIVE_PREFIX)) {
         return env.I18n.T("rawModal.meta.liveServerSource", { source: meta.slice(LIVE_PREFIX.length) });
     }
@@ -133,12 +146,40 @@ function formatMeta(env, meta) {
     return meta;
 }
 
+// Translates server-emitted structural labels (`packages/core/src/session/context-usage.ts`) only
+// when gated on `system` / `tools` refs so user-authored text is never rewritten.
+function formatStructuralLabel(env, raw, it) {
+    if (isToolsEntry(it)) {
+        const m = TOOL_DEFS_RE.exec(raw);
+        return m ? env.I18n.T("ledger.item.toolDefinitionsCount", { count: Number(m[1]) }) : raw;
+    }
+    const ref = it && it.ref;
+    if (ref && ref.kind === "system") {
+        const src = ref.source || "";
+        if (raw === "Base harness prompt" && (!src || src === "core/system")) {
+            return env.I18n.T("ledger.item.baseHarnessPrompt");
+        }
+        if (raw === "Model identity" && (!src || src === "plugin/identity")) {
+            return env.I18n.T("ledger.item.modelIdentity");
+        }
+        if (!src || src === "core/system-model") {
+            const m = MODEL_SYS_RE.exec(raw);
+            if (m) return env.I18n.T("ledger.item.modelSystemPrompt", { model: m[1] });
+        }
+        if ((!src || src.startsWith("agent/")) && raw.startsWith(AGENT_PROMPT_PREFIX)) {
+            return env.I18n.T("ledger.item.agentPrompt", { agent: raw.slice(AGENT_PROMPT_PREFIX.length) });
+        }
+    }
+    return raw;
+}
+
 function itemLabel(env, it) {
     if (!it) return "";
     if (it.labelKey) {
         return it.labelCount != null ? env.I18n.T(it.labelKey, { count: it.labelCount }) : env.I18n.T(it.labelKey);
     }
-    return it.label || "";
+    const raw = it.label || it.title || "";
+    return raw ? formatStructuralLabel(env, raw, it) : "";
 }
 
 function fmtTok(n) {
@@ -636,11 +677,14 @@ async function fetchRawIndex(env, sid) {
             totalChars += chars;
             totalEstTok += estTok;
             if (slot === "messages") { msgParts += 1; if (p.ref && p.ref.messageID) msgIds.add(p.ref.messageID); }
+            const ref = p.ref && typeof p.ref === "object" ? p.ref : null;
+            const rawTitle = String(p.title || "");
+            const keepFull = ref && (ref.kind === "system" || ref.kind === "tools");
             return {
                 idx: typeof p.index === "number" ? p.index : i, slot, wire: p.wire || "", role: p.role || "user",
-                cat: p.category || "baseline", title: String(p.title || "").slice(0, 56),
+                cat: p.category || "baseline", title: keepFull ? rawTitle : rawTitle.slice(0, 56),
                 chars, estTok, offsetTok: num(p.offsetTokens, 0),
-                ref: p.ref && typeof p.ref === "object" ? p.ref : null,
+                ref,
                 meta: p.meta || "", inlineText: typeof p.text === "string" ? p.text : undefined,
             };
         });

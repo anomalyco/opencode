@@ -171,5 +171,13 @@
   "error.upgradeServer": "Context breakdown requires a newer OpenCode server. Upgrade your server and retry.",
   "error.previewUnavailable": "Preview unavailable for this item.",
   "error.verbatimUnavailable": "Verbatim text not returned by server for this item.",
-  "error.toolsUnavailable": "Tool definitions are only available while the session workspace is mounted."
+  "error.toolsUnavailable": "Tool definitions are only available while the session workspace is mounted.",
+  "ledger.item.toolDefinitionsCount.one": "Tool definitions ({{count}})",
+  "ledger.item.toolDefinitionsCount.other": "Tool definitions ({{count}})",
+  "rawModal.meta.toolCount.one": "{{count}} tool",
+  "rawModal.meta.toolCount.other": "{{count}} tools",
+  "ledger.item.baseHarnessPrompt": "Base harness prompt",
+  "ledger.item.modelSystemPrompt": "Model system prompt ({{model}})",
+  "ledger.item.agentPrompt": "Agent prompt: {{agent}}",
+  "ledger.item.modelIdentity": "Model identity"
 }

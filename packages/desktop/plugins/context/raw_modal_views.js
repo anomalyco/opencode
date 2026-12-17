@@ -147,7 +147,7 @@ function buildOrderTape(S, env, view, pal, localeId, rm, allItems, totalTok, hov
         hovBinSig = first === -1 ? "-2" : extra ? `${first}${extra}` : String(first);
     }
 
-    const tapeBar = view.Memo("rm-rt-bar", `${rm.seq}:${rm.selectedIdx}:${pal.key}:${hovBinSig}`, () => {
+    const tapeBar = view.Memo("rm-rt-bar", `${rm.seq}:${rm.selectedIdx}:${pal.key}:${localeId}:${hovBinSig}`, () => {
         const segs = [];
         let prevSlot = null;
         for (let i = 0; i < bins.length; i++) {
@@ -161,11 +161,11 @@ function buildOrderTape(S, env, view, pal, localeId, rm, allItems, totalTok, hov
             const segState = isSel ? 3 : isHov ? 2 : hovIdx !== null ? 1 : 0;
             const target = b.rep;
             segs.push(
-                view.Memo(`rm-rt-${i}`, `${rm.seq}:${rm.selectedIdx}:${pal.key}:${segState}`, () =>
+                view.Memo(`rm-rt-${i}`, `${rm.seq}:${rm.selectedIdx}:${pal.key}:${localeId}:${segState}`, () =>
                     ui.box({
                         key: `rt-b-${i}`,
                         role: "button",
-                        label: target.title,
+                        label: analyze.itemLabel(env, target),
                         grow: b.weight,
                         minW: isSel ? 3 : 1.5,
                         h: isSel ? 12 : isHov ? 10 : 6,
@@ -192,7 +192,7 @@ function buildOrderTape(S, env, view, pal, localeId, rm, allItems, totalTok, hov
             active
                 ? ui.row({ gap: 6, align: "center", shrink: true, minW: 0 }, S.compact([
                     activeCat && ui.box({ w: 5, h: 5, radius: 1.5, fill: activeCat.dotHex, opacity: 0.9, shrink: false }),
-                    ui.text(active.title, { size: 11, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
+                    ui.text(analyze.itemLabel(env, active), { size: 11, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
                     active.estTok > 0 && ui.text(analyze.fmtTok(active.estTok), { size: 11, tabular: true, color: "text-faint", noWrap: true }),
                 ]))
                 : ui.spacer({ grow: 1 }),

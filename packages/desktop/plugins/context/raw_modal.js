@@ -395,11 +395,12 @@ function rawDialog(env, view) {
                 const it = ent.item;
                 const isSel = it.idx === rm.selectedIdx;
                 const isHov = it.idx === S.hoverId(rm.hover);
+                const title = analyze.itemLabel(env, it);
                 return ui.row(
                     {
                         key: ent.key,
                         role: "button",
-                        label: it.title,
+                        label: title,
                         w: "full",
                         h: 32,
                         px: 8,
@@ -416,7 +417,7 @@ function rawDialog(env, view) {
                     },
                     [
                         ui.box({ w: 5, h: 5, radius: 1.5, fill: palette.cat(pal, it.cat).dotHex, opacity: isSel || isHov ? 1 : 0.52, shrink: false }),
-                        ui.text(it.title, { size: 12.5, tracking: -0.02, weight: isSel ? "medium" : "regular", color: isSel ? "text-chrome" : "text-muted", truncate: true, shrink: true, minW: 0, grow: 1 }),
+                        ui.text(title, { size: 12.5, tracking: -0.02, weight: isSel ? "medium" : "regular", color: isSel ? "text-chrome" : "text-muted", truncate: true, shrink: true, minW: 0, grow: 1 }),
                         S.rText(it.estTok > 0 ? analyze.fmtTok(it.estTok) : "\u2014", 36, { size: 11, tabular: true, weight: isSel ? "medium" : "regular", color: isSel ? "text-chrome" : "text-faint", opacity: isSel ? 1 : 0.78, noWrap: true }),
                     ]
                 );
@@ -567,10 +568,11 @@ function rawDialog(env, view) {
                     sel.wire,
                     sel.estTok > 0 ? I18n.T("rawModal.approxTokens", { tokens: S.fmtNum(env, sel.estTok) }) : I18n.T("rawModal.requestTime"),
                 ]).join(" \u00b7 ");
+                const selTitle = analyze.itemLabel(env, sel);
                 const selSubHelp = S.compact([
                     ch > 0 ? I18n.T("rawModal.chars", { count: Math.round(ch) }) : "",
                     totalTok > 0 ? I18n.T("rawModal.offsetTokens", { tokens: S.fmtNum(env, sel.offsetTok) }) : "",
-                    analyze.formatMeta(env, (ps && ps.meta) || sel.meta || ""),
+                    analyze.formatMeta(env, (ps && ps.meta) || sel.meta || "", sel.ref),
                 ]).join(" \u00b7 ");
                 const stepBtn = (key, label, glyph, enabled, delta) => views.pillBtn(
                     view,
@@ -589,7 +591,7 @@ function rawDialog(env, view) {
                         ui.col({ grow: 1, shrink: true, minW: 0, gap: 3 }, [
                             ui.row({ gap: 8, align: "center" }, S.compact([
                                 selSt && ui.icon(S.CAT_ICON[sel.cat] || "file-document", { size: 13, color: selSt.iconHex }),
-                                ui.text(sel.title, { size: 13.5, tracking: -0.03, weight: "medium", color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
+                                ui.text(selTitle, { size: 13.5, tracking: -0.03, weight: "medium", color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
                             ])),
                             ui.text(selSubShort, { size: 11, tabular: true, color: "text-faint", truncate: true, shrink: true, minW: 0, help: selSubHelp || undefined }),
                         ]),
@@ -607,7 +609,7 @@ function rawDialog(env, view) {
                                     onPress: () => {
                                         if (env.state.rawModal !== rm || !copyText) return;
                                         env.System.CopyText(copyText);
-                                        env.Toast.Info(env.I18n.T(copiedKey), sel.title);
+                                        env.Toast.Info(env.I18n.T(copiedKey), selTitle);
                                     },
                                 },
                                 [
