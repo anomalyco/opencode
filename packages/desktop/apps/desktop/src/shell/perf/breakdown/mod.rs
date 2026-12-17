@@ -181,6 +181,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         .saturating_add(crate::connect::catalogs_estimated_bytes(app));
     push("app.connect.catalogs", connect_catalogs);
 
+    #[cfg(not(target_arch = "wasm32"))]
     push("app.diag.capture_viewer", slots.try_untracked(&crate::diag_viewer::CAPTURE_VIEWER).map_or(0, |v| v.estimated_bytes()));
     push("app.tab_preview.popup_host", crate::view::tab_preview::estimated_bytes(app));
     caches::collect(app, &mut push);
