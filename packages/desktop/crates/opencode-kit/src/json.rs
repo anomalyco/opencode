@@ -30,15 +30,24 @@ enum ScanState {
 }
 
 /// Decodes JSON bytes, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside JSON
-/// strings with `\ufffd` only if the initial `serde_json::from_slice` fails.
+/// strings with `\ufffd` only if the initial `serde_json::from_str` fails.
+///
+/// Validates UTF-8 up front and routes through [`from_str`] so callers share the single `StrRead`
+/// deserializer family instead of instantiating `SliceRead` for every `T`.
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
-    match serde_json::from_slice(bytes) {
-        Ok(value) => Ok(value),
-        Err(first_err) => match sanitize_lone_surrogates(bytes) {
-            Some(sanitized) => serde_json::from_slice(&sanitized),
-            None => Err(first_err),
-        },
+    match std::str::from_utf8(bytes) {
+        Ok(text) => from_str(text),
+        Err(utf8_err) => Err(invalid_utf8_slice_err(bytes, utf8_err)),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_json::Error {
+    // Instantiate `SliceRead` once for `IgnoredAny` to keep `from_slice`'s error details intact.
+    serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
+        .err()
+        .unwrap_or_else(|| serde::de::Error::custom(utf8_err))
 }
 
 /// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
@@ -47,7 +56,10 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
     match serde_json::from_str(text) {
         Ok(value) => Ok(value),
         Err(first_err) => match sanitize_lone_surrogates(text.as_bytes()) {
-            Some(sanitized) => serde_json::from_slice(&sanitized),
+            Some(sanitized) => match std::str::from_utf8(&sanitized) {
+                Ok(clean) => serde_json::from_str(clean),
+                Err(_) => Err(first_err),
+            },
             None => Err(first_err),
         },
     }

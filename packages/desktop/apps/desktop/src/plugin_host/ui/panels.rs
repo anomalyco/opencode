@@ -252,7 +252,7 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
     if let Some(t0) = t0 {
         crate::files::trace::plugin(plugin, "list", &format!("{panel}:{session}"), &format!("{open:?}"), t0.elapsed().as_micros() as u64);
     }
-    let tabs: Rc<[PanelTab]> = answer.and_then(|d| d.decode::<Vec<PanelTab>>().ok()).unwrap_or_default().into();
+    let tabs: Rc<[PanelTab]> = answer.and_then(|d| opencode_plugin_runtime::js::decode_data::<Vec<PanelTab>>(&d).ok()).unwrap_or_default().into();
     let read = stamp_surface_deps(app, plugins, &reads);
     let mut map = plugins.panel_listed.borrow_mut();
     let entry = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
@@ -693,7 +693,7 @@ pub fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -
         Some(f) => {
             let props = props(app, &all[k], session, &tab.id, false, "side", (0.0, 0.0));
             let answer = rune::Tracked::untracked(&app.plugins).list[i].adopted_script().and_then(|s| cx::enter(app, || s.eval_fn(f, &[props]).ok()));
-            match answer.and_then(|d| d.decode::<opencode_plugin_spec::ClosedTab>().ok()) {
+            match answer.and_then(|d| opencode_plugin_runtime::js::decode_data::<opencode_plugin_spec::ClosedTab>(&d).ok()) {
                 Some(c) => c,
                 None => return ClosedTabInfo::Deny,
             }

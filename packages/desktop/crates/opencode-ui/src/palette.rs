@@ -281,7 +281,7 @@ pub struct Question {
 }
 
 /// OpenCode's default theme, which every other lays its tokens over.
-pub(crate) const THEME: &str = include_str!("../../../apps/desktop/assets/theme.json");
+pub(crate) const THEME: &str = include_str!(concat!(env!("OUT_DIR"), "/theme.min.json"));
 
 /// Upper bound on cached non-default [`Pal`] and [`Kit`] entries within a single theme generation.
 const MAX_PALETTE_CACHE: usize = 64;

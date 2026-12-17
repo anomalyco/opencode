@@ -259,7 +259,8 @@ pub fn placeholder_manifest(id: &str, name: &str) -> Manifest {
         "version": "0.0.0",
         "contract": ContractVersion::HOST.to_string(),
     });
-    serde_json::from_value(json).unwrap_or_else(|_| unreachable_manifest())
+    // Reuse Manifest's existing StrRead deserializer instead of instantiating a Value tree one.
+    serde_json::from_str(&json.to_string()).unwrap_or_else(|_| unreachable_manifest())
 }
 
 fn placeholder(id: &str) -> Manifest {

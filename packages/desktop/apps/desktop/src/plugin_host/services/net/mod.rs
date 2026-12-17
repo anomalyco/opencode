@@ -95,8 +95,7 @@ fn decode_server_opts(
         None
     } else {
         Some(
-            Data::from_val(ctx, options)
-                .decode()
+            opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, options))
                 .map_err(|e| JsError::runtime(format!("ServerRequestOptions: {e}")))?,
         )
     };
