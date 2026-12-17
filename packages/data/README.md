@@ -33,10 +33,10 @@ Each run has a `plan` step, then one step per stat period (`week 2026-W45`, `day
 
 The same Worker's cron handler starts runs on two schedules:
 
-- `5 * * * *`: an hourly run of the current ISO week and the most recent complete retention cohort, with instance ID `data-hourly-YYYY-MM-DDTHH`.
-- `20 3 * * *`: a daily history run of the rest of the 56-day display window, with instance ID `data-history-YYYY-MM-DD`.
+- `5 * * * *`: an hourly run of the current ISO week, with instance ID `data-hourly-YYYY-MM-DDTHH`.
+- `20 3 * * *`: a daily history run of the rest of the 56-day display window and all seven completed retention cohorts, with instance ID `data-history-YYYY-MM-DD`.
 
-Together these refresh all seven displayed retention cohorts and nine ISO weeks of usage. The weekly charts show 20 weeks; older weeks keep their previous coverage unless a history run is replayed with an earlier `startedAt`.
+Together these refresh nine ISO weeks of usage. The weekly charts show 20 weeks; older weeks keep their previous coverage unless a history run is replayed with an earlier `startedAt`.
 
 Times and IDs are in UTC. Before starting a run, the cron handler checks this slot's ID and the recent IDs of the same kind: the five previous hours for an hourly run, the two previous days for a history run. It skips the run if any of them is queued, running, waiting or paused, or if this slot's instance already exists, and logs the reason. Hourly and history runs can overlap, since they cover different periods and their writes are idempotent.
 

@@ -79,14 +79,7 @@ describe("data sync plan", () => {
       start: "2026-10-23T00:00:00.000Z",
       end: "2026-10-23T19:00:00.000Z",
     })
-    expect(hourly.retentionPeriods).toEqual([
-      {
-        start: "2026-10-05T00:00:00.000Z",
-        end: "2026-10-12T00:00:00.000Z",
-        returnStart: "2026-10-12T00:00:00.000Z",
-        returnEnd: "2026-10-19T00:00:00.000Z",
-      },
-    ])
+    expect(hourly.retentionPeriods).toEqual([])
 
     const history = await plan(true)
     expect(history.periods.filter((period) => period.grain === "week").map((period) => period.key)).toEqual([
@@ -108,6 +101,7 @@ describe("data sync plan", () => {
       "2026-09-14",
       "2026-09-21",
       "2026-09-28",
+      "2026-10-05",
     ])
   })
 })
