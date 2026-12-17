@@ -615,35 +615,6 @@ const refreshes: ReadonlyArray<{
   readonly run: (server: Server, saved: Processes) => Promise<void>
 }> = [
   {
-    name: "terminates a legacy session with its last bearer without rotating the refresh token",
-    run: async (server, saved) => {
-      const deleted: Array<string | null> = []
-      await saved.first.runPromise(
-        Effect.gen(function* () {
-          const fixture = yield* serve({ era: "legacy" })
-          fixture.intercept((request) => {
-            if (request.method === "DELETE") deleted.push(request.headers.get("authorization"))
-            return undefined
-          })
-          const endpoint = target(remote(fixture.url, { client_id: "client" }))
-          const credentials = yield* Credential.Service
-          const authProvider = yield* McpOAuth.connectProvider({
-            server: "test",
-            target: endpoint,
-            credential: yield* credentials.get(id),
-          })
-          yield* McpClient.connect({ server: "test", target: endpoint, directory: import.meta.dir, authProvider })
-          const discovery = { authorizationServer: server.origin, resource: fixture.url }
-          yield* credentials.update(id, {
-            value: credential({ url: fixture.url, expires: 1, metadata: { discovery } }).value,
-          })
-        }).pipe(Effect.scoped, Effect.provide(hostEnvironmentLayer)),
-      )
-      expect(server.state.tokens).toEqual([])
-      expect(deleted).toEqual(["Bearer a1"])
-    },
-  },
-  {
     name: "refreshes a token that expires within 30 seconds with the saved discovery and granted scope (#66175), without probing the server",
     server: { as: "/as" },
     saved: (server) => ({
@@ -892,6 +863,56 @@ describe("MCP OAuth refresh", () => {
       const server = authServer(row.server)
       await using saved = await processes(server.url, { ...row.saved?.(server), config: row.config?.(server) })
       await row.run(server, saved).finally(() => server.server.stop(true))
+    })
+
+  for (const era of ["modern", "legacy"] as const)
+    test(`closing a ${era} connection does not rotate the refresh token (#71902)`, async () => {
+      const server = authServer()
+      await using saved = await processes(server.url)
+      const deleted: Array<string | null> = []
+      const lookups: Promise<string | undefined>[] = []
+      await saved.first
+        .runPromise(
+          Effect.gen(function* () {
+            const fixture = yield* serve({ era })
+            fixture.intercept((request) => {
+              if (request.method === "DELETE") deleted.push(request.headers.get("authorization"))
+              return undefined
+            })
+            const endpoint = target(remote(fixture.url, { client_id: "client" }))
+            const credentials = yield* Credential.Service
+            const provider = yield* McpOAuth.connectProvider({
+              server: "test",
+              target: endpoint,
+              credential: yield* credentials.get(id),
+            })
+            const authProvider = {
+              ...provider,
+              token: () => {
+                const token = provider.token()
+                lookups.push(token)
+                return token
+              },
+            }
+            const client = yield* McpClient.connect({
+              server: "test",
+              target: endpoint,
+              directory: import.meta.dir,
+              authProvider,
+            })
+            yield* client.tools()
+            if (era === "modern") expect(fixture.seen.methods).toContain("subscriptions/listen")
+            const discovery = { authorizationServer: server.origin, resource: fixture.url }
+            yield* credentials.update(id, {
+              value: credential({ url: fixture.url, expires: 1, metadata: { discovery } }).value,
+            })
+          }).pipe(Effect.scoped, Effect.provide(hostEnvironmentLayer)),
+        )
+        // Subscription cancellation is fire-and-forget. Wait for any token lookups it started.
+        .then(() => Promise.all(lookups))
+        .finally(() => server.server.stop(true))
+      expect(server.state.tokens).toEqual([])
+      expect(deleted).toEqual(era === "legacy" ? ["Bearer a1"] : [])
     })
 
   test("asks nothing of a server that refuses a connection with no credential", async () => {
