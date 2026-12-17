@@ -25,7 +25,7 @@ module.exports = plugin.defineWindow((ctx) => {
         I18n,
         Theme: ctx.GetService("Theme"),
         Toast: ctx.GetService("Toast"),
-        Workspace: ctx.GetService("Workspace"),
+        Commands: ctx.GetService("Commands"),
         Layout: ctx.GetService("Layout"),
         Popover: ctx.GetService("Popover"),
         Dialog: ctx.GetService("Dialog"),
