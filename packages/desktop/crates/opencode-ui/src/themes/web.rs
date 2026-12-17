@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::{AssetJson, DEFAULT, GENERATION, Head, Info, LIST, Tokens};
+use super::{AssetJson, DEFAULT, GENERATION, Head, Info, LIST, ThemeSource, Tokens};
 
 const THEMES_URL: &str = "themes.json";
 /// Upper bound on fetched `themes.json` bytes (~332 KiB in practice).
@@ -164,14 +164,14 @@ pub(super) fn initial_desktop() -> Vec<Arc<Info>> {
     std::iter::once(Arc::new(Info {
         id: DEFAULT.into(),
         name: "OpenCode".into(),
-        plugin_owned: false,
+        source: ThemeSource::Bundled,
         tokens: default_oc2_tokens(),
     }))
     .chain(BUNDLED_HEADERS.iter().map(|&(id, name)| {
         Arc::new(Info {
             id: id.into(),
             name: name.into(),
-            plugin_owned: false,
+            source: ThemeSource::Bundled,
             tokens: Tokens::Pending,
         })
     }))
@@ -315,7 +315,7 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
         std::iter::once(Arc::new(Info {
             id: DEFAULT.into(),
             name: "OpenCode".into(),
-            plugin_owned: false,
+            source: ThemeSource::Bundled,
             tokens: default,
         }))
         .chain(
@@ -325,7 +325,7 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
                     Arc::new(Info {
                         id: h.id,
                         name: h.name,
-                        plugin_owned: false,
+                        source: ThemeSource::Bundled,
                         tokens: asset(range),
                     })
                 }),
