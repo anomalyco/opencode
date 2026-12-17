@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proces servera je neočekivano prekinut",
   "rune.sidecar.startTimedOut": "Isteklo je vrijeme čekanja na pokretanje pozadinskog servisa",
   "rune.sidecar.competing": "Druga OpenCode instanca možda se nadmeće za lokalni pozadinski servis.",
-  "rune.sidecar.retrying": "Ponovni pokušaj pokretanja lokalnog pozadinskog servisa (pokušaj #{{attempt}}). Druga OpenCode instanca ga možda zamjenjuje."
+  "rune.sidecar.retrying": "Ponovni pokušaj pokretanja lokalnog pozadinskog servisa (pokušaj #{{attempt}}). Druga OpenCode instanca ga možda zamjenjuje.",
+  "rune.settings.shortcuts.recordKeys": "Snimi tipke",
+  "rune.settings.shortcuts.stopRecording": "Zaustavi snimanje"
 }

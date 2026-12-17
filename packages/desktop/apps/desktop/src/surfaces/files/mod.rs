@@ -206,6 +206,10 @@ impl FilesHost for App {
         session_view::images::viewer::open_markdown_image(self, id, name, directory, src, image, None, tx);
     }
 
+    fn math_client(&self) -> Option<&rune_kit::math::Client> {
+        Some(self.kernel.slots.untracked(&crate::app::MATH))
+    }
+
     fn open_diagram_id(&self) -> Option<u64> {
         self.timeline_fx.diagram.open_file_id()
     }

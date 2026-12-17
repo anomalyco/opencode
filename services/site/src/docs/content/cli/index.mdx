@@ -82,6 +82,11 @@ The optional selector accepts `db`, `home`, `data`, `config`, `cache`, `state`, 
 only the path and a newline. The database path respects the release channel and `OPENCODE_DB`; relative database overrides
 resolve under the data directory, and `:memory:` is printed as-is. This command does not start a server or open the database.
 
+The `tmp` path is OS-managed temporary storage shared by all sessions and projects. The operating system can delete
+files there at any time, even during an active session, so use it only for short-lived scratch files. Keep scripts,
+helpers, and artifacts that must persist in the workspace or persistent storage, such as the home-memory workspace when
+enabled.
+
 Omit the selector to show all paths with labels:
 
 ```bash

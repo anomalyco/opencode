@@ -558,7 +558,17 @@ pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
 fn dock_request(app: &App) -> Option<(String, String, String)> {
     if let Some(Pending::Permission { id, session, action, resources, automation, .. }) = session_view::dock::permission::asked(app) {
         let base = match automation {
-            Some(job) => format!("{}: {}", job.name, session_view::dock::permission::automation_question(&action)),
+            Some(job) => {
+                let target = [job.command.as_str(), job.code.as_str(), job.prompt.as_str()]
+                    .into_iter()
+                    .find(|s| !s.trim().is_empty())
+                    .or_else(|| resources.first().map(String::as_str).filter(|s| !s.trim().is_empty()));
+                let q = session_view::dock::permission::automation_question(&action);
+                match target {
+                    Some(t) => format!("{}: {q}. {t}", job.name),
+                    None => format!("{}: {q}", job.name),
+                }
+            }
             None => permission_words(&action, resources.first().map(String::as_str)),
         };
         let words = match session_view::dock::permission::origin(app, &session) {
@@ -649,7 +659,15 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
         }
         // The open page's own requests are said as its dock shows them (`poll`).
         "permission.asked" if !open && family_eligible() => {
-            let target = data["resources"].as_array().and_then(|r| r.first()).and_then(Value::as_str);
+            let unattended = data["metadata"]["unattended"].as_bool() == Some(true);
+            let target = unattended
+                .then(|| {
+                    ["command", "code", "prompt"]
+                        .into_iter()
+                        .find_map(|k| data["metadata"][k].as_str().filter(|s| !s.trim().is_empty()))
+                })
+                .flatten()
+                .or_else(|| data["resources"].as_array().and_then(|r| r.first()).and_then(Value::as_str));
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
             Heard::AskedElsewhere { words: format!("{title}: {}", permission_words(data["action"].as_str().unwrap_or(""), target)) }
         }

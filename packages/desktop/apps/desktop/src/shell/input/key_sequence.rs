@@ -64,7 +64,7 @@ fn suppress_in_text_field(chord: Chord) -> bool {
 /// a dialog is open.
 fn is_blocked(s: &App) -> bool {
     let recording = s.settings_open()
-        && s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).shortcuts.capture.recording().is_some();
+        && s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).shortcuts.capture.is_capturing();
     recording || s.kernel.overlays.has_kind(OverlayKind::Dialog)
 }
 

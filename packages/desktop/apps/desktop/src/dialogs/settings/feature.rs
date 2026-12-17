@@ -229,7 +229,8 @@ impl Feature<App> for SettingsFeature {
         builder
             .register_slot(&SETTINGS_SCREEN)
             .register_slot(&SETTINGS_PAGES)
-            .register_slot(&super::split::SETTINGS_SPLIT);
+            .register_slot(&super::split::SETTINGS_SPLIT)
+            .register_slot(&crate::appearance::custom_themes::CUSTOM_THEMES);
         builder.add_setup("settings.split_waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());
             s.kernel.slots.get_or_default_mut_untracked(&super::split::SETTINGS_SPLIT).set_waker(w);

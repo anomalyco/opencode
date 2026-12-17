@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "서버 프로세스가 예기치 않게 종료되었습니다",
   "rune.sidecar.startTimedOut": "백그라운드 서비스 시작 대기 시간이 초과되었습니다",
   "rune.sidecar.competing": "다른 OpenCode 인스턴스가 로컬 백그라운드 서비스를 놓고 경합하고 있을 수 있습니다.",
-  "rune.sidecar.retrying": "로컬 백그라운드 서비스 시작을 재시도하는 중입니다({{attempt}}번째 시도). 다른 OpenCode 인스턴스가 서비스를 대체하고 있을 수 있습니다."
+  "rune.sidecar.retrying": "로컬 백그라운드 서비스 시작을 재시도하는 중입니다({{attempt}}번째 시도). 다른 OpenCode 인스턴스가 서비스를 대체하고 있을 수 있습니다.",
+  "rune.settings.shortcuts.recordKeys": "키 입력 기록",
+  "rune.settings.shortcuts.stopRecording": "기록 중지"
 }

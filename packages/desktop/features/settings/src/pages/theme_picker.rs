@@ -70,6 +70,7 @@ pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
             Effect::FocusTrigger => tx.focus(TRIGGER_KEY, true),
             Effect::ScrollIntoView(id) => tx.scroll_into_view(option_key(&id)),
             Effect::OverlayOpened => {
+                host.refresh_custom_themes();
                 host.on_overlay_opened(OVERLAY_ID, Some(TRIGGER_KEY.to_owned()))
             }
             Effect::OverlayClosed => host.on_overlay_closed(OVERLAY_ID),

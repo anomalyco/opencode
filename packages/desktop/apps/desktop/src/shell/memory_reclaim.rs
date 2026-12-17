@@ -684,8 +684,8 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     }
     prune_window_tables(s, mode, &mut acc, other_unreported);
     let ran_user_retain = run_user_retain(s, acc.transcript_hashes, acc.removed_any, mode, other_unreported, input_waiting);
-    // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until Files markdown preview,
-    // question dock, and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
+    // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until question dock
+    // and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
     if full_rest && s.tabs.is_empty() && !matches!(&*s.route, Route::Session { .. } | Route::Draft(_)) {
         if Tracked::untracked(&s.timeline_fx.diagram).has_restable() { s.timeline_fx.diagram.rest(); }
         s.kernel.slots.get(&crate::app::MATH).rest();

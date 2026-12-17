@@ -103,9 +103,13 @@ pub fn resolve(id: &str, dark: bool, fallback: &Pal) -> ThemeSwatch {
     let list = themes::all();
     if let Some(info) = list.iter().find(|t| t.id == id) {
         let tok = |k: &str| info.token(dark, k).filter(|s| s.is_ascii()).and_then(rune::color::hex);
-        let sidebar = tok(if dark { "background-bg-base" } else { "grey-200" }).unwrap_or(fallback.bg_base);
+        let sidebar = tok(if dark { "background-bg-base" } else { "grey-200" })
+            .or_else(|| (!dark).then(|| tok("background-bg-deep").or_else(|| tok("background-bg-base"))).flatten())
+            .unwrap_or(fallback.bg_base);
         let stage = tok(if dark { "background-bg-layer-01" } else { "background-bg-base" }).unwrap_or(fallback.layer1);
-        let surface = tok(if dark { "background-bg-layer-02" } else { "grey-300" }).unwrap_or(fallback.layer2);
+        let surface = tok(if dark { "background-bg-layer-02" } else { "grey-300" })
+            .or_else(|| (!dark).then(|| tok("background-bg-layer-02")).flatten())
+            .unwrap_or(fallback.layer2);
         let accent = tok("background-bg-accent").unwrap_or(fallback.accent);
         let primary = tok("text-text-base").unwrap_or(accent);
         return ThemeSwatch { sidebar, stage, surface, primary, accent };

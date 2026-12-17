@@ -526,5 +526,7 @@
   "rune.sidecar.terminatedUnexpectedly": "服务器进程意外终止",
   "rune.sidecar.startTimedOut": "等待后台服务启动超时",
   "rune.sidecar.competing": "另一个 OpenCode 实例可能正在争用本地后台服务。",
-  "rune.sidecar.retrying": "正在重试启动本地后台服务（第 {{attempt}} 次尝试）。另一个 OpenCode 实例可能正在替换该服务。"
+  "rune.sidecar.retrying": "正在重试启动本地后台服务（第 {{attempt}} 次尝试）。另一个 OpenCode 实例可能正在替换该服务。",
+  "rune.settings.shortcuts.recordKeys": "录制按键",
+  "rune.settings.shortcuts.stopRecording": "停止录制"
 }

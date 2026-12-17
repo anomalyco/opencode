@@ -195,7 +195,7 @@ impl App {
 
     /// Both live menus and parked tab snapshots use this decision. Only the server's
     /// natural unread signal is subject to an explicit read watermark.
-    fn session_unread(&self, server: &ServerKey, id: &str) -> bool {
+    pub(crate) fn session_unread(&self, server: &ServerKey, id: &str) -> bool {
         if crate::session_menu::unread::manual(self, server, id) {
             return true;
         }

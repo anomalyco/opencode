@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "سرور پروسیس غیر متوقع طور تے ختم ہو گیا",
   "rune.sidecar.startTimedOut": "بیک گراؤنڈ سروس شروع ہون دے انتظار دا وقت مک گیا",
   "rune.sidecar.competing": "ہو سکدا اے OpenCode دا کوئی ہور انسٹینس مقامی بیک گراؤنڈ سروس لئی مقابلہ کر رہیا ہووے۔",
-  "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرن دی فیر کوشش کیتی جا رہی اے (کوشش #{{attempt}})۔ ہو سکدا اے OpenCode دا کوئی ہور انسٹینس ایہدی تھاں لے رہیا ہووے۔"
+  "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرن دی فیر کوشش کیتی جا رہی اے (کوشش #{{attempt}})۔ ہو سکدا اے OpenCode دا کوئی ہور انسٹینس ایہدی تھاں لے رہیا ہووے۔",
+  "rune.settings.shortcuts.recordKeys": "ਕੁੰਜੀਆਂ ਰਿਕਾਰਡ ਕਰੋ",
+  "rune.settings.shortcuts.stopRecording": "ਰਿਕਾਰਡਿੰਗ ਰੋਕੋ"
 }
