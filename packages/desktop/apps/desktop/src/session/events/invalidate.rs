@@ -60,7 +60,7 @@ impl App {
                 }
             }
             if ty == "agent.updated" {
-                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             }
         }
         if matches!(ty, "credential.updated" | "credential.switched" | "integration.updated") {
@@ -85,14 +85,14 @@ impl App {
             changed = true;
         }
         if ty == "skill.updated" {
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             crate::settings::pages::extensions::on_skill_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
             changed = true;
         }
         if ty == "reference.updated" {
             // `packages/client/src/solid/data.ts:1569-1571`
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             changed = true;
         }
         if ty == "config.updated" {

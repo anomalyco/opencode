@@ -204,6 +204,7 @@ impl App {
         {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
         }
+        crate::mentions::forget_server(self, key);
     }
 }
 

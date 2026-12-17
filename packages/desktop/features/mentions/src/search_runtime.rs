@@ -1,6 +1,7 @@
 //! Drive mention searches and apply the replies from the active server.
 
 use opencode_kit::client::Server;
+use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
 use rune::Tx;
 
@@ -10,69 +11,115 @@ use crate::{Mentions, MentionsHost, search, wire};
 /// The open list's searches follow its query (`context.changed`, `context.closed`), and the
 /// directory's catalog is read once it opens.
 pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
+    let Some(query) = host.mention_query().map(str::to_owned) else {
+        let m = host.mentions();
+        if matches!(m.search, search::Search::Closed)
+            && !m.files_fetch.is_pending()
+            && !m.sessions_fetch.is_pending()
+            && m.search_server.is_none()
+            && m.search_directory.is_none()
+        {
+            return;
+        }
+        host.mentions_mut().close_search();
+        return;
+    };
     let now = tx.clock();
-    let server = host.is_live();
+    let live = host.is_live();
     let server_key = host.server_key();
     let directory = host.active_directory();
-    let query = host.mention_query().map(str::to_owned);
-    if query.is_none() && matches!(host.mentions().search, search::Search::Closed) {
-        return;
-    }
-    let just_opened = matches!(host.mentions().search, search::Search::Closed)
-        || host.mentions().search_server.as_ref() != Some(&server_key)
-        || host.mentions().search_directory.as_deref() != Some(directory.as_str());
+    let (same_scope, just_opened, root) = {
+        let m = host.mentions();
+        let same_scope = m.search_server.as_ref().is_some_and(|s| host.same_peer_key(s, &server_key))
+            && m.search_directory.as_deref() == Some(directory.as_str());
+        let just_opened = matches!(m.search, search::Search::Closed) || !same_scope;
+        let root = if live {
+            let refs = m.references_for_matching(&server_key, &directory, |a, b| host.same_peer_key(a, b));
+            crate::nested_reference(&query, refs).map_or(
+                search::FileRoot::Workspace,
+                |(r, _)| search::FileRoot::reference(r.name.clone(), r.path.clone()),
+            )
+        } else {
+            search::FileRoot::Workspace
+        };
+        (same_scope, just_opened, root)
+    };
     let effects = {
         let m = host.mentions_mut();
-        if m.search_server.as_ref() != Some(&server_key) || m.search_directory.as_deref() != Some(directory.as_str()) {
+        if !same_scope {
             m.close_search();
             m.search_server = Some(server_key.clone());
             m.search_directory = Some(directory.clone());
         }
-        match query.as_deref() {
-            Some(q) => {
-                let root = if server {
-                    crate::nested_reference(q, m.references_for(&server_key, &directory)).map_or(
-                        search::FileRoot::Workspace,
-                        |(r, _)| search::FileRoot::reference(r.name.clone(), r.path.clone()),
-                    )
-                } else {
-                    search::FileRoot::Workspace
-                };
-                search::step(
-                    &mut m.seq,
-                    &mut m.search,
-                    search::Event::Changed { query: q, root, files: server, sessions: server, literal: false, now },
-                )
-            }
-            None => search::step(&mut m.seq, &mut m.search, search::Event::Closed),
-        }
+        search::step(
+            &mut m.seq,
+            &mut m.search,
+            search::Event::Changed { query: &query, root, files: live, sessions: live, literal: false, now },
+        )
     };
     run_search(host, effects, tx);
     let Some(server) = host.live_server() else { return };
-    if query.is_none() {
-        return;
-    }
     // Only retry a `Catalog::Failed` read for the same directory when the `@` popover just opened,
-    // never on every keystroke while it stays open.
-    match host.mentions().by_server.get(&server_key).map(|s| &s.catalog) {
-        Some(search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d }) if d == &directory => return,
-        Some(search::Catalog::Failed { directory: d }) if d == &directory && !just_opened => return,
-        _ => {}
+    // never on every keystroke while it stays open. Check all matching peer aliases so equivalent
+    // peers share one catalog entry instead of retaining stale independently keyed copies.
+    let (skip_catalog, target_key, stale_aliases) = {
+        let m = host.mentions();
+        let mut skip = false;
+        let mut peers: Vec<&ServerKey> = Vec::new();
+        for (k, s) in &m.by_server {
+            if !host.same_peer_key(k, &server_key) {
+                continue;
+            }
+            peers.push(k);
+            match &s.catalog {
+                search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d } if d == &directory => {
+                    skip = true;
+                    break;
+                }
+                search::Catalog::Failed { directory: d } if d == &directory && !just_opened => {
+                    skip = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if skip {
+            (true, server_key.clone(), Vec::new())
+        } else {
+            let target = peers
+                .iter()
+                .copied()
+                .find(|k| **k == server_key)
+                .or_else(|| peers.iter().copied().min())
+                .cloned()
+                .unwrap_or_else(|| server_key.clone());
+            let aliases: Vec<ServerKey> = peers.into_iter().filter(|k| **k != target).cloned().collect();
+            (false, target, aliases)
+        }
+    };
+    if skip_catalog {
+        return;
     }
     let m = host.mentions_mut();
-    for (k, entry) in &mut m.by_server {
-        if *k != server_key && matches!(entry.catalog, search::Catalog::Reading { .. }) {
-            entry.catalog = search::Catalog::Unread;
+    for alias in &stale_aliases {
+        if let Some(entry) = m.by_server.get_mut(alias) {
+            search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Invalidated { directory: Some(&directory) });
         }
     }
-    let entry = m.by_server.entry(server_key.clone()).or_default();
-    let Some((attempt, directory)) = search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Wanted { directory: &directory, opened: just_opened }) else {
+    for (k, entry) in &mut m.by_server {
+        if *k != target_key && matches!(entry.catalog, search::Catalog::Reading { .. }) {
+            search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Invalidated { directory: None });
+        }
+    }
+    let entry = m.by_server.entry(target_key.clone()).or_default();
+    let Some((attempt, dir)) = search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Wanted { directory: &directory, opened: just_opened }) else {
         return;
     };
+    m.catalog_server = Some(target_key.clone());
     // `/api/skill` answers 503 until the server's plugins load, which `get_ready` waits out.
     // Older servers lack `/api/reference` (HTTP 404); treat 404 as an empty list instead of a
     // failed catalog load.
-    m.catalog_fetch.request(directory, move |directory| {
+    m.catalog_fetch.request(dir, move |directory| {
         let at = format!("location%5Bdirectory%5D={}", percent_encode(&directory));
         let agents = server
             .get_json_with(&format!("/api/agent?{at}"), wire::parse_subagents_bytes)
@@ -87,7 +134,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
             Err(e) if e.status() == Some(404) => Some(Vec::new()),
             Err(_) => None,
         };
-        (server_key, attempt, agents, skills, references)
+        (target_key, directory, attempt, agents, skills, references)
     });
 }
 
@@ -113,8 +160,25 @@ pub(crate) fn parse_session_id_word(text: &str) -> Option<&str> {
 
 fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Effect>, tx: &mut Tx) {
     let Some(server) = host.live_server() else {
+        let (mut drop_files, mut drop_sessions) = (false, false);
+        let mut wakes = Vec::new();
         for effect in effects {
-            if let search::Effect::WakeAt(due) = effect {
+            match effect {
+                search::Effect::WakeAt(due) => wakes.push(due),
+                search::Effect::SearchFiles { .. } => drop_files = true,
+                search::Effect::SearchSessions { .. } => drop_sessions = true,
+            }
+        }
+        if drop_files || drop_sessions {
+            let m = host.mentions_mut();
+            if drop_files { m.files_fetch.cancel(); }
+            if drop_sessions { m.sessions_fetch.cancel(); }
+            search::step(&mut m.seq, &mut m.search, search::Event::Cancelled { files: drop_files, sessions: drop_sessions });
+            if let Some(due) = m.search.next_due() {
+                tx.wake_at(due);
+            }
+        } else {
+            for due in wakes {
                 tx.wake_at(due);
             }
         }
@@ -136,19 +200,19 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
                             .to_owned();
                         host.mentions_mut().files_fetch.request(sub, move |sub| {
                             let found = list_reference_entries(&server, &directory, &r.path, &sub);
-                            (server_key, attempt, found)
+                            (server_key, directory, attempt, found)
                         });
                     }
                     search::FileRoot::Workspace => {
                         host.mentions_mut().files_fetch.request(query, move |query| {
                             let found = opencode_kit::servers::fs::find_paths(&server, &directory, &query, false, None).ok();
-                            (server_key, attempt, found)
+                            (server_key, directory, attempt, found)
                         });
                     }
                 }
             }
             search::Effect::SearchSessions { attempt, word } => {
-                let (server, server_key) = (server.clone(), server_key.clone());
+                let (server, server_key, directory) = (server.clone(), server_key.clone(), directory.clone());
                 // Preserve original case from the active query because generated session IDs use
                 // base62 suffixes (`packages/schema/src/identifier.ts`), while `search::word`
                 // lowercases the search term (`mentionSearchWord`).
@@ -169,7 +233,7 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
                     if let Some(session) = exact {
                         listed.get_or_insert_with(Vec::new).push(session);
                     }
-                    (server_key, attempt, listed)
+                    (server_key, directory, attempt, listed)
                 });
             }
         }
@@ -184,7 +248,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     let active_server = host.server_key();
     // Every poll comes here: what arrived is taken without writing, and the mentions are
     // written only when something did or the search came due.
-    let (catalog, files, sessions, due, indexed) = {
+    let (catalog, files, sessions, due, indexed, search_open) = {
         let m = host.mentions();
         (
             m.catalog_fetch.take(),
@@ -192,53 +256,152 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
             m.sessions_fetch.take(),
             m.search.next_due().is_some_and(|due| now + 1e-9 >= due),
             m.fixture_paths.borrow_mut().poll(),
+            !matches!(m.search, search::Search::Closed),
         )
     };
     if catalog.is_none() && files.is_none() && sessions.is_none() && !due {
         if indexed {
             host.mentions_mut().invalidate_cache();
         }
-        if host.is_live() && host.mention_query().is_some() && host.mentions().catalog_unread(&active_server) {
+        if !search_open && !live {
+            return indexed;
+        }
+        let has_query = host.mention_query().is_some();
+        if !search_open && !has_query {
+            return indexed;
+        }
+        let active_directory = host.active_directory();
+        let scope_stale = search_open && {
+            let m = host.mentions();
+            !m.search_server.as_ref().is_some_and(|s| host.same_peer_key(s, &active_server))
+                || m.search_directory.as_deref() != Some(active_directory.as_str())
+        };
+        let need_catalog = live
+            && has_query
+            && host.mentions().catalog_needs_read(&active_server, &active_directory, |a, b| host.same_peer_key(a, b))
+            && host.live_server().is_some();
+        if scope_stale || need_catalog {
             sync_search(host, tx);
             return true;
         }
         return indexed;
     }
+    let has_query = host.mention_query().is_some();
+    let active_directory = host.active_directory();
+    let (search_scope_matches, catalog_is_active, catalog_matches_search, files_match, sessions_match) = {
+        let m = host.mentions();
+        let search_scope_matches = m
+            .search_server
+            .as_ref()
+            .is_some_and(|s| host.same_peer_key(s, &active_server))
+            && m.search_directory.as_deref() == Some(active_directory.as_str());
+        let catalog_is_active = catalog.as_ref().is_some_and(|(srv, ..)| host.same_peer_key(srv, &active_server));
+        let catalog_matches_search = catalog_is_active
+            && search_scope_matches
+            && catalog.as_ref().is_some_and(|(srv, dir, ..)| {
+                m.search_server.as_ref().is_some_and(|s| host.same_peer_key(s, srv))
+                    && m.search_directory.as_deref() == Some(dir.as_str())
+            });
+        let matches_search = |srv: &ServerKey, dir: &str| {
+            search_scope_matches
+                && m.search_server.as_ref().is_some_and(|s| host.same_peer_key(s, srv))
+                && host.same_peer_key(srv, &active_server)
+                && m.search_directory.as_deref() == Some(dir)
+                && dir == active_directory
+        };
+        let files_match = files.as_ref().is_some_and(|(srv, dir, ..)| matches_search(srv, dir));
+        let sessions_match = sessions.as_ref().is_some_and(|(srv, dir, ..)| matches_search(srv, dir));
+        (search_scope_matches, catalog_is_active, catalog_matches_search, files_match, sessions_match)
+    };
+    let needs_close = search_open && !search_scope_matches;
+    if catalog.is_none() && !files_match && !sessions_match && !due && !needs_close {
+        if indexed {
+            host.mentions_mut().invalidate_cache();
+        }
+        return indexed;
+    }
+    let catalog_aliases: Vec<ServerKey> = catalog.as_ref().map_or_else(Vec::new, |(srv, ..)| {
+        host.mentions()
+            .by_server
+            .keys()
+            .filter(|k| **k != *srv && host.same_peer_key(k, srv))
+            .cloned()
+            .collect()
+    });
+    let sessions_target = sessions_match.then(|| {
+        let m = host.mentions();
+        if m.by_server.contains_key(&active_server) {
+            active_server.clone()
+        } else {
+            m.by_server
+                .keys()
+                .filter(|k| host.same_peer_key(k, &active_server))
+                .min()
+                .cloned()
+                .unwrap_or_else(|| active_server.clone())
+        }
+    });
     let (changed, effects) = {
         let m = host.mentions_mut();
         let mut changed = indexed;
         let mut effects = Vec::new();
-        if let Some((srv, attempt, agents, skills, references)) = catalog {
+        if let Some((srv, dir, attempt, agents, skills, references)) = catalog {
+            if !m.catalog_fetch.is_pending() {
+                m.catalog_server = None;
+            }
             // A failed read keeps what was there, as Desktop's location data does, rather than
             // settling on an empty list.
-            let failed = agents.is_none() || skills.is_none() || references.is_none();
+            let (got_agents, got_skills, got_refs) = (agents.is_some(), skills.is_some(), references.is_some());
+            let failed = !got_agents || !got_skills || !got_refs;
             let mut next_root: Option<(String, search::FileRoot)> = None;
-            if let Some(entry) = m.by_server.get_mut(&srv) {
-                if let search::Catalog::Reading { directory: catalog_dir, attempt: a } = &entry.catalog
-                    && *a == attempt
-                {
-                    let catalog_dir = catalog_dir.clone();
-                    if let Some(a) = agents { entry.agents = a; }
-                    if let Some(s) = skills { entry.skills = s; }
-                    if let Some(r) = references {
-                        entry.references = r;
-                        entry.references_directory = catalog_dir.clone();
-                        if srv == active_server
-                            && m.search_server.as_ref() == Some(&srv)
-                            && m.search_directory.as_deref() == Some(catalog_dir.as_str())
-                            && let search::Search::Active { query, .. } = &m.search
-                        {
-                            let root = crate::nested_reference(query, &entry.references).map_or(
-                                search::FileRoot::Workspace,
-                                |(reference, _)| search::FileRoot::reference(reference.name.clone(), reference.path.clone()),
-                            );
-                            next_root = Some((query.clone(), root));
-                        }
-                    }
-                    *m.cache.get_mut() = Default::default();
-                    changed |= srv == active_server;
+            let mut applied = false;
+            if let Some(entry) = m.by_server.get_mut(&srv)
+                && matches!(&entry.catalog, search::Catalog::Reading { directory: d, attempt: a } if *a == attempt && d == &dir)
+            {
+                if let Some(a) = agents {
+                    entry.agents = a;
+                    entry.agents_directory = Some(dir.clone());
                 }
+                if let Some(s) = skills {
+                    entry.skills = s;
+                    entry.skills_directory = Some(dir.clone());
+                }
+                if let Some(r) = references {
+                    entry.references = r;
+                    entry.references_directory = Some(dir.clone());
+                    if catalog_matches_search
+                        && let search::Search::Active { query, .. } = &m.search
+                    {
+                        let root = crate::nested_reference(query, &entry.references).map_or(
+                            search::FileRoot::Workspace,
+                            |(reference, _)| search::FileRoot::reference(reference.name.clone(), reference.path.clone()),
+                        );
+                        next_root = Some((query.clone(), root));
+                    }
+                }
+                *m.cache.get_mut() = Default::default();
+                changed |= catalog_is_active && dir == active_directory;
                 search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Answered { attempt, failed });
+                applied = true;
+            }
+            if applied {
+                for alias in catalog_aliases {
+                    if let Some(other) = m.by_server.get_mut(&alias) {
+                        if got_agents {
+                            other.agents.clear();
+                            other.agents_directory = None;
+                        }
+                        if got_skills {
+                            other.skills.clear();
+                            other.skills_directory = None;
+                        }
+                        if got_refs {
+                            other.references.clear();
+                            other.references_directory = None;
+                        }
+                        search::step_catalog(&mut m.seq, &mut other.catalog, search::CatalogEvent::Invalidated { directory: None });
+                    }
+                }
             }
             if let Some((query, root)) = next_root {
                 changed |= step_mention_reply(
@@ -248,30 +411,44 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
                 );
             }
         }
-        if let Some((srv, attempt, paths)) = files && m.search_server.as_ref() == Some(&srv) {
-            changed |= step_mention_reply(m, search::Event::Files { attempt, paths }, &mut effects);
-        }
-        if let Some((srv, attempt, list)) = sessions && m.search_server.as_ref() == Some(&srv) {
-            if let Some(list) = list
-                && matches!(&m.search, search::Search::Active { sessions: search::Sessions::Loading { attempt: current, .. }, .. } if *current == attempt)
+        if needs_close {
+            m.close_search();
+            changed = true;
+        } else {
+            if files_match
+                && let Some((_, _, attempt, paths)) = files
             {
-                let fresh_ids: std::collections::HashSet<String> =
-                    list.iter().map(|s| s.id.to_string()).collect();
-                let found = &mut m.by_server.entry(srv).or_default().found;
-                upsert_sessions(found, list);
-                crate::cap_found(found, crate::MAX_FOUND_PER_SERVER, &|id| fresh_ids.contains(id));
-                *m.cache.get_mut() = Default::default();
-                changed = true;
+                changed |= step_mention_reply(m, search::Event::Files { attempt, paths }, &mut effects);
             }
-            effects.extend(search::step(&mut m.seq, &mut m.search, search::Event::Sessions { attempt }));
-        }
-        if m.search.next_due().is_some_and(|due| now + 1e-9 >= due) {
-            changed |= step_mention_reply(m, search::Event::Due { now }, &mut effects);
+            if sessions_match
+                && let Some((_, _, attempt, list)) = sessions
+            {
+                if let Some(list) = list
+                    && matches!(&m.search, search::Search::Active { sessions: search::Sessions::Loading { attempt: current, .. }, .. } if *current == attempt)
+                {
+                    let fresh_ids: std::collections::HashSet<String> =
+                        list.iter().map(|s| s.id.to_string()).collect();
+                    let target = sessions_target.unwrap_or_else(|| active_server.clone());
+                    let found = &mut m.by_server.entry(target).or_default().found;
+                    upsert_sessions(found, list);
+                    crate::cap_found(found, crate::MAX_FOUND_PER_SERVER, &|id| fresh_ids.contains(id));
+                    *m.cache.get_mut() = Default::default();
+                    changed = true;
+                }
+                effects.extend(search::step(&mut m.seq, &mut m.search, search::Event::Sessions { attempt }));
+            }
+            if m.search.next_due().is_some_and(|due| now + 1e-9 >= due) {
+                changed |= step_mention_reply(m, search::Event::Due { now }, &mut effects);
+            }
         }
         (changed, effects)
     };
-    run_search(host, effects, tx);
-    if changed && host.mention_query().is_some() {
+    if needs_close && has_query {
+        sync_search(host, tx);
+    } else {
+        run_search(host, effects, tx);
+    }
+    if changed && has_query {
         host.refresh_suggestions(tx);
         // Async results are not the keystroke that started the search.
         // This also covers a refresh that closes an empty whitespace query.

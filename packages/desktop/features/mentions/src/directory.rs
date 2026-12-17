@@ -15,14 +15,17 @@ use rune::{Latest, Tx, Waker};
 use crate::search;
 use crate::MentionsHost;
 
-/// The directory list's search state, scoped to the server it searched so rows never bleed
-/// across servers.
+type DirectoryReply = (ServerKey, String, Attempt, Option<Vec<String>>);
+
+/// The directory list's search state, scoped to the server and directory it searched so rows never
+/// bleed across servers or folders.
 #[derive(Default)]
 pub struct State {
     pub search: search::Search,
     seq: Seq,
     server: Option<ServerKey>,
-    fetch: Latest<(ServerKey, Attempt, Option<Vec<String>>)>,
+    directory: Option<String>,
+    fetch: Latest<DirectoryReply>,
 }
 
 impl State {
@@ -36,12 +39,30 @@ impl State {
         self.fetch.is_pending()
     }
 
-    /// Closes the search when `server`'s connection is removed or replaced.
-    pub fn forget(&mut self, server: &ServerKey) {
-        if self.server.as_ref() == Some(server) {
-            search::step(&mut self.seq, &mut self.search, search::Event::Closed);
-            self.fetch.cancel();
-            self.server = None;
+    pub(crate) fn server(&self) -> Option<&ServerKey> {
+        self.server.as_ref()
+    }
+
+    pub(crate) fn directory_capacity(&self) -> usize {
+        self.directory.as_ref().map_or(0, String::capacity)
+    }
+
+    pub(crate) fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.server.as_ref().is_some_and(|s| same_peer(s, server))
+    }
+
+    fn reset(&mut self) {
+        search::step(&mut self.seq, &mut self.search, search::Event::Closed);
+        self.fetch.cancel();
+        self.server = None;
+        self.directory = None;
+    }
+
+    /// Closes the search when `server`'s connection (or an alias matching `same_peer`) is removed
+    /// or replaced.
+    pub fn forget(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+        if self.has_server(server, same_peer) {
+            self.reset();
         }
     }
 }
@@ -66,44 +87,70 @@ pub fn rows(server: &Server, directory: &str, home: &str, query: &str) -> Option
     Some(rows)
 }
 
+fn matches_host(host: &dyn MentionsHost) -> bool {
+    let d = &host.mentions().directory;
+    let server = host.server_key();
+    let directory = host.active_directory();
+    d.server.as_ref().is_some_and(|s| host.same_peer_key(s, &server))
+        && d.directory.as_deref() == Some(directory.as_str())
+}
+
 /// The open list's search follows its query (`context.changed`), or closes with it
 /// (`context.closed`).
 pub fn sync(host: &mut dyn MentionsHost, query: Option<&str>, tx: &mut Tx) {
+    let Some(query) = query else {
+        close(host);
+        return;
+    };
     let now = tx.clock();
     let live = host.is_live();
     let server_key = host.server_key();
-    if query.is_none() && matches!(host.mentions().directory.search, search::Search::Closed) {
-        return;
-    }
+    let directory = host.active_directory();
+    let same_scope = {
+        let d = &host.mentions().directory;
+        d.server.as_ref().is_some_and(|s| host.same_peer_key(s, &server_key))
+            && d.directory.as_deref() == Some(directory.as_str())
+    };
     let effects = {
         let d = &mut host.mentions_mut().directory;
-        if d.server.as_ref() != Some(&server_key) {
-            search::step(&mut d.seq, &mut d.search, search::Event::Closed);
+        if !same_scope {
+            d.reset();
             d.server = Some(server_key);
+            d.directory = Some(directory);
         }
-        match query {
-            Some(query) => search::step(
-                &mut d.seq,
-                &mut d.search,
-                search::Event::Changed {
-                    query,
-                    root: search::FileRoot::Workspace,
-                    files: live,
-                    sessions: false,
-                    literal: true,
-                    now,
-                },
-            ),
-            None => search::step(&mut d.seq, &mut d.search, search::Event::Closed),
-        }
+        search::step(
+            &mut d.seq,
+            &mut d.search,
+            search::Event::Changed {
+                query,
+                root: search::FileRoot::Workspace,
+                files: live,
+                sessions: false,
+                literal: true,
+                now,
+            },
+        )
     };
     run(host, effects, tx);
 }
 
 fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Effect>, tx: &mut Tx) {
     let Some(server) = host.live_server() else {
+        let mut cancelled_files = false;
+        let mut wakes = Vec::new();
         for effect in effects {
-            if let search::Effect::WakeAt(due) = effect {
+            match effect {
+                search::Effect::WakeAt(due) => wakes.push(due),
+                search::Effect::SearchFiles { .. } => cancelled_files = true,
+                search::Effect::SearchSessions { .. } => {}
+            }
+        }
+        if cancelled_files {
+            let d = &mut host.mentions_mut().directory;
+            d.fetch.cancel();
+            search::step(&mut d.seq, &mut d.search, search::Event::Cancelled { files: true, sessions: false });
+        } else {
+            for due in wakes {
                 tx.wake_at(due);
             }
         }
@@ -118,7 +165,8 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
             search::Effect::SearchFiles { attempt, query, .. } => {
                 let (server, server_key, directory, home) = (server.clone(), server_key.clone(), directory.clone(), home.clone());
                 host.mentions_mut().directory.fetch.request(query, move |query| {
-                    (server_key, attempt, rows(&server, &directory, &home, &query))
+                    let found = rows(&server, &directory, &home, &query);
+                    (server_key, directory, attempt, found)
                 });
             }
             // A directory list never searches sessions.
@@ -131,19 +179,55 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
 /// changed. The open list's rows land with this frame, without fading in or sliding.
 pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
-    let (fetched, due) = {
+    let (fetched, due, open) = {
         let d = &host.mentions().directory;
-        (d.fetch.take(), d.search.next_due().is_some_and(|due| now + 1e-9 >= due))
+        (
+            d.fetch.take(),
+            d.search.next_due().is_some_and(|due| now + 1e-9 >= due),
+            !matches!(d.search, search::Search::Closed),
+        )
     };
     if fetched.is_none() && !due {
+        if open && !matches_host(host) {
+            host.mentions_mut().directory.reset();
+            tx.instant();
+            host.refresh_suggestions(tx);
+            return true;
+        }
+        return false;
+    }
+    let active_server = host.server_key();
+    let active_dir = host.active_directory();
+    let (scope_matches, reply_matches) = {
+        let d = &host.mentions().directory;
+        let scope_matches = d.server.as_ref().is_some_and(|cur| host.same_peer_key(cur, &active_server))
+            && d.directory.as_deref() == Some(active_dir.as_str());
+        let reply_matches = scope_matches
+            && fetched.as_ref().is_some_and(|(srv, dir, ..)| {
+                d.server.as_ref().is_some_and(|cur| host.same_peer_key(cur, srv))
+                    && host.same_peer_key(&active_server, srv)
+                    && dir == &active_dir
+            });
+        (scope_matches, reply_matches)
+    };
+    if !scope_matches {
+        if open {
+            host.mentions_mut().directory.reset();
+            tx.instant();
+            host.refresh_suggestions(tx);
+            return true;
+        }
+        return false;
+    }
+    if !reply_matches && !due {
         return false;
     }
     let (changed, effects) = {
         let d = &mut host.mentions_mut().directory;
         let mut changed = false;
         let mut effects = Effects::none();
-        if let Some((srv, attempt, paths)) = fetched
-            && d.server.as_ref() == Some(&srv)
+        if reply_matches
+            && let Some((_, _, attempt, paths)) = fetched
         {
             let before = d.search.clone();
             effects.extend(search::step(&mut d.seq, &mut d.search, search::Event::Files { attempt, paths }));
@@ -166,20 +250,26 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
 
 /// The rows to list: this query's, or the last one's while the next search runs.
 pub fn paths(host: &dyn MentionsHost) -> Vec<String> {
+    if !matches_host(host) {
+        return Vec::new();
+    }
     host.mentions().directory.search.files().to_vec()
 }
 
 /// Whether the listed rows answer an earlier query, so the keys can't highlight or pick them.
 pub fn stale(host: &dyn MentionsHost, query: &str) -> bool {
-    host.mentions().directory.search.files_stale(query)
+    !matches_host(host) || host.mentions().directory.search.files_stale(query)
 }
 
 /// Closes the directory search and its timers.
 pub fn close(host: &mut dyn MentionsHost) {
-    if matches!(host.mentions().directory.search, search::Search::Closed) {
+    let d = &host.mentions().directory;
+    if matches!(d.search, search::Search::Closed)
+        && !d.fetch.is_pending()
+        && d.server.is_none()
+        && d.directory.is_none()
+    {
         return;
     }
-    let d = &mut host.mentions_mut().directory;
-    search::step(&mut d.seq, &mut d.search, search::Event::Closed);
-    d.fetch.cancel();
+    host.mentions_mut().directory.reset();
 }

@@ -481,17 +481,22 @@ pub(super) fn prune_maintenance_maps(
     kept_ids: &HashSet<String>,
     live_flag_dirs: &mut Vec<(ServerKey, String)>,
 ) {
+    let keep_mention_srv = |srv: &ServerKey| {
+        keep_servers.iter().any(|k| crate::servers::runtime::same_peer_key(k, srv))
+    };
     if s.kernel
         .slots
         .try_untracked(&crate::mentions::MENTIONS)
-        .is_some_and(|m| m.has_prunable(&|srv| keep_servers.contains(srv), &|id| kept_ids.contains(id)))
+        .is_some_and(|m| m.has_prunable(&keep_mention_srv, &|id| kept_ids.contains(id)))
     {
         let _ = s.kernel.slots.get_mut(&crate::mentions::MENTIONS).prune_maintenance(
-            &|srv| keep_servers.contains(srv),
+            &keep_mention_srv,
             &|id| kept_ids.contains(id),
         );
     }
-    let _ = crate::mentions::MentionsHost::session_refs(s).prune(&|id| kept_ids.contains(id), 128);
+    if let Some(refs) = s.kernel.slots.try_untracked(&crate::mentions::SESSION_REFS) {
+        let _ = refs.prune_for(&keep_mention_srv, &|id| kept_ids.contains(id), 128);
+    }
     let draft_dir = s.draft_dir().to_owned();
     if !draft_dir.is_empty() {
         live_flag_dirs.push((initial_active.clone(), draft_dir));
