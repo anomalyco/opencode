@@ -20,6 +20,9 @@ pub fn popover_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != rune::Key::Escape || !app.plugins.overlay.is_open() {
         return false;
     }
+    if ui::slots::reconcile_pill_menu(app, tx) {
+        return false;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(&app.plugins.overlay, Overlay::Popover { plugin, id, .. } if &**plugin == "browser" && id == "site")
         && app.workspace_panes.browser.site_detailed

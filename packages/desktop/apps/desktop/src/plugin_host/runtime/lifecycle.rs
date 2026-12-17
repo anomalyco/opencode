@@ -412,7 +412,8 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
     }
     if !changed && !asked && !fresh && poll_state::check_quiescent(app, poll_snap, tx) {
         let ui_changed = crate::plugin_host::ui::tooltip::poll(app, tx)
-            | crate::plugin_host::services::composer_state::poll_route(app);
+            | crate::plugin_host::services::composer_state::poll_route(app)
+            | crate::plugin_host::ui::slots::reconcile_pill_menu(app, tx);
         if ui_changed {
             poll_state::mark_dirty(app);
             rune::Tracked::touch(&app.plugins);
@@ -514,6 +515,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
     if !app.plugins.pending_requests.borrow().is_empty() {
         spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.requests"), || requests::carry_out_bounded(app, tx, proc_limit));
     }
+    changed |= crate::plugin_host::ui::slots::reconcile_pill_menu(app, tx);
     #[cfg(not(target_arch = "wasm32"))]
     let sync_changed = crate::plugin_host::aux_windows::has_open(app)
         && engine::ready(app).is_some_and(|eng| spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.aux_windows"), || (eng.aux_sync_renders)(app, tx)));
