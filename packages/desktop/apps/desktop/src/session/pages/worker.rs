@@ -194,7 +194,7 @@ pub(crate) fn effective_next_cursor(
 /// On native targets, a transient foreground failure requeues `job` with `RetryState::Backoff`
 /// and returns immediately so shared pool threads never sleep during retries.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake: &Waker, images: &rune::ImageCache, foreground: bool, mut job: Job) -> bool {
+pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake: &Waker, images: &rune::ImageCache, foreground: bool, mut job: Job) -> bool {
     if stopped(q) { return false; }
     let explicit_open = job.explicit_open();
     let publish = |job: &mut Job, wire: WireMessagePage, mut read: crate::telemetry::Read, asked: usize| {
@@ -302,10 +302,10 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
         let (fetched, tag_aborted) = {
             let lane_tag = if foreground && job.cursor.is_none() { "fg" } else { "bg" };
             let tag = format!("session-pages:{pool_id}:{}:{lane_tag}:{}", job.epoch, job.key.id);
-            ureq_web::with_abort_tag(&tag, || fetch(&path, FetchOpts { explicit_open, single_message: single_large }))
+            ureq_web::with_abort_tag_async(&tag, fetch(&path, FetchOpts { explicit_open, single_message: single_large })).await
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let fetched = fetch(&path, FetchOpts { explicit_open, single_message: single_large });
+        let fetched = fetch(&path, FetchOpts { explicit_open, single_message: single_large }).await;
         match fetched {
             Ok(value) => break Ok(value),
             Err(error) => {
@@ -437,7 +437,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                     if dropped { return true; }
                     wake();
                     let active_watch = (foreground && !job.had_resident && job.cursor.is_none()).then_some(job.key.id.as_str());
-                    match pause(q, backoff(attempt), job.epoch, active_watch) {
+                    match pause(q, backoff(attempt), job.epoch, active_watch).await {
                         Pause::Waited => {}
                         Pause::Abandoned => {
                             let mut state = q.lock_mut();
@@ -527,7 +527,7 @@ fn forgive_if_no_fg(q: &mut super::Queue) {
 impl super::Pages {
     /// Updates the currently routed session (`P0`), cancels unstarted foreground jobs for tabs
     /// the reader left, and aborts superseded in-flight foreground fetches on `wasm32` so rapid
-    /// tab switches never pile up abandoned downloads on JSPI fibers.
+    /// tab switches never pile up abandoned downloads in the background.
     pub(crate) fn set_active(&self, id: Option<&str>) {
         {
             let mut last = self.last_active.borrow_mut();
@@ -584,7 +584,7 @@ enum Pause { Waited, Abandoned, Obsolete, Stopped }
 /// Sleeps `total`, returning early if the pool stopped, `epoch` was superseded, or `active_id`
 /// ceased to be the active routed session.
 #[cfg(target_arch = "wasm32")]
-fn pause(q: &Shared, total: Duration, epoch: u64, active_id: Option<&str>) -> Pause {
+async fn pause(q: &Shared, total: Duration, epoch: u64, active_id: Option<&str>) -> Pause {
     let check = || {
         let g = q.lock();
         match &*g {
@@ -597,7 +597,7 @@ fn pause(q: &Shared, total: Duration, epoch: u64, active_id: Option<&str>) -> Pa
     let until = Instant::now() + total;
     while Instant::now() < until {
         match check() { Pause::Waited => {} other => return other }
-        rune::task::sleep(Duration::from_millis(10).min(until - Instant::now()));
+        opencode_kit::async_task::sleep_async(Duration::from_millis(10).min(until - Instant::now())).await;
     }
     check()
 }

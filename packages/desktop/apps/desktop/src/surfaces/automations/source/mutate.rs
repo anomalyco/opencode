@@ -78,22 +78,26 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
         results,
         has_results,
         (*s.waker).clone(),
-        move || {
+        Box::pin(async move {
             let res = match op {
                 Operation::Pause => server
                     .pause_automation(&id)
+                    .await
                     .map(|o| o.map(Box::new))
                     .map_err(|e| e.to_string()),
                 Operation::Resume => server
                     .resume_automation(&id)
+                    .await
                     .map(|o| o.map(Box::new))
                     .map_err(|e| e.to_string()),
                 Operation::Run => server
                     .run_automation(&id)
+                    .await
                     .map(|o| o.map(Box::new))
                     .map_err(|e| e.to_string()),
                 Operation::Delete => server
                     .delete_automation(&id)
+                    .await
                     .map(|()| None)
                     .map_err(|e| e.to_string()),
             };
@@ -104,7 +108,7 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
                 op,
                 res,
             }
-        },
+        }),
     ) {
         s.kernel.slots.get_mut(&AUTOMATIONS).mutate = MutatePhase::Idle;
     }

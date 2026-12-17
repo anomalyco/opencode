@@ -770,7 +770,7 @@ pub fn view_scale(s: &App) -> f32 {
 
 /// A window's own reads and writes on `server`. The event stream is its server's, which every
 /// window on it shares (`peer`).
-pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (rune::task::Queue<Request>, rune::task::Queue<Write>, Receiver<Incoming>) {
+pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (opencode_kit::async_task::AsyncQueue<Request>, opencode_kit::async_task::AsyncQueue<Write>, Receiver<Incoming>) {
     opencode_kit::client::connect_workers(server.clone(), wake)
 }
 

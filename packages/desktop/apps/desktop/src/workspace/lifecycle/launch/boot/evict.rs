@@ -1,11 +1,16 @@
 //! Post-connect launch completion and RAM eviction of consumed `rune.launch.*` boot rows.
 
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::model::Transcript;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use super::{deferred, newest_page};
-use crate::{App, Route, Source, arg, headless, session_pages};
+use super::deferred;
+#[cfg(not(target_arch = "wasm32"))]
+use super::newest_page;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::headless;
+use crate::{App, Route, Source, arg, session_pages};
 
 /// Evicts consumed `rune.launch.{list,catalog,gutters}` boot rows from storage RAM once post-boot
 /// server reads complete, leaving their persisted SQLite/`localStorage` copies intact for the next
@@ -101,27 +106,30 @@ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
     // one: `open` above already asked for both on the fetch thread, and a read here held its
     // frame for a whole round trip, twice (5 and 10 s behind a server that answers in 5 s),
     // which no window does.
-    let inline = headless() && !crate::realtime();
-    if inline
-        && let (Route::Session { id, server: on }, Source::Live { server, .. }) = (&*s.route, &*s.source)
-        && *on == *active_srv
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        let (id, server) = (id.clone(), server.clone());
-        if !s.transcripts.contains_key(&id)
-            && let Ok((page, _)) = server.read_message_page(&newest_page(&id), true, false)
+        let inline = headless() && !crate::realtime();
+        if inline
+            && let (Route::Session { id, server: on }, Source::Live { server, .. }) = (&*s.route, &*s.source)
+            && *on == *active_srv
         {
-            s.transcripts.insert(id.clone(), Transcript::new(id.clone(), page.messages));
-        }
-        // And what waits in its inbox: steers, and shells and subagents that came back.
-        let since = match rune::Tracked::untracked(&s.inboxes).get(&id) {
-            Some(ib) => ib.list_since(),
-            None => s.inboxes.entry(id.clone()).or_default().list_since(),
-        };
-        if let Ok(v) = server.read(&format!("/api/session/{id}/inbox")) {
-            let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
-            s.inbox_listed(&id, &items, since);
-            if let Some(dir) = s.session(&id).map(|i| i.directory.clone()) { crate::subagents::shells::list(s, &dir); }
-            crate::subagents::jobs::list(s, &id);
+            let (id, server) = (id.clone(), server.clone());
+            if !s.transcripts.contains_key(&id)
+                && let Ok((page, _)) = opencode_kit::async_task::block_on_fast(server.read_message_page(&newest_page(&id), true, false))
+            {
+                s.transcripts.insert(id.clone(), Transcript::new(id.clone(), page.messages));
+            }
+            // And what waits in its inbox: steers, and shells and subagents that came back.
+            let since = match rune::Tracked::untracked(&s.inboxes).get(&id) {
+                Some(ib) => ib.list_since(),
+                None => s.inboxes.entry(id.clone()).or_default().list_since(),
+            };
+            if let Ok(v) = opencode_kit::async_task::block_on_fast(server.read(&format!("/api/session/{id}/inbox"))) {
+                let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
+                s.inbox_listed(&id, &items, since);
+                if let Some(dir) = s.session(&id).map(|i| i.directory.clone()) { crate::subagents::shells::list(s, &dir); }
+                crate::subagents::jobs::list(s, &id);
+            }
         }
     }
 }

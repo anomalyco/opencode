@@ -51,8 +51,8 @@ pub(crate) use impl_app_field_methods;
 macro_rules! impl_app_spawn_reply_job {
     ($job:ty, $exec:path, $apply:path) => {
         fn spawn_job(&mut self, job: $job) {
-            self.job(move |srv| {
-                let reply = $exec(srv, job);
+            self.job_async(move |srv| async move {
+                let reply = $exec(&srv, job).await;
                 Box::new(move |s: &mut crate::App, tx: &mut rune::Tx| $apply(s, reply, tx)) as crate::jobs::Apply
             });
         }
