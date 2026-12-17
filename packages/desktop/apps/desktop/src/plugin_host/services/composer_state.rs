@@ -238,7 +238,7 @@ pub(crate) fn has_composer_text_observers(app: &App) -> bool {
 /// running with a matching adopted VM so stale cache entries cannot leave the flag stuck `true`.
 pub(crate) fn refresh_composer_text_observers(app: &App) {
     let Some(slot) = app.kernel.slots.try_untracked(&COMPOSER_GHOST) else { return };
-    slot.has_text_observer.set(compute_composer_text_observers(rune::Tracked::untracked(&app.plugins)));
+    slot.has_text_observer.set(compute_composer_text_observers(rune::Tracked::untracked(&app.plugins).as_ref()));
 }
 
 fn compute_composer_text_observers(plugins: &crate::plugin_host::PluginHost) -> bool {

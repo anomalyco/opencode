@@ -88,12 +88,14 @@ pub(in crate::plugin_host::runtime) fn adopt_card_reload(
     };
     let vm = app.plugins.list[i].script().and_then(Script::vm_id);
     if !half.adopt(vm) {
+        services::composer_state::refresh_composer_text_observers(app);
         return;
     }
     finish_adopted(app, i, vm, tx.as_deref_mut());
     bump();
     rune::Tracked::touch(&app.plugins);
     crate::plugin_host::contrib::sync(app);
+    services::composer_state::refresh_composer_text_observers(app);
     if let Some(tx) = tx {
         tx.instant();
     }
