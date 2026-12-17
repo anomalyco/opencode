@@ -115,6 +115,7 @@ const TABLE: &[Entry] = &[
     cmd(Bind::SettingsWindow, Phase::AfterPlugins, true),
     cmd(Bind::Settings, Phase::AfterPlugins, true),
     cmd(Bind::TabReopen, Phase::AfterPlugins, true),
+    cmd(Bind::TabClosedSearch, Phase::AfterPlugins, true),
     direct(Bind::TabNew, Phase::AfterPlugins, true, |s, tx| {
         s.new_session(tx);
         true

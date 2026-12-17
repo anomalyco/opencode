@@ -390,6 +390,16 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         })
         .bind_id(Bind::TabReopen.id()),
     );
+    b.add_command(
+        CommandEntry::<App>::from_key(
+            "tab.closedSearch",
+            opencode_i18n::key!("session.tabs.closed.search"),
+            order::TAB_CLOSED_SEARCH,
+            crate::recently_closed::toggle,
+        )
+        .bind_id(Bind::TabClosedSearch.id())
+        .when(|s| !s.window.is_settings()),
+    );
     // Beyond Desktop, which forgets a closed window: the newest one kept opens again.
     #[cfg(not(target_arch = "wasm32"))]
     b.add_command(CommandEntry::<App>::from_key(
