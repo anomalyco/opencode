@@ -152,10 +152,19 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* get(sessionID)
     return yield* admission.list(sessionID)
   })
-  const cancelInbox = Effect.fn("Session.cancelInbox")(
-    (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => mutatePending(sessionID, inboxID, admission.cancel),
-    Effect.uninterruptible,
-  )
+  const cancelInbox = Effect.fn("Session.cancelInbox")(function* (
+    sessionID: SessionSchema.ID,
+    inboxID: SessionMessage.ID,
+  ) {
+    yield* mutatePending(sessionID, inboxID, admission.cancel)
+    // The cancelled row may have been the last blocker of a held subagent report in an ancestor's subtree.
+    if (!execution.recheckSubagent) return
+    let current = yield* store.get(sessionID)
+    while (current) {
+      yield* execution.recheckSubagent(current.id)
+      current = current.parentID ? yield* store.get(current.parentID) : undefined
+    }
+  }, Effect.uninterruptible)
   const steerInbox = Effect.fn("Session.steerInbox")(function* (
     sessionID: SessionSchema.ID,
     inboxID: SessionMessage.ID,
