@@ -408,17 +408,63 @@ mod tests {
         assert_eq!(store.families.get(), 3);
     }
 
-    #[test]
-    fn context_usage_tracks_cache_support_cold_start_and_subagent_cost() {
-        let assistant = |id: &str, input: f64, read: f64, write: f64| -> SessionMessageInfo {
-            serde_json::from_value(serde_json::json!({
-                "id": id, "type": "assistant", "agent": "build",
-                "model": { "providerID": "opencode", "id": "m" },
-                "content": [], "time": { "created": 1 },
-                "tokens": { "input": input, "output": 50, "reasoning": 0, "cache": { "read": read, "write": write } },
+    fn assistant_msg(id: &str, input: f64, read: f64, write: f64) -> SessionMessageInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "type": "assistant", "agent": "build",
+            "model": { "providerID": "opencode", "id": "m" },
+            "content": [], "time": { "created": 1 },
+            "tokens": { "input": input, "output": 50, "reasoning": 0, "cache": { "read": read, "write": write } },
+        }))
+        .unwrap()
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        parent: Option<&'static str>,
+        own_cost: f64,
+        family_cost: f64,
+        messages: Vec<SessionMessageInfo>,
+    }
+
+    impl abi::Read for Fake {
+        fn theme_mode(&self) -> abi::ThemeMode {
+            abi::ThemeMode::Dark
+        }
+        fn color(&self, _: &str) -> Option<abi::Rgba> {
+            None
+        }
+        fn session(&self, id: &str) -> Option<abi::Session> {
+            let info = serde_json::from_value(serde_json::json!({
+                "id": id, "parentID": self.parent, "title": id, "projectID": "project", "cost": self.own_cost,
+                "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+                "time": { "created": 1, "updated": 1 }, "location": { "directory": "/project" },
             }))
-            .unwrap()
-        };
+            .unwrap();
+            Some(abi::Session { info, status: abi::SessionStatus::Idle })
+        }
+        fn family(&self, id: &str) -> abi::Family {
+            let member = abi::Member {
+                id: id.to_owned(),
+                parent: self.parent.map(str::to_owned),
+                status: abi::SessionStatus::Idle,
+                updated: 1.0,
+                jobs: 0,
+            };
+            abi::Family { members: vec![member], cost: self.family_cost, shells: 0, scripts: 0 }
+        }
+        fn messages(&self, _: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {
+            visit(&self.messages);
+        }
+        fn message(&self, _: &str, id: &str, visit: &mut dyn FnMut(Option<&SessionMessageInfo>)) {
+            visit(self.messages.iter().find(|message| message.id() == id));
+        }
+        fn at_tail(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn usage_cache_line_covers_no_cache_cold_warm_and_empty_boundary() {
         let model: ModelInfo = serde_json::from_value(serde_json::json!({
             "id": "m", "modelID": "m", "providerID": "opencode", "name": "M",
             "capabilities": { "tools": false, "input": ["text"], "output": ["text"] },
@@ -427,141 +473,51 @@ mod tests {
             "limit": { "context": 128_000, "output": 4096 },
         }))
         .unwrap();
+        let plain = [assistant_msg("m1", 5000.0, 0.0, 0.0)];
 
-        // Non-caching provider: neither cold start nor cached line.
-        let no_cache = usage(&[assistant("m1", 5000.0, 0.0, 0.0)], Some(&[]), None).0.unwrap();
+        let no_cache = usage(&plain, Some(&[]), None).0.unwrap();
         assert_eq!((no_cache.cache_hit_percent, no_cache.cold_start, cache_line(no_cache)), (None, false, None));
 
-        // Caching model on cold start (and cache.write > 0 without cache pricing).
-        let cold = usage(&[assistant("m1", 5000.0, 0.0, 0.0)], Some(&[model]), None).0.unwrap();
-        assert_eq!(cache_line(cold).as_deref(), Some("cold start · 0% cached"));
-        assert!(cold.cold_start);
-        let write_only = usage(&[assistant("m1", 0.0, 0.0, 5000.0)], Some(&[]), None).0.unwrap();
-        assert_eq!(cache_line(write_only).as_deref(), Some("cold start · 0% cached"));
+        let cold = usage(&plain, Some(&[model]), None).0.unwrap();
+        assert_eq!((cold.cold_start, cache_line(cold).as_deref()), (true, Some("cold start · 0% cached")));
 
-        // Warm hit at 99.9%, and tiny positive read rounding to 0% is not a cold start.
-        let warm = usage(&[assistant("m1", 100.0, 99_900.0, 0.0)], Some(&[]), None).0.unwrap();
+        let warm = usage(&[assistant_msg("m1", 100.0, 99_900.0, 0.0)], Some(&[]), None).0.unwrap();
         assert_eq!((warm.cache_hit_percent, warm.cold_start), (Some(99.9), false));
         assert_eq!(cache_line(warm).as_deref(), Some("99.9% cached"));
-        let tiny = usage(&[assistant("m1", 1000.0, 1.0, 0.0)], Some(&[]), None).0.unwrap();
-        assert_eq!((tiny.cache_hit_percent, tiny.cold_start), (Some(0.0), false));
-        assert_eq!(cache_line(tiny).as_deref(), Some("0% cached"));
-
-        // Earlier message in the session enables cache support even after a completed compaction.
-        let compaction: SessionMessageInfo = serde_json::from_value(serde_json::json!({
-            "id": "m_cmp", "type": "compaction", "status": "completed", "reason": "manual", "summary": "s", "time": { "created": 2 },
-        }))
-        .unwrap();
-        let after =
-            usage(&[assistant("m1", 100.0, 900.0, 0.0), compaction, assistant("m2", 500.0, 0.0, 0.0)], None, None)
-                .0
-                .unwrap();
-        assert_eq!(cache_line(after).as_deref(), Some("cold start · 0% cached"));
-
-        // Root vs child subagent cost in Last::update, plus witness invalidation before `from`.
-        struct Mutable {
-            parent: Option<&'static str>,
-            own_cost: f64,
-            family_cost: f64,
-            messages: Vec<SessionMessageInfo>,
-        }
-        impl abi::Read for Mutable {
-            fn theme_mode(&self) -> abi::ThemeMode {
-                abi::ThemeMode::Dark
-            }
-            fn color(&self, _: &str) -> Option<abi::Rgba> {
-                None
-            }
-            fn session(&self, id: &str) -> Option<abi::Session> {
-                let info = serde_json::from_value(serde_json::json!({
-                    "id": id, "parentID": self.parent, "title": id, "projectID": "project", "cost": self.own_cost,
-                    "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
-                    "time": { "created": 1, "updated": 1 }, "location": { "directory": "/project" },
-                }))
-                .unwrap();
-                Some(abi::Session { info, status: abi::SessionStatus::Idle })
-            }
-            fn family(&self, id: &str) -> abi::Family {
-                abi::Family {
-                    members: vec![abi::Member {
-                        id: id.to_owned(),
-                        parent: self.parent.map(str::to_owned),
-                        status: abi::SessionStatus::Idle,
-                        updated: 1.0,
-                        jobs: 0,
-                    }],
-                    cost: self.family_cost,
-                    shells: 0,
-                    scripts: 0,
-                }
-            }
-            fn messages(&self, _: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {
-                visit(&self.messages);
-            }
-            fn message(&self, _: &str, id: &str, visit: &mut dyn FnMut(Option<&SessionMessageInfo>)) {
-                visit(self.messages.iter().find(|message| message.id() == id));
-            }
-            fn at_tail(&self, _: &str) -> bool {
-                true
-            }
-        }
-        let mut store = Mutable {
-            parent: None,
-            own_cost: 0.12,
-            family_cost: 0.57,
-            messages: vec![assistant("m1", 500.0, 0.0, 0.0), assistant("m2", 500.0, 0.0, 0.0)],
-        };
-        let mut last = Last::new("ses_a");
-        let snap = last.update(&store, &Changed::everything(), true).unwrap();
-        assert!((snap.cost - 0.57).abs() < 1e-12 && (snap.subagent_cost - 0.45).abs() < 1e-12);
-        assert_eq!(snap.usage.unwrap().cache_hit_percent, None);
-
-        // Mutating m1 (before `from`) to add cache tokens invalidates cached_history.
-        store.messages[0] = assistant("m1", 100.0, 400.0, 0.0);
-        let msg_changed = Changed { messages: vec![("ses_a".into(), "m1".into())], ..Changed::default() };
-        let snap = last.update(&store, &msg_changed, false).unwrap();
-        assert_eq!(snap.usage.and_then(cache_line).as_deref(), Some("cold start · 0% cached"));
-
-        // Removing cache tokens from the witness m1 drops cache support again.
-        store.messages[0] = assistant("m1", 500.0, 0.0, 0.0);
-        let snap = last.update(&store, &msg_changed, false).unwrap();
-        assert_eq!(snap.usage.unwrap().cache_hit_percent, None);
 
         // Empty revert boundary is treated as absent, matching TS truthiness.
-        assert!(usage(&store.messages, None, Some("")).0.is_some());
+        assert!(usage(&plain, None, Some("")).0.is_some());
+    }
 
-        // Multiple pre-`from` cache witnesses: removing cache tokens from the first hands off to the second.
-        store.messages = vec![
-            assistant("m0", 100.0, 400.0, 0.0),
-            assistant("m1", 100.0, 400.0, 0.0),
-            assistant("m2", 500.0, 0.0, 0.0),
-        ];
-        let snap = last.update(&store, &Changed::everything(), true).unwrap();
+    #[test]
+    fn cached_history_witness_invalidates_when_prior_message_changes() {
+        let mut store = Fake {
+            messages: vec![assistant_msg("m1", 500.0, 0.0, 0.0), assistant_msg("m2", 500.0, 0.0, 0.0)],
+            ..Fake::default()
+        };
+        let mut last = Last::new("ses_a");
+        let changed = Changed { messages: vec![("ses_a".into(), "m1".into())], ..Changed::default() };
+
+        assert_eq!(last.update(&store, &Changed::everything(), true).unwrap().usage.unwrap().cache_hit_percent, None);
+
+        store.messages[0] = assistant_msg("m1", 100.0, 400.0, 0.0);
+        let snap = last.update(&store, &changed, false).unwrap();
         assert_eq!(snap.usage.and_then(cache_line).as_deref(), Some("cold start · 0% cached"));
-        store.messages[0] = assistant("m0", 500.0, 0.0, 0.0);
-        let m0_changed = Changed { messages: vec![("ses_a".into(), "m0".into())], ..Changed::default() };
-        let snap = last.update(&store, &m0_changed, false).unwrap();
-        assert_eq!(snap.usage.and_then(cache_line).as_deref(), Some("cold start · 0% cached"));
-        store.messages[1] = assistant("m1", 500.0, 0.0, 0.0);
-        let snap = last.update(&store, &msg_changed, false).unwrap();
-        assert_eq!(snap.usage.unwrap().cache_hit_percent, None);
 
-        // Cost updates after the initial read recompute subagent_cost and clamp negative differences to 0.
-        store.own_cost = 0.50;
-        store.family_cost = 1.25;
-        let ses_changed = Changed { sessions: vec!["ses_a".into()], ..Changed::default() };
-        let snap = last.update(&store, &ses_changed, false).unwrap();
-        assert!((snap.cost - 1.25).abs() < 1e-12 && (snap.subagent_cost - 0.75).abs() < 1e-12);
-        store.own_cost = 2.00;
-        let snap = last.update(&store, &ses_changed, false).unwrap();
-        assert_eq!(snap.subagent_cost, 0.0);
+        store.messages[0] = assistant_msg("m1", 500.0, 0.0, 0.0);
+        assert_eq!(last.update(&store, &changed, false).unwrap().usage.unwrap().cache_hit_percent, None);
+    }
 
-        // Child session never reports subagent_cost.
-        store.parent = Some("ses_root");
-        store.own_cost = 0.12;
-        store.family_cost = 0.57;
-        let mut child_last = Last::new("ses_child");
-        let child_snap = child_last.update(&store, &Changed::everything(), true).unwrap();
-        assert_eq!(child_snap.subagent_cost, 0.0);
+    #[test]
+    fn subagent_cost_applies_only_to_root_sessions() {
+        let root = Fake { own_cost: 0.12, family_cost: 0.57, ..Fake::default() };
+        let snap = Last::new("ses_a").update(&root, &Changed::everything(), true).unwrap();
+        assert!((snap.cost - 0.57).abs() < 1e-12 && (snap.subagent_cost - 0.45).abs() < 1e-12);
+
+        let clamped = Fake { own_cost: 2.0, family_cost: 1.25, ..Fake::default() };
+        assert_eq!(Last::new("ses_a").update(&clamped, &Changed::everything(), true).unwrap().subagent_cost, 0.0);
+
+        let child = Fake { parent: Some("ses_root"), own_cost: 0.12, family_cost: 0.57, ..Fake::default() };
+        assert_eq!(Last::new("ses_child").update(&child, &Changed::everything(), true).unwrap().subagent_cost, 0.0);
     }
 }

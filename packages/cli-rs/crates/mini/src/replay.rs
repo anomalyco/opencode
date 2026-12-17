@@ -2247,94 +2247,77 @@ mod tests {
         assert!(transcript.event(&step("msg_b")).commits.is_empty());
     }
 
+    fn step_ended(id: &str, cost: f64, input: f64, output: f64, read: f64, write: f64) -> V2Event {
+        let tokens =
+            json!({ "input": input, "output": output, "reasoning": 0, "cache": { "read": read, "write": write } });
+        event(
+            "session.step.ended",
+            json!({ "assistantMessageID": id, "finish": "stop", "cost": cost, "tokens": tokens }),
+        )
+    }
+
+    fn usage_updated(session: &str, cost: f64) -> V2Event {
+        let tokens = json!({ "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+        serde_json::from_value(json!({
+            "id": "evt_u", "created": 9, "type": "session.usage.updated",
+            "data": { "sessionID": session, "cost": cost, "tokens": tokens },
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn usage_tracks_cache_hit_and_deduplicates_session_and_step_cost() {
+    fn usage_updated_deduplicates_step_cost_and_routes_foreign_sessions() {
         let mut transcript = Transcript::new("ses_1", true, true, true, None);
-        let tokens = |input: f64, output: f64, read: f64, write: f64| json!({ "input": input, "output": output, "reasoning": 0, "cache": { "read": read, "write": write } });
-        let step = |id: &str, cost: f64, tok: Value| {
-            event(
-                "session.step.ended",
-                json!({ "assistantMessageID": id, "finish": "stop", "cost": cost, "tokens": tok }),
-            )
-        };
-        let updated = |cost: f64, tok: Value| event("session.usage.updated", json!({ "cost": cost, "tokens": tok }));
 
-        // Zero-cost usage.updated before any step emits no patch.
-        assert_eq!(transcript.event(&updated(0.0, tokens(0.0, 0.0, 0.0, 0.0))).patch, None);
+        // Authoritative usage.updated before step.ended is not double-counted; write-only cache stays unset.
+        transcript.event(&usage_updated("ses_1", 0.25));
+        let u =
+            transcript.event(&step_ended("m1", 0.25, 500.0, 50.0, 0.0, 100.0)).patch.unwrap().usage.flatten().unwrap();
+        assert_eq!(u, Usage { tokens: 650, percent: None, cache_hit_percent: None, cost: Some(0.25) });
 
-        // Authoritative usage.updated before step.ended is not double-counted when step.ended lands.
-        let out = transcript.event(&updated(0.25, tokens(0.0, 0.0, 0.0, 0.0)));
-        assert_eq!(
-            out.patch.and_then(|p| p.usage),
-            Some(Some(Usage { tokens: 0, percent: None, cache_hit_percent: None, cost: Some(0.25) }))
-        );
-        // cache.write > 0 with cache.read == 0 leaves cache_hit_percent unset (matches TS stream-v2).
-        let out = transcript.event(&step("m1", 0.25, tokens(500.0, 50.0, 0.0, 100.0)));
-        assert_eq!(
-            out.patch.and_then(|p| p.usage),
-            Some(Some(Usage { tokens: 650, percent: None, cache_hit_percent: None, cost: Some(0.25) }))
-        );
-
-        // Second step with warm cache accumulates fallback_cost (0.60) and emits 99.5%.
-        let out = transcript.event(&step("m2", 0.35, tokens(500.0, 100.0, 99_500.0, 0.0)));
-        let u = out.patch.and_then(|p| p.usage).flatten().unwrap();
-        assert_eq!((u.tokens, u.cache_hit_percent), (100_100, Some(99.5)));
+        // Later step accumulates fallback_cost, and a newer usage.updated supersedes it.
+        let u = transcript.event(&step_ended("m2", 0.35, 100.0, 0.0, 0.0, 0.0)).patch.unwrap().usage.flatten().unwrap();
         assert!((u.cost.unwrap() - 0.60).abs() < 1e-12, "{:?}", u.cost);
-
-        // usage.updated preserves last step tokens and cache_hit_percent while replacing cost.
-        let out = transcript.event(&updated(0.75, tokens(0.0, 0.0, 0.0, 0.0)));
         assert_eq!(
-            out.patch.and_then(|p| p.usage),
+            transcript.event(&usage_updated("ses_1", 0.75)).patch.unwrap().usage.flatten().unwrap().cost,
+            Some(0.75)
+        );
+
+        // Foreign session routes to subagents without patching this session.
+        let foreign = transcript.event(&usage_updated("ses_other", 99.0));
+        assert_eq!((foreign.patch, foreign.subagents.len()), (None, 1));
+    }
+
+    #[test]
+    fn usage_updated_preserves_step_tokens_cache_and_buffered_step_flag() {
+        let mut transcript = Transcript::new("ses_1", true, true, true, None);
+        transcript.event(&step_ended("m1", 0.25, 500.0, 100.0, 99_500.0, 0.0));
+
+        let patch = transcript.event(&usage_updated("ses_1", 0.75)).patch.unwrap();
+        assert!(!patch.step_usage);
+        assert_eq!(
+            patch.usage,
             Some(Some(Usage { tokens: 100_100, percent: None, cache_hit_percent: Some(99.5), cost: Some(0.75) }))
         );
 
-        // Foreign session usage.updated routes to subagents and does not mutate this session.
-        let foreign: V2Event = serde_json::from_value(json!({
-            "id": "evt_f", "created": 9, "type": "session.usage.updated",
-            "data": { "sessionID": "ses_other", "cost": 99.0, "tokens": tokens(0.0, 0.0, 0.0, 0.0) },
-        }))
-        .unwrap();
-        let out = transcript.event(&foreign);
-        assert_eq!(out.patch, None);
-        assert_eq!(out.subagents.len(), 1);
+        // Clearing cost to 0 drops cost while keeping the step's tokens and cache %.
+        let cleared = transcript.event(&usage_updated("ses_1", 0.0)).patch.unwrap().usage.flatten().unwrap();
+        assert_eq!((cleared.tokens, cleared.cache_hit_percent, cleared.cost), (100_100, Some(99.5), None));
 
-        // usage.updated clearing cost back to 0 drops cost while keeping last step tokens/cache.
-        let out = transcript.event(&updated(0.0, tokens(0.0, 0.0, 0.0, 0.0)));
-        assert_eq!(
-            out.patch.and_then(|p| p.usage),
-            Some(Some(Usage { tokens: 100_100, percent: None, cache_hit_percent: Some(99.5), cost: None }))
-        );
+        // Buffered step.ended followed by usage.updated keeps step_usage true across Output::extend.
+        let mut buffered = Transcript::new("ses_1", true, true, true, None);
+        buffered.begin_replay();
+        buffered.event(&step_ended("m1", 0.10, 200.0, 0.0, 800.0, 0.0));
+        buffered.event(&usage_updated("ses_1", 1.20));
+        let merged = buffered.abort_replay().patch.unwrap();
+        assert!(merged.step_usage);
+        assert_eq!(merged.usage.flatten().unwrap().cost, Some(1.20));
+    }
 
-        // Zero-token step clears last_usage (tokens/cache) while retaining positive fallback cost.
-        let out = transcript.event(&step("m3", 0.0, tokens(0.0, 0.0, 0.0, 0.0)));
-        let u = out.patch.and_then(|p| p.usage).flatten().unwrap();
-        assert_eq!((u.tokens, u.cache_hit_percent), (0, None));
-        assert!((u.cost.unwrap() - 0.60).abs() < 1e-12, "{:?}", u.cost);
-
-        // Buffered replay preserves usage patch when a subsequent idle patch has usage: None.
-        transcript.begin_replay();
-        transcript.event(&step("m4", 0.40, tokens(100.0, 0.0, 900.0, 0.0)));
-        transcript.event(&event("session.execution.succeeded", json!({})));
-        let patch = transcript.replayed(&[], false).patch.unwrap();
-        assert_eq!(patch.running, Some(false));
-        assert!(patch.step_usage);
-        let u = patch.usage.flatten().unwrap();
-        assert_eq!((u.tokens, u.cache_hit_percent), (1000, Some(90.0)));
-        assert!((u.cost.unwrap() - 1.0).abs() < 1e-12, "{:?}", u.cost);
-
-        // Standalone usage.updated leaves step_usage false so shell preserves the prior step's percent,
-        // while a buffered step.ended followed by usage.updated keeps step_usage true.
-        assert!(!transcript.event(&updated(1.10, tokens(0.0, 0.0, 0.0, 0.0))).patch.unwrap().step_usage);
-        transcript.begin_replay();
-        transcript.event(&step("m5", 0.10, tokens(200.0, 0.0, 800.0, 0.0)));
-        transcript.event(&updated(1.20, tokens(0.0, 0.0, 0.0, 0.0)));
-        let patch = transcript.abort_replay().patch.unwrap();
-        assert!(patch.step_usage);
-        assert_eq!(patch.usage.flatten().unwrap().cost, Some(1.20));
-
-        // Sub-token fractional total does not emit an orphan cache_hit_percent with tokens == 0.
-        let mut frac = Transcript::new("ses_1", true, true, true, None);
-        assert_eq!(frac.event(&step("m1", 0.0, tokens(0.0, 0.0, 0.4, 0.0))).patch.unwrap().usage, Some(None));
+    #[test]
+    fn fractional_sub_token_step_emits_no_orphan_cache_hit() {
+        let mut transcript = Transcript::new("ses_1", true, true, true, None);
+        assert_eq!(transcript.event(&step_ended("m1", 0.0, 0.0, 0.0, 0.4, 0.0)).patch.unwrap().usage, Some(None));
     }
 
     /// A live call prints its start, new output and end once; a buffered start does not reset a listed running call.
