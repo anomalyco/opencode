@@ -1,19 +1,38 @@
-const bun = thorn.import("bun@1.4.4")
+const bun = thorn.import("bun-bin@1.4.4")
 const rg = thorn.import("ripgrep@16.0.0")
 const version = "2.5.1"
 const mac = thorn.platform === "darwin-arm64"
 if (!mac && thorn.platform !== "linux-amd64") throw new Error("unsupported OpenCode platform")
+const source = {
+  url: `https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v${version}`,
+  sha256: "b1caaf0d861e96c3e40bbb1063ed12c80d2042062d89899f53b9e2e2f5cd3aa7",
+}
 
+// Fetch dependencies: the only step with network access.
+const deps = thorn.build({
+  name: "opencode-deps",
+  version,
+  source,
+  tools: [bun],
+  network: true,
+  script: `
+    export BUN_INSTALL_CACHE_DIR="$out/bun-cache"
+    mkdir -p "$BUN_INSTALL_CACHE_DIR"
+    bun install --frozen-lockfile --ignore-scripts --filter ./ --filter ./packages/cli
+    # Drop Bun's absolute cache-name symlinks; the lockfile rebuilds them offline.
+    find "$BUN_INSTALL_CACHE_DIR" -type l -delete
+    find "$BUN_INSTALL_CACHE_DIR" -mindepth 1 -type d -empty -delete
+  `,
+})
+
+// Compile offline from the fetched dependencies.
 export default thorn.build({
   name: "opencode",
   version,
-  source: {
-    url: `https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v${version}`,
-    sha256: "b1caaf0d861e96c3e40bbb1063ed12c80d2042062d89899f53b9e2e2f5cd3aa7",
-  },
-  tools: [bun],
-  vendor: { bun: [".", "packages/cli"] },
+  source,
+  tools: [bun, rg],
   env: {
+    DEPS: deps.path(),
     OPENCODE_VERSION: version,
     OPENCODE_CHANNEL: "latest",
     OPENCODE_TARGET: mac ? "darwin-arm64" : "linux-x64-baseline",
@@ -21,7 +40,11 @@ export default thorn.build({
     RG_TARGET: mac ? "aarch64-apple-darwin" : "x86_64-unknown-linux-musl",
   },
   script: `
-    export BUN_INSTALL_CACHE_DIR="$PWD/.thorn-bun"
+    mkdir -p "$PWD/.bun-cache"
+    for entry in "$DEPS/bun-cache"/*; do
+      ln -s "$entry" "$PWD/.bun-cache/${entry##*/}"
+    done
+    export BUN_INSTALL_CACHE_DIR="$PWD/.bun-cache"
     bun install --offline --frozen-lockfile --ignore-scripts --filter ./ --filter ./packages/cli
     if [ "$(uname -s)" = Darwin ]; then
       export NODE_PATH="$PWD/packages/cli/node_modules:$PWD/node_modules:$PWD/node_modules/.bun/node_modules"
