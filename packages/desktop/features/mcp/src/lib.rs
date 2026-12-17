@@ -223,6 +223,14 @@ impl Mcp {
         dropped
     }
 
+    /// Removes a single pending toggle from the in-flight list (returning `true` if present),
+    /// used when a deferred toggle's lazy Wasm chunk fails to load or its connection expires.
+    pub fn clear_toggle(&mut self, toggle: &Toggle) -> bool {
+        let before = self.toggles.len();
+        self.toggles.retain(|t| t != toggle);
+        self.toggles.len() != before
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }

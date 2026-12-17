@@ -8,39 +8,40 @@
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
-
 use opencode_feature_connect::{
-    Connect, ConnectHost, ConnectJob, ConnectReply, ConnectRequest, Modal, OVERLAY_ID,
-    UNPAID_OVERLAY_ID, USAGE_LIMIT_OVERLAY_ID, WELCOME_OVERLAY_ID, activate_account as run_activate_account,
-    apply_reply_on as connect_apply_reply_on, catalogs_changed_on, close as connect_close,
-    close_detached as connect_close_detached_impl, execute_request as connect_execute_request,
-    key as connect_key, open as connect_open, open_accounts as connect_open_accounts,
-    unpaid, usage_limit, view as connect_view, welcome,
+    Connect, ConnectHost, ConnectReply, ConnectRequest, Modal, OVERLAY_ID,
+    activate_account as run_activate_account, apply_reply_on as connect_apply_reply_on,
+    catalogs_changed_on, close as connect_close, close_detached as connect_close_detached_impl,
+    execute_request as connect_execute_request, key as connect_key, open as connect_open,
+    open_accounts as connect_open_accounts, unpaid, usage_limit, view as connect_view, welcome,
 };
 use opencode_feature_mcp::{
-    McpHost, McpJob, McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
-    SIGN_IN_OVERLAY_ID as MCP_SIGN_IN_OVERLAY_ID,
+    McpHost, McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
     apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog,
-    close_for_server as mcp_close_for_server_impl,
-    execute_request as mcp_execute_request, key as mcp_key, open_dialog as mcp_open_dialog,
-    sign_in as mcp_sign_in, toggle_dialog as mcp_toggle_dialog, view as mcp_view,
+    close_for_server as mcp_close_for_server_impl, execute_request as mcp_execute_request,
+    key as mcp_key, open_dialog as mcp_open_dialog, sign_in as mcp_sign_in,
+    toggle_dialog as mcp_toggle_dialog, view as mcp_view,
 };
 use opencode_kernel::{AppEnv, AppOverlays, Slot};
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
-use rune::lazy::LazyView;
-use rune::split::{SplitSlot, slot};
+use rune::lazy::{LazyError, LazyState, LazyView};
+use rune::split::{SplitError, SplitSlot, slot};
 use rune::{Cx, El, Key, KeyEvent, Tx, Waker, el};
-use session_view::dialog::DialogSize;
 use session_view::palette::Pal;
 
 use super::CONNECT;
 use super::fallback;
 pub(crate) use super::fallback::reload_browser_page;
 pub(crate) use super::jobs::{spawn_connect_job_on, spawn_mcp_job_on};
+pub(crate) use super::pending::SplitOverlay;
+use super::pending::{
+    ActionContext, LoadPhase, PendingConnectAction, PendingModal,
+    drain_nonmodal, notify_account_switch_cancelled, replay_actions, settle_failed_nonmodal,
+};
+use crate::App;
 use crate::mcp::MCP;
 use crate::widgets::{self, DialogKind, Fit};
-use crate::App;
 
 /// Per-window split slot and pending-action queue for the `connect` Wasm chunk (`0` new `App` fields).
 pub(crate) static CONNECT_SPLIT: Slot<ConnectSplit> = Slot::new_untracked_mut();
@@ -48,141 +49,29 @@ pub(crate) static CONNECT_SPLIT: Slot<ConnectSplit> = Slot::new_untracked_mut();
 /// Process-wide loaded vtable for background job closures and `camera.rs` JS frame callbacks.
 static LOADED_MODULE: OnceLock<ConnectDialogsModule> = OnceLock::new();
 
-/// Overlays hosted inside the `connect` split chunk.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SplitOverlay {
-    Connect,
-    Welcome,
-    UsageLimit,
-    Unpaid,
-    Mcp,
-    McpSignIn,
-}
-
-impl SplitOverlay {
-    fn overlay_id(self) -> &'static str {
-        match self {
-            Self::Connect => OVERLAY_ID,
-            Self::Welcome => WELCOME_OVERLAY_ID,
-            Self::UsageLimit => USAGE_LIMIT_OVERLAY_ID,
-            Self::Unpaid => UNPAID_OVERLAY_ID,
-            Self::Mcp => MCP_OVERLAY_ID,
-            Self::McpSignIn => MCP_SIGN_IN_OVERLAY_ID,
-        }
-    }
-
-    fn pending(self) -> PendingModal {
-        match self {
-            Self::Connect => PendingModal::Connect,
-            Self::Welcome => PendingModal::Welcome,
-            Self::UsageLimit => PendingModal::UsageLimit,
-            Self::Unpaid => PendingModal::Unpaid,
-            Self::Mcp => PendingModal::Mcp,
-            Self::McpSignIn => PendingModal::None,
-        }
-    }
-
-    fn is_connect_family(self) -> bool {
-        matches!(self, Self::Connect | Self::Welcome | Self::UsageLimit | Self::Unpaid)
-    }
-
-    fn dialog_size(self) -> DialogSize {
-        match self {
-            Self::Connect | Self::Unpaid | Self::Mcp => DialogSize::Large,
-            Self::Welcome | Self::UsageLimit | Self::McpSignIn => DialogSize::Normal,
-        }
-    }
-
-    fn keys(self) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
-        match self {
-            Self::Connect => ("connect", "connect-dialog", "connect-split-region", "Connect provider", "provider dialog"),
-            Self::Welcome => ("chatgpt-welcome", "chatgpt-welcome-dialog", "connect-welcome-split-region", "Welcome", "welcome dialog"),
-            Self::UsageLimit => ("chatgpt-usage-limit", "chatgpt-usage-limit-dialog", "connect-limit-split-region", "Usage limit", "usage limit dialog"),
-            Self::Unpaid => ("unpaid-models", "unpaid-models-dialog", "connect-unpaid-split-region", "Models", "models dialog"),
-            Self::Mcp => ("mcp", "mcp-dialog", "mcp-split-region", "MCP servers", "MCP dialog"),
-            Self::McpSignIn => ("mcp-sign-in", "mcp-sign-in-dialog", "mcp-sign-in-split-region", "Sign in", "MCP sign-in dialog"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum PendingModal {
-    #[default]
-    None,
-    Connect,
-    Welcome,
-    UsageLimit,
-    Unpaid,
-    Mcp,
-}
-
-impl PendingModal {
-    fn overlay(self) -> Option<SplitOverlay> {
-        match self {
-            Self::None => None,
-            Self::Connect => Some(SplitOverlay::Connect),
-            Self::Welcome => Some(SplitOverlay::Welcome),
-            Self::UsageLimit => Some(SplitOverlay::UsageLimit),
-            Self::Unpaid => Some(SplitOverlay::Unpaid),
-            Self::Mcp => Some(SplitOverlay::Mcp),
-        }
-    }
-
-    fn is_connect_family(self) -> bool {
-        matches!(self, Self::Connect | Self::Welcome | Self::UsageLimit | Self::Unpaid)
-    }
-}
-
-pub(super) enum PendingConnectAction {
-    OpenConnect { provider: Option<String>, from_settings: bool, accounts: bool, server: ServerKey },
-    OpenUsageLimit { workspace: bool },
-    OpenUnpaid,
-    OpenMcp { server: ServerKey },
-    ActivateAccount { provider_name: String, account_id: String, account_label: String },
-    ConnectJob { server: ServerKey, job: ConnectJob },
-    ConnectReply { server: ServerKey, reply: ConnectReply },
-    McpJob { server: ServerKey, job: McpJob },
-    McpReply { server: ServerKey, reply: McpReply },
-    CloseMcpForServer { server: ServerKey, permanent: bool },
-}
-
-impl PendingConnectAction {
-    fn is_modal_open(&self) -> bool {
-        matches!(self, Self::OpenConnect { .. } | Self::OpenUsageLimit { .. } | Self::OpenUnpaid | Self::OpenMcp { .. })
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum LoadPhase {
-    #[default]
-    Idle,
-    Requested,
-    Ready,
-}
-
 /// `Copy` vtable of plain function pointers returned across the `#[rune::split("connect")]` boundary.
 #[derive(Clone, Copy)]
 pub(crate) struct ConnectDialogsModule {
-    open_connect: fn(&mut App, Option<&str>, bool, &mut Tx),
-    open_connect_accounts: fn(&mut App, &str, bool, &mut Tx),
-    activate_account: fn(&mut App, &str, &str, &str),
-    open_usage_limit: fn(&mut App, bool, &mut Tx) -> bool,
-    open_unpaid: fn(&mut App, &mut Tx),
+    pub(super) open_connect: fn(&mut App, Option<&str>, bool, &mut Tx),
+    pub(super) open_connect_accounts: fn(&mut App, &str, bool, &mut Tx),
+    pub(super) activate_account: fn(&mut App, &str, &str, &str),
+    pub(super) open_usage_limit: fn(&mut App, bool, &mut Tx) -> bool,
+    pub(super) open_unpaid: fn(&mut App, &mut Tx),
     close_connect_detached: fn(&mut App, &mut Tx),
     key_connect: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     catalogs_changed_on: fn(&mut App, &ServerKey, &mut Tx),
     pub(super) execute_connect_request: fn(&Server, ConnectRequest) -> ConnectReply,
     pub(super) apply_connect_reply_on: fn(&mut App, &ServerKey, ConnectReply, &mut Tx),
     toggle_mcp_dialog: fn(&mut App, &mut Tx),
-    open_mcp_dialog: fn(&mut App, &mut Tx),
-    close_mcp_for_server: fn(&mut App, &ServerKey, bool, &mut Tx),
+    pub(super) open_mcp_dialog: fn(&mut App, &mut Tx),
+    pub(super) close_mcp_for_server: fn(&mut App, &ServerKey, bool, &mut Tx),
     key_mcp: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(super) execute_mcp_request: fn(&Server, McpRequest) -> McpReply,
     pub(super) apply_mcp_reply_on: fn(&mut App, &ServerKey, McpReply, &mut Tx),
     render_overlay: fn(&App, &Pal, &Cx<App>, SplitOverlay) -> Vec<El>,
     dismiss_overlay: fn(&mut App, &mut Tx, SplitOverlay),
     #[cfg(target_arch = "wasm32")]
-    decode_qr_rgba: fn(u32, u32, &[u8]) -> Option<String>,
+    pub(super) decode_qr_rgba: fn(u32, u32, &[u8]) -> Option<String>,
 }
 
 /// Per-window loader slot and pending-action queue stored in [`CONNECT_SPLIT`].
@@ -191,6 +80,8 @@ pub(crate) struct ConnectSplit {
     pending: VecDeque<PendingConnectAction>,
     pending_modal: PendingModal,
     phase: LoadPhase,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) qr_scan_gen: Option<u64>,
 }
 
 impl Default for ConnectSplit {
@@ -200,6 +91,8 @@ impl Default for ConnectSplit {
             pending: VecDeque::new(),
             pending_modal: PendingModal::None,
             phase: LoadPhase::Idle,
+            #[cfg(target_arch = "wasm32")]
+            qr_scan_gen: None,
         }
     }
 }
@@ -209,8 +102,33 @@ impl ConnectSplit {
         self.slot.set_waker(waker);
     }
 
+    fn has_active_qr(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        { self.qr_scan_gen.is_some() }
+        #[cfg(not(target_arch = "wasm32"))]
+        { false }
+    }
+
     fn needs_poll(&self) -> bool {
-        self.slot.is_loading() || !self.pending.is_empty() || self.pending_modal != PendingModal::None || self.phase == LoadPhase::Requested
+        self.slot.is_loading()
+            || self.slot.is_waiting_retry()
+            || self.phase == LoadPhase::Requested
+            || !self.pending_modal.is_none()
+            || self.has_active_qr()
+    }
+
+    pub(super) fn maybe_reset_requested(&mut self, direct_open: bool) -> bool {
+        if self.phase == LoadPhase::Requested
+            && self.pending.is_empty()
+            && self.pending_modal.is_none()
+            && !self.has_active_qr()
+            && !direct_open
+        {
+            self.phase = LoadPhase::Idle;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -315,14 +233,14 @@ fn has_direct_open_untracked(s: &App, which: SplitOverlay) -> bool {
     }
 }
 
-fn any_direct_open_untracked(s: &App) -> bool {
+pub(super) fn any_direct_open_untracked(s: &App) -> bool {
     s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_modal_open)
         || s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.open.is_some() || m.sign_in.is_some())
 }
 
 /// True when any Connect or MCP modal is currently showing a lazy-loading placeholder.
 pub(crate) fn has_pending_modal(s: &App) -> bool {
-    s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| st.pending_modal != PendingModal::None)
+    s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| !st.pending_modal.is_none())
 }
 
 /// True when a Connect-family modal (Connect/Welcome/UsageLimit/Unpaid) is loading.
@@ -330,48 +248,52 @@ pub(crate) fn is_loading_connect_modal(s: &App) -> bool {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| st.pending_modal.is_connect_family())
 }
 
-fn begin_pending_modal(s: &mut App, modal: PendingModal, return_focus: Option<String>) {
+fn begin_pending_modal(s: &mut App, which: SplitOverlay, ctx: ActionContext, from_settings: bool, return_focus: Option<String>) {
     let prev = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
-        let prev = st.pending_modal;
-        st.pending.retain(|a| !a.is_modal_open());
-        st.pending_modal = modal;
+        let prev = st.pending_modal.which();
+        st.pending.retain(|a| {
+            let ov = a.modal_overlay();
+            ov != Some(which) && (prev.is_none() || ov != prev)
+        });
+        st.pending_modal = PendingModal::Active { which, ctx, from_settings };
         prev
     };
     s.kernel.slots.touch(&CONNECT_SPLIT);
-    if prev != modal && let Some(prev_ov) = prev.overlay() {
+    if let Some(prev_ov) = prev && prev_ov != which {
         AppOverlays::on_overlay_closed(s, prev_ov.overlay_id());
     }
-    if let Some(ov) = modal.overlay() {
-        AppOverlays::on_overlay_opened(s, ov.overlay_id(), return_focus);
-    }
+    AppOverlays::on_overlay_opened(s, which.overlay_id(), return_focus);
 }
 
 fn clear_pending_modal_only(s: &mut App, which: SplitOverlay) -> bool {
+    let direct_open = any_direct_open_untracked(s);
     let (cleared, changed) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return false };
-        let had_pending = !st.pending.is_empty();
-        st.pending.retain(|a| !a.is_modal_open());
-        let cleared = st.pending_modal == which.pending() && st.pending_modal != PendingModal::None;
+        let before = st.pending.len();
+        st.pending.retain(|a| a.modal_overlay() != Some(which));
+        let removed_action = st.pending.len() != before;
+        let cleared = st.pending_modal.which() == Some(which);
         if cleared { st.pending_modal = PendingModal::None; }
-        let reset_phase = st.pending.is_empty() && st.pending_modal == PendingModal::None && st.phase == LoadPhase::Requested;
-        if reset_phase { st.phase = LoadPhase::Idle; }
-        (cleared, cleared || had_pending != !st.pending.is_empty() || reset_phase)
+        let reset_phase = st.maybe_reset_requested(direct_open);
+        (cleared, cleared || removed_action || reset_phase)
     };
     if changed { s.kernel.slots.touch(&CONNECT_SPLIT); }
     cleared
 }
 
-fn start_or_enqueue(s: &mut App, action: Option<PendingConnectAction>, mut tx: Option<&mut Tx>) {
+pub(super) fn start_or_enqueue(s: &mut App, action: Option<PendingConnectAction>, mut tx: Option<&mut Tx>) {
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
         if let Some(act) = action { st.pending.push_back(act); }
-        if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
-        match tx.as_deref_mut() {
+        let prev_phase = st.phase;
+        if st.phase != LoadPhase::Ready { st.phase = LoadPhase::Requested; }
+        let started = match tx.as_deref_mut() {
             Some(tx) if st.slot.is_idle() => st.slot.load(tx),
             Some(tx) if st.slot.is_failed() => st.slot.retry(tx),
             _ => false,
-        }
+        };
+        started || st.phase != prev_phase
     };
     if changed { s.kernel.slots.touch(&CONNECT_SPLIT); }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -387,64 +309,109 @@ fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
     }
 }
 
-/// Polls the `connect` split slot, starts deferred loads with a real `Tx`, and drains queued actions.
+enum PollOutcome {
+    Pending,
+    Ready { module: ConnectDialogsModule, prev_modal: Option<SplitOverlay>, actions: Vec<PendingConnectAction> },
+    Failed { stale: bool, nonmodal: Vec<PendingConnectAction>, #[cfg(target_arch = "wasm32")] qr_gen: Option<u64> },
+}
+
+/// Polls the `connect` split slot, cancels navigated-away modals, retries fresh requests, settles
+/// terminal failures for nonmodal actions, and drains queued actions once ready.
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let direct_open = any_direct_open_untracked(s);
     if !direct_open && !split_needs_poll(s) {
         return false;
     }
-    let (changed, became_ready, module, prev_modal, actions) = {
+    let invalidated_modal = s
+        .kernel
+        .slots
+        .try_untracked(&CONNECT_SPLIT)
+        .and_then(|st| match &st.pending_modal {
+            PendingModal::Active { which, ctx, from_settings } if !ctx.matches_dialog(s, *which, *from_settings) => {
+                Some(*which)
+            }
+            _ => None,
+        });
+    let (touched, outcome) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
         let mut changed = false;
-        let want = direct_open || st.pending_modal != PendingModal::None || st.phase == LoadPhase::Requested || !st.pending.is_empty();
-        if want && st.slot.is_idle() {
+        if let Some(which) = invalidated_modal {
+            if st.pending_modal.which() == Some(which) { st.pending_modal = PendingModal::None; }
+            st.pending.retain(|a| a.modal_overlay() != Some(which));
+            let _ = st.maybe_reset_requested(direct_open);
+            changed = true;
+        }
+        if st.phase == LoadPhase::Requested {
+            if st.slot.is_idle() {
+                changed |= st.slot.load(tx);
+            } else if st.slot.is_failed() {
+                changed |= st.slot.retry(tx);
+            }
+        } else if direct_open && st.slot.is_idle() {
+            st.phase = LoadPhase::Requested;
             changed |= st.slot.load(tx);
         }
         changed |= st.slot.poll(tx);
-        let module = st.slot.value().copied();
-        let became_ready = module.is_some() && st.phase != LoadPhase::Ready;
-        if became_ready { st.phase = LoadPhase::Ready; }
-        let (prev_modal, actions) = if module.is_some() {
-            (std::mem::take(&mut st.pending_modal), st.pending.drain(..).collect::<Vec<_>>())
-        } else {
-            (PendingModal::None, Vec::new())
-        };
-        (changed, became_ready, module, prev_modal, actions)
-    };
-    if changed || became_ready || prev_modal != PendingModal::None {
-        s.kernel.slots.touch(&CONNECT_SPLIT);
-    }
-    let Some(m) = module else { return changed; };
-    let _ = LOADED_MODULE.set(m);
-    let drained = !actions.is_empty();
-    for action in actions {
-        match action {
-            PendingConnectAction::OpenConnect { provider, from_settings, accounts, .. } => {
-                if accounts && let Some(id) = provider.as_deref() {
-                    (m.open_connect_accounts)(s, id, from_settings, tx);
-                } else {
-                    (m.open_connect)(s, provider.as_deref(), from_settings, tx);
+        let outcome = match st.slot.state() {
+            LazyState::Ready(m) => {
+                let module = *m;
+                if st.phase != LoadPhase::Ready { st.phase = LoadPhase::Ready; changed = true; }
+                #[cfg(target_arch = "wasm32")]
+                { st.qr_scan_gen = None; }
+                let prev_modal = std::mem::take(&mut st.pending_modal).which();
+                if prev_modal.is_some() { changed = true; }
+                let actions = st.pending.drain(..).collect();
+                PollOutcome::Ready { module, prev_modal, actions }
+            }
+            LazyState::Failed(err) => {
+                let stale = matches!(err, LazyError::Load(SplitError::Stale { .. }));
+                let next_phase = LoadPhase::Failed { stale };
+                if st.phase != next_phase { st.phase = next_phase; changed = true; }
+                let nonmodal = drain_nonmodal(&mut st.pending);
+                if !nonmodal.is_empty() { changed = true; }
+                #[cfg(target_arch = "wasm32")]
+                let qr_gen = st.qr_scan_gen.take();
+                #[cfg(target_arch = "wasm32")]
+                if let Some(scan_gen) = qr_gen {
+                    super::qr::record_failed(scan_gen, stale);
+                    changed = true;
                 }
+                PollOutcome::Failed { stale, nonmodal, #[cfg(target_arch = "wasm32")] qr_gen }
             }
-            PendingConnectAction::OpenUsageLimit { workspace } => {
-                let _ = (m.open_usage_limit)(s, workspace, tx);
+            LazyState::Idle | LazyState::Loading => PollOutcome::Pending,
+        };
+        (changed, outcome)
+    };
+    if let Some(which) = invalidated_modal {
+        AppOverlays::on_overlay_closed(s, which.overlay_id());
+    }
+    if touched { s.kernel.slots.touch(&CONNECT_SPLIT); }
+    match outcome {
+        PollOutcome::Pending => touched,
+        PollOutcome::Failed { stale, nonmodal, #[cfg(target_arch = "wasm32")] qr_gen } => {
+            let had_nonmodal = !nonmodal.is_empty();
+            if had_nonmodal { settle_failed_nonmodal(s, nonmodal, stale, tx); }
+            #[cfg(target_arch = "wasm32")]
+            let notified_qr = if let Some(scan_gen) = qr_gen {
+                crate::servers::connect_screen::on_qr_decoder_failed(s, scan_gen, stale, tx);
+                true
+            } else {
+                false
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let notified_qr = false;
+            touched || had_nonmodal || notified_qr
+        }
+        PollOutcome::Ready { module: m, prev_modal, actions } => {
+            let _ = LOADED_MODULE.set(m);
+            let drained = !actions.is_empty();
+            replay_actions(s, m, actions, tx);
+            if let Some(ov) = prev_modal && !has_direct_open_untracked(s, ov) {
+                AppOverlays::on_overlay_closed(s, ov.overlay_id());
             }
-            PendingConnectAction::OpenUnpaid => (m.open_unpaid)(s, tx),
-            PendingConnectAction::OpenMcp { .. } => (m.open_mcp_dialog)(s, tx),
-            PendingConnectAction::ActivateAccount { provider_name, account_id, account_label } => {
-                (m.activate_account)(s, &provider_name, &account_id, &account_label);
-            }
-            PendingConnectAction::ConnectJob { server, job } => spawn_connect_job_on(s, &server, job),
-            PendingConnectAction::ConnectReply { server, reply } => (m.apply_connect_reply_on)(s, &server, reply, tx),
-            PendingConnectAction::McpJob { server, job } => spawn_mcp_job_on(s, &server, job),
-            PendingConnectAction::McpReply { server, reply } => (m.apply_mcp_reply_on)(s, &server, reply, tx),
-            PendingConnectAction::CloseMcpForServer { server, permanent } => (m.close_mcp_for_server)(s, &server, permanent, tx),
+            touched || drained
         }
     }
-    if let Some(ov) = prev_modal.overlay() && !has_direct_open_untracked(s, ov) {
-        AppOverlays::on_overlay_closed(s, ov.overlay_id());
-    }
-    changed || became_ready || drained
 }
 
 pub(super) fn open_connect(s: &mut App, provider: Option<&str>, from_settings: bool, accounts: bool, tx: &mut Tx) {
@@ -460,14 +427,15 @@ pub(super) fn open_connect(s: &mut App, provider: Option<&str>, from_settings: b
     let return_focus = tx.focused().map(str::to_owned);
     ConnectHost::before_dialog_open(s);
     let server = ConnectHost::server_key(s);
-    begin_pending_modal(s, PendingModal::Connect, return_focus);
+    let ctx = ActionContext::capture(s, server);
+    begin_pending_modal(s, SplitOverlay::Connect, ctx.clone(), from_settings, return_focus);
     start_or_enqueue(
         s,
         Some(PendingConnectAction::OpenConnect {
+            ctx,
             provider: provider.map(str::to_owned),
             from_settings,
             accounts,
-            server,
         }),
         Some(tx),
     );
@@ -478,9 +446,12 @@ pub(super) fn activate_account(s: &mut App, provider_name: &str, account_id: &st
         (m.activate_account)(s, provider_name, account_id, account_label);
         return;
     }
+    let server = ConnectHost::server_key(s);
+    let ctx = ActionContext::capture(s, server);
     start_or_enqueue(
         s,
         Some(PendingConnectAction::ActivateAccount {
+            ctx,
             provider_name: provider_name.to_owned(),
             account_id: account_id.to_owned(),
             account_label: account_label.to_owned(),
@@ -497,8 +468,10 @@ pub(crate) fn open_unpaid(s: &mut App, tx: &mut Tx) {
     tx.instant();
     let return_focus = tx.focused().map(str::to_owned);
     ConnectHost::before_dialog_open(s);
-    begin_pending_modal(s, PendingModal::Unpaid, return_focus);
-    start_or_enqueue(s, Some(PendingConnectAction::OpenUnpaid), Some(tx));
+    let server = ConnectHost::server_key(s);
+    let ctx = ActionContext::capture(s, server);
+    begin_pending_modal(s, SplitOverlay::Unpaid, ctx.clone(), false, return_focus);
+    start_or_enqueue(s, Some(PendingConnectAction::OpenUnpaid { ctx }), Some(tx));
 }
 
 pub(super) fn open_usage_limit_deferred(s: &mut App, workspace: bool) -> bool {
@@ -512,8 +485,10 @@ pub(super) fn open_usage_limit_deferred(s: &mut App, workspace: bool) -> bool {
     if ConnectHost::chatgpt_usage_limit_seen_at(s).is_some_and(|seen| now.saturating_sub(seen) < usage_limit::WINDOW_MS) {
         return false;
     }
-    begin_pending_modal(s, PendingModal::UsageLimit, None);
-    start_or_enqueue(s, Some(PendingConnectAction::OpenUsageLimit { workspace }), None);
+    let server = ConnectHost::server_key(s);
+    let ctx = ActionContext::capture(s, server);
+    begin_pending_modal(s, SplitOverlay::UsageLimit, ctx.clone(), false, None);
+    start_or_enqueue(s, Some(PendingConnectAction::OpenUsageLimit { ctx, workspace }), None);
     true
 }
 
@@ -522,11 +497,9 @@ pub(crate) fn toggle_mcp_dialog(s: &mut App, tx: &mut Tx) {
         (m.toggle_mcp_dialog)(s, tx);
         return;
     }
-    if s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| st.pending_modal == PendingModal::Mcp) {
-        dismiss_overlay(s, tx, SplitOverlay::Mcp);
-        return;
-    }
-    if has_direct_open_untracked(s, SplitOverlay::Mcp) {
+    if s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| st.pending_modal.which() == Some(SplitOverlay::Mcp))
+        || has_direct_open_untracked(s, SplitOverlay::Mcp)
+    {
         dismiss_overlay(s, tx, SplitOverlay::Mcp);
         return;
     }
@@ -534,8 +507,9 @@ pub(crate) fn toggle_mcp_dialog(s: &mut App, tx: &mut Tx) {
     let return_focus = tx.focused().map(str::to_owned);
     McpHost::before_dialog_open(s);
     let server = McpHost::active_server(s);
-    begin_pending_modal(s, PendingModal::Mcp, return_focus);
-    start_or_enqueue(s, Some(PendingConnectAction::OpenMcp { server }), Some(tx));
+    let ctx = ActionContext::capture(s, server);
+    begin_pending_modal(s, SplitOverlay::Mcp, ctx.clone(), false, return_focus);
+    start_or_enqueue(s, Some(PendingConnectAction::OpenMcp { ctx }), Some(tx));
 }
 
 pub(super) fn on_catalogs_changed(s: &mut App, server: &ServerKey, tx: &mut Tx) {
@@ -586,38 +560,41 @@ pub(super) fn close_mcp_for_server(s: &mut App, server: &ServerKey, permanent: b
     }
 }
 
-pub(super) fn cancel_pending_for_server(s: &mut App, server: &ServerKey, permanent: bool, _tx: &mut Tx) {
-    let (close_connect, close_mcp) = {
+pub(super) fn cancel_pending_for_server(s: &mut App, server: &ServerKey, _permanent: bool, _tx: &mut Tx) {
+    let direct_open = any_direct_open_untracked(s);
+    let (closed_overlay, cancelled_accounts, touched) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return };
-        let mut close_connect = false;
-        let mut close_mcp = false;
-        st.pending.retain(|act| match act {
-            PendingConnectAction::OpenConnect { server: srv, .. }
-                if crate::servers::runtime::same_peer_key(srv, server) =>
-            {
-                close_connect = true;
-                false
+        let mut cancelled_accounts = Vec::new();
+        let mut removed = false;
+        let mut i = 0;
+        while i < st.pending.len() {
+            if crate::servers::runtime::same_peer_key(st.pending[i].server(), server) {
+                removed = true;
+                if let Some(PendingConnectAction::ActivateAccount { provider_name, account_label, .. }) = st.pending.remove(i) {
+                    cancelled_accounts.push((provider_name, account_label));
+                }
+            } else {
+                i += 1;
             }
-            PendingConnectAction::OpenMcp { server: srv }
-                if permanent && crate::servers::runtime::same_peer_key(srv, server) =>
-            {
-                close_mcp = true;
-                false
-            }
-            _ => true,
-        });
-        if close_connect && st.pending_modal == PendingModal::Connect { st.pending_modal = PendingModal::None; }
-        if close_mcp && st.pending_modal == PendingModal::Mcp { st.pending_modal = PendingModal::None; }
-        if st.pending.is_empty() && st.pending_modal == PendingModal::None && st.phase == LoadPhase::Requested {
-            st.phase = LoadPhase::Idle;
         }
-        (close_connect, close_mcp)
+        let closed_overlay = match &st.pending_modal {
+            PendingModal::Active { which, ctx, .. } if crate::servers::runtime::same_peer_key(&ctx.server, server) => {
+                let ov = *which;
+                st.pending_modal = PendingModal::None;
+                Some(ov)
+            }
+            _ => None,
+        };
+        let reset = st.maybe_reset_requested(direct_open);
+        (closed_overlay, cancelled_accounts, removed || closed_overlay.is_some() || reset)
     };
-    if close_connect || close_mcp {
-        s.kernel.slots.touch(&CONNECT_SPLIT);
+    if touched { s.kernel.slots.touch(&CONNECT_SPLIT); }
+    if let Some(ov) = closed_overlay {
+        AppOverlays::on_overlay_closed(s, ov.overlay_id());
     }
-    if close_connect { AppOverlays::on_overlay_closed(s, OVERLAY_ID); }
-    if close_mcp { AppOverlays::on_overlay_closed(s, MCP_OVERLAY_ID); }
+    for (provider_name, account_label) in cancelled_accounts {
+        notify_account_switch_cancelled(s, &provider_name, &account_label);
+    }
 }
 
 pub(crate) fn dismiss_overlay(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
@@ -652,9 +629,9 @@ pub(super) fn key_connect(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return (m.key_connect)(s, ev, tx);
     }
     if ev.key != Key::Escape { return false; }
-    let pending = s.kernel.slots.try_untracked(&CONNECT_SPLIT).map_or(PendingModal::None, |st| st.pending_modal);
+    let pending = s.kernel.slots.try_untracked(&CONNECT_SPLIT).and_then(|st| st.pending_modal.which());
     for which in [SplitOverlay::Unpaid, SplitOverlay::UsageLimit, SplitOverlay::Welcome, SplitOverlay::Connect] {
-        if pending == which.pending() || has_direct_open_untracked(s, which) {
+        if pending == Some(which) || has_direct_open_untracked(s, which) {
             dismiss_overlay(s, tx, which);
             return true;
         }
@@ -667,9 +644,9 @@ pub(crate) fn key_mcp(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return (m.key_mcp)(s, ev, tx);
     }
     if ev.key == Key::Escape {
+        let pending = s.kernel.slots.try_untracked(&CONNECT_SPLIT).and_then(|st| st.pending_modal.which());
         for which in [SplitOverlay::McpSignIn, SplitOverlay::Mcp] {
-            let is_pending = s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| st.pending_modal == which.pending() && which != SplitOverlay::McpSignIn);
-            if is_pending || has_direct_open_untracked(s, which) {
+            if pending == Some(which) || has_direct_open_untracked(s, which) {
                 dismiss_overlay(s, tx, which);
                 return true;
             }
@@ -682,24 +659,6 @@ pub(crate) fn key_mcp(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-/// Starts loading the `connect` chunk so the pure-Rust `rqrr` QR decoder fallback becomes ready
-/// when the browser lacks native `BarcodeDetector` support.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn request_qr_decoder(s: &mut App, tx: &mut Tx) {
-    if ready_module(s).is_some() || LOADED_MODULE.get().is_some() { return; }
-    start_or_enqueue(s, None, Some(tx));
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn qr_decoder_ready() -> bool {
-    LOADED_MODULE.get().is_some()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn decode_qr_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
-    (LOADED_MODULE.get()?.decode_qr_rgba)(width, height, rgba)
-}
-
 /// Renders a Connect or MCP overlay through [`LazyView`], showing a themed `oc-2` modal skeleton
 /// while the `connect` chunk downloads and a reload or retry prompt on failure.
 pub(crate) fn render_overlay(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay) -> Vec<El> {
@@ -707,7 +666,7 @@ pub(crate) fn render_overlay(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay
     if let Some(m) = split.slot.value().copied() {
         return (m.render_overlay)(s, p, cx, which);
     }
-    let is_pending = split.pending_modal == which.pending() && split.pending_modal != PendingModal::None;
+    let is_pending = split.pending_modal.which() == Some(which);
     if !is_pending && !has_direct_open(s, which) {
         return Vec::new();
     }
@@ -731,10 +690,10 @@ pub(crate) fn render_overlay(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay
 pub(super) fn retry_load(s: &mut App, tx: &mut Tx) {
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
-        if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
-        st.slot.retry(tx)
+        let prev = st.phase;
+        if st.phase != LoadPhase::Ready { st.phase = LoadPhase::Requested; }
+        st.slot.retry(tx) || st.phase != prev
     };
     if changed { s.kernel.slots.touch(&CONNECT_SPLIT); }
     if ready_module(s).is_some() { poll(s, tx); }
 }
-

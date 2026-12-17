@@ -4,13 +4,16 @@ pub use opencode_feature_connect::*;
 
 mod fallback;
 mod jobs;
+mod pending;
+#[cfg(target_arch = "wasm32")]
+mod qr;
 #[cfg(not(target_arch = "wasm32"))]
 mod scenes;
 pub(crate) mod split;
 
-pub(crate) use split::{CONNECT_SPLIT, has_pending_modal, is_loading_connect_modal, open_unpaid};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use split::{decode_qr_rgba, qr_decoder_ready, request_qr_decoder};
+pub(crate) use qr::{QrDecoderState, cancel_qr_scan, decode_qr_rgba, qr_decoder_state, request_qr_decoder};
+pub(crate) use split::{CONNECT_SPLIT, has_pending_modal, is_loading_connect_modal, open_unpaid};
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::Integration;

@@ -19,7 +19,7 @@ use opencode_kit::prompt::Prompt;
 use rune::lazy::{LazyError, LazyView};
 use rune::rewind::{Clip, Keyed, Scrub, Sent};
 use rune::split::{SplitError, SplitSlot, slot};
-use rune::{Color, El, KeyEvent, Tx, Waker, col, el, row, text};
+use rune::{Color, El, Key, KeyEvent, Tx, Waker, col, el, row, text};
 use rune_kit::ButtonVariant;
 use session_view::palette::Pal;
 
@@ -80,17 +80,19 @@ pub(crate) async fn load_devtools_module() -> DevtoolsModule {
 }
 
 fn scrub_lens(s: &mut App) -> &mut Scrub {
-    let g = &mut *s.diag.glitch;
-    if g.active_scrub_any_mut().is_some_and(|a| a.is::<Scrub>()) {
-        return g
-            .active_scrub_any_mut()
-            .and_then(|a| a.downcast_mut::<Scrub>())
-            .unwrap_or_else(|| unreachable!());
+    let (active, closed) = s.diag.glitch.scrub_parts_mut();
+    if let Some(scrub) = active.and_then(|a| a.downcast_mut::<Scrub>()) {
+        return scrub;
     }
-    g.closed_scrub_slot()
-        .get_or_insert_with(|| Box::<Scrub>::default())
-        .downcast_mut::<Scrub>()
-        .unwrap_or_else(|| unreachable!())
+    if !closed.as_deref().is_some_and(|a| a.is::<Scrub>()) {
+        debug_assert!(closed.is_none(), "closed_scrub stored unexpected type");
+        *closed = Some(Box::<Scrub>::default());
+    }
+    if let Some(scrub) = closed.as_deref_mut().and_then(|a| a.downcast_mut::<Scrub>()) {
+        return scrub;
+    }
+    debug_assert!(false, "closed_scrub downcast failed");
+    Box::leak(Box::<Scrub>::default())
 }
 
 fn key_scrub_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
@@ -120,6 +122,45 @@ fn wake_app(s: &App) {
 
 pub(super) fn is_failed(s: &App) -> bool {
     s.kernel.slots.try_untracked(&DEVTOOLS_SPLIT).is_some_and(|st| st.slot.is_failed())
+}
+
+fn is_stale(s: &App) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&DEVTOOLS_SPLIT)
+        .and_then(|st| st.slot.error())
+        .is_some_and(|err| matches!(err, LazyError::Load(SplitError::Stale { .. })))
+}
+
+pub(super) fn handle_failed_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
+    if ev.mods.ctrl || ev.mods.alt || ev.mods.cmd {
+        return;
+    }
+    let primary = if is_stale(s) { "rewind-split-reload" } else { "rewind-split-retry" };
+    if ev.key == Key::Tab {
+        let next = if tx.focused() == Some(primary) { "rewind-split-close" } else { primary };
+        tx.focus(next, true);
+        return;
+    }
+    let activate = ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ");
+    if !activate {
+        return;
+    }
+    match tx.focused() {
+        Some("rewind-split-reload") => {
+            tx.instant();
+            if !crate::connect::split::reload_browser_page() { retry_load(s, tx); }
+        }
+        Some("rewind-split-retry") => {
+            tx.instant();
+            retry_load(s, tx);
+        }
+        Some("rewind-split-close") => {
+            tx.instant();
+            super::close_scrubber_app(s);
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn on_cancelled(s: &mut App) {
@@ -267,7 +308,7 @@ fn failed_bar(p: &Pal, err: &LazyError<SplitError>) -> El {
 fn retry_load(s: &mut App, tx: &mut Tx) {
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&DEVTOOLS_SPLIT);
-        if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
+        if st.phase != LoadPhase::Ready { st.phase = LoadPhase::Requested; }
         st.slot.retry(tx)
     };
     if changed { s.kernel.slots.touch(&DEVTOOLS_SPLIT); }

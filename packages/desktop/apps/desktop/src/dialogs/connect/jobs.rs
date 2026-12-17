@@ -14,7 +14,8 @@ use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use super::split::{self, PendingConnectAction};
+use super::pending::{PendingConnectAction, capture_server_token};
+use super::split;
 use crate::App;
 use crate::jobs::Apply;
 
@@ -48,14 +49,16 @@ fn apply_connect_reply_split(s: &mut App, target: &ServerKey, reply: ConnectRepl
     if let Some(m) = split::ready_or_loaded(s) {
         (m.apply_connect_reply_on)(s, target, remaining, tx);
     } else {
-        split::enqueue_deferred(s, PendingConnectAction::ConnectReply { server: target.clone(), reply: remaining });
+        let server_token = capture_server_token(s, target);
+        split::enqueue_deferred(s, PendingConnectAction::ConnectReply { server: target.clone(), server_token, reply: remaining });
     }
 }
 
 pub(crate) fn spawn_connect_job_on(s: &mut App, server: &ServerKey, job: ConnectJob) {
     let Some(target) = s.checkout.resolve_server(server) else { return };
     if connect_job_needs_module(&job) && split::ready_or_loaded(s).is_none() {
-        split::enqueue_deferred(s, PendingConnectAction::ConnectJob { server: target, job });
+        let server_token = capture_server_token(s, &target);
+        split::enqueue_deferred(s, PendingConnectAction::ConnectJob { server: target, server_token, job });
         return;
     }
     match job {
@@ -118,13 +121,15 @@ fn apply_mcp_reply_split(s: &mut App, target: &ServerKey, reply: McpReply, tx: &
     if let Some(m) = split::ready_or_loaded(s) {
         (m.apply_mcp_reply_on)(s, target, remaining, tx);
     } else {
-        split::enqueue_deferred(s, PendingConnectAction::McpReply { server: target.clone(), reply: remaining });
+        let server_token = capture_server_token(s, target);
+        split::enqueue_deferred(s, PendingConnectAction::McpReply { server: target.clone(), server_token, reply: remaining });
     }
 }
 
 pub(crate) fn spawn_mcp_job_on(s: &mut App, server: &ServerKey, job: McpJob) {
     if mcp_job_needs_module(&job) && split::ready_or_loaded(s).is_none() {
-        split::enqueue_deferred(s, PendingConnectAction::McpJob { server: server.clone(), job });
+        let server_token = capture_server_token(s, server);
+        split::enqueue_deferred(s, PendingConnectAction::McpJob { server: server.clone(), server_token, job });
         return;
     }
     let target = server.clone();

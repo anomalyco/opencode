@@ -164,8 +164,12 @@ impl Glitch {
         }
     }
 
-    pub(super) fn closed_scrub_slot(&mut self) -> &mut Option<Box<dyn Any>> {
-        &mut self.closed_scrub
+    pub(super) fn scrub_parts_mut(&mut self) -> (Option<&mut dyn Any>, &mut Option<Box<dyn Any>>) {
+        let active = match &mut self.state {
+            State::Scrubbing { scrub, .. } => Some(scrub.as_mut()),
+            State::Detached | State::Recording { .. } | State::Freezing { .. } => None,
+        };
+        (active, &mut self.closed_scrub)
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -238,7 +242,10 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 close_scrubber_app(s);
                 return true;
             }
-            return !split::is_failed(s);
+            if split::is_failed(s) {
+                split::handle_failed_key(s, ev, tx);
+            }
+            return true;
         }
         split::key_scrub(s, ev, tx);
         return true;

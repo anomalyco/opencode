@@ -41,7 +41,7 @@ pub(super) enum CameraState {
 pub(super) enum ScanError {
     Camera,
     Invalid,
-    Decode,
+    Decode { stale: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,10 +150,10 @@ export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onRea
     stopCameraScanner();
     onCameraError();
   };
-  const failDecode = () => {
+  const failDecode = (stale = false) => {
     if (session.stopped) return;
     stopCameraScanner();
-    onDecodeError();
+    onDecodeError(!!stale);
   };
 
   (async () => {
@@ -266,11 +266,15 @@ export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onRea
             const img = ctx.getImageData(0, 0, w, h);
             const raw = decodeSoftware(w, h, new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength));
             if (session.stopped) return;
+            if (typeof raw === 'boolean') {
+              failDecode(raw);
+              return;
+            }
             reportRaw(raw);
           }
         }
       } catch {
-        failDecode();
+        failDecode(false);
       } finally {
         busy = false;
       }
@@ -344,11 +348,12 @@ export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onRea
 
     pub fn start_scanner(
         view: &rune::NativeView,
+        scan_gen: u64,
         on_need_software: impl FnMut() + 'static,
         on_ready: impl FnMut() + 'static,
         on_detected: impl FnMut(String) + 'static,
         on_camera_error: impl FnMut() + 'static,
-        on_decode_error: impl FnMut() + 'static,
+        on_decode_error: impl FnMut(bool) + 'static,
     ) {
         let host = view
             .html_element()
@@ -357,20 +362,23 @@ export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onRea
         let need_sw = Closure::<dyn FnMut()>::new(on_need_software);
         let decode_sw = Closure::<dyn FnMut(u32, u32, js_sys::Uint8Array) -> JsValue>::new(
             move |w: u32, h: u32, bytes: js_sys::Uint8Array| {
-                if !crate::connect::qr_decoder_ready() {
-                    return JsValue::NULL;
-                }
-                let buf = bytes.to_vec();
-                match crate::connect::decode_qr_rgba(w, h, &buf) {
-                    Some(text) => JsValue::from_str(&text),
-                    None => JsValue::NULL,
+                match crate::connect::qr_decoder_state(scan_gen) {
+                    crate::connect::QrDecoderState::Loading => JsValue::NULL,
+                    crate::connect::QrDecoderState::Ready => {
+                        let buf = bytes.to_vec();
+                        match crate::connect::decode_qr_rgba(w, h, &buf) {
+                            Some(text) => JsValue::from_str(&text),
+                            None => JsValue::NULL,
+                        }
+                    }
+                    crate::connect::QrDecoderState::Failed { stale } => JsValue::from_bool(stale),
                 }
             },
         );
         let ready = Closure::<dyn FnMut()>::new(on_ready);
         let detected = Closure::<dyn FnMut(String)>::new(on_detected);
         let cam_err = Closure::<dyn FnMut()>::new(on_camera_error);
-        let dec_err = Closure::<dyn FnMut()>::new(on_decode_error);
+        let dec_err = Closure::<dyn FnMut(bool)>::new(on_decode_error);
         start_camera_scanner_js(
             &host,
             need_sw.as_ref().unchecked_ref(),
@@ -405,11 +413,12 @@ mod native {
 
     pub fn start_scanner(
         _view: &rune::NativeView,
+        _scan_gen: u64,
         _on_need_software: impl FnMut() + 'static,
         _on_ready: impl FnMut() + 'static,
         _on_detected: impl FnMut(String) + 'static,
         _on_camera_error: impl FnMut() + 'static,
-        _on_decode_error: impl FnMut() + 'static,
+        _on_decode_error: impl FnMut(bool) + 'static,
     ) {}
 
     pub fn stop_scanner() {}
