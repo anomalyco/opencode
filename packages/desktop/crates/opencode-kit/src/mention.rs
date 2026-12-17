@@ -128,8 +128,7 @@ pub fn user_mentions(id: &str) -> Arc<[UserMention]> {
     store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
 }
 
-/// Records the mentions on user message `id`, as a local echo of a sent prompt has them.
-pub fn set_user_mentions(id: &str, mut mentions: Vec<UserMention>) {
+fn normalize_user_mentions(mut mentions: Vec<UserMention>) -> Vec<UserMention> {
     if !mentions.is_sorted_by_key(|m| m.range.start) {
         let mut indexed: Vec<(usize, UserMention)> = mentions.into_iter().enumerate().collect();
         indexed.sort_unstable_by_key(|(seq, m)| (m.range.start, *seq));
@@ -143,12 +142,27 @@ pub fn set_user_mentions(id: &str, mut mentions: Vec<UserMention>) {
         }
         keep
     });
+    mentions
+}
+
+/// Records the mentions on user message `id`, as a local echo of a sent prompt has them.
+pub fn set_user_mentions(id: &str, mentions: Vec<UserMention>) {
+    let mentions = normalize_user_mentions(mentions);
     let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
     if mentions.is_empty() {
         store.remove(id);
     } else {
         store.insert(id.to_owned(), mentions.into());
     }
+}
+
+/// Seeds mentions for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_mentions(id: &str, mentions: Vec<UserMention>) {
+    let mentions = normalize_user_mentions(mentions);
+    if mentions.is_empty() { return; }
+    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), mentions.into());
 }
 
 /// A UTF-16 offset into `text` as a byte offset, if it falls on a char boundary.
@@ -255,6 +269,15 @@ pub fn set_user_path_attachments(id: &str, items: Vec<PathAttachment>) {
     } else {
         store.insert(id.to_owned(), items.into());
     }
+}
+
+/// Seeds path-referenced attachments for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_path_attachments(id: &str, items: Vec<PathAttachment>) {
+    if items.is_empty() { return; }
+    let mut store = path_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), items.into());
+    crate::model::extras_changed();
 }
 
 /// Records `m`'s mentions, creation time and path attachments for message `id` when present; a
