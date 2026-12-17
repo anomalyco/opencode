@@ -91,6 +91,7 @@ test("exposes every standard HTTP API group", () => {
     "asset",
     "assetTicket",
     "assetContent",
+    "assetThumb",
     "instructions",
     "log",
   ])

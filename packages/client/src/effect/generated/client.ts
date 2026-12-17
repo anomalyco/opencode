@@ -111,6 +111,8 @@ import type {
   ExperimentalSessionAssetTicketOutput,
   ExperimentalSessionAssetContentInput,
   ExperimentalSessionAssetContentOutput,
+  ExperimentalSessionAssetThumbInput,
+  ExperimentalSessionAssetThumbOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -995,6 +997,15 @@ const EndpointExperimentalSessionAssetContent =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalSessionAssetThumb =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionAssetThumbInput) =>
+    preserveEffect<ExperimentalSessionAssetThumbOutput>()(
+      raw["session.assetThumb"]({
+        params: { sessionID: input["sessionID"], assetID: input["assetID"] },
+        query: { w: input["w"], fit: input["fit"], ticket: input["ticket"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -1045,6 +1056,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   asset: EndpointExperimentalSessionAsset(raw),
   assetTicket: EndpointExperimentalSessionAssetTicket(raw),
   assetContent: EndpointExperimentalSessionAssetContent(raw),
+  assetThumb: EndpointExperimentalSessionAssetThumb(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),
