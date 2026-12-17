@@ -39,9 +39,9 @@ const it = testEffect(PluginTestLayer)
 
 const addPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
-  const host = yield* PluginHost.make(plugin, "test")
-  yield* OpenAIPlugin.effect(host)
-  yield* OpenAIPersistentRemindersPlugin.effect(host)
+  const host = yield* PluginHost.makeFactory(plugin)
+  yield* OpenAIPlugin.effect(host(OpenAIPlugin.id))
+  yield* OpenAIPersistentRemindersPlugin.effect(host(OpenAIPersistentRemindersPlugin.id))
 })
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.

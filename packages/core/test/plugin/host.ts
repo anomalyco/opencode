@@ -5,6 +5,7 @@ import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
+import type { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -221,6 +222,19 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       },
     },
   }
+}
+
+/** Give each plugin its own session hook registrations, as PluginHost.makeFactory does. */
+export function sessionHost(hooks: PluginHooks.Interface, overrides: Overrides) {
+  return (plugin: { readonly id: string }) =>
+    host({
+      ...overrides,
+      session: {
+        ...overrides.session,
+        hook: (name, callback, options) =>
+          hooks.register("session", name, callback, { ...options, pluginID: plugin.id }),
+      },
+    })
 }
 
 export function agentHost(agent: Agent.Interface): Plugin.Context["agent"] {

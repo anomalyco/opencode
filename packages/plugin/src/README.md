@@ -112,8 +112,10 @@ await ctx.aisdk.hook("language", (event) => {
 
 Use `context` for edits shared by primary steps, compaction (including background summaries), and generation with
 Session history. For each provider, a plugin's matching `compaction` or `generate` hooks replace **all** its `context`
-hooks for that request kind. Other plugins still get their own hooks. To opt out for one kind, register a no-op for it.
-Titles and standalone generation (`history: false`) run only their dedicated hooks.
+hooks for that request kind. The replacements run together in registration order at the position of that plugin's
+first matching `context` hook, even if registered later. Without a matching `context` hook, each runs at its own
+registration position. To opt out for one kind, register a no-op for it. Titles and standalone generation
+(`history: false`) run only their dedicated hooks.
 
 Keep system text, tool definitions, and shared messages byte-for-byte identical and in the same order across these
 requests so the provider can reuse its prompt cache. If you need a dedicated hook, repeat any shared edits there.

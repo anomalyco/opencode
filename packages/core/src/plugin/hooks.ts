@@ -39,7 +39,8 @@ type Callback<Event, Error> = (event: Event) => Effect.Effect<void, Error>
 type Options = ModelHookOptions & { readonly pluginID?: string }
 type Entry = {
   readonly callback: Function
-  readonly options?: Options
+  readonly owner: string | symbol
+  readonly providerID?: string
   readonly order: number
 }
 
@@ -84,7 +85,13 @@ const layer = Layer.effect(
         const scope = yield* Scope.Scope
         const id = key(domain, name)
         let active = true
-        const entry = { callback, options, order: order++ }
+        // Only registrations with an explicit owner can replace one another.
+        const entry = {
+          callback,
+          owner: options?.pluginID ?? Symbol(),
+          providerID: options?.providerID,
+          order: order++,
+        }
         callbacks.set(id, [...(callbacks.get(id) ?? []), entry])
         const dispose = Effect.sync(() => {
           if (!active) return
@@ -99,19 +106,30 @@ const layer = Layer.effect(
     )
 
     // Per plugin and provider, choose one hook family: explicit > inherited context > none.
-    // Only compaction and generation with history inherit. Keep every registration in the
-    // winning family, in registration order; the registry's Map order has no significance.
+    // Only compaction and generation with history inherit.
     const select = (domain: keyof Domains, name: PropertyKey, providerID?: string, history?: boolean) => {
-      const applies = (entry: Entry) =>
-        entry.options?.providerID === undefined || entry.options.providerID === providerID
+      const applies = (entry: Entry) => entry.providerID === undefined || entry.providerID === providerID
       const entries = callbacks.get(key(domain, name))?.filter(applies) ?? []
       if (domain !== "session" || !(name === "compaction" || (name === "generate" && history !== false))) return entries
 
-      const owners = new Set(entries.map((entry) => entry.options?.pluginID))
-      const shared = (callbacks.get("session.context") ?? []).filter(
-        (entry) => applies(entry) && !owners.has(entry.options?.pluginID),
-      )
-      return shared.length ? [...entries, ...shared].sort((a, b) => a.order - b.order) : entries
+      const context = callbacks.get("session.context")?.filter(applies) ?? []
+      if (!entries.length) return context
+      if (!context.length) return entries
+
+      // An override occupies its plugin's first matching context position, even when registered
+      // later. Callbacks within that override keep their own order. Auxiliary-only hooks stay put.
+      const owners = new Set(entries.map((entry) => entry.owner))
+      const slots = new Map<Entry["owner"], number>()
+      const selected = [...entries]
+      for (const entry of context) {
+        if (!owners.has(entry.owner)) {
+          selected.push(entry)
+          continue
+        }
+        if (!slots.has(entry.owner)) slots.set(entry.owner, entry.order)
+      }
+      const position = (entry: Entry) => slots.get(entry.owner) ?? entry.order
+      return selected.sort((a, b) => position(a) - position(b) || a.order - b.order)
     }
 
     const trigger: Interface["trigger"] = Effect.fnUntraced(function* (domain, name, event) {

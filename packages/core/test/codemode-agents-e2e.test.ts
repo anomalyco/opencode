@@ -62,7 +62,10 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
         const registry = yield* CodeModeAgents.Service
         yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
-          session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
+          session: {
+            hook: (name, callback, options) =>
+              hooks.register("session", name, callback, { ...options, pluginID: CodeModeAgentsPlugin.Plugin.id }),
+          },
         })
         // Kept for tests that drive the registered implementation directly.
         yield* Ref.set(captured, yield* registry.current)

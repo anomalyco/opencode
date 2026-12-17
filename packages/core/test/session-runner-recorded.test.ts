@@ -45,7 +45,7 @@ import { testEffect } from "./lib/effect"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { promptLocationNode } from "./fixture/prompt-location"
 import { permissionLayer } from "./lib/permission"
-import { agentHost, modelHost, host, noProviders } from "./plugin/host"
+import { agentHost, modelHost, noProviders, sessionHost } from "./plugin/host"
 import { languageModel } from "../../ai/test/lib/model"
 
 const cassetteName = "session-runner/openai-chat-streams-text"
@@ -198,14 +198,13 @@ describe("SessionRunnerLLM recorded", () => {
           agent.permissions.push({ action: "execute", resource: "*", effect: "deny" })
         }),
       )
-      const pluginHost = host({
+      const pluginHost = sessionHost(hooks, {
         agent: agentHost(agents),
         model: modelHost(models),
         provider: noProviders,
-        session: { hook: (name, callback) => hooks.register("session", name, callback) },
       })
-      yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
-      yield* IdentityPlugin.Plugin.effect(pluginHost)
+      yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost(plugin)), { discard: true })
+      yield* IdentityPlugin.Plugin.effect(pluginHost(IdentityPlugin.Plugin))
       const { db } = yield* Database.Service
       yield* db
         .insert(ProjectTable)

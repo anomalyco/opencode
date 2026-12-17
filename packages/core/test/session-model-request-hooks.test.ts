@@ -5,7 +5,7 @@ import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
-import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
+import type { SessionContext, SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
@@ -80,13 +80,20 @@ describe("Session request prefixes", () => {
     },
   ] as const
 
+  const seed = 48744
   const trials = FastCheck.sample(
     FastCheck.record({
       order: FastCheck.shuffledSubarray([...matrix], { minLength: matrix.length }),
-      text: FastCheck.string({ minLength: 1, maxLength: 24 }),
-      position: FastCheck.integer({ min: 0, max: 1 }),
+      edits: FastCheck.array(
+        FastCheck.record({
+          names: FastCheck.shuffledSubarray(["context", "compaction", "generate"] as const, { minLength: 3 }),
+          text: FastCheck.string({ minLength: 1, maxLength: 24 }),
+          position: FastCheck.integer({ min: 0, max: 2 }),
+        }),
+        { minLength: matrix.length, maxLength: matrix.length },
+      ),
     }),
-    { seed: 48744, numRuns: 12 },
+    { seed, numRuns: 12 },
   )
 
   const prefix = Effect.fnUntraced(function* (
@@ -127,7 +134,12 @@ describe("Session request prefixes", () => {
     // Chat Completions puts system text in messages. Only generation already has a task appended.
     const wire = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))(body.messages)
     if (kind === "generate") expect(wire.at(-1)).toEqual({ role: "user", content: review })
-    return JSON.stringify([body.tools, kind === "generate" ? wire.slice(0, -1) : wire])
+    return JSON.stringify({
+      ...body,
+      max_tokens: undefined,
+      max_completion_tokens: undefined,
+      messages: kind === "generate" ? wire.slice(0, -1) : wire,
+    })
   })
 
   for (const active of [false, true]) {
@@ -137,21 +149,25 @@ describe("Session request prefixes", () => {
         const host = yield* PluginHost.makeFactory(plugins)
         const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
 
-        const check = Effect.fnUntraced(function* (trial: (typeof trials)[number]) {
+        const check = Effect.fnUntraced(function* (index: number) {
+          const trial = trials[index]!
+          const label = `seed ${seed}, trial ${index}`
           const calls: string[] = []
-          for (const row of trial.order) {
+          for (const [i, row] of trial.order.entries()) {
+            const edit = trial.edits[i]!
             const id = row.hooks.join("+")
             const plugin = host(id)
-            for (const name of row.hooks) {
+            for (const name of edit.names) {
+              if (!row.hooks.some((hook) => hook === name)) continue
               yield* plugin.session.hook(name, (event) =>
                 Effect.sync(() => {
                   calls.push(`${id}:${name}`)
                   // Auxiliary-only hooks have no primary edit to share.
                   if (!row.primary) return
-                  const tag = `${id}:${trial.text}`
+                  const tag = `${id}:${edit.text}`
                   event.system.push(SystemPart.make(`system:${tag}`))
                   event.tools.lookup!.description += ` tool:${tag}`
-                  event.messages.splice(trial.position, 0, Message.user(`message:${tag}`))
+                  event.messages.splice(edit.position, 0, Message.user(`message:${tag}`))
                 }),
               )
             }
@@ -160,15 +176,15 @@ describe("Session request prefixes", () => {
           for (const kind of ["primary", "compaction", "generate"] as const) {
             calls.length = 0
             prefixes.push(yield* prefix(requests, kind, active))
-            expect(calls).toEqual(
+            expect(calls, `${label}, ${kind}`).toEqual(
               trial.order.flatMap((row) => (row[kind] ? [`${row.hooks.join("+")}:${row[kind]}`] : [])),
             )
           }
           const primary = prefixes[0]!
           expect(primary.match(/Keep working toward it\./g) ?? []).toHaveLength(active ? 1 : 0)
           for (const part of ["system", "tool", "message"]) expect(primary).toContain(`${part}:context:`)
-          expect(prefixes[1]).toBe(primary)
-          expect(prefixes[2]).toBe(primary)
+          expect(prefixes[1], `${label}, compaction`).toBe(primary)
+          expect(prefixes[2], `${label}, generate`).toBe(primary)
           return primary
         })
 
@@ -177,8 +193,10 @@ describe("Session request prefixes", () => {
           const other = host("other")
           for (const name of names)
             yield* other.session.hook(name, () => Effect.die("wrong provider"), { providerID: "other" })
-          return yield* Effect.forEach(trials, (trial) => Effect.scoped(check(trial)))
+          return yield* check(0)
         })
+        // Repeat one trial under all key orders, keeping the plugin order and edits fixed.
+        for (let index = 1; index < trials.length; index++) yield* Effect.scoped(check(index))
         const expected = yield* Effect.scoped(run(["context", "compaction", "generate"]))
         for (const order of [
           ["context", "generate", "compaction"],
@@ -187,30 +205,54 @@ describe("Session request prefixes", () => {
           ["generate", "context", "compaction"],
           ["generate", "compaction", "context"],
         ] as const)
-          expect(yield* Effect.scoped(run(order))).toEqual(expected)
+          expect(yield* Effect.scoped(run(order)), order.join(",")).toBe(expected)
       }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
     )
   }
 
-  it.effect("preserves multiple callbacks in the selected family in registration order", () =>
+  it.effect("late overrides keep the first matching context position through disposal and re-registration", () =>
     Effect.gen(function* () {
       const plugins = yield* Plugin.Service
       const host = yield* PluginHost.makeFactory(plugins)
-      const shared = host("shared")
-      const specialized = host("specialized")
-      const calls: string[] = []
-      const log = (name: string) => () => Effect.sync(() => calls.push(name))
-      yield* shared.session.hook("context", log("before"))
-      yield* specialized.session.hook("context", log("first"))
-      yield* specialized.session.hook("context", log("second"))
-      yield* specialized.session.hook("compaction", log("override"))
-      yield* shared.session.hook("context", log("after"))
+      const a = host("a")
+      const b = host("b")
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      yield* prefix(requests, "primary")
-      expect(calls).toEqual(["before", "first", "second", "after"])
-      calls.length = 0
-      yield* prefix(requests, "compaction")
-      expect(calls).toEqual(["before", "override", "after"])
+      const append = (tag: string) => (event: SessionContext) =>
+        Effect.sync(() => {
+          event.tools.lookup!.description += tag
+        })
+      // The non-matching hook must not move A's overrides ahead of B's first edit.
+      yield* a.session.hook("context", append("wrong"), { providerID: "other" })
+      yield* b.session.hook("context", append("before"))
+      yield* a.session.hook("context", append("A"), { providerID: "test" })
+      yield* a.session.hook("context", append("B"), { providerID: "test" })
+      yield* b.session.hook("context", append("after"))
+      const primary = yield* prefix(requests, "primary")
+      expect(primary).toContain("LookupbeforeABafter")
+      for (const kind of ["compaction", "generate"] as const) {
+        const first = yield* a.session.hook(kind, append("A"))
+        const second = yield* a.session.hook(kind, append("B"))
+        expect(yield* prefix(requests, kind)).toBe(primary)
+        yield* first.dispose
+        expect(yield* prefix(requests, kind)).toContain("LookupbeforeBafter")
+        yield* second.dispose
+        expect(yield* prefix(requests, kind)).toBe(primary)
+        const again = yield* a.session.hook(kind, append("AB"))
+        expect(yield* prefix(requests, kind)).toBe(primary)
+        yield* again.dispose
+      }
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("unowned registrations cannot suppress one another", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => event.system.push(SystemPart.make("Shared"))),
+      )
+      yield* hooks.register("session", "compaction", () => Effect.void)
+      expect(yield* prefix(requests, "compaction")).toContain("Shared")
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
@@ -469,9 +511,9 @@ describe("SessionModelRequest HTTP hooks", () => {
           seen.push(reasoning?.type === "reasoning" ? reasoning.providerMetadata : undefined)
           event.messages = editReasoning(event.messages, (part) => ({ ...part, providerMetadata: signed("edited") }))
         })
-      yield* hooks.register("session", "context", hook)
-      yield* hooks.register("session", "compaction", hook)
-      yield* hooks.register("session", "generate", hook)
+      yield* hooks.register("session", "context", hook, { pluginID: "metadata" })
+      yield* hooks.register("session", "compaction", hook, { pluginID: "metadata" })
+      yield* hooks.register("session", "generate", hook, { pluginID: "metadata" })
       yield* hooks.register("session", "title", hook)
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
 

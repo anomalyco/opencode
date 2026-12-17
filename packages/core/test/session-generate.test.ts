@@ -425,7 +425,7 @@ it.effect(
 )
 
 it.effect(
-  "runs generate hooks instead of context hooks",
+  "a generate hook replaces its own plugin's context hook",
   () =>
     Effect.gen(function* () {
       requests.length = 0
@@ -434,17 +434,21 @@ it.effect(
       yield* InstructionState.prepare(db, bus, instructions, sessionID)
       const hooks = yield* PluginHooks.Service
       let contexts = 0
-      yield* hooks.register("session", "context", () => Effect.sync(() => contexts++))
-      yield* hooks.register("session", "generate", (event) =>
-        Effect.sync(() => {
-          expect(event.sessionID).toBe(sessionID)
-          expect(event.agent).toBe(Agent.ID.make("build"))
-          expect(Object.keys(event.tools)).toEqual(["lookup"])
-          event.system.push(SystemPart.make("Answer briefly."))
-          event.messages = [Message.user("[redacted]")]
-          event.options.maxTokens = 32
-          event.options.reasoningEffort = "low"
-        }),
+      yield* hooks.register("session", "context", () => Effect.sync(() => contexts++), { pluginID: "summary" })
+      yield* hooks.register(
+        "session",
+        "generate",
+        (event) =>
+          Effect.sync(() => {
+            expect(event.sessionID).toBe(sessionID)
+            expect(event.agent).toBe(Agent.ID.make("build"))
+            expect(Object.keys(event.tools)).toEqual(["lookup"])
+            event.system.push(SystemPart.make("Answer briefly."))
+            event.messages = [Message.user("[redacted]")]
+            event.options.maxTokens = 32
+            event.options.reasoningEffort = "low"
+          }),
+        { pluginID: "summary" },
       )
 
       yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(

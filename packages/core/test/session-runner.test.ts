@@ -106,7 +106,7 @@ import { httpFailure } from "./fixture/provider-failure"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
-import { agentHost, modelHost, host, noProviders } from "./plugin/host"
+import { agentHost, modelHost, host, noProviders, sessionHost } from "./plugin/host"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
@@ -612,16 +612,15 @@ const setup = Effect.gen(function* () {
   const agents = yield* Agent.Service
   const models = yield* Model.Service
   const hooks = yield* PluginHooks.Service
-  const pluginHost = host({
+  const pluginHost = sessionHost(hooks, {
     agent: agentHost(agents),
     model: modelHost(models),
     provider: noProviders,
-    session: { hook: (name, callback) => hooks.register("session", name, callback) },
   })
-  yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), {
+  yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost(plugin)), {
     discard: true,
   })
-  yield* IdentityPlugin.Plugin.effect(pluginHost)
+  yield* IdentityPlugin.Plugin.effect(pluginHost(IdentityPlugin.Plugin))
   yield* agents.transform((editor) => {
     editor.update(Agent.ID.make("build"), (agent) => {
       agent.mode = "primary"

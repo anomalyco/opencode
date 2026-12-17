@@ -64,7 +64,7 @@ import { TestDatabase } from "../../lib/database"
 import { refuseNetwork } from "../../lib/effect"
 import { permissionLayer } from "../../lib/permission"
 import { promptLocationNode } from "../../fixture/prompt-location"
-import { agentHost, modelHost, host, noProviders } from "../../plugin/host"
+import { agentHost, modelHost, noProviders, sessionHost } from "../../plugin/host"
 import { languageModel } from "../../../../ai/test/lib/model"
 
 /** A Code Mode tool a plugin registers, at the top level or under a namespace. */
@@ -549,12 +549,11 @@ export class App {
         const hooks = yield* PluginHooks.Service
         const sessions = yield* Session.Service
         const instructionEntries = yield* InstructionEntry.Service
-        const pluginHost = host({
+        const pluginHost = sessionHost(hooks, {
           agent: agentHost(agentService),
           model: modelHost(models),
           provider: noProviders,
           session: {
-            hook: (name, callback) => hooks.register("session", name, callback),
             get: (input) => sessions.get(input.sessionID),
             instructions: {
               entry: {
@@ -572,11 +571,15 @@ export class App {
           },
         })
         const builtin = Effect.gen(function* () {
-          yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
-          yield* IdentityPlugin.Plugin.effect(pluginHost)
-          yield* OpenAIPersistentRemindersPlugin.effect(pluginHost)
+          yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost(plugin)), {
+            discard: true,
+          })
+          yield* IdentityPlugin.Plugin.effect(pluginHost(IdentityPlugin.Plugin))
+          yield* OpenAIPersistentRemindersPlugin.effect(pluginHost(OpenAIPersistentRemindersPlugin))
         })
-        const plan = PlanPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Global.Service, fixedGlobal))
+        const plan = PlanPlugin.Plugin.effect(pluginHost(PlanPlugin.Plugin)).pipe(
+          Effect.provideService(Global.Service, fixedGlobal),
+        )
         if (world.planFirst) {
           yield* plan
           yield* builtin

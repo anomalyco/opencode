@@ -1000,14 +1000,18 @@ it.effect("compaction hooks can supply the summary instead of the model", () =>
       },
     ]
     let contexts = 0
-    yield* hooks.register("session", "context", () => Effect.sync(() => contexts++))
-    yield* hooks.register("session", "compaction", (event) =>
-      Effect.sync(() => {
-        expect(event.sessionID).toBe(sessionID)
-        expect(event.agent).toBe(Agent.defaultID)
-        expect(JSON.stringify(event.messages)).toContain("Hooked compaction should see this conversation.")
-        event.result = { summary: "## Objective\n- hooked summary" }
-      }),
+    yield* hooks.register("session", "context", () => Effect.sync(() => contexts++), { pluginID: "summary" })
+    yield* hooks.register(
+      "session",
+      "compaction",
+      (event) =>
+        Effect.sync(() => {
+          expect(event.sessionID).toBe(sessionID)
+          expect(event.agent).toBe(Agent.defaultID)
+          expect(JSON.stringify(event.messages)).toContain("Hooked compaction should see this conversation.")
+          event.result = { summary: "## Objective\n- hooked summary" }
+        }),
+      { pluginID: "summary" },
     )
 
     expect(yield* compactManually(session, messages, SessionMessage.ID.make("msg_hooked_compaction"))).toEqual({
@@ -1313,8 +1317,8 @@ it.effect("summary cache prefix survives hooks that shape every request alike", 
       Effect.sync(() => {
         if (event.tools.read) event.tools.read.description = "Read files from the project"
       })
-    yield* hooks.register("session", "context", describe)
-    yield* hooks.register("session", "compaction", describe)
+    yield* hooks.register("session", "context", describe, { pluginID: "describe" })
+    yield* hooks.register("session", "compaction", describe, { pluginID: "describe" })
     expect(yield* fixture.run()).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
     expect(requests[0].tools.map((tool) => tool.description)).toEqual(["Read files from the project"])
