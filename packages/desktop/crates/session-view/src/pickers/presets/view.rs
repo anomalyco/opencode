@@ -9,7 +9,7 @@ use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col
 
 use super::actions::set_view;
 use super::state::{
-    Entry, PresetView, SpeedEvent, SpeedMenu, active_row, current_model, current_preset, effective_view, entries,
+    PresetView, SpeedEvent, SpeedMenu, active_row, current_model, current_preset, effective_view, entries,
 };
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, offer_label, speed_name};
 use crate::palette::{Elevate as _, Pal};
@@ -17,17 +17,20 @@ use crate::pickers::{Kind, PickerHost, menu};
 use crate::popover as pop;
 use crate::style::UI;
 
-const MENU_W: f32 = 440.0;
-const LIST_MAX_H: f32 = 344.0;
+const MENU_W: f32 = 415.0;
+const LIST_MAX_H: f32 = 358.0;
 
 const BUTTON: TextStyle = UI.lh(20.0);
-pub(super) const HEADING: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.01).features("\"tnum\"");
-const COUNT: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0).features("\"tnum\"");
+pub(super) const HEADING: TextStyle = TextStyle::new(11.5, 510.0).lh(14.0).tracking(0.01).features("\"tnum\"");
 pub(super) const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 pub(super) const SMALL_MED: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 const PROMO: TextStyle = TextStyle::new(11.0, 560.0).lh(14.0);
 const PROMO_FREE: TextStyle = TextStyle::new(11.0, 600.0).lh(14.0);
 pub(super) const ROW_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
+
+fn effort_ink(p: &Pal) -> Color {
+    if p.dark && !p.forced && !p.readable { p.muted.mix(p.faint, 0.25) } else { p.muted }
+}
 
 pub(super) fn mod_label() -> &'static str {
     if KeyPlatform::current() == KeyPlatform::Mac { "⌘" } else { "Ctrl" }
@@ -58,9 +61,9 @@ fn maker_icon(p: &Pal, pk: &crate::pickers::Pickers, model: &Model) -> El {
         .and_then(|maker| opencode_ui::provider_mark::icon_for(maker, None, None))
         .unwrap_or_else(|| opencode_ui::provider_mark::mark(&model.key));
     el().key("preset-icon")
-        .size(16.0, 16.0)
+        .size(14.0, 14.0)
         .center()
-        .child(icon(glyph, 16.0).color(p.icon_muted))
+        .child(icon(glyph, 14.0).color(p.icon_muted))
 }
 
 const SPEED_SIZE: f32 = 11.0;
@@ -105,9 +108,9 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
     let mut words = row().key("preset-trigger-words").shrink().min_w(0.0).gap(6.0).center_y();
-    words = words.child(text(name).key("model-name").font(BUTTON).color(p.muted).shrink().truncate_fade());
+    words = words.child(text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade());
     if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
-        words = words.child(text(effort_label(variant)).key("preset-variant").font(BUTTON).color(p.faint));
+        words = words.child(text(effort_label(variant)).key("preset-variant").font(BUTTON).color(effort_ink(p)));
     }
     if let (Some(item), Some(sp)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
         let offered = pk.speeds_for(&item.key);
@@ -122,6 +125,8 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let mut button = crate::composer::ghost_with(p, Kind::Model.key(), words, chevron, open)
         .label_static(Kind::Model.choose_label())
         .expanded(open)
+        .fill(p.hover)
+        .box_shadow(Pal::ring_in(p.border_muted))
         .motion(Spring::NONE)
         .preserve_focus_on_press(true);
     if open {
@@ -180,11 +185,10 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
     let pk = s.pickers();
     let view = effective_view(pk);
-    // One list (`super::list`): no views to switch between, and every row shows its star.
+    // One list (`super::list`): no views to switch between.
     let single = s.picker_presets_single_list();
     let query = pk.search.text.trim();
     let entry_list = entries(s);
-    let row_count = entry_list.iter().filter(|e| matches!(e, Entry::Row { .. })).count();
     let active = active_row(s);
     let current = current_preset(s);
     let active_speeds: Vec<Speed> = active
@@ -194,18 +198,17 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
     // Keep text input focused while assistive tech follows the selected speed option.
     let active_desc = match pk.preset_menu.speed_menu {
-        SpeedMenu::Open(index) if active_speeds.len() >= 2 => super::ordered_speeds(&active_speeds)
+        SpeedMenu::Open(index) if !active_speeds.is_empty() => super::ordered_speeds(&active_speeds)
             .get(index)
             .map(|speed| super::tune::option_key(speed.as_deref())),
         _ => active.as_ref().map(|r| format!("model-presets-row-{}", r.id)),
     };
-    let search_bar = search_header::<S>(s, p, view, single, query, row_count, active_desc.unwrap_or_default());
-    let list_body = sections::list_section::<S>(s, p, view, single, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
+    let search_bar = search_header::<S>(s, p, view, single, active_desc.unwrap_or_default());
+    let list_body = sections::list_section::<S>(s, p, view, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
     let tune = active
         .as_ref()
         .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
-        .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds));
-    let hints = super::tune::hints_footer(p, view, single, active.as_ref(), !active_speeds.is_empty());
+        .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds, menu_w));
 
     // The clip goes on a child: on the surface it would clip its own elevation shadows and ring.
     let inner = col()
@@ -214,10 +217,8 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .min_h(0.0)
         .clip_rounded(8.0)
         .child(search_bar)
-        .child(rune::hairline(p.border_muted).w_full())
         .child(list_body)
-        .children(tune)
-        .child(hints);
+        .children(tune);
 
     let surface = col()
         .key("model-presets")
@@ -238,11 +239,25 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
+    // Inline aligns with the model button but clears the entire draft when there is
+    // room. Keep the trigger as the fallback for a tall composer or a short window.
+    let side = s.picker_presets_side();
+    let gap = match (rune::memo::window_layout("composer"), rune::memo::window_layout(Kind::Model.key())) {
+        (Some([_, top, _, height]), Some([_, y, _, h])) if y >= top && y + h <= top + height + 1.0 => {
+            let inset = match side {
+                rune::Side::Top if top >= pop::MIN_ROOM + 16.0 => y - top,
+                rune::Side::Bottom if win_h - top - height >= pop::MIN_ROOM + 16.0 => top + height - y - h,
+                _ => 0.0,
+            };
+            7.0 + inset.max(0.0)
+        }
+        _ => 6.0,
+    };
+    let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), side, Align::Start, gap);
     let mut out = vec![scrim, anchored];
 
     if let (SpeedMenu::Open(sel_idx), Some(row)) = (pk.preset_menu.speed_menu, active.as_ref())
-        && active_speeds.len() >= 2
+        && !active_speeds.is_empty()
     {
         out.push(super::tune::speed_submenu::<S>(s, p, row, &active_speeds, sel_idx, menu_w, win_w));
     }
@@ -254,8 +269,6 @@ fn search_header<S: PickerHost>(
     p: &Pal,
     view: PresetView,
     single: bool,
-    query: &str,
-    row_count: usize,
     active_desc: String,
 ) -> El {
     let placeholder = if view == PresetView::All && !single {
@@ -266,7 +279,7 @@ fn search_header<S: PickerHost>(
     let field = pop::search_field(p, "model-presets-search", &s.pickers().search, placeholder)
         .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
         .active_descendant(active_desc)
-        .pl(12.0)
+        .pl(10.0)
         .on_edit(|s: &mut S| &mut s.pickers_mut().search)
         .on_input_change(|s: &mut S, tx: &mut Tx| {
             let pm = &mut s.pickers_mut().preset_menu;
@@ -277,9 +290,14 @@ fn search_header<S: PickerHost>(
         })
         .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
 
-    let count = (!query.is_empty()).then(|| {
-        let label = opencode_i18n::plural!("model.presets.count", row_count);
-        text(label).key("model-presets-count").font(COUNT).color(p.faint)
+    let clear = (!s.pickers().search.text.is_empty()).then(|| {
+        pop::search_button::<S>(
+            p, "model-presets-clear", &rune_theme_opencode::icons::CLOSE,
+            opencode_i18n::t!("common.clear"),
+            |s, tx| super::keys::clear_search(s.pickers_mut(), tx),
+        )
+        .tab_index(-1)
+        .preserve_focus_on_press(true)
     });
 
     let tab_btn = |key: &'static str, label: &'static str, target: PresetView| {
@@ -316,16 +334,21 @@ fn search_header<S: PickerHost>(
         .child(tab_btn("view-presets", opencode_i18n::t!("model.presets.view.presets"), PresetView::Presets))
         .child(tab_btn("view-all", opencode_i18n::t!("model.presets.view.all"), PresetView::All));
 
-    row()
+    let input = row()
         .key("model-presets-field")
-        .w_full()
-        .h(40.0)
-        .pr(6.0)
-        .gap(8.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .pr(4.0)
+        .radius(6.0)
+        .fill(p.bg_base)
+        .box_shadow(Pal::ring_in(p.border_muted))
         .center_y()
         .preserve_focus_on_press(true)
         .child(field)
-        .children(count)
+        .children(clear);
+    row().w_full().pt(7.0).px(7.0).gap(6.0).center_y()
+        .child(input)
         .children((!single).then_some(views))
 }
 

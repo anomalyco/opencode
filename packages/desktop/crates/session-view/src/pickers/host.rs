@@ -100,6 +100,8 @@ pub trait PickerHost: ComposerHost {
     }
     /// Whether the preset menu is one list (`presets::list`), with no Favorites and All views.
     fn picker_presets_single_list(&self) -> bool { false }
+    /// Reveal the numbered shortcuts while the platform modifier is held.
+    fn picker_number_hints(&self) -> bool { false }
     /// The side of its trigger the preset menu opens on: under a new session's composer, which
     /// sits high on its page with the room below it, and above the composer docked under a
     /// session.

@@ -8,6 +8,7 @@ use opencode_kernel::Slot;
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode, Tx};
 
 use crate::App;
+use crate::pickers::{Kind, PickerHost};
 
 /// `TAB_HINTS_DELAY_MS` (`tab-hints-machine.ts:1`): hold Mod alone for 400 ms before showing.
 pub const DELAY_SECS: f64 = 0.4;
@@ -20,6 +21,8 @@ pub enum Phase {
     Pending { attempt: u64, due: f64 },
     Shown { attempt: u64 },
     Picked { attempt: u64 },
+    /// The open model menu owns Mod+1..9 immediately, before the tab delay.
+    Picker { attempt: u64 },
 }
 
 impl Default for Phase {
@@ -52,6 +55,7 @@ pub enum Event {
     Modifiers { mod_held: bool, extra: bool },
     Tick { now: f64 },
     WindowLeft,
+    Picker,
     /// A Mod-click toggled a side tab in the selection.
     Picked,
 }
@@ -66,13 +70,21 @@ pub enum Effect {
 /// Explicit state machine matching `transitionTabHints` (`tab-hints-machine.ts:40-65`).
 pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
     match event {
+        Event::Picker => match *phase {
+            Phase::Picker { .. } => Effect::None,
+            Phase::Idle { attempt } | Phase::Pending { attempt, .. }
+            | Phase::Shown { attempt } | Phase::Picked { attempt } => {
+                *phase = Phase::Picker { attempt };
+                Effect::Redraw
+            }
+        },
         Event::Tick { now } => match *phase {
             Phase::Pending { attempt, due } if now >= due => {
                 *phase = Phase::Shown { attempt };
                 Effect::Redraw
             }
             Phase::Pending { due, .. } => Effect::WakeAfter(Duration::from_secs_f64((due - now).max(0.001))),
-            Phase::Idle { .. } | Phase::Shown { .. } | Phase::Picked { .. } => Effect::None,
+            Phase::Idle { .. } | Phase::Shown { .. } | Phase::Picked { .. } | Phase::Picker { .. } => Effect::None,
         },
         Event::WindowLeft => reset(phase),
         Event::Picked => match *phase {
@@ -84,7 +96,7 @@ pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
                 *phase = Phase::Picked { attempt };
                 Effect::None
             }
-            Phase::Picked { .. } => Effect::None,
+            Phase::Picked { .. } | Phase::Picker { .. } => Effect::None,
         },
         Event::Modifiers { mod_held, extra } => {
             if !mod_held || extra {
@@ -102,7 +114,7 @@ pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
                         *phase = Phase::Pending { attempt: attempt + 1, due: now + DELAY_SECS };
                         Effect::WakeAfter(Duration::from_secs_f64(DELAY_SECS))
                     }
-                    Phase::Pending { .. } | Phase::Shown { .. } | Phase::Picked { .. } => Effect::None,
+                    Phase::Pending { .. } | Phase::Shown { .. } | Phase::Picked { .. } | Phase::Picker { .. } => Effect::None,
                 },
                 // Once shown, the numbers stay while digits pick tabs; any other shortcut, or a
                 // digit pressed before the delay elapses, cancels them.
@@ -120,7 +132,7 @@ fn reset(phase: &mut Phase) -> Effect {
             *phase = Phase::Idle { attempt };
             Effect::None
         }
-        Phase::Shown { attempt } => {
+        Phase::Shown { attempt } | Phase::Picker { attempt } => {
             *phase = Phase::Idle { attempt };
             Effect::Redraw
         }
@@ -130,7 +142,7 @@ fn reset(phase: &mut Phase) -> Effect {
 /// Per-window slot holding the tab-hints state machine and last Mod state.
 ///
 /// Uses interior `Cell`s so non-visual transitions (`Idle <-> Pending`) never dirty tracked
-/// view readers; `slots.touch(&TAB_HINTS)` fires only when `shown()` actually flips.
+/// view readers; `slots.touch(&TAB_HINTS)` fires only when the visible shortcuts change.
 #[derive(Default)]
 pub struct TabHints {
     phase: Cell<Phase>,
@@ -190,6 +202,10 @@ fn apply_effect(effect: Effect, tx: &mut Tx, redraw: impl FnOnce(&mut Tx)) -> bo
     }
 }
 
+pub(crate) fn picker_numbers(s: &App) -> bool {
+    matches!(s.kernel.slots.get(&TAB_HINTS).phase.get(), Phase::Picker { .. })
+}
+
 /// Whether the tab strip should currently display `1`..`9` shortcut overlays (`tab-strip.tsx:697`).
 /// Suppressed when focus is inside the side panel because `Mod+1..9` picks side tabs there, and
 /// while two or more side tabs are selected, when Mod is the multi-select key.
@@ -202,10 +218,9 @@ pub(crate) fn shown(s: &App) -> bool {
 pub(crate) fn picked(s: &mut App, tx: &mut Tx) {
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let mut phase = slot.phase.get();
-    let was_shown = phase.is_shown();
     let effect = step(&mut phase, Event::Picked, *s.clock);
     slot.phase.set(phase);
-    if was_shown != phase.is_shown() {
+    if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
     apply_effect(effect, tx, Tx::instant);
@@ -225,16 +240,17 @@ pub(crate) fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool {
     let (mod_held, extra) = held(mods);
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let was_mod = slot.last_mod.replace(mod_held);
-    let event = if !was_mod && mod_held && !extra {
+    let event = if mod_held && !extra && s.pickers().open() == Some(Kind::Model) && s.picker_uses_presets() {
+        Event::Picker
+    } else if !was_mod && mod_held && !extra {
         Event::KeyDown { key: KeyKind::Mod, mod_held, extra }
     } else {
         Event::Modifiers { mod_held, extra }
     };
     let mut phase = slot.phase.get();
-    let was_shown = phase.is_shown();
     let effect = step(&mut phase, event, *s.clock);
     slot.phase.set(phase);
-    if was_shown != phase.is_shown() {
+    if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
     apply_effect(effect, tx, Tx::instant)
@@ -249,10 +265,9 @@ pub(crate) fn key_down(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     }
     let (mod_held, extra) = held(ev.mods);
     let event = Event::KeyDown { key: classify_key(ev, tx), mod_held, extra };
-    let was_shown = phase.is_shown();
     let effect = step(&mut phase, event, *s.clock);
     slot.phase.set(phase);
-    if was_shown != phase.is_shown() {
+    if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
     apply_effect(effect, tx, |_| {});
@@ -265,10 +280,9 @@ pub(crate) fn cancel(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let was_shown = phase.is_shown();
     let effect = step(&mut phase, Event::WindowLeft, *s.clock);
     slot.phase.set(phase);
-    if was_shown != phase.is_shown() {
+    if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
     apply_effect(effect, tx, |_| {});
@@ -282,10 +296,9 @@ pub(crate) fn window_left(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let was_shown = phase.is_shown();
     let effect = step(&mut phase, Event::WindowLeft, *s.clock);
     slot.phase.set(phase);
-    if was_shown != phase.is_shown() {
+    if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
     let _ = apply_effect(effect, tx, Tx::instant);

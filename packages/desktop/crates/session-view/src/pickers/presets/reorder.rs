@@ -9,7 +9,7 @@ use super::actions::highlight_row;
 use super::state::{PresetView, effective_view, model_account, presets_list, valid_presets};
 use crate::pickers::PickerHost;
 
-pub(super) const ROW_H: f32 = 30.0;
+pub(super) const ROW_H: f32 = 31.0;
 pub(super) const EDGE: f32 = 22.0;
 const SLOP: f32 = 4.0;
 
