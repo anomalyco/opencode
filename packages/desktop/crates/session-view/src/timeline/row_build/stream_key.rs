@@ -128,7 +128,7 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
             hints: Some(scan.markdown_hints()),
             paced,
             reveal,
-            release_floor: facts.is_some_and(|f| f.release_floor),
+            release_floor: facts.as_ref().is_some_and(|f| f.release_floor),
             trim: facts.map_or(0.0, |f| f.trim),
         },
     )

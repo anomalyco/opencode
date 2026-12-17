@@ -267,6 +267,7 @@ fn step_transcript(
     }
     let mut last_idle = None;
     let mut last_content_mi = None;
+    let mut last_text_mi = None;
     let sess_has_drip = drip.get(sid).is_some_and(|m| !m.is_empty());
     for (mi, m) in t.messages.iter().enumerate().rev() {
         match m {
@@ -285,6 +286,11 @@ fn step_transcript(
                 }
             }
             Message::Assistant(a) => {
+                if last_text_mi.is_none()
+                    && a.parts.iter().any(|part| matches!(part, Part::Text { .. }))
+                {
+                    last_text_mi = Some(mi);
+                }
                 let newest = last_content_mi.is_none() && a.parts.iter().any(part_has_content);
                 if newest {
                     last_content_mi = Some(mi);
@@ -348,13 +354,16 @@ fn step_transcript(
         };
         let tail_part =
             last_content_mi == Some(mi) && !a.parts[i + 1..].iter().any(part_has_content);
-        let superseded = !interrupted && !tail_part;
+        let is_reasoning = text.is_reasoning();
+        let later_text = is_reasoning
+            && (last_text_mi.is_some_and(|tmi| tmi > mi)
+                || a.parts[i + 1..].iter().any(|part| matches!(part, Part::Text { .. })));
+        let superseded = !interrupted && (!tail_part || later_text);
         let part_live = p.live
             && !interrupted
             && !superseded
             && a.completed.is_none()
             && last_idle.is_none_or(|idle_mi| mi > idle_mi);
-        let is_reasoning = text.is_reasoning();
         if let WatchPart::Reasoning { completed, .. } = text {
             let open_ok = !completed
                 && part_live

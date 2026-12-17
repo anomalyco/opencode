@@ -476,13 +476,23 @@ impl RowSpec {
         room: f32,
         el: El,
     ) -> El {
-        let row = self.wrap_row(s, None, el, None, None, crate::style::content_w(), 0.0, streaming, None);
-        let row = if streaming && adaptive && !release_floor && !s.reduced_motion() && !s.software_decorative_reduced() {
-            row.adaptive_stream(room)
-        } else {
-            row
-        };
-        if streaming && release_floor { row.streaming(false) } else { row }
+        let active = streaming
+            && adaptive
+            && !release_floor
+            && !s.reduced_motion()
+            && !s.software_decorative_reduced();
+        let row = self.wrap_row(
+            s,
+            None,
+            el,
+            None,
+            None,
+            crate::style::content_w(),
+            0.0,
+            active,
+            None,
+        );
+        if active { row.adaptive_stream(room) } else { row }
     }
 
     pub(super) fn wrap_question<S: TimelineHost>(
