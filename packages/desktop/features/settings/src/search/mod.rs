@@ -632,23 +632,26 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !focused || !active(s) {
         return false;
     }
-    if s.settings_pages().find.collapsed_narrow
-        && matches!(ev.key, Key::Down | Key::Up)
-        && !(ev.mods.shift || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt)
-    {
+    let step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+    if s.settings_pages().find.collapsed_narrow && step.is_some() {
         tx.instant();
         s.settings_pages_mut().find.collapsed_narrow = false;
         return true;
     }
     let (list, _) = shown(s);
     let at = active_index(&list, s.settings_pages().find.highlighted.as_deref());
-    let next = match ev.key {
-        _ if list.is_empty() || ev.mods.shift || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt => None,
-        Key::Down => Some((at + 1) % list.len()),
-        Key::Up => Some(if at == 0 { list.len() - 1 } else { at - 1 }),
-        Key::Home => Some(0),
-        Key::End => Some(list.len() - 1),
-        _ => None,
+    let next = if list.is_empty() {
+        None
+    } else if let Some(step) = step {
+        Some(opencode_ui::popover::cycle(list.len(), Some(at), step))
+    } else if ev.mods != Default::default() {
+        None
+    } else {
+        match ev.key {
+            Key::Home => Some(0),
+            Key::End => Some(list.len() - 1),
+            _ => None,
+        }
     };
     if let Some(next) = next {
         tx.instant();
