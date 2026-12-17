@@ -10,56 +10,6 @@ use rune::{Color, El, GrowthSpec, TextStyle, col, text};
 
 use crate::{TimelineHost, palette::Pal, style::readable};
 
-const ROW_KEY_COUNT: usize = 2048;
-/// Concatenated decimal digits for `"0"`..`"2047"` (10×1 + 90×2 + 900×3 + 1048×4 = 7082 B).
-const ROW_KEY_BUF_LEN: usize = 10 + 90 * 2 + 900 * 3 + (ROW_KEY_COUNT - 1000) * 4;
-
-const fn build_row_key_table() -> ([u8; ROW_KEY_BUF_LEN], [(u16, u8); ROW_KEY_COUNT]) {
-    let mut bytes = [0u8; ROW_KEY_BUF_LEN];
-    let mut ranges = [(0u16, 0u8); ROW_KEY_COUNT];
-    let mut pos = 0usize;
-    let mut i = 0usize;
-    while i < ROW_KEY_COUNT {
-        let start = pos;
-        if i >= 1000 {
-            bytes[pos] = b'0' + (i / 1000) as u8;
-            pos += 1;
-        }
-        if i >= 100 {
-            bytes[pos] = b'0' + ((i / 100) % 10) as u8;
-            pos += 1;
-        }
-        if i >= 10 {
-            bytes[pos] = b'0' + ((i / 10) % 10) as u8;
-            pos += 1;
-        }
-        bytes[pos] = b'0' + (i % 10) as u8;
-        pos += 1;
-        ranges[i] = (start as u16, (pos - start) as u8);
-        i += 1;
-    }
-    (bytes, ranges)
-}
-
-static ROW_KEY_RANGES: [(u16, u8); ROW_KEY_COUNT] = build_row_key_table().1;
-static ROW_KEY_STR: &str = {
-    const BYTES: [u8; ROW_KEY_BUF_LEN] = build_row_key_table().0;
-    match std::str::from_utf8(&BYTES) {
-        Ok(s) => s,
-        Err(_) => panic!("ASCII row keys"),
-    }
-};
-
-#[inline]
-fn row_key(i: usize) -> Cow<'static, str> {
-    if let Some(&(off, len)) = ROW_KEY_RANGES.get(i) {
-        let off = off as usize;
-        Cow::Borrowed(&ROW_KEY_STR[off..off + len as usize])
-    } else {
-        Cow::Owned(i.to_string())
-    }
-}
-
 const LOG_CACHE_CAP: usize = 4;
 const LOG_CACHE_MAX_BYTES: usize = 4 << 20;
 const LOG_CACHE_MAINT_CAP: usize = 2;
@@ -311,7 +261,7 @@ pub fn visible<S: TimelineHost>(
 /// Let a folding command stretch its virtual list past the clip's trailing
 /// margin until the open section's width is available.
 pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Color, linked: bool, height: f32) -> El {
-    let show = move |p: &Pal, line: &str| {
+    render::<S>(p, raw, height, move |p, line| {
         let line = if linked {
             super::plain::clean(line)
         } else {
@@ -326,7 +276,18 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
                 .wrap_anywhere()
         };
         readable(p, el).w_full().min_h(height)
-    };
+    })
+}
+
+pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
+    render::<S>(p, raw, 20.0, move |p, line| {
+        let words = super::plain::linked::<S>(p, &super::plain::clean(line), crate::style::TOOL_CODE, p.danger);
+        readable(p, words).selection_style(picked).w_full().min_h(20.0)
+    }).w_full()
+}
+
+fn render<S: TimelineHost>(p: &Pal, raw: &str, height: f32, show: impl Fn(&Pal, &str) -> El + 'static) -> El {
     let raw = raw.strip_suffix('\n').unwrap_or(raw);
     if raw.len() < 2048 && raw.bytes().filter(|&b| b == b'\n').take(16).count() < 16 {
         return show(p, raw);
@@ -337,10 +298,10 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
     col()
         .key("log-rows")
         .growth(GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             row_count,
             height * 4.0,
-            |_: &S, i| row_key(i),
+            |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
             move |_: &S, i| {
                 let begin = if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
                 let slice = &chunks.text[begin..chunks.ends[i] as usize];
@@ -348,5 +309,6 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
             },
         )
         .virtual_rows_version(0)
+        .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25)
 }

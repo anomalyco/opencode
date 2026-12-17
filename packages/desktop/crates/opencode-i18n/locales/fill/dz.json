@@ -1050,7 +1050,7 @@
   "rune.send.failed": "གཏང་མ་ཚུགས",
   "rune.send.nothingSent": "ག་ནི་ཡང་མ་གཏང",
   "rune.send.nothingSentSentence": "ག་ནི་ཡང་མ་གཏང་།",
-  "rune.send.slow": "གཏང་དོ་ · སར་བར་གྱིས་ད་ལྟོ་ལན་མ་བྱིན་ · དེ་བཞག་སྟེ་ཡོདཔ་དང་ ལན་མ་འོང་པ་ཅིན་ཞིབ་དཔྱད་འབད་འོང་",
+  "rune.send.slow": "ད་ལྟོ་ཡང་གཏང་དོ་…",
   "rune.send.unconfirmed": "ངེས་གཏན་མ་བཟོཝ",
   "rune.send.uploading.description": "ཚར་བའི་ཤུལ་ལུ་ལོག་གཏང་།",
   "rune.send.uploading.title": "མཉམ་སྦྲགས་ཚུ་ད་ལྟོ་ཡང་ཡར་བཙུགས་འབད་དོ",

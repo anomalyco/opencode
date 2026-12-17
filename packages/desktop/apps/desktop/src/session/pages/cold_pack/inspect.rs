@@ -16,11 +16,14 @@ use super::{
     UNPACK_GRACE,
 };
 use super::super::machines::History;
-use crate::{App, Route};
+use crate::App;
+#[cfg(feature = "perf-monitor")]
+use crate::Route;
 
 /// Non-identifying reason why a background transcript is not currently eligible for cold packing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IneligibleReason {
+    #[cfg(feature = "perf-monitor")]
     ParkedServer,
     BelowMinMessages,
     OtherWindow,
@@ -46,6 +49,7 @@ pub(crate) enum TranscriptPackClass {
 }
 
 /// Read-only snapshot of `cold_pack::Driver` policy constants and live cooldown timing for export.
+#[cfg(feature = "perf-monitor")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ColdPackTiming {
     pub(crate) cooldown_ms: u64,
@@ -82,6 +86,7 @@ impl<'a> ColdPackInspector<'a> {
         Self { app, active_id, active_root, other_shown, near_top }
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn capture(app: &'a App) -> Self {
         let active_server = app.checkout.active_untracked();
         let active_id = match Tracked::untracked(&app.route) {
@@ -91,10 +96,12 @@ impl<'a> ColdPackInspector<'a> {
         Self::capture_with_active(app, active_id)
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn timing(&self, now: Instant) -> ColdPackTiming {
         Tracked::untracked(&self.app.pages).cold_pack.borrow().timing(now)
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn classify_active(&self, sid: &str, t: &Transcript, now: Instant) -> TranscriptPackClass {
         self.evaluate(sid, t, now).0
     }

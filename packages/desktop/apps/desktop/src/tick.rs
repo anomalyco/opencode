@@ -500,12 +500,20 @@ impl<'a> SpanBatch<'a> {
 
 impl Drop for SpanBatch<'_> { fn drop(&mut self) { self.finish(); } }
 
-fn run_poll_tail(s: &mut App, tx: &mut Tx, app_changed: bool) -> bool {
-    crate::shell::memory_reclaim::poll(s, tx, app_changed);
-    let pc = crate::shell::perf::poll(s, app_changed, tx);
+fn end_poll(s: &mut App, tx: &mut Tx) {
     incoming::flush_resync_sound(s);
     s.finish_tail_change(tx);
     crate::panels::state::flight::end_poll(s, tx);
+    // A same-frame instant poll must not snap the dock's dim or toggle glyphs.
+    if crate::view::sidebar::dock_arming(s) {
+        tx.animated();
+    }
+}
+
+fn run_poll_tail(s: &mut App, tx: &mut Tx, app_changed: bool) -> bool {
+    crate::shell::memory_reclaim::poll(s, tx, app_changed);
+    let pc = crate::shell::perf::poll(s, app_changed, tx);
+    end_poll(s, tx);
     pc
 }
 
@@ -517,11 +525,7 @@ fn run_poll_tail_profiled(batch: &mut SpanBatch<'_>, s: &mut App, tx: &mut Tx, a
     let pc = batch.run_regular(tail_span, "perf.poll", || {
         crate::shell::perf::poll(s, app_changed, tx)
     });
-    batch.run_regular(tail_span, "poll.tail", || {
-        incoming::flush_resync_sound(s);
-        s.finish_tail_change(tx);
-        crate::panels::state::flight::end_poll(s, tx);
-    });
+    batch.run_regular(tail_span, "poll.tail", || end_poll(s, tx));
     pc
 }
 

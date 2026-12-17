@@ -42,6 +42,32 @@ pub struct Listed {
     pub checkout_branch: Option<(String, String)>,
 }
 
+fn projects_eq(a: &[Project], b: &[Project]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.id == y.id
+                && x.name == y.name
+                && x.directory == y.directory
+                && x.active == y.active
+                && x.icon == y.icon
+        })
+}
+
+impl PartialEq for Listed {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.name == other.name
+            && self.hint == other.hint
+            && self.kind == other.kind
+            && self.checkout_branch == other.checkout_branch
+            && self.worktrees == other.worktrees
+            && projects_eq(&self.used, &other.used)
+            && projects_eq(&self.others, &other.others)
+    }
+}
+
+impl Eq for Listed {}
+
 impl Listed {
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.used.iter().chain(&self.others).find(|p| p.id == id)
@@ -60,19 +86,18 @@ pub fn read(host: &mut dyn ProjectSwitcherHost) -> Vec<Listed> {
 
 /// Each poll while the dialog is open: what each server lists now.
 pub fn poll(host: &mut dyn ProjectSwitcherHost) -> bool {
-    if host.project_switcher().servers().is_empty() {
+    if !host.project_switcher().is_open() {
         return false;
     }
     let next = read(host);
+    if next.as_slice() == host.project_switcher().servers() {
+        return false;
+    }
     let Some(open) = host.project_switcher_mut().state.open_state_mut() else {
         return false;
     };
-    let changed = next.len() != open.servers.len()
-        || next.iter().zip(&open.servers).any(|(a, b)| {
-            a.key != b.key || a.used.len() != b.used.len() || a.others.len() != b.others.len() || a.worktrees != b.worktrees || a.checkout_branch != b.checkout_branch
-        });
     open.servers = next;
-    changed
+    true
 }
 
 /// The server step's rows (`serverEntries`).
@@ -112,7 +137,7 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Ve
         })
         .collect();
     if !others {
-        push_project_footer_rows(&mut out, q, other_count);
+        push_project_footer_rows(host, &mut out, q, other_count);
     }
     out
 }
@@ -154,7 +179,7 @@ pub(super) fn build_worktree_rows(project: &Project, dirs: impl IntoIterator<Ite
     [main, create].into_iter().chain(worktrees).collect()
 }
 
-pub(super) fn push_project_footer_rows(out: &mut Vec<SwitcherRow>, q: &str, other_count: usize) {
+pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut Vec<SwitcherRow>, q: &str, other_count: usize) {
     if q.is_empty() && other_count > 0 {
         out.push(SwitcherRow {
             key: "other".into(),
@@ -162,6 +187,16 @@ pub(super) fn push_project_footer_rows(out: &mut Vec<SwitcherRow>, q: &str, othe
             subtitle: other_count.to_string(),
             section: "Projects",
             kind: RowKind::Other { count: other_count },
+        });
+    }
+    let title = t!("navigation.section.noProject");
+    if host.offers_scratch() && matches_query(q, &[title]) {
+        out.push(SwitcherRow {
+            key: "no-project".into(),
+            title: title.into(),
+            subtitle: String::new(),
+            section: "Projects",
+            kind: RowKind::NoProject,
         });
     }
     out.push(SwitcherRow {

@@ -33,8 +33,9 @@ use scroll::{ScrollGate, ScrollHoldEffect, ScrollHoldEvent, step_scroll_hold};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use floating::{PopupBridge, install, on_frame_drawn, on_window_focus};
-pub(crate) use floating::{estimated_bytes, on_visibility, trim_idle, wake_epoch};
-pub(crate) use scroll::{ScrollSurface, watch_scroll};
+#[cfg(feature = "perf-monitor")]
+pub(crate) use floating::estimated_bytes;
+pub(crate) use floating::{on_visibility, trim_idle, wake_epoch};
 
 /// Diagnostic surface policy for the session-tab hover preview card.
 pub const TAB_PREVIEW_SURFACE: Knob = Knob::choice(
@@ -402,20 +403,10 @@ impl App {
         shown != self.previewed().is_some()
     }
 
-    /// What keeps tab `id`'s card away (`previewBlocked`): a drag or press in the strip or tab
-    /// groups, its rename, its menu.
+    /// What keeps tab `id`'s card away (`previewBlocked`): a drag or press in the strip, its
+    /// rename, its menu.
     fn preview_blocked(&self, id: &str) -> bool {
         self.gestures.tab_drag.phase() != rune_kit::shell::TabDragPhase::Idle
-            || !matches!(
-                crate::tabs::groups::state(self).drag,
-                crate::tabs::groups::drag::State::Idle
-            )
-            || crate::tabs::sections::state(self).drag.is_gesture()
-            || crate::tabs::sections::state(self)
-                .naming
-                .editing()
-                .is_some()
-            || !crate::tabs::sections::state(self).selection.is_empty()
             || crate::view::sidebar::selection::count(self) > 1
             || self
                 .kernel
@@ -453,8 +444,7 @@ impl App {
         let State::Open { tab, anchor, .. } = &self.gestures.tab_preview.state else {
             return None;
         };
-        (self.preview_open(tab) && self.tab_layout() != crate::layout_state::TabLayout::Inbox)
-            .then_some((tab.as_str(), anchor.as_str()))
+        self.preview_open(tab).then_some((tab.as_str(), anchor.as_str()))
     }
 
     fn resolved_previewed(&self) -> Option<(&str, String, bool)> {

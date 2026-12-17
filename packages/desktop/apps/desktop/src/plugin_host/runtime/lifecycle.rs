@@ -8,7 +8,7 @@ pub(super) mod sync;
 
 pub(super) use self::reap::adopt_card_reload;
 pub use self::signals::fire_named;
-use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing};
+use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing, half_matches_any_event};
 
 use rune::Tx;
 use rune_psychoscript::{ErrorKind, LogLevel, Script};
@@ -29,12 +29,20 @@ use crate::shell::perf::spans;
 pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
     let sleeping = matches!(event, LifeEvent::Sleep);
     let start_failed = matches!(event, LifeEvent::StartFailed(_, _));
+    #[cfg(target_arch = "wasm32")]
+    let was_loading = matches!(app.plugins.list[i].life, Life::Loading);
     let life = std::mem::replace(&mut app.plugins.list[i].life, Life::Discovered);
     let (life, effects) = life.step(event);
     app.plugins.list[i].life = life;
     if start_failed {
         let id = app.plugins.list[i].manifest.id.clone();
         app.plugins.clear_model_badges(&id, None);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if was_loading && !matches!(app.plugins.list[i].life, Life::Loading | Life::Running(_)) {
+        let id = app.plugins.list[i].manifest.id.clone();
+        let reason = if start_failed { "plugin failed to load" } else { "plugin stopped loading" };
+        super::psbc_web::cancel_loading(app, &id, reason);
     }
     for effect in effects {
         match effect {
@@ -46,13 +54,40 @@ pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
     crate::plugin_host::contrib::bump();
     bump();
     poll_state::mark_dirty(app);
+    services::composer_state::refresh_composer_text_observers(app);
 }
 
 /// [`LifeEffect::Start`]: plugin `i`'s stores, catalogs, app half and window half; then
 /// `Started` or `StartFailed`.
 fn start(app: &mut App, i: usize) {
     // Its first read has its saved value: its values come into memory first.
-    if !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.list[i].manifest.id) {
+    let needs_store = !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.list[i].manifest.id);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let needs_pack = super::psbc_web::needs_pack(app, i);
+        if needs_store || needs_pack {
+            let id = app.plugins.list[i].manifest.id.clone();
+            let activation_gen = super::psbc_web::begin_load(app, &id);
+            if needs_store {
+                let sid = id.clone();
+                stores::load(app, vec![id.clone()], false, move |app, tx| {
+                    super::psbc_web::on_async_ready(app, &sid, activation_gen, None, tx, start_loaded);
+                });
+            }
+            if needs_pack {
+                let (pid, deliver) = (id.clone(), app.deliverer());
+                let _ = super::psbc_web::ensure_loaded(&id, move |res| {
+                    deliver(Box::new(move |app, tx| {
+                        super::psbc_web::on_async_ready(app, &pid, activation_gen, res.err(), tx, start_loaded);
+                    }));
+                });
+            }
+            return;
+        }
+        return start_loaded(app, i);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if needs_store {
         let id = app.plugins.list[i].manifest.id.clone();
         stores::load(app, vec![id.clone()], false, move |app, tx| {
             if let Some(i) = app.plugins.find(&id).filter(|&i| matches!(app.plugins.list[i].life, Life::Loading)) {
@@ -61,7 +96,6 @@ fn start(app: &mut App, i: usize) {
                     crate::plugin_host::contrib::bump();
                     bump();
                     poll_state::mark_dirty(app);
-                    #[cfg(not(target_arch = "wasm32"))]
                     if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(app); }
                 } else if !app.plugins.list[i].trust.allows() {
                     app.plugins.list[i].life = Life::AwaitingTrust;
@@ -77,6 +111,7 @@ fn start(app: &mut App, i: usize) {
         });
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     start_loaded(app, i);
 }
 
@@ -108,6 +143,10 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
         return false;
     }
     let Some(entry) = p.manifest.app.clone() else { return false };
+    #[cfg(target_arch = "wasm32")]
+    if super::psbc_web::needs_pack(app, i) {
+        return false;
+    }
     if app_half::runs(id) || !stores::answers_for(id) {
         return false;
     }
@@ -161,7 +200,7 @@ fn start_loaded(app: &mut App, i: usize) {
             .map_or_else(|| app_half::runs(&id), |c| app_half::upgrade_compiled(&id, &origin, c));
         if !already_running {
             let app_compiled = compiled.as_ref().and_then(|c| c.with_entry(entry).ok());
-            let app_sources = if app_compiled.is_some() { sources.clone().entry(entry) } else { origin.own_scripts(&folder, entry) };
+            let app_sources = if app_compiled.is_some() { sources.clone().entry(entry) } else { super::precompile::origin_scripts(&id, &origin, &folder, entry) };
             app_half::ensure(app, tier, &manifest, catalogs, &origin, app_sources, app_compiled, opts, prov);
         }
     }
@@ -266,7 +305,9 @@ pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason
         services::reap(&half, None);
         if let Some(vm) = vm { services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm); }
         services::browser_contract::revoke_half(&half.token, None);
+        half.clear_stopped_vm();
     }
+    services::composer_state::refresh_composer_text_observers(app);
     #[cfg(not(target_arch = "wasm32"))]
     opencode_plugin_runtime::process::flush_detached(std::time::Duration::from_millis(300));
 }
@@ -281,10 +322,8 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     let vm = script.vm_id().or_else(|| half.adopted_vm.get());
     fire_disposing(app, &half, &script, opencode_plugin_spec::DisposeReason::Disable);
     script.close_completions();
+    half.clear_stopped_vm();
     drop(script);
-    half.adopted_vm.set(None);
-    half.in_flight_async.borrow_mut().clear();
-    *half.contribs.borrow_mut() = plugin::Contribs::default();
     crate::plugin_host::contrib::bump();
     reap::reap_plugin_surfaces(app, &half.id, &half, None);
     if let Some(vm) = vm {
@@ -302,6 +341,7 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     reap::clear_transient_ui(app, &half.id, false, None);
     services::ui::clear_plugin_scroll(app, &half.id);
     opencode_ui::themes::unregister_plugin(&half.id);
+    crate::plugin_host::contrib::invalidate_themes();
     if app.settings.theme.starts_with(&format!("{}:", half.id)) {
         opencode_ui::themes::set_active(opencode_ui::themes::DEFAULT);
     }
@@ -314,6 +354,10 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     let p = &app.plugins.list[i];
     if !p.running() && !matches!(p.life, Life::Errored { .. }) {
         return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if matches!(p.life, Life::Errored { .. }) && super::psbc_web::has_pack(&p.manifest.id) {
+        return drive(app, i, LifeEvent::Reload);
     }
     if p.tier == crate::plugin_host::Tier::Package {
         let id = p.manifest.id.clone();
@@ -345,6 +389,11 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
             });
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        None if super::psbc_web::has_pack(&p.manifest.id) => match super::psbc_web::prepare_reload(&p.origin, &p.manifest) {
+            Ok(prep) => prep,
+            Err(e) => return console::push(&p.manifest.id, LogLevel::Error, &e),
+        },
         None => match hot::prepare(&p.origin, &p.manifest) {
             Ok(prep) => prep,
             Err(e) => return console::push(&p.manifest.id, LogLevel::Error, &e),
@@ -606,7 +655,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
             let procs_pending = false;
             let has_work = run_watches || procs_pending || half.watchers.has_pending()
                 || half.sockets.has_pending() || has_catch_up
-                || (!events.is_empty() && !half.events.borrow().is_empty())
+                || half_matches_any_event(half, vm, &events, active_srv.as_deref())
                 || video_changes.iter().any(|(id, _)| *id == *half.id)
                 || audio_levels.iter().any(|lv| lv.plugin == *half.id && lv.vm == Some(vm))
                 || embed_messages.iter().any(|(id, mvm, _, _)| *id == half.id && *mvm == Some(vm));

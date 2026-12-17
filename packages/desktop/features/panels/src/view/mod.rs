@@ -16,20 +16,17 @@ use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_dra
 use crate::state::{SPLIT_MIN_H, press_side_toggle, session_side_mut, side_open};
 use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, session_row_available, side_slot_width, side_width, split_ratio};
 
-pub use crate::dock::{bottom_dock, bottom_reserve_height};
+pub use crate::dock::{bottom_dock, bottom_dock_active, bottom_reserve_height};
 pub use crate::menus::context_menus;
 pub use region::{header_slot_width, side_region, story_card};
 pub use strip::TAB_UI;
 
 pub(crate) use pane::{pane_box, pane_shows_new_tab_view};
-pub(crate) use region::{side_needs_bucket_commits, visible_side_panes};
+pub(crate) use region::{SLOT_EPS, apply_slot_height, side_needs_bucket_commits, visible_side_panes};
 pub(crate) use strip::safe_id;
 
 /// Shared panel spring matching `view/sidebar.rs::SIDEBAR_SPRING` and `panel-motion.ts`.
 pub const SIDE_SPRING: Spring = Spring::new(0.3, 0.0);
-/// How long the side region's contents glide with its edge while the sidebar flies: SIDE_SPRING
-/// within half a point of where it lands.
-pub const SIDE_FLIGHT: f64 = 0.6;
 /// How long a SIDE_SPRING flight takes to come wholly to rest, its last stretch far under a
 /// thousandth of a point, so what changes once it lands changes out of sight.
 pub const SIDE_REST: f64 = 1.0;
@@ -86,11 +83,16 @@ fn side_toggle_shown(host: &dyn PanelsHost) -> bool {
 /// the chat header (`opencode#65213`, `UP-131`). Returns `false` when the open `Side` pane is a
 /// chromeless sole-tab compact strip so the chat header reserves `header-side-slot` beside the
 /// sliding toggle.
-pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+/// Like [`toggle_in_strip`], ignoring `side_open(host)` so retained closed side bodies hash and
+/// render the same toggle-slot flag they use when open without duplicating the condition.
+pub(super) fn toggle_in_strip_when_open(host: &dyn PanelsHost) -> bool {
     side_toggle_shown(host)
-        && side_open(host)
         && !crate::width::side_bar_hidden(host)
         && session_row_available(host, host.side().laid_w.get()) > 0.0
+}
+
+pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+    side_open(host) && toggle_in_strip_when_open(host)
 }
 
 fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
@@ -170,9 +172,9 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     }
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
-    // Capture the pre-drag timeline once, then read only the fixed marker across
-    // subsequent builds. Its removal on release or cancel restores live estimates.
-    let estimate = if resizing_w {
+    // Hold only the estimates during live layout. Mounted text wraps at the real
+    // width; removing the marker on release or landing refreshes cold row heights.
+    let estimate = if resizing_w || host.sidebar_flying() {
         let key = "timeline-estimate-width";
         rune::memo::layout_with(key, |r| r[2])
             .or_else(|| rune::memo::layout_with("timeline", |r| r[2]))
@@ -268,7 +270,6 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
     let mut mutated = false;
     match d.phase {
         Phase::Down => {
-            mutated |= host.clear_sidebar_width_hold();
             let active_compact = active_compact_in_pane(host, SessionPane::Side);
             if (active_compact.is_some() && d.clicks <= 1) || !matches!(host.side().compact.chat_drag, CompactDrag::Idle) {
                 mutated = true;
@@ -276,7 +277,6 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             }
         }
         Phase::Move => {
-            mutated |= host.clear_sidebar_width_hold();
             if matches!(host.side().compact.chat_drag, CompactDrag::Armed { .. })
                 && let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Move)
             {

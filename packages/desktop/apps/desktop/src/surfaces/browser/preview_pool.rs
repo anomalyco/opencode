@@ -365,6 +365,7 @@ fn spawn_worker(shared: &SharedPool, id: u64) {
 }
 
 fn worker_loop(shared: &SharedPool) {
+    procwatch::alloc::tag_thread("desktop.browser");
     let mut exit_guard = WorkerGuard { shared, armed: true };
     let mut idle = WorkerIdle::Clean { last: None, exit_at: rune::time::now() + IDLE_EXIT_DELAY };
     loop {

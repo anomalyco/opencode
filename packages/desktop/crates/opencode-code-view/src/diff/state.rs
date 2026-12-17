@@ -288,14 +288,20 @@ impl DiffDocState {
     }
 
     pub fn poll_highlights(&mut self) -> bool {
+        if !self.syntax.has_pending() {
+            return false;
+        }
         let (vis, only, total) = (self.state.visible_rows(), self.state.only(), self.state.row_count());
-        let range = if vis.is_empty() { 0..total.min(96) } else { vis.start.min(total)..vis.end.min(total) };
+        let vis_empty = vis.is_empty();
+        let range = if vis_empty { 0..total.min(96) } else { vis.start.min(total)..vis.end.min(total) };
+        let mut visible: Option<VisibleChunks> = None;
         let changed = self.syntax.poll(|f, c| {
-            (only == Some(f as usize) && vis.is_empty()) || range.clone().any(|r| {
-                self.state.row_meta(r).is_some_and(|m| {
-                    m.file as u32 == f && [m.old_line, m.new_line].into_iter().flatten().any(|ln| (ln.saturating_sub(1) / crate::CHUNK_LINES).abs_diff(c) <= 1)
-                })
-            })
+            if only == Some(f as usize) && vis_empty {
+                return true;
+            }
+            visible
+                .get_or_insert_with(|| VisibleChunks::collect(&self.state, range.clone()))
+                .contains_near(f, c)
         });
         if changed { self.state.invalidate_highlights(); }
         changed
@@ -329,6 +335,39 @@ impl DiffDocState {
             .saturating_add(self.heights.estimated_bytes())
             .saturating_add(self.find.estimated_bytes())
             .saturating_add(self.overview.estimated_bytes())
+    }
+}
+
+/// Compact sorted, deduplicated `(file, chunk)` pairs present in `visible_rows`, collected in one
+/// pass so `DiffSyntax::poll`'s `near(f, c)` check runs in `O(log visible_chunks)` with exact `±1`
+/// chunk semantics (even across folded gaps between distant hunks).
+struct VisibleChunks(Vec<(u32, u32)>);
+
+impl VisibleChunks {
+    fn collect(state: &DiffState, range: std::ops::Range<usize>) -> Self {
+        let mut chunks = Vec::new();
+        for r in range {
+            let Some(m) = state.row_meta(r) else { continue };
+            let file = m.file as u32;
+            for ln in [m.old_line, m.new_line].into_iter().flatten() {
+                let entry = (file, ln.saturating_sub(1) / crate::CHUNK_LINES);
+                if chunks.last() != Some(&entry) {
+                    chunks.push(entry);
+                }
+            }
+        }
+        chunks.sort_unstable();
+        chunks.dedup();
+        Self(chunks)
+    }
+
+    fn contains_near(&self, file: u32, chunk: u32) -> bool {
+        let lo = chunk.saturating_sub(1);
+        let hi = chunk.saturating_add(1);
+        let idx = self.0.partition_point(|&entry| entry < (file, lo));
+        self.0
+            .get(idx)
+            .is_some_and(|&(f, c)| f == file && c <= hi)
     }
 }
 

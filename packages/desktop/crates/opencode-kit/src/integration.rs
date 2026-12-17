@@ -18,6 +18,9 @@ pub struct Integration {
     pub connections: Vec<Connection>,
     /// `metadata.source`: `"mcp"` for an MCP server's sign-in.
     pub source: Option<String>,
+    /// Experimental (`experimental.status`): a sign-in the integration needs while it has no
+    /// connection to carry the status, such as a company identity nobody has signed in to yet.
+    pub status: Option<Box<ConnectionStatus>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +215,7 @@ pub fn parse_integration(v: &Value) -> Integration {
         methods: v["methods"].as_array().into_iter().flatten().filter_map(parse_method).collect(),
         connections: v["connections"].as_array().into_iter().flatten().map(parse_connection).collect(),
         source: s(&v["metadata"], "source"),
+        status: connection_status(&v["experimental"]["status"]).map(Box::new),
     }
 }
 
@@ -267,13 +271,17 @@ fn parse_field(v: &Value) -> Option<Field> {
 
 fn parse_connection(v: &Value) -> Connection {
     let credential = v["type"].as_str() == Some("credential");
-    let status = v["status"].is_object().then(|| ConnectionStatus { message: s(&v["status"], "message").unwrap_or_default(), url: s(&v["status"], "url") });
+    let status = connection_status(&v["status"]);
     if credential {
         let identity = s(&v["experimental"], "identity").filter(|id| !id.is_empty());
         return Connection { credential, id: s(v, "id").unwrap_or_default(), label: s(v, "label").unwrap_or_default(), method: s(v, "method").unwrap_or_default(), status, identity };
     }
     let name = s(v, "name").unwrap_or_default();
     Connection { credential, label: format!("${name}"), id: name, method: String::new(), status, identity: None }
+}
+
+fn connection_status(v: &Value) -> Option<ConnectionStatus> {
+    v.is_object().then(|| ConnectionStatus { message: s(v, "message").unwrap_or_default(), url: s(v, "url") })
 }
 
 pub fn parse_authorization(v: &Value) -> Authorization {

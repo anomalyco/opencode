@@ -92,7 +92,7 @@ impl Icons {
             let ink = keycap::letter_ink(pal, chosen);
             tile = tile.center().child(text(letter).font(TextStyle::new(11.0, 560.0).lh(PT)).color(ink));
         }
-        keycap::lift(pal, tile, PT)
+        keycap::lift(pal, tile, PT).a11y_hidden()
     }
 }
 

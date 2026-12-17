@@ -105,6 +105,8 @@ import type {
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
   ExperimentalSessionContextRawOutput,
+  ExperimentalSessionAssetInput,
+  ExperimentalSessionAssetOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -359,6 +361,7 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalLocationScratchOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1014,9 +1017,9 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/generate`,
-            body: { prompt: input["prompt"] },
+            body: { prompt: input["prompt"], files: input["files"], skills: input["skills"] },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404, 503],
+            declaredStatuses: [400, 401, 404, 502, 503],
             empty: false,
           },
           requestOptions,
@@ -1269,6 +1272,27 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        asset: (input: ExperimentalSessionAssetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionAssetOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/asset`,
+              query: {
+                type: input["type"],
+                order: input["order"],
+                counts: input["counts"],
+                source: input["source"],
+                messageID: input["messageID"],
+                distinct: input["distinct"],
+                limit: input["limit"],
+                cursor: input["cursor"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>
@@ -1386,6 +1410,7 @@ export function make(options: ClientOptions) {
                 audio: input["audio"],
                 language: input["language"],
                 prompt: input["prompt"],
+                timestamps: input["timestamps"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 422, 502, 503],
@@ -2411,6 +2436,19 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      location: {
+        scratch: (requestOptions?: RequestOptions) =>
+          request<ExperimentalLocationScratchOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/location/scratch`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
             },
             requestOptions,
           ),

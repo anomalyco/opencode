@@ -5,11 +5,15 @@ use std::collections::HashMap;
 use opencode_kit::model::Transcript;
 use rune::time::Instant;
 
+#[cfg(feature = "perf-monitor")]
+use super::MapEditSpan;
+use super::TranscriptEdits;
+#[cfg(feature = "perf-monitor")]
 use super::ring::SessionEditLog;
-use super::{MapEditSpan, TranscriptEdits};
 
 impl TranscriptEdits {
     /// Approximate heap bytes owned by the edit ledger and incremental child-summary cache.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let sessions_bytes = self.sessions.capacity()
             .saturating_mul(size_of::<String>() + size_of::<SessionEditLog>() + 1)

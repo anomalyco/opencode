@@ -783,18 +783,21 @@ export const make = Effect.gen(function* () {
       yield* unloadCold(input.sessionID, entry)
       if (!isCurrent()) return
     }
-    const snapshot = yield* entry.session.save().pipe(Effect.exit)
+    const captured = yield* Effect.gen(function* () {
+      const snapshot = yield* entry.session.save()
+      return { snapshot, raw: CodeMode.toBytes(snapshot) }
+    }).pipe(Effect.exit)
     if (!isCurrent()) return
-    if (Exit.isFailure(snapshot)) {
+    if (Exit.isFailure(captured)) {
       yield* Effect.logWarning("failed to capture Code Mode REPL snapshot", {
         sessionID: input.sessionID,
-        cause: String(snapshot.cause),
+        cause: String(captured.cause),
       })
       if (isCurrent()) touchWarm(input.sessionID, entry)
       evictIfNeeded(input.sessionID)
       return
     }
-    const raw = CodeMode.toBytes(snapshot.value)
+    const { snapshot, raw } = captured.value
     if (entry.db === undefined) {
       entry.bytes = WARM_SESSION_OVERHEAD_BYTES + raw.byteLength
       entry.dirty = false
@@ -806,7 +809,7 @@ export const make = Effect.gen(function* () {
     const db = entry.db
     const persisted = yield* Effect.gen(function* () {
       // Never guess the keys: an empty list would drop the refs of every unloaded binding.
-      const keys = snapshot.value.header.session?.storeKeys
+      const keys = snapshot.header.session?.storeKeys
       if (keys === undefined) return yield* Effect.die(new Error("The REPL snapshot lists no store keys."))
       const compressed = yield* Effect.promise(() => Zstd.compress(raw, ZSTD_LEVEL))
       let visibleSeq = entry.maxVisibleSeq
@@ -823,7 +826,7 @@ export const make = Effect.gen(function* () {
       const bytes = yield* saveRow(db, {
         sessionID: input.sessionID,
         modeKey: entry.modeKey,
-        build: snapshot.value.header.build,
+        build: snapshot.header.build,
         visibleSeq,
         raw,
         compressed,

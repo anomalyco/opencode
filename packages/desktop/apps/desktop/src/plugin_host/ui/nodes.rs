@@ -188,8 +188,8 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
     // The field draws its editor's text, caret and focus: the render runs again as they change.
     cx::read(cx::Dep::Editor(plugin.as_str().into(), index));
     cx::with_app(|app| {
-        let editors = app.plugins.editors.borrow();
-        let Some(edit) = editors.get(&(plugin.clone(), index)) else { return Ok(el()) };
+        let editors = rune::Tracked::untracked(&app.plugins).editors.borrow();
+        let Some(edit) = editors.get(&plugin, index) else { return Ok(el()) };
         if a.string("variant") == Some("filter") {
             return Ok(filter_field(a, edit, plugin, index, in_aux));
         }
@@ -405,10 +405,10 @@ impl FilterTarget {
                 (list, cur)
             }
             Self::Review => {
-                let sr = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
-                let all: Vec<String> = sr.map(|r| r.meta.iter().map(|m| m.path.clone()).collect()).unwrap_or_default();
+                let sr = native::diff::session_review(app, sid);
+                let list = sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default();
                 let cur = sr.and_then(|r| r.highlighted_filter_path.clone());
-                (crate::review::data::filter_review_files(&all, query), cur)
+                (list, cur)
             }
         }
     }
@@ -417,11 +417,15 @@ impl FilterTarget {
         match self {
             Self::Files => crate::files::ops::open_workspace_file_or_page(app, path, false, tx),
             Self::Review => {
-                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+                let mut matched = false;
+                native::diff::with_review_mut(app, sid, |sr| {
                     sr.show(path);
-                    sr.tree.reveal(path, tx);
+                    sr.reveal_in_tree(path, tx);
+                    matched = true;
+                });
+                if matched {
+                    crate::review::request_missing_file_texts(app, sid);
                 }
-                crate::review::request_missing_file_texts(app, sid);
             }
         }
     }
@@ -437,10 +441,10 @@ impl FilterTarget {
                 }
             }
             Self::Review => {
-                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+                native::diff::with_review_mut(app, sid, |sr| {
                     sr.highlighted_filter_path.clone_from(&path);
                     sr.stamp += 1;
-                }
+                });
                 if let (Some(next), Some(tx)) = (path, tx) {
                     tx.scroll_into_view(format!("rf:{next}"));
                 }
@@ -586,7 +590,7 @@ fn settings_row(a: &mut NodeArgs) -> Result<El, String> {
     let id = a.string("id").unwrap_or_default().to_owned();
     let control = if a.children.is_empty() { el() } else { a.children.remove(0) };
     let row = crate::settings::setting(&pal, &id, a.string("title").unwrap_or_default(), a.string("description").unwrap_or_default(), control);
-    let lit = cx::with_app(|app| crate::settings::search::reveal_of(app, &id)).flatten();
+    let lit = cx::with_app(|app| crate::settings::reveal_of_app(app, &id)).flatten();
     Ok(crate::settings::pages::revealed(&pal, lit, 20.0, row))
 }
 
@@ -620,7 +624,7 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     let plugin = cx::rendering();
     let expanded = plugin.as_ref().is_some_and(|plugin| {
         cx::read(cx::Dep::Flyout(plugin.clone()));
-        cx::with_app(|app| app.plugins.overlay.flyout_row(plugin) == Some(key.as_str())).unwrap_or(false)
+        cx::with_app(|app| rune::Tracked::untracked(&app.plugins).overlay.flyout_row(plugin) == Some(key.as_str())).unwrap_or(false)
     });
     let lead_icon = a.string("icon").map(str::to_owned);
     let menu_style = lead_icon.is_none();

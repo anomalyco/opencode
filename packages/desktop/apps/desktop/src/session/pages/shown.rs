@@ -280,8 +280,7 @@ impl crate::App {
 
     pub(crate) fn begin_open_mode(&mut self, id: &str, mode: crate::session::meta::open::OpenMode, tx: &mut rune::Tx) {
         self.close_picker(false);
-        crate::subagents::shells::set_open(self, false);
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        crate::pill_menu::dismiss(self);
         let from = self.opening.as_ref().filter(|o| !o.loading()).map_or_else(|| (*self.route).clone(), |o| o.from.clone());
         *self.opening = Some(Opening::new(id, from, self.transcripts.contains_key(id), *self.clock));
         self.open_now_mode(id, mode, tx);
@@ -507,8 +506,7 @@ impl crate::App {
         let speculative_routed = routed && !owned.page.explicit_open && !owned.page.history;
         if needs_open {
             self.close_picker(false);
-            crate::subagents::shells::set_open(self, false);
-            *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+            crate::pill_menu::dismiss(self);
             self.launch.shown_read = Some(id.clone());
             self.open_now(&id, tx);
         }

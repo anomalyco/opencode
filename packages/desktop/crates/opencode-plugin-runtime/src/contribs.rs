@@ -156,8 +156,8 @@ fn push<S: DeserializeOwned + Record>(
             warn(&format!("{}: unknown key {name:?}", S::NAME));
         }
     }
-    let spec: S = data
-        .decode()
+    let json = data.to_json();
+    let spec: S = S::deserialize(&json)
         .map_err(|e| JsError::runtime(format!("{}: {e}", S::NAME)))?;
     let mut fns = BTreeMap::new();
     // A key that takes a value or a function (`enabled`) keeps only a function here; its value

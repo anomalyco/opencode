@@ -39,7 +39,14 @@ impl Group {
     }
 
     fn target(&self, dy: f32) -> usize {
-        (self.from as f32 + dy / ROW_H).round().clamp(0.0, (self.slots.len() - 1) as f32) as usize
+        if self.slots.is_empty() {
+            return 0;
+        }
+        let max = self.slots.len().saturating_sub(1);
+        if !dy.is_finite() {
+            return self.from.min(max);
+        }
+        (self.from as f32 + dy / ROW_H).round().clamp(0.0, max as f32) as usize
     }
 
     fn save(&self, s: &mut impl PickerHost, to: usize, tx: &mut Tx) {
@@ -91,8 +98,9 @@ impl State {
             }
             (Self::Pressed { group, .. } | Self::Lifted { group, .. }, Event::Move { dy, pointer_y, .. }) => {
                 let first = -(group.from as f32) * ROW_H;
-                let last = (group.slots.len() - 1 - group.from) as f32 * ROW_H;
-                Self::Lifted { group, dy: dy.clamp(first, last), pointer_y }
+                let last = group.slots.len().saturating_sub(1).saturating_sub(group.from) as f32 * ROW_H;
+                let dy = if dy.is_finite() { dy.clamp(first, last) } else { 0.0 };
+                Self::Lifted { group, dy, pointer_y }
             }
             (Self::Lifted { group, .. }, Event::Drop(dy)) => {
                 let to = group.target(dy);

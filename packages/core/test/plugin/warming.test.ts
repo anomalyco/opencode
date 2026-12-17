@@ -149,9 +149,20 @@ describe("WarmingPlugin interval", () => {
     }),
   )
 
-  it.effect("keeps an explicit interval", () =>
+  for (const ttl of ["20m", "21m"] as const) {
+    it.effect(`skips auto warming when a ${ttl} cache covers the 20-minute window`, () =>
+      Effect.gen(function* () {
+        const warming = yield* run({ duration: "20 minutes" }, { ttl })
+        yield* warming.turn
+        for (const minutes of [18, 18.9, 20]) yield* warming.at(minutes)
+        expect(warming.warms).toEqual([])
+      }),
+    )
+  }
+
+  it.effect("keeps an explicit interval even when the cache outlives the window", () =>
     Effect.gen(function* () {
-      const warming = yield* run({ interval: "2 minutes" }, { ttl: "5m" })
+      const warming = yield* run({ interval: "2 minutes" }, { ttl: "1h" })
       yield* warming.turn
       for (const minutes of [2, 4]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([2, 4])

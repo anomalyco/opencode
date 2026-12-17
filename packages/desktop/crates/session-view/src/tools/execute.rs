@@ -7,18 +7,18 @@ mod plan;
 mod viewable;
 
 use plan::flat_calls_plan;
-pub(super) use plan::{flat_calls_cache_bytes, rest_trim};
+pub(super) use plan::{call_args_summary, flat_calls_cache_bytes, rest_trim};
 pub(crate) use viewable::enter_viewable_pass;
 pub(super) use viewable::{can_view_code, forget_viewable_sessions, viewable_cache_bytes, viewable_rest_trim};
 
 use std::borrow::Cow;
 
+use opencode_kit::json::lenient::{KeyStr, map_visitor};
 use opencode_kit::model::ToolStatus;
 use rune::{El, Tx, col, el, icon, row, text};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::console::{capped, console};
-use super::plain::{linked, strip_ansi};
 use super::{Call, Ctx, Display, Fold, Press, Trigger, body, output, sub_key, trigger};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -87,7 +87,7 @@ pub(crate) fn is_output_open<S: TimelineHost>(s: &S, id: &str) -> bool {
 }
 
 /// What a script returned, shown as its Output row (`scriptOutputText`, `tool-renderer.tsx:1071`).
-/// A failure shows on its failing row instead.
+/// A failure has its own report above the calls.
 pub fn script_output_text(c: &Call) -> String {
     script_output_cow(c).into_owned()
 }
@@ -140,7 +140,8 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
     let opens = any_calls || error.is_some() || output_here;
     let mut d = Display::of(s, cx, c, opens);
     d.fold = if opens { Fold::Expanded } else { Fold::Collapsed };
-    let t = Trigger { title: opencode_i18n::t!("ui.tool.execute").into(), compact: true, ..Default::default() };
+    let tag = error.as_ref().map(|_| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true));
+    let t = Trigger { title: opencode_i18n::t!("ui.tool.execute").into(), compact: true, tag, ..Default::default() };
     let has_code = c.summary().input.has_code;
     let view_code = (has_code && *c.status != ToolStatus::Pending).then(|| view_code_button::<S>(p, cx.session, c.id).ml(4.0));
     let line = trigger(s, p, cx, c, d, t, Press::None, view_code);
@@ -149,23 +150,18 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
         return root;
     }
     let mut list = col().key(calls_key(c.id)).w_full().gap(6.0).mb(-LINE_TRIM);
+    if let Some(e) = error.as_deref() {
+        list = list.child(error_report::<S>(p, e));
+    }
     if any_calls {
         let (presses, limit) = shown_calls(s, c.id);
         let plan = flat_calls_plan(c.id, c.payload, limit);
-        let owner = error.as_ref().and_then(|_| plan.last_error);
         if plan.hidden > 0 {
             list = list.child(more_button::<S>(p, c.id, presses + 1, plan.hidden));
         }
         for (idx, fc) in plan.visible.iter().enumerate() {
-            let n = plan.hidden + idx;
-            let err = if Some(n) == owner { error.as_deref() } else { None };
-            list = list.child(call_row(s, p, cx, c, n, Some(fc), err));
+            list = list.child(call_row(s, p, cx, c, plan.hidden + idx, fc));
         }
-        if let (true, Some(e)) = (owner.is_none_or(|o| o < plan.hidden), error.as_deref()) {
-            list = list.child(call_row(s, p, cx, c, plan.total, None, Some(e)));
-        }
-    } else if let Some(e) = error.as_deref() {
-        list = list.child(call_row(s, p, cx, c, 0, None, Some(e)));
     }
     if output_here {
         list = list.child(output_row_for_call(s, p, cx.session, c, true));
@@ -190,9 +186,7 @@ const _: () = assert!(std::mem::size_of::<FlatCall>() <= 48);
 
 #[derive(Default)]
 struct FlatCallsPlan {
-    total: usize,
     hidden: usize,
-    last_error: Option<usize>,
     visible: Box<[FlatCall]>,
 }
 
@@ -239,23 +233,38 @@ fn more_button<S: TimelineHost>(p: &Pal, id: &str, press: usize, hidden: usize) 
 
 /// A runtime failure's message, without its "Error:" prefix; "Failed" when it says nothing.
 pub fn error(c: &Call) -> Option<String> {
-    has_error(c).then(|| {
-        let out;
-        let raw = match c
-            .summary()
-            .error()
-            .filter(|e| !e.is_empty() && *c.status == ToolStatus::Error)
-        {
-            Some(e) => e,
-            None => {
-                out = output(c);
-                &out
-            }
-        };
-        let text = strip_ansi(raw);
-        let text = text.trim_start().strip_prefix("Error:").unwrap_or(&text).trim().to_owned();
-        if text.is_empty() { opencode_i18n::t!("ui.toolErrorCard.failed").to_owned() } else { text }
+    c.script_failed().then(|| {
+        crate::turns::codemode::script_runtime_error_payload(c.status, c.payload)
+            .unwrap_or_else(|| opencode_i18n::t!("ui.toolErrorCard.failed").to_owned())
     })
+}
+
+type RawInputEntry<'a> = (Cow<'a, str>, &'a RawValue);
+
+struct RawInputEntries<'a>(Option<Vec<RawInputEntry<'a>>>);
+
+map_visitor!('de, RawInputEntries<'de>, RawInputEntries(None), |map| {
+    let mut out: Vec<RawInputEntry<'de>> = Vec::new();
+    while let Some((KeyStr(key), val)) = map.next_entry::<KeyStr<'de>, &'de RawValue>()? {
+        if let Some(slot) = out.iter_mut().find(|(k, _)| *k == key) {
+            slot.1 = val;
+        } else {
+            out.push((key, val));
+        }
+    }
+    Ok(RawInputEntries(Some(out)))
+});
+
+fn format_raw_input_value(raw: &str) -> String {
+    if raw.starts_with('"') {
+        return serde_json::from_str::<String>(raw).unwrap_or_default();
+    }
+    if matches!(raw, "null" | "true" | "false") {
+        return raw.to_owned();
+    }
+    serde_json::from_str::<Value>(raw)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or_default()
 }
 
 fn chevron(p: &Pal, open: bool) -> El {
@@ -263,48 +272,44 @@ fn chevron(p: &Pal, open: bool) -> El {
     icon(glyph, 12.0).color(p.icon_muted).group_color(p.text)
 }
 
-fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: Option<&FlatCall>, error: Option<&str>) -> El {
+/// Keep the report above the calls, even when its failing call is outside the visible page.
+pub(super) fn error_report<S: TimelineHost>(p: &Pal, message: &str) -> El {
+    capped(report::<S>(p, message)).scroll_edge_fade(24.0)
+}
+
+pub(super) fn report<S: TimelineHost>(p: &Pal, message: &str) -> El {
+    let (cause, rest) = super::details::sections(message);
+    let words = super::log::error::<S>(p, cause);
+    match rest {
+        Some(logs) => col().w_full().gap(8.0).child(words.key("cause"))
+            .child(super::log::visible::<S>(p, logs, TOOL_CODE, p.muted, true, 20.0).key("logs")),
+        None => words,
+    }
+}
+
+fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, fc: &FlatCall) -> El {
     let id = c.id;
-    let failed = call.is_none_or(|fc| fc.failed);
-    let raw_input_range = call.and_then(|fc| fc.raw_input_range);
-    let opens = raw_input_range.is_some() || error.is_some();
+    let raw_input_range = fc.raw_input_range;
+    let opens = raw_input_range.is_some();
     let k = sub_key(id, format!("call-{n}"));
     let open = opens && s.expanded().contains(&k);
-    let warn_icon = || icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0);
-    let mut line = row().key(format!("call-{n}")).w_full().gap(6.0).center_y();
-    if let Some(fc) = call {
-        let name = &*fc.tool;
-        let name_font = UI.lh(20.0);
-        let shown = if fc.running && cx.live {
-            crate::working::shimmer(s, p, name, name_font)
-        } else {
-            let name_el = text(name.to_owned()).font(name_font).color(if fc.interrupted { p.faint } else { p.text });
-            if fc.interrupted && opens { name_el.group_color(p.text) } else { name_el }
-        };
-        line = line.child(shown.key("name"));
+    let name = &*fc.tool;
+    let name_font = UI.lh(20.0);
+    let shown = if fc.running && cx.live {
+        crate::working::shimmer(s, p, name, name_font)
+    } else {
+        let name_el = text(name.to_owned()).font(name_font).color(if fc.interrupted { p.faint } else { p.text });
+        if fc.interrupted && opens { name_el.group_color(p.text) } else { name_el }
+    };
+    let mut line = row().key(format!("call-{n}")).w_full().gap(6.0).center_y().child(shown.key("name"));
+    if fc.failed {
+        let warn = icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0);
+        line = line.child(el().key("warn").w(14.0).center().child(warn));
     }
-    if failed {
-        line = line.child(el().key("warn").w(14.0).center().child(warn_icon()));
-    }
-    if !open {
-        let summary = match call {
-            Some(fc) => fc.args_summary.as_deref().map(str::to_owned),
-            None => error.and_then(|e| e.lines().next()).map(str::to_owned),
-        };
-        if let Some(sum) = summary {
-            let args_color = if call.is_none() {
-                p.danger
-            } else if call.is_some_and(|fc| fc.interrupted) {
-                p.faint
-            } else {
-                p.muted
-            };
-            let args = text(sum).key("args").font(TOOL_CODE).color(args_color).truncate_fade().shrink().min_w(0.0);
-            line = line.child(if opens && call.is_some() { args.group_color(p.text) } else { args });
-        }
-    }
-    if error.is_some() {
-        line = line.child(chevron(p, open));
+    if !open && let Some(sum) = fc.args_summary.as_deref() {
+        let ink = if fc.interrupted { p.faint } else { p.muted };
+        let args = text(sum.to_owned()).key("args").font(TOOL_CODE).color(ink).truncate_fade().shrink().min_w(0.0);
+        line = line.child(if opens { args.group_color(p.text) } else { args });
     }
     if opens {
         line = line
@@ -324,16 +329,14 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
     let raw_meta = raw_input_range.map(|_| c.payload.raw_metadata());
     if let Some((start, end)) = raw_input_range
         && let Some(raw_in) = raw_meta.as_deref().and_then(|m| m.get(start as usize..end as usize))
-        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_in)
-        && !obj.is_empty()
+        && let Ok(RawInputEntries(Some(entries))) = serde_json::from_str::<RawInputEntries<'_>>(raw_in)
+        && !entries.is_empty()
     {
         let mut list = col().key("input").w_full().gap(2.0).pl(13.0);
-        for (key, val) in &obj {
-            let shown = val
-                .as_str()
-                .map_or_else(|| serde_json::to_string_pretty(val).unwrap_or_default(), str::to_owned);
+        for (key, raw_val) in entries {
+            let shown = format_raw_input_value(raw_val.get());
             list = list.child(
-                row().w_full().gap(6.0).child(text(format!("{key}:")).font(TOOL_CODE).color(p.muted))
+                row().w_full().gap(6.0).child(rune::el::text_fmt(format_args!("{key}:")).font(TOOL_CODE).color(p.muted))
                     .child(readable(p, text(shown).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)),
             );
         }
@@ -344,16 +347,10 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
                 .child(capped(list).grow(1.0).min_w(0.0)),
         ));
     }
-    if let Some(e) = error {
-        item = item.child(crate::disclosure::reveal(
-            s.knobs(),
-            capped(col().key("error").w_full().mt(4.0).child(readable(p, linked::<S>(p, e, TOOL_CODE, p.danger)))),
-        ));
-    }
     item
 }
 
-fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
+pub(super) fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
     let k = sub_key(id, "output");
     let mut line = row()
         .key(if flat { format!("output-row-{id}") } else { "output-row".into() })
@@ -379,7 +376,7 @@ fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: boo
     col().key(if flat { format!("script-output-{id}") } else { "output-item".into() }).w_full().child(line)
 }
 
-fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, flat: bool) -> El {
+pub(super) fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, flat: bool) -> El {
     let k = sub_key(c.id, "output");
     let open = s.expanded().contains(&k);
     let shutting = crate::disclosure::is_shutting(s, &k);
@@ -395,7 +392,7 @@ fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call,
 }
 
 /// Script output row (`ExecuteOutputRow`).
-pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flat: bool) -> El {
+fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flat: bool) -> El {
     let k = sub_key(id, "output");
     // Shutting, the chevron and the row flip at once, while the output stays mounted under the
     // row's clip: its height drops now so the fold springs from the press.

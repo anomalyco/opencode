@@ -63,14 +63,12 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
 fn held(s: &App) -> bool {
     s.popup.is_open()
         || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
-        || crate::tabs::sections::state(s).naming.editing().is_some()
 }
 
 /// Nothing holds the pointer elsewhere: no drag, resize or menu.
 fn can_peek(s: &App) -> bool {
     !s.popup.is_open()
         && s.gestures.tab_drag.dragging().is_none()
-        && !crate::tabs::sections::state(s).drag.is_gesture()
         && matches!(*s.gestures.sidebar_drag, Resize::Idle)
         && s.kernel.slots.get(&crate::session_menu::MENUS).confirming().is_none()
         && !selection::confirming_delete(s)
@@ -153,7 +151,14 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
 /// to the collapsed spot past the traffic lights while its glyph turns (`sidebar-toggle.tsx`).
 pub(crate) fn sidebar_toggle(s: &App, p: &Pal, open: bool, w: f32) -> El {
     let drag = *s.gestures.sidebar_drag;
-    let mut toggle = if open && let Resize::Dragging(from) = drag {
+    let mut toggle = if docked_flight(s) {
+        // Keep the layout anchor fixed across reversals. The offset and aside width
+        // start together; never spring the change of coordinate system itself.
+        let (x, y) = chrome().toggle_at(false, w);
+        let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
+        toggle_button(s, p, open, true).absolute(x, y).frame_motion(INSTANT)
+            .live_offset(lv.toggle_offset.smooth(SIDEBAR_SPRING))
+    } else if open && let Resize::Dragging(from) = drag {
         let (x, y) = chrome().toggle_at(open, from);
         let dx = sidebar_direction().apply(w - from);
         let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
@@ -161,7 +166,8 @@ pub(crate) fn sidebar_toggle(s: &App, p: &Pal, open: bool, w: f32) -> El {
         toggle_button(s, p, open, true).absolute(x, y).live_offset(&lv.toggle_offset).motion(SIDEBAR_SPRING)
     } else {
         let (x, y) = chrome().toggle_at(open, w);
-        toggle_button(s, p, open, true).absolute(x, y).motion(SIDEBAR_SPRING)
+        let motion = if s.switching_layout() { GLIDE.into() } else { INSTANT };
+        toggle_button(s, p, open, true).absolute(x, y).frame_motion(motion)
     };
     // Above a peek, which is raised over the panel.
     if s.peek_state().shown() {
@@ -171,15 +177,24 @@ pub(crate) fn sidebar_toggle(s: &App, p: &Pal, open: bool, w: f32) -> El {
 }
 
 /// Room the session header keeps for the collapsed toggle.
-pub(crate) fn collapsed_slot(s: &App) -> El {
+pub(crate) fn collapsed_width(s: &App) -> f32 {
     // Only read `sidebar_open` when the header actually reserves space for the toggle
     // (macOS/Linux without a titlebar row). On Windows the toggle sits in the titlebar row, so
     // skipping the tracked read keeps `session-header` and `timeline-fade` cached across toggles.
-    let w = if chrome().collapsed_slot() == 0.0 {
+    if chrome().collapsed_slot() == 0.0 {
         0.0
     } else {
         let open = *s.sidebar_open || !s.shows_sidebar();
         chrome().toggle_space(open)
-    };
-    el().key("toggle-space").w(w).h(28.0).motion(SIDEBAR_SPRING)
+    }
+}
+
+pub(crate) fn collapsed_slot(s: &App) -> El {
+    let slot = el().key("toggle-space").w(collapsed_width(s)).h(28.0).motion(SIDEBAR_SPRING);
+    if chrome().sidebar_header() && docked_flight(s) {
+        let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
+        slot.live_width(lv.space_w.smooth(SIDEBAR_SPRING))
+    } else {
+        slot
+    }
 }

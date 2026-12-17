@@ -32,8 +32,10 @@ mod outbound;
 mod refs;
 mod tabs;
 pub(crate) use captures::trim_cold_captures;
+#[cfg(feature = "perf-monitor")]
+pub(super) use captures::captures_estimated_bytes;
 pub(super) use captures::{
-    MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures, captures_estimated_bytes,
+    MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures,
     drop_server_from_preserved, drop_tab_from_preserved, has_stale_preserved, is_idle_evictable,
     offload_all_preserved, offload_files, offload_preserved, payload_bytes, prune_idle_captures,
     prune_preserved, stash_preserved,
@@ -225,10 +227,10 @@ impl SessionAttachment {
             cmd.cancel_cleanup(self, app, None);
         }
         if !self.pending_close_tabs.is_empty() {
-            let sid = self.session_id.clone();
+            let (server, sid) = (self.server_key.clone(), self.session_id.clone());
             for item in std::mem::take(&mut self.pending_close_tabs) {
                 super::agent_tabs::close_failed_open_if_eligible(
-                    app, &sid, self.frames.get(&item.host_id), &item, Some("disposed"), None,
+                    app, &server, &sid, self.frames.get(&item.host_id), &item, Some("disposed"), None,
                 );
             }
         }

@@ -143,9 +143,9 @@ fn render_turn_media<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usi
         return None;
     }
     let range = crate::media::turn::turn_range(t, reply);
-    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_tick()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
+    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_tick() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let tid = crate::media::turn::turn_id(t, reply);
-    let media = crate::media::turn::turn_gallery_media(tid, &t.messages[range], &last_text, &cfg, s.timeline_detail())?;
+    let media = crate::media::turn::gallery_for_turn(tid, &t.messages[range], &last_text, &cfg, s.timeline_detail(), s.reply_index(&t.session))?;
     crate::media::gallery::turn_gallery(s, p, &t.session, &media, &cfg, crate::style::content_w().max(0.0))
 }
 
@@ -195,6 +195,23 @@ pub(super) struct Lane {
     pub retry: Option<(String, String)>,
 }
 
+/// A grouped thought can acquire ink before the label dwell expires. The poll
+/// timer and the lane must agree on the first frame the row owns that ink.
+pub(crate) fn thought_row<S: TimelineHost>(s: &S, t: &Transcript, busy: bool, activity: Option<LiveActivity>) -> bool {
+    let session = t.session.as_str();
+    let settings = s.timeline_detail();
+    match settings.placement(crate::detail::Category::Thinking) {
+        crate::detail::Placement::Separate => activity == Some(LiveActivity::Thinking),
+        crate::detail::Placement::Grouped if busy && s.working_label_for(session).is_none()
+            && s.session_revert(session).is_none()
+            && !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
+        {
+            crate::working::walk_trailing_thoughts(&t.messages, &settings, s.is_session_executing(session), |_, _, body, _| body.is_blank())
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn lane_state<S: TimelineHost>(
     s: &S, t: &Transcript, tk: &str, reply: Option<usize>, anchor: usize, detail: &super::TurnTailDetail,
 ) -> Lane {
@@ -206,20 +223,7 @@ pub(super) fn lane_state<S: TimelineHost>(
     let interrupted = state == TurnTailState::Interrupted;
     let copy = reply.is_some() && state.status().is_none() && !draining && !settling
         && run != crate::run_state::SessionRunState::Stopping;
-    let thinking = state.status() == Some(LiveActivity::Thinking);
-    let settings = s.timeline_detail();
-    // A grouped thought can acquire ink before Steady's label dwell expires.
-    // Suppress the status as soon as the measured row owns that ink.
-    let thought_row = match settings.placement(crate::detail::Category::Thinking) {
-        crate::detail::Placement::Separate => thinking,
-        crate::detail::Placement::Grouped if detail.busy && s.working_label_for(session).is_none()
-            && s.subagents_awaited(session) == 0 && s.session_revert(session).is_none()
-            && !matches!(state.status(), Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
-        {
-            crate::working::walk_trailing_thoughts(&t.messages, &settings, s.is_session_executing(session), |_, _, body, _| body.is_blank())
-        }
-        _ => false,
-    };
+    let thought_row = thought_row(s, t, detail.busy, state.status());
     let compacting = state.status() == Some(LiveActivity::Working) && live_compaction(t, s.session_revert(session));
     let working = state.status().is_some() && !thought_row && !compacting;
     let heading = match state.status() {
@@ -237,7 +241,7 @@ pub(super) fn lane_state<S: TimelineHost>(
         let f = &w.fades;
         let now = w.poll_clock();
         let quiet = s.reduced_motion() || s.software_decorative_reduced();
-        f.working.show_fresh_in(tk, working, now, quiet);
+        f.working.show_working(tk, working, now, quiet, thought_row && s.smooth_timeline());
         f.interrupted.show(tk, interrupted, now, quiet);
         f.footer.show(tk, copy, now, quiet);
         f.visible_mask(tk)
@@ -251,7 +255,7 @@ pub(crate) fn grouped_live_thoughts<'a, S: TimelineHost>(
 ) -> Option<crate::working::LiveThoughts<'a>> {
     if !turn_running || !is_thinking
         || detail.placement(crate::detail::Category::Thinking) != crate::detail::Placement::Grouped
-        || s.session_revert(&t.session).is_some() || s.subagents_awaited(&t.session) > 0
+        || s.session_revert(&t.session).is_some()
     {
         return None;
     }
@@ -289,8 +293,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
             *f.activity.borrow_mut() = std::mem::take(&mut activity);
         }
         let hint = status_hint(s, p, session, row_key, &f.activity.borrow());
-        // Working leaves in 90 ms, the hint in 140. Its anchor survives even
-        // when a live thought replaces the status before the turn ends.
+        // Keep the anchor until the label and its hint have both left.
         if !state.working && !drawn && hint.is_none() {
             *f.activity.borrow_mut() = Activity::Empty;
         }
@@ -376,22 +379,33 @@ fn status_row<S: TimelineHost>(
     let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
     // Sealed and live tails can share a run. Their drums must never share a reel.
     let drum = format!("{session}\0{turn_key}");
-    let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum.as_str())).key("working");
-    let word_el = crate::working::reveal(s, wipe, words, word);
-    let heading_text = heading.unwrap_or_default();
-    let heading_el = crate::working::heading_row_edge(
-        s, p, &drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
-    ).key("thought-heading");
     let mut status_pair = row().key("status-pair").h(H).center_y().gap(0.0);
-    if !heading_text.is_empty() || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
-    if !quiet { status_pair = status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
-    status_pair = status_pair.child(word_el);
-    let mut extra = row().key("status-extra").h(H).center_y().shrink().min_w(0.0).child(heading_el);
-    if let Some((message, info)) = retry {
-        extra = extra.child(retry_note(p, message, info).ml(8.0));
+    if !working && !drawn && hint.is_none() {
+        // Keep the zero-opacity binding mounted so Working can fade back
+        // after a thought or footer. Only the hidden reels are finished.
+        opencode_ui::drum::forget(&format!("status/{drum}"));
+        opencode_ui::drum::forget(&format!("heading/{drum}"));
+        status_pair = status_pair.instant_changes();
+    } else {
+        let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum.as_str())).key("working");
+        // The pair owns the fade, including when its contents return.
+        let word_el = crate::working::reveal(s, wipe, words, word)
+            .transition(rune::Transition::none()).instant_entrances();
+        let heading_text = heading.unwrap_or_default();
+        let heading_el = crate::working::heading_row_edge(
+            s, p, &drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
+        ).key("thought-heading");
+        if !heading_text.is_empty() || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
+        if !quiet { status_pair = status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
+        status_pair = status_pair.child(word_el);
+        let mut extra = row().key("status-extra").h(H).center_y().shrink().min_w(0.0)
+            .transition(rune::Transition::none()).instant_entrances().child(heading_el);
+        if let Some((message, info)) = retry {
+            extra = extra.child(retry_note(p, message, info).ml(8.0));
+        }
+        if let Some(f) = wipe { extra = extra.live_opacity(f.binding_pending()); }
+        status_pair = status_pair.child(extra);
     }
-    if let Some(f) = wipe { extra = extra.live_opacity(f.binding_pending()); }
-    status_pair = status_pair.child(extra);
     if !working { status_pair = status_pair.inert().a11y_hidden(); }
     // The tail is already keyed by prompt. Matching across turns would carry
     // the old status over a delivered steer while its own footer fades.

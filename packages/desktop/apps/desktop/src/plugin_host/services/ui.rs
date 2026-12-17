@@ -81,8 +81,7 @@ pub(crate) fn clear_plugin_scroll(app: &mut App, plugin: &str) {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(ctx: &HostCtx<'_>, v: Val, what: &str) -> JsResult<T> {
-    Data::from_val(ctx, v)
-        .decode()
+    opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, v))
         .map_err(|e| JsError::runtime(format!("{what}: {e}")))
 }
 

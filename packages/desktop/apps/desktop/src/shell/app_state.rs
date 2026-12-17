@@ -111,7 +111,7 @@ pub struct ComposerExt {
     pub attach: Box<attachments::Attach>,
     pub pickers: Box<pickers::Pickers>,
     /// What the window's toasts offer back (`undo`).
-    pub undos: rune::Tracked<undo::Undos>,
+    pub(crate) undos: rune::Tracked<undo::Undos>,
 }
 
 /// Held sends and optimistic session starts.

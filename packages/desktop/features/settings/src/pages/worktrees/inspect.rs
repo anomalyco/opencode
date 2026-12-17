@@ -2,8 +2,8 @@
 
 use opencode_i18n::t;
 use opencode_kit::client::Server;
+use opencode_kit::servers::fs::{check_json_ok, has_non_empty_list};
 use opencode_search::query::percent_encode;
-use serde_json::Value;
 
 use super::Inspection;
 use super::list::contains;
@@ -33,12 +33,11 @@ pub(crate) fn inspect_on_server(
     linked: bool,
 ) -> Option<Inspection> {
     let loc = format!("location%5Bdirectory%5D={}", percent_encode(directory));
-    let listed = |v: Value| v.get("data").unwrap_or(&v).as_array().is_some_and(|a| !a.is_empty());
-    let working = listed(srv.get(&format!("/api/vcs/status?{loc}")).ok()?);
-    let branch = listed(srv.get(&format!("/api/vcs/diff?{loc}&mode=branch&context=0")).ok()?);
+    let working = has_non_empty_list(srv, &format!("/api/vcs/status?{loc}")).ok()?;
+    let branch = has_non_empty_list(srv, &format!("/api/vcs/diff?{loc}&mode=branch&context=0")).ok()?;
     // A worktree's repository lives in the project's checkout; without it git can't read the
     // worktree and status/diff above come back empty instead of failing (`workspaces.tsx:219-227`).
-    let checkout = match srv.get(&format!("/api/fs/list?{loc}&path={}", percent_encode(project_worktree))) {
+    let checkout = match check_json_ok(srv, &format!("/api/fs/list?{loc}&path={}", percent_encode(project_worktree))) {
         Ok(_) => true,
         Err(e) if matches!(e.kind, opencode_kit::wire_error::WireKind::Status { status: 404, .. }) => false,
         Err(_) => return None,

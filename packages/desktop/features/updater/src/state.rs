@@ -7,6 +7,27 @@ use rune_update::machine::View;
 use rune_update::platform::StageStep;
 use rune_update::service::{Snapshot, UpdaterService};
 
+/// Read-only, privacy-safe UI-thread snapshot of updater state for diagnostic exports.
+///
+/// Explicitly omits feed URLs, `rolloutBucket`, raw error text, and filesystem paths.
+#[derive(Clone, Debug)]
+pub struct DiagnosticSnapshot {
+    pub phase: &'static str,
+    pub version: Option<String>,
+    pub staging_version: Option<String>,
+    pub stage: Option<&'static str>,
+    pub progress: Option<f64>,
+    pub bytes_downloaded: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub has_error: bool,
+    pub start_decision: &'static str,
+    pub suppressed: bool,
+    pub auto_check: bool,
+    pub install_on_quit: bool,
+    pub supports_install_on_quit: bool,
+    pub custom_feed_configured: bool,
+}
+
 /// Host-agnostic snapshot of the updater's state (`UpdaterState` in the plugin contract).
 #[derive(Clone, Debug)]
 pub struct StateView {

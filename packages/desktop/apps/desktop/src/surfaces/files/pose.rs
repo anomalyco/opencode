@@ -289,9 +289,13 @@ fn certified_narrow_code(app: &App, sid: &str, path: &str) -> Option<u64> {
     if !doc.pose_scroll_candidate() {
         return None;
     }
+    let server = app.comment_server_for_session(sid);
     let lc = app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS);
     let surface = crate::line_comments::Surface::Files;
-    crate::line_comments::host::pose_quiet(lc, sid, surface, path).then(|| doc.pose_scroll_key())
+    crate::line_comments::host::pose_quiet_matching(
+        lc, &server, sid, surface, path, crate::servers::runtime::same_peer_key,
+    )
+    .then(|| doc.pose_scroll_key())
 }
 
 /// Resolves the slot 7 `RetainedLayerId` for the narrow Files view's source file `(sid, path)`

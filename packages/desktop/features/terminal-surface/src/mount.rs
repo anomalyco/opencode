@@ -8,6 +8,7 @@
 //! The grid the pane last asked for, and a press selecting text, are explicit too.
 
 use rune::machine::Effects;
+use terminal::MouseBtn;
 
 /// A terminal's attachment. `connection` counts the server's connections when it mounted
 /// (`sessionConnection`).
@@ -68,7 +69,7 @@ pub enum Fit {
     Fitted { cols: u16, rows: u16, cell_px: (u32, u32) },
 }
 
-/// A press on the screen selecting text: idle, or held from the cell it started on.
+/// A press on the screen: idle, selecting text, or reporting a mouse drag to the terminal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextDrag {
     #[default]
@@ -78,6 +79,25 @@ pub enum TextDrag {
     Selecting { anchor: (u16, u32) },
     /// A Shift+press moving the selection's end.
     Extending,
+    /// A terminal-reported mouse button drag (`Phase::Down`..`Phase::Up`); `x_bits`/`y_bits`
+    /// store the last local pixel position (`f32::to_bits`) so focus loss can emit a matching
+    /// `MouseKind::Release` while preserving `Eq`/`Hash`.
+    Reporting { button: MouseBtn, x_bits: u32, y_bits: u32 },
+}
+
+impl TextDrag {
+    #[inline]
+    pub(crate) const fn is_selecting(self) -> bool {
+        matches!(self, Self::Selecting { .. } | Self::Extending)
+    }
+
+    #[inline]
+    pub(crate) const fn reporting_button(self) -> Option<MouseBtn> {
+        match self {
+            Self::Reporting { button, .. } => Some(button),
+            _ => None,
+        }
+    }
 }
 
 /// A held drag at or past the text's top or bottom edge scrolling the terminal: `dir` -1 up, 1

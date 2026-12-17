@@ -178,6 +178,7 @@ wrap_dev_tools_message_observer! {
         passkeys: Arc<crate::passkeys::TabPasskeyGate>,
         media_gate: Arc<crate::media_gate::TabMediaGate>,
         clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
+        host_clipboard_writes: Arc<Mutex<crate::host_clipboard::TabHostClipboardState>>,
         allowed_ext_ids: Arc<Mutex<Vec<String>>>,
         context_ready: Arc<std::sync::atomic::AtomicBool>,
         deferred_initial: Arc<std::sync::atomic::AtomicBool>,

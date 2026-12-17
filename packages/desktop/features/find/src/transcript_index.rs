@@ -6,19 +6,199 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
 use rune_kit::markdown::{Case, Rendered};
 use rune_kit::search::Fold;
 
-/// Frees `x` on another thread: a dense query's matches or a large index take tens of
-/// milliseconds to free, which a key's frame mustn't spend.
+/// Minimum estimated heap bytes before handing a retired value to [`retire`]; smaller buffers drop
+/// inline without boxing or touching the shared off-UI drop queue.
+const RETIRE_MIN_BYTES: usize = 64 * 1024;
+
+/// Frees `x` on the shared off-UI drop queue (`opencode_ui::drop_off_ui`): a dense query's matches
+/// or a large index take tens of milliseconds to free, which a key's frame mustn't spend.
 pub fn retire<T: Send + 'static>(x: T) {
-    #[cfg(not(target_arch = "wasm32"))]
-    drop(std::thread::Builder::new().name("find-free".into()).spawn(move || drop(x)));
-    #[cfg(target_arch = "wasm32")]
-    drop(x);
+    if std::mem::needs_drop::<T>() {
+        opencode_ui::drop_off_ui(x);
+    }
+}
+
+/// Frees `x` via [`retire`] only when `estimated_bytes >= RETIRE_MIN_BYTES`; otherwise drops it
+/// inline.
+pub(crate) fn retire_if_large<T: Send + 'static>(x: T, estimated_bytes: usize) {
+    if estimated_bytes >= RETIRE_MIN_BYTES {
+        retire(x);
+    }
+}
+
+fn take_owned_source(source: Arc<Source>) -> (Option<Source>, usize) {
+    let Some(inner) = Arc::into_inner(source) else { return (None, 0) };
+    let bytes = std::mem::size_of::<Source>().saturating_add(inner.estimated_bytes());
+    (Some(inner), bytes)
+}
+
+/// Frees a [`Source`] off-UI only when its owned capacity reaches [`RETIRE_MIN_BYTES`].
+pub(crate) fn retire_source(source: Source) {
+    let bytes = source.estimated_bytes();
+    retire_if_large(source, bytes);
+}
+
+/// Frees a shared [`Source`] off-UI only when this handle is the sole remaining strong owner and
+/// its retained bytes reach [`RETIRE_MIN_BYTES`]; shared clones drop inline via [`Arc::into_inner`].
+pub(crate) fn retire_arc_source(source: Arc<Source>) {
+    if let (Some(inner), bytes) = take_owned_source(source) {
+        retire_if_large(inner, bytes);
+    }
+}
+
+/// Frees a shared [`Index`] off-UI only when this handle is the sole remaining strong owner and
+/// its unshared retained bytes reach [`RETIRE_MIN_BYTES`].
+pub(crate) fn retire_index(index: Arc<Index>) {
+    let Some(index) = Arc::into_inner(index) else { return };
+    let Index { source, letters, ends, rendered, by_key } = index;
+    let (owned_source, source_bytes) = take_owned_source(source);
+    let remaining = RETIRE_MIN_BYTES.saturating_sub(source_bytes);
+    if remaining == 0 || index_body_bytes_capped(&letters, &ends, &rendered, &by_key, remaining, true) >= remaining {
+        retire((owned_source, letters, ends, rendered, by_key));
+    }
+}
+
+/// Frees shared [`Results`] off-UI only when this handle is the sole remaining strong owner and
+/// its unshared retained bytes reach [`RETIRE_MIN_BYTES`].
+pub(crate) fn retire_results(results: Arc<Results>) {
+    let Some(results) = Arc::into_inner(results) else { return };
+    let Results { source, hits, by_key, total: _ } = results;
+    let (owned_source, source_bytes) = take_owned_source(source);
+    let remaining = RETIRE_MIN_BYTES.saturating_sub(source_bytes);
+    if remaining == 0 || results_body_bytes_capped(&hits, &by_key, remaining) >= remaining {
+        retire((owned_source, hits, by_key));
+    }
+}
+
+/// Frees uniquely-owned components of a retired Find pipeline off-UI in one batch when their
+/// combined estimated heap bytes reach [`RETIRE_MIN_BYTES`]; shared `Arc` handles and smaller
+/// pipelines drop inline. `extra` carries already-owned side buffers sized by `extra_bytes`.
+pub(crate) fn retire_pipeline_parts<T: Send + 'static>(
+    extra: T,
+    extra_bytes: usize,
+    source: Option<Arc<Source>>,
+    index: Option<Arc<Index>>,
+    results: Option<Arc<Results>>,
+) {
+    let mut index_source = None;
+    let mut results_source = None;
+    let mut owned_index = None;
+    let mut owned_results = None;
+    let mut bytes = extra_bytes;
+    if let Some(index) = index.and_then(Arc::into_inner) {
+        let Index { source, letters, ends, rendered, by_key } = index;
+        index_source = Some(source);
+        if bytes < RETIRE_MIN_BYTES {
+            let added = index_body_bytes_capped(&letters, &ends, &rendered, &by_key, RETIRE_MIN_BYTES - bytes, true);
+            bytes = bytes.saturating_add(added);
+        }
+        owned_index = Some((letters, ends, rendered, by_key));
+    }
+    if let Some(results) = results.and_then(Arc::into_inner) {
+        let Results { source, hits, by_key, total: _ } = results;
+        results_source = Some(source);
+        if bytes < RETIRE_MIN_BYTES {
+            bytes = bytes.saturating_add(results_body_bytes_capped(&hits, &by_key, RETIRE_MIN_BYTES - bytes));
+        }
+        owned_results = Some((hits, by_key));
+    }
+    let owned_sources = [index_source, results_source, source].map(|s| {
+        let (inner, src_bytes) = s.map_or((None, 0), take_owned_source);
+        bytes = bytes.saturating_add(src_bytes);
+        inner
+    });
+    retire_if_large((extra, owned_sources, owned_index, owned_results), bytes);
+}
+
+/// Shared heap-byte estimator for [`Index`] body fields (excluding `source`), stopping at `cap`.
+/// Pass `usize::MAX` for an uncapped total and `unique_rendered_only = true` when sizing a retired
+/// index so still-shared `Arc<Rendered>` entries are excluded.
+fn index_body_bytes_capped(
+    letters: &str,
+    ends: &[usize],
+    rendered: &[Option<Arc<Rendered>>],
+    by_key: &HashMap<Box<str>, u32>,
+    cap: usize,
+    unique_rendered_only: bool,
+) -> usize {
+    let mut total = letters
+        .len()
+        .saturating_add(ends.len().saturating_mul(std::mem::size_of::<usize>()))
+        .saturating_add(rendered.len().saturating_mul(std::mem::size_of::<Option<Arc<Rendered>>>()))
+        .saturating_add(
+            by_key
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<u32>() + 1),
+        );
+    if total >= cap {
+        return cap;
+    }
+    for k in by_key.keys() {
+        total = total.saturating_add(k.len());
+        if total >= cap {
+            return cap;
+        }
+    }
+    for r in rendered.iter().flatten() {
+        if unique_rendered_only && Arc::strong_count(r) > 1 {
+            continue;
+        }
+        total = total.saturating_add(std::mem::size_of::<Rendered>());
+        if total >= cap {
+            return cap;
+        }
+        for t in r.texts() {
+            total = total
+                .saturating_add(std::mem::size_of::<(String, Vec<(usize, usize)>)>())
+                .saturating_add(t.len())
+                .saturating_add(32);
+            if total >= cap {
+                return cap;
+            }
+        }
+    }
+    total
+}
+
+/// Shared heap-byte estimator for [`Results`] body fields (excluding `source`), stopping at `cap`.
+/// Pass `usize::MAX` for an uncapped total.
+fn results_body_bytes_capped(hits: &[RowHit], by_key: &HashMap<Box<str>, usize>, cap: usize) -> usize {
+    let mut total = hits.len().saturating_mul(std::mem::size_of::<RowHit>()).saturating_add(
+        by_key
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<usize>() + 1),
+    );
+    if total >= cap {
+        return cap;
+    }
+    for h in hits {
+        total = total
+            .saturating_add(h.key.len())
+            .saturating_add(h.ranges.capacity().saturating_mul(std::mem::size_of::<Vec<Range<usize>>>()));
+        if total >= cap {
+            return cap;
+        }
+        for r in &h.ranges {
+            total = total.saturating_add(r.capacity().saturating_mul(std::mem::size_of::<Range<usize>>()));
+            if total >= cap {
+                return cap;
+            }
+        }
+    }
+    for k in by_key.keys() {
+        total = total.saturating_add(k.len());
+        if total >= cap {
+            return cap;
+        }
+    }
+    total
 }
 
 /// Rows a key matches itself; past this, the rows on screen now and the rest on the worker.
@@ -49,6 +229,8 @@ struct SourceRow {
     id: Range<u32>,
     /// Which text part of its message (a bubble's is 0).
     n: u32,
+    /// 1-based row index of the exchange's preceding user prompt, if any.
+    prompt: Option<NonZeroU32>,
     kind: Kind,
     sig: u64,
 }
@@ -67,12 +249,28 @@ impl Source {
         Source { shape, ..Source::default() }
     }
 
-    pub fn push(&mut self, id: &str, n: u32, kind: Kind, body: &str, sig: u64) {
+    pub fn push(
+        &mut self,
+        id: &str,
+        n: u32,
+        kind: Kind,
+        body: &str,
+        sig: u64,
+        prompt: Option<u32>,
+    ) {
         let b = self.text.len() as u32;
         self.text.push_str(body);
         let i = self.ids.len() as u32;
         self.ids.push_str(id);
-        self.rows.push(SourceRow { body: b..self.text.len() as u32, id: i..self.ids.len() as u32, n, kind, sig });
+        let prompt = prompt.and_then(|p| p.checked_add(1)).and_then(NonZeroU32::new);
+        self.rows.push(SourceRow {
+            body: b..self.text.len() as u32,
+            id: i..self.ids.len() as u32,
+            n,
+            prompt,
+            kind,
+            sig,
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -95,6 +293,12 @@ impl Source {
 
     pub fn kind(&self, row: usize) -> Kind {
         self.rows[row].kind
+    }
+
+    /// Preceding user prompt row index for `row`, if any.
+    pub fn prompt_row(&self, row: usize) -> Option<usize> {
+        let idx = self.rows.get(row)?.prompt?.get() as usize - 1;
+        (idx < self.rows.len()).then_some(idx)
     }
 
     /// The timeline's key for the row: `u-{id}` for a bubble, `t-{id}-{n}` for a reply's text.
@@ -205,12 +409,6 @@ impl Index {
         (rows.len() <= limit).then_some(rows)
     }
 
-    /// The first row in timeline order holding a match, among the first `limit` that can: a
-    /// query that matches nearly every row finds it in the first rows.
-    pub fn first_match(&self, query: &str, fold: Fold, limit: usize) -> Option<usize> {
-        self.candidate_rows(query).take(limit).find(|&r| !self.matches(r, query, fold).is_empty())
-    }
-
     /// [`Self::candidates`] in order, found as they're asked for: one letters scan from the
     /// start, a hit a row however many it holds, outlines always.
     fn candidate_rows<'a>(&'a self, query: &str) -> Box<dyn Iterator<Item = usize> + 'a> {
@@ -273,10 +471,13 @@ impl Index {
 
     /// Every row's matches among `rows`, in timeline order.
     pub fn search(&self, rows: &[usize], query: &str, fold: Fold) -> Results {
-        Results::new(rows.iter().filter_map(|&r| {
-            let ranges = self.matches(r, query, fold);
-            (!ranges.is_empty()).then(|| (self.source.key(r), ranges))
-        }))
+        Results::new(
+            Arc::clone(&self.source),
+            rows.iter().filter_map(|&r| {
+                let ranges = self.matches(r, query, fold);
+                (!ranges.is_empty()).then(|| (r as u32, self.source.key(r), ranges))
+            }),
+        )
     }
 
     /// Approximate owned heap bytes retained by this index (including its `Arc<Source>`).
@@ -289,27 +490,7 @@ impl Index {
     /// Approximate owned heap bytes retained by this index excluding its `Arc<Source>`
     /// (for callers deduplicating a separately held `Arc<Source>` handle).
     pub(crate) fn estimated_bytes_without_source(&self) -> usize {
-        let rendered_slots = self.rendered.len().saturating_mul(std::mem::size_of::<Option<Arc<Rendered>>>());
-        let rendered_entries = self.rendered.iter().flatten().fold(0usize, |acc, r| {
-            let blocks = r.texts().fold(0usize, |b, t| {
-                b.saturating_add(std::mem::size_of::<(String, Vec<(usize, usize)>)>())
-                    .saturating_add(t.len())
-                    .saturating_add(32)
-            });
-            acc.saturating_add(std::mem::size_of::<Rendered>()).saturating_add(blocks)
-        });
-        let by_key_table = self
-            .by_key
-            .capacity()
-            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<u32>() + 1);
-        let by_key_strs = self.by_key.keys().fold(0usize, |a, k| a.saturating_add(k.len()));
-        self.letters
-            .len()
-            .saturating_add(self.ends.len().saturating_mul(std::mem::size_of::<usize>()))
-            .saturating_add(rendered_slots)
-            .saturating_add(rendered_entries)
-            .saturating_add(by_key_table)
-            .saturating_add(by_key_strs)
+        index_body_bytes_capped(&self.letters, &self.ends, &self.rendered, &self.by_key, usize::MAX, false)
     }
 }
 
@@ -317,6 +498,8 @@ impl Index {
 pub struct RowHit {
     pub key: Box<str>,
     pub ranges: Vec<Vec<Range<usize>>>,
+    /// Row index inside [`Results::source`].
+    pub row: u32,
     /// Its first match's place among all the matches.
     pub first: usize,
     /// A hash of its ranges, for the row's memo.
@@ -326,26 +509,31 @@ pub struct RowHit {
 /// A query's matches by row, in timeline order.
 #[derive(Default)]
 pub struct Results {
+    /// Immutable transcript snapshot against which `hits` byte ranges were computed.
+    pub source: Arc<Source>,
     pub hits: Box<[RowHit]>,
     by_key: HashMap<Box<str>, usize>,
     pub total: usize,
 }
 
 impl Results {
-    pub fn new(rows: impl Iterator<Item = (String, Vec<Vec<Range<usize>>>)>) -> Results {
+    pub fn new(
+        source: Arc<Source>,
+        rows: impl Iterator<Item = (u32, String, Vec<Vec<Range<usize>>>)>,
+    ) -> Results {
         let mut hits = Vec::new();
         let mut by_key = HashMap::new();
         let mut total = 0usize;
-        for (key, ranges) in rows {
+        for (row, key, ranges) in rows {
             let key = key.into_boxed_str();
             by_key.insert(key.clone(), hits.len());
             let version = row_hash(&ranges, None);
             let first = total;
             total += ranges.len();
-            hits.push(RowHit { key, ranges, first, version });
+            hits.push(RowHit { key, ranges, row, first, version });
         }
         by_key.shrink_to_fit();
-        Results { hits: hits.into_boxed_slice(), by_key, total }
+        Results { source, hits: hits.into_boxed_slice(), by_key, total }
     }
 
     pub fn get(&self, key: &str) -> Option<&RowHit> {
@@ -373,23 +561,33 @@ impl Results {
         self.get(key).filter(|h| local < h.ranges.len()).map(|h| h.first + local)
     }
 
+    /// Like [`Self::place`], also verifying that occurrence `local` still spans `ranges` so a
+    /// pending reveal does not adopt a shifted occurrence after an earlier hit disappears.
+    pub fn place_matching(&self, key: &str, local: usize, ranges: &[Range<usize>]) -> Option<usize> {
+        self.get(key)
+            .filter(|h| h.ranges.get(local).is_some_and(|r| r.as_slice() == ranges))
+            .map(|h| h.first + local)
+    }
+
+    /// Match in row `key` starting at (or covering) `start_byte`, used to pre-seed a refined
+    /// query on the surviving visible occurrence while post-layout geometry confirms visibility.
+    pub fn at_byte(&self, key: &str, start_byte: usize) -> Option<usize> {
+        let hit = self.get(key)?;
+        hit.ranges
+            .iter()
+            .position(|rs| rs.first().is_some_and(|r| r.start == start_byte))
+            .or_else(|| {
+                hit.ranges.iter().position(|rs| {
+                    rs.first().is_some_and(|first| {
+                        rs.last().is_some_and(|last| first.start <= start_byte && start_byte < last.end)
+                    })
+                })
+            })
+            .map(|local| hit.first + local)
+    }
+
     /// Approximate owned heap bytes retained by these match results.
     pub fn estimated_bytes(&self) -> usize {
-        let hits = self.hits.iter().fold(
-            self.hits.len().saturating_mul(std::mem::size_of::<RowHit>()),
-            |acc, h| {
-                let ranges = h.ranges.iter().fold(
-                    h.ranges.capacity().saturating_mul(std::mem::size_of::<Vec<Range<usize>>>()),
-                    |a, r| a.saturating_add(r.capacity().saturating_mul(std::mem::size_of::<Range<usize>>())),
-                );
-                acc.saturating_add(h.key.len()).saturating_add(ranges)
-            },
-        );
-        let by_key = self
-            .by_key
-            .capacity()
-            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<usize>() + 1)
-            .saturating_add(self.by_key.keys().fold(0usize, |a, k| a.saturating_add(k.len())));
-        hits.saturating_add(by_key)
+        results_body_bytes_capped(&self.hits, &self.by_key, usize::MAX)
     }
 }

@@ -362,6 +362,11 @@ pub(super) fn focus_matches(
     })
 }
 
+#[inline]
+pub(super) fn wk_on_server(wk: &str, srv: &str) -> bool {
+    wk.split_once('\0').is_some_and(|(s, _)| s == srv)
+}
+
 pub(super) fn active_workspace_key_untracked(host: &dyn TerminalSurfaceHost) -> Option<&str> {
     let pane = host.terminal_untracked();
     if host.is_story_stage() {
@@ -456,9 +461,10 @@ pub(super) fn compute_poll_stamp(
         storage_pending,
         pane.stored.len(),
     );
+    let active_srv = ops::server_id_str(host);
     (
         flags,
-        ops::server_id_str(host),
+        active_srv,
         sid,
         sid.map(|id| host.panel_root(id)),
         story.then(|| host.story_workspace_key()),
@@ -498,6 +504,7 @@ pub(super) fn compute_poll_stamp(
     let (mut ws_xor, mut ws_sum) = (0u64, 0u64);
     for (wk, ws) in &pane.workspaces {
         let mut wh = FxHasher::default();
+        let on_active_srv = wk_on_server(wk, active_srv);
         let active_id = ws_active_id(ws);
         let is_active_ws = active_wk == Some(wk.as_str());
         let call_active = ws.call != calls::Call::Idle;
@@ -516,16 +523,19 @@ pub(super) fn compute_poll_stamp(
         )
             .hash(&mut wh);
         for tab in &ws.tabs {
+            let wants_reattach =
+                matches!(tab.mount, mount::Mount::Unmounted) && tab.session.wants_reattach();
             (
                 tab.id.as_str(),
                 tab.session.is_attached(),
                 tab.focused.get(),
                 tab.mount,
+                wants_reattach,
             )
                 .hash(&mut wh);
             let is_live = matches!(tab.mount, mount::Mount::Live { .. });
-            if matches!(tab.mount, mount::Mount::Unmounted) {
-                block_settle |= tab.session.wants_reattach();
+            if on_active_srv && wants_reattach {
+                block_settle = true;
             }
             if is_active_ws || !is_live {
                 idle_detach::with_panel_key(&tab.id, |k| host.side_tab_visible(k)).hash(&mut wh);

@@ -39,18 +39,20 @@ fn atom_f64_or_zero(a: &Atom<'_>) -> f64 {
 }
 
 #[derive(Default)]
-struct WireLocation(InternedDir);
+struct WireLocation(InternedDir, Option<Box<str>>);
 
-map_visitor!('de, WireLocation, WireLocation(InternedDir::EMPTY), |map| {
-    let mut dir = InternedDir::EMPTY;
+map_visitor!('de, WireLocation, WireLocation::default(), |map| {
+    let mut location = WireLocation::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         if &*k == "directory" {
-            dir = map.next_value::<Atom<'de>>()?.as_str().map_or(InternedDir::EMPTY, intern_directory);
+            location.0 = map.next_value::<Atom<'de>>()?.as_str().map_or(InternedDir::EMPTY, intern_directory);
+        } else if &*k == "workspaceID" {
+            location.1 = map.next_value::<Atom<'de>>()?.into_boxed_str();
         } else {
             map.next_value::<IgnoredAny>()?;
         }
     }
-    Ok(WireLocation(dir))
+    Ok(location)
 });
 
 #[derive(Default)]
@@ -180,12 +182,11 @@ map_visitor!('de, WireCursor, WireCursor(None), |map| {
 });
 
 struct SessionFields {
-    fork: bool,
     id: SharedStr,
     parent: OptParentId,
     project: OptInternedStr,
     title: Box<str>,
-    directory: InternedDir,
+    location: WireLocation,
     time: WireTime,
     model: Option<Arc<ModelRef>>,
     cost: f64,
@@ -193,18 +194,18 @@ struct SessionFields {
     outcome: SessionOutcome,
     custom_outcome: Option<Box<str>>,
     revert: Option<Box<str>>,
+    fork_source: OptParentId,
     browser: BrowserGrant,
 }
 
 impl Default for SessionFields {
     fn default() -> Self {
         Self {
-            fork: false,
             id: SharedStr::default(),
             parent: OptParentId::NONE,
             project: OptInternedStr::EMPTY,
             title: Box::default(),
-            directory: InternedDir::EMPTY,
+            location: WireLocation::default(),
             time: WireTime::default(),
             model: None,
             cost: 0.0,
@@ -212,6 +213,7 @@ impl Default for SessionFields {
             outcome: SessionOutcome::None,
             custom_outcome: None,
             revert: None,
+            fork_source: OptParentId::NONE,
             browser: BrowserGrant::Free,
         }
     }
@@ -226,7 +228,6 @@ impl SessionFields {
                     .as_str()
                     .map_or_else(SharedStr::default, SharedStr::new);
             }
-            "fork" => self.fork = map.next_value::<Option<IgnoredAny>>()?.is_some(),
             "parentID" => {
                 self.parent = intern_parent_opt(map.next_value::<Atom<'de>>()?.as_str());
             }
@@ -240,7 +241,7 @@ impl SessionFields {
                 self.title = map.next_value::<Atom<'de>>()?.into_boxed_str().unwrap_or_default();
             }
             "location" => {
-                self.directory = map.next_value::<WireLocation>()?.0;
+                self.location = map.next_value::<WireLocation>()?;
             }
             "time" => {
                 self.time = map.next_value::<WireTime>()?;
@@ -265,6 +266,9 @@ impl SessionFields {
             "revert" => {
                 self.revert = map.next_value::<WireRevert>()?.0;
             }
+            "fork" => {
+                self.fork_source = super::parse_fork_source(&map.next_value::<serde_json::Value>()?);
+            }
             "metadata" => {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -278,18 +282,13 @@ impl SessionFields {
         Ok(())
     }
 
-    fn into_lookup(self) -> (SessionInfo, bool) {
-        let fork = self.fork;
-        (self.finish(), fork)
-    }
-
     fn finish(self) -> SessionInfo {
-        SessionInfo {
+        let mut info = SessionInfo {
             id: self.id,
             parent: self.parent,
             project: self.project,
             title: self.title,
-            directory: self.directory,
+            directory: self.location.0,
             updated: self.time.updated,
             model: self.model,
             cost: self.cost,
@@ -299,9 +298,11 @@ impl SessionFields {
             agent: self.agent,
             created: self.time.created,
             outcome: self.outcome,
-            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived),
+            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
             browser: self.browser,
-        }
+        };
+        info.set_workspace_id(self.location.1);
+        info
     }
 }
 
@@ -355,7 +356,7 @@ impl<'de> Visitor<'de> for SessionPageVisitor {
     }
 }
 
-struct OptWireSession(Option<(SessionInfo, bool)>);
+struct OptWireSession(Option<SessionInfo>);
 
 impl<'de> de::Deserialize<'de> for OptWireSession {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -371,7 +372,7 @@ impl<'de> de::Deserialize<'de> for OptWireSession {
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     fields.read_field(&k, &mut map)?;
                 }
-                Ok(OptWireSession(Some(fields.into_lookup())))
+                Ok(OptWireSession(Some(fields.finish())))
             }
         }
         d.deserialize_any(V)
@@ -381,7 +382,7 @@ impl<'de> de::Deserialize<'de> for OptWireSession {
 struct SingleSessionVisitor;
 
 impl<'de> Visitor<'de> for SingleSessionVisitor {
-    lenient_arms!(Option<(SessionInfo, bool)>, None);
+    lenient_arms!(Option<SessionInfo>, None);
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
         drain_seq(seq)?;
@@ -402,7 +403,7 @@ impl<'de> Visitor<'de> for SingleSessionVisitor {
                 fields.read_field(&k, &mut map)?;
             }
         }
-        Ok(if has_data { data_session } else { Some(fields.into_lookup()) })
+        Ok(if has_data { data_session } else { Some(fields.finish()) })
     }
 }
 
@@ -413,7 +414,7 @@ fn parse_sessions_page_str(text: &str) -> Result<(Vec<SessionInfo>, Option<Strin
     Ok(page)
 }
 
-fn parse_session_str(text: &str) -> Result<Option<(SessionInfo, bool)>, serde_json::Error> {
+fn parse_session_str(text: &str) -> Result<Option<SessionInfo>, serde_json::Error> {
     let mut de = serde_json::Deserializer::from_str(text);
     let session = de.deserialize_any(SingleSessionVisitor)?;
     de.end()?;
@@ -443,11 +444,6 @@ impl SessionInfo {
     /// Streams raw UTF-8 JSON bytes for a single session (`{"data":{...}}` or `{...}`) directly
     /// into `Option<SessionInfo>` without building intermediate `serde_json::Value` DOMs.
     pub fn parse_session_bytes(bytes: &[u8]) -> Result<Option<Self>, String> {
-        Ok(Self::parse_lookup(bytes)?.map(|(info, _)| info))
-    }
-
-    /// Only forks need a side-thread metadata lookup. Keep the hint local to this read.
-    pub(crate) fn parse_lookup(bytes: &[u8]) -> Result<Option<(Self, bool)>, String> {
         crate::json::parse_utf8_with(bytes, parse_session_str).map_err(|e| e.to_string())
     }
 }

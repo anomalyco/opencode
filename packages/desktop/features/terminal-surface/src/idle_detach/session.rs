@@ -19,6 +19,7 @@ const MAX_DETACHED_KEYS: usize = 256;
 pub enum DetachedInput {
     Bytes(Vec<u8>),
     Key(KeyInput),
+    Paste(String),
 }
 
 /// Explicit re-attach demand state for a [`DetachedSession`].
@@ -27,8 +28,9 @@ pub enum DetachedDemand {
     #[default]
     Idle,
     /// Immediate re-attach requested (e.g., narrow tab pick or key/write/paste to a detached tab);
-    /// `input` holds bounded raw bytes and [`KeyInput`]s to replay in order once the replacement
-    /// `TerminalSession` spawns so non-text keys encode through its live `VtCore::encode_key`.
+    /// `input` holds bounded raw bytes, [`KeyInput`]s, and pastes to replay in order once the
+    /// replacement `TerminalSession` spawns so non-text keys and pastes encode through its live
+    /// `VtCore`.
     Pending {
         input: Vec<DetachedInput>,
         bytes: usize,
@@ -41,6 +43,7 @@ pub enum DemandEvent<'a> {
     Request,
     QueueBytes(&'a [u8]),
     QueueKey(KeyInput),
+    QueuePaste(String),
     Take,
 }
 
@@ -61,6 +64,7 @@ impl DetachedDemand {
                         .map(|item| match item {
                             DetachedInput::Bytes(b) => b.capacity(),
                             DetachedInput::Key(k) => k.text.as_ref().map_or(0, String::capacity),
+                            DetachedInput::Paste(s) => s.capacity(),
                         })
                         .fold(0usize, usize::saturating_add),
                 ),
@@ -111,6 +115,26 @@ impl DetachedDemand {
                 if keys < MAX_DETACHED_KEYS && bytes.saturating_add(key_bytes) <= MAX_DETACHED_INPUT_BYTES {
                     input.push(DetachedInput::Key(key));
                     bytes = bytes.saturating_add(key_bytes);
+                    keys += 1;
+                }
+                *self = Self::Pending { input, bytes, keys };
+                Vec::new()
+            }
+            (Self::Idle, DemandEvent::QueuePaste(text)) => {
+                let len = text.len();
+                let (input, bytes, keys) = if len > 0 && len <= MAX_DETACHED_INPUT_BYTES {
+                    (vec![DetachedInput::Paste(text)], len, 1)
+                } else {
+                    (Vec::new(), 0, 0)
+                };
+                *self = Self::Pending { input, bytes, keys };
+                Vec::new()
+            }
+            (Self::Pending { mut input, mut bytes, mut keys }, DemandEvent::QueuePaste(text)) => {
+                let len = text.len();
+                if len > 0 && keys < MAX_DETACHED_KEYS && bytes.saturating_add(len) <= MAX_DETACHED_INPUT_BYTES {
+                    input.push(DetachedInput::Paste(text));
+                    bytes = bytes.saturating_add(len);
                     keys += 1;
                 }
                 *self = Self::Pending { input, bytes, keys };
@@ -202,6 +226,7 @@ impl TabSession {
             match item {
                 DetachedInput::Bytes(bytes) => session.write_bytes(bytes),
                 DetachedInput::Key(key) => session.send_key(key),
+                DetachedInput::Paste(text) => session.paste(text),
             }
         }
         *self = Self::Attached(session);
@@ -355,7 +380,7 @@ impl TabSession {
             Self::Detached(d) => {
                 let text = text.into();
                 if !text.is_empty() {
-                    drop(d.demand.borrow_mut().step(DemandEvent::QueueBytes(text.as_bytes())));
+                    drop(d.demand.borrow_mut().step(DemandEvent::QueuePaste(text)));
                 }
             }
         }

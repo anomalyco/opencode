@@ -570,8 +570,8 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
     for p in &plugins.list {
         if let Some(vm) = p.script().and_then(rune_psychoscript::Script::vm_id) {
             let signals = p.half.signals.borrow();
-            for (v, name) in signals.keys() {
-                if *v == vm {
+            if let Some(vm_signals) = signals.get(&vm) {
+                for name in vm_signals.keys() {
                     mask |= watch_signal_bit(name);
                 }
             }
@@ -695,9 +695,9 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
         let editors = plugins.editors.borrow();
         if !editors.is_empty() {
             let mut editor_focus = 0u64;
-            for (key, edit) in editors.iter() {
+            for (plugin, index, edit) in editors.iter() {
                 let mut eh = DefaultHasher::new();
-                (key, edit.focused).hash(&mut eh);
+                ((plugin, index), edit.focused).hash(&mut eh);
                 editor_focus ^= eh.finish();
             }
             editor_focus.hash(&mut h);

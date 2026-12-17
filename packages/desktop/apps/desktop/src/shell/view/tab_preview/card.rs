@@ -38,7 +38,7 @@ pub(super) struct CardContent {
     pub(super) server: Option<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
 impl CardContent {
     pub(super) fn heap_bytes(&self) -> usize {
         self.project

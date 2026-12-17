@@ -352,3 +352,102 @@ test("prompt footer counts scripts, subagents with jobs, and shells and opens th
     app.renderer.destroy()
   }
 })
+
+test("prompt footer counts running image and video jobs", async () => {
+  const color = RGBA.fromInts(200, 200, 200)
+  const job = (kind: string, id: string) => ({ kind, id, sessionID: "session" })
+  const script = job("codemode", "cm_1")
+  const [jobs, setJobs] = createSignal([
+    script,
+    job("image", "image_1"),
+    job("video", "video_1"),
+    job("video", "video_2"),
+  ])
+  const context = {
+    location: { directory: "/workspace" },
+    theme: { text: { base: color, muted: color } },
+    keymap: {
+      shortcuts: (id: string) => (id === "session.child.first" ? ["ctrl+j"] : []),
+      dispatch: () => {},
+    },
+    client: { rpc: () => ({ get: () => Promise.resolve(null), events: { on: () => () => {} } }) },
+    data: {
+      on: () => () => {},
+      session: {
+        family: () => ["session"],
+        status: () => "idle",
+        get: () => ({ id: "session", location: { directory: "/workspace" } }),
+        cost: () => 0,
+        message: { list: () => [] },
+      },
+      job: { list: jobs },
+      shell: { list: () => [] },
+      location: { model: { list: () => [] } },
+    },
+  } as unknown as Context
+  const app = await testRender(
+    () => <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} />,
+    { width: 80, height: 2 },
+  )
+
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("ctrl+j 1 script · 1 image · 2 videos")
+
+    setJobs([script])
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("ctrl+j 1 script")
+    expect(app.captureCharFrame()).not.toContain("image")
+    expect(app.captureCharFrame()).not.toContain("video")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("prompt footer shows warm cache hit % and subagent cost breakdown", async () => {
+  const color = RGBA.fromInts(200, 200, 200)
+  const subdued = RGBA.fromInts(100, 100, 100)
+  const context = {
+    location: { directory: "/workspace" },
+    theme: { text: { base: color, muted: subdued } },
+    keymap: { shortcuts: () => [], dispatch: () => {} },
+    client: { rpc: () => ({ get: () => Promise.resolve(null), events: { on: () => () => {} } }) },
+    data: {
+      on: () => () => {},
+      session: {
+        family: () => ["session"],
+        status: () => "idle",
+        get: () => ({ id: "session", location: { directory: "/workspace" }, cost: 1.0 }),
+        cost: () => 1.45,
+        message: {
+          list: () => [
+            {
+              id: "m1",
+              type: "assistant",
+              model: { providerID: "opencode", id: "deepseek-v4.1-flash" },
+              tokens: { input: 500, output: 100, reasoning: 0, cache: { read: 99_500, write: 0 } },
+            },
+          ],
+        },
+      },
+      job: { list: () => [] },
+      shell: { list: () => [] },
+      location: { model: { list: () => [] } },
+    },
+  } as unknown as Context
+
+  const app = await testRender(
+    () => <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} />,
+    { width: 100, height: 2 },
+  )
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("$1.45")
+    expect(frame).toContain("99.5% cache")
+    expect(frame).toContain("$0.45 sub")
+    expect(frame).not.toContain("+$0.45 sub")
+  } finally {
+    app.renderer.destroy()
+  }
+})

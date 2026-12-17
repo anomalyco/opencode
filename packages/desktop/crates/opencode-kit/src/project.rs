@@ -10,10 +10,17 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+mod wire;
+
 use serde_json::Value;
 
 use crate::model::{Project, ProjectIcon};
 use crate::servers::ServerKey;
+pub use wire::{
+    VCS_TIMEOUT, WireProject, parse_active_session_ids_bytes, parse_branches_bytes,
+    parse_location_bytes, parse_location_dirs_bytes, parse_location_vcs_bytes,
+    parse_projects_wire_bytes, parse_vcs_bytes, parse_worktrees_pair_bytes,
+};
 
 /// What `GET /api/location` resolves a folder to: the folder itself, and the project it belongs
 /// to (`project.id`, its checkout `project.directory`, and `project.canonical`).
@@ -23,6 +30,38 @@ pub struct LocationInfo {
     pub project_id: String,
     pub project_directory: String,
     pub canonical: String,
+}
+
+impl LocationInfo {
+    /// Streams `GET /api/location` JSON bytes directly into a [`LocationInfo`] without building a
+    /// `serde_json::Value` DOM.
+    pub fn parse_json_bytes(bytes: &[u8]) -> Result<Option<Self>, String> {
+        wire::parse_location_bytes(bytes)
+    }
+}
+
+/// Branch and provider metadata decoded from `GET /api/vcs`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VcsHeadInfo {
+    pub branch_current: Option<String>,
+    pub branch_default: Option<String>,
+    pub provider: Option<String>,
+}
+
+impl VcsHeadInfo {
+    /// Streams `GET /api/vcs` JSON bytes directly into [`VcsHeadInfo`] without building a
+    /// `serde_json::Value` DOM.
+    pub fn parse_json_bytes(bytes: &[u8]) -> Result<Self, String> {
+        wire::parse_vcs_head_bytes(bytes)
+    }
+}
+
+/// Project VCS hints decoded from `GET /api/location` (`project.{id,canonical,vcs}`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocationVcsInfo {
+    pub id: Option<String>,
+    pub canonical: Option<String>,
+    pub vcs: Option<String>,
 }
 
 fn str_of(v: &Value) -> String {
@@ -242,7 +281,7 @@ pub fn project_git(id: &str) -> bool {
 
 /// The directories of `GET /api/worktree?projectID=`, other than the project's own `root`.
 pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
-    let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
+    let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
     let mut dirs: Vec<String> = Vec::new();
     for d in items.iter().filter_map(|i| i["directory"].as_str()) {
@@ -260,7 +299,7 @@ pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
 /// project's own checkout left out: what Settings > Worktrees lists (`managedWorkspaceDirectories`,
 /// `app/src/workspaces/paths.ts`).
 pub fn parse_managed_worktrees(v: &Value, root: &str) -> Vec<String> {
-    let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
+    let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
     let mut dirs: Vec<String> = Vec::new();
     for d in items
@@ -461,4 +500,76 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         active: Some(int_of(&p["time"]["active"])).filter(|a| *a > 0).unwrap_or_else(|| int_of(&p["time"]["updated"])),
         icon: ProjectIcon::parse(&p["icon"]),
     })
+}
+
+/// Commits sidecar VCS, Git, metadata, and sandbox stores for a streamed `/api/project` response
+/// under the active thread scope (batching each store mutex to at most one lock acquisition per
+/// response) and returns the decoded [`Project`] rows.
+pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let any_id = raw.iter().any(|w| !w.project.id.is_empty());
+    let any_sandboxes = raw.iter().any(|w| !w.project.id.is_empty() && !w.sandboxes.is_empty());
+    with_scope(|scope| {
+        if any_id {
+            {
+                let mut outer = project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+                let store = scoped_entry(&mut outer, scope);
+                for w in &raw {
+                    if !w.project.id.is_empty() {
+                        store.insert(w.project.id.clone(), w.has_vcs);
+                    }
+                }
+            }
+            {
+                let mut outer = git_store().lock().unwrap_or_else(PoisonError::into_inner);
+                let store = scoped_entry(&mut outer, scope);
+                for w in &raw {
+                    if !w.project.id.is_empty() {
+                        store.insert(w.project.id.clone(), w.is_git);
+                    }
+                }
+            }
+            {
+                let mut outer = meta_store().lock().unwrap_or_else(PoisonError::into_inner);
+                let store = scoped_entry(&mut outer, scope);
+                for w in &mut raw {
+                    if !w.project.id.is_empty() {
+                        store.insert(w.project.id.clone(), std::mem::take(&mut w.meta));
+                    }
+                }
+            }
+        }
+        let mut changed = 0u64;
+        if any_sandboxes {
+            let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+            let store = scoped_entry(&mut outer, scope);
+            for w in &raw {
+                if w.project.id.is_empty() || w.sandboxes.is_empty() {
+                    continue;
+                }
+                if !store.get(&w.project.id).is_some_and(|old| old.as_slice() == w.sandboxes) {
+                    store.insert(w.project.id.clone(), w.sandboxes.clone().into());
+                    changed += 1;
+                }
+            }
+        }
+        {
+            let mut outer = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+            let vcs = scoped_entry(&mut outer, scope);
+            for w in &mut raw {
+                vcs.insert(w.project.directory.clone(), w.has_vcs);
+                if !w.project.id.is_empty() {
+                    for dir in w.sandboxes.drain(..) {
+                        vcs.insert(dir, w.has_vcs);
+                    }
+                }
+            }
+        }
+        if changed > 0 {
+            SANDBOX_VERSION.fetch_add(changed, Ordering::Release);
+        }
+    });
+    raw.into_iter().map(|w| w.project).collect()
 }

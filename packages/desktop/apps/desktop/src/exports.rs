@@ -26,12 +26,12 @@ pub(crate) use crate::shell::{
 pub(crate) use crate::session::{
     composer::{
         add_selection, attachments, dictation, dropzone, free_limit, go_limit, line_comments, location_missing, mentions, pickers,
-        prompt_history, quote, quote::cards as quote_cards, slash, suggestions, undo,
+        pill_menu, prompt_history, quote, quote::cards as quote_cards, slash, suggestions, undo,
     },
     events,
     events::{incoming, stream::pace as stream_pace},
     inbox::{
-        model as inbox_model, moves as archive_moves, order as inbox_order, queue, send, send_failed, stop, submit,
+        model as inbox_model, moves as archive_moves, queue, send, send_failed, stop, submit,
         trail as archive_trail,
     },
     menu as session_menu,

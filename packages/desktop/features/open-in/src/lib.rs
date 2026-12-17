@@ -136,7 +136,8 @@ pub trait Launcher: Send + Sync + 'static {
         Detected { apps: self.installed(apps), bundle_paths: HashMap::new() }
     }
     /// Opens `path` in the app found by `app`, or in its default app (a folder in the file manager).
-    fn open(&self, path: &str, app: Option<&str>) -> Result<(), String>;
+    /// With `root`, an editor opens that folder as its project and focuses `path` inside it.
+    fn open(&self, path: &str, root: Option<&str>, app: Option<&str>) -> Result<(), String>;
     /// Shows `path` selected in the file manager.
     fn reveal(&self, path: &str) -> Result<(), String>;
 }
@@ -175,10 +176,11 @@ impl Launcher for Mac {
         }
     }
 
-    fn open(&self, path: &str, bundle: Option<&str>) -> Result<(), String> {
+    fn open(&self, path: &str, root: Option<&str>, bundle: Option<&str>) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let verified = browser_policy::verify_local_path(path).map_err(|e| e.to_string())?;
+            let root = verified_root(root, &verified.path);
             // Never pass a path to bare `/usr/bin/open -- <path>` on macOS (which launches `.app`
             // and other bundles/packages); Finder-only requests always use safe reveal (`-R --`).
             let Some(b) = bundle else {
@@ -187,7 +189,7 @@ impl Launcher for Mac {
             if !APPS.iter().any(|a| a.open_with == b) {
                 return Err("Unknown external application".into());
             }
-            if harness_log::record("openIn", &[("path", &verified.path), ("app", b)]) {
+            if record_open(&verified.path, root.as_deref(), b) {
                 return Ok(());
             }
             if rune::is_headless() {
@@ -195,16 +197,16 @@ impl Launcher for Mac {
             }
             #[cfg(target_os = "macos")]
             {
-                run(std::process::Command::new("/usr/bin/open").args(["-b", b, "--", &verified.path])).map(|_| ())
+                run(std::process::Command::new("/usr/bin/open").args(["-b", b, "--"]).args(root.as_deref()).arg(&verified.path)).map(|_| ())
             }
             #[cfg(not(target_os = "macos"))]
             {
-                run(std::process::Command::new(b).args(["--", &verified.path])).map(|_| ())
+                run(std::process::Command::new(b).arg("--").args(root.as_deref()).arg(&verified.path)).map(|_| ())
             }
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (path, bundle);
+            let _ = (path, root, bundle);
             Err("Opening local applications is not supported in the browser".into())
         }
     }
@@ -229,6 +231,29 @@ impl Launcher for Mac {
     }
 }
 
+/// Editors that open a folder as their project and a file inside it in the same window
+/// (`zed <folder> <file>`, `code <folder> <file>`), so a file opens with its project's file tree.
+fn opens_project(app: &str) -> bool {
+    matches!(app, "vscode" | "cursor" | "zed")
+}
+
+/// `root` verified as a local folder holding the verified `path`, for [`Launcher::open`]; any
+/// other `root` is dropped and `path` opens on its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn verified_root(root: Option<&str>, path: &str) -> Option<String> {
+    let root = browser_policy::verify_local_path(root?).ok()?;
+    (root.is_dir && root.path != path && Path::new(path).starts_with(&root.path)).then_some(root.path)
+}
+
+/// Records an editor launch in the harness log; `true` when recorded instead of launched.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn record_open(path: &str, root: Option<&str>, app: &str) -> bool {
+    match root {
+        Some(root) => harness_log::record("openIn", &[("path", path), ("root", root), ("app", app)]),
+        None => harness_log::record("openIn", &[("path", path), ("app", app)]),
+    }
+}
+
 /// The platform's default launcher.
 #[cfg(target_os = "windows")]
 pub type SystemLauncher = windows::Win;
@@ -246,7 +271,7 @@ impl Launcher for Fixed {
     fn installed(&self, apps: &[&'static str]) -> Vec<&'static str> {
         apps.iter().copied().filter(|b| self.0.iter().any(|a| APPS.iter().any(|x| x.id == *a && x.open_with == *b))).collect()
     }
-    fn open(&self, _: &str, _: Option<&str>) -> Result<(), String> { Ok(()) }
+    fn open(&self, _: &str, _: Option<&str>, _: Option<&str>) -> Result<(), String> { Ok(()) }
     fn reveal(&self, _: &str) -> Result<(), String> { Ok(()) }
 }
 
@@ -430,11 +455,12 @@ impl OpenIn {
         if browser_policy::safe_local_reveal_path(&path).is_none() {
             return;
         }
-        self.launch("", path, true);
+        self.launch("", path, None, true);
     }
 
-    /// Launches `app` on `path` in the background (or reveals `path` in the file manager).
-    pub fn launch(&mut self, app: &str, path: String, reveal: bool) {
+    /// Launches `app` on `path` in the background (or reveals `path` in the file manager); an
+    /// editor that opens projects opens `root` around it.
+    pub fn launch(&mut self, app: &str, path: String, root: Option<String>, reveal: bool) {
         if browser_policy::is_unc_or_device_path(&path) {
             return;
         }
@@ -446,8 +472,8 @@ impl OpenIn {
         let open_with = APPS.iter().find(|a| a.id == app).map(|a| a.open_with);
         self.done.request((), move |()| match open_with {
             None if reveal => launcher.reveal(&path),
-            None => launcher.open(&path, None),
-            Some(b) => launcher.open(&path, Some(b)),
+            None => launcher.open(&path, None, None),
+            Some(b) => launcher.open(&path, root.as_deref(), Some(b)),
         });
     }
 }
@@ -592,7 +618,9 @@ fn verify_and_launch(host: &mut dyn OpenInHost, app: &str, path: &str, force_rev
     // Desktop's toolbar opens its panel's folder in the file manager; a file (or macOS bundle)
     // shows selected in its folder instead of opening in its default app.
     let reveal = force_reveal || !verified.is_dir || browser_policy::is_macos_bundle(&verified.path);
-    host.open_in_mut().launch(app, verified.path, reveal && app == FINDER);
+    // A file opens inside the session's folder, so the editor shows its project, not a lone file.
+    let root = (!verified.is_dir && opens_project(app)).then(|| host.active_session_physical_directory()).flatten();
+    host.open_in_mut().launch(app, verified.path, root, reveal && app == FINDER);
 }
 
 /// Opens `rel` in `app` (the file manager reveals it) and optionally remembers the choice.

@@ -13,13 +13,11 @@ pub mod text_rendering;
 
 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 pub use renderer::effective_launch_renderer;
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
-pub use renderer::explicit_renderer_arg;
 #[cfg(not(target_arch = "wasm32"))]
-pub use renderer::confirm_renderer_frame;
+pub use renderer::{confirm_renderer_frame, disarm_gpu_probe_on_quit};
 pub use renderer::{
-    disarm_gpu_probe_on_quit, launch_cpu_first, launch_prewarm_effects, launch_renderer,
-    reconcile_settings_renderer, renderer_override, sync_renderer_boot_marker_on_save,
+    launch_cpu_first, launch_prewarm_effects, launch_renderer, reconcile_settings_renderer,
+    renderer_override, sync_renderer_boot_marker_on_save,
 };
 
 use std::cell::Cell;

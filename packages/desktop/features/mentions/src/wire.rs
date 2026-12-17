@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use opencode_kit::client::{AgentInput, FileInput, Mention, SkillInput};
+use opencode_kit::json::lenient::{
+    DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString, strict_map,
+};
 use opencode_kit::mention::{MentionKind, UserMention};
 pub use opencode_kit::path::{absolute, encode_path};
 
@@ -23,6 +26,16 @@ pub fn filename(path: &str) -> &str {
 pub fn context_input(directory: &str, path: &str, start: u32, end: u32) -> FileInput {
     FileInput {
         uri: format!("file://{}?start={start}&end={end}", encode_path(&absolute(directory, path))),
+        name: filename(path).to_owned(),
+        mime: Some("text/plain".into()),
+        ..Default::default()
+    }
+}
+
+/// A whole file sent as context without a line range (`file://<path>`).
+pub fn whole_file_input(directory: &str, path: &str) -> FileInput {
+    FileInput {
+        uri: format!("file://{}", encode_path(&absolute(directory, path))),
         name: filename(path).to_owned(),
         mime: Some("text/plain".into()),
         ..Default::default()
@@ -155,7 +168,7 @@ fn wire_resolved_inner(
             // as plain text in `text` (`packages/app/src/composer/request.ts:126-154`); log any
             // unrecognized pill kind here so a malformed/unprefixed pill never vanishes silently.
             other => {
-                eprintln!("opencode-mentions: unrecognized mention pill kind {other:?} (id={id:?}, text={shown:?}); sent as plain text");
+                opencode_kernel::diag_eprintln!("opencode-mentions: unrecognized mention pill kind {other:?} (id={id:?}, text={shown:?}); sent as plain text");
             }
         }
         at = range.end;
@@ -170,7 +183,11 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     let pills: Vec<_> = composer.pills().collect();
     let directory = host.active_directory();
     let server = host.server_key();
-    let skills = host.mentions().skills(&server);
+    let skills = if host.is_live() {
+        host.mentions().skills_for_matching(&server, &directory, |a, b| host.same_peer_key(a, b))
+    } else {
+        host.mentions().fixture_skills(&server)
+    };
     let attached = if pills.iter().any(|(_, pid)| pid.starts_with("attachment:")) {
         host.mention_attachments()
     } else {
@@ -183,4 +200,166 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
         |id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
         |att_id| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zero-DOM streaming catalog decoders (`/api/agent`, `/api/skill`, `/api/reference`)
+
+struct WireSubagent(Option<(String, String)>);
+
+impl SeqItem for WireSubagent {
+    type Out = (String, String);
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireSubagent, WireSubagent(None), |map| {
+    let mut hidden = false;
+    let mut mode: Option<String> = None;
+    let mut id: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut description: Option<String> = None;
+
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "hidden" => hidden = map.next_value::<StrictLenientBool>()?.0 == Some(true),
+            "mode" => mode = map.next_value::<StrictLenientString>()?.0,
+            "id" => id = map.next_value::<StrictLenientString>()?.0,
+            "name" => name = map.next_value::<StrictLenientString>()?.0,
+            "description" => description = map.next_value::<StrictLenientString>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+
+    if hidden || mode.as_deref() == Some("primary") {
+        return Ok(WireSubagent(None));
+    }
+    let Some(agent_id) = id.or(name) else {
+        return Ok(WireSubagent(None));
+    };
+    Ok(WireSubagent(Some((agent_id, description.unwrap_or_default()))))
+});
+
+/// Streams `GET /api/agent` JSON bytes directly into `(id_or_name, description)` subagents,
+/// draining unread agent `"prompt"` and `"permission"` payloads via [`StrictIgnored`].
+pub fn parse_subagents_bytes(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+    opencode_kit::json::from_slice::<DataList<WireSubagent>>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
+}
+
+struct WireSkill(Option<crate::Skill>);
+
+impl SeqItem for WireSkill {
+    type Out = crate::Skill;
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireSkill, WireSkill(None), |map| {
+    let mut id: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut description: Option<String> = None;
+
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "id" => id = map.next_value::<StrictLenientString>()?.0,
+            "name" => name = map.next_value::<StrictLenientString>()?.0,
+            "description" => description = map.next_value::<StrictLenientString>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+
+    let Some(id) = id else {
+        return Ok(WireSkill(None));
+    };
+    let name = name.unwrap_or_else(|| id.clone());
+    Ok(WireSkill(Some(crate::Skill { id, name, description: description.unwrap_or_default() })))
+});
+
+/// Streams `GET /api/skill` JSON bytes directly into [`crate::Skill`] entries, draining multi-20 KiB
+/// `SKILL.md` `"content"` strings via [`StrictIgnored`].
+pub fn parse_skills_bytes(bytes: &[u8]) -> Result<Vec<crate::Skill>, String> {
+    opencode_kit::json::from_slice::<DataList<WireSkill>>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+struct WireRefSource {
+    ty: Option<String>,
+    repository: Option<String>,
+    path: Option<String>,
+}
+
+strict_map!('de, WireRefSource, WireRefSource::default(), |map| {
+    let mut out = WireRefSource::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "type" => out.ty = map.next_value::<StrictLenientString>()?.0,
+            "repository" => out.repository = map.next_value::<StrictLenientString>()?.0,
+            "path" => out.path = map.next_value::<StrictLenientString>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(out)
+});
+
+struct WireReference(Option<crate::Reference>);
+
+impl SeqItem for WireReference {
+    type Out = crate::Reference;
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireReference, WireReference(None), |map| {
+    let mut hidden = false;
+    let mut name: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut description: Option<String> = None;
+    let mut source = WireRefSource::default();
+
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "hidden" => hidden = map.next_value::<StrictLenientBool>()?.0 == Some(true),
+            "name" => name = map.next_value::<StrictLenientString>()?.0,
+            "path" => path = map.next_value::<StrictLenientString>()?.0,
+            "description" => description = map.next_value::<StrictLenientString>()?.0,
+            "source" => source = map.next_value::<WireRefSource>()?,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+
+    if hidden {
+        return Ok(WireReference(None));
+    }
+    let (Some(name), Some(path)) = (name, path) else {
+        return Ok(WireReference(None));
+    };
+    let from = if source.ty.as_deref() == Some("git") { source.repository } else { source.path };
+    Ok(WireReference(Some(crate::Reference {
+        name,
+        path,
+        description: description.or(from).unwrap_or_default(),
+    })))
+});
+
+/// Streams `GET /api/reference` JSON bytes directly into [`crate::Reference`] entries while draining
+/// unread fields via [`StrictIgnored`].
+pub fn parse_references_bytes(bytes: &[u8]) -> Result<Vec<crate::Reference>, String> {
+    opencode_kit::json::from_slice::<DataList<WireReference>>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
 }

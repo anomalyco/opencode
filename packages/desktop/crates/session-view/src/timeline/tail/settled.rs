@@ -38,8 +38,9 @@ pub(super) fn footer<S: TimelineHost>(
         items = items.children(chip).child(if keep_copy { content } else { crate::style::hover_reveal(content) });
     }
     if let Some(f) = tracks {
-        items = items.live_opacity(f.footer.binding_after_fade());
-        tail = tail.live_opacity(f.interrupted.binding_after_fade());
+        let delay = f.handoff_delay(s.working_state().poll_clock());
+        items = items.live_opacity(f.footer.binding_after(delay));
+        tail = tail.live_opacity(f.interrupted.binding_after(delay));
     } else {
         items = items.opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(INSTANT);
         tail = tail.opacity(if interrupted { 1.0 } else { 0.0 }).opacity_motion(INSTANT);

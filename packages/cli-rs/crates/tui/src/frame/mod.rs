@@ -331,9 +331,13 @@ pub(crate) fn save_layout(tui: &Tui, key: &'static str, value: Value, commit: Op
     });
 }
 
-/// `tabsAvailable`: tabs are on, one is open, and the route is not a plugin's.
+/// `tabsAvailable`: tabs are on, one is open, the route is not a plugin's, and `--continue` or `--fork` is not still
+/// resolving.
 fn available(tui: &Tui) -> bool {
-    Tabs::enabled(tui) && !tui.tabs.tabs(tui).is_empty() && !matches!(&*tui.route(), Route::Plugin { .. })
+    Tabs::enabled(tui)
+        && !tui.startup.resolving()
+        && !tui.tabs.tabs(tui).is_empty()
+        && !matches!(&*tui.route(), Route::Plugin { .. })
 }
 
 pub(crate) fn fullscreen_panel(tui: &Tui) -> bool {

@@ -8,7 +8,11 @@ pub fn job_running(host: &dyn SubagentsHost, shell: &str) -> bool {
 }
 
 pub(super) fn activity(host: &dyn SubagentsHost, session: &str, call: &session_view::tools::Call<'_>, shell: &str, note: bool) -> CallActivity {
-    let listed = host.shells().running.iter().any(|r| r.id == shell && r.session == session);
+    let scope = host.server_scope();
+    let listed = host
+        .shells()
+        .running_scoped()
+        .any(|(s, r)| r.id == shell && r.session == session && host.same_server_scope(s, scope));
     let handed_off = listed && *call.status == ToolStatus::Completed;
     let owner = *call.status == ToolStatus::Running && if note {
         listed
@@ -35,7 +39,10 @@ pub(super) fn orphan(host: &dyn SubagentsHost, shell: &Shell) -> bool {
 }
 
 pub(crate) fn retire(host: &mut dyn SubagentsHost, id: &str) -> bool {
-    if !host.shells().running.iter().any(|r| r.id == id) { return false; }
-    host.shells_mut().running.retain(|r| r.id != id);
-    true
+    let scope = host.server_scope();
+    if !host.shells().running_scoped().any(|(s, r)| r.id == id && host.same_server_scope(s, scope)) {
+        return false;
+    }
+    let scope = scope.to_owned();
+    super::retain_running_with(host, |h, s, r| !(r.id == id && h.same_server_scope(s, &scope)))
 }

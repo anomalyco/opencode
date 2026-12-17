@@ -337,14 +337,26 @@ const layer = Layer.effect(
           if (integration?.connections.length) return true
           return record.provider.integrationID === undefined && !integration
         })
+        // models.dev names catalog providers. One a plugin or config adds without a name of its own, such as a gateway
+        // before its first discovery, has its ID as its name, so it takes the name of the integration sharing its ID.
+        const providers = available.map((record) => {
+          const name =
+            record.provider.name === record.provider.id
+              ? byID.get(Integration.ID.make(record.provider.id))?.name
+              : undefined
+          return name ? { ...record.provider, name } : record.provider
+        })
         // A credential change that leaves the same definitions available is not a catalog change.
         if (
           cached?.records === records &&
           cached.value.available.length === available.length &&
-          cached.value.available.every((record, index) => record === available[index])
+          cached.value.available.every(
+            (record, index) =>
+              record === available[index] && cached?.value.providers[index]?.name === providers[index]?.name,
+          )
         )
           return cached.value
-        const value = freeze({ records, available, providers: available.map((record) => record.provider) }, true)
+        const value = freeze({ records, available, providers }, true)
         cached = { records, value }
         return value
       }

@@ -10,7 +10,7 @@ use session_view::composer::ComposerHost as _;
 use session_view::palette::Pal;
 use session_view::pickers::PickerHost as _;
 
-use crate::App;
+use crate::{App, Route};
 
 impl DropzoneHost for App {
     fn dropzone(&self) -> Dropzone {
@@ -36,43 +36,77 @@ impl DropzoneHost for App {
 pub(crate) fn accepts_attachments(s: &App) -> bool {
     s.has_composer()
         && !s.settings_open()
-        && !crate::free_limit::replaces_composer(s)
         && !crate::location_missing::replaces_composer(s)
         && !crate::plugin_host::services::ui::any_dialog_open(s)
         && !s.composer_shell_mode()
 }
 
+/// Rune checks this on hover and again at release. Keyboard focus may belong to a
+/// side pane or a popover; the destination is always the visible prompt on this route.
+fn accepts_drop(s: &App) -> bool {
+    accepts_attachments(s)
+        && s.composer_mounted()
+        && !s.dock_shown()
+        && match &*s.route {
+            Route::Session { id, .. } => {
+                (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+                    && s.displayed_session(id) == Some(id.as_str())
+            }
+            Route::Draft(_) => true,
+            Route::Home | Route::Automations => false,
+        }
+}
+
+/// Only the page takes workspace tree drags, so starting a drag in Files or Review
+/// doesn't immediately offer to mention the file in its own pane.
+#[cfg(not(target_arch = "wasm32"))]
+fn tree_drag(s: &App, paths: &[PathBuf]) -> bool {
+    paths.len() == 1 && s.kernel.slots.untracked(&crate::open_in::OPEN_IN).is_dragged_path(&paths[0])
+}
+
+pub(crate) fn screen(el: El, covered: bool) -> El {
+    el.on_drop_files(drop)
+        .accepts_files(|path| !session_view::images::drag::is_own(path))
+        .accepts_drag(move |s: &App, _paths| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // Captures open even without a composer. A tree drag of a .runecap
+                // stays a mention and doesn't fall back to the diagnostic viewer.
+                if crate::diag_viewer::is_single_external_runecap_for(s, _paths) {
+                    return true;
+                }
+                if tree_drag(s, _paths) {
+                    return false;
+                }
+            }
+            !covered && accepts_drop(s)
+        })
+        .on_drop_hover(hover)
+}
+
+pub(crate) fn composer(el: El) -> El {
+    el.on_drop_files(drop)
+        .accepts_files(session_view::images::drag::is_own)
+        .accepts_drag(|s: &App, _| accepts_drop(s))
+        .on_drop_hover(hover)
+}
+
 pub fn hover(s: &mut App, over: bool, tx: &mut Tx) {
-    if !accepts_attachments(s) {
-        opencode_feature_composer_input::dropzone::hover(s, false, tx);
-        return;
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let over = over && !tx.drag_paths().is_some_and(|paths| crate::diag_viewer::is_single_external_runecap_for(s, paths));
     opencode_feature_composer_input::dropzone::hover(s, over, tx);
 }
 
-fn take_dragged_tree_file(s: &App, path: &Path) -> Option<String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        s.kernel.slots.get(&crate::open_in::OPEN_IN).take_dragged_rel(path)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (s, path);
-        None
-    }
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn page(el: El) -> El {
+    el.on_drop_files(mention)
+        .accepts_drag(|s: &App, paths| tree_drag(s, paths) && accepts_drop(s))
+        .on_drop_hover(hover)
 }
 
-pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
-    // A workspace file dragged from the Files/Review tree drops as an inline `@<path>` mention pill
-    // and focuses the composer (`packages/app/src/composer/attachments/attachments.ts:217-223`).
-    // Check this before external `.runecap` routing so an internal tree drag keeps its mention route.
-    if paths.len() == 1
-        && let Some(rel) = take_dragged_tree_file(s, &paths[0])
-    {
-        if !accepts_attachments(s) {
-            opencode_feature_composer_input::dropzone::hover(s, false, tx);
-            return;
-        }
+#[cfg(not(target_arch = "wasm32"))]
+fn mention(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
+    if let Some(rel) = s.kernel.slots.get(&crate::open_in::OPEN_IN).take_dragged_rel(&paths[0]) {
         opencode_feature_composer_input::dropzone::drop(s, &[], tx);
         let shown = crate::mentions::shown_path(&rel);
         let caret = s.composer.focus.min(s.composer.text.len());
@@ -83,17 +117,12 @@ pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
         s.composer_on_change(tx);
         tx.focus("prompt", false);
         tx.instant();
-        return;
     }
-    // Route a single external `.runecap` (case-insensitive) to the offline time-travel viewer drawer
-    // before the no-composer exit, clearing drag hover on consumption without attaching to chat.
+}
+
+pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
     if crate::diag_viewer::try_open_dropped_paths(s, paths, tx) {
-        opencode_feature_composer_input::dropzone::hover(s, false, tx);
-        return;
-    }
-    if !accepts_attachments(s) {
-        opencode_feature_composer_input::dropzone::hover(s, false, tx);
         return;
     }
     opencode_feature_composer_input::dropzone::drop(s, paths, tx);

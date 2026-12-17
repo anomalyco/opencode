@@ -22,12 +22,14 @@ use super::probe::{
 };
 use super::{process, pty_handoff};
 
-/// Verified running service endpoint paired with its registered PID and `/api/info` version.
+/// Verified running service endpoint paired with its registered PID, `/api/info` version,
+/// and whether this call adopted an already-running process it did not spawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Discovered {
     pub(super) endpoint: Endpoint,
     pub(super) pid: u32,
     pub(super) version: Option<String>,
+    pub(super) adopted_existing: bool,
 }
 
 /// After SIGTERM, a service has this many milliseconds to tear down before it reports what is
@@ -136,7 +138,7 @@ pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<Di
     if !matches_version(found.version.as_deref(), required_version) {
         return None;
     }
-    Some(Discovered { endpoint: found.endpoint, pid: found.info.pid, version: found.version })
+    Some(Discovered { endpoint: found.endpoint, pid: found.info.pid, version: found.version, adopted_existing: true })
 }
 
 const STDERR_LIMIT: usize = 8 * 1024;
@@ -328,6 +330,7 @@ enum SpawnClock {
 /// contenderPool() (packages/client/src/service-contender.ts:61-118).
 struct ContenderPool {
     contenders: Vec<Contender>,
+    spawned_pids: Vec<u32>,
     failure: Option<String>,
     timing: EnsureTiming,
     spawn_delay: Duration,
@@ -338,6 +341,7 @@ impl ContenderPool {
     fn new(timing: EnsureTiming) -> Self {
         Self {
             contenders: Vec::new(),
+            spawned_pids: Vec::new(),
             failure: None,
             timing,
             spawn_delay: timing.spawn_delay,
@@ -424,8 +428,13 @@ impl ContenderPool {
     }
 
     fn add(&mut self, contender: Contender) {
+        self.spawned_pids.push(contender.pid);
         self.contenders.push(contender);
         self.clock = SpawnClock::Cooldown(Instant::now());
+    }
+
+    fn owns_pid(&self, pid: u32) -> bool {
+        self.spawned_pids.contains(&pid)
     }
 
     fn in_cooldown(&self) -> bool {
@@ -654,7 +663,8 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                 Decision::Fail(err) => return Err(err),
                 Decision::Reuse => {
                     pty_handoff::complete(opts.file, &svc.info);
-                    return Ok(Discovered { endpoint: svc.endpoint, pid: svc.info.pid, version: svc.version });
+                    let adopted_existing = !pool.owns_pid(svc.info.pid);
+                    return Ok(Discovered { endpoint: svc.endpoint, pid: svc.info.pid, version: svc.version, adopted_existing });
                 }
                 Decision::Replace { pty } => {
                     replaces = replaces.saturating_add(1);
@@ -680,7 +690,8 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     && decide(&svc, opts.version) == Decision::Reuse
                 {
                     pty_handoff::complete(opts.file, &svc.info);
-                    return Ok(Discovered { endpoint: svc.endpoint, pid: svc.info.pid, version: svc.version });
+                    let adopted_existing = !pool.owns_pid(svc.info.pid);
+                    return Ok(Discovered { endpoint: svc.endpoint, pid: svc.info.pid, version: svc.version, adopted_existing });
                 }
                 return Err(failed);
             }

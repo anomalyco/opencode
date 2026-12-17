@@ -12,6 +12,7 @@ mod view;
 
 pub use self::view::view;
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use opencode_i18n::t;
@@ -231,7 +232,7 @@ type SyncStamp = (bool, u64, u64, u64, u64, u64);
 /// Slot-stored state for the full-window connect screen (zero fields added to `struct App`).
 pub struct ConnectScreen {
     session: ScreenSession,
-    synced_stamp: Option<SyncStamp>,
+    synced_stamp: Cell<Option<SyncStamp>>,
     pub link: TextEdit,
     pub url: TextEdit,
     pub password: SecretInput,
@@ -241,7 +242,7 @@ impl Default for ConnectScreen {
     fn default() -> Self {
         Self {
             session: ScreenSession::default(),
-            synced_stamp: None,
+            synced_stamp: Cell::new(None),
             link: TextEdit::default(),
             url: TextEdit::default(),
             password: SecretInput::empty(),
@@ -336,13 +337,13 @@ fn initial_pair_error(url: Option<&str>) -> Option<Error> {
 /// gated on O(1) registry/runtime change stamps so steady frames never rebuild or clone the list.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let stamp = sync_stamp(s);
-    let unchanged = s.kernel.slots.try_untracked(&CONNECT_SCREEN).is_some_and(|c| c.synced_stamp == Some(stamp));
-    if unchanged {
+    let c = s.kernel.slots.get_or_default_untracked(&CONNECT_SCREEN);
+    if c.synced_stamp.get() == Some(stamp) {
         return false;
     }
-    s.kernel.slots.get_mut(&CONNECT_SCREEN).synced_stamp = Some(stamp);
+    c.synced_stamp.set(Some(stamp));
+    let is_open = c.session.is_open();
     let want = needs_screen(s);
-    let is_open = s.kernel.slots.untracked(&CONNECT_SCREEN).session.is_open();
     match (want, is_open) {
         (Some(url), false) => {
             let target = match &url {

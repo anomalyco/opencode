@@ -2,7 +2,6 @@
 
 use opencode_kit::client::Server;
 use rune::{TextEdit, Tx};
-use serde_json::Value;
 
 use super::super::QuoteHost;
 use super::super::comment;
@@ -10,7 +9,10 @@ use super::super::comment;
 /// Replaces a mention `token` in `draft` with `@path `.
 pub fn insert_mention(draft: &mut TextEdit, path: &str, token: &comment::Token) {
     let text = format!("@{path} ");
-    draft.set_selection(token.start, token.end);
+    let len = draft.text.len();
+    let start = draft.text.floor_char_boundary(token.start.min(len));
+    let end = draft.text.floor_char_boundary(token.end.min(len)).max(start);
+    draft.set_selection(start, end);
     draft.insert(&text);
 }
 
@@ -47,22 +49,20 @@ pub fn request_path_search(
     server: Server, directory: String, attempt: rune::machine::Attempt, query: String,
 ) {
     latest.request(query, move |query| {
-        let path = format!(
-            "/api/fs/find?location%5Bdirectory%5D={}&query={}",
-            opencode_search::query::percent_encode(&directory),
-            opencode_search::query::percent_encode(&query),
-        );
-        (attempt, server.get(&path).ok().map(|v| found_paths(&v)))
+        let paths = opencode_kit::servers::fs::find_paths(&server, &directory, &query, false, None)
+            .ok()
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|p| {
+                        if let Some(rest) = p.strip_prefix("./").or_else(|| p.strip_prefix(".\\")) {
+                            rest.to_owned()
+                        } else {
+                            p
+                        }
+                    })
+                    .collect()
+            });
+        (attempt, paths)
     });
-}
-
-fn found_paths(v: &Value) -> Vec<String> {
-    v.get("data")
-        .unwrap_or(v)
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f["path"].as_str().or(f.as_str()))
-        .map(|p| p.strip_prefix("./").or_else(|| p.strip_prefix(".\\")).unwrap_or(p).to_owned())
-        .collect()
 }

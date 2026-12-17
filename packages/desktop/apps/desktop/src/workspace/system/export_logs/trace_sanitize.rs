@@ -115,6 +115,65 @@ fn str_array(v: &Value, max_items: usize, max_bytes: usize) -> Option<Value> {
     Some(Value::Array(items))
 }
 
+fn allowlisted_num_map(
+    v: &Value,
+    keys: impl IntoIterator<Item = &'static str>,
+) -> Option<Value> {
+    let src = v.as_object()?;
+    let mut dst = Map::new();
+    for k in keys {
+        if let Some(val) = src.get(k).filter(|val| val.is_number()) {
+            dst.insert(k.to_owned(), val.clone());
+        }
+    }
+    Some(Value::Object(dst))
+}
+
+#[cfg(feature = "perf-monitor")]
+fn no_armed_subreason_keys() -> impl IntoIterator<Item = &'static str> {
+    rune_perf_monitor::PoseNoArmedReason::ALL
+        .into_iter()
+        .map(rune_perf_monitor::PoseNoArmedReason::as_str)
+}
+
+#[cfg(not(feature = "perf-monitor"))]
+fn no_armed_subreason_keys() -> impl IntoIterator<Item = &'static str> {
+    [
+        "not_captured",
+        "not_scrollable",
+        "no_direct_surface",
+        "not_yet_committed",
+        "invalidated",
+        "reconciling",
+        "disabled",
+        "other",
+    ]
+}
+
+#[cfg(feature = "perf-monitor")]
+fn dirty_subreason_keys() -> impl IntoIterator<Item = &'static str> {
+    rune_perf_monitor::PoseDirtySubreason::ALL
+        .into_iter()
+        .map(rune_perf_monitor::PoseDirtySubreason::as_str)
+}
+
+#[cfg(not(feature = "perf-monitor"))]
+fn dirty_subreason_keys() -> impl IntoIterator<Item = &'static str> {
+    [
+        "view_dirty",
+        "layout_dirty",
+        "style_or_paint_dirty",
+        "text_or_caret_dirty",
+        "image_or_atlas_dirty",
+        "animation_active",
+        "input_or_focus_dirty",
+        "hover_or_cursor_dirty",
+        "virtual_window_shift",
+        "overlay_or_popup_dirty",
+        "other",
+    ]
+}
+
 fn num_map(v: &Value, max_keys: usize) -> Option<Value> {
     let src = v.as_object()?;
     let mut dst = Map::new();
@@ -579,11 +638,33 @@ fn sanitize_diagnostics(v: &Value) -> Option<Value> {
                 "poseChromeBytesWritten",
                 "totalPosePayloadBytes",
                 "rejectedTotal",
+                "armsCommitted",
+                "zeroYieldSuppressions",
+                "blockingAnimSourcesMask",
             ],
             &mut m,
         );
-        if let Some(rej) = ps.get("rejections").and_then(|x| num_map(x, 64)) {
+        if let Some(rej) = ps.get("rejections").and_then(|x| {
+            allowlisted_num_map(
+                x,
+                rune::present::PoseRejectReason::ALL
+                    .into_iter()
+                    .map(rune::present::PoseRejectReason::as_str),
+            )
+        }) {
             m.insert("rejections".into(), rej);
+        }
+        if let Some(sub) = ps
+            .get("noArmedSubreasons")
+            .and_then(|x| allowlisted_num_map(x, no_armed_subreason_keys()))
+        {
+            m.insert("noArmedSubreasons".into(), sub);
+        }
+        if let Some(sub) = ps
+            .get("dirtySubreasons")
+            .and_then(|x| allowlisted_num_map(x, dirty_subreason_keys()))
+        {
+            m.insert("dirtySubreasons".into(), sub);
         }
         dst.insert("poseScroll".into(), Value::Object(m));
     }

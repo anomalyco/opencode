@@ -84,7 +84,7 @@ pub fn designated_pose_pane(
         || side.split_resize.dragging()
         || side.bottom_resize.dragging()
         || host.sidebar_resizing()
-        || side.edge_flight.is_flying()
+        || host.sidebar_flying()
         || side.pane_flight.get() != crate::state::flight::PaneFlight::Idle
         || side.closing.session().is_some()
         || side.pane_drag.active()

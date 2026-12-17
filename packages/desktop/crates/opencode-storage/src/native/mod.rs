@@ -18,9 +18,23 @@ mod writer;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+static THREAD_TAG: OnceLock<fn(&'static str)> = OnceLock::new();
+
+/// Registers the host allocator thread-tagging hook (e.g. `procwatch::alloc::tag_thread`)
+/// applied when storage opener and writer threads start.
+pub fn configure_thread_tag(tag: fn(&'static str)) {
+    THREAD_TAG.set(tag).ok();
+}
+
+pub(crate) fn tag_thread(name: &'static str) {
+    if let Some(tag) = THREAD_TAG.get() {
+        tag(name);
+    }
+}
 
 const CLAIM_PENDING: u8 = 0;
 const CLAIM_RUNNING: u8 = 1;
@@ -323,6 +337,7 @@ impl Backend {
                 let urgent = self.urgent.clone();
                 // Below normal: a commit the UI thread asked for (`commit_soon`) never preempts it.
                 let spawned = std::thread::Builder::new().name(crate::WRITER_THREAD.into()).spawn(move || {
+                    tag_thread("desktop.storage");
                     boot::priority(-1);
                     parked.run(rx, queue, urgent)
                 });

@@ -94,6 +94,9 @@ pub enum HostMsg {
     },
     Stop { tab_id: u64 },
     SetZoom { tab_id: u64, factor: f64 },
+    /// Mutes or unmutes the page's sound output; the page keeps playing. Kept across navigations,
+    /// not across a new browser, so the app sends it again when `TabSnapshot::muted` differs.
+    SetAudioMuted { tab_id: u64, muted: bool },
     /// Pages draw in the app's scheme (their `prefers-color-scheme`, scrollbars, blank page), as
     /// Desktop's follow `nativeTheme.themeSource`. An engine from before it ignores the line.
     SetColorScheme { dark: bool },
@@ -131,6 +134,8 @@ pub enum HostMsg {
     CopySelection { tab_id: u64, cut: bool },
     /// Confirms the host wrote a cut selection to the OS clipboard so the engine may delete it.
     ConfirmCut { tab_id: u64, token: u64 },
+    /// Reports whether the host wrote a page `navigator.clipboard.writeText()` payload (#70903).
+    ConfirmClipboardWrite { tab_id: u64, token: u64, ok: bool },
     /// Inserts plain text from the host clipboard into the focused frame without reading CEF's
     /// OS clipboard (#1308).
     PasteText { tab_id: u64, text: String },

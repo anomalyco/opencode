@@ -8,26 +8,26 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 use rune_core::time::Instant;
 
 use opencode_kit::client::Server;
-use parking_lot::Mutex;
 use rune_core::Waker;
 
 use crate::compress::{self, Compress};
-use crate::core::VtCore;
+use crate::VtCore;
 use crate::inbox::{Inbox, SocketWait};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::persistent_pty::run_persistent_worker;
 use crate::publish::{self, FOREGROUND_ECHO_WINDOW, Handoff, PressureMode, Publish, Urgency};
 pub(crate) use crate::pty_worker::{DirtyKind, apply_worker_cmd};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pty_worker::run_stream_worker;
 use crate::theme::TerminalTheme;
-use crate::types::{KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
+use crate::types::{KeyInput, MouseInput, MouseKind, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
 
 /// Matches official OpenCode's `persistedScrollbackRows` (`packages/gui-plugins/src/terminal/terminal.tsx`).
 pub const MAX_PERSIST_SCROLLBACK: usize = 2_000;
@@ -102,6 +102,9 @@ pub(crate) enum WorkerCmd {
     WriteRaw(Vec<u8>),
     Key(KeyInput),
     Mouse(MouseInput),
+    /// Coalesced latest pointer motion stored in [`SharedState::pending_mouse_move`], fenced by
+    /// its monotonic generation so a stale wake never consumes a newer post-barrier move.
+    MouseMove(u64),
     Paste(String),
     Scroll(ScrollOp),
     Resize {
@@ -139,16 +142,44 @@ pub(crate) enum WorkerCmd {
     Shutdown,
 }
 
+/// OS-backed mutex recovering from poison (`PoisonError::into_inner`) with `Option`-returning
+/// `try_lock`, preserving call-site ergonomics across `crates/terminal` without `parking_lot`.
+#[repr(transparent)]
+pub(crate) struct Lock<T>(StdMutex<T>);
+
+impl<T> Lock<T> {
+    #[inline]
+    pub(crate) fn new(value: T) -> Self {
+        Self(StdMutex::new(value))
+    }
+
+    #[inline]
+    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[inline]
+    pub(crate) fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+        match self.0.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
 pub(crate) struct SharedState {
-    pub(crate) snapshot: Mutex<Arc<TerminalSnapshot>>,
+    pub(crate) snapshot: Lock<Arc<TerminalSnapshot>>,
     pub(crate) handoff: Handoff,
     /// Bumped by every publish and status change, so a view can tell it changed without reading.
     pub(crate) generation: AtomicU64,
     /// When the UI last read the snapshot (ns on the monotonic clock).
     pub(crate) read_at: AtomicU64,
-    pub(crate) status: Mutex<SessionStatus>,
-    pub(crate) selected_text: Mutex<Option<String>>,
-    pub(crate) events: Mutex<Vec<VtEvent>>,
+    pub(crate) status: Lock<SessionStatus>,
+    pub(crate) selected_text: Lock<Option<String>>,
+    pub(crate) events: Lock<Vec<VtEvent>>,
+    pub(crate) pending_mouse_move: Lock<Option<(u64, MouseInput)>>,
+    pub(crate) mouse_move_gen: AtomicU64,
     pub(crate) cursor: AtomicI64,
     pub(crate) revealed: AtomicBool,
     pub(crate) worker_cache_bytes: AtomicUsize,
@@ -157,9 +188,9 @@ pub(crate) struct SharedState {
 impl SharedState {
     fn new(snapshot: Arc<TerminalSnapshot>, status: SessionStatus, cursor: i64, revealed: bool) -> SharedState {
         SharedState {
-            snapshot: Mutex::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
-            read_at: AtomicU64::new(0), status: Mutex::new(status), selected_text: Mutex::new(None),
-            events: Mutex::new(Vec::new()), cursor: AtomicI64::new(cursor),
+            snapshot: Lock::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
+            read_at: AtomicU64::new(0), status: Lock::new(status), selected_text: Lock::new(None),
+            events: Lock::new(Vec::new()), pending_mouse_move: Lock::new(None), mouse_move_gen: AtomicU64::new(0), cursor: AtomicI64::new(cursor),
             revealed: AtomicBool::new(revealed), worker_cache_bytes: AtomicUsize::new(0),
         }
     }
@@ -167,6 +198,17 @@ impl SharedState {
     pub(crate) fn set_status(&self, status: SessionStatus) {
         *self.status.lock() = status;
         self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Takes the coalesced mouse move only if its generation matches `expected_seq` so a stale
+    /// `WorkerCmd::MouseMove` queued before a flush barrier cannot consume a newer post-barrier move.
+    pub(crate) fn take_pending_mouse_move(&self, expected_seq: u64) -> Option<MouseInput> {
+        let mut slot = self.pending_mouse_move.lock();
+        if slot.is_some_and(|(seq, _)| seq == expected_seq) {
+            slot.take().map(|(_, mouse)| mouse)
+        } else {
+            None
+        }
     }
 }
 
@@ -211,6 +253,7 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn_stream(
         config: TerminalConfig,
         restore: Option<RestoreState>,
@@ -228,6 +271,22 @@ impl TerminalSession {
             .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker))
             .map_err(|e| format!("failed to spawn terminal worker: {e}"))?;
 
+        Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn_stream(
+        config: TerminalConfig,
+        restore: Option<RestoreState>,
+        waker: Waker,
+    ) -> Result<(Self, StreamHandle), String> {
+        let (tx, rx) = mpsc::channel();
+        let wait = Arc::new(SocketWait::new().map_err(|e| format!("failed to start terminal worker: {e}"))?);
+        let inbox = Inbox::socket(tx, wait.clone());
+        let blank = Arc::new(TerminalSnapshot::blank(config.cols.max(1), config.rows.max(1), &config.theme));
+        let cursor = restore.as_ref().and_then(|r| r.cursor).unwrap_or(0);
+        let shared = Arc::new(SharedState::new(blank, SessionStatus::Connected, cursor, false));
+        crate::wasm::start_stream(config, restore, rx, wait, shared.clone(), waker);
         Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
     }
 
@@ -313,19 +372,69 @@ impl TerminalSession {
         std::mem::take(&mut *self.shared.events.lock())
     }
 
+    fn next_mouse_move_seq(&self) -> u64 {
+        self.shared.mouse_move_gen.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn flush_pending_mouse_move(&self) {
+        let pending = {
+            let mut slot = self.shared.pending_mouse_move.lock();
+            let taken = slot.take().map(|(_, mouse)| mouse);
+            if taken.is_some() {
+                let _ = self.next_mouse_move_seq();
+            }
+            taken
+        };
+        if let Some(pending) = pending {
+            self.inbox.send(WorkerCmd::Mouse(pending));
+        }
+    }
+
     pub fn write_bytes(&self, bytes: impl Into<Vec<u8>>) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::WriteRaw(bytes.into()));
     }
 
     pub fn send_key(&self, key: KeyInput) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Key(key));
     }
 
     pub fn send_mouse(&self, mouse: MouseInput) {
-        self.inbox.send(WorkerCmd::Mouse(mouse));
+        if mouse.kind == MouseKind::Move {
+            let (flushed, notify_seq) = {
+                let mut slot = self.shared.pending_mouse_move.lock();
+                match *slot {
+                    None => {
+                        let seq = self.next_mouse_move_seq();
+                        *slot = Some((seq, mouse));
+                        (None, Some(seq))
+                    }
+                    Some((seq, prev)) if prev.button == mouse.button => {
+                        *slot = Some((seq, mouse));
+                        (None, None)
+                    }
+                    Some((_, prev)) => {
+                        let seq = self.next_mouse_move_seq();
+                        *slot = Some((seq, mouse));
+                        (Some(prev), Some(seq))
+                    }
+                }
+            };
+            if let Some(prev) = flushed {
+                self.inbox.send(WorkerCmd::Mouse(prev));
+            }
+            if let Some(seq) = notify_seq {
+                self.inbox.send(WorkerCmd::MouseMove(seq));
+            }
+        } else {
+            self.flush_pending_mouse_move();
+            self.inbox.send(WorkerCmd::Mouse(mouse));
+        }
     }
 
     pub fn paste(&self, text: impl Into<String>) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Paste(text.into()));
     }
 
@@ -334,6 +443,7 @@ impl TerminalSession {
     }
 
     pub fn resize(&self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px });
     }
 
@@ -344,12 +454,14 @@ impl TerminalSession {
     /// The user pressed on the pane: a shared session terminal comes under this window's
     /// control at its size (Desktop's `interacted`).
     pub fn interact(&self) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Interact);
     }
 
     /// Ctrl+Break (`CTRL_BREAK_EVENT`) for the program in a Windows console: unlike Ctrl+C a
     /// program can't ignore it. Nothing for a terminal that isn't a Windows console.
     pub fn send_break(&self) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Break);
     }
 
@@ -414,6 +526,7 @@ fn instant_ns(at: Instant) -> u64 {
     (at.saturating_duration_since(epoch()).as_nanos() as u64).max(1)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn bootstrap_initial(
     config: &TerminalConfig,
     restore: Option<&RestoreState>,

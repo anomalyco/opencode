@@ -121,6 +121,59 @@ fn was_maximized(mode: Mode) -> bool {
     matches!(mode, Mode::Maximized | Mode::FullScreen { maximized: true })
 }
 
+/// Converts a window frame seeded from Electron (`BrowserWindow.getBounds()` logical DIPs) into
+/// Rune's desktop-pixel coordinates using the matching display's scale factor (falling back to
+/// the primary display).
+pub fn from_logical(f: Frame, displays: &[Display]) -> Frame {
+    let valid_scale = |d: &Display| if d.scale.is_finite() && d.scale > 0.0 { d.scale } else { 1.0 };
+    let logical_size = |d: &Display| {
+        let s = valid_scale(d);
+        ((f64::from(d.size.0) / s).round() as i32, (f64::from(d.size.1) / s).round() as i32)
+    };
+    let logical_pos = |d: &Display| {
+        let s = valid_scale(d);
+        ((f64::from(d.position.0) / s).round() as i32, (f64::from(d.position.1) / s).round() as i32)
+    };
+    let by_display = f.display.and_then(|saved| {
+        let same_size = |d: &&Display| logical_size(d) == (saved[2], saved[3]);
+        displays
+            .iter()
+            .filter(same_size)
+            .find(|d| {
+                let (lx, ly) = logical_pos(d);
+                (lx - saved[0]).abs() <= 2 && (ly - saved[1]).abs() <= 2
+            })
+            .or_else(|| displays.iter().filter(same_size).find(|d| d.primary))
+            .or_else(|| displays.iter().find(same_size))
+            .map(|d| (d, (saved[0], saved[1])))
+    });
+    let by_pos = by_display.or_else(|| {
+        let (fx, fy) = (f.x?, f.y?);
+        let (cx, cy) = (fx.saturating_add((f.width as i32) / 2), fy.saturating_add((f.height as i32) / 2));
+        displays.iter().find_map(|d| {
+            let (lx, ly) = logical_pos(d);
+            let (lw, lh) = logical_size(d);
+            (cx >= lx && cy >= ly && cx < lx + lw && cy < ly + lh).then_some((d, (lx, ly)))
+        })
+    });
+    let Some((target, (ox, oy))) = by_pos.or_else(|| {
+        displays.iter().find(|d| d.primary).or(displays.first()).map(|d| (d, logical_pos(d)))
+    }) else {
+        return f;
+    };
+    let scale = valid_scale(target);
+    let mut width = (f64::from(f.width) * scale).round() as u32;
+    let mut height = (f64::from(f.height) * scale).round() as u32;
+    if f.x.is_none() || f.y.is_none() {
+        width = width.min(target.size.0);
+        height = height.min(target.size.1);
+    }
+    let x = f.x.map(|v| target.position.0.saturating_add(((f64::from(v) - f64::from(ox)) * scale).round() as i32));
+    let y = f.y.map(|v| target.position.1.saturating_add(((f64::from(v) - f64::from(oy)) * scale).round() as i32));
+    let display = f.display.map(|_| [target.position.0, target.position.1, target.size.0 as i32, target.size.1 as i32]);
+    Frame { x, y, width, height, display, ..f }
+}
+
 /// Where a window saved at `f` opens on `displays` (Desktop's `resolveWindowState`):
 /// - a frame without a place opens where the system puts it, at its size;
 /// - a maximized or full screen window whose display is still there opens on it, even when its

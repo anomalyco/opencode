@@ -215,6 +215,7 @@ impl binding::Service for ComposerServiceHost {
                 variant: var,
             };
             selection.effort = effort;
+            crate::model_prefs::ensure_loaded(s);
             s.composer_ext.pickers.prefs.picked(&format!("{provider_id}:{model_id}"));
             commit_picker(s, scope, selection);
         })
@@ -269,7 +270,13 @@ impl binding::Service for ComposerServiceHost {
     ) -> JsResult<()> {
         let kind = opts.and_then(|o| o.kind).unwrap_or(spec::GhostTextKind::Suggestion);
         let text = text.filter(|s| !s.trim().is_empty());
-        cx::ask(&self.vmx.half.id, Request::ComposerGhostText { vm: self.vmx.vm.get(), text, kind });
+        let Some(route_key) = cx::with_app(composer_state::current_route_key) else {
+            return Ok(());
+        };
+        cx::ask(
+            &self.vmx.half.id,
+            Request::ComposerGhostText { vm: self.vmx.vm.get(), text, kind, route_key },
+        );
         Ok(())
     }
 
@@ -325,6 +332,7 @@ impl binding::Service for ComposerServiceHost {
                 }
                 tx.instant();
                 let key = sel.model.key();
+                crate::model_prefs::ensure_loaded(s);
                 s.composer_ext.pickers.prefs.set_variant(&key, &normalized);
                 sel.model.variant = normalized;
                 sel.effort = Effort::Chosen;

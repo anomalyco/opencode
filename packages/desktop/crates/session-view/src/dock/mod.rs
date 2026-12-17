@@ -67,6 +67,9 @@ pub trait DockHost: ComposerHost {
     fn dock_question_submit(&self) -> question::SubmitKey {
         question::SubmitKey::Enter
     }
+    /// Anchor the host's approval menu to the split button for this request.
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El;
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;
     /// Answers permission `id` with `decision` (`once`, `always`, `reject`).
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     /// Sends form `id`'s answer (`Dock::answer`).
@@ -202,7 +205,7 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         Variant::Submit | Variant::Contrast => {
             let lit = if variant == Variant::Submit && p.dark { 0.6 } else { 0.2 };
             let (y, blur, drop) = if p.dark { (1.0, 2.0, 0.4) } else { (1.0, 1.5, 0.2) };
-            b = b.gradient(Color::WHITE.alpha(lit), Color::WHITE.alpha(0.0)).box_shadow(Pal::ring_out(p.q.submit_ring)).shadow(y, blur, Color::BLACK.alpha(drop));
+            b = b.gradient(Color::WHITE.alpha(lit), Color::WHITE.alpha(0.0)).shadow(y, blur, Color::BLACK.alpha(drop)).box_shadow(Pal::ring_out(p.q.submit_ring));
             // The rest of the elevation (`theme.css`): light's inner lit top and shaded bottom
             // (`alpha-light-14`, `alpha-dark-6`), dark's lit top edge 0.5 pt up (`alpha-light-30`).
             let inset = |y: f32, color: Color| Shadow { y, blur: 2.0, color, inset: true, ..Shadow::default() };

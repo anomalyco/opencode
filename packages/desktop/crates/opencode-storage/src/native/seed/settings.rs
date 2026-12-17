@@ -113,6 +113,7 @@ pub(super) fn extract_settings(
         Some(mut map) => {
             migrate_keybinds(&mut map);
             migrate_legacy_timeline_detail(&mut map);
+            migrate_legacy_navigation(&mut map);
             normalize_scoped_project_maps(&mut map, &server_urls);
             sanitize_font_size(&mut map);
             if let Some(wrap) = plugin_mobile_diff_wrap {
@@ -338,6 +339,51 @@ fn migrate_keybinds(v3: &mut Map<String, Value>) {
     }
     // Drop non-string invalid entries individually (`settings/model.tsx:258`).
     kb.retain(|_, v| v.is_string());
+}
+
+/// Migrates pre-#71934 `appearance.tabLayout` / `general.sidebarOrganize` into `navigation`
+/// when `navigation` is absent, non-object, or still carries `enabled: false` (matching
+/// `v2.5.1`'s `shell/navigation/seed.ts`).
+fn migrate_legacy_navigation(v3: &mut Map<String, Value>) {
+    if let Some(nav) = v3.get("navigation").and_then(Value::as_object)
+        && nav.get("enabled").and_then(Value::as_bool) != Some(false)
+    {
+        return;
+    }
+    // v2.5.1 reads an absent `tabLayout` as its default, `horizontal`.
+    let tab_layout = v3.get("appearance").and_then(|a| a.get("tabLayout")).and_then(Value::as_str).or(Some("horizontal"));
+    let proto_nav = v3.get("appearance").and_then(|a| a.get("navigation")).and_then(Value::as_str);
+    let organize = v3.get("general").and_then(|g| g.get("sidebarOrganize")).and_then(Value::as_str);
+    let derived = match organize {
+        Some("consolidated") if proto_nav == Some("tabs") => Some(json!({
+            "mode": "tabs",
+            "tabPosition": if tab_layout == Some("horizontal") { "top" } else { "side" },
+        })),
+        Some("consolidated") => Some(json!({ "mode": "sessions" })),
+        _ => match tab_layout {
+            Some("horizontal") => Some(json!({ "mode": "tabs", "tabPosition": "top" })),
+            Some("inbox") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "status",
+                "rowDetails": "detailed",
+                "rowActions": ["archive"],
+            })),
+            _ if organize == Some("recent") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "none",
+                "rowActions": [],
+            })),
+            _ if organize == Some("customize") => Some(json!({
+                "mode": "sessions",
+                "groupBy": "project",
+            })),
+            Some("vertical") => Some(json!({ "mode": "tabs", "tabPosition": "side" })),
+            _ => None,
+        },
+    };
+    if let Some(nav) = derived {
+        v3.insert("navigation".into(), nav);
+    }
 }
 
 /// Mirrors `settingsPersistence` (`packages/app/src/settings/model.tsx:301-355`):

@@ -251,9 +251,8 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
+    trim_view_tls_and_web_fetch(s);
     opencode_storage::trim_cold();
-    #[cfg(target_arch = "wasm32")]
-    opencode_platform::web_fetch::clear();
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -351,7 +350,6 @@ fn sweep_code_view_after_close(s: &App, files_vis: bool, review_vis: bool) {
         // compact scratch off the UI thread so mounted docs across tabs/windows are never evicted.
         opencode_code_view::compact_syntax_pool();
     }
-    opencode_code_view::prepared::rest_band_keys();
 }
 
 fn reclaim_heap_on_close() {
@@ -384,8 +382,33 @@ pub(crate) fn on_review_closed(s: &mut App, session_id: &str, tx: &mut rune::Tx)
     on_heavy_view_closed(s, tx);
 }
 
-/// Event-driven cold trim when hiding a side/bottom panel or switching tabs unmounts an actually
-/// visible Files, Code View, or Review surface.
+fn review_selected_in_mounted_side(s: &App) -> bool {
+    use crate::panels::{SIDE, SessionPane, SessionTabs};
+    if s.narrow() || s.settings_open() || !s.side_mounted() {
+        return false;
+    }
+    let Some(reg) = s.resolve_side_region() else {
+        return false;
+    };
+    let sid = reg.session_id.as_str();
+    let empty = SessionTabs::default();
+    let stored = s
+        .kernel
+        .slots
+        .try_untracked(&SIDE)
+        .and_then(|side| side.sessions.get(sid))
+        .map_or(&empty, |st| &st.tab_state.tabs);
+    [SessionPane::Side, SessionPane::Split].into_iter().any(|pane| {
+        reg.pane_active(pane, stored).is_some_and(|key| {
+            key == crate::review::REVIEW_KEY && s.shown_new_tab(sid, pane, Some(&key)).is_none()
+        })
+    })
+}
+
+/// Event-driven cold trim when hiding a side/bottom panel or switching tabs hides an actually
+/// visible Files, Code View, or Review surface. Skips immediate reclaim only when Review remains
+/// the selected tab of a mounted `Side`/`Split` pane (where `trim::note_review_visibility` starts
+/// its 30 s cooling window); Files/Code View and closed `Bottom` panes still reclaim immediately.
 pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
     let (files_vis, review_vis) = (s.files_visible(), s.review_surface_visible());
     let prev = s
@@ -412,9 +435,14 @@ pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
                 .is_some_and(crate::review::ReviewPane::has_heavy_diffs),
         )
     };
+    let files_hid = !files_vis && prev_files;
+    let review_hid = !review_vis && prev_review;
     trim::note_review_visibility(s, review_vis);
-    if (!files_vis && prev_files) || (!review_vis && prev_review) {
-        reclaim_after_view_close(s, tx, files_vis, review_vis);
+    if files_hid || review_hid {
+        let review_retained = !review_vis && review_selected_in_mounted_side(s);
+        if files_hid || (review_hid && !review_retained) {
+            reclaim_after_view_close(s, tx, files_vis, review_vis || review_retained);
+        }
     }
 }
 
@@ -477,17 +505,7 @@ pub(crate) fn on_tab_closed(
         offload_transcripts(dropped_transcripts);
         trim_media_after_tab_close(s, was_shown, !dropped_ids.is_empty());
         if !other_unreported && !dropped_ids.is_empty() {
-            let any_tab_here = Tracked::untracked(&s.tabs).iter().any(|t| same_srv(&t.server));
-            let route_here =
-                matches!(Tracked::untracked(&s.route), Route::Session { server, .. } if same_srv(server));
-            let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
-                matches!(&o.from, Route::Session { server, .. } if same_srv(server))
-            });
-            let parked_zero_tab = !is_active_srv
-                && !any_tab_here
-                && !route_here
-                && !opening_here
-                && other_shown.is_empty();
+            let parked_zero_tab = s.is_parked_zero_tab_server(&active_server, is_active_srv);
             let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
         }
     }).is_none()
@@ -501,6 +519,14 @@ pub(crate) fn on_tab_closed(
         if Tracked::untracked(&s.services.session_states).get(server.as_str(), &id).is_some() {
             s.services.session_states.forget(server.as_str(), &id);
         }
+        let same = crate::servers::runtime::same_peer_key;
+        if s.kernel
+            .slots
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_session(server, &id, same))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(server, &id, same);
+        }
     }
     // Drop server-agnostic per-window slots only for sessions not open under another server key.
     let other_all_shown = if !other_unreported && !dropped_ids.is_empty() {
@@ -510,6 +536,14 @@ pub(crate) fn on_tab_closed(
     };
     let mut forget_tls = Vec::new();
     for sid in &dropped_ids {
+        let same = crate::servers::runtime::same_peer_key;
+        if s.kernel
+            .slots
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_session(server, sid, same))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(server, sid, same);
+        }
         let open_elsewhere = s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid)
             || matches!(&*s.route, Route::Session { id: rid, .. } if rid == sid)
             || matches!(s.opening.as_ref().map(|o| &o.from), Some(Route::Session { id: rid, .. }) if rid == sid);
@@ -534,12 +568,17 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).forget_session(sid);
         }
-        if s.kernel
-            .slots
-            .try_untracked(&crate::line_comments::LINE_COMMENTS)
-            .is_some_and(|lc| lc.has_prunable_sessions(|id| id != sid.as_str()))
+        let parent_open = s.ancestors(sid).skip(1).any(|anc| {
+            s.tabs.iter().any(|t| !t.is_draft() && t.id == anc)
+                || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
+        });
+        if !parent_open
+            && s.kernel
+                .slots
+                .try_untracked(&crate::agent_rows::AGENT_ROWS)
+                .is_some_and(|ar| ar.has_session_data(sid))
         {
-            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(sid);
+            s.kernel.slots.get_mut(&crate::agent_rows::AGENT_ROWS).forget_session(sid);
         }
         if s.panel_session_id() != Some(sid.as_str())
             && s.kernel
@@ -585,6 +624,33 @@ pub(crate) fn on_tab_closed(
     }
 }
 
+/// Trims `web_fetch::CACHE` (warm-bounded on native, cleared on `wasm32`) and, when no sibling
+/// window is unreported or live, evicts closed-session / stale-surface / stale-window entries
+/// from shared UI-thread shell view TLS caches while keeping active tabs and the current sidebar
+/// surface warm.
+pub(super) fn trim_view_tls_and_web_fetch(s: &App) {
+    opencode_platform::web_fetch::trim_expired_or_rest();
+    let win_id = &Tracked::untracked(&s.window).id;
+    if windows::any_other_window_unreported(win_id) || windows::any_other_live_window(win_id) {
+        return;
+    }
+    let mut keep_ids: Vec<&str> = Vec::new();
+    let route = Tracked::untracked(&s.route);
+    if let Route::Session { id, .. } = route {
+        keep_ids.push(id.as_str());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for tab in Tracked::untracked(&s.tabs) {
+        if !tab.is_draft() && !keep_ids.contains(&tab.id.as_str()) {
+            keep_ids.push(tab.id.as_str());
+        }
+    }
+    crate::view::stamps::rest_trim(&keep_ids);
+    let active_lineage_cell = crate::session_cost::sessions_lineage_version(s).0;
+    crate::view::sidebar::list_stamp::rest_trim(active_lineage_cell);
+    crate::view::tab_strip::cache::rest_trim(Tracked::id(&s.tabs));
+}
+
 pub(super) fn forget_files_session_all(s: &mut App, sid: &str) {
     let f = s.kernel.slots.get_mut(&files::FILES);
     f.remove_session(sid);
@@ -602,7 +668,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     let candidates = (!full_keep).then(|| collect_active_candidates(s));
     let mut acc = SweepAccum { keep_servers: keys.clone(), ..Default::default() };
     if full_keep {
-        soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+        soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     }
     for key in &keys {
         let is_initial = *key == initial_active;

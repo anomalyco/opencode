@@ -223,15 +223,22 @@ pub fn cap(p: &Pal, label: &str, size: Size, tone: Tone) -> El {
 }
 
 /// Renders a left-to-right chord of keycaps (`["⌥", "⌘", "B"]`, `["Ctrl", "Shift", "P"]`).
+#[inline]
 pub fn chord<I, S>(p: &Pal, caps: I, size: Size, tone: Tone) -> El
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    caps.into_iter().fold(
-        row().dir(Direction::Ltr).gap(size.gap()).center_y(),
-        |r, c| r.child(cap(p, c.as_ref(), size, tone)),
-    )
+    let mut iter = caps.into_iter();
+    chord_inner(size, &mut || iter.next().map(|c| cap(p, c.as_ref(), size, tone)))
+}
+
+fn chord_inner(size: Size, next: &mut dyn FnMut() -> Option<El>) -> El {
+    let mut r = row().dir(Direction::Ltr).gap(size.gap()).center_y();
+    while let Some(el) = next() {
+        r = r.child(el);
+    }
+    r
 }
 
 /// Exact laid-out width in points of a single [`cap`].
@@ -265,12 +272,20 @@ pub fn cap_width(label: &str, size: Size) -> f32 {
 }
 
 /// Exact laid-out width in points of [`chord`], used by palette and composer truncation math.
+#[inline]
 pub fn chord_width<S: AsRef<str>>(caps: &[S], size: Size) -> f32 {
-    if caps.is_empty() {
+    chord_width_inner(caps.len(), &|i: usize| caps[i].as_ref(), size)
+}
+
+fn chord_width_inner<'a>(len: usize, at: &dyn Fn(usize) -> &'a str, size: Size) -> f32 {
+    if len == 0 {
         return 0.0;
     }
-    caps.iter().map(|c| cap_width(c.as_ref(), size)).sum::<f32>()
-        + size.gap() * (caps.len() - 1) as f32
+    let mut total = 0.0;
+    for i in 0..len {
+        total += cap_width(at(i), size);
+    }
+    total + size.gap() * (len - 1) as f32
 }
 
 fn for_each_label_token<'a>(keys: &'a str, mut visit: impl FnMut(&'a str)) {

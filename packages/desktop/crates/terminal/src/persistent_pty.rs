@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::ErrorKind;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,6 +20,7 @@ use std::net::TcpStream;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 use rune_core::time::Instant;
 
 use opencode_kit::client::Server;
@@ -36,14 +38,14 @@ use tungstenite::WebSocket;
 use tungstenite::stream::MaybeTlsStream;
 
 use crate::connection::{Connection, Effect, Event, Failure, Size, Sizing};
-use crate::core::VtCore;
+use crate::VtCore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::inbox::{SocketWait, WatchedSocket};
 use crate::pty::{
     COALESCE_BUDGET, COALESCE_MAX_BYTES, DirtyKind, Screen, SessionStatus, SharedState,
     TerminalConfig, WorkerCmd, apply_worker_cmd, build_core,
 };
-use crate::types::VtEvent;
+use crate::types::{MouseInput, MouseKind, VtEvent};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
@@ -57,6 +59,10 @@ pub(crate) mod web;
 /// DECSCUSR in the checkpoint or stream still wins.
 const DEFAULT_CURSOR: &[u8] = b"\x1b[5 q";
 
+/// Minimum spacing between outbound mouse motion reports (~60 Hz) so high-rate pointer streams
+/// cannot flood the PTY or TUI event loop while still flushing the resting cell on timer wake.
+const MOUSE_MOVE_INTERVAL: Duration = Duration::from_millis(16);
+
 /// Ctrl+Break as win32-input-mode records (`CSI Vk;Sc;Uc;Kd;Cs;Rc _`): Ctrl down, `VK_CANCEL` on the
 /// Pause key's scan code (extended) down and up, Ctrl up. A Windows pseudoconsole takes them and
 /// raises `CTRL_BREAK_EVENT`; there is no VT sequence for it.
@@ -66,6 +72,36 @@ const CTRL_BREAK: &[u8] = b"\x1b[17;29;0;1;8;1_\x1b[3;70;0;1;264;1_\x1b[3;70;0;0
 pub const DISCONNECTED: &str = "Terminal disconnected";
 pub const CONNECTION_FAILED: &str = "Terminal connection failed";
 pub const OUTDATED: &str = "This server is too old for terminals; update OpenCode on it";
+
+/// Caps on unencoded input held until `replay_complete` when `head == 0` skips the checkpoint.
+const MAX_DEFERRED_INPUT_BYTES: usize = 64 * 1024;
+const MAX_DEFERRED_INPUT_ITEMS: usize = 256;
+
+/// Bounded FIFO queue of unencoded input held until replay restores terminal modes (`?2004`).
+#[derive(Default)]
+struct DeferredInput {
+    items: VecDeque<WorkerCmd>,
+    bytes: usize,
+}
+
+impl DeferredInput {
+    fn push(&mut self, cmd: WorkerCmd) {
+        let (len, allow_empty) = match &cmd {
+            WorkerCmd::WriteRaw(data) => (data.len(), false),
+            WorkerCmd::Paste(text) => (text.len(), false),
+            WorkerCmd::Key(key) => (key.text.as_ref().map_or(0, String::len), true),
+            _ => return,
+        };
+        if (len == 0 && !allow_empty)
+            || self.items.len() >= MAX_DEFERRED_INPUT_ITEMS
+            || self.bytes.saturating_add(len) > MAX_DEFERRED_INPUT_BYTES
+        {
+            return;
+        }
+        self.bytes += len;
+        self.items.push_back(cmd);
+    }
+}
 
 /// The emulator's grid: the server's canonical size, at the pane's cell size.
 struct Grid {
@@ -332,6 +368,12 @@ struct Worker<'a> {
     console: bool,
     /// A frame (input, a pong) is queued in the socket: wait for room to send it.
     unflushed: bool,
+    /// Latest pointer move held until [`Self::next_move_at`] elapses or a non-move command arrives.
+    paced_move: Option<MouseInput>,
+    /// Earliest instant the next mouse motion report may be encoded and sent.
+    next_move_at: Option<Instant>,
+    /// Unencoded input held until `replay_complete` when `head == 0` skips the checkpoint.
+    deferred: Option<DeferredInput>,
 }
 
 impl<'a> Worker<'a> {
@@ -343,11 +385,14 @@ impl<'a> Worker<'a> {
         let mut grid = Grid { cell_px: (config.cell_w_px.max(1), config.cell_h_px.max(1)), size: (config.cols.max(1), config.rows.max(1)) };
         grid.resize(&mut screen.core, snapshot.info.size);
         screen.core.feed(DEFAULT_CURSOR);
-        if !replays_all(snapshot) {
+        let replays = replays_all(snapshot);
+        if !replays {
             screen.core.feed(&snapshot.checkpoint);
         }
         let _ = screen.core.take_pty_writes();
         screen.changed(shared, waker);
+        #[cfg(target_arch = "wasm32")]
+        if screen.core.failed_error().is_some() { return None; }
         Some(Self {
             conn: Connection::new(),
             sizing: Sizing::Unmeasured,
@@ -359,11 +404,16 @@ impl<'a> Worker<'a> {
             // A terminal on a Windows server is a pseudoconsole (opencode-pty asks for win32 input).
             console: opencode_kit::path::windows(&snapshot.info.cwd),
             unflushed: false,
+            paced_move: None,
+            next_move_at: None,
+            deferred: replays.then(DeferredInput::default),
         })
     }
 
     /// The socket couldn't be set up (`socket.errored`): the connection says how that ends.
+    #[cfg(not(target_arch = "wasm32"))]
     fn errored(&mut self) {
+        self.deferred = None;
         for effect in self.conn.step(Event::SocketErrored) {
             if let Effect::Fail(failure) = effect {
                 return finish(self.shared, self.waker, failed(failure));
@@ -371,13 +421,58 @@ impl<'a> Worker<'a> {
         }
     }
 
+    fn encode_mouse_into(&mut self, mouse: MouseInput, now: Instant, input_buf: &mut Vec<u8>) -> bool {
+        let encoded = self.screen.core.encode_mouse(mouse);
+        if encoded.is_empty() {
+            return false;
+        }
+        self.screen.note_user_input(now);
+        input_buf.extend_from_slice(&encoded);
+        true
+    }
+
+    fn flush_paced_move(&mut self, now: Instant, input_buf: &mut Vec<u8>) {
+        if let Some(mouse) = self.paced_move.take()
+            && self.encode_mouse_into(mouse, now, input_buf)
+        {
+            self.next_move_at = Some(now + MOUSE_MOVE_INTERVAL);
+        }
+    }
+
+    fn handle_mouse_move(&mut self, mouse: MouseInput, now: Instant, input_buf: &mut Vec<u8>) {
+        if self.next_move_at.is_none_or(|due| now >= due) {
+            if let Some(prev) = self.paced_move.take()
+                && prev.button != mouse.button
+            {
+                let _ = self.encode_mouse_into(prev, now, input_buf);
+            }
+            if self.encode_mouse_into(mouse, now, input_buf) {
+                self.next_move_at = Some(now + MOUSE_MOVE_INTERVAL);
+            }
+        } else {
+            if let Some(prev) = self.paced_move
+                && prev.button != mouse.button
+            {
+                self.paced_move = None;
+                let _ = self.encode_mouse_into(prev, now, input_buf);
+            }
+            self.paced_move = Some(mouse);
+        }
+    }
+
     /// Takes every command, then the socket's output up to the coalescing budget.
     fn step(&mut self, cmd_rx: &Receiver<WorkerCmd>, ws: &mut impl Link) -> Flow {
         let mut dirty = DirtyKind::None;
         let mut events = Vec::new();
+        let mut input_buf = Vec::new();
         let mut show = Vec::new();
         let now = Instant::now();
         let mut pending: Option<WorkerCmd> = None;
+        let flush_input = |buf: &mut Vec<u8>, events: &mut Vec<Event>| {
+            if !buf.is_empty() {
+                events.push(Event::Input(std::mem::take(buf)));
+            }
+        };
         loop {
             let next_cmd = match pending.take() {
                 Some(cmd) => Ok(cmd),
@@ -385,63 +480,87 @@ impl<'a> Worker<'a> {
             };
             match next_cmd {
                 Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return Flow::End(None),
-                Ok(WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px }) => {
-                    events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
-                    let mut drained = false;
-                    loop {
-                        match cmd_rx.try_recv() {
-                            Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
-                                return Flow::End(None);
+                Ok(WorkerCmd::MouseMove(seq)) => {
+                    if let Some(mouse) = self.shared.take_pending_mouse_move(seq) && self.deferred.is_none() {
+                        self.handle_mouse_move(mouse, now, &mut input_buf);
+                    }
+                }
+                Ok(WorkerCmd::Mouse(mouse)) if mouse.kind == MouseKind::Move && self.deferred.is_none() => {
+                    self.handle_mouse_move(mouse, now, &mut input_buf);
+                }
+                Ok(cmd) => {
+                    self.flush_paced_move(now, &mut input_buf);
+                    match cmd {
+                        WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px } => {
+                            flush_input(&mut input_buf, &mut events);
+                            events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
+                            let mut drained = false;
+                            loop {
+                                match cmd_rx.try_recv() {
+                                    Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
+                                        return Flow::End(None);
+                                    }
+                                    Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
+                                        cell_w_px = cw;
+                                        cell_h_px = ch;
+                                        events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
+                                    }
+                                    Ok(other) => {
+                                        pending = Some(other);
+                                        break;
+                                    }
+                                    Err(TryRecvError::Empty) => {
+                                        drained = true;
+                                        break;
+                                    }
+                                }
                             }
-                            Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
-                                cell_w_px = cw;
-                                cell_h_px = ch;
-                                events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
+                            let next_cell_px = (cell_w_px.max(1), cell_h_px.max(1));
+                            if next_cell_px != self.grid.cell_px {
+                                self.grid.cell_px = next_cell_px;
+                                let size = self.grid.size;
+                                self.grid.resize(&mut self.screen.core, size);
+                                dirty.mark_immediate();
                             }
-                            Ok(other) => {
-                                pending = Some(other);
-                                break;
-                            }
-                            Err(TryRecvError::Empty) => {
-                                drained = true;
+                            if drained {
                                 break;
                             }
                         }
-                    }
-                    self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
-                    let size = self.grid.size;
-                    self.grid.resize(&mut self.screen.core, size);
-                    dirty.mark_immediate();
-                    if drained {
-                        break;
-                    }
-                }
-                Ok(WorkerCmd::SetTheme(theme)) => {
-                    self.screen.core.set_theme(theme);
-                    let _ = self.screen.core.take_pty_writes();
-                    dirty.mark_immediate();
-                }
-                Ok(WorkerCmd::Interact) => {
-                    self.screen.note_user_input(now);
-                    events.push(Event::Interacted);
-                }
-                Ok(WorkerCmd::Break) if self.console => {
-                    self.screen.note_user_input(now);
-                    events.push(Event::Input(CTRL_BREAK.to_vec()));
-                }
-                Ok(WorkerCmd::Show(reply)) => show.push(reply),
-                Ok(cmd) => {
-                    let mut input = Vec::new();
-                    if !apply_worker_cmd(cmd, &mut self.screen, self.shared, &mut input, &mut dirty) {
-                        return Flow::End(None);
-                    }
-                    if !input.is_empty() {
-                        events.push(Event::Input(input));
+                        WorkerCmd::SetTheme(theme) => {
+                            self.screen.core.set_theme(theme);
+                            let _ = self.screen.core.take_pty_writes();
+                            dirty.mark_immediate();
+                        }
+                        WorkerCmd::Interact => {
+                            flush_input(&mut input_buf, &mut events);
+                            self.screen.note_user_input(now);
+                            events.push(Event::Interacted);
+                        }
+                        WorkerCmd::Break if self.console => if let Some(d) = &mut self.deferred {
+                            d.push(WorkerCmd::WriteRaw(CTRL_BREAK.to_vec()));
+                        } else {
+                            self.screen.note_user_input(now);
+                            input_buf.extend_from_slice(CTRL_BREAK);
+                        },
+                        WorkerCmd::Mouse(_) if self.deferred.is_some() => {}
+                        cmd @ (WorkerCmd::WriteRaw(_) | WorkerCmd::Key(_) | WorkerCmd::Paste(_)) if self.deferred.is_some() => {
+                            if let Some(d) = &mut self.deferred { d.push(cmd); }
+                        }
+                        WorkerCmd::Show(reply) => show.push(reply),
+                        other => {
+                            if !apply_worker_cmd(other, &mut self.screen, self.shared, &mut input_buf, &mut dirty) {
+                                return Flow::End(None);
+                            }
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => break,
             }
         }
+        if self.paced_move.is_some() && self.next_move_at.is_none_or(|due| now >= due) {
+            self.flush_paced_move(now, &mut input_buf);
+        }
+        flush_input(&mut input_buf, &mut events);
         events.extend(self.sizing.due(now).map(Event::SizeChanged));
         for event in events {
             let effects = self.conn.step(event);
@@ -498,6 +617,19 @@ impl<'a> Worker<'a> {
                 // Desktop says "Terminal disconnected".
                 Err(WsError::Closed) => Event::SocketClosed,
             };
+            if matches!(event, Event::ReplayComplete)
+                && matches!(self.conn, Connection::Replaying { .. })
+                && let Some(deferred) = self.deferred.take()
+            {
+                let mut encoded = Vec::new();
+                for cmd in deferred.items {
+                    let _ = apply_worker_cmd(cmd, &mut self.screen, self.shared, &mut encoded, &mut dirty);
+                }
+                if !encoded.is_empty() {
+                    let effects = self.conn.step(Event::Input(encoded));
+                    if let Some(flow) = self.carry_out(effects, ws) { return flow; }
+                }
+            }
             let ended = matches!(event, Event::Exited { .. } | Event::SocketClosed);
             let effects = self.conn.step(event);
             dirty.mark_immediate();
@@ -505,8 +637,11 @@ impl<'a> Worker<'a> {
                 return flow;
             }
             if let (true, Connection::Exited { code }) = (ended, &self.conn) {
+                self.deferred = None;
                 let code = *code;
                 self.screen.last(self.shared, self.waker);
+                #[cfg(target_arch = "wasm32")]
+                if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
                 return Flow::End(Some(SessionStatus::Exited { code }));
             }
         }
@@ -515,7 +650,10 @@ impl<'a> Worker<'a> {
             self.unflushed = match ws.flush() {
                 Ok(()) => false,
                 Err(WsError::WouldBlock) => true,
-                Err(_) => return Flow::End(Some(failed(Failure::Disconnected))),
+                Err(_) => {
+                    self.deferred = None;
+                    return Flow::End(Some(failed(Failure::Disconnected)));
+                }
             };
         }
 
@@ -531,12 +669,18 @@ impl<'a> Worker<'a> {
             Some(std::time::Duration::ZERO)
         } else {
             self.screen.tick_idle(self.shared);
-            [self.screen.deadline(), self.sizing.deadline()]
-                .into_iter()
-                .flatten()
-                .min()
-                .map(|at| at.saturating_duration_since(Instant::now()))
+            [
+                self.screen.deadline(),
+                self.sizing.deadline(),
+                self.paced_move.as_ref().and(self.next_move_at),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|at| at.saturating_duration_since(Instant::now()))
         };
+        #[cfg(target_arch = "wasm32")]
+        if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
         Flow::Wait(timeout)
     }
 
@@ -550,6 +694,7 @@ impl<'a> Worker<'a> {
                     if reset {
                         core.feed(b"\x1bc");
                         core.feed(DEFAULT_CURSOR);
+                        core.reset_mouse();
                     }
                     if let Some(checkpoint) = checkpoint {
                         core.feed(&checkpoint);
@@ -561,11 +706,13 @@ impl<'a> Worker<'a> {
                     // Queued in the socket; it goes out once there's room.
                     Err(WsError::WouldBlock) => self.unflushed = true,
                     Err(_) => {
+                        self.deferred = None;
                         self.screen.last(self.shared, self.waker);
                         return Some(Flow::End(Some(failed(Failure::Disconnected))));
                     }
                 },
                 Effect::Fail(failure) => {
+                    self.deferred = None;
                     self.screen.last(self.shared, self.waker);
                     return Some(Flow::End(Some(failed(failure))));
                 }

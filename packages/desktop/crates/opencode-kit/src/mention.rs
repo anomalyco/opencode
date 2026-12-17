@@ -2,6 +2,7 @@
 //! the server keeps with each a `mention {start, end, text}` in UTF-16 units, as byte ranges.
 //! Session mentions are `@session:<id>` in the text itself ([`session_tokens`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -400,6 +401,35 @@ impl SessionRef {
     pub fn label<'a>(&'a self, id: &'a str) -> &'a str {
         if self.title.trim().is_empty() { short_session_id(id) } else { self.title.trim() }
     }
+
+    /// Shortened inline display label capped at [`SESSION_CHIP_MAX_TITLE`] characters.
+    pub fn short_label<'a>(&'a self, id: &'a str) -> Cow<'a, str> {
+        short_session_label(self.label(id))
+    }
+}
+
+/// Maximum Unicode scalar values shown inline for a session mention chip (matching mobile).
+pub const SESSION_CHIP_MAX_TITLE: usize = 40;
+
+/// Shortens a session title for inline chip display, returning a borrowed slice when it already fits.
+pub fn short_session_label(title: &str) -> Cow<'_, str> {
+    let trimmed = title.trim();
+    if trimmed.contains('\n') {
+        let flat: String = trimmed.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        return Cow::Owned(short_session_label(&flat).into_owned());
+    }
+    let mut chars = trimmed.char_indices();
+    let Some((cut, _)) = chars.nth(SESSION_CHIP_MAX_TITLE - 1) else {
+        return Cow::Borrowed(trimmed);
+    };
+    if chars.next().is_none() {
+        return Cow::Borrowed(trimmed);
+    }
+    let prefix = trimmed[..cut].trim_end();
+    let mut out = String::with_capacity(prefix.len() + '…'.len_utf8());
+    out.push_str(prefix);
+    out.push('…');
+    Cow::Owned(out)
 }
 
 /// How many letters follow `ses_` in a full session id: 26 from a server, fewer in fixtures.
@@ -568,7 +598,10 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
         out.push_str(&body[at..r.start]);
         let start = out.len();
         match &session {
-            Some((id, t)) => out.push_str(t.as_deref().unwrap_or_else(|| short_session_id(id))),
+            Some((id, t)) => match t.as_deref() {
+                Some(title) => out.push_str(&short_session_label(title)),
+                None => out.push_str(short_session_id(id)),
+            },
             None => {
                 let raw = &body[r.clone()];
                 out.push_str(raw.strip_prefix('@').filter(|s| !s.is_empty()).unwrap_or(raw));
@@ -588,3 +621,107 @@ pub fn mention_bubble(body: &str, mentions: &[UserMention], title: impl Fn(&str)
     (text, marks.into_iter().map(|m| (m.range, m.kind)).collect())
 }
 
+/// Borrowed UTF-16 mention span used by the zero-DOM wire message decoder.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WireSpanRef<'a> {
+    pub(crate) start: Option<u64>,
+    pub(crate) end: Option<u64>,
+    pub(crate) text: Option<&'a str>,
+}
+
+/// Borrowed `files[]` mention view used by [`parse_from_wire`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WireFileMentionRef<'a> {
+    pub(crate) mime: Option<&'a str>,
+    pub(crate) uri: Option<&'a str>,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) span: WireSpanRef<'a>,
+}
+
+/// Borrowed `metadata.attachments[]` view used by [`parse_from_wire`] and
+/// [`path_attachments_from_wire`].
+#[derive(Clone, Copy)]
+pub(crate) struct WireMetaAttachmentRef<'a> {
+    pub(crate) name: Option<&'a str>,
+    pub(crate) mime: Option<&'a str>,
+    pub(crate) path: Option<&'a str>,
+    pub(crate) mentions: &'a [WireSpanRef<'a>],
+}
+
+/// Zero-DOM counterpart to [`path_attachments`] over streamed `metadata.attachments[]` entries.
+pub(crate) fn path_attachments_from_wire(items: &[WireMetaAttachmentRef<'_>]) -> Vec<PathAttachment> {
+    items
+        .iter()
+        .filter_map(|a| {
+            let path = a.path?.to_owned();
+            if path.is_empty() {
+                return None;
+            }
+            let mentions = a
+                .mentions
+                .iter()
+                .filter_map(|m| {
+                    Some(crate::prompt::Mention {
+                        start: m.start? as usize,
+                        end: m.end? as usize,
+                        text: m.text?.to_owned(),
+                    })
+                })
+                .collect();
+            Some(PathAttachment {
+                name: a.name.unwrap_or("").to_owned(),
+                mime: a.mime.unwrap_or("text/plain").to_owned(),
+                path,
+                mentions,
+            })
+        })
+        .collect()
+}
+
+/// Zero-DOM counterpart to [`parse`], resolving UTF-16 mention spans from streamed `agents`,
+/// `skills`, `files`, and `metadata.attachments` in the exact same order.
+pub(crate) fn parse_from_wire<'a>(
+    text: &str,
+    agents: impl IntoIterator<Item = WireSpanRef<'a>>,
+    skills: impl IntoIterator<Item = WireSpanRef<'a>>,
+    files: impl IntoIterator<Item = WireFileMentionRef<'a>>,
+    meta_attachments: &[WireMetaAttachmentRef<'a>],
+) -> Vec<UserMention> {
+    let mut out = Vec::new();
+    let mut push_span = |span: WireSpanRef<'_>, kind: MentionKind| {
+        let (Some(start), Some(end)) = (span.start, span.end) else { return };
+        let (Some(a), Some(b)) = (byte_at(text, start as usize), byte_at(text, end as usize)) else {
+            return;
+        };
+        if a >= b {
+            return;
+        }
+        let Some(slice) = text.get(a..b) else { return };
+        if span.text.is_some_and(|t| t != slice) {
+            return;
+        }
+        let kind = match kind {
+            MentionKind::File if slice.ends_with('/') || slice.ends_with('\\') => MentionKind::Directory,
+            MentionKind::File if has_image_ext(slice) => MentionKind::Image,
+            k => k,
+        };
+        out.push(UserMention { range: a..b, kind });
+    };
+    for at in agents {
+        push_span(at, MentionKind::Agent);
+    }
+    for at in skills {
+        push_span(at, MentionKind::Skill);
+    }
+    for item in files {
+        let kind = file_mention_kind(item.mime, item.uri, &[item.name, item.span.text]);
+        push_span(item.span, kind);
+    }
+    for item in meta_attachments {
+        for &at in item.mentions {
+            let kind = file_mention_kind(item.mime, None, &[item.name, item.path, at.text]);
+            push_span(at, kind);
+        }
+    }
+    out
+}

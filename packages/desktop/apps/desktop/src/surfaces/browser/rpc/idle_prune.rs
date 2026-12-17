@@ -269,7 +269,7 @@ impl<'a> SweepContext<'a> {
         if st.start_waiters.iter().any(|w| w.matches(srv, sid)) {
             return false;
         }
-        if has_active_engine_browser_tab(app, sid) {
+        if has_active_engine_browser_tab(app, srv, sid) {
             return false;
         }
         if has_attachment_pin(app, att) {
@@ -407,7 +407,7 @@ fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: 
             IdleEffect::Keep { due } => {
                 if let Some(d) = due {
                     push_kept(res, d);
-                } else if !ctx.self_visible.contains(key) && !has_active_engine_browser_tab(app, &key.1) {
+                } else if !ctx.self_visible.contains(key) && !has_active_engine_browser_tab(app, &key.0, &key.1) {
                     let holds_live_attach = matches!(
                         att.attach.state,
                         AttachState::Connecting { .. } | AttachState::Attached { .. }

@@ -69,27 +69,63 @@ pub fn is_divider(piece: Piece) -> bool {
     piece != Piece::Error
 }
 
+#[inline(never)]
+fn end_divider_el(p: &Pal, c: &Compaction, run: Run) -> El {
+    let label = [outcome(c).to_owned(), usage(c).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+    divider_inner(p, &label, run).key("ended").transition(Transition::none())
+}
+
 /// Piece `piece` of compaction `c`, a divider at `run`.
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, piece: Piece, run: Run) -> El {
     match piece {
         Piece::Quiet => quiet_view(s, p, c, run),
-        Piece::Start => divider(s, p, opencode_i18n::t!("ui.messagePart.compaction.started"), run),
-        Piece::End => {
-            let label = [outcome(c).to_owned(), usage(c).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-            divider(s, p, &label, run).key("ended").transition(Transition::none())
-        }
+        Piece::Start => divider_inner(p, opencode_i18n::t!("ui.messagePart.compaction.started"), run),
+        Piece::End => end_divider_el(p, c, run),
         Piece::Error => error_card(p, error(c).unwrap_or_default()),
     }
 }
 
-fn settled_software<S: TimelineHost>(s: &S) -> bool {
-    s.is_settled_software()
+type MermaidStamp = (Option<u64>, u64);
+type AsyncStamp = Option<(Option<u64>, Option<MermaidStamp>)>;
+
+#[inline(never)]
+fn hash_memo_stamp(
+    c: &Compaction,
+    piece: Piece,
+    run: Run,
+    flags: [bool; 5],
+    async_ver: AsyncStamp,
+    knobs: &rune_knobs::Knobs,
+    width_bits: u32,
+) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let tokens = c.tokens.as_ref().map(|t| (t.input, t.output, t.reasoning, t.cache_read, t.cache_write));
+    let mut h = DefaultHasher::new();
+    (
+        &c.id,
+        std::mem::discriminant(&c.status),
+        c.manual,
+        &c.summary,
+        c.native,
+        &c.error,
+        c.created,
+        tokens,
+        piece,
+        run,
+        (flags, async_ver),
+        [
+            crate::style::sticky_top().to_bits(),
+            crate::disclosure::fold(knobs).duration.to_bits(),
+            knobs.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
+            width_bits,
+        ],
+    )
+        .hash(&mut h);
+    h.finish()
 }
 
 /// Allocation-free memo stamp for a settled (`status != Running`) compaction row.
 pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, run: Run) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let k = s.knobs();
     let state = (piece == Piece::Quiet)
         .then(|| s.expanded().get_parts("cmp-", &c.id, "-quiet"))
         .flatten();
@@ -108,34 +144,13 @@ pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, r
     } else {
         (None, 0)
     };
-    let tokens = c.tokens.as_ref().map(|t| (t.input, t.output, t.reasoning, t.cache_read, t.cache_write));
-    let mut h = DefaultHasher::new();
-    (
-        &c.id,
-        std::mem::discriminant(&c.status),
-        c.manual,
-        &c.summary,
-        c.native,
-        &c.error,
-        c.created,
-        tokens,
-        piece,
-        run,
-        ([open, shutting, s.reduced_motion(), settled_software(s), s.software_decorative_reduced()], async_ver),
-        [
-            crate::style::sticky_top().to_bits(),
-            crate::disclosure::fold(k).duration.to_bits(),
-            k.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
-            width_bits,
-        ],
-    )
-        .hash(&mut h);
-    h.finish()
+    let flags = [open, shutting, s.reduced_motion(), s.is_settled_software(), s.software_decorative_reduced()];
+    hash_memo_stamp(c, piece, run, flags, async_ver, s.knobs(), width_bits)
 }
 
 /// A compaction the server admitted but hasn't started.
-pub fn queued<S: TimelineHost>(s: &S, p: &Pal, run: Run) -> El {
-    divider(s, p, opencode_i18n::t!("ui.messagePart.compaction.queued"), run)
+pub fn queued<S: TimelineHost>(_s: &S, p: &Pal, run: Run) -> El {
+    divider_inner(p, opencode_i18n::t!("ui.messagePart.compaction.queued"), run)
 }
 
 /// Line to line, in points, for dividers stacked back to back.
@@ -182,39 +197,51 @@ pub enum Over {
     Waiting,
 }
 
-/// Stack half-gap when `beside` is another divider ([`DIVIDER_GAP_PT`] line to line); non-divider
-/// block spacing (`L` 32 pt / `S` 16 pt) is owned by `timeline::rhythm` (`timeline-next/spacing.ts`,
-/// `separator.tsx`, `compaction.tsx`).
-pub fn side<S: TimelineHost>(_s: &S, beside: Beside) -> f32 {
+#[inline(never)]
+fn side_pt(beside: Beside) -> f32 {
     match beside {
         Beside::Other | Beside::Spaced => 0.0,
         Beside::Divider => (DIVIDER_GAP_PT - WORDS) / 2.0,
     }
 }
 
-/// The room over and under a divider's words at `run`, in its own row: 8 pt when it starts the
-/// session (`timeline_top` supplies the other 8 pt), `L - LANE_TEXT_BOTTOM` below an active turn
-/// tail, else none where the row above holds it ([`Over`]).
-pub fn space<S: TimelineHost>(s: &S, run: Run) -> (f32, f32) {
+#[inline(never)]
+fn space_pt(run: Run) -> (f32, f32) {
     let over = match run.over {
         Over::Own => 8.0,
         Over::Tail => (crate::timeline::rhythm::L - crate::working::LANE_TEXT_BOTTOM).max(0.0).round(),
         Over::Above | Over::Waiting => 0.0,
     };
-    (over, side(s, run.below))
+    (over, side_pt(run.below))
 }
 
-/// Flat muted hairlines flank the label (OpenCode b181df309d, `timeline-separator.tsx`).
-pub fn divider<S: TimelineHost>(s: &S, p: &Pal, label: &str, run: Run) -> El {
-    divider_of(s, p, text(label.to_owned()).key("label").font(UI).color(p.faint).truncate_fade(), run)
+#[inline(never)]
+fn divider_inner(p: &Pal, label: &str, run: Run) -> El {
+    divider_of_inner(p, text(label.to_owned()).key("label").font(UI).color(p.faint).truncate_fade(), run)
 }
 
-/// The divider around any `words`, such as a label with its value (a moved session's folder).
-pub fn divider_of<S: TimelineHost>(s: &S, p: &Pal, words: El, run: Run) -> El {
+#[inline(never)]
+fn divider_of_inner(p: &Pal, words: El, run: Run) -> El {
     // The lines keep some length when long words (a moved session's folder) fill the row.
     let line = |key: &'static str| el().key(key).h(1.0).grow(1.0).min_w(24.0).fill(p.border_muted);
-    col().w_full().child(divider_bar(line("start"), words, line("end"), space(s, run)).key("separator"))
+    col().w_full().child(divider_bar(line("start"), words, line("end"), space_pt(run)).key("separator"))
 }
+
+/// Stack half-gap when `beside` is another divider ([`DIVIDER_GAP_PT`] line to line); non-divider
+/// block spacing (`L` 32 pt / `S` 16 pt) is owned by `timeline::rhythm` (`timeline-next/spacing.ts`,
+/// `separator.tsx`, `compaction.tsx`).
+pub fn side<S: TimelineHost>(_s: &S, beside: Beside) -> f32 { side_pt(beside) }
+
+/// The room over and under a divider's words at `run`, in its own row: 8 pt when it starts the
+/// session (`timeline_top` supplies the other 8 pt), `L - LANE_TEXT_BOTTOM` below an active turn
+/// tail, else none where the row above holds it ([`Over`]).
+pub fn space<S: TimelineHost>(_s: &S, run: Run) -> (f32, f32) { space_pt(run) }
+
+/// Flat muted hairlines flank the label (OpenCode b181df309d, `timeline-separator.tsx`).
+pub fn divider<S: TimelineHost>(_s: &S, p: &Pal, label: &str, run: Run) -> El { divider_inner(p, label, run) }
+
+/// The divider around any `words`, such as a label with its value (a moved session's folder).
+pub fn divider_of<S: TimelineHost>(_s: &S, p: &Pal, words: El, run: Run) -> El { divider_of_inner(p, words, run) }
 
 /// A divider's row: `words` between its two lines, with `(over, under)` room around them.
 fn divider_bar(start: El, words: El, end: El, (over, under): (f32, f32)) -> El {
@@ -289,32 +316,40 @@ fn error_card(p: &Pal, message: &str) -> El {
 // ---------------------------------------------------------------------------------------------
 // The quiet divider
 
-fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
-    let running = c.status == CompactionStatus::Running;
-    // Only the active divider needs a phase. Read the untracked poll clock and wall clock so
-    // an active compaction divider never subscribes `timeline-fade` to the 165 Hz frame clock.
-    let start = if running { s.working_state().poll_clock() - s.now_ms_untracked().saturating_sub(c.created).max(0) as f64 / 1000.0 } else { 0.0 };
-    let body = summary(c);
-    let expandable = !running && !body.is_empty();
-    let key = Piece::Quiet.key(&c.id);
-    let open = expandable && s.expanded().contains(&key);
-    // Shutting, the summary stays mounted under the row's clip until the fold lands.
-    let shutting = expandable && !open && crate::disclosure::is_shutting(s, &key);
-    // Keep active compaction indicator animated under reduced motion (`session-compaction.css:192-200`, `opencode#67976`).
-    let lit = running;
-    let words = quiet_label(s, p, running, open, start);
-    let (over, under) = space(s, run);
-    let mut divider = divider_bar(quiet_line(s, p, lit, start, false), words, quiet_line(s, p, lit, start, true), (over, under))
+struct QuietDividerSpec {
+    running: bool,
+    expandable: bool,
+    open: bool,
+    start: f64,
+    poll_clock: f64,
+    motion_flags: [bool; 3],
+    run: Run,
+}
+
+#[inline(never)]
+fn quiet_divider_face(p: &Pal, spec: QuietDividerSpec) -> El {
+    let sw_quiet = spec.motion_flags[2];
+    let words = quiet_label(p, spec.running, spec.open, spec.start, spec.motion_flags);
+    let left = quiet_line(p, spec.running, spec.start, spec.poll_clock, sw_quiet, false);
+    let right = quiet_line(p, spec.running, spec.start, spec.poll_clock, sw_quiet, true);
+    let divider = divider_bar(left, words, right, space_pt(spec.run))
         // A server status is not an entrance. Only ongoing work inside this divider cycles.
         .key("divider")
-        .label(if running { opencode_i18n::t!("ui.messagePart.compaction.running") } else { opencode_i18n::t!("ui.messagePart.compaction.done") })
+        .label(if spec.running { opencode_i18n::t!("ui.messagePart.compaction.running") } else { opencode_i18n::t!("ui.messagePart.compaction.done") })
         .transition(Transition::none());
-    if expandable {
-        let id = c.id.clone();
-        divider = divider.role("button").expanded(open).radius(4.0).focus_default(p).hover_group_focus().cursor(Cursor::Pointer).on_press(move |s: &mut S, tx: &mut Tx| press(s, tx, &id));
+    if spec.expandable {
+        divider.role("button").expanded(spec.open).radius(4.0).focus_default(p).hover_group_focus().cursor(Cursor::Pointer)
+    } else {
+        divider
     }
+}
+
+#[inline(never)]
+fn quiet_layout_frame(p: &Pal, c: &Compaction, run: Run, divider: El, flags: [bool; 3], summary_md: Option<El>) -> El {
+    let [expandable, open, shutting] = flags;
+    let (over, under) = space_pt(run);
     let summary_gap = if open || shutting {
-        (crate::timeline::rhythm::M - under - crate::timeline::rhythm::prose_top_inset(body)).max(0.0).round()
+        (crate::timeline::rhythm::M - under - crate::timeline::rhythm::prose_top_inset(summary(c))).max(0.0).round()
     } else {
         0.0
     };
@@ -343,30 +378,50 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         (bar_anchor, bar) = crate::recall::track_sticky_header(&format!("{}/bar", Piece::Quiet.key(&c.id)), sticky, bar);
     }
     let mut out = col().w_full().children(bar_anchor).child(bar);
-    if open || shutting {
-        let summary = col()
-            .key("summary")
-            .w_full()
+    if let Some(md) = summary_md {
+        let summary_el = col().key("summary").w_full()
             // Match official QuietCompaction (`compaction.tsx:176`, `gap-[var(--timeline-gap-m)]`).
             .pt(summary_gap)
             .pb(if run.below == Beside::Divider { 8.0 } else { 0.0 })
             .transition(Transition::none())
-            .child({
-                let (width, bool_code_ov) = crate::timeline::group_hash::markdown_width(s, body);
-                let wrap = crate::style::CodeWrap::default()
-                    .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
-                crate::style::markdown_styled_wrap::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-                    p, body, 0.0, false, crate::style::markdown_style(p, p.muted, width),
-                    Vec::new(), Vec::new(), None, &[], None, None, wrap,
-                )
-            })
+            .child(md)
             .children(usage(c).map(|u| text(u).key("usage").font(UI).color(p.faint).mt(8.0)));
         // Shutting, the summary stays laid out below a row that is only the divider, and the
         // row's clip folds it away; the box keeps its path, so a press never remounts it.
         let held = col().key("summary-box").w_full().transition(Transition::none());
-        out = out.child(if open { held } else { held.h(0.0) }.child(summary));
+        out = out.child(if open { held } else { held.h(0.0) }.child(summary_el));
     }
     out
+}
+
+fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
+    let running = c.status == CompactionStatus::Running;
+    // Only the active divider needs a phase. Read the untracked poll clock and wall clock so
+    // an active compaction divider never subscribes `timeline-fade` to the 165 Hz frame clock.
+    let poll_clock = if running { s.working_state().poll_clock() } else { 0.0 };
+    let start = if running { poll_clock - s.now_ms_untracked().saturating_sub(c.created).max(0) as f64 / 1000.0 } else { 0.0 };
+    let body = summary(c);
+    let expandable = !running && !body.is_empty();
+    let key = Piece::Quiet.key(&c.id);
+    let open = expandable && s.expanded().contains(&key);
+    // Shutting, the summary stays mounted under the row's clip until the fold lands.
+    let shutting = expandable && !open && crate::disclosure::is_shutting(s, &key);
+    let motion_flags = [s.reduced_motion(), s.is_settled_software(), s.software_decorative_reduced()];
+    let mut divider = quiet_divider_face(p, QuietDividerSpec { running, expandable, open, start, poll_clock, motion_flags, run });
+    if expandable {
+        let id = c.id.clone();
+        divider = divider.on_press(move |s: &mut S, tx: &mut Tx| press(s, tx, &id));
+    }
+    let summary_md = (open || shutting).then(|| {
+        let (width, bool_code_ov) = crate::timeline::group_hash::markdown_width(s, body);
+        let wrap = crate::style::CodeWrap::default()
+            .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
+        crate::style::markdown_styled_wrap::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
+            p, body, 0.0, false, crate::style::markdown_style(p, p.muted, width),
+            Vec::new(), Vec::new(), None, &[], None, None, wrap,
+        )
+    });
+    quiet_layout_frame(p, c, run, divider, [expandable, open, shutting], summary_md)
 }
 
 /// Opens or shuts quiet compaction `id`'s summary immediately without layout or growth motion.
@@ -381,8 +436,8 @@ pub fn press<S: TimelineHost>(s: &mut S, tx: &mut Tx, id: &str) {
 
 /// A divider's hairline that brightens when the compaction ends, with a light that gathers
 /// toward the label while it runs. `end`: the line after the label, which mirrors the first.
-fn quiet_line<S: TimelineHost>(s: &S, p: &Pal, lit: bool, start: f64, end: bool) -> El {
-    let sw_quiet = s.software_decorative_reduced();
+#[inline(never)]
+fn quiet_line(p: &Pal, lit: bool, start: f64, poll_clock: f64, sw_quiet: bool, end: bool) -> El {
     let op_motion: rune::Anim = if sw_quiet { crate::style::INSTANT } else { Curve::tween(0.36, Easing::EASE_OUT).into() };
     let base = el()
         .key("base")
@@ -394,7 +449,7 @@ fn quiet_line<S: TimelineHost>(s: &S, p: &Pal, lit: bool, start: f64, end: bool)
     let base = hairline(p, base, end);
     let mut line = el().key(if end { "end" } else { "start" }).h(1.0).grow(1.0).min_w(0.0).clip_soft(0.0).child(base);
     if lit && !sw_quiet {
-        line = line.child(light(s, p, start, end));
+        line = line.child(light(p, start, poll_clock, end));
     }
     line
 }
@@ -409,12 +464,13 @@ const PEAK: f32 = 0.65;
 /// The light: [`BEAM`] of the line wide, it slides in from the outer end and off past the label
 /// in the first 70% of each cycle, fading up as it comes and out as it reaches the label. It fades
 /// out over 360 ms when the compaction ends.
-fn light<S: TimelineHost>(s: &S, p: &Pal, start: f64, end: bool) -> El {
+#[inline(never)]
+fn light(p: &Pal, start: f64, poll_clock: f64, end: bool) -> El {
     let peak = Color { a: p.muted.a * 0.55, ..p.muted };
     let clear = Color { a: 0.0, ..p.muted };
     let (from, to) = if end { (-SLIDE.0, -SLIDE.1) } else { SLIDE };
     let slide = LoopSpec {
-        delay: loop_delay(s.working_state().poll_clock(), start),
+        delay: loop_delay(poll_clock, start),
         ..LoopSpec::slide(f64::from(CYCLE), [from, 0.0], [to, 0.0]).easing(travel()).fps(COMPACTION_FPS)
     };
     let beam = el()
@@ -430,7 +486,8 @@ fn light<S: TimelineHost>(s: &S, p: &Pal, start: f64, end: bool) -> El {
 /// "Compact" with its ending: "ing" rolls up and out, then "ed" rolls up into its place, in a box
 /// as wide as the wider so nothing beside it moves. While it runs, a brighter copy warms the
 /// label each time the lights land on it.
-fn quiet_label<S: TimelineHost>(s: &S, p: &Pal, running: bool, open: bool, start: f64) -> El {
+#[inline(never)]
+fn quiet_label(p: &Pal, running: bool, open: bool, start: f64, [calm, software, sw_quiet]: [bool; 3]) -> El {
     // The words' shared start stays while the rest rolls: "Compact" with "ing" and "ed". They part
     // between whole characters as read (`splitEnding`, opencode#65644), so a vowel sign stays with
     // its consonant (Bengali); a space where they part goes with the endings, so it is drawn
@@ -441,9 +498,6 @@ fn quiet_label<S: TimelineHost>(s: &S, p: &Pal, running: bool, open: bool, start
     let (stem, ing, ed) = (&running_w[..shared], &running_w[shared..], &done_w[shared..]);
     let width = |w: &str| rune::text::measure(w, &[], UI, None).0;
     let ending_w = width(ing).max(width(ed)).ceil();
-    let calm = s.reduced_motion();
-    let software = settled_software(s);
-    let sw_quiet = s.software_decorative_reduced();
     let quiet = calm || sw_quiet;
     let shift = if quiet { 0.0 } else { 3.0 };
     let blur = if quiet || software { 0.0 } else { 2.0 };

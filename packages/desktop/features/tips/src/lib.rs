@@ -15,6 +15,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 use rune::Tx;
+use serde::Deserialize;
 
 pub use queue::Tip;
 use queue::{Effect, Event, History, Poll};
@@ -76,6 +77,26 @@ pub struct Tips {
     last_route: Cell<Option<TipRoute>>,
 }
 
+impl Tips {
+    /// Approximate heap bytes retained by the cached onboarding-tip history.
+    pub fn estimated_bytes(&self) -> usize {
+        let Ok(hist) = self.history.try_borrow() else {
+            return 0;
+        };
+        let Some((_, h)) = hist.as_ref() else {
+            return 0;
+        };
+        let mut total = h
+            .current
+            .capacity()
+            .saturating_add(h.dismissed.capacity().saturating_mul(size_of::<String>()));
+        for d in &h.dismissed {
+            total = total.saturating_add(d.capacity());
+        }
+        total
+    }
+}
+
 thread_local! {
     // All windows share storage. A write invalidates their cached history, without reading
     // or deserializing tips.queue on every frame of every window.
@@ -90,7 +111,7 @@ fn load(host: &dyn TipsHost) -> History {
     {
         return history.clone();
     }
-    let history: History = host.read_json(GLOBAL, KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let history = host.read_json(GLOBAL, KEY).and_then(|v| History::deserialize(&v).ok()).unwrap_or_default();
     *host.tips().history.borrow_mut() = Some((version, history.clone()));
     history
 }

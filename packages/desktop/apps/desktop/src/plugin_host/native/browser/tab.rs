@@ -210,12 +210,12 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
             // The engine and the address check know no workspace roots (files open as previews),
             // so translate refusal codes to match what this session's folder actually allows.
             tab_of(app, id).and_then(|t| t.refusal.clone()).map(|code| {
-                let sid = app.browser_tab_session(id);
-                let offers = app.browser_offers_workspace(sid);
+                let (owner_srv, sid) = app.browser_tab_owner(id).unzip();
+                let offers = app.browser_offers_workspace_for(owner_srv, sid, None);
                 if code == "browser.address.web" && offers {
                     "browser.address.workspace".to_owned()
                 } else if code == "browser.address.workspace" && !offers {
-                    app.broad_workspace_refusal(sid)
+                    app.broad_workspace_refusal_for(owner_srv, sid, None)
                         .map_or("browser.address.web", browser_pane::policy::Refusal::code)
                         .to_owned()
                 } else {
@@ -248,11 +248,17 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         later(ctx, id, "BrowserTab:Navigate", move |s, id, _| {
             cap.mark_tab_driven(s, id);
             let agent = cap.driver(s).is_some();
-            let sid = s.browser_tab_session(id).map(str::to_owned);
+            let owner = s.browser_tab_owner(id).map(|(k, sid)| (k.clone(), sid.to_owned()));
             let resolved = browser_pane::resolve_address(&url);
             if !cap.is_builtin_browser
                 && !matches!(
-                    s.resolve_preview_target(sid.as_deref(), &resolved, true),
+                    s.resolve_preview_target_for(
+                        owner.as_ref().map(|(k, _)| k),
+                        owner.as_ref().map(|(_, sid)| sid.as_str()),
+                        None,
+                        &resolved,
+                        true,
+                    ),
                     crate::browser::preview::PreviewTarget::NotPreview
                 )
             {
@@ -328,9 +334,15 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         let scope = scope::TabScope::capture(ctx);
         later(ctx, id, "BrowserTab:Show", move |s, id, tx| {
             let Some(sid) = scope.target_session(s, o.session_id.as_deref()) else { return };
+            let (srv, owner) = s
+                .browser_tab_owner(id)
+                .map(|(k, sid)| (k.clone(), sid.to_owned()))
+                .unwrap_or_else(|| (crate::servers::runtime::active(s).clone(), sid));
             s.show_pane_tab(tx, |s| {
-                s.register_existing_browser_tab_for_session(&sid, id, o.background != Some(true));
-                s.workspace_panes.browser.host.focus_tab(id);
+                s.register_existing_browser_tab_for_owner(&srv, &owner, id, o.background != Some(true));
+                if srv == *crate::servers::runtime::active(s) {
+                    s.workspace_panes.browser.host.focus_tab(id);
+                }
             });
         })?;
         Ok(Val::UNDEFINED)
@@ -338,11 +350,11 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
     method(ctx, obj, "Close", move |ctx, _| {
         later(ctx, id, "BrowserTab:Close", |s, id, tx| {
             match s
-                .browser_tab_session(id)
-                .map(str::to_owned)
-                .or_else(|| s.active_session_id().map(str::to_owned))
+                .browser_tab_owner(id)
+                .map(|(k, sid)| (k.clone(), sid.to_owned()))
+                .or_else(|| s.active_session_id().map(|sid| (crate::servers::runtime::active(s).clone(), sid.to_owned())))
             {
-                Some(sid) => s.close_browser_tab_for_session(&sid, id, tx),
+                Some((srv, sid)) => s.close_browser_tab_for_session_on(&srv, &sid, id, tx),
                 None => s.forget_browser_tab(id),
             }
         })?;

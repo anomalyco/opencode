@@ -201,6 +201,19 @@ impl Copied {
         }
     }
 
+    /// Earliest expiry deadline across active copy ticks, if any (`NaN` if an entry has a `NaN`
+    /// deadline so callers evict it immediately instead of waiting past it).
+    pub fn next_due(&self) -> Option<f64> {
+        let mut earliest: Option<f64> = None;
+        for Feedback::Copied { until } in self.ticks.values() {
+            if until.is_nan() {
+                return Some(f64::NAN);
+            }
+            earliest = Some(earliest.map_or(*until, |cur| cur.min(*until)));
+        }
+        earliest
+    }
+
     /// Whether copy button `key` currently shows its tick.
     #[inline]
     pub fn contains(&self, key: &str) -> bool {
@@ -310,6 +323,19 @@ pub fn current<S: TimelineHost>(s: &S) -> Vec<String> {
     keys.to_vec()
 }
 
+/// Shared O(1) snapshot of the copy buttons showing their ticks now (`poll` evicts expired entries
+/// before view), avoiding per-token `Vec<String>` clones across streaming Markdown rebuilds.
+#[inline]
+pub fn shared<S: TimelineHost>(s: &S) -> Rc<[String]> {
+    Rc::clone(&s.copied_state().keys)
+}
+
+/// Shared O(1) empty copy-tick key slice for Markdown call sites without code blocks.
+#[inline]
+pub fn empty() -> Rc<[String]> {
+    empty_keys()
+}
+
 /// The button's glyph, `size` pt in `color`: the copy icon, or the tick growing in.
 pub fn glyph<S: TimelineHost>(s: &S, key: &str, size: f32, color: rune::Color) -> El {
     glyph_of(s, key, size, color, &ic::OUTLINE_COPY)
@@ -383,7 +409,11 @@ pub(crate) fn icon_button<S: TimelineHost>(
 
 /// Drops the ticks whose time is up, and wakes for the next.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    if s.copied_state().ticks.is_empty() {
+    let Some(due) = s.copied_state().next_due() else {
+        return false;
+    };
+    if due.is_finite() && now + 1e-9 < due {
+        tx.wake_at(due);
         return false;
     }
     let before = s.copied_state().ticks.len();

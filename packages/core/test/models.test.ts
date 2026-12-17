@@ -22,7 +22,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v7:catalog"
+const cacheKey = "models-dev:v9:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -493,15 +493,21 @@ describe("ModelsDev Service", () => {
         JSON.stringify({
           openai: { id: "openai", name: "OpenAI", env: ["OPENAI_API_KEY"], models: { "gpt-6": sourceModel("gpt-6") } },
           "openai-codex": list("openai-codex", {
-            "gpt-6": sourceModel("gpt-6", { experimental: { modes: { fast: {} } } }),
+            "gpt-6": sourceModel("gpt-6", {
+              modalities: { input: ["text", "audio/wav", "audio/mpeg"], output: ["text"] },
+              experimental: { modes: { fast: {} } },
+            }),
           }),
-          "openai-chatgpt": list("openai-chatgpt", { "gpt-5.5": sourceModel("gpt-5.5") }),
+          "openai-chatgpt": list("openai-chatgpt", { "gpt-6": sourceModel("gpt-6") }),
         }),
       )
       expect(snapshots.map((item) => item.info.id)).toEqual([Provider.ID.openai])
       expect(snapshots[0]?.subscriptions).toEqual({
-        "openai-codex": ["gpt-6", "gpt-6-fast"],
-        "openai-chatgpt": ["gpt-5.5"],
+        "openai-codex": [
+          { id: "gpt-6", modalities: { input: ["text", "audio"], output: ["text"] } },
+          { id: "gpt-6-fast", modalities: { input: ["text", "audio"], output: ["text"] } },
+        ],
+        "openai-chatgpt": [{ id: "gpt-6", modalities: { input: ["text"], output: ["text"] } }],
       })
     }),
   )
@@ -823,6 +829,44 @@ describe("ModelsDev Service", () => {
       // Saved as "oci-priority" before speeds, still "oci-priority" with them.
       expect(yield* ids(false)).toEqual(["oci", "oci-priority"])
       expect(yield* ids(true)).toEqual(["oci", "oci-priority"])
+    }),
+  )
+
+  it.effect("only advertises a declared default when the API offers that variant, including on speeds", () =>
+    Effect.gen(function* () {
+      const model = (id: string, reasoning: Record<string, unknown>) =>
+        sourceModel(id, {
+          capabilities: {
+            tools: { supported: true },
+            reasoning: { supported: true, ...reasoning },
+            service_tier: ["priority"],
+          },
+        })
+      const effort = ["low", "medium", "high"]
+      const models = {
+        precise: model("precise", { effort, default: { type: "effort", value: "high" } }),
+        toggle: {
+          ...model("toggle", { toggle: true, default: { type: "toggle", value: false } }),
+          api: {
+            "chat-completions": {
+              base_url: "https://api.acme.test/v1",
+              sdk: { opencodeai: "@opencode/ai/providers/deepseek" },
+            },
+          },
+        },
+        unavailable: model("unavailable", { effort, default: { type: "effort", value: "max" } }),
+        unknown: model("unknown", { effort }),
+      }
+      const snapshots = yield* ModelsDev.decodeSnapshot(JSON.stringify({ acme: { ...fixture.acme, models } }))
+      const listed = ModelsDev.view(snapshots, true)[0]!.models
+      const defaults: Record<string, string | undefined> = Object.fromEntries(
+        listed.map((m) => [m.id, m.experimental?.defaultVariant]),
+      )
+      expect(defaults.precise).toBe("high")
+      expect(defaults["precise-fast"]).toBe("high")
+      expect(defaults.toggle).toBe("none")
+      expect(defaults.unavailable).toBeUndefined()
+      expect(defaults.unknown).toBeUndefined()
     }),
   )
 
@@ -1927,7 +1971,7 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
   )
-  it.live("caches gzipped compiled snapshot under v7 without writing v6 keys and is smaller than raw JSON", () =>
+  it.live("caches gzipped compiled snapshot under v8 and evicts ID-only subscription catalogs", () =>
     Effect.gen(function* () {
       const repeated = {
         acme: {
@@ -1939,6 +1983,8 @@ describe("ModelsDev Service", () => {
       }
       const raw = JSON.stringify(repeated)
       const cache = makeCache()
+      cache.values.set("models-dev:v7:catalog", {})
+      cache.values.set("models-dev:v7:catalog:meta", {})
       const state = yield* Ref.make({ ...initialState, body: raw })
       yield* provided(
         state,
@@ -1957,8 +2003,8 @@ describe("ModelsDev Service", () => {
       expect(entry.version).toBe("unknown")
       expect(entry.digest).toBe(bodyDigest(raw))
       expect(JSON.stringify(entry).length).toBeLessThan(raw.length / 2)
-      expect(cache.values.has("models-dev:v6:catalog")).toBe(false)
-      expect(cache.values.has("models-dev:v6:catalog:meta")).toBe(false)
+      expect(cache.values.has("models-dev:v7:catalog")).toBe(false)
+      expect(cache.values.has("models-dev:v7:catalog:meta")).toBe(false)
 
       const coldState = yield* Ref.make({ ...initialState, body: "{}" })
       const cold = yield* provided(
@@ -1971,7 +2017,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("evicts v7 entries with a mismatched app version and refetches without ETag", () =>
+  it.live("evicts entries with a mismatched app version and refetches without ETag", () =>
     Effect.gen(function* () {
       const compiled = yield* Effect.promise(() => compileModelsSnapshot(JSON.stringify(fixture)))
       const digest = bodyDigest(JSON.stringify(fixture))

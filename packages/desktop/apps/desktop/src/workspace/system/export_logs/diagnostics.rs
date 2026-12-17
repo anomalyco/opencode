@@ -3,7 +3,8 @@
 //! Captures lightweight, owned, `Send + 'static` JSON snapshots on the UI thread in `< 1 ms`
 //! without touching disk or starting background samplers. Worker-thread finalization adds
 //! disk-backed fallback metadata (`browser.json` installed version, `crash.json` `last-exit.bin`
-//! fallback) and runs every JSON document through [`super::redact::Redactor::redact_json`].
+//! fallback, `updater.json` persisted store state) and runs every JSON document through
+//! [`super::redact::Redactor::redact_json`].
 
 use std::path::Path;
 
@@ -17,15 +18,16 @@ use opencode_servers::health::{Health, ProbeResult};
 use rune::Tracked;
 use serde_json::{Map, Value, json};
 
-use super::archive::{arch, platform, read_small_file_nofollow};
+use super::archive::{arch, platform};
+use super::crash::build_crash_json;
 use super::perf_export::pacing_str;
 use super::perf_v1::build_perf_pair;
 use super::redact::Redactor;
+use super::updater::build_updater_json;
 use crate::App;
-use crate::launch::last_exit::{
-    self, FLAG_HEAP_ALLOC, FLAG_OS_EXCEPTION, FLAG_PANIC, Previous, RECORD_BYTES, Reason,
-};
+use crate::launch::last_exit::{self, Previous};
 use crate::plugin_host::{Life, Tier};
+use crate::updater::DiagnosticSnapshot;
 
 const MAX_PLUGIN_CONSOLE_ERRORS: usize = 200;
 
@@ -39,6 +41,7 @@ pub(super) struct DiagnosticBundle {
     pub(super) servers: Value,
     pub(super) browser: Value,
     pub(super) previous_exit: Option<Previous>,
+    pub(super) updater: DiagnosticSnapshot,
 }
 
 /// Captures all structured diagnostic snapshots synchronously on the UI thread (zero disk I/O).
@@ -53,6 +56,7 @@ pub(super) fn capture(app: &App, iso: &str) -> DiagnosticBundle {
         servers: build_servers_json(app),
         browser: build_browser_json(app),
         previous_exit: last_exit::peek_previous(),
+        updater: crate::updater::diagnostic_snapshot(app),
     }
 }
 
@@ -72,8 +76,9 @@ pub(super) fn finalize(
         );
     }
     let crash = build_crash_json(bundle.previous_exit, iso, data_dir, logs_dir);
+    let updater = build_updater_json(&bundle.updater, iso);
 
-    let mut docs: [(&'static str, Value); 8] = [
+    let mut docs: [(&'static str, Value); 9] = [
         ("perf.json", bundle.perf),
         ("perf/rune-perf-v1.json", bundle.perf_v1),
         ("system.json", bundle.system),
@@ -82,6 +87,7 @@ pub(super) fn finalize(
         ("servers.json", bundle.servers),
         ("browser.json", bundle.browser),
         ("crash.json", crash),
+        ("updater.json", updater),
     ];
     let mut out = Vec::with_capacity(docs.len());
     for (name, val) in &mut docs {
@@ -275,27 +281,18 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert("smoothTimelineV2".into(), st.smooth_timeline().into());
     s.insert("styledMenus".into(), st.styled_menus().into());
     s.insert("timelineTiles".into(), st.timeline_tiles().into());
-    s.insert("tabLayout".into(), st.tab_layout.name().into());
     s.insert("effectiveTabLayout".into(), st.effective_tab_layout().name().into());
-    s.insert("navigation".into(), st.navigation.name().into());
-    s.insert("tabGrouping".into(), st.tab_grouping.name().into());
     s.insert("sharedSidePanel".into(), st.shared_side_panel.into());
-    s.insert("sidebarOrganize".into(), st.sidebar_organize.name().into());
     s.insert("mobileDiffWrap".into(), st.mobile_diff_wrap.into());
     s.insert("mobileTitlebarPosition".into(), st.mobile_titlebar.name().into());
-    s.insert("tabGroups".into(), st.tab_groups().into());
-    s.insert("sidebarSections".into(), st.sidebar_sections().into());
     s.insert("snoozeTabs".into(), st.snooze_tabs().into());
     s.insert(
         "newNavigation".into(),
         json!({
-            "enabled": st.new_navigation.enabled,
             "mode": st.new_navigation.mode.name(),
             "tabPosition": st.new_navigation.tab_position.name(),
             "groupBy": st.new_navigation.group_by.name(),
             "rowDetails": st.new_navigation.row_details.name(),
-            "show": st.new_navigation.show.name(),
-            "showDays": st.new_navigation.show_days,
             "subagents": st.new_navigation.subagents,
             "archived": st.new_navigation.archived,
             "runningAtBottom": st.new_navigation.running_at_bottom,
@@ -654,102 +651,8 @@ fn fault_json(fault: &Fault) -> Value {
     }
 }
 
-fn build_crash_json(
-    previous_in_memory: Option<Previous>,
-    iso: &str,
-    data_dir: Option<&Path>,
-    logs_dir: Option<&Path>,
-) -> Value {
-    let from_disk = || -> Option<Previous> {
-        let path = data_dir?.join("last-exit.bin");
-        let bytes = read_small_file_nofollow(&path, RECORD_BYTES as u64)?;
-        let arr: [u8; RECORD_BYTES] = bytes.as_slice().try_into().ok()?;
-        last_exit::decode_record(&arr, false).map(|(p, _)| p)
-    };
-    let holds = opencode_storage::holds_profile();
-    let holds_profile = holds == Some(true);
-    let (source, previous) = match previous_in_memory {
-        Some(prev) => ("in_memory", Some(prev)),
-        None => ("disk_fallback", from_disk()),
-    };
-    let last_fault_present = logs_dir.is_some_and(|d| d.join("last-fault.txt").is_file());
-    // When this process does NOT hold the profile lease and reads a live `Running` record on disk,
-    // label it as `active_peer_running` / `liveCurrentProcess` instead of a false `interrupted`.
-    let peer_running =
-        source == "disk_fallback" && !holds_profile && matches!(previous, Some(Previous::Interrupted { .. }));
-    let (record_kind, live_current, previous_exit) = if peer_running
-        && let Some(Previous::Interrupted { pid: _, seq }) = previous
-    {
-        (
-            "active_peer_running",
-            json!({ "status": "running", "seq": seq }),
-            Value::Null,
-        )
-    } else {
-        // Explicitly omit raw PIDs (`pid`) and `session_hash` from exported crash metadata.
-        let record = match previous {
-            None => json!({ "status": "none" }),
-            Some(Previous::Clean) => json!({ "status": "clean" }),
-            Some(Previous::Interrupted { pid: _, seq }) => json!({
-                "status": "interrupted",
-                "seq": seq,
-            }),
-            Some(Previous::Ended {
-                reason,
-                flags,
-                code,
-                pid: _,
-                requested_bytes,
-                avail_commit_bytes,
-                seq,
-                session_hash: _,
-                consecutive,
-                opened_home,
-            }) => {
-                let reason_str = match reason {
-                    Reason::OutOfMemory => "out_of_memory",
-                    Reason::StackOverflow => "stack_overflow",
-                    Reason::Fatal => "fatal",
-                };
-                let flag_kind = match flags {
-                    FLAG_HEAP_ALLOC => "heap_alloc",
-                    FLAG_OS_EXCEPTION => "os_exception",
-                    FLAG_PANIC => "panic",
-                    _ => "unknown",
-                };
-                json!({
-                    "status": "ended",
-                    "reason": reason_str,
-                    "flagKind": flag_kind,
-                    "code": code,
-                    "requestedBytes": requested_bytes,
-                    "availCommitBytes": (avail_commit_bytes != u64::MAX).then_some(avail_commit_bytes),
-                    "seq": seq,
-                    "consecutive": consecutive,
-                    "openedHome": opened_home,
-                })
-            }
-        };
-        let kind = if source == "in_memory" { "previous_exit" } else { "disk_record" };
-        (kind, Value::Null, record)
-    };
-    json!({
-        "schema": "opencode.export.crash.v1",
-        "capturedAt": iso,
-        "version": crate::updater::build_version(),
-        "channel": crate::updater::build_channel(),
-        "commit": crate::updater::build_commit(),
-        "holdsProfile": holds_profile,
-        "source": source,
-        "recordKind": record_kind,
-        "lastFaultLogPresent": last_fault_present,
-        "liveCurrentProcess": live_current,
-        "previousExit": previous_exit,
-    })
-}
-
 /// Validates a bounded semver string (e.g. `1.2.3-beta.1+abc1234`) or 7..=40-char hex commit hash.
-fn sanitize_version_str(raw: &str) -> Option<String> {
+pub(super) fn sanitize_version_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 40 {
         return None;

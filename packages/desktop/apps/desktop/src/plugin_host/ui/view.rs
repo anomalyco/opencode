@@ -107,7 +107,7 @@ pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
     if !crate::servers::runtime::is_local_sidecar(server) {
         return None;
     }
-    let plugins = &s.plugins.list;
+    let plugins = &rune::Tracked::untracked(&s.plugins).list;
     if plugins.is_empty() {
         return None;
     }
@@ -238,7 +238,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
 
 /// The settings rows plugin `i` registered, under its name.
 fn plugin_rows(s: &App, p: &Pal, i: usize) -> Option<El> {
-    let lp = &s.plugins.list[i];
+    let lp = &rune::Tracked::untracked(&s.plugins).list[i];
     if !lp.running() {
         if !lp.half.contribs.borrow().settings.is_empty() {
             dormant::want_now(s, &lp.manifest.id);

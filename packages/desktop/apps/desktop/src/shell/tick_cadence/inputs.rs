@@ -21,7 +21,7 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
     let on_home = *route == crate::Route::Home;
     let on_draft = matches!(*route, crate::Route::Draft(_));
     IdleActivity {
-        settings: s.settings_open() || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| sp.has_background_work()),
+        settings: s.settings_open() || crate::settings::split_needs_poll(s) || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| sp.has_background_work()),
         switcher: on_home
             || slot_is(sl, &crate::switcher::SWITCHER, |sw| sw.needs_poll())
             || s.session_search.has_pending_work()
@@ -60,7 +60,7 @@ pub(crate) fn files_has_pending_work(s: &App) -> bool {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct QuietStamp {
     cells: [u64; 12],
-    slots: [u64; 11],
+    slots: [u64; 10],
     epochs: [u64; 5],
     flags: u8,
 }
@@ -114,7 +114,6 @@ pub(crate) fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
             slot_ver(sl, &crate::mentions::MENTIONS),
             slot_ver(sl, &crate::session_menu::MENUS),
             slot_ver(sl, &crate::tab_hints::TAB_HINTS),
-            slot_ver(sl, &crate::tabs::sections::SECTIONS),
             slot_ver(sl, &crate::line_comments::LINE_COMMENTS),
             slot_ver(sl, &crate::quote::QUOTE),
             slot_ver(sl, &crate::project_switcher::PROJECT_SWITCHER),

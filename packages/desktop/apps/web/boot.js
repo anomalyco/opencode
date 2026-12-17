@@ -1164,11 +1164,12 @@ function dispatchSwUpdate(event) {
     } else if (fx.type === 'reconcile') {
       reconcileSwUpdate?.(fx.target ?? null);
     } else if (fx.type === 'skipWaiting') {
-      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { reconcileSwUpdate?.(fx.worker); return; }
+      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { reconcileSwUpdate?.(fx.worker); return false; }
     } else if (fx.type === 'reload') {
       location.reload();
     }
   }
+  return true;
 }
 function registerWebSw() {
   if (isPlayground || !navigator.serviceWorker) return;
@@ -1183,7 +1184,11 @@ function registerWebSw() {
   };
   reportBuild(activeController);
   window.opencodeWebUpdateState = 'idle';
-  window.opencodeApplyWebUpdate = () => dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
+  window.opencodeApplyWebUpdate = () => {
+    if (swUpdateState.kind !== 'ready') return false;
+    const ok = dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
+    return ok && (swUpdateState.kind === 'applying' || swUpdateState.kind === 'activating' || swUpdateState.kind === 'reloading');
+  };
   const watchWorker = worker => {
     if (!worker || tracked.has(worker)) return;
     tracked.add(worker);
@@ -1341,6 +1346,18 @@ if (!needsSlash) {
 
     const appPromise = import(appUrl);
     appPromise.catch(() => {});
+    const splitLoaderPromise = PAGE.split === true
+      ? import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href).then(({ createSplitLoader }) => {
+          const loader = createSplitLoader({
+            baseUrl: new URL('.', import.meta.url).href,
+            manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
+            mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
+          });
+          loader.getManifest().catch(() => {});
+          return loader;
+        })
+      : Promise.resolve(null);
+    splitLoaderPromise.catch(() => {});
     const checkWasmResponse = response => {
       if (response.headers.get('x-opencode-build-mismatch') === '1') {
         const err = new Error(`Build version mismatch while fetching ${wasmUrl} (${response.status})`);
@@ -1349,13 +1366,14 @@ if (!needsSlash) {
       }
       return response;
     };
+    const compileWasmBytes = r => r.arrayBuffer().then(b => WebAssembly.compile(b));
     const fetchedWasm = fetch(wasmUrl).then(checkWasmResponse);
     const compiledWasm = typeof WebAssembly.compileStreaming === 'function'
       ? WebAssembly.compileStreaming(fetchedWasm).catch(err => {
           if (err && typeof err === 'object' && err.name === 'BuildMismatchError') throw err;
-          return fetch(wasmUrl).then(checkWasmResponse);
+          return fetch(wasmUrl).then(checkWasmResponse).then(compileWasmBytes);
         })
-      : fetchedWasm;
+      : fetchedWasm.then(compileWasmBytes);
     compiledWasm.catch(() => {});
     startWarming(compiledWasm);
 
@@ -1391,9 +1409,12 @@ if (!needsSlash) {
     };
     let bootPhase = 'module';
     try {
-      const [app, mod] = await Promise.all([appPromise, compiledWasm, localeState.promise]);
+      const [app, mod, splitLoader] = await Promise.all([appPromise, compiledWasm, splitLoaderPromise, localeState.promise]);
       bootPhase = 'wasm';
       const wasm = await app.default({ module_or_path: mod });
+      if (splitLoader) {
+        splitLoader.bindMain(wasm, { mainModule: mod });
+      }
       globalThis.__runeWasm = wasm;
       stopWarming();
       document.addEventListener('runepresent', () => {

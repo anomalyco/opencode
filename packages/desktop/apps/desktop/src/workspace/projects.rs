@@ -22,9 +22,9 @@ impl ProjectsHost for App {
         REMOTE_PICKER => get: remote_picker, mut: remote_picker_mut -> remote_picker::Picker;
     }
     crate::kernel::delegate_app_host_methods!(
-        projects, projects_mut, project, list_worktrees,
+        projects, projects_mut, project,
         sessions, sessions_mut_opt, session, session_active_ms,
-        is_home_route, settings_open, project_navigation,
+        is_home_route, settings_open,
         active_server, live_server_ref, server_health,
         can_write, is_stage, switch_server, write_server,
         storage_read_write_json, toast_fail, toast_say,
@@ -46,6 +46,20 @@ impl ProjectsHost for App {
         fn server_label(&self, conn: &ServerConn) -> String = label;
         fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
     );
+
+    fn has_listed_worktrees(&self, project_id: &str) -> bool {
+        self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE).is_listed(project_id)
+    }
+
+    fn list_worktrees(&mut self, project_id: &str) -> bool {
+        let Some(root) = self.project(project_id).map(|p| p.directory.clone()) else { return false };
+        match &*self.source {
+            Source::Live { requests: Some(r), .. } => {
+                r.send(Request::Worktrees { project: project_id.to_owned(), root }).is_ok()
+            }
+            _ => false,
+        }
+    }
 
     fn ensure_transcript(&mut self, session_id: &str) {
         if self.live() || Tracked::untracked(&self.transcripts).contains_key(session_id) {
@@ -80,10 +94,6 @@ impl ProjectsHost for App {
             Route::Home | Route::Automations => None,
         };
         tab.map(crate::tabs::Tab::summary)
-    }
-
-    fn restore_project_tab_uid(&self) -> Option<String> {
-        self.restore_project_tab().map(crate::tabs::Tab::uid)
     }
 
     fn home_dir(&self) -> &str {
@@ -219,14 +229,13 @@ impl ProjectsHost for App {
         self.close_switcher(false);
         self.close_project_switcher(false);
         self.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
-        crate::subagents::shells::set_open(self, false);
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        crate::pill_menu::dismiss(self);
         self.composer.focused = false;
         restore_composer
     }
 
     fn restore_composer_focus(&mut self) {
-        if self.has_composer() && self.fixture_run.stage.is_none() {
+        if self.has_composer() && !crate::location_missing::replaces_composer(self) && self.fixture_run.stage.is_none() {
             self.composer.focused = true;
         }
     }
@@ -261,20 +270,33 @@ impl ProjectsHost for App {
     fn open_draft_in(&mut self, server: &ServerKey, directory: &str, tx: &mut Tx) {
         let dir = clean_dir(directory);
         if let Route::Draft(id) = &*self.route
-            && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
+            && let Some(index) = self.tabs.iter().position(|t| t.id == *id)
         {
-            let draft_id = tab.id.clone();
-            tab.server = server.clone();
-            crate::servers::runtime::switch(self, server);
-            self.set_draft_dir(dir);
-            self.save_tabs();
+            let draft_id = id.clone();
+            let switching = self.tabs[index].server != *server;
+            if switching {
+                self.tabs[index].set_server(server.clone());
+            }
+            if crate::servers::runtime::active(self) != server {
+                crate::servers::runtime::switch(self, server);
+            }
+            if self.draft_dir() != dir {
+                self.set_draft_dir(dir);
+            } else if switching {
+                self.save_tabs();
+            }
+            if self.fixture_run.stage.is_none()
+                && !crate::location_missing::replaces_composer(self)
+                && crate::auto_focus_composer(tx)
+            {
+                self.composer.focused = true;
+            }
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
             return;
         }
         crate::servers::runtime::switch(self, server);
         *self.default_dir = dir;
-        let draft_id = self.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
     }
 
     fn session_location_picked(&mut self, attempt: rune::machine::Attempt, directory: Option<String>, tx: &mut Tx) {
@@ -293,11 +315,15 @@ impl ProjectsHost for App {
         }
     }
 
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        Some(App::server_jobs_token(self))
+    }
+
     fn spawn_job(&mut self, job: ProjectsJob) {
         match job {
-            ProjectsJob::ImportSession { attempt, payload } => {
+            ProjectsJob::ImportSession { attempt, payload, token } => {
                 self.job(move |srv| {
-                    let reply = execute_import(srv, attempt, payload);
+                    let reply = execute_import(srv, attempt, payload, token);
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as crate::jobs::Apply
                 });
             }
@@ -387,7 +413,7 @@ impl App {
             crate::servers::runtime::switch(self, server);
         }
         tx.instant();
-        crate::settings::open_settings_on_server_tx(
+        crate::settings::open_settings_on_server(
             self,
             server.clone(),
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
@@ -463,12 +489,6 @@ impl App {
                 self.open_settings_page(crate::settings::pages::Page::Project(target, tab), tx);
             }
         }
-    }
-
-    /// Consolidated navigation under side tabs: the sidebar already lists sessions, so Home drops
-    /// its projects column and picks the project from the search field (`route.tsx`'s `projectScope`).
-    pub(crate) fn home_project_scope(&self) -> bool {
-        self.settings.navigation_prototype() && self.tab_layout() == crate::layout_state::TabLayout::Vertical
     }
 
     pub fn home_selected(&self) -> Option<&Project> {

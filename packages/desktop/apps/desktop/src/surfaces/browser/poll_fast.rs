@@ -10,6 +10,8 @@ pub(super) use visible_tabs::{
 
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use rune::Tracked;
 use rune::time::Instant;
@@ -83,6 +85,7 @@ pub(crate) struct TranscriptBusyKey {
     starts: (u64, u64),
     source: (u64, u64),
     unsent: (u64, u64),
+    parked_rpc: u64,
 }
 
 /// Exact input snapshot for `App::tick_browser_residency_at` / `browser_residency_wake_at`
@@ -139,6 +142,8 @@ pub(crate) struct BrowserPollCache {
     pub(crate) residency_transcript_busy: Cell<Option<ResidencyBusyCache>>,
     /// Cached `(stamp, hash)` for `plugin_host::native::browser::version(app)`.
     pub(crate) dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
+    /// Lock-free flag set by preview fetch workers right after sending on `preview_errors`.
+    pub(crate) preview_errors_pending: Arc<AtomicBool>,
 }
 
 impl BrowserPollCache {
@@ -276,6 +281,7 @@ fn transcript_busy_hash(app: &App, busy_key: TranscriptBusyKey) -> u64 {
     let cache = &browser.visibility.cache.residency_transcript_busy;
     let transcripts_cell = cell(&app.transcripts);
     let host = &browser.host;
+    let active_srv = crate::servers::runtime::active(app);
     let tab_inactive = |id: u64| host.tab(id).is_some_and(|t| t.residency().inactive_since().is_some());
     if let Some((prev_key, prev_t, prev_inactive, prev_hash)) = cache.get()
         && prev_key == busy_key
@@ -292,8 +298,8 @@ fn transcript_busy_hash(app: &App, busy_key: TranscriptBusyKey) -> u64 {
         {
             let rpc = app.kernel.slots.untracked(&super::rpc::BROWSER_RPC);
             let touches_inactive = ids.iter().any(|&sid| {
-                browser.session_tabs.get(sid).is_some_and(|tids| tids.iter().copied().any(tab_inactive))
-                    || rpc.has_wire_tab_for(sid, tab_inactive)
+                browser.tabs_for(active_srv, sid).is_some_and(|tids| tids.iter().copied().any(tab_inactive))
+                    || rpc.has_wire_tab_for(active_srv, sid, tab_inactive)
             });
             if !touches_inactive {
                 cache.set(Some((busy_key, transcripts_cell, true, prev_hash)));
@@ -312,9 +318,16 @@ fn transcript_busy_hash(app: &App, busy_key: TranscriptBusyKey) -> u64 {
         h.finish()
     }
     let (mut owner_xor, mut owner_cnt) = (0u64, 0u32);
-    for (sid, tids) in &browser.session_tabs {
-        if tids.iter().copied().any(tab_inactive) && app.session_busy(sid) {
-            owner_xor ^= hash_one(sid.as_str());
+    for ((srv, sid), tids) in &browser.session_tabs {
+        if tids.iter().copied().any(tab_inactive)
+            && if srv == active_srv {
+                app.session_busy(sid)
+            } else {
+                super::rpc::reconcile::session_busy_on(app, srv, sid)
+                    || super::rpc::reconcile::parked_session_busy(app, srv, sid)
+            }
+        {
+            owner_xor ^= hash_one((srv.as_str(), sid.as_str()));
             owner_cnt = owner_cnt.wrapping_add(1);
         }
     }
@@ -334,6 +347,7 @@ pub(crate) fn residency_wake_stamp(app: &App, connected: bool) -> ResidencyWakeS
         starts: cell(&app.queue.starts),
         source: cell(&app.source),
         unsent: cell(&app.unsent),
+        parked_rpc: app.checkout.parked_browser_rpc_stamp(),
     };
     ResidencyWakeStamp {
         busy_key,
@@ -375,7 +389,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
         || (app.persists() && b.cookies.needs_migration_start(connected, ready, host.engine_cookies()))
         || (connected && ready && host.engine_cookies() && b.cookies.has_disk_count_active())
         || b.app_icons.has_landed()
-        || !b.preview_bindings.is_empty()
+        || app.has_pending_preview_work(b)
         || host.has_preview_fetches()
         || !matches!(b.overlay.state, super::comment::Overlay::Idle)
         || !b.overlay.describe.is_idle()
@@ -449,6 +463,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
             && prompts.dialog_target.is_none()
             && prompts.auth_target.is_none()
             && prompts.perm_target.is_none()
+            && prompts.forms_empty()
             && b.visibility.poll_wake.get().is_settled(now_clock, filter_wake);
     }
     is_live_tabs_poll_quiet(app, b, now, now_clock, connected, hard_hidden, filter_wake)
@@ -480,8 +495,7 @@ fn is_live_tabs_poll_quiet(
     if visible.iter().any(|&id| host.tab(id).is_some_and(|t| t.residency().is_hibernated())) {
         return false;
     }
-    let (side_open, bottom_open) = (app.side_open(), app.bottom_open());
-    let prompt_tab_id = (side_open && !app.narrow()).then(|| app.active_browser_tab_id()).flatten();
+    let prompt_tab_id = super::prompts::active_open_browser_tab_id(app);
     let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
     if prompts.visible_tab != prompt_tab_id {
         return false;
@@ -498,36 +512,26 @@ fn is_live_tabs_poll_quiet(
     if prompts.dialog_target != dialog_key
         || prompts.auth_target != auth_key
         || prompts.perm_target != perm_key
+        || prompts.has_unsynced_visible_forms(host)
     {
         return false;
     }
-    if !hard_hidden && (side_open || bottom_open) {
-        let focus_id = if side_open { prompt_tab_id } else { app.active_browser_tab_id() };
-        if let (Some(sid), Some(id)) = (app.panel_session_id(), focus_id)
-            && app
-                .kernel
-                .slots
-                .untracked(&crate::panels::SIDE)
-                .sessions
-                .get(sid)
-                .and_then(|st| {
-                    Some(crate::panels::tabs::session_tab_pane(
-                        &st.tab_state.tabs,
-                        st.tab_state.tabs.active.as_deref()?,
-                    ))
-                })
-                .is_some_and(|pane| super::poll::pane_is_open(pane, side_open, bottom_open))
-            && host.tab(id).is_some()
-            && host.focused_tab_id() != Some(id)
-        {
-            return false;
-        }
+    if !hard_hidden
+        && let Some(focus_id) = prompt_tab_id
+        && host.tab(focus_id).is_some()
+        && host.focused_tab_id() != Some(focus_id)
+    {
+        return false;
     }
     let (prompts_need_tick, prompts_wake) = host.prompt_tick_or_wake(now);
     if prompts_need_tick {
         return false;
     }
-    let residency_wake = if connected && host.engine_tab_hibernation() {
+    let (viewports_need_sync, viewport_wake) = host.drawn_viewport_poll_or_wake(now);
+    if viewports_need_sync {
+        return false;
+    }
+    let residency_wake = if (connected && host.engine_tab_hibernation()) || host.has_retained_hidden_surfaces() {
         let stamp = residency_wake_stamp(app, connected);
         match b.visibility.cache.residency_wake.get() {
             Some((prev, wake)) if prev == stamp && wake.is_none_or(|at| now < at) => wake,
@@ -536,6 +540,14 @@ fn is_live_tabs_poll_quiet(
     } else {
         None
     };
-    let earliest = [prompts_wake, filter_wake, residency_wake].into_iter().flatten().min();
+    let earliest = [prompts_wake, filter_wake, residency_wake, viewport_wake].into_iter().flatten().min();
     b.visibility.poll_wake.get().is_settled(now_clock, earliest)
+}
+
+/// Reconciles visible browser tab viewports whose quiet `drawn_rect_into` has rested under
+/// `Feedback::Quiet`, without bumping `Tracked` while idle or mid-spring.
+pub(super) fn reconcile_drawn_viewports(app: &mut App, now: Instant) {
+    if Tracked::untracked(&app.workspace_panes.browser).host.drawn_viewport_poll_or_wake(now).0 {
+        let _ = app.workspace_panes.browser.host.reconcile_drawn_viewports(now);
+    }
 }

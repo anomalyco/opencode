@@ -115,7 +115,7 @@ mod native {
     pub fn sweep_lost(now_ms: i64) {
         static DONE: std::sync::Once = std::sync::Once::new();
         DONE.call_once(|| {
-            let open: Vec<String> = OPEN.with(|o| o.borrow().iter().map(|w| w.id.clone()).collect());
+            let open = super::super::active_or_pending_ids();
             let mark = super::super::store::new_id();
             crate::storage::with_storage(move |s| {
                 let listed = s.windows().ids().unwrap_or_default();

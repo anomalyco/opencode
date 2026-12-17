@@ -1,7 +1,6 @@
 //! Bulk actions executed from the sidebar selection bar and bulk context menu
 //! (`packages/app/src/shell/titlebar/sidebar-selection.tsx`, `opencode#69476`).
 
-use opencode_i18n::t;
 use opencode_kernel::AppOverlays as _;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
@@ -111,21 +110,11 @@ pub(crate) fn toggle_pin_selected(s: &mut App, tx: &mut Tx) {
         let Some(pin) = target.items.into_iter().find_map(|i| i.pin) else {
             continue;
         };
-        match pin.target {
-            PinTarget::Recent(key) => {
-                if info.all_pinned {
-                    s.project_state.recent.unpin(&key);
-                } else if !pin.pinned {
-                    s.project_state.recent.pin(key);
-                }
-            }
-            PinTarget::Nav(r) => {
-                if info.all_pinned {
-                    pins::update(s, |doc| doc.unpin(&r));
-                } else if !pin.pinned {
-                    pins::update(s, |doc| doc.pin(r));
-                }
-            }
+        let PinTarget::Nav(r) = pin.target;
+        if info.all_pinned {
+            pins::update(s, |doc| doc.unpin(&r));
+        } else if !pin.pinned {
+            pins::update(s, |doc| doc.pin(r));
         }
     }
 }
@@ -149,15 +138,9 @@ pub(crate) fn hide_selected(s: &mut App, tx: &mut Tx) {
     }
     clear(s, tx);
     for action in actions {
-        match action {
-            HideAction::Recent { server, session_id } => {
-                preferences::update(s, Kind::Hidden, &server, &session_id, true);
-            }
-            HideAction::UntilReply { server, session_id, uid, activity } => {
-                crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
-                preferences::hide_until_reply(s, &server, &session_id, activity);
-            }
-        }
+        let HideAction::UntilReply { server, session_id, uid, activity } = action;
+        crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
+        preferences::hide_until_reply(s, &server, &session_id, activity);
     }
 }
 
@@ -199,55 +182,6 @@ pub(crate) fn execute_delete_selected(s: &mut App, tx: &mut Tx) {
     };
     s.on_overlay_closed(BULK_DELETE_OVERLAY_ID);
     clear(s, tx);
-
-    let mut gone = Vec::new();
-    for (server, id) in targets {
-        let recent_key = super::super::state::key(server.as_str(), &id);
-        s.project_state.recent.unpin(&recent_key);
-        let hidden = crate::servers::runtime::with_server(s, &server, |s| {
-            s.record_inbox_shown();
-            let mut tree = vec![id.clone()];
-            let mut at = 0;
-            while at < tree.len() {
-                let parent = tree[at].clone();
-                tree.extend(
-                    s.sessions
-                        .iter()
-                        .filter(|x| x.parent.as_deref() == Some(parent.as_str()))
-                        .map(|x| x.id.to_string()),
-                );
-                at += 1;
-            }
-            let mut hidden: Vec<_> = s
-                .sessions
-                .iter()
-                .filter(|x| tree.iter().any(|tid| tid == &x.id))
-                .cloned()
-                .collect();
-            s.sessions.retain(|x| !tree.iter().any(|tid| tid == &x.id));
-            if let Some(arch) = s.sidebar_inbox.archives.get_mut(&server) {
-                for a in &arch.list {
-                    if tree.iter().any(|tid| tid == &a.id) && !hidden.iter().any(|h| h.id == a.id) {
-                        hidden.push(a.clone());
-                    }
-                }
-                arch.list.retain(|a| !tree.iter().any(|tid| tid == &a.id));
-            }
-            s.hide_home_project_sessions(&server, &tree);
-            s.session_search.invalidate();
-            hidden
-        });
-        gone.push((server, id, hidden.unwrap_or_default()));
-    }
-    if gone.is_empty() {
-        return;
-    }
-    let n = gone.len();
-    let label = if n == 1 {
-        t!("rune.undo.sessionDeleted").to_owned()
-    } else {
-        t!("rune.undo.sessionsDeleted", count = n)
-    };
-    crate::undo::offer(s, &label, crate::undo::Undoable::DeletedMany(gone));
+    s.delete_sessions_bulk(targets, tx);
     tx.animated();
 }

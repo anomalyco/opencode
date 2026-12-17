@@ -36,7 +36,7 @@ use rune::Tx;
 pub(crate) use super::dormant_sweep::poll_active_sleep;
 pub use super::dormant_sweep::{note_in_use, sleep_unused, wake_settings};
 pub(crate) use super::event_wakes::{
-    buffer_deferred_event, bump_goal_epoch, goal_epoch, goal_needs_wake, invalidate_goal_server,
+    buffer_deferred_event, bump_goal_epoch, composer_pill_needs_wake, goal_epoch, goal_needs_wake, invalidate_goal_server,
     launchers_visible, note_badge_scope, on_server_event, prune_mismatched_badges, wake_for_pane,
 };
 use super::dormant_sweep::ActiveSleep;
@@ -73,6 +73,8 @@ impl Dormant {
     pub(super) fn ensure_read(&mut self) {
         if self.records.is_unread() {
             let found = read_file();
+            #[cfg(target_arch = "wasm32")]
+            let found = super::psbc_web::seed_prebaked(found);
             self.records.step(RecordsEvent::Loaded(found));
         }
     }
@@ -108,7 +110,7 @@ fn panel_rows(record: &Record) -> impl Iterator<Item = &opencode_plugin_runtime:
 /// plugin with no entry there needn't, nor one whose entries are all in its record: of fifteen
 /// built-ins a side panel restored on New tab started before its first frame, four have such an
 /// entry (strobe `rec_7ecdd3`, `rec_5a45c9`, `rec_2fd572`: 18.5 ms of plugin starts).
-pub(super) fn is_new_tab_slot(e: &opencode_plugin_runtime::dormant::Entry) -> bool {
+fn is_new_tab_slot(e: &opencode_plugin_runtime::dormant::Entry) -> bool {
     matches!(e.spec.get("at").and_then(|v| v.as_str()), Some("session.panel.new" | "session.panel.new.list"))
 }
 
@@ -162,14 +164,13 @@ pub fn note_started(app: &mut App, i: usize) {
     let id = p.manifest.id.clone();
     let app_half = super::app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
     let vm = p.script().and_then(rune_psychoscript::Script::vm_id);
-    let mut signals: Vec<String> = p
-        .half
-        .signals
-        .borrow()
-        .keys()
-        .filter(|(v, name)| Some(*v) == vm && !name.starts_with("ctx.") && !name.starts_with("editor."))
-        .map(|(_, name)| name.clone())
-        .collect();
+    let mut signals: Vec<String> = vm
+        .and_then(|v| {
+            p.half.signals.borrow().get(&v).map(|m| {
+                m.keys().filter(|n| !n.starts_with("ctx.") && !n.starts_with("editor.")).cloned().collect()
+            })
+        })
+        .unwrap_or_default();
     signals.sort();
     signals.dedup();
     let record = Record {
@@ -502,8 +503,8 @@ fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
     let split_tabs = super::first_screen::shown_panel_tabs(app, session);
     let with_tabs: Vec<&str> = split_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = split_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
-    let on_new_tab = shows_launchers(app, session);
     let mobile = app.narrow();
+    let on_new_tab = !mobile && shows_launchers(app, session);
     let has = |a: &Asleep, kind: &str| a.record.window.get(kind).is_some_and(|es| !es.is_empty());
 
     app.plugins
@@ -511,11 +512,11 @@ fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
         .asleep
         .iter()
         .filter(|(id, a)| {
-            let non_new_tab_slot = a.record.window.get("slots").is_some_and(|es| es.iter().any(|e| !is_new_tab_slot(e)));
-            let slot = non_new_tab_slot && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
+            let slot = (id.as_str() == "debug" && super::first_screen::debug_bar_shown())
+                || super::first_screen::record_slot_shown_for_session(app, id, session, &a.record);
             let launcher = on_new_tab && launcher_needs(&a.record);
-            let mobile_panel = mobile && a.record.window.get("panels").is_some_and(|es| es.iter().any(|e| e.spec.get("mobile").is_some_and(|v| !v.is_null())));
-            let pills = has(a, "composer_pills") && (id.as_str() != "goal" || (include_goal && super::event_wakes::goal_needs_wake(app, session)));
+            let mobile_panel = mobile && super::dormant_sweep::has_shown_mobile_panel(app, &a.record);
+            let pills = has(a, "composer_pills") && super::event_wakes::composer_pill_needs_wake(app, id, session, include_goal);
             slot || pills || with_tabs.contains(&id.as_str()) || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
         })
         .map(|(id, _)| id.clone())
@@ -560,7 +561,7 @@ pub fn want_pills(app: &App) -> bool {
         .filter(|(id, a)| {
             a.wait < Wait::Next
                 && a.record.window.get("composer_pills").is_some_and(|es| !es.is_empty())
-                && (id.as_str() != "goal" || session.is_some_and(|s| super::event_wakes::goal_needs_wake(app, s)))
+                && session.is_some_and(|s| super::event_wakes::composer_pill_needs_wake(app, id, s, true))
         })
         .map(|(id, _)| id)
         .collect();

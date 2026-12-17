@@ -4,10 +4,15 @@
 use rune::Tx;
 use rune_psychoscript::Script;
 
-use super::super::{dormant, plugin, poll_state, precompile};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::{dormant, poll_state, precompile};
+use super::super::plugin;
+#[cfg(not(target_arch = "wasm32"))]
 use super::drive;
 use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Tier, bump, cx, services};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::{Life, LifeEvent, Tier};
+use crate::plugin_host::{bump, cx, services};
 
 pub(super) fn reap_plugin_surfaces(
     app: &mut App,
@@ -83,12 +88,14 @@ pub(in crate::plugin_host::runtime) fn adopt_card_reload(
     };
     let vm = app.plugins.list[i].script().and_then(Script::vm_id);
     if !half.adopt(vm) {
+        services::composer_state::refresh_composer_text_observers(app);
         return;
     }
     finish_adopted(app, i, vm, tx.as_deref_mut());
     bump();
     rune::Tracked::touch(&app.plugins);
     crate::plugin_host::contrib::sync(app);
+    services::composer_state::refresh_composer_text_observers(app);
     if let Some(tx) = tx {
         tx.instant();
     }
@@ -125,6 +132,7 @@ pub(in crate::plugin_host::runtime) fn remove_package_plugin(app: &mut App, id: 
     crate::plugin_host::contrib::bump();
     bump();
     poll_state::mark_dirty(app);
+    services::composer_state::refresh_composer_text_observers(app);
     rune::Tracked::touch(&app.plugins);
     true
 }

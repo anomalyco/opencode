@@ -114,6 +114,7 @@ pub(super) fn run_all_servers(
         HashSet::new(),
     );
     let mut evicted_by_server: Vec<(ServerKey, Vec<String>)> = Vec::new();
+    let mut evicted_subagents = false;
 
     for key in &keys {
         let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
@@ -138,6 +139,7 @@ pub(super) fn run_all_servers(
                     evicted.extend(r.evict.iter().cloned());
                     evicted_by_server.push((key.clone(), r.evict));
                 }
+                evicted_subagents |= r.evicted_subagents;
                 keep_review.extend(r.keep_review_ids);
                 warm.extend(r.warm_ids);
                 dirs.extend(r.warm_dirs);
@@ -250,6 +252,9 @@ pub(super) fn run_all_servers(
             }
         }
     }
+    if evicted_subagents && !policy.immediate_idle() {
+        s.later(Box::new(|_: &mut App, tx: &mut rune::Tx| tx.request_cold_trim()));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     crate::purge_free_pages_soft();
     earliest
@@ -258,6 +263,7 @@ pub(super) fn run_all_servers(
 struct ServerReport {
     earliest_due: Option<f64>,
     evict: Vec<String>,
+    evicted_subagents: bool,
     keep_review_ids: FxHashSet<String>,
     warm_ids: FxHashSet<String>,
     warm_dirs: HashSet<String>,
@@ -473,6 +479,7 @@ fn eval_current_server(
     ServerReport {
         earliest_due,
         evict,
+        evicted_subagents: !evict_subagents.is_empty(),
         keep_review_ids,
         warm_ids,
         warm_dirs,

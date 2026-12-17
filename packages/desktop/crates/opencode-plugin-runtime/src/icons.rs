@@ -27,6 +27,13 @@ use rune::{
     OwnedIcon,
 };
 
+/// Desktop's `clock` icon (`packages/ui/src/icons/catalog.ts`), as the Automations page draws it.
+pub static CLOCK_ICON: Icon = Icon {
+    name: "clock",
+    view: 16.0,
+    body: r#"<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// Desktop's `terminal` icon (`additional-icons.ts`): a prompt in a box.
 pub static TERMINAL_ICON: Icon = Icon {
     name: "terminal-tab",
@@ -284,6 +291,64 @@ fn pool() -> MutexGuard<'static, Option<Pool>> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Approximate heap bytes retained by the host icon pool's interned strings, lookup maps, and
+/// thread-local `RESOLVED` cache. Excludes the three `DynamicIconCache` pools (which report
+/// their own `OwnedIcon` and slot-table bytes to Rune's `rune.text.dynamic_icons` gauge).
+pub fn estimated_bytes() -> usize {
+    let mut total = 0usize;
+    if let Ok(guard) = POOL.try_lock()
+        && let Some(p) = guard.as_ref()
+    {
+        total = total.saturating_add(
+            p.strings
+                .len()
+                .saturating_mul(std::mem::size_of::<&'static str>().saturating_mul(2)),
+        );
+        for s in &p.strings {
+            total = total.saturating_add(s.len());
+        }
+        total = total.saturating_add(
+            p.named
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, HashMap<String, DynamicIconId>)>() + 1),
+        );
+        for (plugin, inner) in &p.named {
+            total = total
+                .saturating_add(plugin.capacity())
+                .saturating_add(
+                    inner
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(String, DynamicIconId)>() + 1),
+                );
+            for name in inner.keys() {
+                total = total.saturating_add(name.capacity());
+            }
+        }
+        total = total.saturating_add(
+            p.host_named
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, DynamicIconId)>() + 1),
+        );
+        for name in p.host_named.keys() {
+            total = total.saturating_add(name.capacity());
+        }
+    }
+    RESOLVED.with(|cell| {
+        if let Ok(resolved) = cell.try_borrow() {
+            total = total.saturating_add(
+                resolved
+                    .1
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(Box<str>, Box<str>, IconSource)>()),
+            );
+            for (plugin, name, _) in &resolved.1 {
+                total = total.saturating_add(plugin.len()).saturating_add(name.len());
+            }
+        }
+    });
+    total
+}
+
 fn clear_tls_resolved() {
     let named = NAMED.load(Ordering::Relaxed);
     RESOLVED.with_borrow_mut(|(at, seen)| {
@@ -322,7 +387,10 @@ fn make_plugin_icon(plugin: &str, name: &str, view: f32, body: &str) -> OwnedIco
 fn log_rejected(plugin: &str, name: &str, why: &str) {
     let _ = (plugin, name, why);
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-    eprintln!("plugin {plugin}: icons/{name}.svg rejected: {why}");
+    {
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugin {plugin}: icons/{name}.svg rejected: {why}").ok();
+    }
 }
 
 fn lookup_id(plugin: &str, name: &str) -> Option<DynamicIconId> {
@@ -401,9 +469,11 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
             Ok(clean) => {
                 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
                 if clean.animated && clean.is_color {
-                    eprintln!(
+                    use std::io::Write as _;
+                    writeln!(
+                        std::io::stderr(),
                         "plugin {plugin}: icons/{name}.svg is multi-colour; SVG animation elements are ignored and the icon renders static"
-                    );
+                    ).ok();
                 }
                 if !clean.body.is_empty() {
                     if let Some(idx) = existing {
@@ -611,6 +681,7 @@ pub fn panel_icon(name: &str) -> &'static Icon {
         "review" => &ic::REVIEW,
         "code" => &ic::CODE_LINES,
         "file-tree" => &ic::FILE_TREE,
+        "clock" => &CLOCK_ICON,
         _ => &ic::FOLDER,
     }
 }

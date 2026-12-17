@@ -85,6 +85,7 @@ pub(crate) const NOTIFY_PREFERENCES: &[PreferenceRow] = &[
     notify_row("settings-notifications-permissions", "notify-permissions", key!("settings.general.notifications.permissions.title"), key!("settings.general.notifications.permissions.description"), |s| s.notify.get(NotifyKind::Permission), |x, on| x.notify.set(NotifyKind::Permission, on), "desktop notifications permissions"),
     notify_row("settings-notifications-questions", "notify-questions", key!("settings.general.notifications.questions.title"), key!("settings.general.notifications.questions.description"), |s| s.notify.get(NotifyKind::Question), |x, on| x.notify.set(NotifyKind::Question, on), "desktop notifications questions mcp elicitation input"),
     notify_row("settings-notifications-errors", "notify-errors", key!("settings.general.notifications.errors.title"), key!("settings.general.notifications.errors.description"), |s| s.notify.get(NotifyKind::Error), |x, on| x.notify.set(NotifyKind::Error, on), "desktop notifications errors"),
+    notify_row("settings-notifications-previews", "notify-previews", key!("rune.settings.notifications.previews.title"), key!("rune.settings.notifications.previews.description"), |s| s.notify.previews, |x, on| x.notify.previews = on, "desktop notifications message previews reply error privacy screen share"),
 ];
 
 pub(crate) const SOUND_PREFERENCES: &[PreferenceRow] = &[

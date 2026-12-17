@@ -1870,7 +1870,6 @@
   "ui.sessionTurn.budgetLimit.useFreeModel": "無料モデルを使用",
   "ui.sessionTurn.diffs.failed": "差分を利用できません",
   "ui.sessionTurn.diffs.retry": "再試行",
-  "ui.sessionTurn.freeLimit.lineReset": "今日の無料メッセージを使い切りました。{{time}} にリセットされます。",
   "ui.sessionTurn.freeLimit.title": "今日の無料メッセージを使い切りました。",
   "ui.sessionTurn.goAccess.ended": "{{product}} は終了しました。",
   "ui.sessionTurn.goAccess.lapsed": "{{product}} は更新待ちです。",
