@@ -78,6 +78,92 @@ impl App {
         }
     }
 
+    /// Collapses or promotes any active-server session tab whose session is now known to be a
+    /// nested child (`root_of(&t.id) != t.id`) once its ancestor chain has finished loading.
+    pub(crate) fn reconcile_child_tabs(&mut self, mut tx: Option<&mut Tx>) -> bool {
+        let here = self.checkout.active_untracked();
+        let needs_work = rune::Tracked::untracked(&self.tabs).iter().any(|t| {
+            t.kind == TabKind::Session
+                && t.server == *here
+                && self.root_of(&t.id) != t.id.as_str()
+                && self.missing_ancestor(&t.id).is_none()
+        });
+        if !needs_work {
+            return false;
+        }
+        let here = here.clone();
+        let mut plan: Vec<(usize, String, String)> = Vec::new();
+        for (i, t) in rune::Tracked::untracked(&self.tabs).iter().enumerate() {
+            if t.kind != TabKind::Session || t.server != here {
+                continue;
+            }
+            let root = self.root_of(&t.id);
+            if root == t.id.as_str() || self.missing_ancestor(&t.id).is_some() {
+                continue;
+            }
+            let has_root = rune::Tracked::untracked(&self.tabs)
+                .iter()
+                .any(|o| o.kind == TabKind::Session && o.server == here && o.id == root);
+            if !has_root && crate::session_state::is_missing(self, root) {
+                continue;
+            }
+            plan.push((i, t.uid(), root.to_owned()));
+        }
+        if plan.is_empty() {
+            return false;
+        }
+        let mut remove_indices: Vec<usize> = Vec::new();
+        let mut remaps: Vec<(String, String)> = Vec::with_capacity(plan.len());
+        for (i, old_uid, root) in plan {
+            let root_exists = rune::Tracked::untracked(&self.tabs).iter().enumerate().any(|(j, o)| {
+                j != i
+                    && !remove_indices.contains(&j)
+                    && o.kind == TabKind::Session
+                    && o.server == here
+                    && o.id == root
+            });
+            let root_uid = if root_exists {
+                remove_indices.push(i);
+                tabs::session_uid(&here, &root)
+            } else {
+                let (title, directory) = self
+                    .session_untracked(&root)
+                    .map(|s| (s.title.to_string(), s.directory.clone()))
+                    .unwrap_or_default();
+                let tab = Tab::session_on(root, here.clone(), title, directory);
+                let uid = tab.uid();
+                self.tabs[i] = tab;
+                uid
+            };
+            remaps.push((old_uid, root_uid));
+        }
+        for i in remove_indices.into_iter().rev() {
+            self.tabs.remove(i);
+        }
+        for (old_uid, root_uid) in remaps {
+            if rune::Tracked::untracked(&self.gestures.home_return_tab).as_deref() == Some(old_uid.as_str()) {
+                *self.gestures.home_return_tab = Some(root_uid);
+            }
+            tabs::strip_motion::cancel_user_close(self, &old_uid);
+        }
+        let routed_child = match rune::Tracked::untracked(&self.route) {
+            Route::Session { server, id } if *server == here => self.root_of(id) != id.as_str(),
+            _ => false,
+        };
+        if routed_child {
+            if rune::Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            if let Some(tx) = tx.as_deref_mut()
+                && tx.focused() == Some("prompt")
+            {
+                tx.blur();
+            }
+        }
+        self.save_tabs();
+        true
+    }
+
     /// Whether `tab` belongs to an active, visible (non-hidden, non-disabled) server
     /// (`tabs.visible`, `opencode#67520`).
     pub(crate) fn tab_visible(&self, tab: &Tab) -> bool {

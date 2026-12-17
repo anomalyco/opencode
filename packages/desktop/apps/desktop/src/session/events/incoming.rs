@@ -302,6 +302,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.started(info, tx);
             }
             resync::on_sessions_landed(s, &pre_list, epoch, tx);
+            s.reconcile_child_tabs(Some(tx));
         }
         Incoming::Info(mut info) => {
             let sid = info.id.clone();
@@ -382,7 +383,12 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                     }
                 }
                 None => {
-                    let root = s.root_of(&info.id).to_owned();
+                    let root = info
+                        .parent
+                        .as_deref()
+                        .filter(|p| !p.is_empty() && *p != info.id.as_str())
+                        .map_or_else(|| s.root_of(&info.id), |p| s.root_of(p))
+                        .to_owned();
                     let tab_before = s.tab_status(&root);
                     s.sessions.push(info);
                     (true, false, Some((root, tab_before)))
@@ -397,6 +403,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if let Some(missing) = parent.and_then(|p| s.missing_ancestor(&p)) {
                 s.fetch_info(&missing);
             }
+            let reconciled = root_and_tab.is_some() && s.reconcile_child_tabs(Some(tx));
             let worktree_id = match &*s.route {
                 Route::Session { id, server }
                     if server == crate::servers::runtime::active(s)
@@ -428,13 +435,18 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 || promoted
                 || recent_changed
                 || visible_meta
+                || reconciled
                 || tab_before != tab_after
                 || shown_here
                 || (cost_changed && s.shows_session_usage(&sid));
         }
         Incoming::Children { parent, sessions } => {
             let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
-            return s.children_listed(sessions) || changed || link_changed;
+            let listed = s.children_listed(sessions);
+            if listed {
+                s.reconcile_child_tabs(Some(tx));
+            }
+            return listed || changed || link_changed;
         }
         Incoming::Messages { session, messages } => {
             s.pages.sync.server_read(&session);
