@@ -78,13 +78,17 @@ pub(super) fn about_other_contributors(s: &App) -> u32 {
     if !crate::headless() {
         ABOUT_ASKED.call_once(|| {
             let waker = (*s.waker).clone();
-            rune::task::spawn("about-contributors", move || {
+            opencode_kit::async_task::spawn_async("about-contributors", async move {
                 let agent = net_trust::build_agent(net_trust::agent_config().build());
-                let link = agent
+                let req = agent
                     .get("https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1")
                     .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
-                    .call()
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                #[cfg(target_arch = "wasm32")]
+                let resp = req.call_async().await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let resp = req.call();
+                let link = resp
                     .ok()
                     .and_then(|r| r.headers().get("link").and_then(|v| v.to_str().ok()).map(str::to_owned));
                 let writers = pages::about::WRITERS_COUNT;

@@ -239,13 +239,12 @@ if (-not $NoBuild) {
     '--enable-mutable-globals',
     '--enable-reference-types',
     '--enable-multivalue',
-    '--enable-extended-const',
-    '--enable-tail-call',
-    '--enable-exception-handling'
+    '--enable-extended-const'
   )
   if (-not $Dev -and -not $fastRelease) {
-    # JSPI-safe Binaryen -Oz pass, keeping the `name` section (-g) so `web-warm.mjs` can resolve
-    # warming function names and `__stack_pointer` before stripping `name`.
+    # Binaryen -Oz pass scoped to baseline Wasm features (no tail-call or exception-handling so
+    # output runs on Chrome/Edge 114+, Firefox 112+, Safari/iOS 17.4+), keeping the `name` section
+    # (-g) so `web-warm.mjs` can resolve warming function names and `__stack_pointer` before stripping.
     $wasmOpt = if (-not [string]::IsNullOrWhiteSpace($env:WASM_OPT)) {
       $cmd = Get-Command $env:WASM_OPT -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
       if (-not $cmd) { throw "WASM_OPT '$env:WASM_OPT' not found." }

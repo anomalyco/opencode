@@ -13,10 +13,11 @@ use std::collections::HashMap;
 
 use opencode_kit::client::{Request, Server};
 use opencode_kit::model::SessionInfo;
+use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::servers::ServerKey;
 use opencode_search::path_index::LivePaths;
 use rune::machine::{Attempt, Seq};
-use rune::{KeyEvent, Latest, PointerPress, TextEdit, Tx, Waker};
+use rune::{KeyEvent, PointerPress, TextEdit, Tx, Waker};
 use serde_json::Value;
 
 pub mod attachment;
@@ -217,7 +218,7 @@ pub struct Mentions {
     /// Server-scoped catalogs and session search matches so identical directory paths never bleed
     /// across servers.
     by_server: HashMap<ServerKey, ServerMentions>,
-    catalog_fetch: Latest<Catalog>,
+    catalog_fetch: AsyncLatest<Catalog>,
     /// Server targeted by the currently pending `catalog_fetch`, if any.
     catalog_server: Option<ServerKey>,
     /// The open list's file and session searches, scoped to `search_server` and `search_directory`.
@@ -225,8 +226,8 @@ pub struct Mentions {
     search_server: Option<ServerKey>,
     search_directory: Option<String>,
     pub seq: Seq,
-    files_fetch: Latest<FilesReply>,
-    sessions_fetch: Latest<SessionsReply>,
+    files_fetch: AsyncLatest<FilesReply>,
+    sessions_fetch: AsyncLatest<SessionsReply>,
     /// The `/cd` directory list's search, over a literal path.
     pub directory: directory::State,
     /// The fixture's files, searched locally.

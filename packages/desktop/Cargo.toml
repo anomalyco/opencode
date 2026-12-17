@@ -110,7 +110,7 @@ license = "MIT"
 # `rune-gpu/wgsl-compiler` enabled for runtime custom WGSL shaders in `office`/`egg` after
 # anomalyco/rune#8182), `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`, and
 # Windows `windows-media`
-# are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `jspi`, `web-browser`, and
+# are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `web-browser` and
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
 # rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
 # without enabling `rune-image`'s native CPU `svg` rasterizer).

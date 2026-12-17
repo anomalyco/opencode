@@ -250,18 +250,25 @@ fn optional_index<T>(r: Result<T, opencode_kit::wire_error::WireError>) -> Resul
 }
 
 impl First {
-    pub fn fetch(server: &Server) -> Result<First, String> { Self::fetch_with_tier1(server, !deferred()) }
+    pub fn fetch_sync(server: &Server) -> Result<First, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        { opencode_kit::async_task::block_on_fast(Self::fetch(server)) }
+        #[cfg(target_arch = "wasm32")]
+        { opencode_kit::async_task::try_block_on_ready(Self::fetch(server)).unwrap_or_else(|| Err("deferred on wasm32".to_owned())) }
+    }
 
-    fn fetch_with_tier1(server: &Server, include_tier1: bool) -> Result<First, String> {
-        let get = |path: &'static str| {
+    pub async fn fetch(server: &Server) -> Result<First, String> { Self::fetch_with_tier1(server, !deferred()).await }
+
+    async fn fetch_with_tier1(server: &Server, include_tier1: bool) -> Result<First, String> {
+        let get = |path: &'static str| async move {
             let start = Instant::now();
-            let r = server.get(path);
+            let r = server.get(path).await;
             crate::telemetry::launch_read(path, start);
             r
         };
-        let get_sessions = |path: &'static str| {
+        let get_sessions = |path: &'static str| async move {
             let start = Instant::now();
-            let r = server.fetch_sessions(path);
+            let r = server.fetch_sessions(path).await;
             crate::telemetry::launch_read(path, start);
             r
         };
@@ -270,15 +277,12 @@ impl First {
         let (projects, sessions, active, tier1) = {
             let _ = include_tier1;
             // A page started Tier-0 reads with itself (`start_first_reads`); a retry starts them here.
-            // On failure, pop only the remaining Tier-0 entries via zero-timeout reads so stale
-            // errors never linger across retries while `?session=` `/message` prefetches stay intact.
+            // On failure, drop only the remaining Tier-0 entries so stale errors never linger across
+            // retries while `?session=` `/message` prefetches stay intact.
             server.start_gets(&TIER0_READS);
-            let drop_started = |paths: &[&str]| {
-                for path in paths { let _ = server.get_json_within_with(path, Duration::ZERO, |_| Ok(())); }
-            };
-            let projects = get(projects_path).map_err(|e| { drop_started(&[sessions_path, active_path]); e.to_string() })?;
-            let sessions = optional_index(get_sessions(sessions_path)).inspect_err(|_| drop_started(&[active_path]))?;
-            let active = optional_index(get(active_path))?;
+            let projects = get(projects_path).await.map_err(|e| { server.drop_started_gets(&[sessions_path, active_path]); e.to_string() })?;
+            let sessions = optional_index(get_sessions(sessions_path).await).inspect_err(|_| server.drop_started_gets(&[active_path]))?;
+            let active = optional_index(get(active_path).await)?;
             (projects, sessions, active, None)
         };
         // Tier-0 reads in parallel (+ zero-DOM Tier-1 catalogs for synchronous headless snapshots).
@@ -286,21 +290,22 @@ impl First {
         // drain retries cleanly instead of committing an empty session list.
         #[cfg(not(target_arch = "wasm32"))]
         let (projects, sessions, active, tier1) = {
+            use opencode_kit::async_task::block_on_fast;
             fn join<T>(t: std::thread::ScopedJoinHandle<'_, T>) -> Result<T, String> { t.join().map_err(|_| "first read panicked".to_owned()) }
             std::thread::scope(|scope| {
-                let s = scope.spawn(move || get_sessions(sessions_path));
-                let ac = scope.spawn(move || get(active_path));
+                let s = scope.spawn(move || block_on_fast(get_sessions(sessions_path)));
+                let ac = scope.spawn(move || block_on_fast(get(active_path)));
                 let t1 = include_tier1.then(|| {
                     crate::connect::PickerList::ALL.into_iter().zip(TIER1_TELEMETRY_PATHS).map(|(list, path)| {
                         scope.spawn(move || {
                             let start = Instant::now();
-                            let r = crate::connect::picker_reads::fetch_boot_staged(server, list);
+                            let r = block_on_fast(crate::connect::picker_reads::fetch_boot_staged(server, list));
                             crate::telemetry::launch_read(path, start);
                             r
                         })
                     }).collect::<Vec<_>>()
                 });
-                let projects = get(projects_path).map_err(|e| e.to_string())?;
+                let projects = block_on_fast(get(projects_path)).map_err(|e| e.to_string())?;
                 let (sessions, active) = (optional_index(join(s)?)?, optional_index(join(ac)?)?);
                 let tier1 = match t1 {
                     Some(handles) => {
@@ -331,15 +336,14 @@ pub struct Ready {
 }
 
 /// The path of session `id`'s newest page, as its reader asks for it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn newest_page(id: &str) -> String { format!("/api/session/{id}/message?limit={}&order=desc", session_pages::LATEST) }
 
 /// Asks `server` for the restored session's newest page (`page`, its path) without waiting for
 /// it. On `wasm32`, `Pages::live` reads with `X-OpenCode-Capabilities: experimental-media-uri`
 /// (or adopts `boot.js`'s `?session=` prefetch), so headerless `start_gets` is never used here.
+#[cfg(not(target_arch = "wasm32"))]
 fn ask_page(server: &Server, page: Option<String>) -> Option<session_pages::Early> {
-    #[cfg(target_arch = "wasm32")]
-    { let _ = (server, page); None }
-    #[cfg(not(target_arch = "wasm32"))]
     page.and_then(|path| session_pages::Early::ask(server, path))
 }
 
@@ -384,7 +388,7 @@ pub fn head_start() {
         let Some(candidate) = candidate else { return };
         REACHED.store(true, Ordering::Relaxed);
         rune::marks::mark("reads.head.asked");
-        read.send(First::fetch_with_tier1(&candidate, false)).ok();
+        read.send(opencode_kit::async_task::block_on_fast(First::fetch_with_tier1(&candidate, false))).ok();
         rune::marks::mark("reads.head.in");
     };
     if std::thread::Builder::new().name("opencode-first-head".into()).spawn(work).is_ok() {
@@ -416,6 +420,7 @@ pub const GRACE: Duration = Duration::from_secs(5);
 /// The server `server` stands for (`service.json` when `discover`), probed until it answers or
 /// `grace` runs out; true when it answered. `registered_up`: what the caller has just found at
 /// the registered service's address, for the first try.
+#[cfg(not(target_arch = "wasm32"))]
 fn probe(server: &Server, discover: bool, grace: Duration, mut registered_up: Option<bool>) -> (Server, bool) {
     let start = Instant::now();
     let mut pause = Duration::from_millis(250);
@@ -482,126 +487,115 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
     let fallback = fallback_fixture && own;
     let discover_local = own && !crate::servers::has_explicit_server();
     let server = if discover_local { crate::servers::runtime::own_server().unwrap_or_else(|| server.clone()) } else { server.clone() };
-    // A page whose first reads are all in (index.html asked as it started) takes them now, so the
-    // next frame, the first one usually, is Home with its sessions: as task work it'd wait for the
-    // page's next turn, after that frame.
     #[cfg(target_arch = "wasm32")]
-    let now = !discover_local && server.gets_in(&TIER0_READS);
-    #[cfg(not(target_arch = "wasm32"))]
-    let now = false;
-    // The session the window restores, when it's the app's own server's: its newest page is
-    // read with the first reads, not a round trip after them.
-    let page = match &*s.route {
-        Route::Session { id, server } if server == crate::servers::runtime::active(s) && own => Some(newest_page(id)),
-        _ => None,
-    };
-    // The launch's first probe takes up what `head_start` asked for from the top of `main`.
-    #[cfg(not(target_arch = "wasm32"))]
-    let head = if discover_local { HEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() } else { None };
-    let work = move || {
-        let notify = || { if let Some(w) = &wake { w(); } };
-        // What the head start found at the registered service's address, for the probe below.
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut registered_up = None;
-        #[cfg(target_arch = "wasm32")]
-        let registered_up = None;
-        // The registered service's answers to the first reads say it is OpenCode's. One that
-        // fails them, or isn't there, is found the long way below, as every later probe is.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(head) = head && let Ok(reach) = head.reach.recv() {
-            let managed = crate::servers::sidecar::managed();
-            if !managed {
-                registered_up = Some(reach.is_some());
-            }
-            let candidate = reach.and_then(|head_srv| {
-                opencode_kit::local_service::registered(&server)
-                    .filter(|c| c.base == head_srv.base && c.auth_header() == head_srv.auth_header())
-                    .filter(|c| !managed || crate::servers::sidecar::head_start_matches(c))
-            });
-            if let Some(candidate) = candidate {
-                took.set(Instant::now()).ok();
-                notify();
-                // Beside the head start's reads, not after them: with a server 300 ms away the
-                // page was a second round (asked at 333 ms, in at 645 ms).
-                let early = ask_page(&candidate, page.clone());
-                if let Ok(first @ Ok(_)) = head.first.recv()
-                    && (!managed || crate::servers::sidecar::head_start_matches(&candidate))
-                {
-                    let beta_tabs = beta_tabs.then(crate::tabs::from_beta).flatten();
-                    out.send(Ready { server: Some(candidate), beta_tabs, first: Some(first), page: early }).ok();
-                    notify();
-                    return;
-                }
-            }
+    {
+        let _ = (beta_tabs, fallback, grace, retry, took);
+        // A page whose first reads are all in (index.html asked as it started) takes them now, so the
+        // next frame, the first one usually, is Home with its sessions: as task work it'd wait for the
+        // page's next turn, after that frame.
+        if !discover_local
+            && server.gets_in(&TIER0_READS)
+            && let Some(first) = opencode_kit::async_task::try_block_on_ready(First::fetch(&server))
+        {
+            out.send(Ready { server: Some(server), first: Some(first), ..Default::default() }).ok();
+            if let Some(w) = &wake { w(); }
+            return (rx, accepted);
         }
-        // When managing the local background service (windowed run with no explicit --server /
-        // OPENCODE_SERVER_URL), ensure `opencode serve --service` is running just like official
-        // Desktop (`packages/desktop/src/main/service/background-service.ts`).
-        #[cfg(not(target_arch = "wasm32"))]
-        let sidecar_result = if discover_local && crate::servers::sidecar::managed() {
-            Some(if retry { crate::servers::sidecar::reconnect() } else { crate::servers::sidecar::connection() })
-        } else {
-            None
+        if let Err(e) = opencode_kit::async_task::spawn_async("opencode-first", async move {
+            let first = First::fetch(&server).await;
+            out.send(Ready { server: Some(server), first: Some(first), ..Default::default() }).ok();
+            if let Some(w) = &wake { w(); }
+        }) {
+            eprintln!("opencode-rune: failed to spawn first reads: {e}");
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // The session the window restores, when it's the app's own server's: its newest page is
+        // read with the first reads, not a round trip after them.
+        let page = match &*s.route {
+            Route::Session { id, server } if server == crate::servers::runtime::active(s) && own => Some(newest_page(id)),
+            _ => None,
         };
-        #[cfg(target_arch = "wasm32")]
-        let sidecar_result: Option<Result<Server, String>> = { let _ = retry; None };
-
-        let (actual, reached, start_err) = match sidecar_result {
-            Some(Ok(actual)) => (actual, true, None),
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(Err(err)) => {
-                // Never fall back to unversioned `service.json` discovery when the managed sidecar
-                // fails (which could adopt a dying pre-update daemon). Only probe plain `:4096`
-                // without reading `service.json` when no bundled CLI version is required.
-                if crate::servers::sidecar::bundled_probe_version().is_none() {
-                    let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
-                    if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
-                        .and_then(|v| v.into_string().ok())
-                        .filter(|p| !p.is_empty())
+        // The launch's first probe takes up what `head_start` asked for from the top of `main`.
+        let head = if discover_local { HEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() } else { None };
+        let work = move || {
+            let notify = || { if let Some(w) = &wake { w(); } };
+            let mut registered_up = None;
+            if let Some(head) = head && let Ok(reach) = head.reach.recv() {
+                let managed = crate::servers::sidecar::managed();
+                if !managed { registered_up = Some(reach.is_some()); }
+                let candidate = reach.and_then(|head_srv| {
+                    opencode_kit::local_service::registered(&server)
+                        .filter(|c| c.base == head_srv.base && c.auth_header() == head_srv.auth_header())
+                        .filter(|c| !managed || crate::servers::sidecar::head_start_matches(c))
+                });
+                if let Some(candidate) = candidate {
+                    took.set(Instant::now()).ok();
+                    notify();
+                    let early = ask_page(&candidate, page.clone());
+                    if let Ok(first @ Ok(_)) = head.first.recv()
+                        && (!managed || crate::servers::sidecar::head_start_matches(&candidate))
                     {
-                        plain = plain.with_password(&pw);
+                        let beta_tabs = beta_tabs.then(crate::tabs::from_beta).flatten();
+                        out.send(Ready { server: Some(candidate), beta_tabs, first: Some(first), page: early }).ok();
+                        notify();
+                        return;
                     }
-                    let (actual, reached) = probe(&plain, false, Duration::ZERO, None);
-                    (actual, reached, Some(err))
-                } else {
-                    (server.clone(), false, Some(err))
                 }
             }
-            #[cfg(target_arch = "wasm32")]
-            Some(Err(err)) => (server.clone(), false, Some(err)),
-            None if !discover_local => (server.clone(), true, None),
-            None => {
-                let (actual, reached) = probe(&server, discover_local, grace, registered_up);
-                (actual, reached, None)
-            }
-        };
-        let ready = if !reached {
-            if fallback {
-                Ready::default()
+            let sidecar_result = if discover_local && crate::servers::sidecar::managed() {
+                Some(if retry { crate::servers::sidecar::reconnect() } else { crate::servers::sidecar::connection() })
             } else {
-                let msg = start_err.unwrap_or_else(|| format!("No OpenCode server responded at {}", actual.base));
-                Ready { server: Some(actual), first: Some(Err(msg)), ..Default::default() }
-            }
-        } else {
-            if discover_local {
-                // Only set `REACHED` / `took` after a verified local reach so remote timeouts
-                // never stand in sidecar's saved list or falsely report `Link::Slow`.
-                REACHED.store(true, Ordering::Relaxed);
-                took.set(Instant::now()).ok();
-                notify();
-            }
-            let beta_tabs = beta_tabs.then(crate::tabs::from_beta).flatten();
-            let page = ask_page(&actual, page);
-            let first = First::fetch(&actual);
-            Ready { server: Some(actual), beta_tabs, first: Some(first), page }
+                None
+            };
+            let (actual, reached, start_err) = match sidecar_result {
+                Some(Ok(actual)) => (actual, true, None),
+                Some(Err(err)) => {
+                    if crate::servers::sidecar::bundled_probe_version().is_none() {
+                        let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
+                        if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
+                            .and_then(|v| v.into_string().ok())
+                            .filter(|p| !p.is_empty())
+                        {
+                            plain = plain.with_password(&pw);
+                        }
+                        let (actual, reached) = probe(&plain, false, Duration::ZERO, None);
+                        (actual, reached, Some(err))
+                    } else {
+                        (server.clone(), false, Some(err))
+                    }
+                }
+                None if !discover_local => (server.clone(), true, None),
+                None => {
+                    let (actual, reached) = probe(&server, discover_local, grace, registered_up);
+                    (actual, reached, None)
+                }
+            };
+            let ready = if !reached {
+                if fallback {
+                    Ready::default()
+                } else {
+                    let msg = start_err.unwrap_or_else(|| format!("No OpenCode server responded at {}", actual.base));
+                    Ready { server: Some(actual), first: Some(Err(msg)), ..Default::default() }
+                }
+            } else {
+                if discover_local {
+                    REACHED.store(true, Ordering::Relaxed);
+                    took.set(Instant::now()).ok();
+                    notify();
+                }
+                let beta_tabs = beta_tabs.then(crate::tabs::from_beta).flatten();
+                let page = ask_page(&actual, page);
+                let first = opencode_kit::async_task::block_on_fast(First::fetch(&actual));
+                Ready { server: Some(actual), beta_tabs, first: Some(first), page }
+            };
+            out.send(ready).ok();
+            notify();
         };
-        out.send(ready).ok();
-        notify();
-    };
-    if now {
-        work();
-    } else if let Err(e) = rune::task::spawn("opencode-first", work) {
-        eprintln!("opencode-rune: failed to spawn first reads: {e}");
+        if let Err(e) = rune::task::spawn("opencode-first", work) {
+            eprintln!("opencode-rune: failed to spawn first reads: {e}");
+        }
     }
     (rx, accepted)
 }
@@ -624,7 +618,10 @@ impl App {
     pub(crate) fn set_media_fetch(&mut self) {
         let Source::Live { server, .. } = &*self.source else { return };
         let media = server.clone();
-        self.composer_ext.attach.set_fetch(std::sync::Arc::new(move |hash: &str| media.media(hash).map_err(|e| e.to_string())));
+        self.composer_ext.attach.set_fetch(std::sync::Arc::new(move |hash: &str| {
+            let (media, hash) = (media.clone(), hash.to_owned());
+            Box::pin(async move { media.media(&hash).await.map_err(|e| e.to_string()) })
+        }));
         // Markdown images read through the server as Desktop's `readLocalImage` does; web
         // images and link favicons come from the web, as the browser fetches them for Desktop.
         let files = server.clone();
@@ -632,25 +629,32 @@ impl App {
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
         self.composer_ext.attach.store.markdown.set_fetch(
             std::sync::Arc::new(move |directory: &str, path: &str| {
-                if let Some(item) = browser_policy::preview::artifact_address(path) {
-                    return files.get_bytes(&browser_policy::preview::artifact_view_path(&item)).map_err(|e| e.kind.to_string());
-                }
-                // A machine's file is on no disk here, local server or not.
-                if opencode_kit::machine_path::is_machine_path(path) {
-                    return files.machine_file(path).map_err(|e| e.kind.to_string());
-                }
+                let (files, directory, path) = (files.clone(), directory.to_owned(), path.to_owned());
                 #[cfg(not(target_arch = "wasm32"))]
-                if files.is_local() {
-                    let root = opencode_feature_open_in::pinned_local_root(directory, home.as_deref()).unwrap_or_else(|| directory.to_owned());
-                    let abs = opencode_kit::path::absolute(&root, path);
-                    if !browser_policy::verify_local_path(&abs).is_ok_and(|v| v.is_file) {
-                        return Err("refused non-local or unsafe image path".to_owned());
+                let home = home.clone();
+                Box::pin(async move {
+                    if let Some(item) = browser_policy::preview::artifact_address(&path) {
+                        return files.get_bytes(&browser_policy::preview::artifact_view_path(&item)).await.map_err(|e| e.kind.to_string());
                     }
-                }
-                let encoded = crate::review::data::encode_fs_path(path);
-                files.get_bytes(&format!("/api/fs/read/{encoded}?location%5Bdirectory%5D={}", crate::switcher::encode(directory))).map_err(|e| e.kind.to_string())
+                    if opencode_kit::machine_path::is_machine_path(&path) {
+                        return files.machine_file(&path).await.map_err(|e| e.kind.to_string());
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if files.is_local() {
+                        let root = opencode_feature_open_in::pinned_local_root(&directory, home.as_deref()).unwrap_or_else(|| directory.clone());
+                        let abs = opencode_kit::path::absolute(&root, &path);
+                        if !browser_policy::verify_local_path(&abs).is_ok_and(|v| v.is_file) {
+                            return Err("refused non-local or unsafe image path".to_owned());
+                        }
+                    }
+                    let encoded = crate::review::data::encode_fs_path(&path);
+                    files.get_bytes(&format!("/api/fs/read/{encoded}?location%5Bdirectory%5D={}", crate::switcher::encode(&directory))).await.map_err(|e| e.kind.to_string())
+                })
             }),
-            std::sync::Arc::new(crate::web_fetch::get),
+            std::sync::Arc::new(|url: &str| {
+                let url = url.to_owned();
+                Box::pin(async move { crate::web_fetch::get(&url).await })
+            }),
         );
     }
 

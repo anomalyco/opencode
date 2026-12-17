@@ -69,7 +69,7 @@ pub struct BrowserOverlay {
     pub state: Overlay,
     pub(super) describe: super::comment_describe::PendingDescribe,
     seq: Seq,
-    mention_fetch: rune::Latest<(Attempt, Option<Vec<String>>)>,
+    mention_fetch: opencode_kit::async_task::AsyncLatest<(Attempt, Option<Vec<String>>)>,
     spare: TextEdit,
     pane_size: Cell<[f32; 2]>,
 }

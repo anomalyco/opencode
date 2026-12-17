@@ -15,8 +15,8 @@ use crate::shown::{Effect, Event, LOADING_AFTER, Shown};
 use crate::{Reply, Restore, SwitcherHost, restore_replied_on, search, servers};
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
-pub fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
-    let Ok(raw) = opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)) else {
+pub async fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
+    let Ok(raw) = opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)).await else {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
@@ -178,7 +178,7 @@ fn sessions_step(host: &mut dyn SwitcherHost, event: search::Event<()>, tx: &mut
             search::Effect::Fetch { attempt, query } => {
                 let Some(server) = host.live_server() else { continue };
                 let asked = Listed::asked(host.switcher().mode);
-                host.switcher_mut().fetch.request(query, move |q| Reply { attempt, items: servers::found(&server, &q, asked) });
+                host.switcher_mut().fetch.request(query, move |q| async move { Reply { attempt, items: servers::found(&server, &q, asked).await } });
             }
         }
     }
@@ -233,7 +233,7 @@ fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, tx: &mu
                     continue;
                 };
                 let dir = host.session(&sid).map(|s| s.directory.clone()).unwrap_or_default();
-                host.switcher_mut().files_fetch.request(query, move |q| Reply { attempt, items: Ok(fetch_live_find(&server, &dir, &q, 100)) });
+                host.switcher_mut().files_fetch.request(query, move |q| async move { Reply { attempt, items: Ok(fetch_live_find(&server, &dir, &q, 100).await) } });
             }
         }
     }

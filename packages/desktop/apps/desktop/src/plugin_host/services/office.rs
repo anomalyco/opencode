@@ -352,8 +352,8 @@ fn open(
             ui_thread: std::thread::current().id(),
             deliver,
         };
-        app.job(move |srv| {
-            let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).map_err(|e| {
+        app.job_async(move |srv| async move {
+            let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).await.map_err(|e| {
                 let size = match e.kind {
                     opencode_kit::wire_error::WireKind::TooLarge { length: Some(len), .. } => len,
                     _ => 0,

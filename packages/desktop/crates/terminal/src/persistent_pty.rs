@@ -137,7 +137,7 @@ pub(crate) fn run_persistent_worker(
     waker: Waker,
 ) {
     let id = attachment_id();
-    let (snapshot, url) = match fetch(&server, &pty_id, &id, observer) {
+    let (snapshot, url) = match opencode_kit::async_task::block_on_fast(fetch(&server, &pty_id, &id, observer)) {
         Ok(start) => start,
         Err(status) => return finish(&shared, &waker, status),
     };
@@ -273,10 +273,10 @@ fn connect(url: &str) -> tungstenite::Result<Socket> {
 
 /// The server's snapshot of the terminal and the address to attach at (a one-use ticket in it),
 /// or how the attachment ends before it starts.
-fn fetch(server: &Server, pty_id: &str, id: &str, observer: bool) -> Result<(PersistentPtySnapshot, String), (SessionStatus, bool)> {
-    let snapshot = server.terminal_snapshot(pty_id).map_err(|e| gone(&e))?;
+async fn fetch(server: &Server, pty_id: &str, id: &str, observer: bool) -> Result<(PersistentPtySnapshot, String), (SessionStatus, bool)> {
+    let snapshot = server.terminal_snapshot(pty_id).await.map_err(|e| gone(&e))?;
     let from = if replays_all(&snapshot) { 0 } else { snapshot.info.tail };
-    let url = server.terminal_connect_url(pty_id, from, id, observer).map_err(|e| gone(&e))?;
+    let url = server.terminal_connect_url(pty_id, from, id, observer).await.map_err(|e| gone(&e))?;
     Ok((snapshot, url))
 }
 

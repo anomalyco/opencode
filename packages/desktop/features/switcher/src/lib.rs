@@ -34,9 +34,10 @@ use opencode_kit::servers::ServerKey;
 use opencode_search::fulltext::{Kind as FullTextKind, Snippet};
 use opencode_search::query::{Highlight, HighlightEvent};
 use opencode_ui::keymap::Bind;
+use opencode_kit::async_task::AsyncLatest;
 use opencode_ui::palette::Pal;
 use rune::machine::Seq;
-use rune::{Chord, Cx, Direction, El, KeyEvent, Latest, RetainedRegion, TextEdit, Tx, Waker};
+use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, Waker};
 
 pub use actions::{close, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
 pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
@@ -325,8 +326,8 @@ pub struct Switcher {
     /// source machine (`search.rs`).
     pub(crate) sessions: search::Source<()>,
     pub(crate) files: search::Source<String>,
-    pub(crate) fetch: Latest<Reply<SessionInfo>>,
-    pub(crate) files_fetch: Latest<Reply<String>>,
+    pub(crate) fetch: AsyncLatest<Reply<SessionInfo>>,
+    pub(crate) files_fetch: AsyncLatest<Reply<String>>,
     /// The fixture's answer to the file query and when it lands (its `find_ms`, as a server's).
     pub(crate) fixture_find: Option<(f64, Reply<String>)>,
     /// What the list shows while its searches run (`shown.rs`).
@@ -366,8 +367,8 @@ impl Switcher {
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
-        self.fetch = Latest::new(waker.clone());
-        self.files_fetch = Latest::new(waker);
+        self.fetch = AsyncLatest::new(waker.clone());
+        self.files_fetch = AsyncLatest::new(waker);
     }
 
     /// The keys highlight row `key`.

@@ -199,13 +199,13 @@ fn load_history(host: &mut dyn MessageNavHost, attempt: u32, tx: &mut Tx) {
 }
 
 /// Executes [`HistoryRequest`] off the UI thread against the live [`Server`].
-pub fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
+pub async fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
     let attachment = opencode_i18n::t!("common.attachment");
     HistoryReply {
         server: request.server.clone(),
         session: request.session.clone(),
         attempt: request.attempt,
-        result: history(server, &request.session, attachment),
+        result: history(server, &request.session, attachment).await,
     }
 }
 
@@ -411,7 +411,7 @@ fn created(id: &str) -> i64 {
 
 /// Every sent prompt of session `sid`, 200 a page (`loadHistory`): its words, then its files,
 /// agents and skills that aren't mentions in them.
-pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
+pub async fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut cursor_retried = false;
@@ -421,6 +421,7 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
         // with `experimental-media-uri` so large attachments stay refs).
         let page = match server
             .read_media_refs_within(&format!("/api/session/{sid}/message?type=user&limit=200{after}"), Duration::from_secs(30))
+            .await
         {
             Ok(page) => page,
             Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {

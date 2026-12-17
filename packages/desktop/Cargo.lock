@@ -4273,6 +4273,7 @@ dependencies = [
  "js-sys",
  "rune-core",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

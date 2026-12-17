@@ -128,6 +128,7 @@ pub fn poll() -> bool {
     arrived
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let agent = net_trust::build_agent(
         net_trust::with_external_buffers(net_trust::agent_config())
@@ -136,4 +137,9 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     );
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
     resp.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fetch(_url: &str) -> Result<Vec<u8>, String> {
+    Err("Office CJK fonts are not supported on wasm32".to_owned())
 }

@@ -226,9 +226,10 @@ pub(super) fn retry_load() {
 }
 
 fn spawn_fetch() {
-    let started = rune::task::spawn_background("web-themes", || {
+    let started = opencode_kit::async_task::spawn_async_background("web-themes", async move {
         let fetched = opencode_kit::client::Server::anonymous("")
             .get_bytes_with_limit(THEMES_URL, MAX_THEMES_JSON_BYTES)
+            .await
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| {

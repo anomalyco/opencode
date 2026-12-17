@@ -65,16 +65,16 @@ impl Server {
     /// answers false the request ends there. Waiting for the server's response after the body
     /// finishes sending is bounded by [`UPLOAD_RESPONSE_TIMEOUT`], and auth/SSO responses
     /// (`401`/`403`/`302`/HTML login walls) are surfaced distinctly.
-    pub fn upload(&self, directory: &str, name: &str, body: &mut dyn Read, size: u64, sent: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
-        self.upload_inner(directory, name, body, size, sent)
+    pub async fn upload(&self, directory: &str, name: &str, body: &mut (dyn Read + Send), size: u64, sent: &mut (dyn FnMut(u64) -> bool + Send)) -> Result<String, UploadError> {
+        self.upload_inner(directory, name, body, size, sent).await
     }
 
     /// Like [`Server::upload`], attaching `tag` on `wasm32` so [`Server::abort_upload`] cancels
     /// the underlying browser `AbortController` immediately on cancel or stall timeout.
-    pub fn upload_tagged(&self, tag: &str, directory: &str, name: &str, body: &mut dyn Read, size: u64, sent: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
+    pub async fn upload_tagged(&self, tag: &str, directory: &str, name: &str, body: &mut (dyn Read + Send), size: u64, sent: &mut (dyn FnMut(u64) -> bool + Send)) -> Result<String, UploadError> {
         #[cfg(target_arch = "wasm32")]
         {
-            let (res, aborted) = ureq_web::with_abort_tag(tag, || self.upload_inner(directory, name, body, size, sent));
+            let (res, aborted) = ureq_web::with_abort_tag_async(tag, self.upload_inner(directory, name, body, size, sent)).await;
             if aborted {
                 return Err(UploadError::Aborted);
             }
@@ -83,14 +83,14 @@ impl Server {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = tag;
-            self.upload_inner(directory, name, body, size, sent)
+            self.upload_inner(directory, name, body, size, sent).await
         }
     }
 
-    fn upload_inner(&self, directory: &str, name: &str, body: &mut dyn Read, size: u64, sent: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
+    async fn upload_inner(&self, directory: &str, name: &str, body: &mut (dyn Read + Send), size: u64, sent: &mut (dyn FnMut(u64) -> bool + Send)) -> Result<String, UploadError> {
         // What Desktop's request rejects with (`destination.ts:60-64`): its status, or nothing more.
         let failed = |status: Option<u16>| UploadError::failed(status.map_or_else(|| "Upload failed".to_owned(), |n| format!("Upload failed with status {n}")));
-        let info = self.get("/api/info").map_err(|e| match e.kind {
+        let info = self.get("/api/info").await.map_err(|e| match e.kind {
             WireKind::Status { status: status @ (401 | 403), .. } => UploadError::Unauthorized(status),
             WireKind::Redirected { status, .. } => UploadError::Redirected(status),
             WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => UploadError::Redirected(status),
@@ -129,7 +129,10 @@ impl Server {
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size.to_string());
         let mut reader = Progress { body, sent: 0, report: sent, stopped: false };
+        #[cfg(not(target_arch = "wasm32"))]
         let result = req.send(ureq::SendBody::from_reader(&mut reader));
+        #[cfg(target_arch = "wasm32")]
+        let result = req.send_async(ureq::SendBody::from_reader(&mut reader)).await;
         if reader.stopped {
             return Err(UploadError::Aborted);
         }

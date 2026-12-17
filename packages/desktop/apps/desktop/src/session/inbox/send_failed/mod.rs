@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Inbox, Message, ModelRef, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
-use rune::task::Queue;
+use opencode_kit::async_task::AsyncQueue;
 use rune::{TextEdit, Tx};
 use session_view::composer::history::Entry;
 
@@ -220,7 +220,7 @@ impl SendFailedHost for App {
         matches!(*self.source, Source::Live { allow_send: true, .. })
     }
 
-    fn live_writer(&self) -> Option<Queue<Write>> {
+    fn live_writer(&self) -> Option<AsyncQueue<Write>> {
         match &*self.source {
             Source::Live { writes: Some(writer), .. } => Some(writer.clone()),
             _ => None,

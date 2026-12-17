@@ -226,7 +226,7 @@ fn dispatch_tool_call(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-call".into())
         .spawn(move || {
-            let reply = match client.mcp_app_call(&mcp_server, dir.as_deref(), &sid, &tool_name, args) {
+            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_call(&mcp_server, dir.as_deref(), &sid, &tool_name, args)) {
                 Ok(data) => rpc_result(&rid, data),
                 Err(err) => rpc_error(&rid, -32000, err),
             };
@@ -263,7 +263,7 @@ fn dispatch_resource_read(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-read".into())
         .spawn(move || {
-            let reply = match client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &res_uri) {
+            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &res_uri)) {
                 Ok(data) => rpc_result(&rid, strip_resource_types(data)),
                 Err(err) => rpc_error(&rid, -32000, err),
             };

@@ -134,7 +134,7 @@ impl PreparedImage {
 }
 
 /// Reads a `media:` ref's bytes (`Server::media` live; a stub in tests).
-pub type Fetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type Fetch = Arc<dyn Fn(&str) -> opencode_kit::async_task::BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 
 /// Result of querying or starting an on-demand full-resolution lightbox load.
 pub(crate) enum FullLoad {

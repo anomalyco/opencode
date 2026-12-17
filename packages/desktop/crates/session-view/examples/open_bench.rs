@@ -104,9 +104,10 @@ fn run() -> Result<(), String> {
             let server = Server::new(&format!("http://{addr}")).with_password("fixture");
             let worker = std::thread::spawn(move || serve_replay(listener, raw, rtt, mbps));
             let start = Instant::now();
-            let (page, timing) = server
-                .read_message_page("/api/session/fixture/message", false, false)
-                .map_err(|e| format!("replay request for {path}: {e}"))?;
+            let (page, timing) = opencode_kit::async_task::block_on_fast(
+                server.read_message_page("/api/session/fixture/message", false, false),
+            )
+            .map_err(|e| format!("replay request for {path}: {e}"))?;
             let decode = timing.parsing.elapsed().as_secs_f64() * 1000.0;
             let http = timing.parsing.duration_since(start).as_secs_f64() * 1000.0;
             let messages = page.messages;
