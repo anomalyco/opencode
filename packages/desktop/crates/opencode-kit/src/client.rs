@@ -41,8 +41,6 @@ pub use preview::{PreviewAbort, PreviewHttpHead};
 pub mod rewrite;
 mod secrets;
 mod sse;
-#[cfg(test)]
-pub(crate) use sse::parse_sse_for_test;
 #[cfg(not(target_arch = "wasm32"))]
 mod sse_reactor;
 #[cfg(not(target_arch = "wasm32"))]

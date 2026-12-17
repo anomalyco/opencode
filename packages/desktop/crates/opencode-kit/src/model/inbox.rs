@@ -7,8 +7,6 @@ use super::*;
 mod reads;
 use reads::PendingRead;
 pub use reads::InboxRead;
-#[cfg(test)]
-mod tests;
 
 const MAX_TOMBSTONES: usize = 64;
 

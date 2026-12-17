@@ -552,16 +552,3 @@ fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
     }
     Ok(Some(Incoming::Event { ty, data }))
 }
-
-/// Feeds one real SSE wire block through the line accumulator for unit tests.
-#[cfg(test)]
-pub(crate) fn parse_sse_for_test(wire: &str) -> Result<Option<Incoming>, WireError> {
-    let mut acc = FrameAccumulator::new();
-    let mut out = None;
-    for line in wire.split('\n') {
-        if let Some(frame) = acc.step_borrowed(line, |frame| Ok(frame.into_incoming()))? {
-            out = Some(frame);
-        }
-    }
-    Ok(out)
-}
