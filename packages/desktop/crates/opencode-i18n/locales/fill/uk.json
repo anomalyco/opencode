@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Очікування субагентів",
   "rune.settings.developer.rewind.title": "Перемотування",
   "rune.settings.developer.title": "Для розробників",
-  "rune.settings.experimental.row.modelPresetsList.description": "Показувати обрані, нещодавні та всі моделі в одному списку без подань «Обране» та «Усі»",
-  "rune.settings.experimental.row.modelPresetsList.title": "Обрані моделі в одному списку",
   "rune.settings.experimental.row.readability.description": "Менша ширина рядка тексту, стриманіший вбудований код, а також вивірена типографіка й відступи в таблицях.",
   "rune.settings.experimental.row.readability.title": "Хронологія з підвищеною читабельністю",
   "rune.settings.experimental.row.sidebarSections.description": "Вибирайте кілька бічних вкладок кліком із ⌘/⇧, виконуйте пакетні дії та групуйте їх під мінімалістичними заголовками, що згортаються.",

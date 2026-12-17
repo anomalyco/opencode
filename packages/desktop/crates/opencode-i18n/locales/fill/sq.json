@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Në pritje të nënagjentëve",
   "rune.settings.developer.rewind.title": "Kthimi pas",
   "rune.settings.developer.title": "Zhvilluesi",
-  "rune.settings.experimental.row.modelPresetsList.description": "Shfaq të preferuarat, modelet e fundit dhe çdo model në një listë të vetme, pa pamjet Të preferuarat dhe Të gjitha",
-  "rune.settings.experimental.row.modelPresetsList.title": "Modelet e preferuara në një listë",
   "rune.settings.experimental.row.readability.description": "Gjerësi më e ngushtë e tekstit, kod brenda rreshtit më i qetë, si dhe tipografi e hapësira tabelash të rafinuara.",
   "rune.settings.experimental.row.readability.title": "Rrjedhë kohore me lexueshmëri të lartë",
   "rune.settings.experimental.row.sidebarSections.description": "Përzgjidh disa skeda anësore me ⌘/⇧-klikim, kryej veprime në grup dhe grupoji nën tituj minimalë të palosshëm.",

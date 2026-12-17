@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "ກຳລັງລໍຖ້າຕົວແທນຍ່ອຍ",
   "rune.settings.developer.rewind.title": "ຍ້ອນກັບ",
   "rune.settings.developer.title": "ນັກພັດທະນາ",
-  "rune.settings.experimental.row.modelPresetsList.description": "ສະແດງລາຍການໂປດ, ຕົວແບບຫຼ້າສຸດ ແລະ ທຸກຕົວແບບໃນລາຍການດຽວ, ໂດຍບໍ່ມີມຸມມອງລາຍການໂປດ ແລະ ທັງໝົດ",
-  "rune.settings.experimental.row.modelPresetsList.title": "ຕົວແບບໂປດໃນລາຍການດຽວ",
   "rune.settings.experimental.row.readability.description": "ຄວາມກວ້າງຂໍ້ຄວາມແຄບລົງ, ໂຄ້ດໃນແຖວສະບາຍຕາຂຶ້ນ, ແລະ ປັບໄລຍະຫ່າງຕົວອັກສອນ ແລະ ຕາຕະລາງໃຫ້ເໝາະສົມ.",
   "rune.settings.experimental.row.readability.title": "ໄທມ໌ໄລນ໌ທີ່ອ່ານງ່າຍຂຶ້ນ",
   "rune.settings.experimental.row.sidebarSections.description": "ເລືອກຫຼາຍແຖບດ້ານຂ້າງດ້ວຍ ⌘/⇧-ຄລິກ, ດຳເນີນການເປັນຊຸດ, ແລະ ຈັດກຸ່ມພາຍໃຕ້ຫົວຂໍ້ແບບຫຍໍ້ໄດ້.",

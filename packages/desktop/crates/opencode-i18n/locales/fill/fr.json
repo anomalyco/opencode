@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "En attente des sous-agents",
   "rune.settings.developer.rewind.title": "Revenir en arrière",
   "rune.settings.developer.title": "Développeur",
-  "rune.settings.experimental.row.modelPresetsList.description": "Afficher les favoris, les modèles récents et tous les modèles dans une seule liste, sans vues « Favoris » ni « Tous »",
-  "rune.settings.experimental.row.modelPresetsList.title": "Favoris des modèles dans une seule liste",
   "rune.settings.experimental.row.readability.description": "Largeur de lecture réduite, code en ligne plus discret, et typographie et espacement des tableaux ajustés.",
   "rune.settings.experimental.row.readability.title": "Chronologie plus lisible",
   "rune.settings.experimental.row.sidebarSections.description": "Sélectionnez plusieurs onglets latéraux avec ⌘/⇧-clic, exécutez des actions groupées et regroupez-les sous des en-têtes minimalistes repliables.",

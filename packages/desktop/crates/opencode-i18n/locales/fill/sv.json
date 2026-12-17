@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Väntar på underagenter",
   "rune.settings.developer.rewind.title": "Spola tillbaka",
   "rune.settings.developer.title": "Utvecklare",
-  "rune.settings.experimental.row.modelPresetsList.description": "Visa favoriter, nyligen använda modeller och alla modeller i samma lista, utan separata vyer för Favoriter och Alla.",
-  "rune.settings.experimental.row.modelPresetsList.title": "Modellfavoriter i en lista",
   "rune.settings.experimental.row.readability.description": "Kortare textrader, diskretare kod i löptexten och finjusterad typografi och tabellavstånd.",
   "rune.settings.experimental.row.readability.title": "Mer lättläst tidslinje",
   "rune.settings.experimental.row.sidebarSections.description": "Markera flera flikar i sidofältet med ⌘/⇧-klick, utför åtgärder på alla samtidigt och gruppera dem under enkla, hopfällbara rubriker.",

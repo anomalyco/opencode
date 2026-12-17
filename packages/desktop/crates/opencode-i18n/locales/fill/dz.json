@@ -1070,8 +1070,6 @@
   "rune.session.untitled": "མགོ་མིང་མེད་པའི་ལཱ་ཡུན",
   "rune.settings.developer.rewind.title": "ཕྱིར་ལོག",
   "rune.settings.developer.title": "གོང་འཕེལ་བཟོ་མི",
-  "rune.settings.experimental.row.modelPresetsList.description": "དགའ་མི་དང་ ཆ་མཉམ་གྱི་མཐོང་སྣང་མེད་པར་ དགའ་མི་དང་འཕྲལ་གྱི་དཔེ་ཚད་ དེ་ལས་དཔེ་ཚད་ག་ར་ཐོ་ཡིག་གཅིག་ནང་སྟོན",
-  "rune.settings.experimental.row.modelPresetsList.title": "དགའ་མིའི་དཔེ་ཚད་ཚུ་ཐོ་ཡིག་གཅིག་ནང་",
   "rune.settings.experimental.row.readability.description": "ཡིག་ཚིག་གི་ཚད་དོག་སུ་ གྲལ་ཐིག་ནང་གི་ཨང་རྟགས་ཞི་བདེ་སུ་ དེ་ལས་ཡིག་གཟུགས་དང་ཐིག་ཁྲམ་གྱི་བར་སྟོང་ལེགས་སྒྲིག་འབད་ཡོདཔ།",
   "rune.settings.experimental.row.readability.title": "ལྷག་བདེ་བའི་དུས་ཚོད་ཐིག",
   "rune.settings.experimental.row.sidebarSections.description": "⌘/⇧-ཨེབ་སྟེ་ཟུར་གྱི་ཊེབ་ལེ་ཤ་སེལ་འཐུ་འབད་ སྡེ་ཚན་བྱ་བ་ཚུ་གཡོག་བཀོལ་ དེ་ལས་བསྡུ་ཚུགས་པའི་མགོ་ཡིག་ཆུང་ཀུའི་འོག་ལུ་སྡེ་ཚན་བཟོ།",

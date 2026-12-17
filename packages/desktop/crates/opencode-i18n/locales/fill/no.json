@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Venter på underagenter",
   "rune.settings.developer.rewind.title": "Spol tilbake",
   "rune.settings.developer.title": "Utvikler",
-  "rune.settings.experimental.row.modelPresetsList.description": "Vis favoritter, nylig brukte modeller og alle modeller i én liste uten egne visninger for Favoritter og Alle.",
-  "rune.settings.experimental.row.modelPresetsList.title": "Modellfavoritter i én liste",
   "rune.settings.experimental.row.readability.description": "Kortere tekstlinjer, mindre fremtredende kode i løpende tekst og justert typografi og tabellavstand.",
   "rune.settings.experimental.row.readability.title": "Mer lesbar tidslinje",
   "rune.settings.experimental.row.sidebarSections.description": "Hold inne ⌘ eller ⇧ og klikk for å velge flere faner i sidefeltet. Du kan utføre handlinger på flere faner samtidig og gruppere dem under enkle overskrifter som kan foldes sammen.",

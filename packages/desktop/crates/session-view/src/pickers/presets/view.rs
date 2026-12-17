@@ -7,10 +7,7 @@ mod sections;
 use opencode_kit::model::{Model, effort_label};
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
-use super::actions::set_view;
-use super::state::{
-    PresetView, SpeedEvent, SpeedMenu, active_row, current_model, current_preset, effective_view, entries,
-};
+use super::state::{SpeedEvent, SpeedMenu, active_row, current_model, current_preset, entries};
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, offer_label, speed_name};
 use crate::palette::{Elevate as _, Pal};
 use crate::pickers::{Kind, PickerHost, menu};
@@ -187,9 +184,6 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let scroll_max_h = LIST_MAX_H.min(win_h * 0.5).max(120.0);
 
     let pk = s.pickers();
-    let view = effective_view(pk);
-    // One list (`super::list`): no views to switch between.
-    let single = s.picker_presets_single_list();
     let query = pk.search.text.trim();
     let entry_list = entries(s);
     let active = active_row(s);
@@ -206,8 +200,8 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             .map(|speed| super::tune::option_key(speed.as_deref())),
         _ => active.as_ref().map(|r| format!("model-presets-row-{}", r.id)),
     };
-    let search_bar = search_header::<S>(s, p, view, single, active_desc.unwrap_or_default());
-    let list_body = sections::list_section::<S>(s, p, view, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
+    let search_bar = search_header::<S>(s, p, active_desc.unwrap_or_default());
+    let list_body = sections::list_section::<S>(s, p, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
     let tune = active
         .as_ref()
         .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
@@ -253,20 +247,10 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     out
 }
 
-fn search_header<S: PickerHost>(
-    s: &S,
-    p: &Pal,
-    view: PresetView,
-    single: bool,
-    active_desc: String,
-) -> El {
-    let placeholder = if view == PresetView::All && !single {
-        opencode_i18n::t!("model.presets.searchAll")
-    } else {
-        opencode_i18n::t!("dialog.model.search.placeholder")
-    };
+fn search_header<S: PickerHost>(s: &S, p: &Pal, active_desc: String) -> El {
+    let placeholder = opencode_i18n::t!("dialog.model.search.placeholder");
     let field = pop::search_field(p, "model-presets-search", &s.pickers().search, placeholder)
-        .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
+        .label_static(placeholder)
         .active_descendant(active_desc)
         .pl(10.0)
         .on_edit(|s: &mut S| &mut s.pickers_mut().search)
@@ -289,40 +273,6 @@ fn search_header<S: PickerHost>(
         .preserve_focus_on_press(true)
     });
 
-    let tab_btn = |key: &'static str, label: &'static str, target: PresetView| {
-        let on = view == target;
-        let b = row()
-            .key(key)
-            .role("button")
-            .label_static(label)
-            .checked(on)
-            .tab_index(-1)
-            .preserve_focus_on_press(true)
-            .px(10.0)
-            .py(3.0)
-            .radius(4.0)
-            .center()
-            .fill(if on { p.layer2 } else { Color::TRANSPARENT })
-            .child(text(label).font(SMALL_MED).color(if on { p.text } else { p.faint }))
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                set_view(s, target, tx);
-            });
-        if on { b } else { b.hover(p.hover) }
-    };
-
-    let views = row()
-        .key("model-presets-views")
-        .role("group")
-        .label_static(opencode_i18n::t!("model.presets.view"))
-        .gap(2.0)
-        .padding(2.0)
-        .radius(6.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_in(p.border_muted))
-        .child(tab_btn("view-presets", opencode_i18n::t!("model.presets.view.presets"), PresetView::Presets))
-        .child(tab_btn("view-all", opencode_i18n::t!("model.presets.view.all"), PresetView::All));
-
     let input = row()
         .key("model-presets-field")
         .grow(1.0)
@@ -336,9 +286,7 @@ fn search_header<S: PickerHost>(
         .preserve_focus_on_press(true)
         .child(field)
         .children(clear);
-    row().w_full().pt(7.0).px(7.0).gap(6.0).center_y()
-        .child(input)
-        .children((!single).then_some(views))
+    row().w_full().pt(7.0).px(7.0).center_y().child(input)
 }
 
 /// A heading's key, by what it says (a list never says one thing twice), so it is the same

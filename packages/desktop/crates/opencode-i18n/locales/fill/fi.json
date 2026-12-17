@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Odotetaan aliagentteja",
   "rune.settings.developer.rewind.title": "Kelaus taaksepäin",
   "rune.settings.developer.title": "Kehittäjä",
-  "rune.settings.experimental.row.modelPresetsList.description": "Näytä suosikit, viimeksi käytetyt mallit ja kaikki mallit samassa luettelossa ilman erillisiä Suosikit- ja Kaikki-näkymiä.",
-  "rune.settings.experimental.row.modelPresetsList.title": "Mallisuosikit samassa luettelossa",
   "rune.settings.experimental.row.readability.description": "Kapeampi tekstipalsta, hillitympi tekstinsisäinen koodi sekä viimeistelty typografia ja taulukoiden välitys.",
   "rune.settings.experimental.row.readability.title": "Helppolukuinen aikajana",
   "rune.settings.experimental.row.sidebarSections.description": "Valitse sivupalkista useita välilehtiä napsauttamalla ⌘ tai ⇧ pohjassa, käsittele niitä kerralla ja ryhmittele ne pelkistettyjen, kokoon taitettavien otsikoiden alle.",

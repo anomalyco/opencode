@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Oczekiwanie na podagentów",
   "rune.settings.developer.rewind.title": "Cofanie",
   "rune.settings.developer.title": "Dla deweloperów",
-  "rune.settings.experimental.row.modelPresetsList.description": "Pokazuj ulubione, ostatnio używane i wszystkie dostępne modele na jednej liście, bez osobnych widoków „Ulubione” i „Wszystkie”.",
-  "rune.settings.experimental.row.modelPresetsList.title": "Ulubione modele na wspólnej liście",
   "rune.settings.experimental.row.readability.description": "Węższe kolumny tekstu, mniej wyróżniający się kod w tekście oraz dopracowana typografia i odstępy w tabelach.",
   "rune.settings.experimental.row.readability.title": "Czytelniejsza oś czasu",
   "rune.settings.experimental.row.sidebarSections.description": "Zaznaczaj karty na pasku bocznym kliknięciem z ⌘ lub ⇧, wykonuj operacje zbiorcze i grupuj karty w sekcjach z prostymi, zwijanymi nagłówkami.",

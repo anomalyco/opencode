@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Ожидание субагентов",
   "rune.settings.developer.rewind.title": "Перемотка назад",
   "rune.settings.developer.title": "Для разработчиков",
-  "rune.settings.experimental.row.modelPresetsList.description": "Показывать избранные, недавние и все модели в одном списке без разделения на «Избранное» и «Все»",
-  "rune.settings.experimental.row.modelPresetsList.title": "Избранные модели в одном списке",
   "rune.settings.experimental.row.readability.description": "Уменьшенная ширина строк текста, более спокойное оформление встроенного кода, выверенная типографика и отступы в таблицах.",
   "rune.settings.experimental.row.readability.title": "Хронология с улучшенной читаемостью",
   "rune.settings.experimental.row.sidebarSections.description": "Выделяйте несколько вкладок на боковой панели с помощью ⌘/⇧-клика, выполняйте массовые действия и группируйте их под минималистичными сворачиваемыми заголовками.",

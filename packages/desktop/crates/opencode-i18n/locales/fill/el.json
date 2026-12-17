@@ -944,8 +944,6 @@
   "rune.session.status.waitingSubagents": "Αναμονή για υποπράκτορες",
   "rune.settings.developer.rewind.title": "Γύρισμα πίσω",
   "rune.settings.developer.title": "Προγραμματιστής",
-  "rune.settings.experimental.row.modelPresetsList.description": "Εμφάνιση αγαπημένων, πρόσφατων μοντέλων και όλων των μοντέλων σε μία λίστα, χωρίς τις προβολές Αγαπημένα και Όλα",
-  "rune.settings.experimental.row.modelPresetsList.title": "Αγαπημένα μοντέλα σε μία λίστα",
   "rune.settings.experimental.row.readability.description": "Στενότερο πλάτος κειμένου, πιο ήπιος ενσωματωμένος κώδικας, καθώς και βελτιστοποιημένη τυπογραφία και αποστάσεις πινάκων.",
   "rune.settings.experimental.row.readability.title": "Χρονολόγιο υψηλής αναγνωσιμότητας",
   "rune.settings.experimental.row.sidebarSections.description": "Επιλέξτε πολλαπλές πλαϊνές καρτέλες με ⌘/⇧-κλικ, εκτελέστε μαζικές ενέργειες και ομαδοποιήστε τες κάτω από λιτές συμπτυσσόμενες κεφαλίδες.",
