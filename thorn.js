@@ -42,7 +42,7 @@ export default thorn.build({
   script: `
     mkdir -p "$PWD/.bun-cache"
     for entry in "$DEPS/bun-cache"/*; do
-      ln -s "$entry" "$PWD/.bun-cache/${entry##*/}"
+      ln -s "$entry" "$PWD/.bun-cache/\${entry##*/}"
     done
     export BUN_INSTALL_CACHE_DIR="$PWD/.bun-cache"
     bun install --offline --frozen-lockfile --ignore-scripts --filter ./ --filter ./packages/cli
