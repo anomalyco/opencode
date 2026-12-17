@@ -75,11 +75,9 @@ pub(crate) fn live_server(app: &App, key: &ServerKey) -> Option<opencode_kit::cl
 
 /// Resolves `sid` to its root session id on non-active server `key` by walking `parent` links
 /// in `key`'s shared `ServerPeer` (up to 32 levels), falling back to `sid` when unknown.
-pub(crate) fn peer_root_of(key: &ServerKey, sid: &str) -> String {
-    if let Some(Some(root)) = cx::with_app(|app| {
-        same_peer_key(key, app.checkout.active_untracked()).then(|| app.root_of(sid).to_owned())
-    }) {
-        return root;
+pub(crate) fn peer_root_of(app: &App, key: &ServerKey, sid: &str) -> String {
+    if same_peer_key(key, crate::servers::runtime::active(app)) {
+        return app.root_of(sid).to_owned();
     }
     let Some(peer) = crate::servers::runtime::peer(key) else {
         return sid.to_owned();

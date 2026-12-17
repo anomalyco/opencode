@@ -15,6 +15,7 @@ use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::pickers::PickerHost as _;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
+use crate::servers::runtime::same_peer_key;
 use crate::tabs::{Tab, TabKind};
 use crate::{App, Route};
 
@@ -58,19 +59,20 @@ impl binding::Service for TabsHost {
             let server_key = match s.server.as_deref().filter(|key| !key.is_empty()) {
                 Some(key) => {
                     let resolved = resolve_server_key(key);
+                    let is_active = same_peer_key(&resolved, active);
                     if crate::servers::runtime::signed_out(&resolved)
-                        || !(resolved == *active || crate::servers::runtime::listed().iter().any(|l| l.key == resolved && !l.signed_out))
+                        || !(is_active || crate::servers::runtime::listed().iter().any(|l| same_peer_key(&l.key, &resolved) && !l.signed_out))
                     {
                         return Ok(None);
                     }
-                    resolved
+                    if is_active { active.clone() } else { resolved }
                 }
                 None => active.clone(),
             };
             let focus = s.focus.unwrap_or(true);
             let (uid, session_id, draft_id) = match s.session_id.filter(|id| !id.is_empty()) {
                 Some(sid) => {
-                    let root = if server_key == *active { app.root_of(&sid).to_owned() } else { peer_root_of(&server_key, &sid) };
+                    let root = peer_root_of(app, &server_key, &sid);
                     (crate::tabs::session_uid(&server_key, &root), Some(sid), None)
                 }
                 None => {
@@ -108,7 +110,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
 }
 
 fn tab_meta<'a>(app: &'a App, active_server: &ServerKey, tab: &'a Tab) -> (&'a str, &'a str) {
-    if !tab.is_draft() && tab.server == *active_server && let Some(info) = app.session(&tab.id) {
+    if !tab.is_draft() && same_peer_key(&tab.server, active_server) && let Some(info) = app.session(&tab.id) {
         return (&info.title, &info.directory);
     }
     (&tab.title, &tab.directory)
@@ -145,11 +147,17 @@ pub(crate) fn apply_open(app: &mut App, server: ServerKey, session_id: Option<St
             }
         } else {
             let active = crate::servers::runtime::active(app).clone();
-            if server == active {
-                app.open_in_background(&sid);
+            if same_peer_key(&server, &active) {
+                let exists = {
+                    let root = app.root_of(&sid);
+                    app.tabs.iter().any(|t| !t.is_draft() && t.id == root && same_peer_key(&t.server, &active))
+                };
+                if !exists {
+                    app.open_in_background(&sid);
+                }
             } else {
-                let root = peer_root_of(&server, &sid);
-                if !app.tabs.iter().any(|t| t.is(&server, &root) && !t.is_draft()) {
+                let root = peer_root_of(app, &server, &sid);
+                if !app.tabs.iter().any(|t| same_peer_key(&t.server, &server) && t.id == root && !t.is_draft()) {
                     let (title, dir) = crate::servers::runtime::peer(&server)
                         .and_then(|peer| peer.with_data(|sessions, _, _| sessions.iter().find(|s| s.id == root).map(|s| (s.title.to_string(), s.directory.clone()))))
                         .flatten()
@@ -197,7 +205,7 @@ pub(crate) fn apply_open(app: &mut App, server: ServerKey, session_id: Option<St
         tx.settle();
     } else {
         let dir = explicit_dir.unwrap_or_else(|| {
-            if server == *crate::servers::runtime::active(app) {
+            if same_peer_key(&server, crate::servers::runtime::active(app)) {
                 (*app.default_dir).clone()
             } else {
                 crate::servers::runtime::with_server(app, &server, |s| s.projects.first().map(|p| p.directory.clone()).unwrap_or_default()).unwrap_or_default()

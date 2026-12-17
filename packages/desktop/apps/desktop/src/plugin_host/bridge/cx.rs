@@ -145,7 +145,7 @@ pub enum Request {
     /// Announces status text to assistive technology (`App:Announce`).
     Announce { message: String, assertive: bool },
     /// Sets or clears a plugin's inline composer ghost text (`Composer:SetGhostText` / `ClearGhostText`).
-    ComposerGhostText { vm: u64, text: Option<String>, kind: opencode_plugin_spec::GhostTextKind },
+    ComposerGhostText { vm: u64, text: Option<String>, kind: opencode_plugin_spec::GhostTextKind, route_key: String },
     /// Attaches a file/line-range card to the active composer (`Composer:AttachFile`).
     ComposerAttachFile { id: String, spec: crate::plugin_host::services::composer_state::ComposerFileAttachmentSpec },
     /// Attaches a structured note card to the active composer (`Composer:AttachNote`).

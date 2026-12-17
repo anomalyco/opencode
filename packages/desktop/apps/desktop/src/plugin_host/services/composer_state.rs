@@ -57,7 +57,7 @@ pub fn current_route_key(app: &App) -> String {
     }
 }
 
-fn route_key_matches(app: &App, key: &str) -> bool {
+pub(crate) fn route_key_matches(app: &App, key: &str) -> bool {
     let matches_pair = |prefix: &str, expected_id: &str, target: &opencode_kit::servers::ServerKey| {
         key.strip_prefix(prefix).and_then(|r| r.split_once('\0')).is_some_and(|(srv, id)| {
             id == expected_id && (srv == target.as_str() || (cfg!(target_arch = "wasm32") && crate::servers::runtime::same_peer_key(&opencode_kit::servers::ServerKey::new(srv), target)))

@@ -93,7 +93,7 @@ pub struct LocationMissing {
 fn folder(s: &App) -> Option<(sync::Kind, &str, &ServerKey, &str)> {
     match &*s.route {
         Route::Session { id, server } => {
-            if s.queue.starts.has(id) { return None; }
+            if s.queue.starts.has_for(server, id) { return None; }
             let directory = match s.session_untracked(id) {
                 Some(info) if same_peer_key(server, s.checkout.active_untracked()) => info.directory.as_str(),
                 _ => s.tabs.iter().find(|t| t.id == *id && t.kind == crate::tabs::TabKind::Session && same_peer_key(&t.server, server)).map(|t| t.directory.as_str())?,

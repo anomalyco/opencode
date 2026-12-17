@@ -41,11 +41,15 @@ fn remove_in_flight(set: &mut FxHashSet<(ServerKey, String, String)>, server: &S
     set.retain(|(sv, s, i)| !(s == sid && i == id && same_peer_key(sv, server)));
 }
 
+fn active_target_ref(app: &App) -> Option<(&ServerKey, &str)> {
+    let crate::Route::Session { server, id } = &*app.route else {
+        return None;
+    };
+    same_peer_key(crate::servers::runtime::active(app), server).then_some((server, id.as_str()))
+}
+
 fn active_target(app: &App) -> Option<(ServerKey, String)> {
-    match &*app.route {
-        crate::Route::Session { server, id } => Some((server.clone(), id.clone())),
-        _ => None,
-    }
+    active_target_ref(app).map(|(server, id)| (server.clone(), id.to_owned()))
 }
 
 fn same_server_context(app: &App, server: &ServerKey) -> bool {
@@ -73,8 +77,9 @@ impl binding::Service for CommentsHost {
         file: Option<String>,
     ) -> JsResult<Encoded<Vec<spec::DraftComment>>> {
         cx::read(Dep::Routed);
+        cx::read(Dep::Server);
         let list = with_app("Comments.List", |app| {
-            let Some(sid) = app.active_session_id() else {
+            let Some((_, sid)) = active_target_ref(app) else {
                 return Ok(Vec::new());
             };
             cx::read(Dep::Comments(sid.to_owned()));
@@ -121,7 +126,7 @@ impl binding::Service for CommentsHost {
             let Some(sid) = crate::quote::QuoteHost::quote_session(app).map(str::to_owned) else {
                 return Ok(None);
             };
-            let crate::Route::Session { server, .. } = &*app.route else {
+            let Some((server, _)) = active_target_ref(app) else {
                 return Ok(None);
             };
             let server = server.clone();
@@ -172,8 +177,9 @@ impl binding::Service for CommentsHost {
 
     fn focused(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Routed);
+        cx::read(Dep::Server);
         with_app("Comments.Focused", |app| {
-            let Some(sid) = app.active_session_id() else {
+            let Some((_, sid)) = active_target_ref(app) else {
                 return Ok(None);
             };
             cx::read(Dep::Comments(sid.to_owned()));
@@ -226,6 +232,11 @@ fn comment_exists(app: &App, server: &ServerKey, sid: &str, id: &str) -> bool {
 /// focused comment id (omitting inline draft box keystrokes in `session.modes`).
 pub fn version(app: &App, sid: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
+    let active = crate::servers::runtime::active(app);
+    active.hash(&mut h);
+    if matches!(&*app.route, crate::Route::Session { server, id } if id == sid && !same_peer_key(server, active)) {
+        return h.finish();
+    }
     let lc = app.kernel.slots.get(&LINE_COMMENTS);
     if let Some(s) = lc.session(sid) {
         s.list.len().hash(&mut h);

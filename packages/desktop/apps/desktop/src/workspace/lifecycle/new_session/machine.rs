@@ -212,6 +212,12 @@ impl Starts {
         self.starts.contains_key(session)
     }
 
+    pub(crate) fn has_for(&self, server: &ServerKey, session: &str) -> bool {
+        self.starts
+            .get(session)
+            .is_some_and(|(owner, _)| crate::servers::runtime::same_peer_key(owner, server))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.starts.is_empty()
     }
@@ -243,7 +249,8 @@ impl Starts {
     }
 
     pub(super) fn belongs_to(&self, server: &ServerKey, session: &str) -> bool {
-        self.server_of(session) == Some(server)
+        self.server_of(session)
+            .is_some_and(|owner| crate::servers::runtime::same_peer_key(owner, server))
     }
 
     pub(super) fn servers_with_rollback(&self) -> Vec<ServerKey> {
