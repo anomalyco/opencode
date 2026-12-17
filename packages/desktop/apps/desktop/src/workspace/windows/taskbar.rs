@@ -231,18 +231,15 @@ mod native {
                     }
                     let attention = attention_roots.contains(root);
                     let busy = !attention && busy_roots.contains(root);
-                    // Wait/unread state is tracked on the root session (`session_viewed::mark`,
-                    // `unread::read`), and manual-unread requires loaded `root_info` (matching
+                    // Reuse `App::session_unread` on the root session (covering `session_viewed::cleared`
+                    // under New navigation) while still requiring loaded `root_info` (matching
                     // `status_from_marks`) so unloaded, offline-deleted, or archived-before-restart
-                    // sessions without a tab dot never keep a stale badge count.
+                    // sessions without a tab dot never keep a stale manual-unread badge count.
                     let (unread, failed) = if attention || busy {
                         (attention, false)
                     } else {
                         root_info.map_or((false, false), |r| {
-                            (
-                                r.unread() || crate::session_menu::unread::manual(self, server, root),
-                                r.outcome_str() == Some("failed"),
-                            )
+                            (self.session_unread(server, root), r.outcome_str() == Some("failed"))
                         })
                     };
                     (Some(root), attention, unread, busy, failed)
