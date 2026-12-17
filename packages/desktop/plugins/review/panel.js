@@ -197,9 +197,9 @@ panel.title = function (env, view, sid, key) {
         minW: 0,
     });
     if (sources.length <= 1) {
-        return ui.row({ key: `${key}-static`, h: 24, pl: 8, pr: 4, align: "center" }, [label]);
+        return ui.row({ key: `${key}-static`, h: 24, pl: 8, pr: 4, align: "center", shrink: true, minW: 0 }, [label]);
     }
-    const chevron = ui.icon("select-chevron", { size: 16, color: "icon-weak" });
+    const chevron = ui.icon("select-chevron", { size: 16, color: "icon-weak", shrink: false });
     return ui.row(
         {
             key,
@@ -244,7 +244,7 @@ function counts(added, removed) {
         parts.push(ui.text(`+${added}`, style("status-success")));
         parts.push(ui.text(`-${removed}`, style("status-danger")));
     }
-    return ui.row({ key: "stats", gap: 8, align: "center" }, parts);
+    return ui.row({ key: "stats", gap: 8, align: "center", shrink: false }, parts);
 }
 
 // Pre-blends `icon-base` at 35% alpha for disabled arrows instead of promoting the button row
@@ -274,6 +274,7 @@ function arrow(env, view, key, icon, help, go, themeKey) {
         h: 28,
         radius: 6,
         center: true,
+        shrink: false,
         role: "button",
         label: help,
         help,
@@ -523,6 +524,8 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
         `${sid}:${active || ""}:${order.length}:${index}:${treeVer}:${String(opened)}:${side}:${String(compact)}:${expandMode}:${diffStyle}:${shutMeta}:${look}`,
         () => {
             const start = [];
+            const stacked = !opened && compact;
+            let metaRow = null;
             if (!opened) {
                 const totals = doc.Totals();
                 const meta = [panel.title(env, view, sid, "review-mode-btn"), counts(totals.added, totals.removed)];
@@ -536,15 +539,19 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                             tabular: true,
                             color: "text-faint",
                             noWrap: true,
+                            shrink: false,
                         })
                     );
                 }
-                start.push(
-                    ui.row(
-                        { key: "review-collapsed-meta", gap: compact ? 4 : 8, pr: compact ? 4 : 8, align: "center", shrink: true, minW: 0 },
-                        meta
-                    )
+                metaRow = ui.row(
+                    stacked
+                        ? { key: "review-collapsed-meta", h: 24, gap: 6, align: "center", grow: 1, shrink: true, minW: 0, clip: true }
+                        : { key: "review-collapsed-meta", h: 24, gap: 8, pr: 8, align: "center", shrink: true, minW: 0, clip: true },
+                    meta
                 );
+                if (!stacked) {
+                    start.push(metaRow);
+                }
             }
             function step(by) {
                 if (order.length === 0) {
@@ -580,11 +587,12 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             );
             const segments = [];
             if (active) {
-                segments.push(ui.openInButton({ key: "review-open-in", path: active }));
+                segments.push(ui.openInButton({ key: "review-open-in", path: active, shrink: false }));
             }
             segments.push(
                 ui.segmented({
                     key: "review-expand-seg",
+                    shrink: false,
                     value: expandMode,
                     items: [
                         {
@@ -608,6 +616,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             segments.push(
                 ui.segmented({
                     key: "review-style-seg",
+                    shrink: false,
                     value: diffStyle,
                     items: [
                         {
@@ -630,8 +639,51 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             );
             // 48 tall with its rule inside (`session-review-v2-toolbar`: `h-12`, border-box). Shut, it
             // leaves the toggle 46: at its start, or at its end with the sidebar on the end edge.
+            // Below the 420 pt single-pane threshold, stack collapsed metadata above the action row
+            // (and allow wrapping at ultra-narrow widths) so totals, counters, arrows, and Open in
+            // stay readable and clickable without overlapping.
             const shutEnd = !opened && side === "end";
-            return ui.col({ w: "full", h: 48 }, [
+            if (stacked && metaRow != null) {
+                return ui.col({ w: "full", shrink: false }, [
+                    ui.row(
+                        {
+                            key: "review-toolbar",
+                            w: "full",
+                            h: 48,
+                            pl: shutEnd ? 8 : 46,
+                            pr: shutEnd ? 46 : 8,
+                            gap: 4,
+                            align: "center",
+                            fill: "bg-base",
+                            clip: true,
+                        },
+                        [metaRow]
+                    ),
+                    ui.row(
+                        {
+                            key: "review-toolbar-actions",
+                            w: "full",
+                            px: 8,
+                            pb: 8,
+                            gap: 6,
+                            align: "center",
+                            justify: "between",
+                            wrap: true,
+                            fill: "bg-base",
+                            clip: true,
+                        },
+                        [
+                            ui.row({ key: "review-toolbar-start", align: "center", shrink: false }, start),
+                            ui.row(
+                                { key: "review-toolbar-segments", gap: 6, align: "center", shrink: true, minW: 0, wrap: true },
+                                segments
+                            ),
+                        ]
+                    ),
+                    ui.divider({ color: "border-base" }),
+                ]);
+            }
+            return ui.col({ w: "full", h: 48, shrink: false }, [
                 ui.row(
                     {
                         key: "review-toolbar",
@@ -646,9 +698,9 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                         clip: true,
                     },
                     [
-                        ui.row({ key: "review-toolbar-start", align: "center", shrink: true, minW: 0 }, start),
+                        ui.row({ key: "review-toolbar-start", align: "center", shrink: true, minW: 0, clip: true }, start),
                         ui.spacer(),
-                        ui.row({ key: "review-toolbar-segments", gap: compact ? 6 : 12, align: "center" }, segments),
+                        ui.row({ key: "review-toolbar-segments", gap: compact ? 6 : 12, align: "center", shrink: false }, segments),
                     ]
                 ),
                 ui.divider({ color: "border-base" }),
