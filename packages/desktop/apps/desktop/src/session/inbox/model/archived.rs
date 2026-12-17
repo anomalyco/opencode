@@ -9,7 +9,6 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::super::branches::{BRANCH_RETRY_DELAY, BRANCH_RETRY_LIMIT, BRANCH_RETRY_MAX_DELAY};
-use crate::layout_state::TabLayout;
 use crate::{App, Source};
 
 type ArchivedSlot = Arc<Mutex<Option<Result<Vec<SessionInfo>, ()>>>>;
@@ -107,7 +106,7 @@ pub(super) fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     false
 }
 
-pub(super) fn needs_archived(s: &App) -> bool { s.tab_layout() == TabLayout::Inbox || (s.settings.new_navigation_enabled() && s.settings.new_navigation.archived) }
+pub(super) fn needs_archived(s: &App) -> bool { s.settings.new_navigation.archived }
 
 pub(crate) fn reset_archived(s: &mut App) {
     let here = crate::servers::runtime::active(s).clone();

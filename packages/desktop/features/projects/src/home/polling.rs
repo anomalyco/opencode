@@ -2,21 +2,15 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kit::model::SessionInfo;
 use opencode_servers::health::{Health, ProbeResult};
 use opencode_servers::home_load::{self, Connection, Target, Timer, Unavailable};
 use rune::Tx;
 use rune::machine::Effects;
 
 use super::navigation::{sync, sync_stamp, topology_stamp};
-use super::{Adding, Armed, Browser, Landing, selection, server};
+use super::{Adding, Armed, Browser, selection, server};
 use crate::host::ProjectsHost;
-use crate::{project_for_session, remote_picker};
-
-enum Visit {
-    Left,
-    Arrived(Option<String>),
-}
+use crate::remote_picker;
 
 /// Read-only check matching `home_load::retarget`: `true` when `ContextChanged(target)` would
 /// transition state or emit effects, so idle Home frames never take `home_state_mut()`.
@@ -45,7 +39,6 @@ fn needs_retarget(state: &home_load::State, target: Option<&Target>) -> bool {
 /// Each poll: syncs on initial hydration, topology/store changes, picker close, or landed [`super::add`]
 /// (and full input changes while Home or its browser modal shows); keeps `home_load` in step.
 pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
-    let landed = landing(host, tx);
     let import_settled = crate::import::poll(host, tx);
     let closed = remote_picker::poll(host, tx);
     let shown = host.is_home_route() && !host.settings_open();
@@ -65,7 +58,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
     if !needs_sync && !retarget && !any_due {
         wake_timers(&host.home_state().timers, tx);
-        return landed || import_settled;
+        return import_settled;
     }
     let snapshot = |h: &dyn ProjectsHost| {
         let servers = h.home_state().servers.iter().map(|v| {
@@ -104,7 +97,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         run_load(host, fx, tx);
     }
     wake_timers(&host.home_state().timers, tx);
-    landed || closed || import_settled || before != snapshot(host)
+    closed || import_settled || before != snapshot(host)
 }
 
 fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {
@@ -113,84 +106,6 @@ fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {
             tx.wake_at(*due);
         }
     }
-}
-
-fn landing_step(state: &mut Landing, event: Visit) -> Option<String> {
-    match event {
-        Visit::Left => *state = Landing::Away,
-        Visit::Arrived(tab) if *state == Landing::Away => {
-            *state = Landing::Visited;
-            return tab;
-        }
-        Visit::Arrived(_) => {}
-    }
-    None
-}
-
-/// The checkout directory to record in `last_project` for `ses`: preserves a secondary checkout
-/// or worktree directory instead of collapsing it to the project's canonical root, while keeping
-/// subdirectories of the primary checkout on `project.directory`.
-fn session_directory<'a>(h: &'a dyn ProjectsHost, ses: &'a SessionInfo) -> Option<&'a str> {
-    let project = project_for_session(h, ses)?;
-    let dir = opencode_kit::path::trim(ses.directory.as_str().trim());
-    if !dir.is_empty()
-        && (h.has_worktree_at(project, dir) || !opencode_kit::path::contains(&project.directory, dir))
-    {
-        return Some(dir);
-    }
-    Some(project.directory.as_str())
-}
-
-fn landing(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
-    let project_nav = host.project_navigation();
-    if project_nav && !host.settings_open() && !host.is_home_route() {
-        let already_synced = {
-            let h: &dyn ProjectsHost = host;
-            h.active_session_id().is_some_and(|sid| {
-                let Some((last_srv, last_dir)) = h.home_state().last_project.as_ref() else {
-                    return false;
-                };
-                let root = h.panel_root(sid);
-                h.session(root)
-                    .and_then(|ses| session_directory(h, ses))
-                    .is_some_and(|dir| last_dir.as_str() == dir && *last_srv == h.active_server())
-            })
-        };
-        if !already_synced
-            && let Some(tab) = host.current_tab()
-        {
-            let next_opt = {
-                let h: &dyn ProjectsHost = host;
-                let directory = h
-                    .session(&tab.id)
-                    .and_then(|ses| session_directory(h, ses))
-                    .unwrap_or(tab.directory.as_str());
-                let unchanged = h
-                    .home_state()
-                    .last_project
-                    .as_ref()
-                    .is_some_and(|(s, d)| *s == tab.server && d.as_str() == directory);
-                (!unchanged).then(|| (tab.server, directory.to_owned()))
-            };
-            if let Some(next) = next_opt {
-                host.home_state_mut().last_project = Some(next);
-            }
-        }
-    }
-    let visit = if project_nav && host.is_home_route() && !host.settings_open() {
-        if host.home_state().landing == Landing::Visited {
-            return false;
-        }
-        Visit::Arrived(host.restore_project_tab_uid())
-    } else {
-        if host.home_state().landing == Landing::Away {
-            return false;
-        }
-        Visit::Left
-    };
-    let Some(uid) = landing_step(&mut host.home_state_mut().landing, visit) else { return false };
-    host.select_tab(&uid, tx);
-    true
 }
 
 /// The focused server as the list sees it (`HomeSessionsTarget`).

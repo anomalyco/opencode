@@ -238,9 +238,8 @@ pub(super) fn session_root_on(app: &App, server_key: &ServerKey, sid: &str) -> S
         }
         cur.to_owned()
     });
-    let inbox_layout = Tracked::untracked(&app.layout).motion.target() == crate::layout_state::TabLayout::Inbox;
     match root {
-        Some(r) if r != sid && (has_tab(&r) || inbox_layout) => r,
+        Some(r) if r != sid && has_tab(&r) => r,
         _ => sid.to_owned(),
     }
 }
@@ -282,8 +281,7 @@ pub(crate) fn has_active_rpc_work(app: &App) -> bool {
     })
 }
 
-/// Preserves live attachments across cross-server tab switches and non-tabbed layouts (e.g.
-/// `TabLayout::Inbox`) when the session owns active-engine browser tabs, has an attachment pin,
+/// Preserves live attachments across cross-server tab switches when the session owns active-engine browser tabs, has an attachment pin,
 /// owns a remote server's active tunnel, or is busy on a parked server. Signed-out, unlisted, or
 /// removed servers still dispose cleanly once `resolve_server` returns `None`.
 fn preserve_live_sessions(app: &App, active_srv: &ServerKey, open_dirs: &mut BTreeMap<Key, String>) {
@@ -301,7 +299,6 @@ fn preserve_live_sessions(app: &App, active_srv: &ServerKey, open_dirs: &mut BTr
             remote_servers_with_tabs.insert(server_id.as_str());
         }
     }
-    let inbox_layout = Tracked::untracked(&app.layout).motion.target() == crate::layout_state::TabLayout::Inbox;
     let starts = Tracked::untracked(&app.queue.starts);
     for (key, att) in &st.sessions {
         if open_dirs.contains_key(key)
@@ -319,8 +316,7 @@ fn preserve_live_sessions(app: &App, active_srv: &ServerKey, open_dirs: &mut BTr
         let keep = comes_back::has_active_engine_browser_tab(app, &key.0, &key.1)
             || comes_back::has_attachment_pin(app, att)
             || owns_remote_tunnel
-            || parked_busy
-            || (inbox_layout && st.routed_sessions.contains(key));
+            || parked_busy;
         if keep {
             open_dirs.insert(key.clone(), att.location.directory.clone());
         }

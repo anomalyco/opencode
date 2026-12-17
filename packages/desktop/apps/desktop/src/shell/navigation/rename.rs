@@ -1,29 +1,7 @@
-//! Experimental side tab groups (Settings › Experimental › Tab groups;
-//! `packages/app/src/shell/titlebar/tab-groups.ts`, `tab-groups-ui.tsx`,
-//! `tab-group-drag-machine.ts`, #64407).
-
-#![forbid(unsafe_code)]
-
-pub mod drag;
-pub mod model;
+//! A navigation group's inline rename (`Idle -> Arming -> Editing -> Idle`).
 
 use rune::TextEdit;
 
-/// Per-window tab groups state, stored in `opencode_kernel::StateSlots`.
-#[derive(Default)]
-pub struct TabGroupsState {
-    /// Window's saved `tabs.groups` document.
-    pub doc: model::Doc,
-    /// Inline filter above the side tabs (`TabFilterInput`), transient.
-    pub filter: TextEdit,
-    pub drag: drag::State,
-    pub rename: Rename,
-    /// Last tab keys and current tab seen by poll (draft promotion + auto-expand collapsed group).
-    pub seen_tabs: Vec<String>,
-    pub seen_current: Option<String>,
-}
-
-/// Inline group header rename state machine (`Idle -> Arming -> Editing -> Idle`).
 #[derive(Default)]
 pub enum Rename {
     #[default]
@@ -35,7 +13,6 @@ pub enum Rename {
 pub enum RenameEvent<'a> {
     Start { group: &'a str, name: &'a str },
     Focused(bool),
-    Typed,
     Done,
 }
 
@@ -43,7 +20,6 @@ pub enum RenameEvent<'a> {
 pub enum RenameEffect {
     None,
     Focus,
-    Rename { group: String, name: String },
 }
 
 impl Rename {
@@ -71,19 +47,9 @@ impl Rename {
                 *self = Rename::Arming { group, field };
                 RenameEffect::Focus
             }
-            (Rename::Arming { group, field }, RenameEvent::Typed) => {
-                let effect = RenameEffect::Rename { group: group.clone(), name: field.text.clone() };
-                *self = Rename::Arming { group, field };
-                effect
-            }
-            (Rename::Editing { group, field }, RenameEvent::Typed) => {
-                let effect = RenameEffect::Rename { group: group.clone(), name: field.text.clone() };
-                *self = Rename::Editing { group, field };
-                effect
-            }
             (Rename::Editing { .. }, RenameEvent::Focused(false))
             | (_, RenameEvent::Done)
-            | (Rename::Idle, RenameEvent::Typed | RenameEvent::Focused(_)) => RenameEffect::None,
+            | (Rename::Idle, RenameEvent::Focused(_)) => RenameEffect::None,
         }
     }
 }

@@ -46,9 +46,7 @@ pub(crate) enum Undoable {
     Unqueued { server: ServerKey, session: String, removed: opencode_feature_inbox::queue::Removed },
     /// A comment box closed with words in it (`what` says which): it opens again with them.
     Comment(crate::line_comments::Discarded),
-    /// Sidebar sections as they were before one was removed: they come back, tabs and all.
-    Sections(Box<crate::tabs::sections::Doc>),
-    /// Several sessions deleted at once (`tabs::sections::delete`, sidebar bulk delete), each on
+    /// Several sessions deleted at once (sidebar bulk delete), each on
     /// its server with its subagents and hidden tabs: as `Deleted`, sent only when the toast goes.
     DeletedMany(Vec<crate::session_menu::DeletedEntry>),
     /// Tab `uid`, snoozed (`tabs::snooze`): it comes back in its place, shown if it was.
@@ -241,18 +239,11 @@ pub(crate) fn pressed(s: &mut App, toast: u64, tx: &mut Tx) {
         }
         return;
     }
-    run(s, what, toast, tx);
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
-    Archive,
-    Sections,
-    TabGroups,
+    run(s, what, tx);
 }
 
 /// ⌘Z or ⇧⌘Z (Edit › Undo and Redo send them) with no text field to take it: runs the newest
-/// undoable action across archived sessions, sidebar sections, and manual tab groups. A held
+/// undoable archive. A held
 /// key's repeats do nothing, so holding ⌘Z can't empty the stack. Whether it took the key.
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(redo) = undo_chord(ev) else { return false };
@@ -262,42 +253,31 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let now = *s.clock;
-    let candidates = [
-        s.composer_ext.undos.trail.latest_at(redo, now).map(|at| (at, Source::Archive)),
-        crate::tabs::sections::undo_at(s, redo).map(|at| (at, Source::Sections)),
-        crate::tabs::groups::undo_at(s, redo).map(|at| (at, Source::TabGroups)),
-    ];
-    let Some((_, winner)) = candidates.into_iter().flatten().max_by(|(a, _), (b, _)| a.total_cmp(b)) else {
+    if s.composer_ext.undos.trail.latest_at(redo, now).is_none() {
         return false;
-    };
+    }
     if tx.key_repeat() {
         return true;
     }
-    match winner {
-        Source::Sections => crate::tabs::sections::run_undo(s, redo, tx),
-        Source::TabGroups => crate::tabs::groups::run_undo(s, redo, tx),
-        Source::Archive => {
-            if redo {
-                if let Some(archive_trail::Effect::Archive(sessions)) = s.composer_ext.undos.trail.step(archive_trail::Event::Redo) {
-                    for (server, id) in sessions {
-                        crate::servers::runtime::with_server(s, &server, |s| s.archive_session_as(&id, By::Redo, tx));
-                    }
-                }
-                return true;
+    if redo {
+        if let Some(archive_trail::Effect::Archive(sessions)) = s.composer_ext.undos.trail.step(archive_trail::Event::Redo) {
+            for (server, id) in sessions {
+                crate::servers::runtime::with_server(s, &server, |s| s.archive_session_as(&id, By::Redo, tx));
             }
-            if let Some(archive_trail::Effect::Unarchive(batch)) = s.composer_ext.undos.trail.step(archive_trail::Event::Undo { now }) {
-                dismiss_offer(s, batch.toast);
-                let count = batch.sessions.len();
-                restore(s, batch, tx);
-                let title = match count {
-                    1 => opencode_i18n::t!("rune.undo.sessionRestored").to_owned(),
-                    _ => opencode_i18n::t!("rune.undo.sessionsRestored", count = count),
-                };
-                crate::status_toast::say(s, title, "");
-            }
-            true
         }
+        return true;
     }
+    if let Some(archive_trail::Effect::Unarchive(batch)) = s.composer_ext.undos.trail.step(archive_trail::Event::Undo { now }) {
+        dismiss_offer(s, batch.toast);
+        let count = batch.sessions.len();
+        restore(s, batch, tx);
+        let title = match count {
+            1 => opencode_i18n::t!("rune.undo.sessionRestored").to_owned(),
+            _ => opencode_i18n::t!("rune.undo.sessionsRestored", count = count),
+        };
+        crate::status_toast::say(s, title, "");
+    }
+    true
 }
 
 /// Whether `ev` is Undo (`Some(false)`) or Redo: ⌘Z and ⇧⌘Z, and Ctrl+Y off macOS.
@@ -462,7 +442,7 @@ fn commit(s: &mut App, what: Undoable, tx: &mut Tx) {
     }
 }
 
-fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
+fn run(s: &mut App, what: Undoable, tx: &mut Tx) {
     match what {
         Undoable::DraftTab { draft } => s.reopen_closed(Some(&draft), false, tx),
         #[cfg(not(target_arch = "wasm32"))]
@@ -475,7 +455,6 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
             let _ = crate::servers::runtime::with_server(s, &server, |s| s.unwithdraw(&session, removed));
         }
         Undoable::Comment(discarded) => s.restore_discarded_comment(discarded, tx),
-        Undoable::Sections(doc) => crate::tabs::sections::put_back(s, *doc, toast),
         Undoable::DeletedMany(all) => {
             for entry in all.into_iter().rev() {
                 s.undelete(&entry.server, &entry.session, entry.hidden, entry.tabs, tx);

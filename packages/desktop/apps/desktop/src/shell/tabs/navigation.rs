@@ -97,10 +97,8 @@ impl App {
         if target.reveal {
             // Numbered picks reveal; stepping does not (official tab-strip.tsx
             // createSessionRowNavigation / inbox.tsx navigate(key, reveal)).
-            match self.nav_surface() {
-                NavSurface::Inbox => crate::view::inbox::reveal(self, &target.id, tx),
-                NavSurface::NewNavSessions => crate::shell::navigation::list::reveal(self, &target.id, tx),
-                _ => {}
+            if self.nav_surface() == NavSurface::Sessions {
+                crate::shell::navigation::list::reveal(self, &target.id, tx);
             }
         }
     }
@@ -124,13 +122,11 @@ impl App {
         {
             return Some((t.server.clone(), t.id.clone()));
         }
-        if (self.settings.navigation_prototype() || self.settings.new_navigation_enabled())
-            && let Some(r) = crate::tabs::pins::visible_refs(self).into_iter().find(|r| r.uid() == uid)
+        if let Some(r) = crate::tabs::pins::visible_refs(self).into_iter().find(|r| r.uid() == uid)
         {
             return Some((r.server, r.session_id));
         }
-        if self.settings.new_navigation_enabled()
-            && let Some(found) = crate::shell::navigation::cached_or_collect_input(self)
+        if let Some(found) = crate::shell::navigation::cached_or_collect_input(self)
                 .sessions
                 .iter()
                 .find(|n| &*n.uid == uid)
@@ -197,23 +193,6 @@ impl App {
         } else {
             crate::session::meta::open::OpenMode::Immediate
         };
-        if self.nav_surface() == NavSurface::Inbox {
-            if self.tab_by_uid(id).is_some_and(Tab::is_draft) {
-                self.select_tab_mode(id, mode, tx);
-            } else if !has_uid_server_hash(id) {
-                self.open_inbox_session_mode(id, mode, tx);
-            } else if let Some((server, sid)) = self.resolve_session_uid(id) {
-                crate::servers::runtime::switch(self, &server);
-                self.open_mode(&sid, mode, tx);
-                self.record_inbox_shown();
-            } else {
-                let (server, sid) = self.inbox_target(id);
-                if sid != id || server != *crate::servers::runtime::active(self) {
-                    self.open_inbox_session_mode(id, mode, tx);
-                }
-            }
-            return;
-        }
         if self.tab_by_uid(id).is_some() {
             self.select_tab_mode(id, mode, tx);
             return;
@@ -246,23 +225,14 @@ impl App {
         }
     }
 
-    /// ⌥⇧↑ and ⌥⇧↓, Previous and Next unread session: the nearest tab or inbox row that way
+    /// ⌥⇧↑ and ⌥⇧↓, Previous and Next unread session: the nearest tab or list row that way
     /// whose dot shows, a question or permission waiting on you or something new, wrapping; none
     /// without an open tab (`session.previous.unseen`, tab-strip.tsx:578-591, `adjacentTabKey`).
     pub(crate) fn select_unread(&mut self, offset: i32, tx: &mut Tx) {
         let order = self.nav_order();
         let Some(current) = self.navigation_current().filter(|c| order.contains(c)) else { return };
         let order: Vec<&str> = order.iter().map(String::as_str).collect();
-        let surface = self.nav_surface();
-        // In the inbox a row is unread while a result waits to be read: done or failed
-        // (`inbox.tsx` `createSessionRowNavigation`'s `unread`, opencode#66327). One that waits
-        // on a person stands in Needs attention and isn't stepped to.
-        let inbox_unread: Option<Vec<String>> = (surface == NavSurface::Inbox).then(|| {
-            let ui = self.kernel.slots.get(&crate::restore::RESTORE).inbox;
-            let unread = |e: &&crate::inbox_model::Entry<'_>| matches!(e.status, crate::inbox_model::InboxStatus::Done | crate::inbox_model::InboxStatus::Failed);
-            self.inbox_sections().rows(ui).into_iter().filter(unread).map(|e| e.key()).collect()
-        });
-        let nav_unread: Option<FxHashSet<String>> = (surface == NavSurface::NewNavSessions).then(|| {
+        let nav_unread: Option<FxHashSet<String>> = (self.nav_surface() == NavSurface::Sessions).then(|| {
             use crate::shell::navigation::view_model::Status;
             crate::shell::navigation::cached_or_collect_input(self)
                 .sessions
@@ -272,9 +242,6 @@ impl App {
                 .collect()
         });
         let dot = |k: &str| {
-            if let Some(unread) = &inbox_unread {
-                return unread.iter().any(|u| u == k);
-            }
             if let Some(unread) = &nav_unread {
                 return unread.contains(k);
             }

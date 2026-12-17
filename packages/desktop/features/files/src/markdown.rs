@@ -380,6 +380,9 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
         .on_link_tx(move |s: &mut H, url: &str, tx: &mut Tx| {
             crate::links::open_link(s, &sid_link, Some(&path_link), url, tx);
         })
+        .on_link_secondary(|s: &mut H, url: &str, press, tx: &mut Tx| {
+            let _ = s.web_link_menu(url, press, tx);
+        })
         .link_help_key((
             &**base,
             crate::link_tip::version(),

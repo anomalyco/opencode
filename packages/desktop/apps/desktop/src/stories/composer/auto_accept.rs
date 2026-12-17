@@ -29,6 +29,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         message: String::new(),
         input: Vec::new(),
         can_save: true,
+        automation: None,
         required: false,
     });
     s.settings.auto_accept = s.fixture_run.variant == 1;

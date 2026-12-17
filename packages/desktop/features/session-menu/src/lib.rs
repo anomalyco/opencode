@@ -416,25 +416,6 @@ fn open_with(host: &mut dyn SessionMenuHost, t: Target, at: PopupAnchor, dialog:
     if !items.is_empty() {
         items.splice(0..0, lead);
     }
-    let is_draft = t.tab(host).is_some_and(|x| x.is_draft);
-    if !items.is_empty() && !is_draft && (dialog || t.spot == Spot::Tab) {
-        if host.navigation_prototype() {
-            let mut lead = host.pin_menu_extra(&t.server, &t.id);
-            if !lead.is_empty() {
-                lead.push(Line::Sep);
-                items.splice(0..0, lead);
-            }
-        } else if host.project_navigation() {
-            let pinned = host.is_session_pinned(&t.server, &t.id);
-            items.splice(
-                0..0,
-                [
-                    item("pin-toggle", if pinned { opencode_i18n::t!("sidebar.recent.unpin") } else { opencode_i18n::t!("sidebar.recent.pin") }, true),
-                    Line::Sep,
-                ],
-            );
-        }
-    }
     if items.is_empty() {
         return;
     }
@@ -501,7 +482,6 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
     match id {
         "open" => host.open_session(&t.server, &t.id, tx),
         "open-background" => host.open_session_in_background(&t.server, &t.id),
-        "pin-toggle" => host.toggle_session_pin(&t.server, &t.id),
         "audio-toggle" => {
             if let Some(muted) = host.browser_audio(&t.server, &t.id) {
                 host.set_browser_muted(&t.server, &t.id, !muted);

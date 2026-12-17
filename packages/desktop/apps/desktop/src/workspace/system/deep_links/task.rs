@@ -59,9 +59,6 @@ fn can_start_new_session(s: &App) -> bool {
     if !home {
         return true;
     }
-    if s.project_navigation() {
-        return crate::view::home::browse::can_start(s);
-    }
     if crate::projects::home::is_verifying(s) {
         return false;
     }

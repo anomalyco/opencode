@@ -101,6 +101,20 @@ pub fn apply(s: &mut App, ty: &str, data: &Value, tx: &mut Tx) {
             });
             s.transcripts.insert(id.clone(), Transcript::new(id, Vec::new()));
         }
+        // A root session another client started, arriving in the fixture's first project.
+        "demo.session" => {
+            let from = s.sessions.first().cloned().unwrap_or_default();
+            s.sessions.push(SessionInfo {
+                id: data["id"].as_str().unwrap_or("").into(),
+                project: from.project,
+                directory: from.directory,
+                title: data["title"].as_str().unwrap_or("").into(),
+                model: from.model,
+                created: *s.now_ms,
+                updated: *s.now_ms,
+                ..Default::default()
+            });
+        }
         "demo.pick" => {
             let key = KeyEvent { key: Key::Text(data["key"].as_str().unwrap_or("1").into()), mods: Mods::default() };
             s.question_key(&key, tx);

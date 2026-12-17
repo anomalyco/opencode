@@ -26,7 +26,6 @@ pub(crate) mod home;
 pub(crate) mod location;
 pub(crate) mod location_card;
 pub(crate) mod move_recovery;
-pub(crate) mod inbox;
 mod narrow;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
@@ -268,7 +267,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             if !matches!(ev.key, rune::Key::Modifier { .. }) && !crate::keymap::Bind::TabClose.matches_tx(ev, tx) {
                 changed |= crate::panels::disarm_close_guard(s);
             }
-            s.inbox_focus.note_key(ev);
             crate::shell::navigation::note_key_preview(s, ev, tx);
             if !changed { tx.live_only(); }
             false
@@ -277,7 +275,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
                 | crate::key_sequence::disarm_leader(s, tx);
-            s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
@@ -309,7 +306,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 s.clear_hover_prefetch(tx);
                 crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
-                crate::tabs::sections::window_left(s, tx);
                 if s.kernel.slots.untracked(&crate::panels::SIDE).width_holds.iter().any(|h| !matches!(h, crate::panels::state::StripWidthHold::Released)) {
                     crate::panels::release_strip_width_holds(s);
                 }

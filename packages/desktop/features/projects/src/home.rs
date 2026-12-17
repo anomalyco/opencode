@@ -95,21 +95,11 @@ enum Adding {
     Landed { attempt: Attempt, server: ServerKey, project_id: String, directory: String },
 }
 
-/// `home/projects/landing.tsx` restores once per visit. A slow or failed session open
-/// must not enqueue the same navigation on every poll.
-#[derive(Default, PartialEq)]
-enum Landing {
-    #[default]
-    Away,
-    Visited,
-}
-
 /// A window's Home.
 #[derive(Default)]
 pub struct Home {
     pub last_project: Option<(ServerKey, String)>,
     pub browser: Browser,
-    landing: Landing,
     machine: machine::State,
     load: home_load::State,
     timers: [Armed; 3],

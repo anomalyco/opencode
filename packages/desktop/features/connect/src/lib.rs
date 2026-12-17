@@ -209,19 +209,9 @@ impl Modal {
     }
 }
 
-/// One-shot override skipping project-navigation's automatic tab restore after an explicit remote
-/// Home landing from Connect.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum HomeRestore {
-    #[default]
-    Normal,
-    SkipOnce,
-}
-
 #[derive(Default)]
 pub struct Connect {
     pub modal: Modal,
-    home_restore: std::cell::Cell<HomeRestore>,
 }
 
 impl Connect {
@@ -279,16 +269,6 @@ impl Connect {
             Modal::Dialog(open) => Some(open),
             _ => None,
         }
-    }
-
-    /// Arms a one-shot skip of project-navigation's automatic tab restore on the next Home landing.
-    pub fn skip_next_home_restore(&self) {
-        self.home_restore.set(HomeRestore::SkipOnce);
-    }
-
-    /// Consumes the one-shot Home landing tab-restore skip if armed.
-    pub fn take_skip_home_restore(&self) -> bool {
-        self.home_restore.replace(HomeRestore::Normal) == HomeRestore::SkipOnce
     }
 
     pub(crate) fn search_mut(&mut self) -> Option<&mut TextEdit> {

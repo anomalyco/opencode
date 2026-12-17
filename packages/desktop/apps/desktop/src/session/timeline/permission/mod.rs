@@ -96,6 +96,35 @@ impl ServerSent {
 
 pub(crate) static PERMISSION_SENT: opencode_kernel::Slot<ServerSent> = opencode_kernel::Slot::new();
 
+const MENU_KEY: &str = "perm-options";
+pub(crate) const MENU_TAG: &str = "permission\0";
+
+pub(crate) fn menu_button(s: &App, id: &str, trigger: rune::El) -> rune::El {
+    use crate::popup::MenuButton;
+    let id = id.to_owned();
+    trigger
+        .key(MENU_KEY)
+        .expanded(s.popup.open_at(MENU_KEY))
+        .menu_button(MENU_KEY, move |s: &mut App, tx| open_menu(s, &id, tx))
+}
+
+fn open_menu(s: &mut App, id: &str, tx: &mut rune::Tx) {
+    use crate::popup::{Align, Item, Menu};
+    use opencode_i18n::t;
+    let menu = Menu::new(t!("rune.permission.options"))
+        .item(Item::new("once", t!("ui.permission.allowOnce")))
+        .above()
+        .align(Align::End)
+        .gap(6.0)
+        .tag(format!("{MENU_TAG}{id}"));
+    let id = id.to_owned();
+    crate::popup::open_drawn(s, menu, MENU_KEY, tx, move |s, picked, tx| {
+        if let Some(decision) = picked && s.dock_face_str() == Some(&id) {
+            session_view::dock::permission::decide(s, &id, decision, tx);
+        }
+    });
+}
+
 impl PermissionHost for App {
     fn permission_sent(&self) -> &Sent {
         self.kernel.slots.get(&PERMISSION_SENT).for_server(self.checkout.active_untracked())

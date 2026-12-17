@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -12,7 +11,6 @@ use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rustc_hash::FxHashMap;
 
-use crate::layout_state::TabLayout;
 use crate::{App, Source, TabStatus};
 
 pub(crate) type CellVer = (u64, u64);
@@ -99,33 +97,12 @@ pub(super) struct TabSnapStamp {
     synced: bool,
 }
 
-/// Input stamp for deciding whether `background` needs to refresh `inbox_model::snap` on `key`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct InboxSnapStamp {
-    tab: TabSnapStamp,
-    recent_page: CellVer,
-    servers_ver: u64,
-    branches: (u64, u64),
-    asked_len: usize,
-    asked_hash: u64,
-}
-
-fn hash_asked(asked: &HashMap<String, i64>) -> u64 {
-    if asked.is_empty() { return 0; }
-    asked.iter().fold(0u64, |acc, (k, v)| {
-        let mut h = DefaultHasher::new();
-        (k, v).hash(&mut h);
-        acc ^ h.finish()
-    })
-}
-
 /// Memoized per-server snapshot input stamps stored in `RefCell`s so cache hits/updates never
 /// trigger `DerefMut` on `App::checkout` when no `Snap` entry changed. Keyed by the app's own
 /// server keys, so Fx: these are probed on every background snapshot poll.
 #[derive(Default)]
 pub(super) struct Stamps {
     tabs: RefCell<FxHashMap<ServerKey, TabSnapStamp>>,
-    inbox: RefCell<FxHashMap<ServerKey, InboxSnapStamp>>,
     snaps_digest: Cell<u64>,
     pruned_tabs: Cell<Option<CellVer>>,
 }
@@ -133,7 +110,6 @@ pub(super) struct Stamps {
 impl Stamps {
     pub(super) fn forget(&self, key: &ServerKey) {
         self.tabs.borrow_mut().remove(key);
-        self.inbox.borrow_mut().remove(key);
     }
 }
 
@@ -154,44 +130,11 @@ pub(super) fn tab_stamp(s: &App) -> TabSnapStamp {
     }
 }
 
-fn inbox_stamp(s: &App, tab: TabSnapStamp) -> InboxSnapStamp {
-    let inbox = s.sidebar_inbox.state_untracked();
-    InboxSnapStamp {
-        tab,
-        recent_page: cell(&s.recent_page),
-        servers_ver: super::runtime::version(),
-        branches: Tracked::untracked(&s.sidebar_inbox.branches).version(),
-        asked_len: inbox.asked.len(),
-        asked_hash: hash_asked(&inbox.asked),
-    }
-}
-
-fn clear_inbox_stamp(s: &App, key: &ServerKey) {
-    let inbox = &s.checkout.state_untracked().snap_stamps.inbox;
-    let empty = inbox.borrow().is_empty();
-    if !empty {
-        inbox.borrow_mut().remove(key);
-    }
-}
-
-fn record_inbox_snap(s: &App, key: &ServerKey, tab: TabSnapStamp) {
-    if s.tab_layout() == TabLayout::Inbox {
-        let next = inbox_stamp(s, tab);
-        let mut map = s.checkout.state_untracked().snap_stamps.inbox.borrow_mut();
-        if map.get(key) != Some(&next) {
-            map.insert(key.clone(), next);
-        }
-    } else {
-        clear_inbox_stamp(s, key);
-    }
-}
-
 /// Non-swapping O(1) staleness check matching [`snap_background`]: true when this parked server
 /// needs a tab or inbox snapshot refresh.
 pub(super) fn is_parked_stale(
     s: &App,
     key: &ServerKey,
-    half: &super::half::Half,
     cells: &crate::windows::peer::ParkedVaultCells,
 ) -> bool {
     let tab = TabSnapStamp {
@@ -215,68 +158,30 @@ pub(super) fn is_parked_stale(
         synced: cells.synced,
     };
     let stamps = &s.checkout.state_untracked().snap_stamps;
-    if stamps.tabs.borrow().get(key) != Some(&tab) {
-        return true;
-    }
-    if s.tab_layout() == TabLayout::Inbox {
-        let asked = &s.sidebar_inbox.state_untracked().asked;
-        let cur_inbox = InboxSnapStamp {
-            tab,
-            recent_page: cells.recent_page,
-            servers_ver: super::runtime::version(),
-            branches: Tracked::untracked(&half.branches).version(),
-            asked_len: asked.len(),
-            asked_hash: hash_asked(asked),
-        };
-        stamps.inbox.borrow().get(key) != Some(&cur_inbox)
-    } else {
-        stamps.inbox.borrow().contains_key(key)
-    }
+    stamps.tabs.borrow().get(key) != Some(&tab)
 }
 
 /// Notes the marks of the checked-out server's tabs, and their titles, for while it isn't.
-/// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`],
-/// and skips `inbox_model::snap` while the window is not in `TabLayout::Inbox`.
+/// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`].
 pub(super) fn snap(s: &mut App) {
     let key = s.checkout.slot.active.clone();
-    let (_, _, cur_tab) = refresh_tabs(s, &key, tab_stamp(s));
+    let _ = refresh_tabs(s, &key, tab_stamp(s));
     let _ = prune_closed_snaps(s);
-    if s.tab_layout() == TabLayout::Inbox {
-        crate::inbox_model::snap(s);
-        record_inbox_snap(s, &key, cur_tab);
-    } else {
-        clear_inbox_stamp(s, &key);
-    }
 }
 
-/// Refreshes tab snapshots when stale and invokes `inbox_model::snap` only when a tracked input
-/// changed during `background`, `redraw` fired, `asked` is non-empty, or the server has no
-/// current inbox snapshot yet. Returns `true` when any tab title, directory, or cached [`Snap`]
-/// actually changed.
+/// Refreshes tab snapshots when stale. Returns `true` when any tab title, directory, or cached
+/// [`Snap`] actually changed, or the Sidebar's list needs to read the server again.
 pub(super) fn snap_background(
     s: &mut App,
     key: &ServerKey,
     before_tab: TabSnapStamp,
     before_inbox: (CellVer, CellVer),
-    redraw: bool,
 ) -> bool {
     let after_tab = tab_stamp(s);
-    let (tabs_stale, mut tabs_changed, cur_tab) = refresh_tabs(s, key, after_tab);
+    let (tabs_stale, mut tabs_changed, _) = refresh_tabs(s, key, after_tab);
     tabs_changed |= prune_closed_snaps(s);
     let after_inbox = (cell(s.sidebar_inbox.state_tracked()), cell(&s.sidebar_inbox.branches));
-    if s.tab_layout() == TabLayout::Inbox {
-        let cur_inbox = inbox_stamp(s, cur_tab);
-        let inbox_stale =
-            s.checkout.state_untracked().snap_stamps.inbox.borrow().get(key) != Some(&cur_inbox);
-        if redraw || tabs_stale || before_tab != after_tab || before_inbox != after_inbox || inbox_stale {
-            crate::inbox_model::snap(s);
-            record_inbox_snap(s, key, cur_tab);
-        }
-    } else {
-        clear_inbox_stamp(s, key);
-    }
-    let nav_changed = s.settings.new_navigation_enabled()
-        && s.settings.new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
+    let nav_changed = s.settings.new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
         && s.shows_sidebar()
         && (tabs_stale || before_tab != after_tab || before_inbox != after_inbox);
     tabs_changed || nav_changed

@@ -152,8 +152,7 @@ impl Default for ServerJobs {
 
 /// Purely imperative off-thread job queues, fairness toggle, and catalog-fetch machine
 /// (`picker_reads`, whose resolved outputs are projected into `s.composer_ext.pickers.catalog`).
-/// Kept untracked on [`App`] (like `recent_reload`, `transcript_edits`, `session_search`, and
-/// `inbox_focus`) so per-server checkout swaps, polling, and `job`/`later` enqueue calls never
+/// Kept untracked on [`App`] (like `recent_reload`, `transcript_edits` and `session_search`) so per-server checkout swaps, polling, and `job`/`later` enqueue calls never
 /// bump or subscribe reactive view regions.
 pub struct Jobs {
     pub(crate) server: ServerJobs,

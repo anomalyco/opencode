@@ -104,8 +104,6 @@ pub struct App {
     pub layout: rune::Tracked<layout_state::Shell>,
     /// The Inbox layout's request times, branches and height (`inbox_model.rs`).
     pub sidebar_inbox: inbox_model::SidebarInbox,
-    /// Untracked sidebar inbox focus-rescue state machine (`session/inbox/focus.rs`).
-    pub(crate) inbox_focus: crate::session::inbox::focus::FocusRescue,
     /// UI zoom, 1.0 = 100% (see `view::app`).
     pub zoom: rune::Tracked<f32>,
     /// Changed files' diffs (`turn_diffs.rs`).
@@ -299,7 +297,12 @@ impl App {
     fn finish_bootstrap(&mut self, allow_knob_args: bool) {
         appearance::apply_args(self);
         if let Some(layout) = arg("--tab-layout") {
-            self.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
+            // `horizontal` shows Tabs at the top, `vertical` Tabs at the side.
+            self.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
+            self.settings.new_navigation.tab_position = match layout_state::TabLayout::parse(Some(&layout)) {
+                layout_state::TabLayout::Horizontal => crate::settings::new_navigation::TabPosition::Top,
+                layout_state::TabLayout::Vertical => crate::settings::new_navigation::TabPosition::Side,
+            };
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
         self.apply_appearance();
@@ -373,6 +376,7 @@ impl App {
             }
         }
         *self.diag.status = "Fixture".into();
+        *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         #[cfg(not(target_arch = "wasm32"))]
         {
             *self.kernel.slots.get_mut(&crate::open_in::OPEN_IN) = crate::open_in::OpenIn::with(std::sync::Arc::new(crate::open_in::Fixed(vec!["vscode", "cursor", "zed", "terminal", "ghostty", "xcode", "powershell"])));
@@ -599,8 +603,8 @@ impl App {
     pub fn persists(&self) -> bool { self.live() && attended() }
 
     /// Hydrates any launch stores and background boot previews deferred past Frame 0.
-    pub(crate) fn hydrate_deferred_launch(&mut self, tx: &mut Tx) {
-        model_prefs::hydrate_all(self, tx);
+    pub(crate) fn hydrate_deferred_launch(&mut self) {
+        model_prefs::hydrate_all(self);
     }
 
     /// Asks the server for one session's info (live only).
@@ -747,9 +751,6 @@ impl App {
     /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
-        if self.project_navigation() && home {
-            return view::home::browse::start(self, tx);
-        }
         if home && crate::projects::home::is_verifying(self) {
             return;
         }

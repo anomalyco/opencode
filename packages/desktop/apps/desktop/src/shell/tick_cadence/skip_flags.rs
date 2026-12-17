@@ -97,7 +97,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
         | "export_logs.poll" | "install_cli.poll"
         | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
-        | "automations.poll" | "auto_tab_groups.poll" | "snooze-tabs.poll"
+        | "automations.poll" | "snooze-tabs.poll"
         | "session_menu.unread" | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
         }

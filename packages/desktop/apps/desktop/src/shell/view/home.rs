@@ -56,17 +56,17 @@ impl Tier {
 }
 
 /// Whether the project picker sits in the search field, not in a column or a bar of its own
-/// (`route.tsx` `scoped`): Consolidated navigation's Side tabs, or a window between `md` and
-/// `lg`. For code outside the page's own build, from the window's width as last laid out.
-pub(super) fn scoped(s: &App) -> bool {
-    s.home_project_scope() || rune::memo::layout_with("zoom", |r| r[2]).is_some_and(|w| Tier::of(w) == Tier::Medium)
+/// (`route.tsx` `scoped`): a window between `md` and `lg`. For code outside the page's own
+/// build, from the window's width as last laid out.
+pub(super) fn scoped() -> bool {
+    rune::memo::layout_with("zoom", |r| r[2]).is_some_and(|w| Tier::of(w) == Tier::Medium)
 }
 
 /// A pick from the picker in the search field (`route.tsx` `onPick`): the search closes, as a
 /// pick from the projects column does by pressing outside it. An inline search filters the list
 /// in place, so its query carries over to the new project.
 pub(super) fn picked(s: &mut App, tx: &mut Tx) {
-    if scoped(s) && !s.settings.home_search() && !s.search.text.is_empty() {
+    if scoped() && !s.settings.home_search() && !s.search.text.is_empty() {
         s.clear_home_search(false, tx);
     }
 }
@@ -124,16 +124,14 @@ pub(super) fn connection(s: &App, p: &Pal) -> El {
 #[cfg_attr(not(feature = "stories"), allow(dead_code))]
 pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
     if connection_required(s) { return connection(s, p); }
-    if s.project_navigation() { return browse::landing(s, p); }
     let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() - 16.0 };
     let window_w = if window[0] > 0.0 { window[0] } else { panel + s.sidebar_shown_w() + 16.0 };
     let window_h = if window[1] > 0.0 { window[1] } else { 800.0 };
     let tier = Tier::of(window_w);
     // `px-3 lg:px-6`.
     let pad = if tier == Tier::Wide { 24.0 } else { 12.0 };
-    let project_scope = s.home_project_scope();
-    // `scoped`: between md and lg the picker moves into the search field too.
-    let scope = project_scope || tier == Tier::Medium;
+    // `scoped`: between md and lg the picker moves into the search field.
+    let scope = tier == Tier::Medium;
     let grid_max = if scope { SCOPED_MAX } else { GRID_MAX };
     let grid_w = panel.min(grid_max) - 2.0 * pad;
     let column_w = if tier == Tier::Wide && !scope { (grid_w - PROJECTS_W - GRID_GAP).min(SESSIONS_MAX) } else { grid_w };
@@ -184,14 +182,14 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         .build::<App>(p, viewport, col().key("home-content").w_full().items_center().child(grid))
         .grow(1.0);
     let mut page = col().key("home-page").grow(1.0).w_full().h_full();
-    if tier == Tier::Narrow && !project_scope {
+    if tier == Tier::Narrow {
         // `relative z-40 -mb-3 shrink-0 px-3 pt-3`.
         // Stacks over the Home scroller only, not over the shell's drawer scrim.
         page = page.child(row().key("home-projects-bar").w_full().px(12.0).pt(12.0).mb(-12.0).child(projects::dropdown_trigger(s, p, s.home_selected())).paint_order(1));
     }
     // The scroller takes what the dropdown and the foot leave; the provider tip floats over its foot (#64885).
     page = page.child(col().key("home-body").w_full().grow(1.0).shrink().min_h(0.0).child(scroller).children(tip::tip(s, p)));
-    if tier == Tier::Medium && !project_scope {
+    if tier == Tier::Medium {
         // `hidden shrink-0 px-3 py-2 md:block lg:hidden`: a row, Settings and Help at its ends.
         page = page.child(projects::utility(p, false).key("home-utility-foot").px(12.0).py(8.0));
     }

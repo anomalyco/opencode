@@ -616,7 +616,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             ready.update_if(move |s, tx| {
                 // Hydrate deferred launch stores and stash background boot previews while the
                 // boot packet is still alive, then join storage stage B off the UI thread.
-                s.hydrate_deferred_launch(tx);
+                s.hydrate_deferred_launch();
                 crate::storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 #[cfg(not(target_arch = "wasm32"))]

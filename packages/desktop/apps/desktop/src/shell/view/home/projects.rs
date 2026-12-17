@@ -271,9 +271,6 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
         .align(Align::End)
         .gap(6.0)
         .item(Item::new("new-session", t!("command.session.new")));
-    if s.project_navigation() {
-        menu = menu.item(Item::new("history", t!("project.browse.history")));
-    }
     menu = menu
         .item(Item::new("import", t!("command.session.import")).enabled(!s.project_state.import.importing()))
         .item(Item::new("edit", t!("dialog.project.edit.title")));
@@ -462,7 +459,7 @@ pub(crate) fn home_projects_popover(s: &App, p: &Pal) -> Option<[El; 2]> {
         return None;
     }
     let selected_dir = s.home_selected().map(|p| opencode_servers::home::same_directory_key(&p.directory));
-    let scope = super::scoped(s);
+    let scope = super::scoped();
     let width = if scope { 280.0 } else { s.project_state.trigger_w.max(160.0) };
     let server = crate::servers::runtime::active(s);
     let failed = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == *server && v.failed());

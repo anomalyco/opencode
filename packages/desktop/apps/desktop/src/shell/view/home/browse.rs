@@ -1,9 +1,9 @@
-//! Project navigation on desktop (`home/projects/{landing,start,browse-view}.tsx`, e85035a36c).
+//! The project and session-history browser on desktop (`home/projects/browse-view.tsx`, e85035a36c).
 use super::*;
 use crate::{servers::runtime, widgets};
 use opencode_kit::servers::ServerKey;
 use rune::{Key, KeyEvent, TextEdit};
-use rune_kit::{ButtonVariant, TextInput};
+use rune_kit::TextInput;
 
 pub const OVERLAY_ID: &str = "dialog.home_browse";
 
@@ -343,103 +343,3 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     widgets::sized_modal("browse-projects", p, widgets::DialogSize::Normal, widgets::Fit::Anchored, widgets::dialog_window(cx, s.effective_zoom()), card)
 }
 
-enum Start<'a> { Loading, Add, Reconnect, NoProject, Directory(String), New(&'a model::Project) }
-
-fn target(s: &App) -> Start<'_> {
-    let server = runtime::active(s);
-    let home = s.kernel.slots.get(&crate::projects::HOME_STATE);
-    let view = home.servers.iter().find(|v| v.key == *server);
-    let offline = s.live() && s.launch.phase(server.as_str()).is_some_and(crate::launch::Phase::offline);
-    if view.is_some_and(|v| v.failed() || v.sign_in_required()) || offline { return Start::Reconnect; }
-    if crate::projects::home::is_verifying(s) { return Start::Loading; }
-    let selected = || {
-        let p = s.home_selected()?;
-        let dir = crate::projects::home::selected_directory(s)
-            .filter(|d| opencode_servers::home::same_directory_key(d) != opencode_servers::home::same_directory_key(&p.directory));
-        Some(dir.map_or(Start::New(p), Start::Directory))
-    };
-    if crate::start_location::scratch_default(s) {
-        return selected().unwrap_or(Start::NoProject);
-    }
-    if crate::start_location::no_project(s) && let Some(dir) = crate::start_location::server_directory(s) {
-        return Start::Directory(dir.to_owned());
-    }
-    if let Some(start) = selected() {
-        return start;
-    }
-    let preferred = home.last_project.as_ref().filter(|(key, _)| key == server);
-    if let Some((_, dir)) = preferred {
-        let trimmed = opencode_kit::path::trim(dir.trim());
-        let key = opencode_servers::home::same_directory_key(trimmed);
-        let used = s.used_projects();
-        if let Some(p) = used
-            .iter()
-            .copied()
-            .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
-            .or_else(|| {
-                crate::projects::unique_projects(s)
-                    .into_iter()
-                    .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
-            })
-        {
-            return Start::New(p);
-        }
-        if !trimmed.is_empty()
-            && (used.into_iter().any(|p| s.has_worktree_at(p, trimmed))
-                || crate::projects::unique_projects(s).into_iter().any(|p| s.has_worktree_at(p, trimmed)))
-        {
-            return Start::Directory(trimmed.to_owned());
-        }
-    }
-    if let Some(p) = s.last_used_project().or_else(|| s.used_projects().into_iter().next()) {
-        return Start::New(p);
-    }
-    if s.live() && !view.is_some_and(|v| v.loaded) { Start::Loading } else { Start::Add }
-}
-
-/// Whether `start` can open a session/picker now instead of no-oping on `Start::Loading`.
-#[cfg(windows)]
-pub(crate) fn can_start(s: &App) -> bool {
-    !matches!(target(s), Start::Loading)
-}
-
-pub(crate) fn start(s: &mut App, tx: &mut Tx) {
-    match target(s) {
-        Start::Loading => {}
-        Start::NoProject => s.start_scratch(crate::start_location::Scratch::New, tx),
-        Start::Directory(dir) => s.new_session_in(&dir, tx),
-        Start::Add => super::servers::choose_project(s, &runtime::active(s).clone(), tx),
-        Start::Reconnect => s.open_settings_page(crate::settings::pages::Page::Servers, tx),
-        Start::New(project) => { let dir = project.directory.clone(); s.new_session_in(&dir, tx); }
-    }
-}
-
-pub(super) fn landing(s: &App, p: &Pal) -> El {
-    let target = target(s);
-    let label = match &target { Start::Loading => t!("common.loading"), Start::Add => t!("session.new.project.add"), Start::Reconnect => t!("project.start.reconnect"), Start::NoProject | Start::Directory(_) | Start::New(_) => t!("command.session.new") };
-    let kit = &crate::palette::kit(p);
-    let key = runtime::active(s);
-    let server = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == *key).map(|v| v.label.as_str()).unwrap_or(key.as_str());
-    let caption = match &target {
-        Start::New(p) => format!("{} · {server}", p.name),
-        Start::Directory(dir) => format!("{} · {server}", opencode_kit::path::basename(dir)),
-        Start::NoProject => format!("{} · {server}", t!("navigation.section.noProject")),
-        _ => server.to_owned(),
-    };
-    let home_main = crate::plugin_host::home_main_slots(s, p);
-    col().key("project-landing").w_full().h_full().grow(1.0).center().gap(12.0)
-        .child(widgets::button(label, ButtonVariant::Neutral).disabled(matches!(target, Start::Loading)).on_press(start).build(kit))
-        .child(text(caption).font(UI).color(p.muted))
-        .child(widgets::button(t!("project.browse.title"), ButtonVariant::Ghost).on_press(open).build(kit))
-        .children((!home_main.is_empty()).then(|| col().key("plugin-home-main").w_full().max_w(super::SESSIONS_MAX).px(24.0).pt(12.0).gap(8.0).children(home_main)))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    ("sidebar-customize-landing", |s| {
-        crate::scenes::side_tabs(s);
-        s.settings.sidebar_organize = crate::settings::Organize::Customize;
-        s.tabs.clear();
-        *s.route = Route::Home;
-    }),
-]);

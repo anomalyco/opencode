@@ -135,8 +135,6 @@ impl SettingsHost for App {
     crate::kernel::forward_app_methods! {
         fn set_settings_open(&mut self, open: bool);
         fn set_zoom_level(&mut self, level: f32);
-        fn tab_layout(&self) -> TabLayout;
-        fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx);
         fn sync_tab_layout(&mut self, tx: &mut Tx);
         fn set_auto_accept(&mut self, on: bool);
         fn set_project_auto_accept(&mut self, project_id: &str, value: Option<bool>);
@@ -557,10 +555,6 @@ impl SettingsHost for App {
         crate::shell::navigation::groups::commit_rename(self);
     }
 
-    fn try_navigate_back_from_settings(&mut self, tx: &mut Tx) -> bool {
-        self.project_navigation() && self.navigate(false, tx)
-    }
-
     fn restore_focus_after_settings_close(&mut self, tx: &mut Tx) {
         if self.window.focused {
             crate::notifications::seen_routed(self);
@@ -580,10 +574,6 @@ impl SettingsHost for App {
 
     fn open_navigation_layout_editor(&mut self, tx: &mut Tx) {
         crate::shell::navigation::layout_editor::open(self, tx);
-    }
-
-    fn migrate_new_navigation(&mut self) {
-        crate::shell::navigation::migrate::run(self);
     }
 
     fn on_settings_changed(&mut self) {

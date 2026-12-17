@@ -28,10 +28,7 @@ pub(super) struct BranchSyncMark {
 pub(crate) fn branch_dirs(s: &App) -> Vec<String> {
     use opencode_feature_settings::new_navigation::NavMode;
     use opencode_feature_settings::row_layout::RowItem;
-    if !s.settings.new_navigation_enabled()
-        || s.settings.new_navigation.mode != NavMode::Sessions
-        || s.tab_layout() == crate::layout_state::TabLayout::Inbox
-    {
+    if s.settings.new_navigation.mode != NavMode::Sessions {
         return Vec::new();
     }
     let shows_branch = s
