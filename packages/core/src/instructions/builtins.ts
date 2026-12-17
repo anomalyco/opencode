@@ -84,7 +84,7 @@ function environment(
       `  Workspace root folder: ${local.projectDirectory}`,
       `  Is directory a git repo: ${local.git}`,
       `  Platform: ${local.platform}`,
-      temporaryGuidance(local.temporary),
+      preferTemporary(local.temporary),
     ])
   if (cwd.machine)
     return box([
@@ -92,15 +92,12 @@ function environment(
       `  Machine: ${cwd.machine}`,
       `  Commands and relative paths run on ${cwd.machine}, not on this server.`,
     ])
-  return box([`  Working directory: ${cwd.path}`, `  Platform: ${local.platform}`, temporaryGuidance(local.temporary)])
+  return box([`  Working directory: ${cwd.path}`, `  Platform: ${local.platform}`, preferTemporary(local.temporary)])
 }
 
 const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join("\n")
 
-const temporaryGuidance = (path: string) =>
-  [
-    `  Prefer ${path} over generic system temporary directories such as /tmp for short-lived scratch files; it is pre-created and approved for external access, but it is OS-managed temporary storage shared across sessions and projects, and the OS may delete its contents at any time, even during an active session.`,
-    `  Store scripts, helpers, and artifacts that must outlive a call or session in the workspace or persistent storage, such as the home-memory workspace when enabled, not in ${path}.`,
-  ].join("\n")
+const preferTemporary = (path: string) =>
+  `  Prefer ${path} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`
 
 export const node = makeLocationNode({ service: Service, layer, deps: [Global.node, Location.node] })
