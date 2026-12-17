@@ -6,8 +6,10 @@ use std::rc::Rc;
 
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::model::CommentOrigin;
+use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::Menu;
 use rune::{El, Tx};
+use rune_kit::diff::Side;
 use serde_json::Value;
 
 use crate::App;
@@ -20,11 +22,59 @@ impl LineCommentsHost for App {
         self.kernel.slots.get(&LINE_COMMENTS)
     }
 
+    fn line_comments_untracked(&self) -> &LineComments {
+        self.kernel.slots.untracked(&LINE_COMMENTS)
+    }
+
     fn line_comments_mut(&mut self) -> &mut LineComments {
         self.kernel.slots.get_mut(&LINE_COMMENTS)
     }
 
+    fn comment_server(&self) -> String {
+        crate::servers::runtime::active(self).as_str().to_owned()
+    }
+
+    fn same_comment_server(&self, a: &str, b: &str) -> bool {
+        a == b || crate::servers::runtime::same_peer_key(&ServerKey::new(a), &ServerKey::new(b))
+    }
+
+    fn spot_on_active_server(&self, spot: &Spot) -> bool {
+        let active = crate::servers::runtime::active(self);
+        if matches!(
+            &*self.route,
+            crate::Route::Session { server, .. }
+                if !crate::servers::runtime::same_peer_key(server, active)
+        ) {
+            return false;
+        }
+        spot.server.is_empty()
+            || spot.server == active.as_str()
+            || crate::servers::runtime::same_peer_key(&ServerKey::new(&spot.server), active)
+    }
+
+    fn view_selection_on_other_file(&self, spot: &Spot) -> bool {
+        if spot.surface != Surface::Review || !self.spot_on_active_server(spot) {
+            return false;
+        }
+        let Some(sr) = self
+            .kernel
+            .slots
+            .untracked(&crate::review::REVIEW)
+            .sessions
+            .get(&spot.session)
+        else {
+            return false;
+        };
+        let Some(file) = sr.diffs.file_index(&spot.path) else {
+            return false;
+        };
+        sr.diffs.selection().is_some_and(|s| s.file != file)
+    }
+
     fn view_selection(&self, spot: &Spot) -> Option<Range> {
+        if !self.spot_on_active_server(spot) {
+            return None;
+        }
         match spot.surface {
             Surface::Files => self
                 .kernel
@@ -42,14 +92,29 @@ impl LineCommentsHost for App {
                 } else {
                     sr.narrow.diff(&spot.path)?
                 };
-                host::diff_doc_selection(diffs)
+                host::diff_doc_file_selection(diffs, &spot.path)
             }
         }
     }
 
     fn set_view_selection(&mut self, spot: &Spot, range: Option<Range>) {
+        if !self.spot_on_active_server(spot) {
+            return;
+        }
         match spot.surface {
             Surface::Files => {
+                let want = range.map(|r| Range { start: r.start, end: r.end, side: None, end_side: None });
+                let unchanged = self
+                    .kernel
+                    .slots
+                    .untracked(&crate::files::FILES)
+                    .sessions
+                    .get(&spot.session)
+                    .and_then(|w| w.docs.get(&spot.path))
+                    .is_none_or(|d| host::code_doc_selection(d) == want);
+                if unchanged {
+                    return;
+                }
                 if let Some(d) = self
                     .kernel
                     .slots
@@ -62,6 +127,36 @@ impl LineCommentsHost for App {
                 }
             }
             Surface::Review | Surface::Narrow => {
+                let want = range.map(|r| {
+                    let side = r.side.unwrap_or(Side::New);
+                    let end_side = r.end_side.unwrap_or(side);
+                    Range {
+                        start: r.start,
+                        end: r.end,
+                        side: Some(side),
+                        end_side: (end_side != side).then_some(end_side),
+                    }
+                });
+                let unchanged = self
+                    .kernel
+                    .slots
+                    .untracked(&crate::review::REVIEW)
+                    .sessions
+                    .get(&spot.session)
+                    .and_then(|sr| {
+                        if spot.surface == Surface::Review {
+                            Some(&sr.diffs)
+                        } else {
+                            sr.narrow.diff(&spot.path)
+                        }
+                    })
+                    .is_none_or(|diffs| {
+                        diffs.file_index(&spot.path).is_none()
+                            || host::diff_doc_file_selection(diffs, &spot.path) == want
+                    });
+                if unchanged {
+                    return;
+                }
                 let Some(sr) = self.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) else { return };
                 let diffs = if spot.surface == Surface::Review {
                     Some(&mut sr.diffs)
@@ -76,6 +171,9 @@ impl LineCommentsHost for App {
     }
 
     fn line_preview(&self, spot: &Spot, range: Range) -> Option<String> {
+        if !self.spot_on_active_server(spot) {
+            return None;
+        }
         match spot.surface {
             Surface::Files => {
                 let doc = self.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?;
@@ -109,6 +207,9 @@ impl LineCommentsHost for App {
     }
 
     fn scroll_to_lines(&mut self, spot: &Spot, range: Range, tx: &mut Tx) {
+        if !self.spot_on_active_server(spot) {
+            return;
+        }
         match spot.surface {
             Surface::Files => {
                 if let Some(d) = self
