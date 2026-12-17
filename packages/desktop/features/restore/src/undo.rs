@@ -611,10 +611,10 @@ fn take_back_history(host: &mut dyn RestoreHost, key: &str, doc: &str) -> bool {
         }
     };
     // Only into a field that has no history of its own yet this run.
-    if let Some(t) = stored.as_deref()
+    if let Some(v) = stored.as_deref().and_then(|t| rune::rune_json::parse_owned(t).ok())
         && host.composer().history_len() == (0, 0)
     {
-        host.composer_mut().restore_history_json_str(t);
+        host.composer_mut().restore_history_json(&v);
     }
     let fp = stored.as_deref().map(json_fingerprint);
     let state = if stored.is_some() {
