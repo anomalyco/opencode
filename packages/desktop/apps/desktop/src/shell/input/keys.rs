@@ -101,11 +101,23 @@ fn is_caret_key(ev: &KeyEvent, tx: &Tx) -> bool {
 /// A popover can leave focus in an editor and decline a shortcut. That does
 /// not give the microphone underneath it permission to take the shortcut.
 pub(crate) fn covers_input(s: &App) -> bool {
-    s.popup.is_open() || s.plugins.overlay.is_open()
-        || !s.kernel.overlays.is_empty()
-        || (!s.dock_shown() && (crate::session::composer::secrets::has_open_draft(s)
-            || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()))
-        || s.pickers().open().is_some() || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
+    covers_input_inner(s, false)
+}
+
+fn covers_input_inner(s: &App, allow_settings_overlay: bool) -> bool {
+    let other_overlay = if allow_settings_overlay {
+        s.kernel.overlays.entries().iter().any(|e| e.id != crate::settings::OVERLAY_ID)
+    } else {
+        !s.kernel.overlays.is_empty()
+    };
+    s.popup.is_open()
+        || s.plugins.overlay.is_open()
+        || other_overlay
+        || (!s.dock_shown()
+            && (crate::session::composer::secrets::has_open_draft(s)
+                || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()))
+        || s.pickers().open().is_some()
+        || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
         || (s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
 }
 
@@ -170,15 +182,18 @@ fn assistive_arrow_key(_s: &App, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
 /// when unmodified `Up`/`Down` reaches `App::on_key` unclaimed. Runs only from `on_key_inner` (never
 /// from `global`, `timeline_key`, or `on_key_from_leader`), strictly after focused `on_key` handlers,
 /// `focus_key` (roving focus groups, sliders, comboboxes), `try_focused_key_edit`, and
-/// `caret_browse_key`. Steps clamped across the root `"zoom"` scope (which wraps main, narrow,
-/// settings, and connect windows; `Tx::focus_next_in` ignores an empty scope).
+/// `caret_browse_key`. Steps clamped across `"settings-page"` when the full-page Settings overlay
+/// is the only active `kernel.overlays` entry (so focus cannot escape behind it), else across the
+/// root `"zoom"` scope (which wraps main, narrow, settings, and connect windows;
+/// `Tx::focus_next_in` ignores an empty scope).
 #[cfg(not(target_arch = "wasm32"))]
 fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let settings_open = s.settings_open();
     if !tx.assistive_technology()
         || ev.mods != rune::Mods::default()
         || tx.key_modifier_state().hyper()
         || tx.key_modifier_state().xkb_meta()
-        || covers_input(s)
+        || covers_input_inner(s, settings_open)
         || s.diag.knobs.open
         || s.composer.focused
         || s.composer.is_composing()
@@ -196,6 +211,7 @@ fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Some(focused) = tx.focused()
         && (focused == "timeline"
+            || focused.starts_with("scroll-")
             || focused == "browser-surface"
             || focused == crate::terminal::grid::SCREEN_KEY
             || focused == "settings-secret-value"
@@ -205,10 +221,11 @@ fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    let scope = if settings_open { "settings-page" } else { "zoom" };
     if ev.key == Key::Up {
-        tx.focus_previous_in("zoom", true);
+        tx.focus_previous_in(scope, true);
     } else {
-        tx.focus_next_in("zoom", true);
+        tx.focus_next_in(scope, true);
     }
     true
 }
