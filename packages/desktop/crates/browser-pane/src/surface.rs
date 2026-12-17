@@ -1,6 +1,7 @@
 //! The one-line Rune element that shows a tab's frames and forwards its input.
 
 mod ime;
+mod viewport;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -531,7 +532,7 @@ impl BrowserHost {
             return el().key(key_str);
         };
         let drawn_rect = self.bind_surface_drawn_rect(tab_id, scale, z);
-        let host_key = self.ime_host_key();
+        let host_key = self.viewport_host_key();
         let probe = read.is_none().then(|| self.shared_probe.clone());
         let focus_key: Arc<str> = Arc::from(key_str.as_str());
         let unmount_key = Arc::clone(&focus_key);
@@ -571,6 +572,9 @@ impl BrowserHost {
                 clear_hovered_cursor(host, surface_id, require_tab, tx);
                 tx.live_only();
             })
+            // Under `Feedback::Quiet`, `live_width` reflow writes `Node::target`, so Rune treats the
+            // move as layout feedback and suppresses `on_drawn_layout_tx`; `drawn_rect_into` backs it
+            // with a rest-only poll fallback while `on_drawn_layout_tx` handles open-feedback rest.
             .drawn_rect_into(&drawn_rect)
             .on_drawn_layout_tx(move |s: &mut S, [x, y, w, h], tx| {
                 if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5 {
@@ -580,11 +584,11 @@ impl BrowserHost {
                             Some(r) => {
                                 let host = r(s);
                                 host.tab(tab_id).is_none_or(|t| {
-                                    ime::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc)
+                                    viewport::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc)
                                 })
                             }
                             None => probe.as_ref().is_some_and(|p| {
-                                ime::last_synced_viewport_matches(host_key, p, tab_id, ((x, y), z), width_pt, height_pt, sc)
+                                viewport::last_synced_viewport_matches(host_key, p, tab_id, ((x, y), z), width_pt, height_pt, sc)
                             }),
                         };
                         if !same {
@@ -603,7 +607,7 @@ impl BrowserHost {
                         && host.last_viewport.1.to_bits() == sc.to_bits();
                     let same_tab = host
                         .tab(tab_id)
-                        .is_none_or(|t| ime::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc));
+                        .is_none_or(|t| viewport::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc));
                     if same_last && same_tab {
                         tx.live_only();
                         return;

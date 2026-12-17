@@ -1,0 +1,493 @@
+//! Out-of-line UI-thread viewport reconciliation for browser surfaces.
+//!
+//! `on_drawn_layout_tx` syncs at spring rest whenever layout feedback is open (or when the move is
+//! purely external). Under `Feedback::Quiet`, Rune's `live_width` reflow writes `Node::target`
+//! (`static_layout`), so `report_drawn` treats the move as layout feedback and suppresses
+//! `on_drawn_layout_tx`. The `drawn_rect_into` fallback below stays active under `Feedback::Quiet`
+//! and waits until a visible tab's drawn rect holds steady for [`SETTLE_DELAY`] so intermediate
+//! spring frames never emit `HostMsg::Resize` / `HostMsg::Emulate`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use rune::time::Instant;
+
+use crate::client::{BrowserHost, BrowserTab};
+use crate::machine::EngineProbe;
+use crate::protocol::HostMsg;
+
+const MAX_VIEWPORT_HOSTS: usize = 32;
+/// Quiet dwell time (~2 frames at 60 Hz) a changed `drawn_rect_into` must remain unchanged before
+/// the `Feedback::Quiet` fallback dispatches `HostMsg::Resize` / `HostMsg::Emulate`.
+const SETTLE_DELAY: Duration = Duration::from_millis(32);
+
+#[derive(Clone, Copy, Default)]
+enum DrawnSettle {
+    #[default]
+    Idle,
+    Settling { bits: [u32; 4], due: Instant },
+}
+
+struct DrawnEntry {
+    live: rune::Live<[f32; 4]>,
+    scale: f32,
+    view_zoom: f32,
+    sub: Option<Arc<rune::live::Subscription>>,
+    settle: DrawnSettle,
+}
+
+#[derive(Clone, Copy)]
+struct SyncedViewport {
+    origin: (f32, f32),
+    view_zoom: f32,
+    viewport_pt: (f32, f32),
+    scale: f32,
+    sent_resize: Option<(f32, f32, f32)>,
+    status_seq: u64,
+    renderer_epoch: u64,
+}
+
+#[derive(Default)]
+struct HostViewportState {
+    /// Coalesced wake firing `BrowserHost::waker` on the first change while idle; stays pending
+    /// while any visible tab is in `DrawnSettle::Settling` so intermediate spring frames do not
+    /// trigger extra wakes.
+    drawn_wake: Option<(usize, Arc<rune::live::Wake>)>,
+    drawn_rects: HashMap<u64, DrawnEntry>,
+    /// Last synced viewport snapshot per tab so `surface_el` (`read: None`) skips redundant `access(s)`.
+    synced_viewports: HashMap<u64, SyncedViewport>,
+}
+
+thread_local! {
+    static SURFACE_VIEWPORTS: RefCell<Vec<(usize, HostViewportState)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_host_viewport<R>(host_key: usize, f: impl FnOnce(Option<&HostViewportState>) -> R) -> R {
+    SURFACE_VIEWPORTS.with_borrow(|entries| {
+        f(entries.iter().find(|(k, _)| *k == host_key).map(|(_, st)| st))
+    })
+}
+
+fn with_host_viewport_mut<R>(host_key: usize, f: impl FnOnce(&mut HostViewportState) -> R) -> R {
+    SURFACE_VIEWPORTS.with_borrow_mut(|entries| {
+        if let Some(pos) = entries.iter().position(|(k, _)| *k == host_key) {
+            return f(&mut entries[pos].1);
+        }
+        if entries.len() >= MAX_VIEWPORT_HOSTS {
+            entries.remove(0);
+        }
+        entries.push((host_key, HostViewportState::default()));
+        let last = entries.len() - 1;
+        f(&mut entries[last].1)
+    })
+}
+
+#[inline]
+fn waker_addr(waker: &rune::Waker) -> usize {
+    Arc::as_ptr(waker).cast::<()>().addr()
+}
+
+fn ensure_drawn_wake(st: &mut HostViewportState, waker: &rune::Waker) {
+    let addr = waker_addr(waker);
+    let wake = match &st.drawn_wake {
+        Some((a, wake)) if *a == addr => Arc::clone(wake),
+        _ => {
+            let wake = rune::live::Wake::new(Arc::clone(waker));
+            for entry in st.drawn_rects.values_mut() {
+                if let Some(prev) = entry.sub.take() {
+                    prev.active.store(false, Ordering::Release);
+                }
+            }
+            st.drawn_wake = Some((addr, Arc::clone(&wake)));
+            wake
+        }
+    };
+    for entry in st.drawn_rects.values_mut() {
+        if entry.sub.is_none() {
+            entry.sub = Some(entry.live.source.subscribe(&wake));
+        }
+    }
+}
+
+fn rearm_wake_if_idle(st: &HostViewportState) {
+    let any_settling = st.drawn_rects.values().any(|e| matches!(e.settle, DrawnSettle::Settling { .. }));
+    if !any_settling && let Some((_, wake)) = &st.drawn_wake {
+        let _ = wake.take_visible();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ViewportFields {
+    origin: (f32, f32),
+    view_zoom: f32,
+    viewport_pt: (f32, f32),
+    scale: f32,
+    sent_resize: Option<(f32, f32, f32)>,
+}
+
+#[inline]
+fn viewport_fields_match(
+    connected: bool,
+    cur: ViewportFields,
+    origin_zoom: ((f32, f32), f32),
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+) -> bool {
+    let ((x, y), z) = origin_zoom;
+    let origin_same = cur.origin.0.to_bits() == x.to_bits()
+        && cur.origin.1.to_bits() == y.to_bits()
+        && cur.view_zoom.to_bits() == z.to_bits();
+    let vp_same = cur.viewport_pt.0.to_bits() == width_pt.to_bits()
+        && cur.viewport_pt.1.to_bits() == height_pt.to_bits()
+        && cur.scale.to_bits() == sc.to_bits();
+    let needs_resize = connected
+        && cur.sent_resize.is_none_or(|(pw, ph, ps)| {
+            (pw - width_pt).abs() > 0.5 || (ph - height_pt).abs() > 0.5 || (ps - sc).abs() > 0.01
+        });
+    origin_same && vp_same && !needs_resize
+}
+
+#[inline]
+pub(super) fn tab_viewport_matches(
+    host: &BrowserHost,
+    t: &BrowserTab,
+    origin_zoom: ((f32, f32), f32),
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+) -> bool {
+    let cur = ViewportFields {
+        origin: t.surface_origin,
+        view_zoom: t.view_zoom,
+        viewport_pt: t.viewport_pt,
+        scale: t.scale,
+        sent_resize: t.sent_resize,
+    };
+    viewport_fields_match(host.is_connected(), cur, origin_zoom, width_pt, height_pt, sc)
+}
+
+pub(super) fn last_synced_viewport_matches(
+    host_key: usize,
+    probe: &EngineProbe,
+    tab_id: u64,
+    origin_zoom: ((f32, f32), f32),
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+) -> bool {
+    let snap = probe.load();
+    let epoch = probe.renderer_epoch();
+    with_host_viewport(host_key, |st| {
+        let Some(sv) = st.and_then(|s| s.synced_viewports.get(&tab_id)) else {
+            return false;
+        };
+        if sv.status_seq != snap.status_seq || sv.renderer_epoch != epoch {
+            return false;
+        }
+        let cur = ViewportFields {
+            origin: sv.origin,
+            view_zoom: sv.view_zoom,
+            viewport_pt: sv.viewport_pt,
+            scale: sv.scale,
+            sent_resize: sv.sent_resize,
+        };
+        viewport_fields_match(snap.connected, cur, origin_zoom, width_pt, height_pt, sc)
+    })
+}
+
+impl BrowserHost {
+    #[inline]
+    pub(super) fn viewport_host_key(&self) -> usize {
+        Arc::as_ptr(&self.shared).addr()
+    }
+
+    fn tab_alive_for_viewport(&self, tab_id: u64) -> bool {
+        self.tabs.iter().any(|t| t.id == tab_id) || self.popup_tab_id() == Some(tab_id)
+    }
+
+    fn prune_stale_viewports(&self, st: &mut HostViewportState) {
+        st.drawn_rects.retain(|&id, entry| {
+            let alive = self.tab_alive_for_viewport(id);
+            if !alive && let Some(sub) = &entry.sub {
+                sub.active.store(false, Ordering::Release);
+            }
+            alive
+        });
+        st.synced_viewports.retain(|&id, _| self.tab_alive_for_viewport(id));
+        if st.drawn_rects.is_empty() {
+            st.drawn_wake = None;
+        }
+    }
+
+    fn snapshot_synced_viewport(&self, tab_id: u64) -> Option<SyncedViewport> {
+        let t = self.tab(tab_id)?;
+        Some(SyncedViewport {
+            origin: t.surface_origin,
+            view_zoom: t.view_zoom,
+            viewport_pt: t.viewport_pt,
+            scale: t.scale,
+            sent_resize: t.sent_resize,
+            status_seq: self.shared_probe.status_seq(),
+            renderer_epoch: self.shared_probe.renderer_epoch(),
+        })
+    }
+
+    pub(super) fn record_synced_viewport(&self, tab_id: u64) {
+        let sv = self.snapshot_synced_viewport(tab_id);
+        with_host_viewport_mut(self.viewport_host_key(), |st| {
+            if let Some(sv) = sv {
+                st.synced_viewports.insert(tab_id, sv);
+            }
+            if let Some(entry) = st.drawn_rects.get_mut(&tab_id) {
+                entry.settle = DrawnSettle::Idle;
+            }
+            rearm_wake_if_idle(st);
+        });
+    }
+
+    fn drawn_wake_needs_sync(&self, st: &HostViewportState) -> bool {
+        !st.drawn_rects.is_empty()
+            && self.waker.as_ref().is_some_and(|waker| {
+                st.drawn_wake.as_ref().is_none_or(|(a, _)| *a != waker_addr(waker))
+                    || st.drawn_rects.values().any(|e| e.sub.is_none())
+            })
+    }
+
+    pub(super) fn bind_surface_drawn_rect(&self, tab_id: u64, scale: f32, view_zoom: f32) -> rune::Live<[f32; 4]> {
+        with_host_viewport_mut(self.viewport_host_key(), |st| {
+            self.prune_stale_viewports(st);
+            let live = match st.drawn_rects.get_mut(&tab_id) {
+                Some(entry) => {
+                    entry.scale = scale;
+                    entry.view_zoom = view_zoom;
+                    entry.live.clone()
+                }
+                None => {
+                    let live = rune::Live::new([0.0; 4]);
+                    st.drawn_rects.insert(
+                        tab_id,
+                        DrawnEntry {
+                            live: live.clone(),
+                            scale,
+                            view_zoom,
+                            sub: None,
+                            settle: DrawnSettle::Idle,
+                        },
+                    );
+                    live
+                }
+            };
+            if let Some(sv) = self.snapshot_synced_viewport(tab_id) {
+                st.synced_viewports.insert(tab_id, sv);
+            }
+            if let Some(waker) = &self.waker {
+                ensure_drawn_wake(st, waker);
+            }
+            live
+        })
+    }
+
+    fn unsynced_drawn_rect(
+        &self,
+        tab_id: u64,
+        raw: [f32; 4],
+        scale: f32,
+        view_zoom: f32,
+    ) -> Option<(u64, f32, f32, f32, f32, f32, f32)> {
+        let [x, y, w, h] = raw;
+        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5) {
+            return None;
+        }
+        let z = view_zoom.max(0.01);
+        let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
+        if !(width_pt.is_finite() && height_pt.is_finite() && sc.is_finite() && z.is_finite()) {
+            return None;
+        }
+        let t = self.tab(tab_id)?;
+        (!tab_viewport_matches(self, t, ((x, y), z), width_pt, height_pt, sc))
+            .then_some((tab_id, x, y, width_pt, height_pt, sc, z))
+    }
+
+    pub(super) fn sync_tab_viewport(
+        &mut self,
+        tab_id: u64,
+        origin_zoom: ((f32, f32), f32),
+        width_pt: f32,
+        height_pt: f32,
+        sc: f32,
+    ) {
+        self.last_viewport = ((width_pt, height_pt), sc);
+        if self.apply_tab_viewport(tab_id, Some(origin_zoom), width_pt, height_pt, sc) {
+            self.send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: sc });
+            if let Some(device) = self.tab(tab_id).and_then(|t| t.device.clone()) {
+                // CEF receives ordinary surface-local input; the CDP metrics scale
+                // maps the composited page to that surface's window points.
+                let scale = device.fit([width_pt, height_pt]);
+                self.send(HostMsg::Emulate { tab_id, device: Some(device), scale });
+            }
+        }
+        self.record_synced_viewport(tab_id);
+    }
+
+    /// Evaluates visible tabs' quiet `drawn_rect_into` state, returning `(ready_now, earliest_due)`.
+    /// A changed rect dwells in `Settling` for [`SETTLE_DELAY`] so intermediate spring frames do
+    /// not dispatch `HostMsg::Resize` / `Emulate`.
+    pub fn drawn_viewport_poll_or_wake(&self, now: Instant) -> (bool, Option<Instant>) {
+        let host_key = self.viewport_host_key();
+        let fast = with_host_viewport(host_key, |st| {
+            let Some(st) = st else { return Some((false, None)) };
+            if self.drawn_wake_needs_sync(st)
+                || st.drawn_rects.keys().any(|&id| !self.tab_alive_for_viewport(id))
+            {
+                return None;
+            }
+            let mut needs_mut = false;
+            let mut earliest: Option<Instant> = None;
+            let mut ready = false;
+            for (&tab_id, entry) in &st.drawn_rects {
+                let visible = self.visible_tabs.contains(&tab_id);
+                if !visible {
+                    if !matches!(entry.settle, DrawnSettle::Idle) {
+                        needs_mut = true;
+                        break;
+                    }
+                    continue;
+                }
+                let raw = entry.live.get();
+                let unsynced = self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom).is_some();
+                if !unsynced {
+                    if !matches!(entry.settle, DrawnSettle::Idle) {
+                        needs_mut = true;
+                        break;
+                    }
+                    continue;
+                }
+                let bits = raw.map(f32::to_bits);
+                match entry.settle {
+                    DrawnSettle::Settling { bits: prev, due } if prev == bits => {
+                        if now >= due {
+                            ready = true;
+                        } else {
+                            earliest = Some(earliest.map_or(due, |e| e.min(due)));
+                        }
+                    }
+                    _ => {
+                        needs_mut = true;
+                        break;
+                    }
+                }
+            }
+            if needs_mut {
+                return None;
+            }
+            if !ready && earliest.is_none() && let Some((_, wake)) = &st.drawn_wake {
+                let _ = wake.take_visible();
+            }
+            Some((ready, earliest))
+        });
+        if let Some(res) = fast {
+            return res;
+        }
+        with_host_viewport_mut(host_key, |st| {
+            self.prune_stale_viewports(st);
+            if let Some(waker) = &self.waker && self.drawn_wake_needs_sync(st) {
+                ensure_drawn_wake(st, waker);
+            }
+            let mut earliest: Option<Instant> = None;
+            let mut ready = false;
+            for (&tab_id, entry) in &mut st.drawn_rects {
+                if !self.visible_tabs.contains(&tab_id) {
+                    entry.settle = DrawnSettle::Idle;
+                    continue;
+                }
+                let raw = entry.live.get();
+                if self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom).is_none() {
+                    entry.settle = DrawnSettle::Idle;
+                    continue;
+                }
+                let bits = raw.map(f32::to_bits);
+                match entry.settle {
+                    DrawnSettle::Settling { bits: prev, due } if prev == bits => {
+                        if now >= due {
+                            ready = true;
+                        } else {
+                            earliest = Some(earliest.map_or(due, |e| e.min(due)));
+                        }
+                    }
+                    _ => {
+                        let due = now + SETTLE_DELAY;
+                        entry.settle = DrawnSettle::Settling { bits, due };
+                        earliest = Some(earliest.map_or(due, |e| e.min(due)));
+                    }
+                }
+            }
+            if !ready && earliest.is_none() {
+                rearm_wake_if_idle(st);
+            }
+            (ready, earliest)
+        })
+    }
+
+    /// Earliest pending rest-dwell deadline among visible settling tabs (for `BrowserPollWake`).
+    pub fn drawn_viewport_wake_at(&self) -> Option<Instant> {
+        if self.visible_tabs.is_empty() {
+            return None;
+        }
+        with_host_viewport(self.viewport_host_key(), |st| {
+            let st = st.filter(|s| !s.drawn_rects.is_empty())?;
+            st.drawn_rects
+                .iter()
+                .filter(|(id, _)| self.visible_tabs.contains(id))
+                .filter_map(|(_, e)| match e.settle {
+                    DrawnSettle::Settling { due, .. } => Some(due),
+                    DrawnSettle::Idle => None,
+                })
+                .min()
+        })
+    }
+
+    /// Applies any visible tab whose unsynced `drawn_rect_into` has rested through `SETTLE_DELAY`.
+    pub fn reconcile_drawn_viewports(&mut self, now: Instant) -> bool {
+        let host_key = self.viewport_host_key();
+        let pending: Vec<_> = with_host_viewport_mut(host_key, |st| {
+            self.prune_stale_viewports(st);
+            let mut out = Vec::new();
+            for (&tab_id, entry) in &mut st.drawn_rects {
+                if !self.visible_tabs.contains(&tab_id) {
+                    entry.settle = DrawnSettle::Idle;
+                    continue;
+                }
+                let raw = entry.live.get();
+                let Some(rect) = self.unsynced_drawn_rect(tab_id, raw, entry.scale, entry.view_zoom) else {
+                    entry.settle = DrawnSettle::Idle;
+                    continue;
+                };
+                let bits = raw.map(f32::to_bits);
+                match entry.settle {
+                    DrawnSettle::Settling { bits: prev, due } if prev == bits && now >= due => {
+                        out.push(rect);
+                    }
+                    DrawnSettle::Settling { bits: prev, .. } if prev == bits => {}
+                    _ => {
+                        entry.settle = DrawnSettle::Settling { bits, due: now + SETTLE_DELAY };
+                    }
+                }
+            }
+            if out.is_empty() {
+                rearm_wake_if_idle(st);
+            }
+            out
+        });
+        if pending.is_empty() {
+            return false;
+        }
+        for (tab_id, x, y, width_pt, height_pt, sc, z) in pending {
+            self.sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
+        }
+        true
+    }
+}
