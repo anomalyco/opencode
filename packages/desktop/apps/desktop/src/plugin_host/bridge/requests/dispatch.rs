@@ -184,7 +184,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             let max_chat = app.chat_width_max(laid_w);
             let min_chat = crate::panels::width::SESSION_MIN_W.min(max_chat);
             let chat_w = (avail - width).clamp(min_chat, max_chat);
-            crate::panels::session_side_mut(app, &sid).session_width = Some(chat_w);
+            crate::panels::width::set_session_width(app, &sid, Some(chat_w));
             tx.instant();
         }
         Request::LayoutScroll { key, offset } => services::ui::set_scroll_offset(app, plugin, key, offset),

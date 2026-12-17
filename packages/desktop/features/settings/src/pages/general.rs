@@ -133,6 +133,15 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
     gen_switch("settings-shared-side-panel", "shared-side-panel-switch", key!("settings.general.row.sharedSidePanel.title"), key!("settings.general.row.sharedSidePanel.description"), |s| s.shared_side_panel, |x, on| x.shared_side_panel = on)
         .keywords("right side panel review sidebar persist keep open sessions switch"),
+    gen_switch(
+        "settings-shared-side-panel-width",
+        "shared-side-panel-width-switch",
+        key!("rune.settings.general.row.sharedSidePanelWidth.title"),
+        key!("rune.settings.general.row.sharedSidePanelWidth.description"),
+        |s| s.shared_side_panel_width,
+        |x, on| x.shared_side_panel_width = on,
+    )
+    .keywords("right side panel review sidebar width resize persist consistent sessions switch"),
     PreferenceRow::switch_host_tx(
         PreferencePage::General,
         PreferenceKey::new("settings-pinch-zoom", "pinch-zoom-switch"),

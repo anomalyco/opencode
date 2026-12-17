@@ -13,8 +13,8 @@ use rune::{Anim, Cursor, Drag, El, Icon, Phase, Spring, Tx, el, icon};
 use crate::SessionPane;
 use crate::host::PanelsHost;
 use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_drag, step_resize_drag};
-use crate::state::{SPLIT_MIN_H, press_side_toggle, session_side_mut, side_open};
-use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, session_row_available, side_slot_width, side_width, split_ratio};
+use crate::state::{SPLIT_MIN_H, press_side_toggle, side_open};
+use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, session_row_available, set_session_width, side_slot_width, side_width, split_ratio, stored_chat_width};
 
 pub use crate::dock::{bottom_dock, bottom_dock_active, bottom_reserve_height};
 pub use crate::menus::context_menus;
@@ -233,6 +233,7 @@ fn on_split_resize_drag(host: &mut dyn PanelsHost, col_h: f32, split_h: f32, d: 
     match step_resize_drag(
         host,
         DragAxis::Split,
+        false,
         event,
         |s| &s.split_resize,
         |s| &mut s.split_resize,
@@ -259,7 +260,7 @@ fn on_split_resize_drag(host: &mut dyn PanelsHost, col_h: f32, split_h: f32, d: 
 fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag, tx: &mut Tx) {
     use crate::width::{CompactDrag, CompactDragEffect, CompactDragEvent, active_compact_in_pane, set_panel_compact};
     let mut stored = match host.panel_session_id() {
-        Some(sid) => host.side().sessions.get(host.panel_root(sid)).and_then(|st| st.session_width),
+        Some(sid) => stored_chat_width(host, sid),
         None if matches!(d.phase, Phase::Up) => None,
         None => return tx.live_only(),
     };
@@ -291,7 +292,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
                 }
                 if stored.map(f32::to_bits) != Some(hi_w.to_bits()) {
                     if let Some(sid) = host.panel_session_id().map(str::to_owned) {
-                        session_side_mut(host, &sid).session_width = Some(hi_w);
+                        set_session_width(host, &sid, Some(hi_w));
                     }
                     stored = Some(hi_w);
                 }
@@ -313,9 +314,11 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
         Phase::Move => ResizeEvent::Move { position: d.dx, direction: DragDirection::from_reversed(rtl) },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
+    let shared = host.shared_side_panel_width();
     let outcome = step_resize_drag(
         host,
         DragAxis::Chat,
+        shared,
         event,
         |s| &s.chat_resize,
         |s| &mut s.chat_resize,

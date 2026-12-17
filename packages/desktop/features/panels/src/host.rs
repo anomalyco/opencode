@@ -93,6 +93,10 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn shared_side_panel(&self) -> bool {
         false
     }
+    /// Whether the side panel width is shared across every session tab (`sharedSidePanelWidth`, Rune's own).
+    fn shared_side_panel_width(&self) -> bool {
+        false
+    }
     /// Window chrome metrics for positioning and caching the side region.
     fn panel_chrome(&self) -> PanelChrome {
         PanelChrome { top: 8.0, foot: 0.0, stamp: 0 }

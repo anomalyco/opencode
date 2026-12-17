@@ -94,6 +94,8 @@ pub struct Settings {
     pub record_glitches: bool,
     /// One side panel open state for every session tab instead of one per tab (`general.sharedSidePanel`, #64950).
     pub shared_side_panel: bool,
+    /// One side panel width for every session tab instead of one per tab (Rune's own, off by default).
+    pub shared_side_panel_width: bool,
     /// Appearance › Smooth timeline motion (`smoothTimelineV2`, default true). Read [`Settings::smooth_timeline`].
     pub smooth_timeline: Option<bool>,
     /// High-readability timeline (`readability`, default false): calibrated contrast, prose measure, and tuned typography.
@@ -211,6 +213,7 @@ impl Default for Settings {
             font_size: FONT_SIZE_DEFAULT,
             record_glitches: true,
             shared_side_panel: false,
+            shared_side_panel_width: false,
             smooth_timeline: None,
             readability: None,
             styled_menus: None,
@@ -303,6 +306,7 @@ impl Settings {
         m.insert("fontSize".into(), json!(self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)));
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
+        m.insert("sharedSidePanelWidth".into(), json!(self.shared_side_panel_width));
         m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
         m.insert("language".into(), json!(self.language));
         m.insert("workspaces".into(), json!({ "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used }));
@@ -359,6 +363,7 @@ impl Settings {
                 .map_or(FONT_SIZE_DEFAULT, clamp_font_size),
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(true),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),
+            shared_side_panel_width: v["sharedSidePanelWidth"].as_bool().unwrap_or(false),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
             readability: v["readability"].as_bool(),
             styled_menus: v["styledMenus"].as_bool(),

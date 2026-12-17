@@ -275,9 +275,12 @@ fn write_session_value(
     side: &mut SideState,
     key: &str,
     val: Option<f32>,
+    shared: bool,
     set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
 ) {
-    if let Some(st) = side.sessions.get_mut(key) {
+    if shared {
+        side.shared_width = val;
+    } else if let Some(st) = side.sessions.get_mut(key) {
         set_value(st, val);
     } else {
         set_value(side.sessions.entry(key.to_owned()).or_default(), val);
@@ -290,6 +293,7 @@ fn commit_phase(
     next_phase: ResizePhase,
     get_resize_mut: impl FnOnce(&mut SideState) -> &mut Resize,
     commit: Option<(String, Option<f32>)>,
+    shared: bool,
     set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
 ) -> StepOutcome {
     if !phase_changed && commit.is_none() {
@@ -300,10 +304,15 @@ fn commit_phase(
         get_resize_mut(side).phase = next_phase;
     }
     let root = commit.as_ref().map(|(k, _)| k.clone());
+    let wrote_shared = commit.is_some() && shared;
     if let Some((key, val)) = commit {
-        write_session_value(side, &key, val, set_value);
+        write_session_value(side, &key, val, shared, set_value);
     }
-    side.resize_only.record(root.as_deref());
+    // `side.rest` carries the shared width too; leave its resize-only shortcut off when the
+    // shared width changed so the cold row refreshes.
+    if !wrote_shared {
+        side.resize_only.record(root.as_deref());
+    }
     StepOutcome::Committed
 }
 
@@ -318,6 +327,7 @@ fn commit_phase(
 pub(crate) fn step_resize_drag(
     host: &mut dyn PanelsHost,
     axis: DragAxis,
+    shared: bool,
     event: ResizeEvent,
     get_resize: impl Fn(&SideState) -> &Resize,
     get_resize_mut: impl FnOnce(&mut SideState) -> &mut Resize,
@@ -347,8 +357,10 @@ pub(crate) fn step_resize_drag(
             };
             if let Some((prev_root, prev_val)) = prev {
                 let side = host.side_mut();
-                write_session_value(side, &prev_root, prev_val, set_value);
-                side.resize_only.record(Some(&prev_root));
+                write_session_value(side, &prev_root, prev_val, shared, set_value);
+                if !shared {
+                    side.resize_only.record(Some(&prev_root));
+                }
                 return StepOutcome::Committed;
             }
             StepOutcome::LiveMoved(mapped)
@@ -367,7 +379,7 @@ pub(crate) fn step_resize_drag(
             resize.drag.set(fresh);
             resize.was.set(was_stored);
             let pending = host.side().live_drag.take(axis);
-            commit_phase(host, phase_changed, ResizePhase::Active, get_resize_mut, pending, set_value)
+            commit_phase(host, phase_changed, ResizePhase::Active, get_resize_mut, pending, shared, set_value)
         }
         ResizeEvent::Up { cancelled } => {
             let phase_changed = resize.phase != ResizePhase::Idle;
@@ -386,7 +398,7 @@ pub(crate) fn step_resize_drag(
                     .flatten(),
                 _ => pending,
             };
-            commit_phase(host, phase_changed, ResizePhase::Idle, get_resize_mut, commit, set_value)
+            commit_phase(host, phase_changed, ResizePhase::Idle, get_resize_mut, commit, shared, set_value)
         }
     }
 }
