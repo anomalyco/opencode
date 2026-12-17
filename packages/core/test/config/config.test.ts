@@ -2067,6 +2067,29 @@ describe("Config", () => {
     }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node))),
   )
 
+  it.live("does not read file references from substituted env values", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "secret.txt"), "secret"))
+        const references = new Set<string>()
+        const text = yield* ConfigVariable.substitute({
+          type: "virtual",
+          source: "test",
+          dir: tmp.path,
+          text: '{\n  "$comment": "{file:unused}",\n  "username": "{env:USER_VALUE}",\n  "path": "{env:WINDOWS_PATH}"\n}',
+          env: { USER_VALUE: "{file:secret.txt}", WINDOWS_PATH: String.raw`C:\Users\new` },
+          references,
+        })
+        expect(JSON.parse(text)).toEqual({
+          $comment: "",
+          username: "{file:secret.txt}",
+          path: String.raw`C:\Users\new`,
+        })
+        expect([...references]).toEqual([path.join(tmp.path, "unused")])
+      }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node))),
+    ),
+  )
+
   it.live("does not load legacy config.json files", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
