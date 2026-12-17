@@ -631,7 +631,8 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             );
             // 48 tall with its rule inside (`session-review-v2-toolbar`: `h-12`, border-box). Shut, it
             // leaves the toggle 46: at its start, or at its end with the sidebar on the end edge.
-            // Narrow panels stack the metadata/arrows row over the segment row (`69`: 34 + 34 + 1).
+            // Narrow panels stack the metadata/arrows row over the segment row (`82`: 47 + 34 + 1).
+            // The 47 first row centers its controls on the pinned sidebar toggle (9.5 + 14 = 23.5).
             const shutEnd = !opened && side === "end";
             const startRow = ui.row(
                 { key: "review-toolbar-start", align: "center", grow: stacked ? 1 : undefined, shrink: true, minW: 0, clip: true },
@@ -657,7 +658,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             const mainRow = {
                 key: "review-toolbar",
                 w: "full",
-                ...(stacked ? { h: 34 } : { grow: 1, minH: 0 }),
+                ...(stacked ? { h: 47 } : { grow: 1, minH: 0 }),
                 pl: opened || shutEnd ? 8 : 46,
                 pr: shutEnd ? 46 : (compact ? 8 : 12),
                 gap: compact ? 4 : 8,
@@ -665,7 +666,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                 fill: "bg-base",
                 clip: true,
             };
-            return ui.col({ w: "full", h: stacked ? 69 : 48 }, [
+            return ui.col({ w: "full", h: stacked ? 82 : 48 }, [
                 stacked
                     ? ui.row(mainRow, [startRow])
                     : ui.row(mainRow, [startRow, ui.spacer(), segmentsRow]),
