@@ -99,7 +99,7 @@ export const planDataSync = Effect.fn("StatSync.plan")(function* (
   // "unknown"; fail so the run retries instead.
   if (!identity.catalog) return yield* Effect.fail(new CatalogUnavailableError())
   if (identity.stale) yield* Effect.logWarning("model catalog unavailable; using cached identity")
-  const retentionAvailable = yield* retentionStats.available()
+  const retentionEnd = range.retentionEnd && (yield* retentionStats.available()) ? range.retentionEnd : undefined
   // Period steps only clean the periods they sync, and the site shows weeks older than any run recomputes.
   yield* Effect.all(
     [
@@ -122,8 +122,8 @@ export const planDataSync = Effect.fn("StatSync.plan")(function* (
       start: period.start.toISOString(),
       end: period.end.toISOString(),
     })),
-    retentionPeriods: retentionAvailable
-      ? retentionPeriods(range.retentionStart, range.retentionEnd).map((period) => ({
+    retentionPeriods: retentionEnd
+      ? retentionPeriods(range.periodStart, retentionEnd).map((period) => ({
           start: period.start.toISOString(),
           end: period.end.toISOString(),
           returnStart: period.returnStart.toISOString(),
@@ -138,7 +138,7 @@ export const planDataSync = Effect.fn("StatSync.plan")(function* (
       periodEnd: plan.periodEnd,
       periods: plan.periods.length,
       retentionPeriods: plan.retentionPeriods.length,
-      retentionAvailable,
+      retentionAvailable: Boolean(retentionEnd),
     })}`,
   )
   return plan
