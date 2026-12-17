@@ -269,6 +269,10 @@ impl App {
                 && self.tabs.iter().any(|tab| tab.uid() == uid && self.tab_visible(tab))
             {
                 self.select_tab(&uid, tx);
+            } else {
+                // Nothing to go back to: let the landing pick the last tab or a new draft.
+                *self.gestures.home_open = false;
+                tx.settle();
             }
             return false;
         }
