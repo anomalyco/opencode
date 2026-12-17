@@ -3,7 +3,7 @@
 
 use opencode_code_view::prepared::Prior;
 use opencode_kit::client::Server;
-use rune::Tx;
+use rune::{Latest, Tx};
 use rune::time::Instant;
 
 use crate::data::{fetch_live_dir, fetch_live_find, file_tab_key, load_fixture_workspace};
@@ -57,23 +57,16 @@ impl Drop for DirBatchGuard {
     }
 }
 
-/// Delivers the completed (or empty fallback) [`FindBatch`] on drop so a spawn error or worker
-/// unwind never leaves `Search::Searching` wedged or `pending_finds` leaked.
-struct FindGuard {
-    sender: std::sync::mpsc::Sender<FindBatch>,
-    waker: Option<rune::Waker>,
-    pending: Option<FindBatch>,
-}
-
-impl Drop for FindGuard {
-    fn drop(&mut self) {
-        if let Some(batch) = self.pending.take()
-            && self.sender.send(batch).is_ok()
-            && let Some(w) = self.waker.take()
-        {
-            w();
-        }
-    }
+/// Runs `fetch_live_find` under `catch_unwind` and returns an empty [`FindBatch`] on unwind so a
+/// worker panic still settles the session's [`Latest`] slot and wakes `poll_files`.
+fn run_live_find(srv: Server, directory: String, session_id: String, seq: u64, query: String) -> FindBatch {
+    let server_base = srv.base.clone();
+    let q = query.as_str();
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        fetch_live_find(&srv, &directory, q, 100)
+    }))
+    .unwrap_or_default();
+    FindBatch { server_base, session_id, seq, query, found }
 }
 
 /// Spawns one background task that lists `dirs` in `directory` and delivers a [`DirBatch`].
@@ -766,23 +759,16 @@ pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &s
         ws.search_seq = pane.find_seq;
         pane.find_seq
     };
-    let (sender, waker) = (pane.find_results.0.clone(), pane.waker.clone());
-    pane.pending_finds.set(pane.pending_finds.get().saturating_add(1));
-    let mut guard = FindGuard {
-        sender,
-        waker,
-        pending: Some(FindBatch {
-            server_base: srv.base.clone(),
-            session_id: sid,
-            seq,
-            query: q,
-            found: Vec::new(),
-        }),
-    };
-    drop(rune::task::spawn("file-find", move || {
-        if let Some(batch) = guard.pending.as_mut() {
-            batch.found = fetch_live_find(&srv, &directory, &batch.query, 100);
-        }
-        drop(guard);
-    }));
+    let waker = pane.waker.as_ref();
+    pane.find_fetches
+        .entry(sid.clone())
+        .or_insert_with(|| {
+            waker
+                .cloned()
+                .map_or_else(Latest::default, Latest::new)
+                .debounce(std::time::Duration::from_millis(100))
+        })
+        .request((srv, directory, sid, seq, q), |(srv, dir, sid, seq, q)| {
+            run_live_find(srv, dir, sid, seq, q)
+        });
 }

@@ -32,6 +32,66 @@ pub fn poll_reply_links(host: &dyn FilesHost, tx: &mut Tx) -> bool {
     true
 }
 
+/// Drains settled per-session file searches and prunes entries whose session disappeared or left
+/// [`crate::Search::Searching`], without touching `files_mut` while all remain in flight.
+fn poll_file_searches(host: &mut dyn FilesHost) -> bool {
+    let (mut landed, mut prune) = (Vec::new(), Vec::new());
+    {
+        let files = host.files();
+        for (sid, fetch) in &files.find_fetches {
+            let searching = files
+                .sessions
+                .get(sid)
+                .is_some_and(|ws| matches!(ws.search, crate::Search::Searching { .. }));
+            if let Some(batch) = fetch.take() {
+                prune.push(sid.clone());
+                if searching && batch.session_id == *sid { landed.push(batch); }
+            } else if !searching || !fetch.is_busy() {
+                prune.push(sid.clone());
+            }
+        }
+    }
+    if prune.is_empty() { return false; }
+    {
+        let pane = host.files_mut();
+        for sid in &prune { pane.find_fetches.remove(sid); }
+        crate::shrink_if_empty(&mut pane.find_fetches);
+    }
+    let mut changed = false;
+    for batch in landed {
+        let awaiting = host.files().sessions.get(&batch.session_id).is_some_and(|ws| {
+            ws.search_seq == batch.seq
+                && matches!(&ws.search, crate::Search::Searching { query, .. } if query == &batch.query)
+        });
+        if !awaiting { continue; }
+        let same_server = host.session_live_dir_key(&batch.session_id).is_some_and(|(base, _)| {
+            watch::normalize_server_base(&base) == watch::normalize_server_base(&batch.server_base)
+        });
+        if let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id) {
+            changed |= if same_server {
+                ws.search.answered(&batch.query, batch.found)
+            } else {
+                ws.search = crate::Search::Idle;
+                true
+            };
+        }
+    }
+    let stuck: Vec<(String, String)> = {
+        let sessions = &host.files().sessions;
+        prune.into_iter().filter_map(|sid| match &sessions.get(&sid)?.search {
+            crate::Search::Searching { query, .. } => Some((sid, query.clone())),
+            _ => None,
+        }).collect()
+    };
+    if !stuck.is_empty() {
+        let pane = host.files_mut();
+        for (sid, query) in stuck {
+            if let Some(ws) = pane.sessions.get_mut(&sid) { changed |= ws.search.answered(&query, Vec::new()); }
+        }
+    }
+    changed
+}
+
 /// Lands the folder listings, file loads and finds the panel asked for.
 pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -91,30 +151,8 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             should_trim_caches = true;
         }
     }
-    while let Ok(batch) = host.files().find_results.1.try_recv() {
-        let pending = &host.files().pending_finds;
-        pending.set(pending.get().saturating_sub(1));
-        let awaiting = host.files().sessions.get(&batch.session_id).is_some_and(|ws| {
-            ws.search_seq == batch.seq
-                && matches!(&ws.search, crate::Search::Searching { query, .. } if query == &batch.query)
-        });
-        if !awaiting {
-            continue;
-        }
-        let same_server = host.session_live_dir_key(&batch.session_id).is_some_and(|(base, _)| {
-            watch::normalize_server_base(&base) == watch::normalize_server_base(&batch.server_base)
-        });
-        if same_server
-            && let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id)
-            && ws.search.answered(&batch.query, batch.found)
-        {
-            changed = true;
-        } else if !same_server
-            && let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id)
-        {
-            ws.search = crate::Search::Idle;
-            changed = true;
-        }
+    if !host.files().find_fetches.is_empty() {
+        changed |= poll_file_searches(host);
     }
     // A picture's size is known once it decodes: its stage lays out again.
     let (images_changed, images_landed) = poll_decoded_images(host);
