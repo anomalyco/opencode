@@ -13,7 +13,7 @@ use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
 use crate::ghostty::render::RenderScratch;
 use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
 use crate::theme::TerminalTheme;
-use crate::types::{BgSpan, GridPoint, RenderedCell, ScrollOp, TerminalRow, VtEvent};
+use crate::types::{BgSpan, GridPoint, HyperlinkView, RenderedCell, ScrollOp, TerminalRow, VtEvent};
 
 /// Standard `libghostty-vt` page size (`Page.layout(std_capacity).total_size` = 392 KiB).
 const GHOSTTY_STD_PAGE_BYTES: usize = 392 * 1024;
@@ -25,6 +25,15 @@ pub(crate) enum SnapshotDirty {
     Clean,
     /// Terminal output, theme, resize, selection, or search changed since the last snapshot.
     Dirty,
+}
+
+/// Cached viewport [`HyperlinkView`] matching the linked rows in [`VtCore::last_viewport_rows`]
+/// at `(cols, rows)` and [`VtCore::written`].
+pub(crate) struct CachedHyperlinks {
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) written: u64,
+    pub(crate) view: Option<Arc<HyperlinkView>>,
 }
 
 /// Computes `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` to retain ~`scrollback_lines` (official
@@ -64,6 +73,8 @@ pub struct VtCore {
     pub(crate) row_cache: rune_core::HashMap<u128, Arc<TerminalRow>>,
     pub(crate) row_lru: VecDeque<u128>,
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
+    /// Reused across snapshots when no linked viewport row moved or changed; shared with the snapshot.
+    pub(crate) last_hyperlinks: Option<CachedHyperlinks>,
     /// Reusable row-extraction scratch buffers (capped between snapshots and trimmed on idle).
     pub(crate) cells_scratch: Vec<RenderedCell>,
     pub(crate) bg_scratch: Vec<BgSpan>,
@@ -117,6 +128,7 @@ impl VtCore {
             row_cache: rune_core::HashMap::default(),
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
+            last_hyperlinks: None,
             cells_scratch: Vec::new(),
             bg_scratch: Vec::new(),
             text_scratch: String::new(),
@@ -159,6 +171,7 @@ impl VtCore {
         self.row_cache.clear();
         self.row_lru.clear();
         self.last_viewport_rows.clear();
+        self.last_hyperlinks = None;
         self.cache_bytes_dirty = true;
         if scheme_changed
             && self.mode_enabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT)
@@ -303,6 +316,7 @@ impl VtCore {
         self.row_cache.clear();
         self.row_lru.clear();
         self.last_viewport_rows.clear();
+        self.last_hyperlinks = None;
         self.cache_bytes_dirty = true;
     }
 
@@ -365,8 +379,9 @@ impl VtCore {
             || (cb.events.is_empty() && cb.events.capacity() > 0)
     }
 
-    /// Releases off-screen cached `TerminalRow`s, idle `GhosttySearch` handles, and empty scratch
-    /// buffers while keeping `last_viewport_rows` intact so tab switches and live redraws stay instant.
+    /// Releases off-screen cached `TerminalRow`s, the cached `HyperlinkView`, idle
+    /// `GhosttySearch` handles, and empty scratch buffers while keeping `last_viewport_rows` intact
+    /// so tab switches and live redraws stay instant.
     pub(crate) fn trim_row_cache(&mut self) {
         if !self.row_cache.is_empty() || self.row_cache.capacity() > 0 {
             self.row_cache.clear();
@@ -395,6 +410,7 @@ impl VtCore {
         if self.last_viewport_rows.capacity() > self.last_viewport_rows.len().saturating_mul(2) {
             self.last_viewport_rows.shrink_to_fit();
         }
+        self.last_hyperlinks = None;
         self.term.release_idle_search();
         self.cb_mut().trim_idle();
         self.cache_bytes_dirty = true;
