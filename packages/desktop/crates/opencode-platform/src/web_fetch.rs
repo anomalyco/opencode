@@ -321,6 +321,8 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         // mixed-content sandboxing already governs cross-origin redirects.
         #[cfg(not(target_arch = "wasm32"))]
         let config = config.max_redirects(0);
+        #[cfg(target_arch = "wasm32")]
+        let config = config.omit_credentials();
         let config = config.build();
         #[cfg(not(target_arch = "wasm32"))]
         {
