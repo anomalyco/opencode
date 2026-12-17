@@ -16,6 +16,7 @@ export type Info = {
 // RFC 6265bis caps browser cookie Max-Age at 400 days.
 export const SESSION_COOKIE_SECONDS = 400 * 24 * 60 * 60
 export const FILE_TICKET_TTL_SECONDS = 60 * 60
+export const SESSION_ASSET_TICKET_TTL_SECONDS = 60 * 60
 
 export class Config extends Context.Service<Config, Info>()("@opencode/ServerAuthConfig") {
   static configLayer(input: Pick<Info, "password">) {
@@ -84,6 +85,57 @@ export function verifyFileTicket(ticket: string, path: string, config: Info, now
   return expires !== undefined && expires * 1000 > now
 }
 
+// Session asset tickets stand in for credentials on session asset content and thumbnail URLs. Each is signed with its
+// own key over its expiry, session ID, asset ID and representation, so it reads that one representation and cannot
+// pass as a file ticket, a session, or the reverse. `expires` is in milliseconds, as the API reports times.
+export interface SessionAssetTicketScope {
+  readonly sessionID: string
+  readonly assetID: string
+  readonly representationKey: string
+}
+
+function representationHash(key: string) {
+  return createHash("sha256").update(key).digest("hex").slice(0, 16)
+}
+
+export function issueSessionAssetTicket(config: Info, scope: SessionAssetTicketScope, now = Date.now()) {
+  const password = passwordOf(config)
+  if (password === undefined) return
+  const expires = String(Math.floor(now / 1000) + SESSION_ASSET_TICKET_TTL_SECONDS)
+  const rep = representationHash(scope.representationKey)
+  const mac = sign(
+    password,
+    `${expires}\nsession.asset\n${scope.sessionID}\n${scope.assetID}\n${rep}`,
+    SESSION_ASSET_TICKET_KEY,
+  )
+  return { ticket: `${expires}.${rep}.${mac}`, expires: Number(expires) * 1000 }
+}
+
+export function verifySessionAssetTicket(
+  ticket: string,
+  scope: { readonly sessionID: string; readonly assetID: string; readonly representationKey?: string },
+  config: Info,
+  now = Date.now(),
+) {
+  const password = passwordOf(config)
+  if (password === undefined) return false
+  const parts = ticket.split(".")
+  if (parts.length !== 3 || !/^\d+$/.test(parts[0]!) || !/^[0-9a-f]{16}$/.test(parts[1]!)) return false
+  const timestamp = Number(parts[0]!)
+  if (!Number.isSafeInteger(timestamp) || timestamp * 1000 <= now) return false
+  const rep = parts[1]!
+  if (scope.representationKey !== undefined) {
+    const expectedRep = Buffer.from(representationHash(scope.representationKey))
+    const actualRep = Buffer.from(rep)
+    if (actualRep.length !== expectedRep.length || !timingSafeEqual(actualRep, expectedRep)) return false
+  }
+  const expected = Buffer.from(
+    sign(password, `${parts[0]!}\nsession.asset\n${scope.sessionID}\n${scope.assetID}\n${rep}`, SESSION_ASSET_TICKET_KEY),
+  )
+  const actual = Buffer.from(parts[2]!)
+  return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
 function verifySignature(token: string, mac: (timestamp: string) => string) {
   const parts = token.split(".")
   if (parts.length !== 2 || !/^\d+$/.test(parts[0])) return undefined
@@ -97,6 +149,7 @@ function verifySignature(token: string, mac: (timestamp: string) => string) {
 
 const SESSION_KEY = "opencode-session-v1"
 const FILE_TICKET_KEY = "opencode-machine-file-v1"
+const SESSION_ASSET_TICKET_KEY = "opencode-session-asset-v1"
 
 function sign(password: string, payload: string, label = SESSION_KEY) {
   const key = createHmac("sha256", password).update(label).digest()
