@@ -388,6 +388,7 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut reports: HashMap<String, (String, bool)> = HashMap::new();
     let mut own_fresh = false;
+    let mut stale_report = false;
     for key in keys {
         let Some(other_window) = key.strip_prefix(PREFIX) else { continue };
         if other_window.is_empty() {
@@ -407,6 +408,10 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
             own_fresh = entry.owner == owner && entry.eligible && now < entry.at.saturating_add(REFRESH_MS);
             continue;
         }
+        // A suspended tab can look like a crashed one. Keep protecting its rows in either case.
+        stale_report |= !entry.keys.is_empty()
+            && !live.contains_key(other_window)
+            && now >= entry.at.saturating_add(REFRESH_MS);
         for (server, id) in entry.keys {
             if !server.is_empty() && !id.is_empty() && seen.insert((server.clone(), id.clone())) {
                 rows.push((ServerKey::new(server), id));
@@ -452,6 +457,9 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
     if elected != Some(own_candidate) {
         defer(now, ELECTION_RETRY_MS);
         return None;
+    }
+    if stale_report {
+        rune::marks::mark("auto_archive.protected.stale_report");
     }
     let _ = dispatch(Event::ClearDefer);
     Some(rows)
