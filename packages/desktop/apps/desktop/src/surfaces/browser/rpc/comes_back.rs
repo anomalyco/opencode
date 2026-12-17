@@ -51,11 +51,10 @@ pub(super) fn has_live_non_private_tab(browser: &crate::surfaces::browser::Brows
 
 /// Whether `sid` currently owns at least one active-engine (non-hibernated) non-private browser
 /// tab in `BrowserHost`. Live, hidden, frozen, and waking CEF tabs stay permanently pinned.
-pub(super) fn has_active_engine_browser_tab(app: &App, sid: &str) -> bool {
+pub(super) fn has_active_engine_browser_tab(app: &App, server: &ServerKey, sid: &str) -> bool {
     let browser = Tracked::untracked(&app.workspace_panes.browser);
     browser
-        .session_tabs
-        .get(sid)
+        .tabs_for(server, sid)
         .is_some_and(|ids| has_live_non_private_tab(browser, ids))
 }
 
@@ -109,7 +108,7 @@ pub(super) fn stash_preserved_wire_tabs(
     if att.host_to_wire.is_empty() && att.restored_wire_tabs.is_empty() {
         return;
     }
-    let Some(sids) = browser.session_tabs.get(&key.1) else {
+    let Some(sids) = browser.session_tabs.get(&key) else {
         st.preserved_wire_tabs.remove(&key);
         return;
     };
@@ -140,7 +139,7 @@ pub(super) fn has_stale_preserved_wire_tabs(
     browser: &crate::surfaces::browser::BrowserPane,
 ) -> bool {
     st.preserved_wire_tabs.iter().any(|(key, tabs)| {
-        browser.session_tabs.get(&key.1).is_none_or(|sids| {
+        browser.session_tabs.get(key).is_none_or(|sids| {
             tabs.keys().any(|hid| {
                 !sids.contains(hid)
                     || browser
@@ -159,7 +158,7 @@ pub(super) fn prune_preserved_wire_tabs(
     browser: &crate::surfaces::browser::BrowserPane,
 ) {
     st.preserved_wire_tabs.retain(|key, tabs| {
-        let Some(sids) = browser.session_tabs.get(&key.1) else {
+        let Some(sids) = browser.session_tabs.get(key) else {
             return false;
         };
         tabs.retain(|hid, _| {
@@ -316,7 +315,7 @@ pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
                 && !st.start_waiters.iter().any(|w| w.matches(k, sid))
                 && !st.tunnels.owns_session(k, sid, att.attach.connection_id())
                 && !has_attachment_pin(app, att)
-                && !has_active_engine_browser_tab(app, sid)
+                && !has_active_engine_browser_tab(app, k, sid)
         })
         .map(|(k, _)| k.clone())
         .collect();
@@ -355,7 +354,7 @@ pub fn on_location_shutdown(app: &mut App, server_key: &ServerKey, directory: &s
                 && !busy
                 && !has_active_work(att)
                 && !has_attachment_pin(app, att)
-                && !has_active_engine_browser_tab(app, sid)
+                && !has_active_engine_browser_tab(app, k, sid)
         })
         .map(|(k, _)| k.clone())
         .collect();

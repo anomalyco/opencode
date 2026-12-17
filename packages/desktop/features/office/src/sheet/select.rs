@@ -135,8 +135,13 @@ pub enum KeyMove {
 /// and Shift+Enter up; Home goes to the row's first cell and Ctrl+Home to A1; End to its last
 /// and Ctrl+End to the last cell; Page Up and Down step a page; Ctrl+A selects all of `limits`.
 pub fn key(selection: Selection, key: &Key, mods: Mods, limits: Limits) -> KeyMove {
+    if limits.rows == 0 || limits.cols == 0 {
+        return KeyMove::None;
+    }
+    let max_row = limits.rows.saturating_sub(1);
+    let max_col = limits.cols.saturating_sub(1);
     let command = mods.cmd || mods.ctrl;
-    let clamp = |row: i64, col: i64| -> Cell { [row.clamp(0, i64::from(limits.rows) - 1) as u32, col.clamp(0, i64::from(limits.cols) - 1) as u32] };
+    let clamp = |row: i64, col: i64| -> Cell { [row.clamp(0, i64::from(max_row)) as u32, col.clamp(0, i64::from(max_col)) as u32] };
     let step = |dr: i64, dc: i64, extend: bool| {
         let f = selection.focus;
         let cell = clamp(i64::from(f[0]) + dr, i64::from(f[1]) + dc);
@@ -154,9 +159,9 @@ pub fn key(selection: Selection, key: &Key, mods: Mods, limits: Limits) -> KeyMo
             let f = selection.focus;
             let edge = match (dr, dc) {
                 (-1, _) => [0, f[1]],
-                (1, _) => [limits.rows - 1, f[1]],
+                (1, _) => [max_row, f[1]],
                 (_, -1) => [f[0], 0],
-                _ => [f[0], limits.cols - 1],
+                _ => [f[0], max_col],
             };
             return KeyMove::Move(if mods.shift { selection.extend_to(edge, Some([limits.rows, limits.cols])) } else { Selection::at(edge) });
         }
@@ -167,11 +172,11 @@ pub fn key(selection: Selection, key: &Key, mods: Mods, limits: Limits) -> KeyMo
         Key::Enter => step(if mods.shift { -1 } else { 1 }, 0, false),
         Key::Home if command => KeyMove::Move(Selection::at([0, 0])),
         Key::Home => KeyMove::Move(Selection::at([selection.focus[0], 0])),
-        Key::End if command => KeyMove::Move(Selection::at([limits.rows - 1, limits.cols - 1])),
-        Key::End => KeyMove::Move(Selection::at([selection.focus[0], limits.cols - 1])),
+        Key::End if command => KeyMove::Move(Selection::at([max_row, max_col])),
+        Key::End => KeyMove::Move(Selection::at([selection.focus[0], max_col])),
         Key::PageDown => step(page, 0, mods.shift),
         Key::PageUp => step(-page, 0, mods.shift),
-        Key::Command(c) if c.eq_ignore_ascii_case(&'a') => KeyMove::Move(Selection { anchor: [0, 0], focus: [limits.rows - 1, limits.cols - 1] }),
+        Key::Command(c) if c.eq_ignore_ascii_case(&'a') => KeyMove::Move(Selection { anchor: [0, 0], focus: [max_row, max_col] }),
         _ => KeyMove::None,
     }
 }

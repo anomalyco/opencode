@@ -205,9 +205,16 @@ pub(crate) fn opt_arg<T>(
     if v.is_nullish() { Ok(None) } else { parse(v).map(Some) }
 }
 
+/// Decodes `data` through `&serde_json::Value` so callers share the borrowed-value deserializer
+/// family (used by `dormant::contribs_of`) instead of instantiating owned-`Value` visitors.
+pub fn decode_data<T: DeserializeOwned>(data: &Data) -> Result<T, serde_json::Error> {
+    let json = data.to_json();
+    T::deserialize(&json)
+}
+
 #[inline]
 pub(crate) fn decode_val_as<T: DeserializeOwned>(ctx: &HostCtx<'_>, val: Val, label: &str) -> JsResult<T> {
-    Data::from_val(ctx, val).decode().map_err(|e| JsError::runtime(format!("{label}: {e}")))
+    decode_data(&Data::from_val(ctx, val)).map_err(|e| JsError::runtime(format!("{label}: {e}")))
 }
 
 fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
@@ -442,22 +449,33 @@ pub fn snapshot(
 
 // ---- JSON, Data, ServerResource, Hashing, URI, UUID -------------------------------------------
 
+const MAX_JSON_TO_VAL_DEPTH: usize = 64;
+
 /// Converts a [`serde_json::Value`] directly into a live JS [`Val`].
+/// Caps recursion at 64 levels (returning `Val::NULL` beyond that, matching `Data::to_val`).
 pub fn json_to_val(ctx: &mut HostCtx<'_>, v: &serde_json::Value) -> Val {
+    json_to_val_depth(ctx, v, 0)
+}
+
+fn json_to_val_depth(ctx: &mut HostCtx<'_>, v: &serde_json::Value, depth: usize) -> Val {
     use serde_json::Value as J;
+    if depth >= MAX_JSON_TO_VAL_DEPTH {
+        return Val::NULL;
+    }
     match v {
         J::Null => Val::NULL,
         J::Bool(b) => Val::bool(*b),
         J::Number(n) => Val::num(n.as_f64().unwrap_or(0.0)),
         J::String(s) => ctx.new_str(s),
         J::Array(items) => {
-            let vals: Vec<Val> = items.iter().map(|item| json_to_val(ctx, item)).collect();
+            let vals: Vec<Val> =
+                items.iter().map(|item| json_to_val_depth(ctx, item, depth + 1)).collect();
             ctx.new_array_from(&vals)
         }
         J::Object(fields) => {
             let obj = ctx.new_object(fields.len());
             for (k, item) in fields {
-                let val = json_to_val(ctx, item);
+                let val = json_to_val_depth(ctx, item, depth + 1);
                 ctx.obj_set_str(obj, k, val);
             }
             obj

@@ -323,6 +323,12 @@ describe("image and decision generation", () => {
       settings: { baseURL: "https://opencode.ai/inference/openai/v1" },
     }),
     Info.make({
+      ...Info.default(Provider.ID.opencode, ID.make("jeff-asr")),
+      type: "transcription",
+      package: "@opencode/ai/protocols/openai-transcription",
+      settings: { baseURL: "https://opencode.ai/inference/openai/v1" },
+    }),
+    Info.make({
       ...Info.default(Provider.ID.make("greenpt"), ID.make("green-s")),
       type: "transcription",
       package: "@opencode/ai/protocols/deepgram-transcription",
@@ -418,6 +424,26 @@ describe("image and decision generation", () => {
           headers: request.headers,
           body: form ? Object.fromEntries(form.entries()) : text ? JSON.parse(text) : undefined,
         })
+        // Answers with times even unasked, as some providers do.
+        if (
+          request.url === "https://opencode.ai/inference/openai/v1/audio/transcriptions" &&
+          form?.get("model") === "jeff-asr"
+        )
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              task: "transcribe",
+              text: "Spin the wheel.",
+              language: "en",
+              duration: 1.2,
+              words: [
+                { word: "Spin", start: 0.1, end: 0.35 },
+                { word: "the", start: 0.35, end: 0.5 },
+                { word: "wheel.", start: 0.5, end: 0.9 },
+              ],
+              segments: [{ id: 0, seek: 0, text: " Spin the wheel.", start: 0.1, end: 0.9 }],
+            }),
+          )
         if (request.url === "https://opencode.ai/inference/openai/v1/audio/transcriptions")
           return HttpClientResponse.fromWeb(
             request,
@@ -776,6 +802,42 @@ describe("image and decision generation", () => {
         duration: 1.2,
         tokens: { input: 14, output: 5 },
       })
+    }),
+  )
+
+  mediaIt.effect("returns word and segment times only when a transcription asks for them", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const audio = { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" }
+      const plain = yield* generate.transcription({ model: ref("opencode", "jeff-asr"), audio })
+      const words = yield* generate.transcription({ model: ref("opencode", "jeff-asr"), audio, timestamps: "word" })
+      const segments = yield* generate.transcription({
+        model: ref("opencode", "jeff-asr"),
+        audio,
+        timestamps: "segment",
+      })
+      expect(requests.map((request) => request.body)).toMatchObject([
+        { model: "jeff-asr" },
+        { model: "jeff-asr", response_format: "verbose_json", "timestamp_granularities[]": "word" },
+        { model: "jeff-asr", response_format: "verbose_json", "timestamp_granularities[]": "segment" },
+      ])
+      expect(requests[0].body).not.toHaveProperty("response_format")
+      // The provider sent times anyway; a plain request still answers with text only.
+      expect(plain).toStrictEqual({ text: "Spin the wheel.", language: "en", duration: 1.2 })
+      const timed = {
+        text: "Spin the wheel.",
+        language: "en",
+        duration: 1.2,
+        segments: [{ text: "Spin the wheel.", startSeconds: 0.1, endSeconds: 0.9 }],
+        words: [
+          { text: "Spin", startSeconds: 0.1, endSeconds: 0.35 },
+          { text: "the", startSeconds: 0.35, endSeconds: 0.5 },
+          { text: "wheel.", startSeconds: 0.5, endSeconds: 0.9 },
+        ],
+      }
+      expect(words).toStrictEqual(timed)
+      expect(JSON.parse(JSON.stringify(segments))).toStrictEqual(timed)
     }),
   )
 

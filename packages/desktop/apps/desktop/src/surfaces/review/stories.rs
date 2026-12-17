@@ -187,6 +187,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [("re
     let Some(sid) = s.active_session_id().map(str::to_owned) else { return };
     if let Some(sr) = s.kernel.slots.get_mut(&super::REVIEW).sessions.get_mut(&sid) {
         sr.tree.toggle("src/net");
+        sr.bump_tree_rev();
     }
     s.note_review_event("filesystem.changed", &serde_json::Value::Null);
     s.ensure_session_review(&sid);

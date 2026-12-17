@@ -13,6 +13,7 @@
 pub(super) const CAMERA_PROBE_TIMEOUT_MS: u64 = 3_000;
 
 /// What the page can tell about the camera before probing (`ServerCameraSupport`).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CameraSupport {
     /// Native desktop: never renders camera UI or hints.

@@ -10,7 +10,7 @@
 use opencode_kit::model::{
     Assistant, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, Notice, NoticeKind,
     Retry, StepError, capitalize, decode_go_refusal, effort_label, has_raw_go_action,
-    is_default_effort,
+    is_default_effort, parse_iso_ms,
 };
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
 
@@ -39,10 +39,13 @@ pub fn limit(a: &Assistant) -> Option<(Limit, Option<i64>)> {
     let e = a.failure()?;
     Some(match e.kind.as_str() {
         "provider.free-limit" | "provider.go-limit" => {
-            let kind = if e.kind == "provider.go-limit" { Limit::Go } else { Limit::Free };
+            // OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is no reset time.
+            if e.kind == "provider.free-limit" {
+                return Some((Limit::Free, None));
+            }
             let base = a.completed.unwrap_or(a.created);
             let at = e.retry_after_ms.filter(|d| (0..=MAX_RETRY_AFTER_MS).contains(d)).filter(|_| base > 0).map(|d| base + d);
-            (kind, at)
+            (Limit::Go, at)
         }
         "provider.budget-limit" | "provider.model-budget-limit" => {
             let kind = if e.kind == "provider.budget-limit" { Limit::Budget } else { Limit::ModelBudget };
@@ -62,30 +65,7 @@ fn resets_at(e: &StepError) -> Option<i64> {
 
 /// `2026-11-01T00:00:00Z` or with `.000` and a `+hh:mm` offset, in epoch ms.
 pub fn parse_iso(t: &str) -> Option<i64> {
-    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
-    let (y, mo, d, h, mi, sec) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    let mut rest = &t[19..];
-    if let Some(frac) = rest.strip_prefix('.') {
-        rest = frac.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    let offset = match rest {
-        "Z" | "" => 0,
-        o => {
-            let sign = if o.starts_with('-') { -1 } else { 1 };
-            let hm = o.get(1..)?;
-            let (oh, om) = hm.split_once(':').unwrap_or((hm.get(..2)?, hm.get(2..).unwrap_or("0")));
-            sign * (oh.parse::<i64>().ok()? * 60 + om.parse::<i64>().ok()?) * 60
-        }
-    };
-    Some((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec - offset) * 1000)
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+    if t.len() >= 19 { parse_iso_ms(t) } else { None }
 }
 
 pub use opencode_ui::style::moment;
@@ -123,9 +103,8 @@ pub fn limit_copy(kind: Limit, at: Option<i64>, now: i64) -> (String, Option<&'s
         Limit::Free | Limit::Go => {
             let go = kind == Limit::Go;
             let title = if go { t!("ui.sessionTurn.goLimit.title") } else { t!("ui.sessionTurn.freeLimit.title") };
-            let Some(at) = at else { return (title.to_owned(), None) };
-            let time = reset_time(at, now);
-            (if go { t!("ui.sessionTurn.goLimit.lineReset", time = time) } else { t!("ui.sessionTurn.freeLimit.lineReset", time = time) }, None)
+            let Some(at) = at.filter(|_| go) else { return (title.to_owned(), None) };
+            (t!("ui.sessionTurn.goLimit.lineReset", time = reset_time(at, now)), None)
         }
         Limit::Budget => (
             match at {

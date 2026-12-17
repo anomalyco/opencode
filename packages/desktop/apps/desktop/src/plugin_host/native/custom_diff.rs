@@ -48,6 +48,7 @@ pub(crate) static CUSTOM_DIFFS: Slot<CustomDiffStore> = Slot::new();
 
 impl CustomDiffStore {
     /// Approximate heap bytes retained by all active and pending custom plugin diff documents.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         fn entry_bytes(e: &CustomDiffEntry, seen: &mut std::collections::HashSet<usize>) -> usize {
             let applied = e
@@ -90,7 +91,7 @@ impl CustomDiffEntry {
     }
 }
 
-fn drop_entries_off_ui(entries: Vec<CustomDiffEntry>) {
+pub(super) fn drop_entries_off_ui(entries: Vec<CustomDiffEntry>) {
     if entries.is_empty() {
         return;
     }
@@ -108,7 +109,7 @@ fn shrink_entries_map(entries: &mut FxHashMap<u64, CustomDiffEntry>) {
     }
 }
 
-fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
+pub(super) fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
     if pending.is_empty() {
         pending.shrink_to_fit();
     } else if pending.capacity() > pending.len().max(4).saturating_mul(2) {
@@ -120,9 +121,7 @@ fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
 fn remove_signal(app: &App, plugin: &str, id: u64) {
     let Some(half) = app.plugins.half(plugin) else { return };
     let name = format!("Diff.custom.{id}.Changed");
-    let before = half.signals.borrow().len();
-    half.signals.borrow_mut().retain(|(_, n), _| n != &name);
-    if half.signals.borrow().len() != before {
+    if half.remove_signal_all_vms(&name) {
         crate::plugin_host::bump_signal_epoch();
     }
     half.recompute_signal_mask(half.adopted_vm.get());

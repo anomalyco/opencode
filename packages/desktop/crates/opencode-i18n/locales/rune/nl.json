@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} regels in de terminal plakken?",
   "rune.terminal.paste.titleOne": "Stuurtekens in de terminal plakken?",
   "rune.textRendering.default.mac": "Standaard (anti-aliased)",
+  "rune.tips.mobile.description": "Gebruik OpenCode op je telefoon, waar ter wereld je ook bent.",
+  "rune.tips.mobile.title": "Ga verder op je telefoon",
   "rune.toast.renameFailed": "Kan de sessie niet hernoemen",
   "rune.toast.renameNoAnswer": "De server heeft de nieuwe titel niet op tijd bevestigd, dus de titel die hij het laatst accepteerde is terug. Probeer het zo meteen opnieuw.",
   "rune.tool.failed": "{{tool}} mislukt",

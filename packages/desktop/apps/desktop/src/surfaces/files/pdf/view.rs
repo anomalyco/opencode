@@ -20,7 +20,7 @@ use super::{PDF_PREVIEWS, PdfPreviewEntry};
 use crate::App;
 use crate::files::FilesHost;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::surfaces::browser::view::{ProgressKeys, engine_progress_card, fault_text};
+use crate::surfaces::browser::view::{ProgressKeys, engine_progress_card, fault_text, surface_instance_id};
 use crate::view::{UI, UI_MED};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -143,15 +143,17 @@ fn view_inner(
             if let Some(tid) = entry.and_then(PdfPreviewEntry::tab_id)
                 && app.workspace_panes.browser.host.tab(tid).is_some()
             {
-                let panel_sc = app.plugins.panel_scale.get();
+                let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
                 let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
                 let zoom = app.effective_zoom();
+                let surface_id = surface_instance_id(2, "file", sid, Some(path));
                 return app
                     .workspace_panes
                     .browser
                     .host
                     .surface_el(
                         ["files-pdf-", sid, "-", path].concat(),
+                        surface_id,
                         tid,
                         scale / zoom,
                         zoom,

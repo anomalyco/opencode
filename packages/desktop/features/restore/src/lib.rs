@@ -55,7 +55,7 @@ pub use preview::{
 };
 pub use state::{
     DraftText, Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions,
-    StorageNotice, WorkingPlacement, draft_key, organize_json, parse_organize,
+    StorageNotice, draft_key, organize_json, parse_organize,
 };
 pub use undo::{Kept as KeptUndo, flush_undo, poll_undo, undo_document};
 
@@ -114,21 +114,23 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     });
     host.set_last_project(last_project);
 
-    host.restore_mut().drafts = HashMap::new();
-    take_drafts(host, &doc.drafts);
+    {
+        let r = host.restore_mut();
+        r.drafts = HashMap::new();
+        r.draft_owners.clear();
+        r.shown_server = None;
+    }
+    // `restore_ui` resets `Written::default()` and calls `note_written` below, so skip
+    // computing immediately-discarded draft digests on the pre-Frame-0 boot path.
+    take_drafts(host, &doc.drafts, false);
     host.restore_closed_tabs(&doc.closed);
     host.restore_mut().unread_closed = doc.unread_closed.clone();
 
     let inbox_v = host.storage_json(GLOBAL, "sidebar.inbox").unwrap_or(Value::Null);
     let organize_v = host.storage_json(GLOBAL, "sidebar.organize").unwrap_or(Value::Null);
-    let view_v = host.storage_json(GLOBAL, "sidebar.view").unwrap_or(Value::Null);
-    let recent_v = host.storage_json(GLOBAL, "sidebar.recent").unwrap_or(Value::Null);
     let layout_v = host.storage_json(GLOBAL, "layout").unwrap_or(Value::Null);
     host.restore_mut().inbox = InboxUi::from_json(&inbox_v);
-    host.restore_mut().inbox_server_cutoffs = state::parse_inbox_server_cutoffs(&inbox_v);
     host.apply_organize(parse_organize(&organize_v));
-    host.restore_sidebar_view(&view_v);
-    host.restore_sidebar_recent(&recent_v);
 
     let saved = match doc.last_active_url.as_deref().and_then(route_from) {
         Some(Saved::Route(route)) => Some(route),
@@ -174,9 +176,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
                 if let RestoreRoute::Session { server: on, id } = &route
                     && (waiting || *on != own)
                     && !host.has_transcript(id)
-                    && preview::take_boot_preview(host, on, id)
+                    && let Some(used) = preview::take_boot_preview(host, on, id)
                 {
-                    let older = preview::older(host, id);
+                    let older = preview::older_on(host, &used, id);
                     host.set_cold_transcript(ColdTranscript { id: id.clone(), older });
                 }
                 host.set_route(route);
@@ -184,8 +186,14 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
         }
     }
 
-    for tab in tabs.iter().filter(|t| !t.is_draft && (waiting || t.server != own)) {
-        preview::stash_boot_preview(host, &tab.server, &tab.id);
+    // Deferred launches (`waiting`) stash non-active background tabs' boot previews right after
+    // Frame 0 in `on_ready` (`stash_background_boot_previews`) before `storage::presented()` drops
+    // the boot packet, keeping Frame 0 O(1) in tab count while preserving instant tab switches.
+    // Non-deferred launches (headless `--live`, local server disabled) stash remote previews here.
+    if !waiting {
+        for tab in tabs.iter().filter(|t| !t.is_draft && t.server != own) {
+            preview::stash_boot_preview(host, &tab.server, &tab.id);
+        }
     }
 
     let sidebar = &layout_v["sidebar"];
@@ -209,7 +217,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     *host.restore().written.borrow_mut() = Written::default();
     note_written(host);
     // `side` is stored as it was read (a profile from before `side.rest` has every session's
-    // panels in it): once hydrated, the split is written (`hydrate_restore`).
+    // panels in it): once hydrated, the split is written (`hydrate_restore`). `written.keys`
+    // stores structural `RowDigest`s compared by `PERSIST_FLUSH` (`save_window_if_changed`), so
+    // both rows keep `digest_value` parity rather than raw-text `digest_str`.
     if !browser_rekeyed {
         let mut written = host.restore().written.borrow_mut();
         if let Some(side) = &doc.side {
@@ -239,6 +249,18 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     }
     if host.storage_is_ready() {
         hydrate_restore(host);
+    }
+}
+
+/// Stashes raw boot-packet preview bytes for non-active open tabs right after Frame 0 presents
+/// (before `storage::presented()` drops the boot packet), keeping Frame 0 O(1) in tab count
+/// while preserving synchronous Frame-0 previews on tab switch.
+pub fn stash_background_boot_previews(host: &mut dyn RestoreHost) {
+    let own = ServerKey::sidecar();
+    let waiting = host.sidecar_launch_waiting();
+    let tabs = host.tabs();
+    for tab in tabs.iter().filter(|t| !t.is_draft && (waiting || t.server != own)) {
+        preview::stash_boot_preview(host, &tab.server, &tab.id);
     }
 }
 
@@ -290,8 +312,10 @@ pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
 
 /// Takes saved drafts into the window: a draft is its text, or `{ text, mode }` for one in
 /// shell mode, as Desktop keeps the mode in the draft it persists (`ComposerPersistedState.mode`).
-/// A draft the window already holds keeps its own.
-fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
+/// A draft the window already holds keeps its own. When `record_written` is true (post-Frame-0
+/// hydration), records canonical serialized `digest_value(d)` digests matching `persist/drafts.rs`
+/// so non-canonical JSON escapes never trigger unnecessary writes.
+fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_written: bool) {
     let mut ran_codec = false;
     for (key, d) in drafts {
         let k = match key {
@@ -300,13 +324,17 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
         };
         let skip = {
             let r = host.restore();
-            r.written.borrow_mut().drafts.insert(key.encode(), digest_value(d));
+            if record_written {
+                r.written.borrow_mut().drafts.insert(key.encode(), digest_value(d));
+            }
             r.drafts.contains_key(&k) || r.parked.contains_key(&k) || r.shown.as_deref() == Some(k.as_str())
         };
         if skip {
             continue;
         }
         let draft = draft_doc::decode(d);
+        let parked_kept = draft.parked.worth_keeping(&draft.text);
+        let keep_owner = !draft.text.trim().is_empty() || parked_kept || draft.shell;
         {
             let r = host.restore_mut();
             if !draft.text.is_empty() {
@@ -315,8 +343,11 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
                 }
                 r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
             }
-            if draft.parked.worth_keeping(&draft.text) {
+            if parked_kept {
                 r.parked.insert(k.clone(), draft.parked);
+            }
+            if let TabKey::Session { server, .. } = key && keep_owner {
+                r.draft_owners.insert(k.clone(), server.clone());
             }
         }
         if draft.shell {
@@ -340,26 +371,25 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
     }
     let mut expired = Vec::new();
     if matches!(host.restore().hydration, Hydration::Boot) {
-        let raw = doc::load_window_raw(host);
-        let parsed = WindowDoc::from_json(&raw);
+        let hydrated = doc::load_hydration_rows(host);
         let now_ms = host.now_ms();
         // Tabs closed since launch stay newest.
-        expired = host.hydrate_closed_tabs(&parsed.closed, &raw["rune.closedDrafts"], now_ms);
-        let closed = closed_json(&host.closed_tabs_doc(), &parsed.unread_closed);
+        expired = host.hydrate_closed_tabs(&hydrated.closed, &hydrated.closed_drafts, now_ms);
+        let closed = closed_json(&host.closed_tabs_doc(), &hydrated.unread_closed);
         let closed_drafts = host.closed_drafts_json();
-        host.restore_side_rest(&raw["side.rest"]);
+        host.restore_side_rest(&hydrated.side_rest);
         let browser_rekeyed =
-            host.restore_browser_tabs_rest(&raw["browser.tabs.rest"], &raw["browser.tabs.icons"]);
+            host.restore_browser_tabs_rest(&hydrated.browser_tabs_rest, &hydrated.browser_tabs_icons);
         let r = host.restore_mut();
-        r.unread_closed = parsed.unread_closed;
+        r.unread_closed = hydrated.unread_closed;
         {
             let mut written = r.written.borrow_mut();
             written.keys.insert("tabs.closed", digest_value(&closed));
             written.keys.insert("rune.closedDrafts", digest_value(&closed_drafts));
             if !browser_rekeyed {
-                written.keys.insert("side.rest", digest_value(&raw["side.rest"]));
-                written.keys.insert("browser.tabs.rest", digest_value(&raw["browser.tabs.rest"]));
-                written.keys.insert("browser.tabs.icons", digest_value(&raw["browser.tabs.icons"]));
+                written.keys.insert("side.rest", digest_value(&hydrated.side_rest));
+                written.keys.insert("browser.tabs.rest", digest_value(&hydrated.browser_tabs_rest));
+                written.keys.insert("browser.tabs.icons", digest_value(&hydrated.browser_tabs_icons));
             } else {
                 written.keys.remove("side.rest");
                 written.keys.remove("browser.tabs.rest");
@@ -370,7 +400,7 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
         r.invalidate_stamp();
     }
     let (ready, pending) = doc::window_drafts(host);
-    take_drafts(host, &ready);
+    take_drafts(host, &ready, true);
     // A draft closed more than a week ago goes with its words.
     if !expired.is_empty() {
         let r = host.restore_mut();
@@ -435,13 +465,36 @@ pub fn trim_restore(
 /// Maintenance / FullRest trim for inactive drafts, disk-confirmed parked blobs, empty-undo
 /// parked editors, and collection slack. Only bumps `RESTORE` when work is actually present.
 fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
-    let has_work = {
+    let (has_work, orphan_owners) = {
         let r = host.restore();
         let shown = r.shown.as_deref();
-        r.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
+        let win = host.window_id();
+        let mut modes: Option<Vec<(String, Mode)>> = None;
+        let orphans: Vec<String> = r
+            .draft_owners
+            .iter()
+            .filter(|(k, srv)| {
+                let key = k.as_str();
+                shown != Some(key)
+                    && !r.drafts.contains_key(key)
+                    && !r.parked.get(key).is_some_and(|p| !p.is_empty())
+                    && !r.blobs.has_any_for(key)
+                    && !parked::has_staged_attachments(win, *srv, key)
+                    && !modes
+                        .get_or_insert_with(|| host.parked_composer_modes())
+                        .iter()
+                        .rev()
+                        .find(|(mk, _)| mk.as_str() == key)
+                        .is_some_and(|(_, m)| *m == Mode::Shell)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let work = !orphans.is_empty()
+            || r.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
             || r.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable())
             || r.edits.iter().any(|(k, e)| shown != Some(k.as_str()) && e.history_len() == (0, 0))
-            || r.has_collection_slack()
+            || r.has_collection_slack();
+        (work, orphans)
     };
     if !has_work {
         return;
@@ -449,7 +502,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
     let mut ran_codec = false;
     {
         let r = host.restore_mut();
-        let Restore { drafts, parked, edits, blobs, undo, written, shown, .. } = r;
+        let Restore { drafts, parked, edits, draft_owners, blobs, undo, written, shown, .. } = r;
         let shown = shown.as_deref();
         for (k, d) in drafts.iter_mut() {
             if shown != Some(k.as_str()) {
@@ -464,12 +517,16 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
         }
         // Only drop inactive editors with empty undo/redo history so unpersisted undo is never lost.
         edits.retain(|k, e| shown == Some(k.as_str()) || e.history_len() != (0, 0));
+        for k in orphan_owners {
+            draft_owners.remove(&k);
+        }
         // Prune dead weak blob refs after dehydration drops `Arc<[u8]>` buffers.
         blobs.trim_slack();
         undo.shrink_slack();
         shrink_map_2x(drafts);
         shrink_map_2x(parked);
         shrink_map_2x(edits);
+        shrink_map_2x(draft_owners);
         shrink_map_2x(&mut written.borrow_mut().drafts);
     }
     if ran_codec {
@@ -523,8 +580,27 @@ pub fn save_on_quit(host: &mut dyn RestoreHost) {
 /// Swaps the composer's draft when the route moves to another: its words, pills, attachments,
 /// context and quotes go with the draft they were made in. A story's composer is its own.
 pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
-    let key = draft_key(&host.route());
+    let route = host.route();
+    let key = draft_key(&route);
+    let next_server = match &route {
+        RestoreRoute::Session { server, .. } => Some(server.clone()),
+        RestoreRoute::Draft(id) => Some(parked::owner_server_for_draft(host, id)),
+        RestoreRoute::Home => None,
+    };
     if key == host.restore().shown || host.stage_active() {
+        if !host.stage_active() && host.restore().shown_server != next_server {
+            if let Some(id) = key.as_deref()
+                && !id.starts_with("draft_")
+            {
+                if host.restore().shown_server.is_some() {
+                    host.park_queue_edit(id);
+                }
+                host.restore_mut().shown_server = next_server;
+                host.resume_queue_edit(id);
+                return true;
+            }
+            host.restore_mut().shown_server = next_server;
+        }
         return false;
     }
     // Before any draft showed, what a scene put in the composer is the page's draft.
@@ -534,7 +610,9 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
             || !host.attach_paths().is_empty()
             || host.quote_any())
     {
-        host.restore_mut().shown = key;
+        let r = host.restore_mut();
+        r.shown = key;
+        r.shown_server = next_server;
         return false;
     }
     let old_shown = host.restore().shown.clone();
@@ -545,15 +623,22 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     // The field itself (its undo history) waits for the draft to show again when non-empty.
     let edit = parked::snapshot_edit(host.composer());
     let (text, parked) = parked::take_composer_draft(host, old_shown.as_deref());
-    let old = host.restore_mut().shown.take();
+    let (old, old_server) = {
+        let r = host.restore_mut();
+        (r.shown.take(), r.shown_server.take())
+    };
     if let Some(old) = old {
-        parked::park_draft(host, old.clone(), text, parked);
+        parked::park_draft_for(host, old.clone(), text, parked, old_server);
         parked::keep_edit(host, old, edit);
     }
     // Another draft replaces this one: no list or recalled prompt applies to it (`history.reset`).
     host.suggest_drop();
     parked::put_composer_draft(host, key.as_deref());
-    host.restore_mut().shown = key.clone();
+    {
+        let r = host.restore_mut();
+        r.shown = key.clone();
+        r.shown_server = next_server;
+    }
     if let Some(next) = key.as_deref() {
         host.resume_queue_edit(next);
         parked::deliver_parked_attachments(host, next);

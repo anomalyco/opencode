@@ -84,7 +84,7 @@ impl Draft {
 /// reuse one state per form id without adding fields to `App`.
 #[derive(Default)]
 pub struct State {
-    drafts: HashMap<String, Draft>,
+    pub(super) drafts: HashMap<String, Draft>,
 }
 
 impl State {

@@ -196,7 +196,6 @@ fn apply_effect(effect: Effect, tx: &mut Tx, redraw: impl FnOnce(&mut Tx)) -> bo
 pub(crate) fn shown(s: &App) -> bool {
     s.kernel.slots.get(&TAB_HINTS).phase.get().is_shown()
         && !s.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
-        && crate::tabs::sections::state(s).selection.len() < 2
 }
 
 /// A Mod-click picked a side tab: the numbers hide for the rest of this hold.
@@ -213,6 +212,7 @@ pub(crate) fn picked(s: &mut App, tx: &mut Tx) {
 }
 
 /// Shows or hides the numbers at once, as holding Mod does (`Sidebar/Project icons`).
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn force(s: &mut App, shown: bool) {
     let phase = if shown { Phase::Shown { attempt: 0 } } else { Phase::Idle { attempt: 0 } };
     s.kernel.slots.untracked(&TAB_HINTS).phase.set(phase);

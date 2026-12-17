@@ -3,7 +3,9 @@
 
 #![forbid(unsafe_code)]
 
-use rune_update::win_install::{ProductSpec, folder_of};
+#[cfg(feature = "runtime")]
+use rune_update::win_install::ProductSpec;
+use rune_update::win_install::folder_of;
 
 /// The app's executable in the install root.
 pub const EXE: &str = "opencode-desktop.exe";
@@ -20,6 +22,7 @@ pub const LOCAL_ID: &str = "ai.opencode.desktop.local";
 /// Internal single-instance lock namespace shared across upgrades.
 pub(crate) const FAMILY: &str = "anomaly.opencode-rune";
 /// Pre-consolidation Windows Rune dev uninstall/registration ID, retained for migration.
+#[cfg(feature = "runtime")]
 pub(crate) const LEGACY_RUNE_ID: &str = "anomaly.opencode-rune";
 
 /// The release channel `channel` names when it is an app of its own beside dev's: `stable` or
@@ -146,6 +149,7 @@ impl Product {
         self
     }
 
+    #[cfg(feature = "runtime")]
     pub fn toast_activator(&self) -> String {
         self.to_spec().toast_activator()
     }
@@ -155,6 +159,7 @@ impl Product {
     }
 
     /// Converts this OpenCode channel identity into a generic `rune_update::win_install::ProductSpec`.
+    #[cfg(feature = "runtime")]
     pub fn to_spec(&self) -> ProductSpec {
         let build_channel = option_env!("OPENCODE_RUNE_BUILD_CHANNEL")
             .filter(|s| !s.is_empty())

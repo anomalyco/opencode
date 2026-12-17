@@ -17,6 +17,8 @@ pub(crate) use builder::{MetaSummaryBuilder, summarize_file_entry};
 /// Fast-path precheck matching `tools::files::Source::contents` (`completePatchContents`):
 /// true only when `p` is a single-hunk full-context patch starting at line 0 or 1.
 pub fn is_chainable_patch(p: &str) -> bool {
+    let clean = super::output_scan::strip_ansi_cow(p);
+    let p: &str = &clean;
     let full = p.starts_with("diff --git ")
         || p.lines().any(|l| l.starts_with("--- ") && l.ends_with('\t'));
     if !full {

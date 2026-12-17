@@ -39,36 +39,56 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             // Its rows are built here, not as they lay out: what they show is read here.
             cx::read(Dep::NarrowReview(sid.clone()));
             let title = std::mem::take(&mut a.children).into_iter().next().unwrap_or_else(rune::el);
-            let notes = crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Narrow)
+            let server = app.comment_server_for_session(&sid);
+            let notes = crate::line_comments::host::Notes::new(server, &sid, crate::line_comments::Surface::Narrow)
                 as Rc<dyn crate::code_view::notes::LineNotes<App>>;
             return Ok(crate::review::mobile::view(app, &pal, &sid, title, Some(notes)));
         }
         cx::read(Dep::DiffView(sid.clone()));
+        let is_bundled_review = cx::rendering().as_deref() == Some("review");
         let review = app.kernel.slots.get(&crate::review::REVIEW);
         let sr = review.sessions.get(&sid);
-        let shown = sr.and_then(|sr| sr.diffs.only().and_then(|f| sr.diffs.files().get(f)).map(|f| f.path().to_owned()));
-        let stale_file = file.is_some() && file != shown && sr.is_some_and(|sr| file.as_deref().and_then(|f| sr.diffs.file_index(f)).is_some());
-        if mode != review.diff_mode || expand != review.expand_mode || stale_file {
-            let id = sid.clone();
-            let known_w = (!app.review_width_flight_active()
-                && cx::rendering().as_deref() == Some("review"))
-            .then(|| {
-                let panel_w = crate::plugin_host::native::sidebar::current_panel_width(app);
-                crate::plugin_host::native::sidebar::review_diff_pane_width(app, panel_w)
-            })
-            .filter(|&w| w > 0.0);
-            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                if let Some(w) = known_w {
-                    let _ = s.seed_review_pane_width(&id, w);
-                }
-                s.set_review_diff_mode(mode);
-                s.set_review_expand_mode(expand);
-                if let Some(path) = file {
-                    with_review_mut(s, &id, |sr| sr.show(&path));
-                    crate::review::request_missing_file_texts(s, &id);
-                }
-            }));
+        let stale_file = file.as_deref().is_some_and(|path| {
+            sr.is_some_and(|sr| sr.diffs.file_index(path).is_some_and(|idx| sr.diffs.only() != Some(idx)))
+        });
+        if is_bundled_review {
+            let sr_stale_mode = sr.is_some_and(|sr| sr.diffs.mode() != sr.effective_diff_mode(mode));
+            let sr_stale_expand = sr.is_some_and(|sr| sr.diffs.expand_mode() != expand);
+            if mode != review.diff_mode || expand != review.expand_mode || sr_stale_mode || sr_stale_expand || stale_file {
+                let id = sid.clone();
+                let known_w = (!app.review_width_flight_active())
+                    .then(|| {
+                        let panel_w = crate::plugin_host::native::sidebar::current_panel_width(app);
+                        crate::plugin_host::native::sidebar::review_diff_pane_width(app, panel_w)
+                    })
+                    .filter(|&w| w > 0.0);
+                app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    if let Some(w) = known_w {
+                        let _ = s.seed_review_pane_width(&id, w);
+                    }
+                    s.set_review_diff_mode(mode);
+                    s.set_review_expand_mode(expand);
+                    sync_session_diff(s, &id, mode, expand, file.as_deref(), false);
+                }));
+            }
+        } else if !builtin_review_shown(app, &sid)
+            && let Some(sr) = sr
+        {
+            let stale_mode = sr.diffs.mode() != sr.effective_diff_mode(mode);
+            let stale_expand = sr.diffs.expand_mode() != expand;
+            let clear_only = file.is_none() && sr.diffs.only().is_some();
+            if stale_mode || stale_expand || stale_file || clear_only {
+                let id = sid.clone();
+                app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    if builtin_review_shown(s, &id) {
+                        return;
+                    }
+                    if sync_session_diff(s, &id, mode, expand, file.as_deref(), true) {
+                        tx.instant();
+                    }
+                }));
+            }
         }
         let (get, get_mut, counts_sid) = (sid.clone(), sid.clone(), sid.clone());
         let viewer = DiffViewer::new(
@@ -100,7 +120,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         })
         .overview(true)
         .on_fetch_text(|s: &mut App, f: usize| s.request_review_file_text(f))
-        .notes(crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Review))
+        .notes(crate::line_comments::host::Notes::new(app.comment_server_for_session(&sid), &sid, crate::line_comments::Surface::Review))
         .build(app, &pal);
         let bar = sr.filter(|sr| sr.diffs.find_open()).map(|sr| {
             let d = &sr.diffs;
@@ -127,22 +147,82 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             };
             find_bar(&pal, &d.find.input, d.find_count(), d.find_index(), app.settings.spellcheck, bar)
         });
-        let pane_sid = sid.clone();
-        Ok(col()
+        let mut pane = col()
             .key(format!("review-diff-pane-{sid}"))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                if s.set_review_pane_width(&pane_sid, r[2]) {
+            .child(over(viewer, bar));
+        if is_bundled_review {
+            pane = pane.on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                if s.set_review_pane_width(&sid, r[2]) {
                     tx.instant();
                 } else {
                     tx.live_only();
                 }
-            })
-            .child(over(viewer, bar)))
+            });
+        }
+        Ok(pane)
     })
     .ok_or_else(|| "ui.diffView draws only in a render".to_owned())?
+}
+
+fn builtin_review_shown(app: &App, sid: &str) -> bool {
+    !app.narrow() && app.side_tab_visible(crate::review::REVIEW_KEY) && app.active_session_id() == Some(sid)
+}
+
+fn sync_session_diff(
+    s: &mut App,
+    id: &str,
+    mode: DiffMode,
+    expand: ExpandMode,
+    file: Option<&str>,
+    clear_when_none: bool,
+) -> bool {
+    let needs = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(id).is_some_and(|sr| {
+        sr.diffs.mode() != sr.effective_diff_mode(mode)
+            || sr.diffs.expand_mode() != expand
+            || match file {
+                Some(path) => sr.diffs.file_index(path).is_some_and(|idx| sr.diffs.only() != Some(idx)),
+                None => clear_when_none && sr.diffs.only().is_some(),
+            }
+    });
+    if !needs {
+        return false;
+    }
+    let mut fetch_texts = false;
+    with_review_mut(s, id, |sr| {
+        let mut bump = false;
+        let effective = sr.effective_diff_mode(mode);
+        if sr.diffs.mode() != effective {
+            sr.diffs.set_mode(effective);
+            bump = true;
+        }
+        if sr.diffs.expand_mode() != expand {
+            sr.diffs.set_expand_mode(expand);
+            bump = true;
+            fetch_texts |= expand == ExpandMode::Expand;
+        }
+        match file {
+            Some(path) if sr.diffs.file_index(path).is_some_and(|idx| sr.diffs.only() != Some(idx)) => {
+                sr.show(path);
+                fetch_texts = true;
+            }
+            None if clear_when_none && sr.diffs.only().is_some() => {
+                sr.show_all();
+                bump = true;
+                fetch_texts |= expand == ExpandMode::Expand;
+            }
+            _ => {}
+        }
+        if bump {
+            sr.stamp += 1;
+        }
+    });
+    if fetch_texts {
+        crate::review::request_missing_file_texts(s, id);
+    }
+    true
 }
 
 /// Session `sid`'s diff find field.

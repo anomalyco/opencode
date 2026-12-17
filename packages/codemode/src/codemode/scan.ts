@@ -10,7 +10,7 @@ import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
  */
 export function scanTools(code: string): Result.Result<ReadonlyArray<string>, Diagnostic> {
   if (code.trim().length === 0) return Result.fail({ kind: "ParseError", message: "Code cannot be empty." })
-  const parsed = parseProgram(code)
+  const parsed = parseProgram(code, { typescript: true })
   if (!parsed.ok) return Result.fail(diagnostic(parsed.error))
   return scanProgram(parsed.program, []).pipe(Result.map((scanned) => scanned.tools))
 }

@@ -26,12 +26,14 @@ pub enum LinkSource {
 /// How a web link was opened, which decides between the browser pane and the OS default browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkOpen {
-    /// A click: the pointer's modifiers and button decide.
+    /// A click: the default browser, or the browser pane with Shift held.
     Click,
     /// A click whose Shift state the caller read itself, as the terminal does.
     Shift(bool),
-    /// Always the OS default browser, as a menu's "Open in default browser".
+    /// Always the OS default browser, as a link menu's "Open link".
     External,
+    /// The browser pane where it can open, as a link menu's "Open in OpenCode's browser".
+    Pane,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,9 +45,8 @@ fn copy_link_with_toast(app: &mut App, tx: &mut Tx, text: String) {
 }
 
 impl App {
-    /// Routes a web or app-scheme URL clicked in a session through `browser_policy` and
-    /// `Settings > Browser` (`Open links in`), matching official `app-links.ts:22-29`,
-    /// `render.tsx:212,229`, and `refusal-bar.tsx:18-63`.
+    /// Routes a web or app-scheme URL clicked in a session through `browser_policy`, matching
+    /// official `app-links.ts:22-29`, `render.tsx:212,229`, and `refusal-bar.tsx:18-63`.
     pub fn route_web_or_app_link(&mut self, sid: Option<&str>, href: &str, source: LinkSource, open: LinkOpen, tx: &mut Tx) {
         self.route_web_or_app_link_inner(sid, href, source, open, true, false, tx);
     }
@@ -53,7 +54,7 @@ impl App {
     /// Routes a web/app link initiated by a third-party plugin or tool call (`Links:Open`),
     /// refusing `artifact://` and same-server `/api/experimental/artifacts/...` preview grants.
     pub fn route_plugin_web_or_app_link(&mut self, sid: Option<&str>, href: &str, source: LinkSource, agent: bool, tx: &mut Tx) {
-        self.route_web_or_app_link_inner(sid, href, source, LinkOpen::Click, false, agent, tx);
+        self.route_web_or_app_link_inner(sid, href, source, LinkOpen::Pane, false, agent, tx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -86,21 +87,22 @@ impl App {
                 return;
             }
         }
-        // Match official (`packages/app/src/runtime/plugin/{render.tsx,web-href.ts}`,
-        // `packages/gui-plugins/src/browser/{link.ts,renderer.tsx}`): Shift opens a web link in the
-        // other place than `Settings > Browser` (`Open links in`) picks, and skips the artifact
-        // handler so Shift-click falls through; Ctrl, Cmd, Alt or a middle-click always opens in
-        // the OS default browser.
-        let (alternate, external) = match open {
+        // A user's click opens a web link in the OS default browser. Unlike official's `Open links
+        // in` setting (`packages/app/src/runtime/plugin/{render.tsx,web-href.ts}`), which defaulted
+        // to the browser pane, only Shift (or the link menu) opens it in the pane, and Shift skips
+        // the artifact handler so Shift-click falls through; Ctrl, Cmd, Alt or a middle-click
+        // always opens in the OS default browser. A plugin's or the agent's `Links:Open` keeps the pane.
+        let (pane, external) = match open {
             LinkOpen::Click => {
                 let m = tx.mods();
                 (m.shift, m.ctrl || m.cmd || m.alt || m.logo)
             }
             LinkOpen::Shift(shift) => (shift, false),
             LinkOpen::External => (false, true),
+            LinkOpen::Pane => (true, false),
         };
         let middle = tx.button() == PointerButton::Middle;
-        if allow_artifacts && !external && !alternate && !middle && let Some(sid) = sid {
+        if allow_artifacts && !external && !pane && !middle && let Some(sid) = sid {
             let was = crate::panels::panes_shown(self);
             if self.try_open_artifact_link(sid, trimmed) {
                 crate::panels::state::finish_show_pane_tab(self, was, tx);
@@ -117,12 +119,7 @@ impl App {
             if destination_origin(trimmed).is_none() {
                 return;
             }
-            let open_in_pane = !external
-                && !middle
-                && sid.is_some()
-                && !self.narrow()
-                && self.browser_links_enabled() != alternate
-                && !self.browser_unsupported_for_links();
+            let open_in_pane = pane && !external && !middle && self.links_open_in_pane(sid);
             if open_in_pane {
                 self.show_pane_tab(tx, |s| {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -149,6 +146,11 @@ impl App {
         if agent {
             return;
         }
+        // A server-relative artifact route has nowhere to open but the artifact preview, which didn't take it.
+        if allow_artifacts && browser_policy::preview::artifact_link(trimmed, "").is_some() {
+            crate::status_toast::fail(self, opencode_i18n::t!("plugin.browser.failed.unavailable.title").to_owned(), String::new());
+            return;
+        }
         // Non-HTTP(S) scheme: validate the ORIGINAL string without trimming away unsafe characters.
         match classify_app_link(href, AppSchemeSource::Conversation) {
             // Official `app-links.ts:22-29` & `render.tsx:212`: safe `mailto:` opens in OS mail client.
@@ -170,6 +172,12 @@ impl App {
             Some(AppSchemeAction::Copy) => copy_link_with_toast(self, tx, href.to_owned()),
             None => {}
         }
+    }
+
+    /// Whether a web link for session `sid` can open in the browser pane rather than the OS
+    /// default browser.
+    pub(crate) fn links_open_in_pane(&self, sid: Option<&str>) -> bool {
+        sid.is_some() && !self.narrow() && !self.browser_unsupported_for_links()
     }
 
     #[cfg(target_arch = "wasm32")]

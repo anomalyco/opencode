@@ -37,10 +37,14 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
+    /// Project ID of session `sid`, if known and non-global (borrowed, zero-alloc).
+    fn session_project_id_str(&self, sid: &str) -> Option<&str> {
+        let _ = sid;
+        None
+    }
     /// Project ID of session `sid` (empty if global or unknown).
     fn session_project_id(&self, sid: &str) -> String {
-        let _ = sid;
-        String::new()
+        self.session_project_id_str(sid).unwrap_or_default().to_owned()
     }
     /// Whether session `sid` currently shows its session header (and thus the top-right
     /// side-region toggle button). False while a missing/error state panel replaces the session.
@@ -304,5 +308,11 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     /// Opens browser panel tab `id` in the system browser.
     fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx) {
         let _ = (id, tx);
+    }
+    /// Whether stored strip key `key` belongs to the currently active server (returns `false` for
+    /// browser tabs owned by another server while `SideState` remains keyed by bare session ID).
+    fn side_tab_on_active_server(&self, key: &str) -> bool {
+        let _ = key;
+        true
     }
 }

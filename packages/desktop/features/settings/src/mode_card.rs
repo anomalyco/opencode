@@ -1,14 +1,10 @@
 //! The radio cards of Settings › General's layout and navigation rows (`interface-mode.tsx`'s `ModeSketch` and `ModeCheck`, `interface-mode.css`;
 //! one style for both since opencode#65800): a 120 pt card whose window shows only its navigation and fades into the card's name.
 
-use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use rune::{Color, Direction, El, Tx, col, el, row, text};
+use rune::{Color, Direction, El, col, el, row, text};
 
-use crate::host::SettingsHost;
-use crate::prefs::{Choice as _, Navigation};
-use crate::types::TabLayout;
 
 /// The card's name (`interface-mode-name`, `navigation-mode-name`): 12 pt, medium (530), the compact line height.
 const NAME: rune::TextStyle = rune::TextStyle::new(12.0, 530.0).lh(16.0);
@@ -148,37 +144,3 @@ pub(crate) fn group(key: &'static str, label: &'static str) -> El {
     if crate::rows_wrap() { g.w_full().justify_end() } else { g }
 }
 
-/// Settings › General › Interface layout (`TabLayoutSetting`): three radio cards.
-pub(crate) fn interface_control<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
-    let current = s.tab_layout();
-    let g = group("interface-mode", t!("settings.general.row.interfaceMode.title"));
-    let g = if crate::rows_wrap() { g.max_w(3.0 * CARD_W + 2.0 * GAP) } else { g };
-    TabLayout::ALL.into_iter().fold(g, |r, layout| {
-        let (key, sketch) = match layout {
-            TabLayout::Horizontal => ("interface-mode-top", Sketch::Top),
-            TabLayout::Vertical => ("interface-mode-side", Sketch::Side),
-            TabLayout::Inbox => ("interface-mode-inbox", Sketch::Inbox),
-        };
-        r.child(card(p, key, layout.label(), sketch, layout == current).on_press(move |s: &mut H, tx: &mut Tx| s.set_tab_layout(layout, tx)))
-    })
-}
-
-/// Settings › Preferences › Navigation (`NavigationSetting`, under Experimental › Consolidated): two radio cards (Tabs and List).
-pub(crate) fn navigation_control<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
-    let current = s.settings().navigation();
-    let side = s.settings().tab_position() == TabLayout::Vertical;
-    let g = group("navigation-mode", t!("settings.general.row.navigation.title"));
-    let g = if crate::rows_wrap() { g.max_w(2.0 * CARD_W + GAP) } else { g };
-    Navigation::ALL.iter().copied().fold(g, |r, mode| {
-        let (key, sketch) = match mode {
-            Navigation::Tabs => ("navigation-mode-tabs", if side { Sketch::Side } else { Sketch::Top }),
-            Navigation::List => ("navigation-mode-list", Sketch::List),
-        };
-        r.child(card(p, key, mode.label(), sketch, mode == current).on_press(move |s: &mut H, tx: &mut Tx| pick_navigation(s, mode, tx)))
-    })
-}
-
-fn pick_navigation(host: &mut dyn SettingsHost, mode: Navigation, tx: &mut Tx) {
-    crate::change_settings(host, |x| x.navigation = mode);
-    host.sync_tab_layout(tx);
-}

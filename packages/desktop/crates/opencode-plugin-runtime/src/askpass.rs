@@ -193,7 +193,16 @@ fn listen(ctx: &mut HostCtx<'_>, b: &Bindings, vm: u64) -> JsResult<Val> {
     });
     (b.on_listen)(vm, id);
     let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
+        .map(|p| {
+            let s = p.display().to_string();
+            #[cfg(windows)]
+            if let Some(rest) = s.strip_prefix(r"\\?\")
+                && !rest.as_bytes().get(..4).is_some_and(|h| h.eq_ignore_ascii_case(b"UNC\\"))
+            {
+                return rest.to_owned();
+            }
+            s
+        })
         .unwrap_or_default();
     let display = std::env::var_os("DISPLAY")
         .map(|d| d.to_string_lossy().into_owned())

@@ -81,6 +81,27 @@ impl Generating {
         self.active.iter().any(|e| &e.server == server && e.session == session)
     }
 
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let mut total = self
+            .active
+            .capacity()
+            .saturating_mul(size_of::<InFlight>())
+            .saturating_add(self.pending_refresh.capacity().saturating_mul(size_of::<PendingRefresh>()));
+        for e in &self.active {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(&e.server, seen_bytes))
+                .saturating_add(e.session.capacity())
+                .saturating_add(e.previous_title.as_ref().map_or(0, String::capacity));
+        }
+        for p in &self.pending_refresh {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(&p.server, seen_bytes))
+                .saturating_add(p.session.capacity())
+                .saturating_add(p.previous_title.as_ref().map_or(0, String::capacity));
+        }
+        total
+    }
+
     pub fn step(&mut self, event: Event<'_>) -> Vec<Effect> {
         match event {
             Event::Asked { server, session, previous_title, now } => {

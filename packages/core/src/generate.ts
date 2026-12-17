@@ -310,6 +310,7 @@ export const layer = Layer.effect(
           audio: Media.base64(input.audio.data, input.audio.mime),
           language: input.language,
           prompt: input.prompt,
+          timestamps: input.timestamps,
         }),
       ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       const usage = response.usage
@@ -317,6 +318,13 @@ export const layer = Layer.effect(
         text: response.text,
         ...(response.language === undefined ? {} : { language: response.language }),
         ...(response.durationSeconds === undefined ? {} : { duration: response.durationSeconds }),
+        // Times come back only when asked for, so a plain request answers exactly as before.
+        ...(input.timestamps === undefined || response.segments === undefined
+          ? {}
+          : { segments: response.segments.map(timing) }),
+        ...(input.timestamps === undefined || response.words === undefined
+          ? {}
+          : { words: response.words.map(timing) }),
         ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
         ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
           ? {}
@@ -435,6 +443,11 @@ export const layer = Layer.effect(
 // Provider metadata may hold undefined fields, which the JSON response schema rejects.
 function plainJson(value: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value))
+}
+
+// Keeps the times; a provider's speaker labels and confidences aren't part of the result.
+function timing(value: { readonly text: string; readonly startSeconds: number; readonly endSeconds: number }) {
+  return { text: value.text, startSeconds: value.startSeconds, endSeconds: value.endSeconds }
 }
 
 function resolutionError(ref: Model.Ref | undefined, type: Model.Type, error: ModelResolver.Error) {

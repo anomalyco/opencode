@@ -93,6 +93,20 @@ fn always_enabled<S>(_: &S) -> bool {
     true
 }
 
+const fn canonical_slash(name: &'static str) -> Option<&'static str> {
+    let mut bytes = name.as_bytes();
+    while let [b'/', rest @ ..] = bytes {
+        bytes = rest;
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(stripped) => Some(stripped),
+        Err(_) => None,
+    }
+}
+
 impl<S> CommandEntry<S> {
     /// Creates an enabled command with a localized or static title and explicit palette `order`.
     pub fn new(
@@ -150,9 +164,9 @@ impl<S> CommandEntry<S> {
         self
     }
 
-    /// Attaches a composer `/slash` trigger name (without a leading `/`).
+    /// Attaches a composer `/slash` trigger name (stripping any leading `/`).
     pub const fn slash(mut self, name: &'static str) -> Self {
-        self.slash = Some(name);
+        self.slash = canonical_slash(name);
         self
     }
 
@@ -267,7 +281,8 @@ impl<S> CommandRegistry<S> {
 
     /// Registers a command in ascending [`CommandEntry::order`] (ties preserve registration
     /// order), replacing any existing entry with the same `id`.
-    pub fn register(&mut self, entry: CommandEntry<S>) {
+    pub fn register(&mut self, mut entry: CommandEntry<S>) {
+        entry.slash = entry.slash.and_then(canonical_slash);
         let parsed = entry.parsed_keybind();
         if let Some(&old_idx) = self.by_id.get(entry.id) {
             self.entries.remove(old_idx);
@@ -296,7 +311,10 @@ impl<S> CommandRegistry<S> {
 
     /// Looks up a command by its slash trigger (accepts `"foo"` or `"/foo"`).
     pub fn by_slash(&self, slash: &str) -> Option<&CommandEntry<S>> {
-        let key = slash.strip_prefix('/').unwrap_or(slash);
+        let key = slash.trim_start_matches('/');
+        if key.is_empty() {
+            return None;
+        }
         let &idx = self.by_slash.get(key)?;
         self.entries.get(idx)
     }
@@ -389,10 +407,34 @@ impl<S> CommandRegistry<S> {
         self.by_slash.clear();
         for (idx, entry) in self.entries.iter().enumerate() {
             self.by_id.insert(entry.id, idx);
-            if let Some(slash) = entry.slash {
-                self.by_slash.insert(slash, idx);
+            if let Some(key) = entry.slash.map(|s| s.trim_start_matches('/')).filter(|s| !s.is_empty()) {
+                self.by_slash.insert(key, idx);
             }
         }
+    }
+
+    /// Approximate heap bytes retained by the command registry vectors and lookup tables.
+    pub fn estimated_bytes(&self) -> usize {
+        fn map_bytes(cap: usize) -> usize {
+            if cap == 0 {
+                return 0;
+            }
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<(&'static str, usize)>().saturating_add(1))
+                .saturating_add(16)
+        }
+        self.entries
+            .capacity()
+            .saturating_mul(size_of::<CommandEntry<S>>())
+            .saturating_add(
+                self.keybinds
+                    .capacity()
+                    .saturating_mul(size_of::<Option<rune::Keybind>>()),
+            )
+            .saturating_add(map_bytes(self.by_id.capacity()))
+            .saturating_add(map_bytes(self.by_slash.capacity()))
     }
 }
 

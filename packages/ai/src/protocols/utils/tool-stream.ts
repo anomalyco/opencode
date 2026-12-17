@@ -62,6 +62,7 @@ const inputStart = (tool: PendingTool) =>
 
 const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
   const raw = tool.input
+  let hasParsed = false
   let parsed: unknown
   return {
     ...StreamEvent.toolInputDelta({
@@ -71,7 +72,11 @@ const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
       text,
     }),
     get input() {
-      return (parsed ??= Option.getOrElse(parsePartialInput(raw), () => ({})))
+      if (!hasParsed) {
+        parsed = Option.getOrElse(parsePartialInput(raw), () => ({}))
+        hasParsed = true
+      }
+      return parsed
     },
   }
 }

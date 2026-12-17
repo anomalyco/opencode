@@ -19,7 +19,7 @@ use super::keys::handle_modal_key;
 use super::{
     AUTH_CANCEL_KEY, AUTH_CARD_KEY, AUTH_PASS_KEY, AUTH_SUBMIT_KEY, AUTH_USER_KEY,
     BROWSER_PROMPTS, PROMPT_CANCEL_KEY, PROMPT_CARD_KEY, PROMPT_INPUT_KEY, PROMPT_OK_KEY,
-    PROMPT_STOP_KEY, clear_auth_fields,
+    PROMPT_STOP_KEY, active_open_browser_tab_id, clear_auth_for_tab, pane_modal_key,
 };
 use crate::App;
 use crate::palette::{Pal, kit};
@@ -36,6 +36,7 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         let kind = dialog.kind;
         let leave = kind == DialogKind::Leave;
         let waiting = queue.len();
+        let dialog_form = ui.dialogs.get(&tab_id).filter(|f| f.id == dialog_id);
         let title = if leave {
             t!("rune.browser.prompt.leave.title").to_owned()
         } else {
@@ -56,36 +57,56 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                 body = body.child(text(message).font(crate::widgets::BODY).color(p.muted).wrap());
             } else {
                 // Scrollable bounded page text (`prompts.tsx:434`: `max-h-[160px] overflow-y-auto`).
-                body = body.child(session_view::scroller::scroller("browser-prompt-msg").build::<App>(
-                    p,
-                    col().w_full().max_h(160.0),
-                    text(message)
-                        .font(crate::widgets::BODY)
-                        .color(p.text)
-                        .wrap_anywhere()
-                        .selectable(true)
-                        .selection_style(p.field_selection),
-                ));
+                body = body.child(
+                    session_view::scroller::scroller(pane_modal_key("browser-prompt-msg", tab_id))
+                        .build::<App>(
+                            p,
+                            col().w_full().max_h(160.0),
+                            text(message)
+                                .font(crate::widgets::BODY)
+                                .color(p.text)
+                                .wrap_anywhere()
+                                .selectable(true)
+                                .selection_style(p.field_selection),
+                        ),
+                );
             }
         }
         if kind == DialogKind::Prompt {
+            let fallback;
+            let edit = match dialog_form {
+                Some(form) => &form.input,
+                None => {
+                    fallback = rune::TextEdit::default();
+                    &fallback
+                }
+            };
             body = body.child(prompt_input(
-                &ui.prompt_input, t!("rune.browser.prompt.value"), false,
-                |app: &mut App| &mut app.kernel.slots.get_mut(&BROWSER_PROMPTS).prompt_input,
+                edit, t!("rune.browser.prompt.value"), false,
+                move |app: &mut App| {
+                    if !app.kernel.slots.untracked(&BROWSER_PROMPTS).dialogs.get(&tab_id).is_some_and(|f| f.id == dialog_id) {
+                        return None;
+                    }
+                    app.kernel.slots.get_mut(&BROWSER_PROMPTS).dialogs.get_mut(&tab_id).map(|f| &mut f.input)
+                },
                 move |app: &mut App, _: &mut Tx| answer_dialog_if_armed(app, tab_id, dialog_id, true, true),
-                (p, k), PROMPT_INPUT_KEY,
+                (p, k), (tab_id, PROMPT_INPUT_KEY),
             ));
         }
 
         let mut start = row().gap(8.0).center_y().grow(1.0).shrink().min_w(0.0);
         if *repeat && !leave {
-            let checked = ui.stop_dialogs;
+            let checked = dialog_form.is_some_and(|f| f.stop);
             let toggle = row()
-                .key(PROMPT_STOP_KEY).role("checkbox").focusable(true).focus_default(p)
+                .key(pane_modal_key(PROMPT_STOP_KEY, tab_id)).role("checkbox").focusable(true).focus_default(p)
                 .radius(4.0).label_static(t!("rune.browser.prompt.stop")).gap(8.0).center_y()
-                .on_press(|app: &mut App| {
-                    let st = app.kernel.slots.get_mut(&BROWSER_PROMPTS);
-                    st.stop_dialogs = !st.stop_dialogs;
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    activate_prompt_tab(app, tab_id, tx);
+                    if app.kernel.slots.untracked(&BROWSER_PROMPTS).dialogs.get(&tab_id).is_some_and(|f| f.id == dialog_id)
+                        && let Some(form) = app.kernel.slots.get_mut(&BROWSER_PROMPTS).dialogs.get_mut(&tab_id)
+                    {
+                        form.stop = !form.stop;
+                    }
                 })
                 .child(
                     el().w(14.0).h(14.0).radius(3.0)
@@ -106,7 +127,7 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                 crate::widgets::button(cancel_label, ButtonVariant::Ghost)
                     .on_press(move |app: &mut App| answer_dialog_if_armed(app, tab_id, dialog_id, false, false))
                     .build(k)
-                    .key(PROMPT_CANCEL_KEY),
+                    .key(pane_modal_key(PROMPT_CANCEL_KEY, tab_id)),
             );
         }
         let ok_label = if leave { t!("rune.browser.prompt.leave.leave") } else { t!("rune.browser.prompt.ok") };
@@ -114,7 +135,7 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             crate::widgets::button(ok_label, ButtonVariant::Contrast)
                 .on_press(move |app: &mut App| answer_dialog_if_armed(app, tab_id, dialog_id, true, kind == DialogKind::Prompt))
                 .build(k)
-                .key(PROMPT_OK_KEY),
+                .key(pane_modal_key(PROMPT_OK_KEY, tab_id)),
         );
         body = body.child(footer);
 
@@ -159,17 +180,37 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                     .wrap_anywhere(),
             );
         }
+        let fallback;
+        let (user_edit, pass_edit) = match ui.auths.get(&tab_id).filter(|f| f.id == auth_id) {
+            Some(form) => (&form.user, &form.pass),
+            None => {
+                fallback = rune::TextEdit::default();
+                (&fallback, &fallback)
+            }
+        };
         let user_field = prompt_input(
-            &ui.auth_user, t!("rune.browser.prompt.auth.username"), false,
-            |app: &mut App| &mut app.kernel.slots.get_mut(&BROWSER_PROMPTS).auth_user,
-            |_: &mut App, tx: &mut Tx| tx.focus(AUTH_PASS_KEY, true),
-            (p, k), AUTH_USER_KEY,
+            user_edit, t!("rune.browser.prompt.auth.username"), false,
+            move |app: &mut App| {
+                if !app.kernel.slots.untracked(&BROWSER_PROMPTS).auths.get(&tab_id).is_some_and(|f| f.id == auth_id) {
+                    return None;
+                }
+                app.kernel.slots.get_mut(&BROWSER_PROMPTS).auths.get_mut(&tab_id).map(|f| &mut f.user)
+            },
+            move |_: &mut App, tx: &mut Tx| {
+                tx.focus(pane_modal_key(AUTH_PASS_KEY, tab_id), true);
+            },
+            (p, k), (tab_id, AUTH_USER_KEY),
         );
         let pass_field = prompt_input(
-            &ui.auth_pass, t!("rune.browser.prompt.auth.password"), true,
-            |app: &mut App| &mut app.kernel.slots.get_mut(&BROWSER_PROMPTS).auth_pass,
+            pass_edit, t!("rune.browser.prompt.auth.password"), true,
+            move |app: &mut App| {
+                if !app.kernel.slots.untracked(&BROWSER_PROMPTS).auths.get(&tab_id).is_some_and(|f| f.id == auth_id) {
+                    return None;
+                }
+                app.kernel.slots.get_mut(&BROWSER_PROMPTS).auths.get_mut(&tab_id).map(|f| &mut f.pass)
+            },
             move |app: &mut App, _: &mut Tx| answer_auth_if_armed(app, tab_id, auth_id, true),
-            (p, k), AUTH_PASS_KEY,
+            (p, k), (tab_id, AUTH_PASS_KEY),
         );
         let start = row().gap(8.0).center_y().grow(1.0).shrink().min_w(0.0).children(waiting_badge(p, waiting));
         let footer = row()
@@ -179,13 +220,13 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                 crate::widgets::button(t!("rune.browser.prompt.cancel"), ButtonVariant::Ghost)
                     .on_press(move |app: &mut App| answer_auth_if_armed(app, tab_id, auth_id, false))
                     .build(k)
-                    .key(AUTH_CANCEL_KEY),
+                    .key(pane_modal_key(AUTH_CANCEL_KEY, tab_id)),
             )
             .child(
                 crate::widgets::button(t!("rune.browser.prompt.auth.signIn"), ButtonVariant::Contrast)
                     .on_press(move |app: &mut App| answer_auth_if_armed(app, tab_id, auth_id, true))
                     .build(k)
-                    .key(AUTH_SUBMIT_KEY),
+                    .key(pane_modal_key(AUTH_SUBMIT_KEY, tab_id)),
             );
         body = body.child(user_field).child(pass_field).child(footer);
 
@@ -199,36 +240,84 @@ fn waiting_badge(p: &Pal, waiting: usize) -> Option<El> {
     (waiting > 0).then(|| text(t!("rune.browser.prompt.waiting", count = waiting)).font(UI_SMALL).color(p.muted))
 }
 
+fn activate_prompt_tab(app: &mut App, tab_id: u64, tx: &mut Tx) -> bool {
+    if active_open_browser_tab_id(app) == Some(tab_id) {
+        return false;
+    }
+    let key = crate::panels::panel_key(crate::surfaces::browser::PLUGIN, &tab_id.to_string());
+    app.select_side_tab(&key, tx);
+    app.focus_browser_page(tab_id);
+    active_open_browser_tab_id(app) == Some(tab_id)
+}
+
 fn prompt_input(
     edit: &rune::TextEdit,
     label: &str,
     secure: bool,
-    on_edit: impl Fn(&mut App) -> &mut rune::TextEdit + 'static,
+    on_edit: impl for<'a> Fn(&'a mut App) -> Option<&'a mut rune::TextEdit> + 'static,
     on_submit: impl Fn(&mut App, &mut Tx) + 'static,
     (p, k): (&Pal, &rune_kit::Kit),
-    key: &'static str,
+    (tab_id, key): (u64, &'static str),
 ) -> El {
     let input = TextInput::new(edit).large().width(None).placeholder(label.to_owned()).label(label.to_owned()).selection_style(p.field_selection);
     let input = if secure { input.secure() } else { input };
-    input.on_edit(on_edit).on_submit(on_submit).build(k).key(key)
+    input
+        .on_edit_opt(on_edit)
+        .on_focus_change(move |app: &mut App, focused: bool, tx: &mut Tx| {
+            if focused && activate_prompt_tab(app, tab_id, tx) {
+                super::sync_ui(app, tx);
+                tx.focus(pane_modal_key(key, tab_id), tx.focus_visible());
+            }
+        })
+        .on_submit(on_submit)
+        .build(k)
+        .key(pane_modal_key(key, tab_id))
 }
 
 fn answer_dialog_if_armed(app: &mut App, tab_id: u64, dialog_id: u64, accept: bool, read_input: bool) {
-    if app.workspace_panes.browser.host.tab(tab_id).is_some_and(|t| t.prompts.dialog.armed()) {
-        let st = app.kernel.slots.get(&BROWSER_PROMPTS);
-        let val = if read_input { st.prompt_input.text.clone() } else { String::new() };
-        let stop = st.stop_dialogs;
+    let armed = app.workspace_panes.browser.host.tab(tab_id).is_some_and(|t| {
+        t.prompts.dialog.armed() && t.prompts.dialog.open().is_some_and(|d| d.id == dialog_id)
+    });
+    if armed {
+        let (val, stop) = match app
+            .kernel
+            .slots
+            .get(&BROWSER_PROMPTS)
+            .dialogs
+            .get(&tab_id)
+            .filter(|f| f.id == dialog_id)
+        {
+            Some(form) => (
+                if read_input { form.input.text.clone() } else { String::new() },
+                form.stop,
+            ),
+            None => (String::new(), false),
+        };
         app.workspace_panes.browser.host.answer_dialog(tab_id, dialog_id, accept, val, stop);
     }
 }
 
 fn answer_auth_if_armed(app: &mut App, tab_id: u64, auth_id: u64, submit: bool) {
-    if app.workspace_panes.browser.host.tab(tab_id).is_some_and(|t| t.prompts.auth.armed()) {
-        let creds = submit.then(|| {
-            let st = app.kernel.slots.get(&BROWSER_PROMPTS);
-            (st.auth_user.text.clone(), st.auth_pass.text.clone())
-        });
-        clear_auth_fields(app);
+    let armed = app.workspace_panes.browser.host.tab(tab_id).is_some_and(|t| {
+        t.prompts.auth.armed() && t.prompts.auth.active().is_some_and(|a| a.challenge.id == auth_id)
+    });
+    if armed {
+        let creds = if submit {
+            let Some(form) = app
+                .kernel
+                .slots
+                .get(&BROWSER_PROMPTS)
+                .auths
+                .get(&tab_id)
+                .filter(|f| f.id == auth_id)
+            else {
+                return;
+            };
+            Some((form.user.text.clone(), form.pass.text.clone()))
+        } else {
+            None
+        };
+        clear_auth_for_tab(app, tab_id);
         app.workspace_panes.browser.host.answer_auth(tab_id, auth_id, creds);
     }
 }
@@ -249,7 +338,7 @@ fn modal_frame(
     body: El,
 ) -> El {
     let card = col()
-        .key(key)
+        .key(pane_modal_key(key, tab_id))
         .role("alertdialog")
         .focusable(true)
         // The card holds focus for its keys but draws no ring (`prompts.tsx:198` `outline: none`).
@@ -266,15 +355,18 @@ fn modal_frame(
         })
         .child(body);
     col()
-        .key("browser-prompt-backdrop")
+        .key(pane_modal_key("browser-prompt-backdrop", tab_id))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .padding(16.0)
         .fill(p.scrim)
         // Swallow clicks on the dimmed page and keep keyboard focus inside the dialog (`prompts.tsx:174`).
-        .on_press(move |_app: &mut App, tx: &mut Tx| {
-            if !super::is_modal_key(tx.focused()) {
-                tx.focus(refocus_key, false);
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            if activate_prompt_tab(app, tab_id, tx) {
+                super::sync_ui(app, tx);
+                tx.focus(pane_modal_key(refocus_key, tab_id), false);
+            } else if !super::is_modal_key(tx.focused()) {
+                tx.focus(pane_modal_key(refocus_key, tab_id), false);
             }
         })
         .child(card)

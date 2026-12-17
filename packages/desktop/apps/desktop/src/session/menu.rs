@@ -34,14 +34,13 @@ pub(crate) static MENUS: Slot<Menus> = Slot::new();
 impl SessionMenuHost for App {
     crate::kernel::impl_app_slot_methods!(MENUS => get: menus, mut: menus_mut -> Menus);
     crate::kernel::delegate_app_host_methods!(
-        sessions, sessions_mut_opt, transcript, project_navigation,
+        sessions, sessions_mut_opt, transcript,
         stage_active, active_server, live_server_ref, write_server,
         format_wire_error_said, toast_fail, toast_say, toast_succeed,
         storage_read_write_json,
     );
     crate::kernel::forward_app_methods! {
         fn save_tabs(&mut self);
-        fn record_inbox_shown(&mut self);
     }
 
     fn session(&self, id: &str) -> Option<&SessionInfo> {
@@ -54,6 +53,14 @@ impl SessionMenuHost for App {
         App::root_of(self, id)
     }
 
+    fn browser_audio(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        self.session_browser_audio(server, id)
+    }
+
+    fn set_browser_muted(&mut self, server: &ServerKey, id: &str, muted: bool) {
+        self.set_session_browser_muted(server, id, muted);
+    }
+
     fn session_marks(&self, root_id: &str) -> SessionMarks {
         let m = self.marks(root_id);
         SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
@@ -63,26 +70,17 @@ impl SessionMenuHost for App {
         self.tab_summaries()
     }
 
-    /// Consolidated's strip leaves out the tabs its pinned area holds (`tab-strip.tsx:715-719`),
-    /// and under Settings › Group tabs shows each group's tabs in the groups' order, a collapsed
-    /// group's hidden tabs not among them (`auto-tab-groups.ts:72`). A narrow window's drawer
-    /// shows every tab (`titlebar.tsx:840-855`).
+    /// Tabs' strip leaves out the tabs its pinned area holds (`tab-strip.tsx:715-719`). A narrow
+    /// window's drawer shows every tab (`titlebar.tsx:840-855`).
     fn strip_tabs(&self) -> Vec<TabSummary> {
         if self.narrow() {
             return self.tab_summaries();
         }
-        match crate::tabs::auto_groups::groups(self) {
-            Some(groups) => groups.iter().flat_map(|g| g.tabs.iter()).map(|&i| self.tabs[i].summary()).collect(),
-            None => self.tabs.iter().filter(|t| !crate::tabs::pins::holds(self, t)).map(crate::tabs::Tab::summary).collect(),
-        }
+        self.tabs.iter().filter(|t| !crate::tabs::pins::holds(self, t)).map(crate::tabs::Tab::summary).collect()
     }
 
     fn layout_has_sidebar(&self) -> bool {
         self.tab_layout().has_sidebar()
-    }
-
-    fn navigation_prototype(&self) -> bool {
-        self.settings.navigation_prototype()
     }
 
     fn side_focused(&self) -> bool {
@@ -188,10 +186,6 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| s.open_in_background(id));
     }
 
-    fn pin_menu_extra(&self, server: &ServerKey, id: &str) -> Vec<crate::session_menu::Line> {
-        crate::tabs::pins::menu_lines(self, server, id)
-    }
-
     fn run_pin_menu_extra(&mut self, server: &ServerKey, id: &str, menu_id: &str, tx: &mut Tx) -> bool {
         crate::tabs::pins::run_menu(self, server, id, menu_id, tx)
     }
@@ -199,19 +193,14 @@ impl SessionMenuHost for App {
     fn tab_menu_extra(&self, uid: &str) -> Vec<crate::session_menu::Line> {
         // Experimental › Snooze tabs adds its submenu after the others.
         let snooze = crate::tabs::snooze::menu_lines(self, uid);
-        if self.settings.new_navigation_enabled() {
-            let mut out = crate::shell::navigation::groups::tab_menu_lines(self, uid);
-            if let Some(t) = self.tab(uid)
-                && !t.is_draft()
-            {
-                let mut lead = crate::tabs::pins::menu_lines(self, &t.server, &t.id);
-                lead.extend(out);
-                out = lead;
-            }
-            out.extend(snooze);
-            return out;
+        let mut out = crate::shell::navigation::groups::tab_menu_lines(self, uid);
+        if let Some(t) = self.tab(uid)
+            && !t.is_draft()
+        {
+            let mut lead = crate::tabs::pins::menu_lines(self, &t.server, &t.id);
+            lead.extend(out);
+            out = lead;
         }
-        let mut out = crate::tabs::groups::tab_menu(self, uid);
         out.extend(snooze);
         out
     }
@@ -220,16 +209,13 @@ impl SessionMenuHost for App {
         if crate::tabs::snooze::run_menu(self, uid, menu_id, tx) {
             return true;
         }
-        if self.settings.new_navigation_enabled() {
-            if let Some(t) = self.tab(uid)
-                && !t.is_draft()
-                && crate::tabs::pins::run_menu(self, &t.server.clone(), &t.id.clone(), menu_id, tx)
-            {
-                return true;
-            }
-            return crate::shell::navigation::groups::run_tab_menu(self, uid, menu_id, tx);
+        if let Some(t) = self.tab(uid)
+            && !t.is_draft()
+            && crate::tabs::pins::run_menu(self, &t.server.clone(), &t.id.clone(), menu_id, tx)
+        {
+            return true;
         }
-        crate::tabs::groups::run_tab_menu(self, uid, menu_id, tx)
+        crate::shell::navigation::groups::run_tab_menu(self, uid, menu_id, tx)
     }
 
     fn close_tab(&mut self, uid: &str, tx: &mut Tx) {
@@ -242,21 +228,6 @@ impl SessionMenuHost for App {
 
     fn show_tab(&mut self, uid: &str, tx: &mut Tx) {
         App::select_tab(self, uid, tx);
-    }
-
-    fn is_session_pinned(&self, server: &ServerKey, id: &str) -> bool {
-        let key = crate::view::sidebar::state::key(server.as_str(), id);
-        self.project_state.recent.pins.contains(&key)
-    }
-
-    fn toggle_session_pin(&mut self, server: &ServerKey, id: &str) {
-        let key = crate::view::sidebar::state::key(server.as_str(), id);
-        let recent = &mut self.project_state.recent;
-        if recent.pins.contains(&key) {
-            recent.unpin(&key);
-        } else {
-            recent.pin(key);
-        }
     }
 
     fn archive_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
@@ -328,12 +299,10 @@ impl App {
     }
 
     pub fn ask_delete(&mut self, id: &str) {
-        self.record_inbox_shown();
         ask_delete(self, id);
     }
 
     pub fn ask_delete_on(&mut self, server: &ServerKey, id: &str) {
-        self.record_inbox_shown();
         ask_delete_on(self, server, id);
     }
 

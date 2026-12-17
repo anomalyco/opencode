@@ -15,6 +15,22 @@ use crate::{PanelViewCtx, SessionPane};
 
 use super::strip::{is_pane_focused, tab_bar};
 
+/// Hashes an `Option<&rune::IconSource>` by exact glyph identity (static `Icon` address,
+/// name, viewBox, and SVG body slice, or dynamic `OwnedIcon::id`) so distinct static icons
+/// sharing a name (such as `console` vs `file:script.sh`) never collide in memo stamps.
+#[inline]
+pub(super) fn hash_icon_source(ic: Option<&rune::IconSource>, h: &mut impl Hasher) {
+    match ic {
+        None => 0u8.hash(h),
+        Some(rune::IconSource::Static(s)) => {
+            (1u8, std::ptr::from_ref(*s).addr(), s.name, s.view.to_bits(), s.body.as_ptr().addr(), s.body.len()).hash(h);
+        }
+        Some(rune::IconSource::Dynamic(d)) => {
+            (2u8, d.id()).hash(h);
+        }
+    }
+}
+
 pub(super) fn pane_slug(pane: SessionPane) -> &'static str {
     match pane {
         SessionPane::Side => "side",
@@ -61,7 +77,7 @@ pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegio
     if held.is_some() || pane_active.as_deref().and_then(|k| reg.entry(k)).is_some() {
         return false;
     }
-    if !stored.all.is_empty() && routed_unlisted(host) {
+    if routed_unlisted(host) && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
         return false;
     }
     launchers_fill(reg, pane)
@@ -123,9 +139,10 @@ pub(super) fn hash_side_region_stamp(
             .hash(&mut h);
         for e in entries.iter().copied().chain(held) {
             let active = shown_new.is_none() && active_key == Some(e.key.as_str());
+            hash_icon_source(e.tab.icon.as_ref(), &mut h);
             (
                 (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title),
-                (e.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))), &e.tab.file, &e.tab.badge),
+                (&e.tab.file, &e.tab.badge),
                 (e.tab.group, e.tab.pinned, e.tab.first, e.tab.fallback, e.tab.closable as u8),
                 (e.tab.missing, e.tab.hidden, e.tab.transient, e.tab.draggable),
                 e.provider.lead_stamp(host, p, &e.tab, active && focused),
@@ -223,7 +240,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
     } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
         render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active, pane_visible)
-    } else if !stored.all.is_empty() && unlisted {
+    } else if unlisted && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
         col().key("side-pending").w_full().grow(1.0).min_h(0.0)
@@ -287,16 +304,9 @@ fn compute_bar_hash(
         .hash(&mut h);
     for e in entries {
         let active = shown_new.is_none() && pane_active == Some(e.key.as_str());
+        hash_icon_source(e.tab.icon.as_ref(), &mut h);
         (
-            (
-                &e.key,
-                e.plugin,
-                &e.tab.id,
-                &e.tab.title,
-                e.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))),
-                &e.tab.file,
-                &e.tab.badge,
-            ),
+            (&e.key, e.plugin, &e.tab.id, &e.tab.title, &e.tab.file, &e.tab.badge),
             (
                 e.tab.pinned,
                 e.tab.first,

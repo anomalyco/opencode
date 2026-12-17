@@ -17,11 +17,11 @@ use crate::shell::app_state::{
 };
 use crate::tabs::Tab;
 use crate::{
-    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, files,
-    find, history, inbox_model, jobs, keymap, knobs, launch, layout_state, model_prefs,
-    plugin_host, popup, projects, prompt_history, recent_page, restore, send_failed, servers,
-    session_catalog, session_pages, session_status, settings, shortcuts, start_location, status_toast, stop,
-    switcher, tabs, telemetry, turn_diffs, view, wall_ms, windows,
+    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, find,
+    history, inbox_model, jobs, keymap, knobs, launch, layout_state, model_prefs, plugin_host,
+    popup, projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
+    session_status, settings, shortcuts, start_location, status_toast, stop, switcher, tabs,
+    telemetry, turn_diffs, view, wall_ms, windows,
 };
 
 // A static, not a const: a const's bytes are copied into every codegen unit that names it.
@@ -73,6 +73,8 @@ pub(crate) static FRAMED: Slot<bool> = Slot::new();
 pub(crate) static FIXTURE_SENDS: Slot<u32> = Slot::new();
 /// The subagent call whose row is under the pointer, scoped by session (`subagent_card`).
 pub(crate) static AGENT_HOVER: Slot<Option<(String, String)>> = Slot::new();
+/// Hover preview card state for inline session chips (`session_chips::preview`).
+pub(crate) static CHIP_PREVIEW: Slot<session_view::session_chips::preview::ChipPreview> = Slot::new();
 
 #[derive(Default)]
 pub struct App {
@@ -102,8 +104,6 @@ pub struct App {
     pub layout: rune::Tracked<layout_state::Shell>,
     /// The Inbox layout's request times, branches and height (`inbox_model.rs`).
     pub sidebar_inbox: inbox_model::SidebarInbox,
-    /// Untracked sidebar inbox focus-rescue state machine (`session/inbox/focus.rs`).
-    pub(crate) inbox_focus: crate::session::inbox::focus::FocusRescue,
     /// UI zoom, 1.0 = 100% (see `view::app`).
     pub zoom: rune::Tracked<f32>,
     /// Changed files' diffs (`turn_diffs.rs`).
@@ -261,7 +261,7 @@ impl App {
         }
     }
 
-    /// Back to Home, dropping a session that was still opening.
+    /// Drop the opening session and let the shell resolve the next tab.
     pub(crate) fn go_home(&mut self, tx: &mut Tx) {
         self.clear_header_launch();
         let arrived = self.route != Route::Home;
@@ -271,10 +271,6 @@ impl App {
         self.close_settings();
         *self.opening = None;
         *self.route = Route::Home;
-        // Consolidated navigation has no search dialog, so Home's search field starts focused (#64668).
-        if arrived && self.settings.navigation_prototype() {
-            self.focus_home_search(tx);
-        }
         tx.settle();
     }
 
@@ -301,7 +297,12 @@ impl App {
     fn finish_bootstrap(&mut self, allow_knob_args: bool) {
         appearance::apply_args(self);
         if let Some(layout) = arg("--tab-layout") {
-            self.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
+            // `horizontal` shows Tabs at the top, `vertical` Tabs at the side.
+            self.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
+            self.settings.new_navigation.tab_position = match layout_state::TabLayout::parse(Some(&layout)) {
+                layout_state::TabLayout::Horizontal => crate::settings::new_navigation::TabPosition::Top,
+                layout_state::TabLayout::Vertical => crate::settings::new_navigation::TabPosition::Side,
+            };
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
         self.apply_appearance();
@@ -375,6 +376,7 @@ impl App {
             }
         }
         *self.diag.status = "Fixture".into();
+        *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         #[cfg(not(target_arch = "wasm32"))]
         {
             *self.kernel.slots.get_mut(&crate::open_in::OPEN_IN) = crate::open_in::OpenIn::with(std::sync::Arc::new(crate::open_in::Fixed(vec!["vscode", "cursor", "zed", "terminal", "ghostty", "xcode", "powershell"])));
@@ -469,22 +471,8 @@ impl App {
             *self.zoom = clamp_zoom(z);
         }
         *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
-        tabs::pins::restore(self);
-        tabs::snooze::restore(self);
-        crate::shell::navigation::groups::restore(self);
-        tabs::navigation_switch::restore(self);
-        view::sidebar::recent_view::restore(self);
-        self.load_open_in();
-        // Not `persists()`: the source goes live below, so that reads false here in every launch.
-        if attended() {
-            let wrap = files::markdown::WrapPrefs::load(self);
-            self.kernel.slots.get_mut(&files::FILES).wrap = wrap;
-            *self.workspace_panes.panel_sidebar = plugin_host::native::sidebar::PanelSidebar::load();
-        }
-        *self.kernel.slots.get_mut(&prompt_history::PROMPTS) = prompt_history::PromptHistory::load(attended());
-        self.composer_ext.pickers.prefs = model_prefs::load();
-        self.composer_ext.pickers.presets_store = model_prefs::load_presets();
         crate::pickers::saved::restore(self);
+        let boot_previews_deferred = !is_settings && deferred && !local_disabled;
         if !is_settings {
             telemetry::startup("launch.restore_ui", || self.restore_ui(&doc, &server.base));
             if let Some(id) = explicit_session.as_deref().and_then(crate::switcher::parse_session_id) {
@@ -501,9 +489,6 @@ impl App {
                 }
             }
             launch::saved::page_tab::note(self);
-            tabs::groups::restore(self);
-            tabs::auto_groups::restore(self);
-            tabs::sections::restore(self);
         }
         *self.fixture_run.base_ms = wall_ms();
         *self.now_ms = *self.fixture_run.base_ms;
@@ -517,9 +502,7 @@ impl App {
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
         }
-        if !is_settings {
-            tabs::navigation_switch::sync(self, &mut Tx::default());
-        }
+        model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
             && !srv.is_sidecar()
             && Tracked::untracked(&self.launch).cold_transcripts.contains_key(id)
@@ -618,6 +601,11 @@ impl App {
     pub fn live(&self) -> bool { matches!(*self.source, Source::Live { .. }) }
     /// Saves tabs, zoom, the open session and drafts: live, with a person at it.
     pub fn persists(&self) -> bool { self.live() && attended() }
+
+    /// Hydrates any launch stores and background boot previews deferred past Frame 0.
+    pub(crate) fn hydrate_deferred_launch(&mut self) {
+        model_prefs::hydrate_all(self);
+    }
 
     /// Asks the server for one session's info (live only).
     pub fn fetch_info(&self, id: &str) {
@@ -742,6 +730,12 @@ impl App {
         self.pending.iter().any(is_perm) && { let root = self.root_of(id); self.pending.iter().any(|p| is_perm(p) && self.root_of(p.session()) == root) }
     }
 
+    /// What a session's own timeline counts as running: its own run, or a permission its family
+    /// waits on. Subagents still running under an idle session show in their capsule instead.
+    pub fn timeline_live(&self, id: &str) -> bool {
+        self.session_busy(id) || (!self.stops.pending(id) && self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == self.root_of(id)))
+    }
+
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus
     /// unsettled-turn fallback while `/api/session/active` has not yet synced). Detached
     /// background helpers keep the activity chip busy, not this session's Send button.
@@ -760,21 +754,30 @@ impl App {
     /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
     /// Settings › New sessions start in says (`start_location`): the server's default directory,
     /// or the open session's or draft's project. On Home and in Settings that's Home's project,
-    /// else the last used or the first the server lists, and with neither it does nothing.
+    /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
-        if self.project_navigation() && home {
-            return view::home::browse::start(self, tx);
+        if home && crate::projects::home::is_verifying(self) {
+            return;
         }
-        let here = if home {
-            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
+        let scratch = start_location::scratch_default(self);
+        let here = if home && let Some(dir) = crate::projects::home::selected_directory(self) {
+            Some(start_location::Here::Selected(dir))
+        } else if home && scratch {
+            self.home_selected().map(|p| start_location::Here::Page(p.directory.clone()))
+        } else if home {
+            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| start_location::Here::Page(p.directory.clone()))
         } else {
             match &*self.route {
-                Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()),
-                Route::Draft(_) => Some(self.draft_dir().to_owned()),
+                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(s.directory.clone())),
+                Route::Draft(_) => Some(start_location::Here::Page(self.draft_dir().to_owned())),
                 Route::Home | Route::Automations => None,
             }
         };
+        let here = here.filter(|h| !opencode_kit::path::is_scratch(h.as_str()));
+        if here.is_none() && scratch {
+            return self.start_scratch(start_location::Scratch::New, tx);
+        }
         let dir = start_location::resolve(self, here);
         if home && dir.is_none() { return; }
         self.close_settings();

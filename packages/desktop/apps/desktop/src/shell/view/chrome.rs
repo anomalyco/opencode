@@ -84,7 +84,7 @@ pub(crate) fn mac_titlebar(layout: TabLayout, zoom: f32, bottom: bool) -> Titleb
     match layout {
         TabLayout::Horizontal if bottom => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, 14.0),
         TabLayout::Horizontal => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, (22.0 * zoom - 7.0).round()),
-        TabLayout::Vertical | TabLayout::Inbox => Titlebar::new(TITLEBAR_H).traffic_lights((27.0 * zoom - 7.0).round(), (32.0 * zoom - 7.0).round()),
+        TabLayout::Vertical => Titlebar::new(TITLEBAR_H).traffic_lights((27.0 * zoom - 7.0).round(), (32.0 * zoom - 7.0).round()),
     }
 }
 
@@ -102,13 +102,11 @@ pub(crate) fn settings_mac_titlebar() -> Titlebar {
 /// side tabs, whose first frame has top tabs' row) Rune still draws twice.
 #[cfg(target_os = "macos")]
 pub(crate) fn saved_mac_titlebar() -> Titlebar {
-    let mut settings = crate::appearance::load_cached_settings();
-    if let Some(layout) = crate::arg("--tab-layout") {
-        settings.tab_layout = TabLayout::parse(Some(&layout));
-    }
+    let settings = crate::appearance::load_cached_settings();
+    let layout = crate::arg("--tab-layout").map_or_else(|| settings.effective_tab_layout(), |layout| TabLayout::parse(Some(&layout)));
     let zoom = crate::tabs::load_zoom().or_else(|| crate::arg("--zoom").and_then(|z| z.parse::<f32>().ok())).unwrap_or(1.0);
     let eff = super::active_zoom(zoom.clamp(crate::shortcuts::ZOOM_MIN, crate::shortcuts::ZOOM_MAX));
-    mac_titlebar(settings.effective_tab_layout(), eff, false)
+    mac_titlebar(layout, eff, false)
 }
 
 /// Notes the window's chrome for this frame's view (`view::app`), drawn at the app's `zoom`.

@@ -1,7 +1,7 @@
 //! Expandable nested calls and code-mode execution results.
 
 use opencode_api::generated::{SessionID, SessionMessageAssistantContentItem, SessionMessageInfo};
-use opencode_tui_ui::tool_info::{ExecuteCall, ExecuteStatus, execute_call_summary, execute_calls};
+use opencode_tui_ui::tool_info::{ExecuteCall, ExecuteStatus, execute_calls, fit_execute_call_summary};
 
 use super::dispatch::{BlockTool, ICON_WIDTH, Inline, InlineTool, Props, Status, content_width};
 use super::patch;
@@ -122,6 +122,9 @@ impl Execute {
         });
 
         let calls = execute_calls(props.metadata.get("toolCalls").unwrap_or(&Value::Null));
+        // A call's summary, after the scrollbar, the row's left padding and its icon (`ExecuteCallSummaryRow` measures
+        // the same).
+        let width = cx.rows_width().saturating_sub(usize::from(CALL_PADDING + ICON_WIDTH));
         let mut rows = inner.rows.borrow_mut();
         // `Index` drops rows from the end; the column is rebuilt when it shrinks.
         if calls.len() < rows.len() {
@@ -133,11 +136,11 @@ impl Execute {
         }
         for (index, call) in calls.into_iter().enumerate() {
             match rows.get(index) {
-                Some(row) => row.set(call),
+                Some(row) => row.set(call, width),
                 None => {
                     let expanded = cx.toggles.switch();
                     expanded.key(format!("execute {} {index}", props.part.id));
-                    let row = Call::new(&inner.app, &inner.theme, call, expanded);
+                    let row = Call::new(&inner.app, &inner.theme, call, expanded, width);
                     inner.calls.add(row.root());
                     rows.push(row);
                 }
@@ -215,10 +218,15 @@ struct CallInner {
     call: RefCell<ExecuteCall>,
     expanded: Switch,
     hover: Cell<bool>,
+    /// The summary's width, which a URL argument's summary fits in to keep its host.
+    width: Cell<usize>,
 }
 
+/// The left padding of a call row.
+const CALL_PADDING: u16 = 3;
+
 impl Call {
-    fn new(app: &App, theme: &opencode_tui_ui::theme::Live, call: ExecuteCall, expanded: Switch) -> Self {
+    fn new(app: &App, theme: &opencode_tui_ui::theme::Live, call: ExecuteCall, expanded: Switch, width: usize) -> Self {
         let icon = Text::new(app, "").width(ICON_WIDTH).shrink(0.0);
         let text = Text::new(app, "").grow(1.0).wrap(WrapMode::None).truncate(true);
         let details = View::new(app)
@@ -229,7 +237,7 @@ impl Call {
             .visible(false);
         let root = View::new(app)
             .column()
-            .padding_edge(Edge::Left, 3)
+            .padding_edge(Edge::Left, CALL_PADDING)
             .child(&View::new(app).row().child(&icon).child(&text))
             .child(&details);
         let inner = Rc::new(CallInner {
@@ -242,6 +250,7 @@ impl Call {
             call: RefCell::new(call),
             expanded,
             hover: Cell::new(false),
+            width: Cell::new(width),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             inner.root.mouse_pointer(opencode_tui_ui::click_pointer(inner.expandable()));
@@ -264,11 +273,12 @@ impl Call {
         &self.0.root
     }
 
-    fn set(&self, call: ExecuteCall) {
-        if *self.0.call.borrow() == call {
+    fn set(&self, call: ExecuteCall, width: usize) {
+        if *self.0.call.borrow() == call && self.0.width.get() == width {
             return;
         }
         *self.0.call.borrow_mut() = call;
+        self.0.width.set(width);
         self.0.paint();
     }
 }
@@ -300,7 +310,11 @@ impl CallInner {
         self.icon.fg(color);
         self.icon.set_text(if call.status == ExecuteStatus::Error { "✗" } else { "›" });
         self.text.fg(color);
-        self.text.set_text(if expanded { call.tool.clone() } else { execute_call_summary(&call) });
+        self.text.set_text(if expanded {
+            call.tool.clone()
+        } else {
+            fit_execute_call_summary(&call, self.width.get())
+        });
         self.details.clear();
         self.details.visible(expanded);
         if !expanded {

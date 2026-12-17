@@ -1,5 +1,6 @@
 //! Project selection, server synchronization, and project-add effects for Home.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::Project;
@@ -19,12 +20,6 @@ pub fn selection(host: &dyn ProjectsHost) -> Selection {
 
 /// The server Home shows: the selection's, else the app's own.
 pub fn server(host: &dyn ProjectsHost) -> ServerKey {
-    if host.project_navigation()
-        && let Some((key, _)) = &host.home_state().last_project
-        && host.home_state().servers.iter().any(|v| v.key == *key)
-    {
-        return key.clone();
-    }
     selection(host).server.unwrap_or_else(ServerKey::sidecar)
 }
 
@@ -39,11 +34,51 @@ pub fn selected(host: &dyn ProjectsHost) -> Option<&Project> {
     if sel.server.as_ref() != Some(&host.active_server()) {
         return None;
     }
-    let dir = machine::same_directory_key(sel.directory.as_deref()?);
-    used_projects(host)
-        .into_iter()
+    let raw_dir = sel.directory.as_deref()?;
+    let trimmed = opencode_kit::path::trim(raw_dir.trim());
+    let dir = machine::same_directory_key(raw_dir);
+    let used = used_projects(host);
+    if let Some(p) = used.iter().copied().find(|p| machine::same_directory_key(&p.directory) == dir) {
+        return Some(p);
+    }
+    let unique = unique_projects(host);
+    unique
+        .iter()
+        .copied()
         .find(|p| machine::same_directory_key(&p.directory) == dir)
-        .or_else(|| unique_projects(host).into_iter().find(|p| machine::same_directory_key(&p.directory) == dir))
+        .or_else(|| used.into_iter().find(|p| host.has_worktree_at(p, trimmed)))
+        .or_else(|| unique.into_iter().find(|p| host.has_worktree_at(p, trimmed)))
+}
+
+/// Whether Home's active server has a persisted/provisional directory still awaiting verification
+/// before matching a known project or clearing.
+pub fn is_verifying(host: &dyn ProjectsHost) -> bool {
+    let st = host.home_state();
+    if !st.machine.is_pending_verification() {
+        return false;
+    }
+    let active = host.active_server();
+    if host.is_live() && st.servers.iter().any(|v| v.key == active && (v.failed() || v.sign_in_required())) {
+        return false;
+    }
+    let sel = st.machine.selection();
+    if sel.server.as_ref() != Some(&active) || sel.directory.as_deref().is_none_or(str::is_empty) {
+        return false;
+    }
+    matches!(st.machine, machine::State::Verifying { .. }) || selected(host).is_none()
+}
+
+/// Home's selected checkout directory on the active server, when it resolves to a known project
+/// and is not awaiting verification.
+pub fn selected_directory(host: &dyn ProjectsHost) -> Option<String> {
+    let sel = selection(host);
+    if sel.server.as_ref() != Some(&host.active_server())
+        || matches!(host.home_state().machine, machine::State::Verifying { .. })
+        || selected(host).is_none()
+    {
+        return None;
+    }
+    sel.directory.filter(|d| !d.is_empty())
 }
 
 /// Its id.
@@ -116,52 +151,120 @@ pub(super) fn sync_stamp(host: &dyn ProjectsHost, topo: u64) -> u64 {
         Adding::Idle => None,
         Adding::Waiting { attempt, .. } | Adding::Landed { attempt, .. } => Some(attempt.0),
     };
-    (host.home_sync_stamp(), topo, adding).hash(&mut h);
+    (host.home_sync_stamp(), topo, adding, opencode_kit::project::project_sandboxes_version()).hash(&mut h);
     h.finish()
 }
 
-fn machine_project(p: &Project) -> machine::Project {
-    machine::Project { id: p.id.clone(), worktree: p.directory.clone() }
+fn machine_project(
+    p: &Project,
+    landed: Option<(&str, &str)>,
+    worktree: Option<String>,
+    inventory: machine::Inventory,
+) -> machine::Project {
+    let mut directories = opencode_kit::project::project_sandboxes(&p.id);
+    if let Some((project_id, dir)) = landed
+        && project_id == p.id
+        && !dir.is_empty()
+    {
+        let key = machine::same_directory_key(dir);
+        if machine::same_directory_key(&p.directory) != key
+            && !directories.iter().any(|d| machine::same_directory_key(d) == key)
+        {
+            directories.push(dir.to_owned());
+        }
+    }
+    machine::Project {
+        id: p.id.clone(),
+        worktree: worktree.unwrap_or_else(|| p.directory.clone()),
+        directories,
+        inventory,
+    }
 }
 
 /// The servers Home lists, read from each (`env`), and the machine told.
 pub(super) fn sync(host: &mut dyn ProjectsHost) {
     ensure_hydrated_host(host);
+    let landed = match &host.home_state().adding {
+        Adding::Landed { server, project_id, directory, .. } => {
+            Some((server.clone(), project_id.clone(), directory.clone()))
+        }
+        _ => None,
+    };
+    let has_failed = !host.home_state().worktrees_failed.is_empty();
     let entries = visible_servers(host);
     let mut servers = Vec::with_capacity(entries.len());
-    let mut all_by_server = Vec::with_capacity(entries.len());
+    let mut snap_by_server = Vec::with_capacity(entries.len());
     for e in entries {
         let key = e.key();
+        let health = host.server_health(&key);
+        let server_failed = opencode_servers::health::is_failed(health.as_ref());
+        let landed_for = landed.as_ref().filter(|(s, _, _)| *s == key).map(|(_, id, dir)| (id.as_str(), dir.as_str()));
+        let failed_for: BTreeSet<String> = if has_failed && !server_failed {
+            host.home_state()
+                .worktrees_failed
+                .iter()
+                .filter(|(s, _)| *s == key)
+                .map(|(_, id)| id.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let read = |h: &mut dyn ProjectsHost| {
             let hr: &dyn ProjectsHost = h;
+            let is_live = hr.is_live();
+            let is_loaded = loaded(hr, &key);
+            let inventory = |p: &Project| {
+                if !is_live
+                    || p.id == "global"
+                    || !opencode_kit::project::project_git(&p.id)
+                    || hr.has_listed_worktrees(&p.id)
+                {
+                    machine::Inventory::Loaded
+                } else if is_loaded && failed_for.contains(&p.id) {
+                    machine::Inventory::Failed
+                } else {
+                    machine::Inventory::Pending
+                }
+            };
             let used = used_projects(hr).into_iter().cloned().collect::<Vec<_>>();
-            let all = unique_projects(hr).into_iter().map(machine_project).collect::<Vec<_>>();
-            (used, all, loaded(hr, &key))
+            let used_snap = used.iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
+            let all_snap = unique_projects(hr).into_iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
+            (used, used_snap, all_snap, is_loaded)
         };
-        let (projects, all_projects, is_loaded) = on_server(host, &key, read).unwrap_or_default();
+        let (projects, used_projects, all_projects, is_loaded) = on_server(host, &key, read).unwrap_or_default();
         servers.push(ServerView {
             label: host.server_label(&e.conn),
-            health: host.server_health(&key),
+            health,
             key,
             conn: e.conn,
             projects,
             loaded: is_loaded,
         });
-        all_by_server.push(all_projects);
+        snap_by_server.push((used_projects, all_projects));
     }
     let (stored, version) = STORE.with_borrow(|st| (st.selection.clone(), st.version));
+    if has_failed {
+        host.home_state_mut().worktrees_failed.retain(|(srv, pid)| {
+            servers.iter().zip(&snap_by_server).any(|(v, (used, all))| {
+                v.key == *srv
+                    && v.loaded
+                    && !v.failed()
+                    && used.iter().chain(all.iter()).any(|p| p.id == *pid && p.inventory == machine::Inventory::Failed)
+            })
+        });
+    }
     let env = machine::Env {
         hydrated: !host.is_live() || host.server_sources_hydrated(),
         stored,
         servers: servers
             .iter()
-            .zip(all_by_server)
-            .map(|(v, all_projects)| machine::ServerSnapshot {
+            .zip(snap_by_server)
+            .map(|(v, (used_projects, all_projects))| machine::ServerSnapshot {
                 key: v.key.clone(),
                 failed: v.failed(),
                 connected: v.loaded && !v.failed(),
                 projects_ready: v.loaded,
-                used_projects: v.projects.iter().map(machine_project).collect(),
+                used_projects,
                 all_projects,
             })
             .collect(),
@@ -173,6 +276,15 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
     }
     let fx = step(host, machine::Event::EnvSynced(env));
     run(host, fx, &mut Tx::default());
+    if let Some((attempt, ok)) = host.home_state_mut().worktrees_settled.take() {
+        let event = if ok {
+            machine::Event::WorktreesListed { attempt }
+        } else {
+            machine::Event::WorktreesFailed { attempt }
+        };
+        let fx = step(host, event);
+        run(host, fx, &mut Tx::default());
+    }
     added(host);
     let topo = topology_stamp(host);
     host.home_state_mut().sync_stamp = Some((sync_stamp(host, topo), topo));
@@ -184,7 +296,8 @@ fn loaded(host: &dyn ProjectsHost, key: &ServerKey) -> bool {
 }
 
 fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
-    for effect in fx {
+    let mut queue: VecDeque<machine::Effect> = fx.into_iter().collect();
+    while let Some(effect) = queue.pop_front() {
         match effect {
             machine::Effect::SelectionPersist(sel) => {
                 write_store(StoreTarget::Host(host), |st| st.selection = sel);
@@ -203,18 +316,57 @@ fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
                 .unwrap_or(false);
                 if !started {
                     host.home_state_mut().adding = Adding::Idle;
-                    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
-                    run(host, fx, tx);
+                    queue.extend(step(host, machine::Event::ProjectAdded { attempt, project: None }));
                 }
             }
             machine::Effect::WorktreesList { attempt, server, project_id } => {
-                let _ = on_server(host, &server, |h| h.list_worktrees(&project_id));
-                let fx = machine::step(&mut host.home_state_mut().machine, machine::Event::WorktreesListed { attempt });
-                run(host, fx, tx);
+                let started = on_server(host, &server, |h| h.list_worktrees(&project_id)).unwrap_or(false);
+                if !started {
+                    if host.is_live() {
+                        host.home_state_mut().worktrees_failed.insert((server, project_id));
+                    }
+                    queue.extend(step(host, machine::Event::WorktreesFailed { attempt }));
+                }
             }
             machine::Effect::WorktreesRefresh { .. } => {}
         }
     }
+}
+
+/// Records an async worktree-inventory outcome for `project_id` on the currently checked-out
+/// server, returning `true` when Home should run a follow-up [`super::poll`] sync to advance
+/// pending verification or settle the in-flight listing attempt.
+pub fn note_worktrees_listed(host: &mut dyn ProjectsHost, project_id: &str, ok: bool) -> bool {
+    let server = host.active_server();
+    if !ok && host.has_listed_worktrees(project_id) {
+        return false;
+    }
+    let st = host.home_state();
+    let attempt = st.machine.listing_attempt(&server, project_id);
+    let pending = st.machine.is_pending_verification();
+    if attempt.is_none() && !pending && (!ok || st.worktrees_failed.is_empty()) {
+        return false;
+    }
+    let key = (server, project_id.to_owned());
+    let failed_changed = if ok {
+        st.worktrees_failed.contains(&key)
+    } else {
+        !st.worktrees_failed.contains(&key)
+    };
+    if !failed_changed && attempt.is_none() && !(ok && pending) {
+        return false;
+    }
+    let st = host.home_state_mut();
+    if ok {
+        st.worktrees_failed.remove(&key);
+    } else {
+        st.worktrees_failed.insert(key);
+    }
+    if let Some(attempt) = attempt {
+        st.worktrees_settled = Some((attempt, ok));
+    }
+    st.sync_stamp = None;
+    true
 }
 
 /// Marks an in-flight [`add`] ready to settle on the next [`super::poll`] tick even while off-Home,
@@ -236,31 +388,35 @@ pub(crate) fn note_project_opened(
         return;
     }
     let used = used_projects(hr);
-    let target = [resolved_root, opened_dir, directory.as_str()]
+    let target = [opened_dir, directory.as_str(), resolved_root]
         .into_iter()
-        .filter(|d| !d.is_empty())
-        .find_map(|d| {
-            let key = machine::same_directory_key(d);
+        .filter_map(|d| {
+            let trimmed = opencode_kit::path::trim(d.trim());
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .find_map(|trimmed| {
+            let key = machine::same_directory_key(trimmed);
+            if let Some(p) = used.iter().copied().find(|p| machine::same_directory_key(&p.directory) == key) {
+                return Some((p.id.clone(), p.directory.clone()));
+            }
+            if let Some(p) = used.iter().copied().find(|p| hr.has_worktree_at(p, trimmed)) {
+                return Some((p.id.clone(), trimmed.to_owned()));
+            }
             used.iter()
                 .copied()
-                .find(|p| machine::same_directory_key(&p.directory) == key)
-                .or_else(|| {
-                    used.iter()
-                        .copied()
-                        .filter(|p| p.id != "global" && opencode_kit::path::contains(&p.directory, d))
-                        .max_by_key(|p| p.directory.len())
-                })
-                .map(|p| p.directory.clone())
+                .filter(|p| p.id != "global" && opencode_kit::path::contains(&p.directory, trimmed))
+                .max_by_key(|p| p.directory.len())
+                .map(|p| (p.id.clone(), p.directory.clone()))
         });
     let (attempt, server) = (*attempt, server.clone());
-    let Some(target_dir) = target else {
+    let Some((project_id, target_dir)) = target else {
         host.home_state_mut().adding = Adding::Idle;
         let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
         run(host, fx, tx);
         tx.instant();
         return;
     };
-    host.home_state_mut().adding = Adding::Landed { attempt, server, directory: target_dir };
+    host.home_state_mut().adding = Adding::Landed { attempt, server, project_id, directory: target_dir };
     tx.wake_after(std::time::Duration::ZERO);
 }
 
@@ -294,17 +450,26 @@ fn added(host: &mut dyn ProjectsHost) {
                 run(host, fx, &mut Tx::default());
             }
         }
-        Adding::Landed { attempt, server, directory } => {
-            let server_view = host.home_state().servers.iter().find(|v| v.key == server);
+        Adding::Landed { attempt, server, project_id, directory } => {
             let target_trimmed = opencode_kit::path::trim(&directory);
-            let project = server_view
-                .filter(|v| !v.failed())
+            let project = host
+                .home_state()
+                .servers
+                .iter()
+                .find(|v| v.key == server && !v.failed())
                 .and_then(|v| {
                     v.projects
                         .iter()
                         .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), target_trimmed))
+                        .or_else(|| v.projects.iter().find(|p| p.id == project_id && p.id != "global"))
                 })
-                .map(machine_project);
+                .cloned();
+            let landed = (project_id.as_str(), directory.as_str());
+            let project = project.map(|p| {
+                opencode_kit::project::with_project_scope(server.as_str(), || {
+                    machine_project(&p, Some(landed), Some(directory.clone()), machine::Inventory::Loaded)
+                })
+            });
             host.home_state_mut().adding = Adding::Idle;
             let fx = step(host, machine::Event::ProjectAdded { attempt, project });
             run(host, fx, &mut Tx::default());

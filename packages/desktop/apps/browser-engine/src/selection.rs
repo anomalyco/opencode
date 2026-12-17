@@ -239,7 +239,7 @@ pub(crate) fn start_copy_selection(tab_id: u64, t: &ManagedTab, cut: bool, out_t
     };
     if !cut && !redacted && !cached_text.is_empty() {
         if out_tx
-            .send(EngineMsg::CopiedText { tab_id, text: cached_text, cut_token: None })
+            .send(EngineMsg::CopiedText { tab_id, text: cached_text, cut_token: None, write_token: None })
             .is_err()
         {
             emit_copy_diagnostic(tab_id, &t.snap, "host-send-failed", cut, out_tx);
@@ -413,6 +413,7 @@ pub(crate) fn handle_browser_reply(
                 tab_id: bridge.tab_id,
                 text: dom_text,
                 cut_token: Some(token),
+                write_token: None,
             })
             .is_err()
         {
@@ -432,7 +433,7 @@ pub(crate) fn handle_browser_reply(
         }
         if bridge
             .out_tx
-            .send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: dom_text, cut_token: None })
+            .send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: dom_text, cut_token: None, write_token: None })
             .is_err()
         {
             emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "host-send-failed", false, &bridge.out_tx);
@@ -444,6 +445,7 @@ pub(crate) fn handle_browser_reply(
                 tab_id: bridge.tab_id,
                 text: cached_text,
                 cut_token: None,
+                write_token: None,
             })
             .is_err()
         {

@@ -6,26 +6,30 @@
 //! - **Every route:** a server source whose servers were listed at the last run starts its `app_half`
 //!   before the first frame so live server states publish immediately, while its `window_half` stays
 //!   dormant (when a cached dormant record exists) unless Settings or a non-`Ready` tab cover on
-//!   frame 0 needs it; plus the debug plugin while its bar (a `window.bottom` slot) is shown.
+//!   frame 0 needs it; plus the debug plugin while its bar (a `window.bottom` slot) is shown, and
+//!   any `Slot` built-in whose cached dormant `Record` targets a slot drawn on this launch's route
+//!   (failing open when no cached record exists yet so first-boot discovery is preserved).
 //! - **Not before the frame on any route:** the updater's titlebar pill shows only once the
 //!   updater's worker, started after the first frame, has an update ready, so it's hidden in the
 //!   first frame and the second either way.
-//! - **A session:** the slots in its header (the debug bar's only while it's shown, above); with a
-//!   cached transcript on screen, the code block plugins whose languages its saved turns hold a
-//!   block of (a link handler draws nothing: opening a link starts it); and every plugin with a
-//!   tab in the session's open side or bottom pane (the tab strip shows each one's title), plus
-//!   the file viewers when the Files plugin has one.
-//! - **A session whose side panel is open on New tab:** the plugins with an entry there that
-//!   answers a function (a row's `when`, a panel's `enabled`). An entry that is all in its
-//!   plugin's record draws from it, and a plugin with no entry there doesn't start for the view.
-//!   A plugin with no record of this build starts.
+//! - **A session (not covered by Settings):** with a cached transcript on screen, the code block
+//!   plugins whose languages its saved turns hold a block of (a link handler draws nothing: opening
+//!   a link starts it); every plugin with a tab in the session's open desktop side/split or bottom
+//!   pane (or the active narrow view on narrow windows), plus matching file viewers when the Files
+//!   plugin has a `file://` tab there.
+//! - **A session whose desktop side panel is open on New tab:** the plugins with an entry there
+//!   that answers a function (a row's `when`, a panel's `enabled`, or a `session.panel.new*`
+//!   slot). An entry that is all in its plugin's record draws from it, and a plugin with no entry
+//!   there doesn't start for the view. A plugin with no record of this build starts.
 //! - **Not before the frame:** a composer pill. The one built-in with one (Goal) shows it once the
 //!   server has answered for the session's goal, which is after the first frame however early it
 //!   starts; the composer asks for it as it draws (`surfaces::pill_views`), so it starts at the
 //!   next turn.
-//! - **Home and a draft:** nothing else.
+//! - **Home and a draft:** only matching route/chrome slots (`home.main`,
+//!   `new-session.composer.after`, `window.*`, `sidebar.*`) and the every-route items above.
 
 use opencode_kit::model::{Message, Part, preview};
+use opencode_plugin_runtime::dormant::{Entry, Record};
 use opencode_storage::Lookup;
 
 use crate::App;
@@ -34,9 +38,111 @@ use crate::route::Route;
 
 use super::sources;
 
-/// Stored `(plugin, instance)` tabs in `session`'s currently visible side/split or bottom panes.
+/// Target slot name recorded on a dormant `slots` contribution entry.
+fn slot_at(e: &Entry) -> Option<&str> {
+    e.spec.get("at").and_then(serde_json::Value::as_str)
+}
+
+/// Whether any desktop side/split/bottom pane is open for `session` (untracked).
+fn any_pane_open(app: &App, session: &str) -> bool {
+    if app.narrow() {
+        return false;
+    }
+    let side_state = app.kernel.slots.untracked(&crate::panels::SIDE);
+    let side = side_state.sessions.get(app.panel_root(session));
+    let side_open = if rune::Tracked::untracked(&app.settings).shared_side_panel {
+        side_state.shared_open.unwrap_or(false)
+    } else {
+        side.is_some_and(|st| st.visibility.open())
+    };
+    side_open || side.is_some_and(|st| st.bottom_open)
+}
+
+/// Whether a recorded slot entry with target `at` renders on `Route::Session { id: session }`
+/// (excluding `session.panel.new*`, which are gated separately by `empty_side` / `shows_launchers`).
+fn session_slot_at_shown(app: &App, session: &str, at: Option<&str>) -> bool {
+    match at {
+        Some("home.main" | "new-session.composer.after" | "session.panel.new" | "session.panel.new.list") => {
+            false
+        }
+        Some("session.panel.end") => any_pane_open(app, session),
+        // `session.header`, `session.location.menu`, `session.message.footer`,
+        // `session.message.menu`, or any unknown future slot target.
+        _ => true,
+    }
+}
+
+/// Whether a single recorded slot entry `e` renders on `app`'s current window, Settings, and route
+/// state (`session.panel.new*` are gated separately by `empty_side` / `shows_launchers`).
+fn slot_entry_shown(app: &App, e: &Entry) -> bool {
+    let at = slot_at(e);
+    match at {
+        Some("window.bottom" | "window.right" | "window.overlay") => return true,
+        Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => {
+            return !app.window.is_settings();
+        }
+        _ => {}
+    }
+    if app.settings_open() {
+        return false;
+    }
+    match rune::Tracked::untracked(&app.route) {
+        Route::Home | Route::Automations => at == Some("home.main"),
+        Route::Draft(_) => at == Some("new-session.composer.after"),
+        Route::Session { id: session, .. } => session_slot_at_shown(app, session, at),
+    }
+}
+
+/// Whether plugin `id`'s cached dormant `record` contributes any slot rendered right now
+/// (excluding `debug`, whose `window.bottom` bar is gated explicitly by [`debug_bar_shown`]).
+pub(super) fn record_slot_shown(app: &App, id: &str, record: &Record) -> bool {
+    if id == "debug" {
+        return false;
+    }
+    record.window.get("slots").is_some_and(|es| es.iter().any(|e| slot_entry_shown(app, e)))
+}
+
+/// Whether plugin `id`'s cached dormant `record` contributes any slot rendered when routing to or
+/// pre-warming `session` (ignoring `app.route`, which may still be `Home` or another session).
+pub(super) fn record_slot_shown_for_session(app: &App, id: &str, session: &str, record: &Record) -> bool {
+    if id == "debug" {
+        return false;
+    }
+    record.window.get("slots").is_some_and(|es| {
+        es.iter().any(|e| match slot_at(e) {
+            Some("window.bottom" | "window.right" | "window.overlay") => true,
+            Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => !app.window.is_settings(),
+            at => session_slot_at_shown(app, session, at),
+        })
+    })
+}
+
+/// Dormant bundled plugins whose cached slot record matches `app`'s current route/window state
+/// (used after Stage B settles deferred built-ins on launches where stores were not ready before
+/// Frame 0).
+pub(super) fn dormant_route_slots(app: &App) -> Vec<String> {
+    rune::Tracked::untracked(&app.plugins)
+        .dormant
+        .asleep
+        .iter()
+        .filter(|(id, a)| record_slot_shown(app, id, &a.record))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Stored `(plugin, instance)` tabs in `session`'s currently visible desktop side/split or bottom
+/// panes (`Vec::new()` on narrow windows, where desktop panes are unmounted).
+///
+/// Every tab in an open desktop pane is included (not only the selected tab) because
+/// `ui::panels::list` queries only running plugins, `select_side_tab` does not synchronously wake
+/// dormant owners, `event_wakes::has_shown_dormant_pane` scans all open-pane tabs, and built-in
+/// panel plugins depend on live `list` / `tabTitle` / `label` callbacks for strip pills.
+///
 /// Uses untracked reads so dormancy checks and route/boot planning never dirty `Tracked` state.
 pub(super) fn shown_panel_tabs<'a>(app: &'a App, session: &str) -> Vec<(&'a str, &'a str)> {
+    if app.narrow() {
+        return Vec::new();
+    }
     let side_state = app.kernel.slots.untracked(&crate::panels::SIDE);
     let Some(side) = side_state.sessions.get(app.panel_root(session)) else {
         return Vec::new();
@@ -238,6 +344,16 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
                 out.push(id);
             }
         }
+        // Filter `Slot` built-ins by their cached dormant `Record`'s `slot_at(e)` for the launch
+        // route (matching `dormant_sweep::shown_in_window`), failing open when no cached record
+        // exists yet so first-boot plugin discovery is preserved. `debug` is gated explicitly by
+        // `debug_bar_shown()` below.
+        if id != "debug"
+            && has(id, &["Slot"])
+            && record(id).is_none_or(|rec| record_slot_shown(app, id, rec))
+        {
+            out.push(id);
+        }
     }
     if debug_bar_shown() {
         out.push("debug");
@@ -245,11 +361,28 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
     if let Some(open) = &app.plugins.dialog
         && let Some(id) = sources::builtin_ids().find(|id| *id == &*open.plugin)
     {
-        app_only.retain(|(p, _)| *p != id);
         out.push(id);
     }
+    let finish = |mut full: Vec<&'static str>, mut app_only: Vec<(&'static str, Record)>| {
+        full.sort_unstable();
+        full.dedup();
+        app_only.retain(|(id, _)| !full.contains(id));
+        Plan { full, app_only }
+    };
+    if app.settings_open() {
+        for id in sources::builtin_ids() {
+            if has(id, &["Setting", "SettingsPage", "ServerSource"])
+                && record(id).is_some_and(|rec| {
+                    super::dormant_sweep::record_matches_active_settings_page(app, id, rec)
+                })
+            {
+                out.push(id);
+            }
+        }
+        return finish(out, app_only);
+    }
     let Route::Session { server, id: session } = &*app.route else {
-        return Plan { full: out, app_only };
+        return finish(out, app_only);
     };
     // The saved turns on screen: reuse the already-decoded cold transcript when `server` is
     // checked out (avoiding a second zstd decode on frame 0), otherwise decode the boot packet's
@@ -272,10 +405,11 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
         // Turns this can't read: it starts, as it did.
         (Some(None), _) => true,
     };
-    // The debug plugin's one slot is its bar (`window.bottom`), counted above: hidden, it draws nothing.
-    // The browser plugin's slots live only on the side panel's New tab (`session.panel.new*`), counted in `empty_side` below.
     // A link handler draws nothing: it answers when a link is opened, which starts it (`commands::open_link`).
-    out.extend(sources::builtin_ids().filter(|id| (*id != "debug" && *id != "browser" && has(id, &["Slot"])) || (has(id, &["CodeBlock"]) && draws_block(id))));
+    out.extend(sources::builtin_ids().filter(|id| has(id, &["CodeBlock"]) && draws_block(id)));
+    // `wasm32` seeds viewport width before `boot::setup`; on native, `Narrow` measures window width
+    // during first layout, so native narrow gating takes effect right after initial measurement.
+    let narrow = app.narrow();
     let side_state = app.kernel.slots.get(&crate::panels::SIDE);
     // A subagent's page draws its root's strip (`App::panel_root`).
     let side = side_state.sessions.get(app.panel_root(session));
@@ -284,16 +418,23 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
     } else {
         side.is_some_and(|st| st.visibility.open())
     };
-    let shown_tabs = shown_panel_tabs(app, session);
+    let mut shown_tabs = shown_panel_tabs(app, session);
+    if narrow
+        && let Some(tab) = crate::panels::tabs::split_panel_key(app.narrow_view())
+    {
+        shown_tabs.push(tab);
+    }
     let with_tabs: Vec<&str> = shown_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = shown_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
     let has_file_path = file_instances.iter().any(|inst| inst.starts_with("//") && inst.len() > 2);
     let has_side_tab = side.is_some_and(|side| {
         side.tab_state.tabs.all.iter().any(|k| side.tab_state.tabs.panes.get(k).copied().unwrap_or(SessionPane::Side) != SessionPane::Bottom)
     });
-    let empty_side = side_open && !has_side_tab;
+    let empty_side = !narrow && side_open && !has_side_tab;
     if !with_tabs.is_empty() || empty_side {
-        let launcher = |id: &str| (has(id, &["Panel", "MenuItem"]) || id == "browser") && record(id).is_none_or(super::dormant::launcher_needs);
+        let launcher = |id: &str| {
+            has(id, &["Panel", "MenuItem", "Slot"]) && record(id).is_none_or(super::dormant::launcher_needs)
+        };
         // Only wake FileViewer plugins (e.g. `microsoft-office`) when a shown `file://` tab matches
         // their recorded extensions; opening another file later wakes via `surfaces::file_viewer`.
         let needs_viewer = |id: &str| {
@@ -303,10 +444,7 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
         };
         out.extend(sources::builtin_ids().filter(|id| with_tabs.contains(id) || needs_viewer(id) || (empty_side && launcher(id))));
     }
-    out.sort_unstable();
-    out.dedup();
-    app_only.retain(|(id, _)| !out.contains(id));
-    Plan { full: out, app_only }
+    finish(out, app_only)
 }
 
 /// Whether any user, assistant, reasoning, or note text in `messages` holds an opening fence for

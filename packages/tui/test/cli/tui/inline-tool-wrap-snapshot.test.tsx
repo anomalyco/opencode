@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { For } from "solid-js"
 import { testRender, type JSX } from "@opentui/solid"
 import {
+  ExecuteCallSummaryRow,
   InlineToolRow,
   executeCallSummary,
   genericToolSummary,
@@ -198,6 +199,33 @@ describe("TUI inline tool wrapping", () => {
     expect(
       executeCallSummary({ tool: "session.prompt", status: "completed", input: { text: "first line\nsecond line" } }),
     ).toBe("session.prompt [text=first line second line]")
+  })
+
+  test("renders collapsed execute URL summaries with hostname priority across widths", async () => {
+    const call = {
+      tool: "fetch",
+      status: "completed" as const,
+      input: {
+        method: "GET",
+        url: "https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts",
+      },
+    }
+    const row = (expanded = false) => (
+      <box paddingLeft={3} width="100%">
+        <ExecuteCallSummaryRow call={call} expanded={expanded} />
+      </box>
+    )
+
+    expect(await renderFrame(() => row(), { width: 76, height: 2 })).toBe(
+      "   › fetch [method=GET, url=https://raw.githubusercontent.com/…/generate.ts]",
+    )
+    testSetup!.resize(120, 2)
+    await testSetup!.renderOnce()
+    await testSetup!.renderOnce()
+    expect(testSetup!.captureCharFrame().split("\n")[0]!.trimEnd()).toBe(
+      "   › fetch [method=GET, url=https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts]",
+    )
+    expect(await renderFrame(() => row(true), { width: 76, height: 2 })).toBe("   › fetch")
   })
 
   test("summarizes generic tool arguments on one line", () => {

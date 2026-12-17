@@ -3,8 +3,9 @@
 //! `opencode.global.dat` key `"navigation.groups"`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
-use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent};
+use super::rename::{Rename, RenameEffect, RenameEvent};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
@@ -21,6 +22,8 @@ const KEY: &str = "navigation.groups";
 
 /// Element key for the inline manual group rename input.
 pub const RENAME_FIELD: &str = "nav-group-name";
+const RENAME_ARM_TIMEOUT: Duration = Duration::from_millis(500);
+const RENAME_ARM_STEP: Duration = Duration::from_millis(16);
 
 /// Canonical session key used across New navigation: `"<server>\0<session_id>"`.
 pub fn nav_key(server: &ServerKey, session_id: &str) -> String {
@@ -213,13 +216,15 @@ pub fn restore(s: &mut App) {
     let doc = crate::storage::json(crate::restore::GLOBAL, KEY)
         .map(|v| GroupsDoc::from_json(&v))
         .unwrap_or_default();
-    let store = &mut super::state_mut(s).groups;
-    store.doc = doc;
-    store.rename = Rename::Idle;
+    let nav = super::state_mut(s);
+    nav.rename_arm_deadline.set(None);
+    nav.groups.doc = doc;
+    nav.groups.rename = Rename::Idle;
 }
 
 pub fn update(s: &mut App, f: impl FnOnce(&mut GroupsDoc) -> bool) {
-    let store = &mut super::state_mut(s).groups;
+    let nav = super::state_mut(s);
+    let store = &mut nav.groups;
     if !f(&mut store.doc) {
         return;
     }
@@ -231,6 +236,7 @@ pub fn update(s: &mut App, f: impl FnOnce(&mut GroupsDoc) -> bool) {
     };
     if gone {
         store.rename.step(RenameEvent::Done);
+        nav.rename_arm_deadline.set(None);
     }
     if s.persists() {
         let val = super::state(s).groups.doc.to_json();
@@ -252,7 +258,8 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
         Rename::Idle => None,
     };
     if current.as_deref() == Some(group_id) {
-        tx.focus(RENAME_FIELD, false);
+        s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
+        tx.focus_when_shown(RENAME_FIELD, false);
         return;
     }
     if current.is_some() {
@@ -268,6 +275,7 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
     else {
         return;
     };
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
     tx.instant();
     if super::state_mut(s)
         .groups
@@ -275,11 +283,12 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
         .step(RenameEvent::Start { group: group_id, name: &name })
         == RenameEffect::Focus
     {
-        tx.focus(RENAME_FIELD, false);
+        tx.focus_when_shown(RENAME_FIELD, false);
     }
 }
 
 pub fn commit_rename(s: &mut App) {
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
     let pending = match &super::state(s).groups.rename {
         Rename::Arming { group, field } | Rename::Editing { group, field } => {
             Some((group.clone(), field.text.clone()))
@@ -292,13 +301,15 @@ pub fn commit_rename(s: &mut App) {
 }
 
 pub fn cancel_rename(s: &mut App) {
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
     if !matches!(super::state(s).groups.rename, Rename::Idle) {
         super::state_mut(s).groups.rename.step(RenameEvent::Done);
     }
 }
 
 enum RenamePoll {
-    Focus(bool),
+    Focus,
+    Retry { first: bool, wait: Duration },
     Commit,
     Cancel,
 }
@@ -307,25 +318,72 @@ fn surface_active(s: &App) -> bool {
     use crate::tabs::actions::NavSurface;
     s.shows_sidebar()
         && (*s.sidebar_open || s.peek_state().open())
-        && matches!(s.nav_surface(), NavSurface::NewNavSessions | NavSurface::NewNavTabs)
+        && !s.settings_open()
+        && !s.window.is_settings()
+        && !s.kernel.overlays.has_kind(opencode_kernel::OverlayKind::Dialog)
+        && matches!(s.nav_surface(), NavSurface::Sessions | NavSurface::Tabs)
+}
+
+fn group_rendered(s: &App, doc: &GroupsDoc, group_id: &str) -> bool {
+    if !doc.groups.iter().any(|g| g.id == group_id) {
+        return false;
+    }
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Tabs {
+        return true;
+    }
+    let mut key = String::new();
+    rune::Tracked::untracked(&s.tabs).iter().any(|t| {
+        !t.is_draft()
+            && s.tab_in_strip(t)
+            && !crate::tabs::pins::holds(s, t)
+            && doc.membership.get(nav_key_in(&mut key, &t.server, &t.id)).map(String::as_str)
+                == Some(group_id)
+    })
 }
 
 pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
     let action = {
-        let store = &s.kernel.slots.untracked(&super::NEW_NAV).groups;
+        let nav = s.kernel.slots.untracked(&super::NEW_NAV);
+        let store = &nav.groups;
         match &store.rename {
-            Rename::Idle => return false,
+            Rename::Idle => {
+                if nav.rename_arm_deadline.get().is_some() {
+                    nav.rename_arm_deadline.set(None);
+                }
+                return false;
+            }
             Rename::Arming { group, field } => {
-                let exists = store.doc.groups.iter().any(|g| g.id == *group);
-                if !exists || !surface_active(s) {
+                if !surface_active(s) || !group_rendered(s, &store.doc, group) {
+                    nav.rename_arm_deadline.set(None);
                     Some(RenamePoll::Cancel)
+                } else if field.focused {
+                    nav.rename_arm_deadline.set(None);
+                    Some(RenamePoll::Focus)
                 } else {
-                    Some(RenamePoll::Focus(field.focused))
+                    let now_inst = rune::time::Instant::now();
+                    match nav.rename_arm_deadline.get() {
+                        None => {
+                            nav.rename_arm_deadline.set(Some(now_inst + RENAME_ARM_TIMEOUT));
+                            Some(RenamePoll::Retry { first: true, wait: Duration::ZERO })
+                        }
+                        Some(deadline) if now_inst >= deadline => {
+                            nav.rename_arm_deadline.set(None);
+                            Some(RenamePoll::Cancel)
+                        }
+                        Some(deadline) => Some(RenamePoll::Retry {
+                            first: false,
+                            wait: deadline
+                                .saturating_duration_since(now_inst)
+                                .min(RENAME_ARM_STEP),
+                        }),
+                    }
                 }
             }
             Rename::Editing { group, field } => {
-                let exists = store.doc.groups.iter().any(|g| g.id == *group);
-                if !exists {
+                if nav.rename_arm_deadline.get().is_some() {
+                    nav.rename_arm_deadline.set(None);
+                }
+                if !group_rendered(s, &store.doc, group) {
                     Some(RenamePoll::Cancel)
                 } else if !field.focused || !surface_active(s) {
                     Some(RenamePoll::Commit)
@@ -345,13 +403,20 @@ pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
             commit_rename(s);
             true
         }
-        Some(RenamePoll::Focus(focused)) => {
-            if super::state_mut(s).groups.rename.step(RenameEvent::Focused(focused))
+        Some(RenamePoll::Focus) => {
+            if super::state_mut(s).groups.rename.step(RenameEvent::Focused(true))
                 == RenameEffect::Focus
             {
-                tx.focus(RENAME_FIELD, false);
+                tx.focus_when_shown(RENAME_FIELD, false);
             }
             true
+        }
+        Some(RenamePoll::Retry { first, wait }) => {
+            if first {
+                tx.focus_when_shown(RENAME_FIELD, false);
+            }
+            tx.wake_after(wait);
+            false
         }
     }
 }
@@ -468,10 +533,10 @@ fn reveal_grouped(s: &mut App, key: &str, group_id: &str, tx: &mut Tx) {
         collapsed.remove(&format!("tabgroup:{group_id}"));
     }
     match s.nav_surface() {
-        crate::tabs::actions::NavSurface::NewNavSessions => {
+        crate::tabs::actions::NavSurface::Sessions => {
             super::list::reveal_in_group(s, key, group_id, tx);
         }
-        crate::tabs::actions::NavSurface::NewNavTabs
+        crate::tabs::actions::NavSurface::Tabs
             if s.settings.new_navigation.tab_position
                 == opencode_feature_settings::new_navigation::TabPosition::Side =>
         {

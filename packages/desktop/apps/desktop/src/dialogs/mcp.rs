@@ -4,6 +4,7 @@ pub use opencode_feature_mcp::*;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::McpServer;
+use opencode_kit::servers::ServerKey;
 use rune::machine::Attempt;
 use rune::{KeyEvent, Tx};
 
@@ -23,9 +24,40 @@ impl McpHost for App {
         self.kernel.slots.get_mut(&MCP)
     }
 
+    fn mcp_untracked(&self) -> Option<&Mcp> {
+        self.kernel.slots.try_untracked(&MCP)
+    }
+
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        crate::servers::runtime::same_peer_key(a, b)
+    }
+
+    fn active_server(&self) -> ServerKey {
+        crate::servers::runtime::active(self).clone()
+    }
+
+    fn foreground_server(&self) -> ServerKey {
+        if self.live() {
+            crate::servers::runtime::desired(self)
+        } else {
+            crate::servers::runtime::active(self).clone()
+        }
+    }
+
     fn active_directory(&self) -> String {
+        let active = crate::servers::runtime::active(self);
+        let on_active = |server: &ServerKey| !self.live() || crate::servers::runtime::same_peer_key(server, active);
         match &*self.route {
-            crate::Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).unwrap_or_default(),
+            crate::Route::Session { server, id } if on_active(server) => {
+                self.session(id).map(|s| s.directory.clone()).unwrap_or_default()
+            }
+            crate::Route::Draft(id) => self
+                .tabs
+                .iter()
+                .find(|t| t.is_draft() && t.id == *id && on_active(&t.server))
+                .map(|t| t.directory.clone())
+                .unwrap_or_default(),
+            crate::Route::Session { .. } => String::new(),
             _ => self.draft_dir().to_owned(),
         }
     }
@@ -59,26 +91,44 @@ impl McpHost for App {
     }
 
     fn spawn_job(&mut self, job: McpJob) {
+        let server = crate::servers::runtime::active(self).clone();
+        self.spawn_job_on(&server, job);
+    }
+
+    fn spawn_job_on(&mut self, server: &ServerKey, job: McpJob) {
+        let target = server.clone();
         match job {
             McpJob::Server { delay, request } => {
-                self.job_after(delay, move |srv| {
-                    let reply = execute_request(srv, request);
-                    Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
+                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                    s.job_after(delay, move |srv| {
+                        let reply = execute_request(srv, request);
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
                 });
             }
             McpJob::Timer { delay, reply } => {
-                self.job_after(delay, move |_| {
-                    Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
+                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                    s.job_after(delay, move |_| {
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
                 });
             }
             McpJob::Defer { reply } => {
-                self.later(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply);
+                self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    crate::servers::runtime::with_server(s, &target, |s| apply_reply_on(s, &target, reply, tx));
+                }) as Apply);
             }
         }
     }
 
     fn on_toggle_settled(&mut self, dir: &str, attempt: Attempt, ok: bool, tx: &mut Tx) {
         self.start_mcp_settled(dir, attempt, ok, tx);
+    }
+
+    fn on_toggle_settled_on(&mut self, server: &ServerKey, dir: &str, attempt: Attempt, ok: bool, tx: &mut Tx) {
+        crate::servers::runtime::with_server(self, server, |s| {
+            s.start_mcp_settled(dir, attempt, ok, tx);
+        });
     }
 }
 

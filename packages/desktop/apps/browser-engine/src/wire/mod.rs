@@ -8,6 +8,16 @@ pub mod device;
 mod types;
 pub use types::*;
 
+/// Chromium reports starts even for sources without a corresponding stop signal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+    #[default]
+    Idle,
+    Started,
+    Playing,
+}
+
 pub const MOD_SHIFT: u8 = 1 << 0;
 pub const MOD_CTRL: u8 = 1 << 1;
 pub const MOD_ALT: u8 = 1 << 2;
@@ -82,6 +92,11 @@ pub struct TabSnapshot {
     /// `TabMediaGate`) or active camera/microphone capture (`DisplayHandler::on_media_access_change`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audible: bool,
+    #[serde(default)]
+    pub playback: Playback,
+    /// Whether the engine mutes the page's sound (`HostMsg::SetAudioMuted`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +221,10 @@ pub enum HostMsg {
     },
     Stop { tab_id: u64 },
     SetZoom { tab_id: u64, factor: f64 },
+    /// Mutes or unmutes the page's sound output (`CefBrowserHost::SetAudioMuted`); the page keeps
+    /// playing and its media elements stay unmuted. Kept across navigations, not across a new
+    /// browser (hibernation), so the app sends it again when `TabSnapshot::muted` differs.
+    SetAudioMuted { tab_id: u64, muted: bool },
     SetColorScheme { dark: bool },
     SetFrameRate {
         #[serde(default)]
@@ -224,6 +243,8 @@ pub enum HostMsg {
     CopySelection { tab_id: u64, cut: bool },
     /// Confirms the host wrote a cut selection to the OS clipboard so the engine may delete it.
     ConfirmCut { tab_id: u64, token: u64 },
+    /// Reports whether the host wrote a page `navigator.clipboard.writeText()` payload (#70903).
+    ConfirmClipboardWrite { tab_id: u64, token: u64, ok: bool },
     /// Inserts plain text from the host clipboard into the focused frame without reading CEF's
     /// OS clipboard (#1308).
     PasteText { tab_id: u64, text: String },
@@ -532,6 +553,8 @@ pub enum EngineMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_token: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write_token: Option<u64>,
     },
     /// A tab whose first navigation became the person's download, now placed (or cancelled):
     /// nothing to show (official `chromium.ts:1076-1083`).

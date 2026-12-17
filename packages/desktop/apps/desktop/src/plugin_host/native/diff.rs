@@ -87,7 +87,8 @@ impl binding::Service for DiffServiceHost {
             } else {
                 crate::review::data::ReviewFetchScope::SummaryOnly
             };
-            if !app.kernel.slots.get(&crate::review::REVIEW).has_read_scope(&sid, mode, scope) {
+            let server_base = app.live_server_ref().map_or("", |s| s.base.as_str());
+            if !app.kernel.slots.get(&crate::review::REVIEW).has_read_scope(&sid, server_base, mode, scope) {
                 let id = sid.clone();
                 // The plugin read its saved source before the server listed the session, so under
                 // a key without the session's folder: `mode` is its default, not its choice. The
@@ -234,7 +235,9 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
             tx.instant();
             with_review_mut(s, &id, |sr| {
                 sr.show(&path);
-                sr.tree.reveal(&path, tx);
+                if sr.tree.reveal(&path, tx) {
+                    sr.bump_tree_rev();
+                }
             });
             crate::review::request_missing_file_texts(s, &id);
         })?;

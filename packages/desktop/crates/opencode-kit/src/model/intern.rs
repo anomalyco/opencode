@@ -1,7 +1,7 @@
 //! O(1) weak-reference interners and compact value wrappers for hot model structs.
 //!
 //! Interns repeated [`ModelRef`], agent, project, directory, tool-name, and parent-ID strings
-//! across sessions and assistant steps, and provides 8 B [`OptTimestamp`] (`i64::MIN` sentinel)
+//! across sessions and assistant steps, and provides 6 B [`OptTimestamp`] (48-bit epoch ms)
 //! and 24 B inline [`PackedTokens`].
 
 use std::cmp::Ordering;
@@ -180,7 +180,9 @@ impl InternedStr {
     /// Heap bytes owned by this interned string, counted once per unique `Arc` address in `seen`.
     pub fn heap_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         if seen.insert(Arc::as_ptr(&self.0) as usize) {
-            size_of::<Box<str>>().saturating_add(self.0.len())
+            strings::ARC_INNER_HEADER_BYTES
+                .saturating_add(size_of::<Box<str>>())
+                .saturating_add(self.0.len())
         } else {
             0
         }

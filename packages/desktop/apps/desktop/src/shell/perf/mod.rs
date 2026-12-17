@@ -63,13 +63,13 @@ use rune_perf_monitor::ui::{
 use rune_perf_monitor::{CacheCounts, HostSpanHandle, MonitorConfig};
 
 #[cfg(not(feature = "perf-monitor"))]
-pub use self::disabled::{
+pub(crate) use self::disabled::{
     PERF, active_edge, active_span_handle, dep_version, on_close, on_rest, on_visibility,
     outer_extent, poll, process, pub_version, render_edge, seed_view_data, snapshot,
     snapshot_for_window, spans, start_export,
 };
 #[cfg(all(not(feature = "perf-monitor"), not(target_arch = "wasm32")))]
-pub use self::disabled::{WindowHandle, install};
+pub(crate) use self::disabled::{WindowHandle, install};
 #[cfg(all(not(feature = "perf-monitor"), not(target_arch = "wasm32")))]
 pub(crate) use self::disabled::on_frame_drawn;
 #[cfg(not(feature = "perf-monitor"))]
@@ -89,9 +89,9 @@ pub(crate) use self::pose::on_frame_drawn;
 #[cfg(feature = "perf-monitor")]
 use self::process::AllocatorStats;
 #[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
-pub use self::scenes::seed_view_data;
+pub(crate) use self::scenes::seed_view_data;
 #[cfg(all(feature = "perf-monitor", target_arch = "wasm32"))]
-pub fn seed_view_data(_app: &App) -> crate::plugin_host::services::Data {
+pub(crate) fn seed_view_data(_app: &App) -> crate::plugin_host::services::Data {
     crate::plugin_host::services::Data::Nil
 }
 #[cfg(feature = "perf-monitor")]
@@ -125,7 +125,7 @@ enum PanelMode {
 /// Point-in-time cumulative counters for timeline TLS caches (slot 0) and plugin surfaces (slot 1).
 #[cfg(feature = "perf-monitor")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct AppCacheSample {
+struct AppCacheSample {
     timeline_hits: u64,
     timeline_misses: u64,
     plugin_hits: u64,
@@ -157,7 +157,7 @@ enum SelfDrawFilter { #[default] Normal, IgnoreNextUnprompted }
 /// later live sampling on other windows never overwrites a frozen capture.
 #[cfg(feature = "perf-monitor")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum CapturedMaintenance {
+enum CapturedMaintenance {
     #[default]
     Live,
     Frozen {
@@ -444,7 +444,7 @@ impl WindowPerf {
         }
     }
 
-    pub(super) fn clear_frozen(&mut self) {
+    fn clear_frozen(&mut self) {
         self.frozen_at.set(None);
         self.frozen_allocator = None;
         self.captured_maintenance = CapturedMaintenance::Live;
@@ -457,7 +457,7 @@ impl WindowPerf {
         self.timeline_veto.clear_frozen();
     }
 
-    pub(super) fn freeze_maintenance_if_live(&mut self, shared: &process::SharedFeed) {
+    fn freeze_maintenance_if_live(&mut self, shared: &process::SharedFeed) {
         if matches!(self.captured_maintenance, CapturedMaintenance::Live) {
             let limit = self.frozen_at.get();
             let origin = self.monitor_epoch.get().or_else(|| {
@@ -486,7 +486,7 @@ impl WindowPerf {
         self.timeline_veto.freeze_if_unset();
     }
 
-    pub(super) fn reset_live_caches(&mut self) {
+    fn reset_live_caches(&mut self) {
         self.cache_baseline = CacheBaseline::Unset;
         self.self_draw_filter.set(SelfDrawFilter::Normal);
         self.cached_residency.borrow_mut().clear();
@@ -678,7 +678,7 @@ pub(crate) fn record_timeline_cache(app: &App, hit: bool) {
 
 #[cfg(feature = "perf-monitor")]
 #[inline]
-pub(super) fn sample_app_caches(app: &App) -> AppCacheSample {
+fn sample_app_caches(app: &App) -> AppCacheSample {
     let (timeline_hits, timeline_misses) = perf_slot(app)
         .map_or((0, 0), |slot| (slot.timeline_hits.get(), slot.timeline_misses.get()));
     let (plugin_hits, plugin_misses) = plugin_cache_counts(app);

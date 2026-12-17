@@ -2,9 +2,9 @@
 
 pub use opencode_feature_annotations::quote::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod card_stories;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 
 use opencode_kit::client::Server;
@@ -25,6 +25,7 @@ pub(crate) struct QuoteMore {
     fallback: u64,
 }
 
+#[cfg(feature = "perf-monitor")]
 impl QuoteMore {
     pub(crate) fn estimated_bytes(&self) -> usize {
         let open_b = self
@@ -102,6 +103,33 @@ impl QuoteHost for App {
         (!child && !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && !self.settings_open()).then_some(id.as_str())
     }
 
+    fn markdown_quote_visible(&self, session: &str, path: &str) -> bool {
+        if self.active_session_id() != Some(session) || !crate::files::markdown::is_markdown(path) { return false; }
+        let Some(ws) = self.kernel.slots.get(&crate::files::FILES).sessions.get(session) else { return false };
+        if !crate::files::markdown::shows_rendered(ws, path) { return false; }
+        let matches = |key: &str| key.strip_prefix("file://") == Some(path)
+            || key.strip_prefix("file:").and_then(crate::files::data::file_tab_path).as_deref() == Some(path);
+        let Some(st) = self.kernel.slots.get(&crate::panels::SIDE).sessions.get(self.panel_root(session)) else { return false };
+        let tabs = &st.tab_state.tabs;
+        if self.narrow() {
+            if !self.narrow_view().starts_with("file") || ws.narrow == crate::files::narrow::NarrowFiles::Browse { return false; }
+            let is_file = |k: &str| k.starts_with("file:") && k != crate::files::data::OPEN_TAB_KEY;
+            return tabs.active.as_deref().filter(|k| is_file(k) && tabs.all.iter().any(|t| t == k))
+                .or_else(|| tabs.all.iter().map(String::as_str).find(|k| is_file(k)))
+                .is_some_and(matches);
+        }
+        let pane_matches = |pane: crate::panels::SessionPane| {
+            crate::panels::tabs::session_pane_tab(tabs, pane)
+                .filter(|k| tabs.all.iter().any(|t| t == k))
+                .or_else(|| (pane != crate::panels::SessionPane::Side).then(|| tabs.all.iter().map(String::as_str).find(|k| crate::panels::tabs::session_tab_pane(tabs, k) == pane))?)
+                .is_some_and(matches)
+        };
+        let in_side = (self.side_open() || self.fixture_run.stage.is_some())
+            && (pane_matches(crate::panels::SessionPane::Side) || pane_matches(crate::panels::SessionPane::Split)
+                || self.active_file_tab().is_some_and(|(s, p)| s == session && p.as_deref() == Some(path)));
+        in_side || (self.bottom_open() && pane_matches(crate::panels::SessionPane::Bottom))
+    }
+
     fn quote_session_busy(&self) -> bool {
         matches!(&*self.route, Route::Session { id, .. } if self.busy(id))
     }
@@ -114,8 +142,10 @@ impl QuoteHost for App {
     }
 
     fn can_send_quote(&self) -> bool {
-        matches!(*self.route, Route::Session { .. })
-            && self.composer_ext.attach.uploads.is_empty()
+        let Route::Session { id, .. } = &*self.route else { return false };
+        let active_server = crate::servers::runtime::active(self);
+        !self.composer_ext.attach.has_pending_uploads_for(active_server, Some(id.as_str()))
+            && !self.composer_ext.attach.has_pending_reads_for(active_server, Some(id.as_str()))
             && self.opening.is_none()
     }
 
@@ -167,7 +197,7 @@ impl QuoteHost for App {
     }
 
     fn active_line_comment_card(&self) -> Option<u64> {
-        self.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).active_card
+        self.active_line_comment_card_key()
     }
 
     fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {

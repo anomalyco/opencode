@@ -19,7 +19,7 @@ procwatch.workspace = true
 
 [build-dependencies]
 # The library's version information on Windows.
-win-install = { path = "../../crates/win-install", features = ["resources"] }
+win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
 
 [lints]
 workspace = true

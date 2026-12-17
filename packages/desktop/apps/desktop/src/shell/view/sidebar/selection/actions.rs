@@ -110,21 +110,11 @@ pub(crate) fn toggle_pin_selected(s: &mut App, tx: &mut Tx) {
         let Some(pin) = target.items.into_iter().find_map(|i| i.pin) else {
             continue;
         };
-        match pin.target {
-            PinTarget::Recent(key) => {
-                if info.all_pinned {
-                    s.project_state.recent.unpin(&key);
-                } else if !pin.pinned {
-                    s.project_state.recent.pin(key);
-                }
-            }
-            PinTarget::Nav(r) => {
-                if info.all_pinned {
-                    pins::update(s, |doc| doc.unpin(&r));
-                } else if !pin.pinned {
-                    pins::update(s, |doc| doc.pin(r));
-                }
-            }
+        let PinTarget::Nav(r) = pin.target;
+        if info.all_pinned {
+            pins::update(s, |doc| doc.unpin(&r));
+        } else if !pin.pinned {
+            pins::update(s, |doc| doc.pin(r));
         }
     }
 }
@@ -148,15 +138,9 @@ pub(crate) fn hide_selected(s: &mut App, tx: &mut Tx) {
     }
     clear(s, tx);
     for action in actions {
-        match action {
-            HideAction::Recent { server, session_id } => {
-                preferences::update(s, Kind::Hidden, &server, &session_id, true);
-            }
-            HideAction::UntilReply { server, session_id, uid, activity } => {
-                crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
-                preferences::hide_until_reply(s, &server, &session_id, activity);
-            }
-        }
+        let HideAction::UntilReply { server, session_id, uid, activity } = action;
+        crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
+        preferences::hide_until_reply(s, &server, &session_id, activity);
     }
 }
 

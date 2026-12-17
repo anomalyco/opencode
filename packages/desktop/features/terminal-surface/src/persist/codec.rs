@@ -1,5 +1,11 @@
 //! Persisted terminal workspace models (`StoredPty`, `StoredWorkspace`) and base64url key codec.
 
+use opencode_kit::json::__serde::de::Deserialize;
+use opencode_kit::json::__serde::ser::{Serialize, SerializeMap, Serializer};
+use opencode_kit::json::lenient::{
+    KeyStr, LenientBool, LenientI64, LenientString, LenientU64, StrictIgnored, map_visitor,
+    seq_visitor,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
 use terminal::RestoreState;
@@ -94,6 +100,42 @@ impl StoredPty {
     }
 }
 
+impl Serialize for StoredPty {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let buf = self.buffer.as_deref().filter(|b| !b.is_empty());
+        let len = 3
+            + usize::from(self.custom_title)
+            + usize::from(self.cols.is_some())
+            + usize::from(self.rows.is_some())
+            + usize::from(self.scroll_y.is_some())
+            + usize::from(self.cursor.is_some())
+            + usize::from(buf.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("title", &self.title)?;
+        map.serialize_entry("titleNumber", &self.title_number)?;
+        if self.custom_title {
+            map.serialize_entry("customTitle", &true)?;
+        }
+        if let Some(c) = self.cols {
+            map.serialize_entry("cols", &c)?;
+        }
+        if let Some(r) = self.rows {
+            map.serialize_entry("rows", &r)?;
+        }
+        if let Some(y) = self.scroll_y {
+            map.serialize_entry("scrollY", &y)?;
+        }
+        if let Some(cur) = self.cursor {
+            map.serialize_entry("cursor", &cur)?;
+        }
+        if let Some(buf) = buf {
+            map.serialize_entry("buffer", buf)?;
+        }
+        map.end()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoredWorkspace {
     pub active: Option<String>,
@@ -116,6 +158,15 @@ impl StoredWorkspace {
     /// Parses workspace metadata without pinning persisted 2,000-row VT buffers in `TerminalPane::stored`.
     pub fn from_json_meta(v: &Value) -> Self {
         Self::from_json_with(v, false)
+    }
+
+    /// Streams workspace metadata directly from JSON text without building a `serde_json::Value` DOM
+    /// or allocating persisted 2,000-row VT `buffer` strings.
+    pub fn parse_meta_str(raw: &str) -> Result<Self, serde_json::Error> {
+        let mut de = serde_json::Deserializer::from_str(raw);
+        let sw = MetaWorkspace::deserialize(&mut de)?.0;
+        de.end()?;
+        Ok(sw)
     }
 
     fn from_json_with(v: &Value, include_buffer: bool) -> Self {
@@ -144,6 +195,100 @@ impl StoredWorkspace {
             .saturating_add(tab_heap)
     }
 }
+
+impl Serialize for StoredWorkspace {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("active", &self.active)?;
+        map.serialize_entry("all", &self.all)?;
+        map.end()
+    }
+}
+
+struct MetaPty(Option<StoredPty>);
+map_visitor!('de, MetaPty, MetaPty(None), |map| {
+    let mut id: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut raw_num: Option<u64> = None;
+    let mut custom_title: Option<bool> = None;
+    let mut cols: Option<u64> = None;
+    let mut rows: Option<u64> = None;
+    let mut scroll_y: Option<u64> = None;
+    let mut cursor: Option<i64> = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "id" => id = map.next_value::<LenientString>()?.0,
+            "title" => title = map.next_value::<LenientString>()?.0,
+            "titleNumber" => raw_num = map.next_value::<LenientU64>()?.0,
+            "customTitle" => custom_title = map.next_value::<LenientBool>()?.0,
+            "cols" => cols = map.next_value::<LenientU64>()?.0,
+            "rows" => rows = map.next_value::<LenientU64>()?.0,
+            "scrollY" => scroll_y = map.next_value::<LenientU64>()?.0,
+            "cursor" => cursor = map.next_value::<LenientI64>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    let Some(raw_id) = id else {
+        return Ok(MetaPty(None));
+    };
+    let trimmed_id = raw_id.trim();
+    if trimmed_id.is_empty() {
+        return Ok(MetaPty(None));
+    }
+    let id = if trimmed_id.len() == raw_id.len() { raw_id } else { trimmed_id.to_owned() };
+    let title = title.unwrap_or_default();
+    let raw_num = raw_num.unwrap_or(0) as usize;
+    let title_number = if raw_num > 0 { raw_num } else { number_from_title(&title).unwrap_or(0) };
+    let custom_title = custom_title.unwrap_or(false);
+    let cols = cols.and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0);
+    let rows = rows.and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0);
+    let scroll_y = scroll_y.map(|n| n as usize);
+    Ok(MetaPty(Some(StoredPty {
+        id,
+        title,
+        title_number,
+        custom_title,
+        cols,
+        rows,
+        scroll_y,
+        cursor,
+        buffer: None,
+    })))
+});
+
+struct MetaPtyList(Vec<StoredPty>);
+seq_visitor!('de, MetaPtyList, MetaPtyList(Vec::new()), |seq| {
+    let cap = seq.size_hint().unwrap_or(0);
+    let mut seen = FxHashSet::with_capacity_and_hasher(cap, Default::default());
+    let mut all = Vec::with_capacity(cap);
+    while let Some(MetaPty(pty)) = seq.next_element::<MetaPty>()? {
+        if let Some(pty) = pty
+            && seen.insert(pty.id.clone())
+        {
+            all.push(pty);
+        }
+    }
+    Ok(MetaPtyList(all))
+});
+
+struct MetaWorkspace(StoredWorkspace);
+map_visitor!('de, MetaWorkspace, MetaWorkspace(StoredWorkspace::default()), |map| {
+    let mut active: Option<String> = None;
+    let mut all: Vec<StoredPty> = Vec::new();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "active" => active = map.next_value::<LenientString>()?.0,
+            "all" => all = map.next_value::<MetaPtyList>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    let active = resolve_active(active.as_deref(), all.iter().map(|p| p.id.as_str()));
+    Ok(MetaWorkspace(StoredWorkspace { active, all }))
+});
 
 /// `(id, title, title_number, custom_title)` — lightweight metadata fingerprint without VT buffers.
 pub(super) type TabMeta = (String, String, usize, bool);
@@ -227,9 +372,19 @@ pub(super) fn row_key(server_base: &str, dir: &str) -> String {
     format!("workspace:{server_base}:{}", base64url_encode(dir.as_bytes()))
 }
 
-pub(super) fn row_dir(key: &str, server_base: &str) -> Option<String> {
-    let encoded = key.strip_prefix("workspace:")?.strip_prefix(server_base)?.strip_prefix(':')?;
-    String::from_utf8(base64url_decode(encoded)?).ok()
+/// Splits a `workspace:<server>:<base64url(directory)>` row key from the right so colons inside
+/// server URLs (scheme, IPv6 literals, custom ports) stay intact.
+pub fn split_workspace_row_key(key: &str) -> Option<(&str, &str)> {
+    let rest = key.strip_prefix("workspace:")?;
+    let (server_base, encoded) = rest.rsplit_once(':')?;
+    (!server_base.is_empty()).then_some((server_base, encoded))
+}
+
+pub(super) fn decode_encoded_dir(encoded: &str) -> Option<String> {
+    if encoded.is_empty() {
+        return None;
+    }
+    String::from_utf8(base64url_decode(encoded)?).ok().filter(|d| !d.is_empty())
 }
 
 fn base64url_encode(bytes: &[u8]) -> String {
@@ -270,11 +425,17 @@ fn base64url_decode(s: &str) -> Option<Vec<u8>> {
         let v1 = val(chunk[1])?;
         match chunk.len() {
             2 => {
+                if (v1 & 0x0f) != 0 {
+                    return None;
+                }
                 let n = (v0 << 18) | (v1 << 12);
                 out.push((n >> 16) as u8);
             }
             3 => {
                 let v2 = val(chunk[2])?;
+                if (v2 & 0x03) != 0 {
+                    return None;
+                }
                 let n = (v0 << 18) | (v1 << 12) | (v2 << 6);
                 out.push((n >> 16) as u8);
                 out.push((n >> 8) as u8);

@@ -47,6 +47,12 @@ thread_local! {
     static DRUMS: RefCell<RollStore<Memory>> = RefCell::new(RollStore::default());
 }
 
+/// A hidden lane has finished fading out. Its next label should start
+/// with a fresh face, rather than roll from the last visible word.
+pub fn forget(key: &str) {
+    DRUMS.with(|cell| cell.borrow_mut().remove(key));
+}
+
 /// Linear-masked vertical word drum builder.
 type FaceFn<'a> = &'a dyn Fn(&str, bool) -> El;
 type MeasureFn<'a> = &'a dyn Fn(&str) -> f32;
@@ -157,7 +163,7 @@ impl<'a> Drum<'a> {
     pub fn build(self) -> El {
         let line = self.font.line_px();
         if self.reduced {
-            DRUMS.with(|cell| cell.borrow_mut().remove(&self.key));
+            forget(&self.key);
             let face_el = match self.face {
                 Some(render) => render(&self.text, true),
                 None => {

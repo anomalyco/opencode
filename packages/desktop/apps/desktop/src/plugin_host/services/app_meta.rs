@@ -361,20 +361,75 @@ pub fn workspace_removed_since(after_seq: u64) -> (u64, Vec<(String, String)>) {
 
 // ── Plugin options from opencode.json / /api/config ──────────────────────────────────────────────
 
-static SERVER_OPTIONS: OnceLock<Mutex<BTreeMap<String, Value>>> = OnceLock::new();
+#[derive(Default)]
+struct ServerOptions {
+    content_id: u64,
+    values: BTreeMap<String, Value>,
+}
+
+static SERVER_OPTIONS: OnceLock<Mutex<ServerOptions>> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]
 static LOCAL_OPTIONS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
 
-/// Extracts per-plugin options from `/api/config` documents (called when config loads).
-pub fn update_from_config(config: &Value) {
+fn collect_config_options(config: &Value) -> BTreeMap<String, Value> {
     let docs = config.as_array().or_else(|| config["data"].as_array());
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
     for entry in docs.into_iter().flatten() {
         let info = if entry["type"] == "document" { &entry["info"] } else { entry };
         extract_plugin_options(info, &mut merged);
     }
-    let store = SERVER_OPTIONS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    *store.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = merged;
+    merged
+}
+
+/// Extracts per-plugin options from `/api/config` documents (called when config loads).
+pub fn update_from_config(config: &Value) {
+    update_from_config_cached(0, config);
+}
+
+/// Extracts per-plugin options from `/api/config` documents and tags them with `content_id`
+/// so subsequent server switches can detect when process-global plugin options match.
+pub fn update_from_config_cached(content_id: u64, config: &Value) {
+    let merged = collect_config_options(config);
+    let store = SERVER_OPTIONS.get_or_init(|| Mutex::new(ServerOptions::default()));
+    let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.content_id = content_id;
+    guard.values = merged;
+}
+
+/// Whether cached server plugin options already reflect `content_id`.
+pub fn has_config_content_id(content_id: u64) -> bool {
+    if content_id == 0 {
+        return false;
+    }
+    let Some(store) = SERVER_OPTIONS.get() else {
+        return false;
+    };
+    let guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.content_id == content_id
+}
+
+/// Updates cached server plugin options directly from a compact `/api/config` JSON string,
+/// returning in O(1) with zero allocations when `content_id` matches the last applied config
+/// or when `raw` contains no plugin option keys.
+pub fn update_from_config_str(content_id: u64, raw: &str) {
+    let store = SERVER_OPTIONS.get_or_init(|| Mutex::new(ServerOptions::default()));
+    {
+        let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if content_id != 0 && guard.content_id == content_id {
+            return;
+        }
+        if !raw.contains("plugin") && !raw.contains("\\u") {
+            guard.values.clear();
+            guard.content_id = content_id;
+            return;
+        }
+    }
+    let merged = serde_json::from_str::<Value>(raw)
+        .map(|val| collect_config_options(&val))
+        .unwrap_or_default();
+    let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.values = merged;
+    guard.content_id = content_id;
 }
 
 /// Returns the user-configured options object for `plugin_id` from cached `opencode.json` +
@@ -391,7 +446,7 @@ pub fn plugin_options(plugin_id: &str) -> Value {
     }
     if let Some(store) = SERVER_OPTIONS.get() {
         let guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(obj) = guard.get(plugin_id).and_then(Value::as_object) {
+        if let Some(obj) = guard.values.get(plugin_id).and_then(Value::as_object) {
             // Overrides keep a local key's slot (`IndexMap::insert`), new keys append.
             for (k, v) in obj {
                 merged.insert(k.clone(), v.clone());

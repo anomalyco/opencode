@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Lipești {{count}} linii în terminal?",
   "rune.terminal.paste.titleOne": "Lipești caractere de control în terminal?",
   "rune.textRendering.default.mac": "Implicit (antialiasing)",
+  "rune.tips.mobile.description": "Accesează OpenCode de pe telefon de oriunde din lume.",
+  "rune.tips.mobile.title": "Continuă pe telefon",
   "rune.toast.renameFailed": "Nu s-a putut redenumi sesiunea",
   "rune.toast.renameNoAnswer": "Serverul nu a confirmat noul titlu la timp, așa că a revenit ultimul titlu pe care l-a acceptat. Încearcă din nou peste un moment.",
   "rune.tool.failed": "{{tool}} a eșuat",

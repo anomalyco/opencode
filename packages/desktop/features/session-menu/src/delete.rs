@@ -106,6 +106,24 @@ pub enum SentEffect {
 }
 
 impl Sent {
+    pub(crate) fn estimated_bytes(
+        &self,
+        seen_bytes: &mut std::collections::HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut std::collections::HashSet<usize>) -> usize,
+    ) -> usize {
+        let mut total = self.0.capacity().saturating_mul(size_of::<Sending>());
+        for s in &self.0 {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(&s.server, seen_bytes))
+                .saturating_add(s.session.capacity())
+                .saturating_add(s.hidden.capacity().saturating_mul(size_of::<SessionInfo>()));
+            for info in &s.hidden {
+                total = total.saturating_add(session_bytes(info, seen_bytes));
+            }
+        }
+        total
+    }
+
     pub fn step(&mut self, event: SentEvent) -> Effects<SentEffect> {
         match event {
             SentEvent::Sent { server, session, hidden, now } => {
@@ -147,6 +165,30 @@ impl Sent {
     /// Whether no deletes are currently waiting for a server reply.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Whether any in-flight delete on `server` references a session in `gone`.
+    pub fn has_match(&self, server: &ServerKey, gone: &[String]) -> bool {
+        let is_gone = |id: &str| gone.iter().any(|g| g == id);
+        self.0.iter().any(|s| {
+            s.server == *server && (is_gone(&s.session) || s.hidden.iter().any(|h| is_gone(h.id.as_str())))
+        })
+    }
+
+    /// Drops matching `(server, gone)` sessions from in-flight deletes so a subsequent failure or
+    /// timeout cannot resurrect sessions already deleted externally.
+    pub fn prune(&mut self, server: &ServerKey, gone: &[String]) {
+        let is_gone = |id: &str| gone.iter().any(|g| g == id);
+        self.0.retain_mut(|s| {
+            if s.server != *server {
+                return true;
+            }
+            if is_gone(&s.session) {
+                return false;
+            }
+            s.hidden.retain(|h| !is_gone(h.id.as_str()));
+            true
+        });
     }
 }
 
@@ -229,7 +271,6 @@ fn dispatch(host: &mut dyn SessionMenuHost, event: Event, tx: &mut Tx) {
         match effect {
             Effect::Hide(server, ids) => {
                 let _ = on_server(host, &server, |h| {
-                    h.record_inbox_shown();
                     if let Some(sessions) = h.sessions_mut() {
                         sessions.retain(|s| !ids.iter().any(|id| id == &s.id));
                     }
@@ -296,7 +337,6 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
             SentEffect::Removed(server, gone) => {
                 tx.instant();
                 let _ = on_server(host, &server, |h| {
-                    h.record_inbox_shown();
                     if let Some(sessions) = h.sessions_mut() {
                         sessions.retain(|s| !gone.iter().any(|id| id == &s.id));
                     }

@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "टर्मिनल में {{count}} पंक्तियाँ चिपकाएँ?",
   "rune.terminal.paste.titleOne": "टर्मिनल में नियंत्रण वर्ण चिपकाएँ?",
   "rune.textRendering.default.mac": "डिफ़ॉल्ट (एंटी-एलियास्ड)",
+  "rune.tips.mobile.description": "दुनिया में कहीं से भी अपने फ़ोन पर OpenCode का इस्तेमाल करें।",
+  "rune.tips.mobile.title": "अपने फ़ोन पर जारी रखें",
   "rune.toast.renameFailed": "सेशन का नाम नहीं बदला जा सका",
   "rune.toast.renameNoAnswer": "सर्वर ने नए शीर्षक की समय पर पुष्टि नहीं की, इसलिए पिछला स्वीकार किया गया शीर्षक वापस आ गया है। थोड़ी देर में फिर कोशिश करें।",
   "rune.tool.failed": "{{tool}} विफल रहा",

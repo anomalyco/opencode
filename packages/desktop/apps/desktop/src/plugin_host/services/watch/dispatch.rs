@@ -80,12 +80,12 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
     let mut to_fire: Vec<(String, Data)> = Vec::new();
     {
         let signals = half.signals.borrow();
+        let Some(vm_signals) = signals.get(&vm) else {
+            return false;
+        };
         let mut seen = half.seen.borrow_mut();
         let mut key_buf = String::new();
-        for (v, name) in signals.keys() {
-            if *v != vm {
-                continue;
-            }
+        for name in vm_signals.keys() {
             if name == "Sessions.Changed" {
                 let inputs = SessionInputs::read(app);
                 let previous = half.sessions_read.take();
@@ -216,6 +216,9 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
     }
     if to_fire.is_empty() {
         return false;
+    }
+    if to_fire.len() > 1 {
+        to_fire.sort_by(|a, b| a.0.cmp(&b.0));
     }
     let mut fired = false;
     for (idx, (name, mut payload)) in to_fire.into_iter().enumerate() {

@@ -86,7 +86,7 @@ pub(crate) fn tile(pal: &Palette, body: Body, size: f32) -> El {
             .size(size, size)
             .radius(radius)
             .box_shadow(Shadow { spread: 0.5, color: border, inset: true, ..Shadow::default() });
-        return el().size(size, size).radius(radius).center().fill(fill).child(content).child(top);
+        return el().size(size, size).radius(radius).center().fill(fill).child(content).child(top).a11y_hidden();
     }
 
     let dark = pal.dark;
@@ -129,7 +129,7 @@ pub(crate) fn tile(pal: &Palette, body: Body, size: f32) -> El {
         .child(content)
         .child(dome_layer(size, radius, dome_peak))
         .child(ring);
-    lift(pal, surface, size)
+    lift(pal, surface, size).a11y_hidden()
 }
 
 /// Crisp `1..=9` soft-candy keycap shown immediately while Mod is held.
@@ -143,7 +143,8 @@ pub fn shortcut(pal: &Palette, label: &str, size: f32) -> El {
             .center()
             .fill(pal.bg)
             .box_shadow(Shadow { spread: 1.0, color: pal.ring, inset: true, ..Shadow::default() })
-            .child(text(label).key("avatar-label").font(font).color(pal.ink).a11y_hidden());
+            .child(text(label).key("avatar-label").font(font).color(pal.ink).a11y_hidden())
+            .a11y_hidden();
     }
     let dark = pal.dark;
     let fill = if dark { w(0.10) } else { b(0.045) };
@@ -163,7 +164,7 @@ pub fn shortcut(pal: &Palette, label: &str, size: f32) -> El {
         let k = size / 16.0;
         surface = surface.box_shadow(Shadow { y: 0.5 * k, blur: 1.0 * k, color: b(0.10), ..Shadow::default() });
     }
-    surface
+    surface.a11y_hidden()
 }
 
 /// `a` at `aa` over `b` at `ba` in straight-alpha sRGB.

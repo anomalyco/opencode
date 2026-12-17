@@ -1882,7 +1882,6 @@
   "ui.sessionTurn.budgetLimit.useFreeModel": "Kostenloses Modell verwenden",
   "ui.sessionTurn.diffs.failed": "Diff nicht verfügbar",
   "ui.sessionTurn.diffs.retry": "Erneut versuchen",
-  "ui.sessionTurn.freeLimit.lineReset": "Sie haben die kostenlosen Nachrichten für heute aufgebraucht. Sie werden um {{time}} zurückgesetzt.",
   "ui.sessionTurn.freeLimit.title": "Sie haben die kostenlosen Nachrichten für heute aufgebraucht.",
   "ui.sessionTurn.goAccess.ended": "{{product}} ist abgelaufen.",
   "ui.sessionTurn.goAccess.lapsed": "{{product}} wartet auf die Verlängerung.",

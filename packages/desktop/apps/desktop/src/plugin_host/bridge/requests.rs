@@ -159,7 +159,13 @@ pub fn step_flyout(app: &mut App, plugin: Option<&std::rc::Rc<str>>, event: Flyo
         tx.instant();
     }
     if let Some(at) = effect.wake_at {
-        tx.wake_after(std::time::Duration::from_secs_f64((at - clock).max(0.0)));
+        let secs = at - clock;
+        let delay = if secs > 0.0 {
+            std::time::Duration::try_from_secs_f64(secs).unwrap_or(std::time::Duration::MAX)
+        } else {
+            std::time::Duration::ZERO
+        };
+        tx.wake_after(delay);
     }
 }
 

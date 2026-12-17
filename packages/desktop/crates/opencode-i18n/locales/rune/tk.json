@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Terminala {{count}} setir goýulsynmy?",
   "rune.terminal.paste.titleOne": "Terminala dolandyryş nyşanlary goýulsynmy?",
   "rune.textRendering.default.mac": "Deslapky (tekizlenen gyralar)",
+  "rune.tips.mobile.description": "Dünýäniň islendik ýerinden telefonyňyzda OpenCode-a giriň.",
+  "rune.tips.mobile.title": "Telefonyňyzda dowam ediň",
   "rune.toast.renameFailed": "Sessiýanyň adyny üýtgedip bolmady",
   "rune.toast.renameNoAnswer": "Serwer täze ady wagtynda tassyklamady, şonuň üçin iň soňky kabul eden ady yzyna gaýtaryldy. Birazdan täzeden synanyşyň.",
   "rune.tool.failed": "{{tool}} şowsuz boldy",

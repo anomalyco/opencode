@@ -237,11 +237,12 @@ impl PanelSidebar {
 /// The logical width of the active `ui.panelSidebar` panel: the currently rendering panel's
 /// width during render, else the last rendered `panelSidebar` width, else the side region's width.
 pub(crate) fn current_panel_width(app: &App) -> f32 {
-    let active = app.plugins.panel_width.get();
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let active = plugins.panel_width.get();
     if active > 0.0 {
         return active;
     }
-    let last = app.plugins.last_sidebar_panel_w.get();
+    let last = plugins.last_sidebar_panel_w.get();
     if last > 0.0 {
         return last;
     }
@@ -338,7 +339,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let (side, main) = (children.next().unwrap_or_else(el), children.next().unwrap_or_else(el));
         let st = &app.workspace_panes.panel_sidebar;
         let pane_w = current_panel_width(app);
-        app.plugins.last_sidebar_panel_w.set(pane_w);
+        rune::Tracked::untracked(&app.plugins).last_sidebar_panel_w.set(pane_w);
         let single_pane = PanelSidebar::is_single_pane(pane_w);
         // Files' Open file launcher keeps the tree open, its toggle disabled.
         let locked = a.flag("locked");

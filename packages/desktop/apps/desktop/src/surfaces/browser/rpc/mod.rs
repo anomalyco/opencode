@@ -13,7 +13,7 @@ mod frames;
 mod hold;
 mod idle_prune;
 mod pending_previews;
-mod reconcile;
+pub(super) mod reconcile;
 mod router;
 mod session;
 mod stamp;
@@ -60,7 +60,7 @@ pub(crate) use self::reconcile::has_active_rpc_work;
 pub use self::reconcile::{dispose_all, on_server_replaced};
 pub(crate) use self::session::trim_cold_captures;
 use self::session::SessionAttachment;
-pub use self::tunnel::grant_remote_navigation;
+pub use self::tunnel::grant_remote_navigation_for;
 pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
 use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
@@ -157,7 +157,7 @@ pub struct BrowserRpcState {
     /// Single buffered worker completion peeked when a bounded poll slice hits its budget.
     pub(super) held_worker_msg: Option<WorkerMsg>,
     /// Reusable reconcile scratch maps avoiding per-reconcile `BTreeMap`/`String` churn.
-    pub(super) reconcile_scratch: std::cell::RefCell<reconcile::ReconcileScratch>,
+    reconcile_scratch: std::cell::RefCell<reconcile::ReconcileScratch>,
     waker: Option<Waker>,
     next_diag_scope: u64,
     ref_counter: u64,
@@ -166,7 +166,7 @@ pub struct BrowserRpcState {
     pub(super) active_trace_host: Option<u64>,
     router: router::EventRouter,
     holds: hold::RpcHoldManager,
-    pub(super) agent_tabs: agent_tabs::AgentTabTracker,
+    agent_tabs: agent_tabs::AgentTabTracker,
     wake: std::cell::Cell<hold::RpcWake>,
     idle_sweep: std::cell::Cell<idle_prune::IdleSweepState>,
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
@@ -734,6 +734,7 @@ impl BrowserRpcState {
     }
 
     /// Approximate `(captures, diagnostics)` heap bytes retained across all live and preserved sessions.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> (usize, usize) {
         let mut captures = 0usize;
         let mut diagnostics = 0usize;
@@ -750,16 +751,15 @@ impl BrowserRpcState {
     }
 
     /// Approximate heap bytes retained by reusable reconcile scratch buffers.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn reconcile_scratch_bytes(&self) -> usize {
         self.reconcile_scratch.borrow().retained_bytes()
     }
 
-    /// Whether any attached session matching `sid` currently holds a wire tab matching `pred`.
-    pub(super) fn has_wire_tab_for(&self, sid: &str, pred: impl Fn(u64) -> bool) -> bool {
-        self.sessions.values().any(|att| {
-            !att.host_to_wire.is_empty()
-                && att.session_id == sid
-                && att.host_to_wire.keys().copied().any(&pred)
+    /// Whether any attached session matching `(server, sid)` holds a wire tab matching `pred`.
+    pub(super) fn has_wire_tab_for(&self, server: &ServerKey, sid: &str, pred: impl Fn(u64) -> bool) -> bool {
+        self.sessions.iter().any(|((k, s), att)| {
+            k == server && s == sid && !att.host_to_wire.is_empty() && att.host_to_wire.keys().copied().any(&pred)
         })
     }
 
@@ -769,11 +769,12 @@ impl BrowserRpcState {
         if !stamp::session_summary(self, app.kernel.slots.version(&BROWSER_RPC)).any_wire_tabs {
             return (0, 0);
         }
+        let active_srv = crate::servers::runtime::active(app);
         let (mut xor, mut cnt) = (0u64, 0u32);
         for ((srv, key_sid), att) in &self.sessions {
             if !att.host_to_wire.is_empty()
                 && att.host_to_wire.keys().copied().any(&pred)
-                && reconcile::session_busy_on(app, srv, &att.session_id)
+                && (reconcile::session_busy_on(app, srv, &att.session_id) || (srv != active_srv && reconcile::parked_session_busy(app, srv, &att.session_id)))
             {
                 xor ^= stamp::hash_pair(srv.as_str(), key_sid.as_str());
                 cnt = cnt.wrapping_add(1);

@@ -91,6 +91,11 @@ fn speed_mark(p: &Pal, speed: &str, offered: &[Speed]) -> El {
         .child(speed_icon(p, bolts_of(speed, offered)))
 }
 
+// Match the serving provider, since the same Claude model can also come from Console or Go.
+fn trigger_account(model: &Model) -> Option<&'static str> {
+    (model.provider() == "claude-agent").then_some("Claude Agent")
+}
+
 /// Composer trigger for the experimental model preset menu (`ModelPresetControl`).
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let open = s.pickers().open() == Some(Kind::Model);
@@ -108,18 +113,13 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
         let offered = pk.speeds_for(&item.key);
         words = words.child(speed_mark(p, sp, &offered));
     }
-    let body = match item {
-        Some(item) => row()
-            .key("preset-trigger-body")
-            .shrink()
-            .min_w(0.0)
-            .gap(6.0)
-            .center_y()
-            .child(maker_icon(p, pk, item))
-            .child(words),
-        None => words,
-    };
-    let mut button = crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, open)
+    // Fold the account with the chevron before the model name has to truncate.
+    if chevron && let Some(account) = item.and_then(trigger_account) {
+        words = words
+            .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
+            .child(text(account).key("preset-account").font(BUTTON).color(p.faint).shrink().truncate_fade());
+    }
+    let mut button = crate::composer::ghost_with(p, Kind::Model.key(), words, chevron, open)
         .label_static(Kind::Model.choose_label())
         .expanded(open)
         .motion(Spring::NONE)
@@ -152,9 +152,6 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
     let mut w = measure(&name);
-    if item.is_some() {
-        w += 16.0 + 6.0;
-    }
     if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
         w += 6.0 + measure(&effort_label(variant));
     }
@@ -164,7 +161,8 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
             w += BOLT_OFFSET;
         }
     }
-    [w, w]
+    let full = item.and_then(trigger_account).map_or(w, |account| w + 6.0 + measure("·") + 6.0 + measure(account));
+    [w, full]
 }
 
 /// Full overlay layer: outside scrim, anchored preset popover, and optional speed submenu.
@@ -205,6 +203,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let list_body = sections::list_section::<S>(s, p, view, single, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
     let tune = active
         .as_ref()
+        .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
         .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds));
     let hints = super::tune::hints_footer(p, view, single, active.as_ref(), !active_speeds.is_empty());
 

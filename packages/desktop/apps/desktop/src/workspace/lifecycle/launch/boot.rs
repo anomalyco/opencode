@@ -15,23 +15,6 @@ use crate::{App, Route, Source, session_pages};
 
 static DEFERRED: AtomicBool = AtomicBool::new(false);
 
-/// Windows: a release build is a windowed program (see `build.rs`), which Windows starts without
-/// a console. Started from a terminal, it writes to that terminal's console (`--version`, logs);
-/// output redirected to a file or a pipe already has somewhere to go.
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)]
-pub fn attach_console() {
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE};
-    // SAFETY: reads this process's standard error handle, and attaches to its parent's console
-    // when it has none; both fail harmlessly.
-    unsafe {
-        if GetStdHandle(STD_ERROR_HANDLE).is_null() { AttachConsole(ATTACH_PARENT_PROCESS); }
-    }
-}
-
-#[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
-pub fn attach_console() {}
-
 /// In a build that records the profile-guided optimisation profile (`apps/desktop/scripts/pgo.ps1`), the counts:
 /// LLVM's runtime writes them when the process ends normally, and the fast exit ends it with
 /// `TerminateProcess`, which runs no exit handler.
@@ -649,6 +632,9 @@ impl App {
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
         self.composer_ext.attach.store.markdown.set_fetch(
             std::sync::Arc::new(move |directory: &str, path: &str| {
+                if let Some(item) = browser_policy::preview::artifact_address(path) {
+                    return files.get_bytes(&browser_policy::preview::artifact_view_path(&item)).map_err(|e| e.kind.to_string());
+                }
                 // A machine's file is on no disk here, local server or not.
                 if opencode_kit::machine_path::is_machine_path(path) {
                     return files.machine_file(path).map_err(|e| e.kind.to_string());
@@ -673,6 +659,11 @@ impl App {
         // lacks: the copy is live, and newer than these reads.
         let joined = crate::windows::peer::joined(self);
         if !joined || self.projects.is_empty() { *self.projects = opencode_kit::model::parse_projects(&f.projects); }
+        if let Some(a) = f.active.as_ref().filter(|_| !joined) {
+            let map = a.get("data").unwrap_or(a);
+            *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();
+            self.stops.active_sync.mark_boot_synced();
+        }
         if let Some(sessions) = f.sessions {
             // The saved list stood in for this one: a session the server no longer lists goes.
             if let Some(saved) = self.launch.saved_list.take() { saved.retire(&mut self.sessions); }
@@ -681,11 +672,6 @@ impl App {
         }
         if let Some(tier1) = f.tier1 {
             crate::connect::picker_reads::first(self, tier1);
-        }
-        if let Some(a) = f.active.as_ref().filter(|_| !joined) {
-            let map = a.get("data").unwrap_or(a);
-            *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();
-            self.stops.active_sync.mark_boot_synced();
         }
         crate::windows::peer::touch(self);
         // A fresh profile has used no projects yet: Home lists none, as Desktop's
@@ -740,6 +726,9 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         crate::windows::peer::join(s, Some(inbox_wake.clone()));
         // A window that started in its opener's copy was woken plainly until now.
         crate::windows::peer::set_waker(s, inbox_wake);
+        // apply_first can run before Source::Live. Subscribe first so updates during
+        // the server-wide read are buffered, including on Home and parked servers.
+        crate::subagents::jobs::list_all(s);
         evict::on_live_connected(s, &active_srv, missing_tabs, missing, tx);
     }
 

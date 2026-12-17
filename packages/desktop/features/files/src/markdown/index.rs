@@ -276,6 +276,23 @@ impl VirtualDoc {
         format!("mdr-{:016x}-{row_idx}", self.pane_tag)
     }
 
+    /// Stack-formats `"mdr-{pane_tag:016x}-{row_idx}"` matching [`Self::row_key`] with zero heap
+    /// allocation per virtual row.
+    #[inline]
+    pub(super) fn emit_row_key(&self, row_idx: usize, emit: &mut dyn FnMut(&str)) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut prefix = [0u8; 21];
+        prefix[..4].copy_from_slice(b"mdr-");
+        let tag = self.pane_tag;
+        for (i, slot) in prefix[4..20].iter_mut().enumerate() {
+            *slot = HEX[((tag >> (60 - i * 4)) & 0xf) as usize];
+        }
+        prefix[20] = b'-';
+        if let Ok(p) = std::str::from_utf8(&prefix) {
+            opencode_ui::virtual_key::emit_index_key(p, row_idx, emit);
+        }
+    }
+
     /// Parses `row_idx` back out of a row key or relative element path produced under [`Self::list_key`].
     pub(super) fn parse_row_index(&self, path: &str) -> Option<usize> {
         let prefix = format!("mdr-{:016x}-", self.pane_tag);

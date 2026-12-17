@@ -346,7 +346,7 @@ fn errors_notices_and_retries_follow_the_footer_rules() {
         failed(
             "msg_4",
             3000,
-            json!({ "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_600_000 }),
+            json!({ "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_700_000 }),
         ),
         failed(
             "msg_5",
@@ -362,9 +362,10 @@ fn errors_notices_and_retries_follow_the_footer_rules() {
     let screen = h.wait_for("Retry due");
     assert!(screen.contains("   Error: bad request"), "{screen}");
     assert!(screen.contains("   Error: the runner crashed"), "{screen}");
-    // The free messages reset after the delay the server sent; a usage limit at the time the console's refusal names.
+    // The free limit names no time, as Console jitters its retry-after; a usage limit resets when the refusal names.
     let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(words.contains("You've used today's free messages. They reset at"), "{screen}");
+    assert!(words.contains("You've used today's free messages."), "{screen}");
+    assert!(!words.contains("reset at"), "{screen}");
     assert!(screen.contains("   Upgrade to OpenCode Go → /connect · Switch model → /models"), "{screen}");
     // A usage limit is a bordered notice with the model-list key.
     assert!(screen.contains("  ┃ Usage limit reached"), "{screen}");
@@ -735,11 +736,12 @@ fn a_live_free_limit_stop_restores_the_prompt_and_offers_go() {
         1,
         json!({
             "sessionID": ID, "assistantMessageID": "msg_2",
-            "error": { "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_600_000 },
+            "error": { "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_700_000 },
         }),
     );
     let screen = h.wait_for("Free limit reached");
     assert!(screen.contains("You've used today's free messages."), "{screen}");
+    assert!(!screen.contains("Resets at"), "{screen}");
     let prompt = h.tui.textarea.borrow().clone().expect("the prompt is focused");
     assert_eq!(prompt.text(), "Write the tests");
 }

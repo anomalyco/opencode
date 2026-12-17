@@ -1,12 +1,13 @@
 //! Async-signal-safe POSIX `sigaction` fault handlers and allocation-free raw file I/O for
 //! `last_exit` on macOS and Linux.
 //!
-//! All NUL-terminated path byte buffers, process PID, main-thread stack bounds, and the baseline
-//! 64-byte `last-exit.bin` payload are pre-computed into static storage once during `init_hooks()`
-//! before `sigaction` arms `on_fatal_signal`. The signal handler performs zero heap allocations,
+//! All NUL-terminated path byte buffers, process PID, and main-thread stack bounds are
+//! pre-computed into static storage once during `init_hooks()` before `sigaction` arms
+//! `on_fatal_signal`. The signal handler performs zero heap allocations,
 //! zero mutex locks, zero Rust formatting, zero `pthread_*` or `flock` calls, and only strictly
 //! POSIX async-signal-safe syscalls (`open` with `O_NOFOLLOW | O_CLOEXEC`, `lseek`, `read`,
-//! `write`, `ftruncate`, `close`, `kill`, `sigaction`, `sigprocmask`, `raise`, `_exit`).
+//! `write`, `ftruncate`, `close`, `clock_gettime`, `kill`, `sigaction`, `sigprocmask`, `raise`,
+//! `_exit`).
 #![allow(unsafe_code)]
 
 use std::cell::UnsafeCell;
@@ -64,40 +65,6 @@ impl StaticPathBuf {
     }
 }
 
-/// Pre-computed 64-byte baseline `last-exit.bin` payload (`TAG_FATAL`, `FLAG_OS_EXCEPTION`, PID,
-/// valid CRC32) initialized once in `init_hooks()`.
-struct StaticRecordBuf {
-    ready: AtomicBool,
-    buf: UnsafeCell<[u8; RECORD_BYTES]>,
-}
-
-// SAFETY: written once during `init_hooks()` before `ready` is published with `Ordering::Release`
-// and only read immutably after `ready.load(Ordering::Acquire)` observes `true`.
-unsafe impl Sync for StaticRecordBuf {}
-
-impl StaticRecordBuf {
-    const fn new() -> Self {
-        Self { ready: AtomicBool::new(false), buf: UnsafeCell::new([0u8; RECORD_BYTES]) }
-    }
-
-    fn init(&self, bytes: [u8; RECORD_BYTES]) {
-        // SAFETY: called once during `init_hooks()` before `ready` is published and before
-        // `install_os_hooks()` arms any signal handler.
-        unsafe {
-            *self.buf.get() = bytes;
-        }
-        self.ready.store(true, Ordering::Release);
-    }
-
-    fn get(&self) -> Option<[u8; RECORD_BYTES]> {
-        if !self.ready.load(Ordering::Acquire) {
-            return None;
-        }
-        // SAFETY: `ready` was published with `Ordering::Release` after `buf` was frozen.
-        Some(unsafe { *self.buf.get() })
-    }
-}
-
 static RECORD_PATH: StaticPathBuf = StaticPathBuf::new();
 static SKIP_PATH: StaticPathBuf = StaticPathBuf::new();
 static LEASE_PATH: StaticPathBuf = StaticPathBuf::new();
@@ -105,7 +72,6 @@ static FAULT_LOG_PATH: StaticPathBuf = StaticPathBuf::new();
 static LOGS_DIR_PATH: StaticPathBuf = StaticPathBuf::new();
 static LOGS_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static FAULT_LOG_WROTE: AtomicBool = AtomicBool::new(false);
-static FALLBACK_RECORD: StaticRecordBuf = StaticRecordBuf::new();
 static CACHED_PID: AtomicU32 = AtomicU32::new(0);
 
 static mut ALT_STACK: [u8; 65_536] = [0; 65_536];
@@ -124,17 +90,6 @@ impl EncodedPaths {
         LEASE_PATH.init(&lease);
         let pid = raw_pid_syscall();
         CACHED_PID.store(pid, Ordering::Release);
-        FALLBACK_RECORD.init(encode_record(
-            TAG_FATAL,
-            FLAG_OS_EXCEPTION,
-            0,
-            pid,
-            0,
-            u64::MAX,
-            1,
-            0,
-            1,
-        ));
         Self { record, skip }
     }
 }
@@ -143,6 +98,9 @@ pub(in super::super) fn is_valid_raw_fd(fd: isize) -> bool {
     fd >= 0
 }
 
+/// Encodes the fault record directly on the stack via `encode_record` (pure 64-byte stack math,
+/// zero allocations, locks, or syscalls; strictly async-signal-safe) so `recorded_at_ms` is always
+/// populated live rather than returning a startup-frozen fallback buffer.
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn encode_fault_record(
     tag: u8,
@@ -154,19 +112,8 @@ pub(in super::super) fn encode_fault_record(
     seq: u64,
     session_hash: u64,
     consecutive: u32,
+    recorded_at_ms: u64,
 ) -> [u8; RECORD_BYTES] {
-    if tag == TAG_FATAL
-        && flags == FLAG_OS_EXCEPTION
-        && code == 0
-        && requested_bytes == 0
-        && avail_commit_bytes == u64::MAX
-        && seq == 1
-        && session_hash == 0
-        && consecutive == 1
-        && let Some(precomputed) = FALLBACK_RECORD.get()
-    {
-        return precomputed;
-    }
     encode_record(
         tag,
         flags,
@@ -177,6 +124,7 @@ pub(in super::super) fn encode_fault_record(
         seq,
         session_hash,
         consecutive,
+        recorded_at_ms,
     )
 }
 
@@ -191,6 +139,23 @@ pub(in super::super) fn raw_pid() -> u32 {
         return cached;
     }
     raw_pid_syscall()
+}
+
+/// Current UTC wall-clock time in Unix milliseconds, or `0` on error or pre-epoch clocks.
+/// Uses POSIX async-signal-safe `clock_gettime(CLOCK_REALTIME)` with zero heap allocation.
+pub(in super::super) fn now_unix_ms() -> u64 {
+    // SAFETY: `ts` is a zero-initialisable `libc::timespec` POD struct on this stack;
+    // `clock_gettime` is POSIX async-signal-safe and writes only `ts`.
+    unsafe {
+        let mut ts: libc::timespec = core::mem::zeroed();
+        if libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut ts) == 0 && ts.tv_sec >= 0 {
+            let sec = ts.tv_sec as u64;
+            let nsec = if ts.tv_nsec >= 0 { ts.tv_nsec as u64 } else { 0 };
+            sec.saturating_mul(1_000).saturating_add(nsec / 1_000_000)
+        } else {
+            0
+        }
+    }
 }
 
 pub(in super::super) fn pid_alive(pid: u32) -> bool {
@@ -346,7 +311,17 @@ pub(in super::super) fn prepare_fault_log_dir() {
     }
 }
 
-pub(in super::super) fn write_fault_log_file(text: &[u8]) {
+pub(in super::super) fn fault_log_written_this_process() -> bool {
+    FAULT_LOG_WROTE.load(Ordering::Acquire)
+}
+
+/// Writes the panic header without calling `backtrace`/`dladdr`, keeping `last-fault.txt` writes
+/// free of dynamic-loader locks on Unix.
+pub(in super::super) fn write_panic_stack(header: &[u8]) {
+    write_fault_log_file(header);
+}
+
+fn write_fault_log_file(text: &[u8]) {
     let fd = open_fault_log_raw(true);
     if fd >= 0 {
         write_all_raw(fd, text);
@@ -374,10 +349,11 @@ fn write_signal_fault_log(sig: libc::c_int, addr: usize) {
     if fd < 0 {
         return;
     }
-    let mut buf = [0u8; 160];
+    let mut buf = [0u8; 192];
     let mut len = 0usize;
     let mut push = |bytes: &[u8]| {
-        let take = bytes.len().min(buf.len() - len);
+        let cap = buf.len() - 1;
+        let take = bytes.len().min(cap - len);
         buf[len..len + take].copy_from_slice(&bytes[..take]);
         len += take;
     };
@@ -399,6 +375,12 @@ fn write_signal_fault_log(sig: libc::c_int, addr: usize) {
     }
     push(&dec[at..]);
     push(b")");
+    let mut iso = [0u8; 20];
+    let iso_len = super::super::fault_log::format_utc_iso(now_unix_ms(), &mut iso);
+    if iso_len > 0 {
+        push(b" at=");
+        push(&iso[..iso_len]);
+    }
     if addr != 0 {
         push(b" at 0x");
         let mut hex = [0u8; 16];
@@ -409,7 +391,8 @@ fn write_signal_fault_log(sig: libc::c_int, addr: usize) {
         }
         push(&hex);
     }
-    push(b"\n");
+    buf[len] = b'\n';
+    len += 1;
     write_all_raw(fd, &buf[..len]);
     // SAFETY: `fd` was just opened by `open_fault_log_raw` and is closed once here.
     unsafe {
@@ -627,6 +610,7 @@ pub(in super::super) fn try_lock_profile_lease() -> LeaseProbe {
             return LeaseProbe::Held(LeaseGuard(fd as isize));
         }
         let err = std::io::Error::last_os_error().raw_os_error();
+        #[allow(unreachable_patterns)]
         let busy = matches!(err, Some(libc::EWOULDBLOCK) | Some(libc::EAGAIN));
         let _ = libc::close(fd);
         if busy { LeaseProbe::Busy } else { LeaseProbe::Unchecked }

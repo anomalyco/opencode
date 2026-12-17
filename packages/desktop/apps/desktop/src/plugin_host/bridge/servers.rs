@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use opencode_kit::json::lenient::{KeyStr, StrictIgnored, StrictLenientString, strict_map};
 use opencode_kit::servers::HttpBase;
 use opencode_servers::plugin_server::{self, PluginEntry, PluginStage};
 use opencode_plugin_spec::ServerState;
@@ -66,9 +67,9 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     for s in fresh {
         app.plugins.checking.insert(s.key.clone());
         let deliver = app.deliverer();
-        crate::plugin_host::tasks::run(move || {
+        crate::plugin_host::tasks::run_health(move || {
             let server = opencode_kit::client::Server::new(&s.rec.url).with_password(&s.rec.password);
-            let version = server.get("/api/info").ok().and_then(|v| v["version"].as_str().map(str::to_owned));
+            let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
                 app.plugins.checking.remove(&s.key);
                 let still = all(app).into_iter().any(|c| c.key == s.key && c.rec.url == s.rec.url && c.rec.state == ServerState::Ready);
@@ -121,15 +122,34 @@ pub fn read_own_version(app: &mut App) {
         server.clone()
     };
     let deliver = app.deliverer();
-    crate::plugin_host::tasks::run(move || {
-        let info = server.get("/api/info").ok();
-        let version = info.as_ref().and_then(|v| v["version"].as_str().map(str::to_owned));
+    crate::plugin_host::tasks::run_health(move || {
+        let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
         deliver(Box::new(move |app: &mut App, _: &mut Tx| {
             if let Some(v) = version {
                 set_own_version(app, &v);
             }
         }));
     });
+}
+
+struct InfoVersion(Option<String>);
+
+strict_map!('de, InfoVersion, InfoVersion(None), |map| {
+    let mut version = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "version" {
+            version = map.next_value::<StrictLenientString>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(InfoVersion(version))
+});
+
+fn parse_info_version_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
+    opencode_kit::json::from_slice::<InfoVersion>(bytes)
+        .map(|v| v.0)
+        .map_err(|e| e.to_string())
 }
 
 /// Home shows plugin server `key` once it's ready and listed (`Servers:Connect`, kept as the

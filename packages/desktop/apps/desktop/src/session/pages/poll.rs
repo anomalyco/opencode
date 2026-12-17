@@ -375,21 +375,34 @@ impl crate::App {
                         }
                         let is_opening = self.opening.as_ref().is_some_and(|o| o.id == key.id);
                         let is_routed = self.route == crate::Route::here(key.id.clone());
-                        let is_404 = error.status() == Some(404);
-                        if is_404
-                            && (is_opening
-                                || is_routed
-                                || self
-                                    .services
-                                    .session_states
-                                    .get(crate::servers::runtime::active(self).as_str(), &key.id)
-                                    .is_some())
+                        let active_srv = error
+                            .is_session_not_found()
+                            .then(|| crate::servers::runtime::active(self).clone());
+                        let owns_tab = active_srv.as_ref().is_some_and(|srv| {
+                            Tracked::untracked(&self.tabs)
+                                .iter()
+                                .any(|t| !t.is_draft() && t.server == *srv && t.id == key.id)
+                        });
+                        if owns_tab
+                            || (error.status() == Some(404)
+                                && (is_opening
+                                    || is_routed
+                                    || self
+                                        .services
+                                        .session_states
+                                        .get(crate::servers::runtime::active(self).as_str(), &key.id)
+                                        .is_some()))
                         {
                             if is_opening {
                                 *self.opening = None;
                             }
-                            if Tracked::untracked(&self.queue.starts).has_rollback(&key.id) {
+                            let starts = Tracked::untracked(&self.queue.starts);
+                            if starts.has(&key.id) || starts.has_rollback(&key.id) {
                                 changed |= is_opening;
+                            } else if let Some(srv) = active_srv
+                                && owns_tab
+                            {
+                                changed |= self.prune_deleted_session_tabs(&srv, std::slice::from_ref(&key.id), tx) || is_opening;
                             } else {
                                 changed |= crate::session_state::missing(self, &key.id, tx);
                             }

@@ -36,29 +36,37 @@ pub fn visible_uids(s: &App) -> Vec<String> {
         .collect();
     let group_ids: FxHashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
     let gids = member_gids(doc, unpinned.iter().copied());
-    for g in &doc.groups {
-        let sec_id = format!("tabgroup:{}", g.id);
-        if nav.collapsed.contains(&sec_id) {
-            continue;
-        }
-        for (t, gid) in unpinned.iter().zip(&gids) {
-            if *gid == Some(g.id.as_str()) {
-                let uid = t.uid();
-                if !out.contains(&uid) {
-                    out.push(uid);
+    let extra: Vec<&str> = {
+        let mut seen: FxHashSet<&str> = out.iter().map(String::as_str).collect();
+        seen.reserve(unpinned.len());
+        let mut added: Vec<&str> = Vec::with_capacity(unpinned.len());
+        for g in &doc.groups {
+            let sec_id = format!("tabgroup:{}", g.id);
+            if nav.collapsed.contains(&sec_id) {
+                continue;
+            }
+            for (t, gid) in unpinned.iter().zip(&gids) {
+                if *gid == Some(g.id.as_str()) {
+                    let uid = t.uid_str();
+                    if seen.insert(uid) {
+                        added.push(uid);
+                    }
                 }
             }
         }
-    }
-    for (t, gid) in unpinned.iter().zip(&gids) {
-        let grouped = gid.is_some_and(|gid| group_ids.contains(gid));
-        if !grouped {
-            let uid = t.uid();
-            if !out.contains(&uid) {
-                out.push(uid);
+        for (t, gid) in unpinned.iter().zip(&gids) {
+            let grouped = gid.is_some_and(|gid| group_ids.contains(gid));
+            if !grouped {
+                let uid = t.uid_str();
+                if seen.insert(uid) {
+                    added.push(uid);
+                }
             }
         }
-    }
+        added
+    };
+    out.reserve(extra.len());
+    out.extend(extra.into_iter().map(str::to_owned));
     out
 }
 
@@ -91,14 +99,15 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         }
         let sec_id = format!("tabgroup:{}", g.id);
         let collapsed = nav.collapsed.contains(&sec_id);
-        let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
-            .color(p.icon_muted)
-            .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-            .mirror_in_rtl();
-        let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
+        let hdr_key = ["nav-tabgrp-hdr-", g.id.as_str()].concat();
         let hdr = if let Some(field) = groups::editing(s, &g.id) {
+            let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
+                .color(p.icon_muted)
+                .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                .mirror_in_rtl();
+            let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
             row()
-                .key(["nav-tabgrp-hdr-", g.id.as_str()].concat())
+                .key(hdr_key)
                 .w_full()
                 .h(24.0)
                 .px(8.0)
@@ -109,38 +118,60 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 .child(dot)
                 .child(groups::rename_field(p, field, GROUP_HEAD))
         } else {
-            let gid = g.id.clone();
-            let rename_id = g.id.clone();
-            row()
-                .key(["nav-tabgrp-hdr-", g.id.as_str()].concat())
-                .role("button")
-                .label(g.name.clone())
-                .expanded(!collapsed)
-                .w_full()
-                .h(24.0)
-                .px(8.0)
-                .gap(6.0)
-                .center_y()
-                .radius(4.0)
-                .hover(p.hover)
-                .focus_inset(p)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    let c = &mut super::state_mut(s).collapsed;
-                    if !c.remove(&sec_id) {
-                        c.insert(sec_id.clone());
-                    }
-                })
-                .on_double_press(move |s: &mut App, tx: &mut Tx| {
-                    groups::start_rename(s, &rename_id, tx);
-                })
-                .on_secondary_press(move |s: &mut App, press, tx| {
-                    groups::open_group_options(s, &gid, press.into(), tx);
-                })
-                .child(chevron)
-                .child(dot)
-                .child(text(g.name.clone()).font(GROUP_HEAD).color(p.muted).truncate())
-                .child(spacer())
+            let hidden_draft = collapsed && crate::view::sidebar::pins::any_hidden_tab_draft(s, &indices);
+            let hdr_ver = {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                (
+                    (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+                    opencode_i18n::locale().id(),
+                    opencode_ui::scroller::device_scale().to_bits(),
+                    (g.id.as_str(), g.name.as_str(), g.color, collapsed, hidden_draft),
+                )
+                    .hash(&mut h);
+                h.finish()
+            };
+            rune::memo(hdr_key.as_str(), hdr_ver, || {
+                let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
+                    .color(p.icon_muted)
+                    .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                    .mirror_in_rtl();
+                let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
+                let gid = g.id.clone();
+                let rename_id = g.id.clone();
+                let header_row = row()
+                    .key(hdr_key.clone())
+                    .role("button")
+                    .label(g.name.clone())
+                    .expanded(!collapsed)
+                    .w_full()
+                    .h(24.0)
+                    .px(8.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(4.0)
+                    .hover(p.hover)
+                    .focus_inset(p)
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        tx.instant();
+                        let c = &mut super::state_mut(s).collapsed;
+                        if !c.remove(&sec_id) {
+                            c.insert(sec_id.clone());
+                        }
+                    })
+                    .on_double_press(move |s: &mut App, tx: &mut Tx| {
+                        groups::start_rename(s, &rename_id, tx);
+                    })
+                    .on_secondary_press(move |s: &mut App, press, tx| {
+                        groups::open_group_options(s, &gid, press.into(), tx);
+                    })
+                    .child(chevron)
+                    .child(dot)
+                    .child(text(g.name.clone()).font(GROUP_HEAD).color(p.muted).truncate())
+                    .child(spacer())
+                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)));
+                if hidden_draft { header_row.description_static(t!("rune.sidebar.unsentDraft")) } else { header_row }
+            })
         };
         let mut block = col().key(["nav-tabgrp-", g.id.as_str()].concat()).w_full().gap(2.0).child(hdr);
         if !collapsed {
@@ -197,7 +228,7 @@ fn sized_strip(s: &App, p: &Pal, key: &str, indices: &[usize]) -> El {
     for (pos, &idx) in indices.iter().enumerate() {
         if let Some(tab) = s.tabs.get(idx) {
             box_el = box_el.child(
-                el().key(format!("nav-tab-anchor-{}", tab.uid()))
+                el().key(["nav-tab-anchor-", tab.uid_str()].concat())
                     .pin(Some(0.0), Some(pos as f32 * pitch), None, None)
                     .size(0.0, row_h)
                     .a11y_hidden(),
@@ -232,7 +263,7 @@ pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sec
         }
         if !shown.is_empty() {
             let dot = el().key("nav-top-group-dot").size(6.0, 6.0).radius(3.0).fill(groups::swatch_color(p, g.color));
-            sections.breaks.push(rune_kit::shell::TabBreak::new(format!("nav-top-grp-{}", g.id), shown.len(), dot, 10.0));
+            sections.push_break(format!("nav-top-grp-{}", g.id), shown.len(), dot, 10.0);
         }
         shown.extend(members);
     }
@@ -244,7 +275,7 @@ pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sec
         .collect();
     if !shown.is_empty() && !rest.is_empty() {
         let line = el().key("nav-top-rest-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
-        sections.breaks.push(rune_kit::shell::TabBreak::new("nav-top-rest".to_owned(), shown.len(), line, 1.0));
+        sections.push_break("nav-top-rest", shown.len(), line, 1.0);
     }
     shown.extend(rest);
     (shown, sections)

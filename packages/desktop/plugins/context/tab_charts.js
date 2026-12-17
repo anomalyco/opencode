@@ -109,7 +109,7 @@ function getMapLayout(state, snap, pal, innerW) {
     const c = state._mapCache;
     if (c && c.snap === snap && c.palKey === pal.key && c.innerW === innerW) return c;
 
-    const mapDenom = Math.max(1, snap.measured);
+    const mapDenom = Math.max(1, snap.measured > 0 ? snap.measured : snap.estTotal);
     const knownItems = [];
     let unattrTok = 0;
     let smallSum = 0;
@@ -166,6 +166,8 @@ function getMapLayout(state, snap, pal, innerW) {
         });
     }
 
+    const estimated = !(snap.measured > 0) && snap.estTotal > 0;
+    const pfx = estimated ? "~" : "";
     const specs = new Array(rects.length);
     for (let i = 0; i < rects.length; i++) {
         const r = rects[i];
@@ -185,8 +187,8 @@ function getMapLayout(state, snap, pal, innerW) {
         const st = palette.cat(pal, styleCat);
         const dispLabel = r.item.label;
         const needW = Math.ceil((dispLabel || "").length * 7.2) + 34;
-        const pctText = analyze.fmtPct(r.item.share);
-        const tokText = analyze.fmtTok(r.item.value);
+        const pctText = `${pfx}${analyze.fmtPct(r.item.share)}`;
+        const tokText = `${pfx}${analyze.fmtTok(r.item.value)}`;
         specs[i] = {
             id: r.item.id,
             cat: r.item.cat,
@@ -215,7 +217,7 @@ function getMapLayout(state, snap, pal, innerW) {
     return layout;
 }
 
-function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg) {
+function buildMap(env, view, pal, localeId, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg) {
     const focus = hov || sel;
     const layout = getMapLayout(env.state, snap, pal, innerW);
     const { trayPad, mapW, mapH, specs } = layout;
@@ -343,9 +345,9 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
         });
     }
 
-    const mapHdr = view.Memo("ctx-map-hdr", pal.key, () =>
+    const mapHdr = view.Memo("ctx-map-hdr", `${pal.key}:${localeId}`, () =>
         ui.row({ w: "full", h: 20, align: "center" }, [
-            ui.text("Used context", { ...SUB, color: "text-muted", noWrap: true }),
+            ui.text(env.I18n.T("usage.contextUsed"), { ...SUB, color: "text-muted", noWrap: true }),
         ])
     );
 
