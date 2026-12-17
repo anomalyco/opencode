@@ -160,12 +160,11 @@ rune_register::register!(SCENE_LIST: Scene = [
         s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
         crate::session::meta::flags::set_fixture(s, None, "no_project", true);
     }),
-    // New Navigation with the open session's turn running (its row's radar and the Running shelf) and two pinned sessions at the top.
+    // New Navigation with the open session's turn running (its row's radar) and two pinned sessions at the top.
     ("new-navigation-busy", |s| {
         busy_scene(s);
         side_tabs(s);
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
-        s.settings.new_navigation.running_at_bottom = true;
         let srv = crate::servers::runtime::active(s).clone();
         for id in ["ses_fx0003aaaaaaaaaaaaaaaaaa", "ses_fx0006aaaaaaaaaaaaaaaaaa"] {
             crate::tabs::pins::update(s, |d| d.pin(crate::tabs::pins::PinRef::new(srv.clone(), id)));

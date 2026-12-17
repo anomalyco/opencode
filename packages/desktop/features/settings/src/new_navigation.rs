@@ -105,6 +105,8 @@ pub struct NavigationSettings {
     /// Each row's second line names its server, once more than one is connected.
     pub show_server: bool,
     pub row_actions: Vec<RowAction>,
+    /// Subagents, archived sessions and the running shelf are always off: the menu no longer
+    /// offers them, so saved values are ignored.
     pub subagents: bool,
     pub archived: bool,
     pub running_at_bottom: bool,
@@ -137,18 +139,10 @@ impl Default for NavigationSettings {
 impl NavigationSettings {
     /// Rows are always compact for now; the project and server second line replaces the
     /// Detailed and Custom layouts.
-    /// The plain sidebar: no grouping, no second line, no subagents, archived or bottom shelf.
+    /// The plain sidebar: no grouping and no second line.
     /// Builds without the options menu always use it, whatever an earlier build saved.
     fn plain(self) -> Self {
-        Self {
-            group_by: GroupBy::None,
-            show_project: false,
-            show_server: false,
-            subagents: false,
-            archived: false,
-            running_at_bottom: false,
-            ..self
-        }
+        Self { group_by: GroupBy::None, show_project: false, show_server: false, ..self }
     }
 
     pub fn shown_layout(&self) -> Option<RowLayout> {
@@ -203,9 +197,9 @@ impl NavigationSettings {
             show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
-            subagents: v["subagents"].as_bool().unwrap_or(d.subagents),
-            archived: v["archived"].as_bool().unwrap_or(d.archived),
-            running_at_bottom: v["runningAtBottom"].as_bool().unwrap_or(d.running_at_bottom),
+            subagents: false,
+            archived: false,
+            running_at_bottom: false,
             auto_archive: AutoArchive::parse(v["autoArchive"].as_str()),
         };
         if options_available() { parsed } else { parsed.plain() }

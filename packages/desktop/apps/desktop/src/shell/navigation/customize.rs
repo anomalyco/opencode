@@ -67,21 +67,11 @@ fn build_menu(s: &App) -> Menu {
     let servers = crate::servers::registry::visible(s).len();
     let eff_group = nav.group_by.effective(servers);
 
-    let show = Menu::new(t!("navigation.view.show"))
-        .min_width(180.0)
-        .item(Item::new("navv:toggle:subagents", t!("navigation.setting.subagents.title")).checked(nav.subagents))
-        .item(Item::new("navv:toggle:archived", t!("navigation.setting.archived.title")).checked(nav.archived))
-        .item(
-            Item::new("navv:toggle:runningAtBottom", t!("navigation.setting.runningAtBottom.title"))
-                .checked(nav.running_at_bottom),
-        );
-
     Menu::new(t!("navigation.view.title"))
         .align(Align::End)
         .min_width(220.0)
         .gap(4.0)
         .item(Item::new("navv:toggle:groupStatus", t!("rune.navigation.groupByStatus")).checked(eff_group == GroupBy::Status))
-        .submenu("navv:show", t!("navigation.view.show"), show)
         .separator()
         .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project))
         .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)))
@@ -95,11 +85,6 @@ fn handle_pick(s: &mut App, picked: &str, _tx: &mut Tx) {
         }),
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
-        "toggle:subagents" => s.change_settings(|x| x.new_navigation.subagents = !x.new_navigation.subagents),
-        "toggle:archived" => s.change_settings(|x| x.new_navigation.archived = !x.new_navigation.archived),
-        "toggle:runningAtBottom" => {
-            s.change_settings(|x| x.new_navigation.running_at_bottom = !x.new_navigation.running_at_bottom)
-        }
         _ => {}
     }
 }
