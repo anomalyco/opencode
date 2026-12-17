@@ -93,6 +93,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
             (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8), hidden_draft),
+            (sec.hidden_sessions.len(), sec.rows.len()),
             (proj_key, projectless),
             menu_server.as_ref().map(ServerKey::as_str),
         )
@@ -149,6 +150,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             HiddenMark::Working => session_view::style::activity_ring_sized(p, 12.0),
         });
         let title_el = text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate();
+        // No chevron: a collapsed section shows how many sessions it holds, centred in a 24 pt box
+        // so it lines up under the Sessions bar's options button.
+        let collapsed_count = (sec.collapsible && sec.collapsed).then(|| {
+            el().key("count").w(24.0).center().child(
+                text((sec.hidden_sessions.len() + sec.rows.len()).to_string()).font(SECTION_HEAD).color(p.faint),
+            )
+        });
         let title_el = if has_leading { title_el.ml(4.0) } else { title_el };
         let mut hdr = row()
             .key(hdr_key.clone())
@@ -199,24 +207,14 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                     .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
                     .child(spacer())
                     .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
-                    .child(
-                        icon(&ic::CHEVRON_DOWN, 12.0)
-                            .color(p.icon_muted)
-                            .icon_rotation(if sec.collapsed { std::f32::consts::PI } else { 0.0 }),
-                    )
             } else {
                 hdr
                     .children(leading)
                     .child(title_el)
-                    .children(sec.collapsible.then(|| {
-                        icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
-                            .color(p.icon_muted)
-                            .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-                            .mirror_in_rtl()
-                    }))
                     .child(spacer())
                     .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
                     .children(hidden_mark)
+                    .children(collapsed_count)
             };
         }
         let group_id = if let SectionHeading::Group(g) = heading { Some(g.id.clone()) } else { None };
