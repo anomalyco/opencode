@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverprocessen blev uventet afsluttet",
   "rune.sidecar.startTimedOut": "Timeout under venten på, at baggrundstjenesten startede",
   "rune.sidecar.competing": "En anden OpenCode-instans konkurrerer muligvis om den lokale baggrundstjeneste.",
-  "rune.sidecar.retrying": "Prøver at starte den lokale baggrundstjeneste igen (forsøg nr. {{attempt}}). En anden OpenCode-instans er muligvis ved at erstatte den."
+  "rune.sidecar.retrying": "Prøver at starte den lokale baggrundstjeneste igen (forsøg nr. {{attempt}}). En anden OpenCode-instans er muligvis ved at erstatte den.",
+  "rune.settings.shortcuts.recordKeys": "Optag taster",
+  "rune.settings.shortcuts.stopRecording": "Stop optagelse"
 }

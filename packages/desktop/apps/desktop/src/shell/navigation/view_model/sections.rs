@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{NavigationSettings, ShowWindow};
+use opencode_feature_settings::new_navigation::NavigationSettings;
 use opencode_kit::model::SharedStr;
 use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
@@ -19,13 +19,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const SHOW_STEPS: [Option<i64>; 4] = [Some(1), Some(7), Some(30), None];
 
 pub fn show_window_days(settings: &NavigationSettings) -> Option<i64> {
-    match settings.show {
-        ShowWindow::Day => Some(1),
-        ShowWindow::Week => Some(7),
-        ShowWindow::Month => Some(30),
-        ShowWindow::Custom => Some(i64::from(settings.show_days)),
-        ShowWindow::All => None,
-    }
+    settings.show_window_days()
 }
 
 /// Where a section's time window starts, or `None` when it shows everything (`sectionSince`,
@@ -121,7 +115,9 @@ pub(super) fn finish(
                     if s.activity >= since || is_forced(e.idx, s) {
                         let mut cur = Some(pos);
                         while let Some(p) = cur {
-                            if keep[p] { break; }
+                            if keep[p] {
+                                break;
+                            }
                             keep[p] = true;
                             cur = entries[p].parent_pos;
                         }
@@ -194,5 +190,23 @@ pub(super) fn finish(
             )
         }
     };
-    (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsible, collapsed, more, rows, hidden_mark, hidden_sessions, unread, read, running }, in_window)
+    (
+        Section {
+            id: item.id,
+            vhdr_key,
+            vmore_key,
+            kind: item.kind,
+            heading: item.heading,
+            collapsible,
+            collapsed,
+            rows,
+            more,
+            hidden_mark,
+            hidden_sessions,
+            unread,
+            read,
+            running,
+        },
+        in_window,
+    )
 }

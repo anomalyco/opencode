@@ -21,6 +21,26 @@ pub enum SubmitMode {
     InPlace,
 }
 
+// A final transcript can come from the editor too (mixed text or no preview).
+// Keep the kind of submission separate from the element it leaves from.
+#[derive(Clone, Copy)]
+pub(crate) enum PromptOrigin<'a> {
+    Editor,
+    // The editor may have moved while the session opened or choices loaded.
+    Deferred,
+    Dictation(Option<&'a str>),
+    Comment(Option<&'a str>),
+}
+
+impl<'a> PromptOrigin<'a> {
+    fn launch_from(self) -> Option<&'a str> {
+        match self {
+            Self::Editor | Self::Deferred => None,
+            Self::Dictation(key) | Self::Comment(key) => key,
+        }
+    }
+}
+
 impl App {
     fn launch_queue_ink(&mut self, session: &str, id: &str, from: &str, tx: &mut Tx) {
         if let Some((ink, landed)) = crate::queue::view::enqueue_target(self, session, id, tx) {
@@ -41,13 +61,14 @@ impl App {
     /// Sends the composer's prompt with explicit [`SubmitMode`] (`Default`, `Alternate`, or
     /// `QueueFirst`).
     pub fn submit_mode(&mut self, mode: SubmitMode, tx: &mut Tx) {
-        // Finish before capturing a draft or confirming a queue edit. The final
-        // transcript resumes at submit_mode_from with the original delivery mode.
-        if crate::dictation::submit_mode(self, mode, tx) { return; }
-        self.submit_mode_from(mode, None, tx);
+        self.submit_mode_from(mode, PromptOrigin::Editor, tx);
     }
 
-    pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) {
+    pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
+        // Finish before capturing a draft or confirming a queue edit. Dictation
+        // resumes here with the original delivery mode and optional preview.
+        if matches!(origin, PromptOrigin::Editor | PromptOrigin::Deferred)
+            && crate::dictation::submit_mode(self, mode, tx) { return; }
         if crate::location_missing::replaces_composer(self) {
             return;
         }
@@ -101,7 +122,7 @@ impl App {
                 return;
             }
             if q.editing().is_some() {
-                let from = launch_from.map_or_else(|| self.composer_launch_from(&self.composer.text), str::to_owned);
+                let from = origin.launch_from().map_or_else(|| self.composer_launch_from(&self.composer.text), str::to_owned);
                 match self.confirm_queue_edit(alternate) {
                     crate::queue::ConfirmedEdit::Steered { id: steered } => {
                         let stay_in_place =
@@ -168,7 +189,7 @@ impl App {
         }
         let typed = !self.composer.text.is_empty();
         rune::marks::mark("send.submit");
-        self.record_sent(|s| s.send_prompt(mode, launch_from, true, tx));
+        self.record_sent(|s| s.send_prompt(mode, origin, tx));
         rune::marks::mark("send.handled");
         // A narrow window lets go of the composer once it sends (`submit.ts:436`).
         if self.narrow() && typed && self.composer.text.is_empty() {
@@ -176,7 +197,8 @@ impl App {
         }
     }
 
-    fn send_prompt(&mut self, mode: SubmitMode, launch_from: Option<&str>, clear_draft: bool, tx: &mut Tx) {
+    fn send_prompt(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
+        let clear_draft = !matches!(origin, PromptOrigin::Comment(_));
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
         if clear_draft && self.hold_submit(mode) { return; }
@@ -349,7 +371,7 @@ impl App {
         };
         // Direct sends from a floating/inline comment field launch from that field; otherwise a
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
-        let from = launch_from.map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
+        let from = origin.launch_from().map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
         // The server's user message takes this id, so it replaces the local copy below.
         let prompt = Prompt {
@@ -414,6 +436,11 @@ impl App {
             } else {
                 None
             };
+            // Check the actual request before admission moves it into the inbox.
+            let typed = matches!(origin, PromptOrigin::Editor) && from == "prompt" && self.session_executing(&id)
+                && prompt.files.is_empty() && prompt.attachments.is_empty()
+                && prompt.comments.is_empty() && prompt.secrets.is_empty()
+                && prompt.agents.is_empty() && prompt.skills.is_empty() && wire.display == text;
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if admitted {
                 crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
@@ -447,6 +474,8 @@ impl App {
                 }
             } else if stay_in_place {
                 session_view::composer::land_in_place(self, &id, &local, &from, tx);
+            } else if admitted && typed {
+                session_view::composer::land_steer(self, &id, &local, &text, tx);
             } else {
                 session_view::composer::land(self, &id, &local, &from, tx);
             }
@@ -594,8 +623,15 @@ impl App {
         // What the composer holds steps aside while the comment goes on its own.
         let composer = std::mem::replace(&mut *self.composer, TextEdit::new(""));
         let saved_lc = self.active_session_id().map(str::to_owned).and_then(|sid| {
-            let list = self.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).sessions.get(&sid)?.list.clone();
-            Some((sid, list))
+            let server = self.comment_server_for_session(&sid);
+            let list = self
+                .kernel
+                .slots
+                .get(&crate::line_comments::LINE_COMMENTS)
+                .session_matching(&server, &sid, crate::servers::runtime::same_peer_key)?
+                .list
+                .clone();
+            Some((server, sid, list))
         });
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
         let others: Vec<_> = q.items.iter().filter(|q| q.key != key).cloned().collect();
@@ -607,9 +643,13 @@ impl App {
         let comment_secret_scope = crate::session::composer::secrets::scope_key(self);
         let saved_secrets = crate::session::composer::secrets::take_attached_for(self, &comment_secret_scope);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
-        self.send_prompt(mode, launch_from, false, tx);
-        if let Some((sid, list)) = saved_lc
-            && let Some(session) = self.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).sessions.get_mut(&sid)
+        self.send_prompt(mode, PromptOrigin::Comment(launch_from), tx);
+        if let Some((server, sid, list)) = saved_lc
+            && let Some(session) = self
+                .kernel
+                .slots
+                .get_mut(&crate::line_comments::LINE_COMMENTS)
+                .session_mut_matching(&server, &sid, crate::servers::runtime::same_peer_key)
         {
             session.list = list;
         }

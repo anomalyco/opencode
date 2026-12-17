@@ -161,7 +161,7 @@ fn classify_key(pk: &Pickers, ev: &KeyEvent, tx: &Tx) -> KeyAction {
 }
 
 #[inline(never)]
-fn clear_search(pk: &mut Pickers, tx: &mut Tx) {
+pub(super) fn clear_search(pk: &mut Pickers, tx: &mut Tx) {
     pk.search.text.clear();
     pk.search.set_selection(0, 0);
     pk.preset_menu.active.clear();
@@ -213,7 +213,7 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let offered = active_row(s)
             .map(|row| s.pickers().speeds_for(&row.model.key))
             .unwrap_or_default();
-        if offered.len() < 2 {
+        if offered.is_empty() {
             open_speeds(s, false);
         } else if ev.key == Key::Escape {
             open_speeds(s, false);

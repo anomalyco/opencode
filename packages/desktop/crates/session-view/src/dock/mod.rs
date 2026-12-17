@@ -57,16 +57,9 @@ pub trait DockHost: ComposerHost {
     fn dock_auto_accept(&self, _session: &str) -> bool {
         false
     }
-    /// Whether questions answer from the composer (Desktop's Settings › Experimental ›
-    /// New question UI, `general.questionComposer`, `opencode#66825`) instead of Classic.
-    fn dock_question_composer(&self) -> bool {
-        false
-    }
-    /// The key that moves the question dock on, or submits it on the last question (Desktop's
-    /// Settings › General › Submit question answers with, `general.questionSubmitKey`).
-    fn dock_question_submit(&self) -> question::SubmitKey {
-        question::SubmitKey::Enter
-    }
+    /// Anchor the host's approval menu to the split button for this request.
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El;
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;
     /// Answers permission `id` with `decision` (`once`, `always`, `reject`).
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     /// Sends form `id`'s answer (`Dock::answer`).
@@ -104,8 +97,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p))
 }
 
-/// Whether the face draws its own surfaces instead of the composer's card: both the Classic and
-/// composer-integrated question docks (`opencode#66825`) and the permission dock draw their own cards.
+/// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
+/// question dock (`opencode#66825`) and the permission dock draw their own cards.
 pub fn bare<S: DockHost>(s: &S) -> bool {
     question::id(s).is_some() || secret::id(s).is_some() || permission::asked(s).is_some()
 }
@@ -150,11 +143,9 @@ pub fn face_transition(k: &rune_knobs::Knobs) -> Transition {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Variant {
     Ghost,
-    /// A ghost button in a question's footer, which mutes it (`question-footer > ghost`).
-    GhostMuted,
     Neutral,
     Submit,
-    /// `contrast`: the Classic question's Submit, on `bg-contrast` rather than Submit's
+    /// `contrast`: a contrast-filled Submit, on `bg-contrast` rather than Submit's
     /// `bg-icon-button-contrast` (the two differ in dark).
     Contrast,
 }
@@ -163,7 +154,6 @@ pub enum Variant {
 pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&str>, live: bool) -> El {
     let (fill, fg) = match variant {
         Variant::Ghost => (Color::TRANSPARENT, p.text),
-        Variant::GhostMuted => (Color::TRANSPARENT, p.muted),
         // Dark's neutral fill is translucent (`alpha-light-6`), and the theme flattens it over
         // `bg-base`; the docks it sits on are `layer-01`, so it's laid over that instead.
         Variant::Neutral if p.dark && p.theme == 0 => (flat(Color::WHITE.alpha(0.06), p.layer1), p.text),
@@ -191,11 +181,11 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
     let (hover, pressed) = match variant {
         Variant::Submit if p.dark => (Color::BLACK.alpha(0x14 as f32 / 255.0), p.v2.contrast_pressed),
         Variant::Submit | Variant::Contrast => (p.v2.contrast_hover, p.v2.contrast_pressed),
-        Variant::Ghost | Variant::GhostMuted | Variant::Neutral => (p.hover, p.pressed),
+        Variant::Ghost | Variant::Neutral => (p.hover, p.pressed),
     };
     b = if live { b.focus_default(p).hover(hover).press(pressed) } else { b.opacity(dim).disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed) };
     match variant {
-        Variant::Ghost | Variant::GhostMuted => {}
+        Variant::Ghost => {}
         Variant::Neutral => b = b.elevate(opencode_ui::toast::neutral_lift(p)),
         // `--v2-elevation-button-contrast` under the top-lit highlight (`--submit-highlight`,
         // brighter on dark's light Submit fill).

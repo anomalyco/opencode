@@ -3,10 +3,10 @@
 
 use rune::{Anim, Color, Curve, Easing, El, Key, KeyEvent, Spring, col, row, text};
 
-use super::super::classic::{
+use super::super::shared::{
     OptionContent, QUESTION, attach_option_content, details_scroll, prompt_text,
 };
-use super::super::{Enter, Problem, SubmitKey, digit_option, enter, focus_in_options, submit_keys};
+use super::super::{Enter, Problem, digit_option, enter, focus_in_options, submit_keys};
 use super::{FOOTER_H, answer_label};
 use crate::dock::{Variant, button, flat};
 use crate::focus::FocusExt;
@@ -194,7 +194,7 @@ pub(super) fn custom_mark_face(
         .opacity_motion(ease)
         .focus_default(p)
         .preserve_focus_on_press(true)
-        .child(super::super::classic::mark(
+        .child(super::super::shared::mark(
             p,
             multi,
             custom_chosen,
@@ -246,7 +246,7 @@ pub(super) fn advance_button_face(p: &Pal, last: bool, live: bool) -> El {
     );
     if live {
         b.help(advance_label)
-            .help_keys(submit_keys(SubmitKey::Enter))
+            .help_keys(submit_keys())
             .help_above()
     } else {
         b
@@ -388,7 +388,7 @@ pub(super) fn classify_option_key(
             None => OptionKeyAction::JumpToField,
         };
     }
-    let enter_kind = enter(ev, SubmitKey::Enter);
+    let enter_kind = enter(ev);
     if enter_kind == Some(Enter::Submit) {
         return OptionKeyAction::Submit;
     }

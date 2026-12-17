@@ -290,13 +290,22 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             let card = overlay_card(p, "browser-comment-editor", "browser-comment-scroll", width, max_h, 8.0, p.floating, shell)
                 .absolute(left, top)
                 .unmirrored()
-                .on_layout(|app: &mut App, [_, _, _, h]| {
-                    if let Overlay::Commenting { editor_h, editor_initial_h, .. } = &app.workspace_panes.browser.overlay.state {
+                .on_layout_tx(|app: &mut App, [_, _, _, h], tx| {
+                    if let Overlay::Commenting { editor_h, editor_initial_h, .. } =
+                        &rune::Tracked::untracked(&app.workspace_panes.browser).overlay.state
+                    {
                         let ch = h.ceil();
+                        let seed_initial = editor_initial_h.get() == 0.0 && ch > 0.0;
+                        if editor_h.get().to_bits() == ch.to_bits() && !seed_initial {
+                            tx.live_only();
+                            return;
+                        }
                         editor_h.set(ch);
-                        if editor_initial_h.get() == 0.0 && ch > 0.0 {
+                        if seed_initial {
                             editor_initial_h.set(ch);
                         }
+                    } else {
+                        tx.live_only();
                     }
                 });
             Some(overlay_backdrop("browser-comment-backdrop", Some(spotlight_layer), card))
@@ -377,7 +386,15 @@ fn overlay_card(
 fn overlay_backdrop(key: &'static str, spotlight: Option<El>, card: El) -> El {
     el().key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .on_layout(|app: &mut App, [_, _, w, h]| { app.workspace_panes.browser.overlay.pane_size.set([w, h]); })
+        .on_layout_tx(|app: &mut App, [_, _, w, h], tx| {
+            let ov = &rune::Tracked::untracked(&app.workspace_panes.browser).overlay;
+            let prev = ov.pane_size.get();
+            if prev[0].to_bits() == w.to_bits() && prev[1].to_bits() == h.to_bits() {
+                tx.live_only();
+            } else {
+                ov.set_pane_size(w, h);
+            }
+        })
         .on_press(on_backdrop_press)
         .children(spotlight)
         .child(card)

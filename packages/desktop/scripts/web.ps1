@@ -47,6 +47,7 @@ $root = Split-Path $PSScriptRoot -Parent
 if ($Playground -and -not $PSBoundParameters.ContainsKey('Port')) { $Port = 8791 }
 if (-not $Out) { $Out = Join-Path $root ($(if ($Playground) { 'target/web-playground' } else { 'target/web' })) }
 $fastRelease = [bool]$FastRelease -or $env:OPENCODE_WEB_FAST -eq '1'
+$splitEnabled = -not $Dev
 $buildProfile = if ($Dev) { 'debug' } else { 'release' }
 
 if (-not $NoBuild) {
@@ -58,14 +59,25 @@ if (-not $NoBuild) {
   # .cargo/config.toml's required wasm32 flags first, then appends any caller flags (preserving
   # caller precedence), the 2 MiB shadow stack (if absent), and --remap-path-prefix entries so
   # core::panic::Location paths do not bloat .rodata in app_bg.wasm.
+  $script:opencodeDesktopOutDir = $null
   function Invoke-WebCargo {
-    param([string[]]$CargoArgs)
+    param([string[]]$CargoArgs, [switch]$CaptureDesktopOutDir, [switch]$SplitWasm)
     $sep = [char]0x1f
     $flags = [System.Collections.Generic.List[string]]::new()
     $flags.Add('--cfg')
     $flags.Add('getrandom_backend="wasm_js"')
     $flags.Add('-C')
     $flags.Add('target-feature=+simd128')
+    if ($SplitWasm) {
+      $flags.Add('--cfg')
+      $flags.Add('rune_wasm_split')
+      if ($CargoArgs.Length -eq 0 -or $CargoArgs[0] -ne 'check') {
+        $flags.Add('-C')
+        $flags.Add('link-arg=--emit-relocs')
+        $flags.Add('-C')
+        $flags.Add('link-arg=--no-merge-data-segments')
+      }
+    }
     if (-not [string]::IsNullOrEmpty($env:CARGO_ENCODED_RUSTFLAGS)) {
       foreach ($flag in ($env:CARGO_ENCODED_RUSTFLAGS -split [string]$sep)) {
         if ($flag.Length -gt 0) { $flags.Add($flag) }
@@ -107,16 +119,51 @@ if (-not $NoBuild) {
     $prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
     $prevRustflags = $env:RUSTFLAGS
     $prevWasmRustflags = $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS
+    $prevRuneVersion = $env:OPENCODE_RUNE_VERSION
+    $prevRuneChannel = $env:OPENCODE_RUNE_BUILD_CHANNEL
     try {
       $env:RUSTFLAGS = $null
       $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
       $env:CARGO_ENCODED_RUSTFLAGS = ($flags.ToArray()) -join $sep
-      & $runCargo @wrap @CargoArgs
-      $script:webCargoExit = $LASTEXITCODE
+      # Forward release-workflow OPENCODE_VERSION / OPENCODE_CHANNEL (from .github/workflows/release.yml)
+      # into OPENCODE_RUNE_* across the wasm32 workspace unless already overridden by the caller,
+      # matching desktop build jobs' channel mapping (`latest` -> `stable`, `pr`/other -> `dev`).
+      if ([string]::IsNullOrWhiteSpace($env:OPENCODE_RUNE_VERSION) -and -not [string]::IsNullOrWhiteSpace($env:OPENCODE_VERSION)) {
+        $env:OPENCODE_RUNE_VERSION = $env:OPENCODE_VERSION.Trim()
+      }
+      if ([string]::IsNullOrWhiteSpace($env:OPENCODE_RUNE_BUILD_CHANNEL) -and -not [string]::IsNullOrWhiteSpace($env:OPENCODE_CHANNEL)) {
+        $env:OPENCODE_RUNE_BUILD_CHANNEL = switch ($env:OPENCODE_CHANNEL.Trim().ToLowerInvariant()) {
+          'latest' { 'stable' }
+          'stable' { 'stable' }
+          'beta' { 'beta' }
+          'local' { 'local' }
+          default { 'dev' }
+        }
+      }
+      if ($CaptureDesktopOutDir) {
+        $script:opencodeDesktopOutDir = $null
+        & $runCargo @wrap @CargoArgs --message-format=json-render-diagnostics | ForEach-Object {
+          $line = [string]$_
+          if ($line.StartsWith('{') -and $line.Contains('"build-script-executed"') -and $line.Contains('opencode-desktop')) {
+            try {
+              $msg = $line | ConvertFrom-Json
+              if ($msg.reason -eq 'build-script-executed' -and $msg.out_dir -and ([string]$msg.out_dir -match '[/\\]wasm32-unknown-unknown[/\\][^/\\]+[/\\]build[/\\]opencode-desktop-[0-9a-f]+[/\\]out$')) {
+                $script:opencodeDesktopOutDir = [string]$msg.out_dir
+              }
+            } catch {}
+          }
+        }
+        $script:webCargoExit = $LASTEXITCODE
+      } else {
+        & $runCargo @wrap @CargoArgs
+        $script:webCargoExit = $LASTEXITCODE
+      }
     } finally {
       $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
       $env:RUSTFLAGS = $prevRustflags
       $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $prevWasmRustflags
+      $env:OPENCODE_RUNE_VERSION = $prevRuneVersion
+      $env:OPENCODE_RUNE_BUILD_CHANNEL = $prevRuneChannel
     }
   }
 
@@ -125,7 +172,7 @@ if (-not $NoBuild) {
     try {
       $checkArgs = @('check', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
       if ($Playground) { $checkArgs += @('--features', 'playground') }
-      Invoke-WebCargo -CargoArgs $checkArgs
+      Invoke-WebCargo -CargoArgs $checkArgs -SplitWasm
       if ($script:webCargoExit) { exit $script:webCargoExit }
       # std::time::Instant panics in a browser; clippy can't ban it natively, where rune's is std's.
       & bun (Join-Path $PSScriptRoot 'web-clock.ts')
@@ -166,7 +213,7 @@ if (-not $NoBuild) {
   if (-not $SkipCargo) {
     Push-Location $root
     try {
-      Invoke-WebCargo -CargoArgs $cargoArgs
+      Invoke-WebCargo -CargoArgs $cargoArgs -CaptureDesktopOutDir -SplitWasm:$splitEnabled
       if ($script:webCargoExit) { throw "cargo build failed ($script:webCargoExit)" }
     } finally { Pop-Location }
   }
@@ -182,11 +229,20 @@ if (-not $NoBuild) {
   $next = "$Out.next"
   Remove-Item -Recurse -Force $next -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $next | Out-Null
-  $bindgen = @('--target', 'web', '--out-dir', $next, '--out-name', 'app')
-  & wasm-bindgen @bindgen $wasm
-  if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
   $wasmOut = Join-Path $next 'app_bg.wasm'
   $wasmOpt = $null
+  $wasmOptFeatures = @(
+    '--enable-simd',
+    '--enable-bulk-memory',
+    '--enable-nontrapping-float-to-int',
+    '--enable-sign-ext',
+    '--enable-mutable-globals',
+    '--enable-reference-types',
+    '--enable-multivalue',
+    '--enable-extended-const',
+    '--enable-tail-call',
+    '--enable-exception-handling'
+  )
   if (-not $Dev -and -not $fastRelease) {
     # JSPI-safe Binaryen -Oz pass, keeping the `name` section (-g) so `web-warm.mjs` can resolve
     # warming function names and `__stack_pointer` before stripping `name`.
@@ -237,41 +293,273 @@ if (-not $NoBuild) {
         }
       }
     }
-    if ($wasmOpt) {
-      $wasmOptTmp = Join-Path $next 'app_bg.opt.wasm'
-      $beforeBytes = (Get-Item $wasmOut).Length
-      $wasmOptArgs = @(
-        '-Oz', '-g', '--converge',
-        '--enable-simd',
-        '--enable-bulk-memory',
-        '--enable-nontrapping-float-to-int',
-        '--enable-sign-ext',
-        '--enable-mutable-globals',
-        '--enable-reference-types',
-        '--enable-multivalue',
-        '--enable-extended-const',
-        '--enable-tail-call',
-        '--enable-exception-handling',
-        '-o', $wasmOptTmp,
-        $wasmOut
-      )
-      & $wasmOpt @wasmOptArgs
-      if ($LASTEXITCODE) { throw "wasm-opt failed ($LASTEXITCODE)" }
-      $afterBytes = (Get-Item $wasmOptTmp).Length
-      Move-Item -Force $wasmOptTmp $wasmOut
-      $savedBytes = $beforeBytes - $afterBytes
-      $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
-      Write-Host ("wasm-opt -Oz --converge: {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
-    } else {
+    if (-not $wasmOpt) {
       Write-Warning 'wasm-opt not found on PATH (install Binaryen or set WASM_OPT for the -Oz size pass); skipping wasm-opt.'
     }
   }
-  # The functions the page's warming workers compile ahead of it (`web-warm.mjs`, boot.js, warm.js), found
-  # by the module's names, which a release then drops.
-  $warm = @($wasmOut, (Join-Path $root 'apps/web/warm.txt'))
-  if ($Dev -or $Names) { $warm += '--keep-names' }
-  & $js (Join-Path $PSScriptRoot 'web-warm.mjs') @warm
-  if ($LASTEXITCODE) { throw "web-warm failed ($LASTEXITCODE)" }
+
+  $runeKitPkg = $meta.packages | Where-Object { $_.name -eq 'rune-kit-core' } | Select-Object -First 1
+  if (-not $runeKitPkg) { throw 'cargo metadata did not resolve rune-kit-core for asset staging.' }
+  $runeKitDir = Split-Path $runeKitPkg.manifest_path -Parent
+
+  if ($splitEnabled) {
+    $runeRoot = Split-Path (Split-Path $runeKitDir -Parent) -Parent
+    $runeRevShort = if ($runeKitPkg.source -and $runeKitPkg.source -match '#([0-9a-fA-F]{7,40})$') {
+      $Matches[1].Substring(0, [Math]::Min(12, $Matches[1].Length)).ToLowerInvariant()
+    } elseif ($runeKitPkg.source -and $runeKitPkg.source -match 'rev=([0-9a-fA-F]{7,40})') {
+      $Matches[1].Substring(0, [Math]::Min(12, $Matches[1].Length)).ToLowerInvariant()
+    } else {
+      ((Split-Path $runeRoot -Leaf) -replace '[^A-Za-z0-9._-]', '_')
+    }
+    if ([string]::IsNullOrWhiteSpace($runeRevShort)) { $runeRevShort = 'local' }
+
+    if (-not [string]::IsNullOrWhiteSpace($env:RUNE_CLI)) {
+      $cliCmd = Get-Command $env:RUNE_CLI -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($cliCmd) {
+        $runeCliExe = $cliCmd.Source
+      } elseif (Test-Path -LiteralPath $env:RUNE_CLI -PathType Leaf) {
+        $runeCliExe = $env:RUNE_CLI
+      } else {
+        throw "RUNE_CLI '$env:RUNE_CLI' not found."
+      }
+    } else {
+      $runeCliTarget = Join-Path $meta.target_directory "rune-cli/$runeRevShort"
+      $runeCliBin = if ($IsWindows) { 'rune.exe' } else { 'rune' }
+      $runeCliExe = Join-Path $runeCliTarget "release/$runeCliBin"
+      if ($SkipCargo) {
+        if (-not (Test-Path -LiteralPath $runeCliExe -PathType Leaf)) {
+          throw "Missing prebuilt rune-cli for -SkipCargo: $runeCliExe (rebuild without -SkipCargo or set RUNE_CLI)"
+        }
+      } else {
+        $prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
+        $prevRustflags = $env:RUSTFLAGS
+        $prevWasmRustflags = $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS
+        Push-Location $runeRoot
+        try {
+          $env:RUSTFLAGS = $null
+          $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
+          $env:CARGO_ENCODED_RUSTFLAGS = $null
+          & $runCargo @wrap build --locked --release -p rune-cli --target-dir $runeCliTarget
+          if ($LASTEXITCODE) { throw "cargo build (rune-cli) failed ($LASTEXITCODE)" }
+        } finally {
+          Pop-Location
+          $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
+          $env:RUSTFLAGS = $prevRustflags
+          $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $prevWasmRustflags
+        }
+      }
+      if (-not (Test-Path -LiteralPath $runeCliExe -PathType Leaf)) {
+        throw "Missing compiled rune-cli binary: $runeCliExe"
+      }
+    }
+
+    $splitChunkRe = '^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$'
+    $splitMainRe = '^[a-z0-9][a-z0-9_-]*\.wasm$'
+    $splitStage = Join-Path $next '.split'
+    Remove-Item -Recurse -Force $splitStage -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $splitStage | Out-Null
+
+    # 1. Split `opencode_web.wasm` into `main.wasm` + lazy chunks before `wasm-bindgen` and `wasm-opt`.
+    & $runeCliExe split $wasm --out-dir $splitStage --pre-opt
+    if ($LASTEXITCODE) { throw "rune split failed ($LASTEXITCODE)" }
+    $stageManifestPath = Join-Path $splitStage 'split-manifest.json'
+    if (-not (Test-Path -LiteralPath $stageManifestPath -PathType Leaf)) {
+      throw "rune split finished without writing $stageManifestPath"
+    }
+    $preManifest = Get-Content -Raw -LiteralPath $stageManifestPath | ConvertFrom-Json
+    $mainRel = [string]$preManifest.main.file
+    if ([string]::IsNullOrWhiteSpace($mainRel) -or $mainRel -notmatch $splitMainRe) {
+      throw "Unsafe main filename in split-manifest.json: '$mainRel'"
+    }
+    $mainStagePath = Join-Path $splitStage $mainRel
+    if (-not (Test-Path -LiteralPath $mainStagePath -PathType Leaf)) {
+      throw "rune split did not emit main wasm: $mainStagePath"
+    }
+    $chunkRels = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $preManifest.shared -and -not [string]::IsNullOrWhiteSpace([string]$preManifest.shared.file)) {
+      $chunkRels.Add([string]$preManifest.shared.file)
+    }
+    foreach ($ch in @($preManifest.chunks)) {
+      if ($null -ne $ch -and -not [string]::IsNullOrWhiteSpace([string]$ch.file)) {
+        $chunkRels.Add([string]$ch.file)
+      }
+    }
+    foreach ($rel in $chunkRels) {
+      if ($rel -notmatch $splitChunkRe) {
+        throw "Unsafe split chunk filename in split-manifest.json: '$rel'"
+      }
+      $chunkPath = Join-Path $splitStage $rel
+      if (-not (Test-Path -LiteralPath $chunkPath -PathType Leaf)) {
+        throw "Missing split chunk emitted by rune split: $chunkPath"
+      }
+    }
+
+    # 2. Run `wasm-bindgen` on `main.wasm` only so JS glue and snippets stay once in `app.js`.
+    $bindgen = @('--target', 'web', '--keep-lld-exports', '--out-dir', $next, '--out-name', 'app')
+    & wasm-bindgen @bindgen $mainStagePath
+    if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
+
+    # 3. Optimize `app_bg.wasm` (keeping `-g` for `web-warm.mjs`) and each split chunk independently.
+    if (-not $fastRelease -and $wasmOpt) {
+      $wasmOptTmp = Join-Path $next 'app_bg.opt.wasm'
+      $beforeBytes = (Get-Item -LiteralPath $wasmOut).Length
+      $wasmOptArgs = @('-Oz', '-g', '--converge') + $wasmOptFeatures + @('-o', $wasmOptTmp, $wasmOut)
+      & $wasmOpt @wasmOptArgs
+      if ($LASTEXITCODE) { throw "wasm-opt failed ($LASTEXITCODE)" }
+      $afterBytes = (Get-Item -LiteralPath $wasmOptTmp).Length
+      Move-Item -Force -LiteralPath $wasmOptTmp -Destination $wasmOut
+      $savedBytes = $beforeBytes - $afterBytes
+      $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
+      Write-Host ("wasm-opt -Oz --converge (main): {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
+      foreach ($rel in $chunkRels) {
+        $chunkPath = Join-Path $splitStage $rel
+        $chunkTmp = "$chunkPath.opt"
+        $chunkBefore = (Get-Item -LiteralPath $chunkPath).Length
+        $chunkOptArgs = @('-Oz', '--converge')
+        if ($Names) { $chunkOptArgs += '-g' }
+        $chunkOptArgs += $wasmOptFeatures + @('-o', $chunkTmp, $chunkPath)
+        & $wasmOpt @chunkOptArgs
+        if ($LASTEXITCODE) { throw "wasm-opt failed on $rel ($LASTEXITCODE)" }
+        $chunkAfter = (Get-Item -LiteralPath $chunkTmp).Length
+        Move-Item -Force -LiteralPath $chunkTmp -Destination $chunkPath
+        Write-Host ("wasm-opt -Oz --converge ({0}): {1:N0} -> {2:N0} bytes" -f $rel, $chunkBefore, $chunkAfter)
+      }
+    }
+
+    # 4. Strip `name` and `producers` custom sections from unoptimized chunks when `-Names` is off
+    #    so `--pre-opt` symbol names do not bloat fast-release chunks (preserving `rune_build_id`
+    #    and `target_features`).
+    if (-not $Names -and (-not $wasmOpt -or $fastRelease) -and $chunkRels.Count -gt 0) {
+      $stripChunkScript = @'
+const fs = require('node:fs');
+const readU32 = (buf, at) => {
+  let v = 0, shift = 0, p = at;
+  for (;;) {
+    if (p >= buf.length) throw new Error('truncated uleb128');
+    const b = buf[p++];
+    if (shift > 28 || (shift === 28 && (b & 0xf0) !== 0)) throw new Error('uleb128 overflow');
+    v |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return [v >>> 0, p];
+    shift += 7;
+  }
+};
+for (const file of process.argv.slice(1)) {
+  const buf = fs.readFileSync(file);
+  if (buf.length < 8 || buf[0] !== 0 || buf[1] !== 0x61 || buf[2] !== 0x73 || buf[3] !== 0x6d) {
+    throw new Error('not a wasm module: ' + file);
+  }
+  const kept = [buf.subarray(0, 8)];
+  let p = 8, stripped = false;
+  while (p < buf.length) {
+    const head = p;
+    const id = buf[p++];
+    const [size, bodyStart] = readU32(buf, p);
+    const end = bodyStart + size;
+    if (end > buf.length) throw new Error('truncated wasm section in ' + file);
+    let drop = false;
+    if (id === 0) {
+      const [nlen, nstart] = readU32(buf, bodyStart);
+      if (nstart + nlen > end) throw new Error('truncated custom section name in ' + file);
+      const name = buf.subarray(nstart, nstart + nlen).toString('utf8');
+      if (name === 'name' || name === 'producers') drop = true;
+    }
+    if (drop) stripped = true;
+    else kept.push(buf.subarray(head, end));
+    p = end;
+  }
+  if (stripped) fs.writeFileSync(file, Buffer.concat(kept));
+}
+'@
+      $chunkPaths = @($chunkRels | ForEach-Object { Join-Path $splitStage $_ })
+      & $js -e $stripChunkScript @chunkPaths
+      if ($LASTEXITCODE) { throw "strip split chunk sections failed ($LASTEXITCODE)" }
+    }
+
+    # 5. Append warming table on `app_bg.wasm` before `--finalize-manifest` (reads `name` and
+    #    `__stack_pointer`, then drops `name`/`producers` unless `--keep-names`).
+    $warm = @($wasmOut, (Join-Path $root 'apps/web/warm.txt'))
+    if ($Names) { $warm += '--keep-names' }
+    & $js (Join-Path $PSScriptRoot 'web-warm.mjs') @warm
+    if ($LASTEXITCODE) { throw "web-warm failed ($LASTEXITCODE)" }
+
+    # 6. Finalize content hashes and stamp `rune_build_id` into `main.wasm`, then publish chunks,
+    #    manifest (with `main.file = "app_bg.wasm"` and exact `raw_bytes`/`sha256`), and `chunk-loader.js`.
+    Copy-Item -Force -LiteralPath $wasmOut -Destination $mainStagePath
+    & $runeCliExe split --finalize-manifest $splitStage
+    if ($LASTEXITCODE) { throw "rune split --finalize-manifest failed ($LASTEXITCODE)" }
+    Copy-Item -Force -LiteralPath $mainStagePath -Destination $wasmOut
+    $finalManifest = Get-Content -Raw -LiteralPath $stageManifestPath | ConvertFrom-Json
+    $finalChunkRels = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $finalManifest.shared -and -not [string]::IsNullOrWhiteSpace([string]$finalManifest.shared.file)) {
+      $finalChunkRels.Add([string]$finalManifest.shared.file)
+    }
+    foreach ($ch in @($finalManifest.chunks)) {
+      if ($null -ne $ch -and -not [string]::IsNullOrWhiteSpace([string]$ch.file)) {
+        $finalChunkRels.Add([string]$ch.file)
+      }
+    }
+    foreach ($rel in $finalChunkRels) {
+      if ($rel -notmatch $splitChunkRe) {
+        throw "Unsafe finalized split chunk filename in split-manifest.json: '$rel'"
+      }
+      $srcChunk = Join-Path $splitStage $rel
+      if (-not (Test-Path -LiteralPath $srcChunk -PathType Leaf)) {
+        throw "Missing finalized split chunk: $srcChunk"
+      }
+      Copy-Item -Force -LiteralPath $srcChunk -Destination (Join-Path $next $rel)
+    }
+    $publishManifestScript = @'
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const [srcManifest, nextDir] = process.argv.slice(1);
+const manifest = JSON.parse(fs.readFileSync(srcManifest, 'utf8'));
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+if (manifest.main && typeof manifest.main === 'object') {
+  manifest.main.file = 'app_bg.wasm';
+  const mainBytes = fs.readFileSync(path.join(nextDir, 'app_bg.wasm'));
+  manifest.main.raw_bytes = mainBytes.length;
+  manifest.main.sha256 = sha256(mainBytes);
+}
+const refresh = (entry) => {
+  if (!entry || typeof entry !== 'object' || typeof entry.file !== 'string') return;
+  const data = fs.readFileSync(path.join(nextDir, entry.file));
+  entry.raw_bytes = data.length;
+  entry.sha256 = sha256(data);
+};
+refresh(manifest.shared);
+for (const chunk of manifest.chunks ?? []) refresh(chunk);
+fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+'@
+    & $js -e $publishManifestScript $stageManifestPath $next
+    if ($LASTEXITCODE) { throw "publish split-manifest.json failed ($LASTEXITCODE)" }
+    $chunkLoaderSrc = Join-Path $runeRoot 'scripts/web-chunk-loader.mjs'
+    if (-not (Test-Path -LiteralPath $chunkLoaderSrc -PathType Leaf)) {
+      throw "Missing Rune split chunk loader: $chunkLoaderSrc"
+    }
+    Copy-Item -Force -LiteralPath $chunkLoaderSrc -Destination (Join-Path $next 'chunk-loader.js')
+    Remove-Item -Recurse -Force $splitStage -ErrorAction SilentlyContinue
+  } else {
+    $bindgen = @('--target', 'web', '--out-dir', $next, '--out-name', 'app')
+    & wasm-bindgen @bindgen $wasm
+    if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
+    if ($wasmOpt) {
+      $wasmOptTmp = Join-Path $next 'app_bg.opt.wasm'
+      $beforeBytes = (Get-Item -LiteralPath $wasmOut).Length
+      $wasmOptArgs = @('-Oz', '-g', '--converge') + $wasmOptFeatures + @('-o', $wasmOptTmp, $wasmOut)
+      & $wasmOpt @wasmOptArgs
+      if ($LASTEXITCODE) { throw "wasm-opt failed ($LASTEXITCODE)" }
+      $afterBytes = (Get-Item -LiteralPath $wasmOptTmp).Length
+      Move-Item -Force -LiteralPath $wasmOptTmp -Destination $wasmOut
+      $savedBytes = $beforeBytes - $afterBytes
+      $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
+      Write-Host ("wasm-opt -Oz --converge: {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
+    }
+    # The functions the page's warming workers compile ahead of it (`web-warm.mjs`, boot.js, warm.js), found
+    # by the module's names, which a release then drops.
+    $warm = @($wasmOut, (Join-Path $root 'apps/web/warm.txt'))
+    if ($Dev -or $Names) { $warm += '--keep-names' }
+    & $js (Join-Path $PSScriptRoot 'web-warm.mjs') @warm
+    if ($LASTEXITCODE) { throw "web-warm failed ($LASTEXITCODE)" }
+  }
   # The fonts the page fetches before Frame 0 (EAGER_FONT_URLS), after Frame 1 (LATE_FONTS),
   # and when a terminal attaches (TERMINAL_FONTS): OpenMono/Inter faces ship as WOFF2 from
   # apps/web/fonts/, while optional on-demand CommitMono OTF cuts and licenses come from desktop.
@@ -291,9 +579,7 @@ if (-not $NoBuild) {
   if ($LASTEXITCODE) { throw "web-i18n failed ($LASTEXITCODE)" }
   # Lazy-fetched browser assets from upstream Rune (`rune-kit-core` math engine + KaTeX fonts,
   # and `rune-highlights` native WebAssembly syntax lexers).
-  $runeKitPkg = $meta.packages | Where-Object { $_.name -eq 'rune-kit-core' } | Select-Object -First 1
-  if (-not $runeKitPkg) { throw 'cargo metadata did not resolve rune-kit-core for math asset staging.' }
-  $runeKitMathDir = Join-Path (Split-Path $runeKitPkg.manifest_path -Parent) 'assets/math'
+  $runeKitMathDir = Join-Path $runeKitDir 'assets/math'
   $mathOut = Join-Path $next 'math'
   New-Item -ItemType Directory -Force $mathOut | Out-Null
   foreach ($mathAsset in @('ratex-math.wasm.deflate', 'katex-fonts.pack.deflate')) {
@@ -432,6 +718,57 @@ if (-not $NoBuild) {
       Copy-Item -LiteralPath $spellBuilt -Destination $spellOut
     }
   }
+  $terminalOut = Join-Path $next 'terminal.wasm'
+  if (-not [string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
+    if (-not (Test-Path -LiteralPath $env:TERMINAL_WASM -PathType Leaf)) { throw "TERMINAL_WASM '$($env:TERMINAL_WASM)' not found." }
+    Copy-Item -LiteralPath $env:TERMINAL_WASM -Destination $terminalOut
+  } else {
+    $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
+    if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
+    $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
+    $terminalBuilt = Join-Path $terminalTarget 'wasm32-unknown-unknown/release/terminal_wasm.wasm'
+    if ($SkipCargo) {
+      if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) {
+        throw "Missing prebuilt terminal-wasm module for -SkipCargo: $terminalBuilt (rebuild without -SkipCargo or set TERMINAL_WASM)"
+      }
+    } else {
+      $prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
+      $prevRustflags = $env:RUSTFLAGS
+      $prevWasmRustflags = $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS
+      try {
+        $rootNorm = $root.TrimEnd('\', '/')
+        $env:RUSTFLAGS = $null
+        $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
+        $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join [char]0x1f
+        & $runCargo @wrap build --locked --release --target wasm32-unknown-unknown --manifest-path $terminalManifest --target-dir $terminalTarget
+        if ($LASTEXITCODE) { throw "cargo build (terminal-wasm) failed ($LASTEXITCODE)" }
+      } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
+        $env:RUSTFLAGS = $prevRustflags
+        $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $prevWasmRustflags
+      }
+    }
+    if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) { throw "Missing compiled terminal-wasm module: $terminalBuilt" }
+    if (-not $Dev -and $wasmOpt) {
+      # terminal-wasm compiles with `strip = true`, so omit `-g` even when `-Names` is passed.
+      $terminalOptArgs = @(
+        '-Oz', '--converge',
+        '--enable-bulk-memory',
+        '--enable-nontrapping-float-to-int',
+        '--enable-sign-ext',
+        '--enable-mutable-globals',
+        '--enable-reference-types',
+        '--enable-multivalue',
+        '--enable-extended-const',
+        '-o', $terminalOut,
+        $terminalBuilt
+      )
+      & $wasmOpt @terminalOptArgs
+      if ($LASTEXITCODE) { throw "wasm-opt (terminal.wasm) failed ($LASTEXITCODE)" }
+    } else {
+      Copy-Item -LiteralPath $terminalBuilt -Destination $terminalOut
+    }
+  }
   # The sound effects the page plays when they're asked for (apps/desktop/src/workspace/system/sounds.rs).
   Copy-Item -Recurse (Join-Path $root 'apps/desktop/assets/sounds') (Join-Path $next 'sounds')
   # What a phone's Home Screen reads: the web app manifest and the app's icons (`apps/web/pwa`).
@@ -444,6 +781,171 @@ if (-not $NoBuild) {
   $runeThemeDir = Split-Path $runeThemePkg.manifest_path -Parent
   & $js (Join-Path $PSScriptRoot 'web-icons.mjs') $runeThemeDir (Join-Path $next 'icons')
   if ($LASTEXITCODE) { throw "web-icons failed ($LASTEXITCODE)" }
+  # Lazy-fetched built-in plugin `.psbcpack` bytecode bundles emitted by `apps/desktop/build.rs`.
+  # Normal builds require the exact `OUT_DIR` emitted by Cargo's JSON stream and persist a
+  # SHA-256-bound sidecar beside `$wasm`; `-SkipCargo` requires that exact matching sidecar.
+  $wasmSha256 = (Get-FileHash -LiteralPath $wasm -Algorithm SHA256).Hash.ToLowerInvariant()
+  $wasmSidecar = "$wasm.web-plugins.json"
+  if ($SkipCargo) {
+    if (-not (Test-Path -LiteralPath $wasmSidecar -PathType Leaf)) {
+      throw "Missing web plugin build sidecar '$wasmSidecar' for -SkipCargo (rebuild without -SkipCargo so plugins/*.psbcpack stay bound to $wasm)."
+    }
+    $sidecar = Get-Content -Raw -LiteralPath $wasmSidecar | ConvertFrom-Json
+    $sidecarSha = [string]$sidecar.wasm_sha256
+    if ($sidecarSha -ne $wasmSha256) {
+      throw "Stale web plugin build sidecar '$wasmSidecar' (expected opencode_web.wasm SHA-256 $sidecarSha, got $wasmSha256); rebuild without -SkipCargo."
+    }
+    $resolvedDesktopOutDir = [string]$sidecar.out_dir
+    if ([string]::IsNullOrWhiteSpace($resolvedDesktopOutDir)) {
+      throw "Invalid web plugin build sidecar '$wasmSidecar': missing out_dir."
+    }
+  } else {
+    if ([string]::IsNullOrWhiteSpace($script:opencodeDesktopOutDir)) {
+      throw 'Cargo build did not emit a wasm32 build-script-executed out_dir for opencode-desktop; cannot stage plugins/*.psbcpack safely.'
+    }
+    $resolvedDesktopOutDir = $script:opencodeDesktopOutDir
+  }
+  $webPluginsDir = Join-Path $resolvedDesktopOutDir 'web-plugins'
+  $pluginIndexPath = Join-Path $webPluginsDir 'index.json'
+  $jsBuiltinsPath = Join-Path $resolvedDesktopOutDir 'js_builtins.rs'
+  if (-not (Test-Path -LiteralPath $pluginIndexPath -PathType Leaf)) {
+    throw "Missing web plugin bytecode pack index at '$pluginIndexPath' (rebuild without -SkipCargo)."
+  }
+  if (-not (Test-Path -LiteralPath $jsBuiltinsPath -PathType Leaf)) {
+    throw "Missing generated js_builtins.rs at '$jsBuiltinsPath' (rebuild without -SkipCargo)."
+  }
+  $pluginIndex = @(Get-Content -Raw -LiteralPath $pluginIndexPath | ConvertFrom-Json)
+  if ($pluginIndex.Count -eq 0) {
+    throw "web plugin bytecode pack index is empty: $pluginIndexPath"
+  }
+  $pluginsOut = Join-Path $next 'plugins'
+  Remove-Item -Recurse -Force $pluginsOut -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force $pluginsOut | Out-Null
+  $seenPackFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  foreach ($entry in $pluginIndex) {
+    $packId = [string]$entry.id
+    $packFile = [string]$entry.file
+    if ($packId -notmatch '^[a-z][a-z0-9-]{0,63}$' -or $packFile -ne "$packId.psbcpack" -or -not $seenPackFiles.Add($packFile)) {
+      throw "Invalid or duplicate web plugin bytecode pack entry id='$packId' file='$packFile' in $pluginIndexPath"
+    }
+    $packSrc = Join-Path $webPluginsDir $packFile
+    if (-not (Test-Path -LiteralPath $packSrc -PathType Leaf)) {
+      throw "Missing web plugin bytecode pack '$packFile' listed in $pluginIndexPath"
+    }
+    Copy-Item -LiteralPath $packSrc -Destination (Join-Path $pluginsOut $packFile)
+  }
+  $verifyPacksScript = @'
+const fs = require('node:fs'), p = require('node:path');
+const [stagedDir, indexPath, builtinsPath, mode, sidecarPath, wasmSha256, outDir] = process.argv.slice(1);
+const MAX_PACK_BYTES = 4 * 1024 * 1024;
+const MAX_PACK_MODULES = 1024;
+const FNV_OFFSET = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x0100000001b3n;
+const MASK64 = 0xffffffffffffffffn;
+const ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
+const fail = (msg) => { console.error('web plugin packs verify failed: ' + msg); process.exit(1); };
+const fnv64 = (buf) => {
+  let h = FNV_OFFSET;
+  for (let i = 0; i < buf.length; i++) h = ((h ^ BigInt(buf[i])) * FNV_PRIME) & MASK64;
+  return h.toString(16).padStart(16, '0');
+};
+const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+if (!Array.isArray(index) || index.length === 0) fail('index.json must be a non-empty array');
+const builtins = fs.readFileSync(builtinsPath, 'utf8');
+const blockMatch = builtins.match(/pub static PSBC_PACKS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\r?\n\];/);
+if (!blockMatch) fail('PSBC_PACKS not found in ' + builtinsPath);
+const embedded = new Map();
+for (const m of blockMatch[1].matchAll(/\("([^"]+)",\s*"([0-9a-f]{16})"\)/g)) {
+  if (embedded.has(m[1])) fail('duplicate PSBC_PACKS entry: ' + m[1]);
+  embedded.set(m[1], m[2]);
+}
+const expectedFiles = new Set();
+const seenIds = new Set();
+const verified = new Map();
+for (const entry of index) {
+  if (!entry || typeof entry.id !== 'string' || typeof entry.file !== 'string' || typeof entry.hash !== 'string') {
+    fail('malformed index.json entry');
+  }
+  if (!ID_RE.test(entry.id)) fail('invalid plugin id: ' + entry.id);
+  if (!/^[0-9a-f]{16}$/.test(entry.hash)) fail('invalid hash for ' + entry.id + ': ' + entry.hash);
+  if (entry.file !== `${entry.id}.psbcpack`) {
+    fail('invalid file name for ' + entry.id + ': expected ' + entry.id + '.psbcpack, got ' + entry.file);
+  }
+  if (seenIds.has(entry.id)) fail('duplicate index.json id: ' + entry.id);
+  seenIds.add(entry.id);
+  if (expectedFiles.has(entry.file)) fail('duplicate index.json file: ' + entry.file);
+  if (embedded.get(entry.id) !== entry.hash) {
+    fail('index.json hash mismatch vs PSBC_PACKS for ' + entry.id + ' (index=' + entry.hash + ', psbc_packs=' + embedded.get(entry.id) + ')');
+  }
+  expectedFiles.add(entry.file);
+  const full = p.join(stagedDir, entry.file);
+  if (!fs.existsSync(full)) fail('missing staged pack: ' + entry.file);
+  const buf = fs.readFileSync(full);
+  if (buf.length < 12 || buf.length > MAX_PACK_BYTES) fail(entry.file + ' size out of bounds: ' + buf.length);
+  if (buf.subarray(0, 4).toString('ascii') !== 'PSBP') fail(entry.file + ' bad magic');
+  const version = buf.readUInt32LE(4);
+  if (version !== 1) fail(entry.file + ' unsupported version ' + version);
+  const count = buf.readUInt32LE(8);
+  if (count > MAX_PACK_MODULES) fail(entry.file + ' module count exceeds ' + MAX_PACK_MODULES + ': ' + count);
+  let pos = 12;
+  for (let i = 0; i < count; i++) {
+    if (pos + 4 > buf.length) fail(entry.file + ' truncated path_len');
+    const plen = buf.readUInt32LE(pos); pos += 4;
+    if (pos + plen > buf.length) fail(entry.file + ' truncated path');
+    pos += plen;
+    if (pos + 4 > buf.length) fail(entry.file + ' truncated psbc_len');
+    const blen = buf.readUInt32LE(pos); pos += 4;
+    if (pos + blen > buf.length) fail(entry.file + ' truncated psbc');
+    pos += blen;
+  }
+  if (pos !== buf.length) fail(entry.file + ' has trailing bytes');
+  const actual = fnv64(buf);
+  if (actual !== entry.hash) fail(entry.file + ' FNV-1a mismatch (expected=' + entry.hash + ', actual=' + actual + ')');
+  verified.set(entry.id, actual);
+}
+if (embedded.size !== seenIds.size) {
+  fail('PSBC_PACKS count (' + embedded.size + ') != index.json count (' + seenIds.size + ')');
+}
+const actualFiles = fs.readdirSync(stagedDir).sort();
+for (const f of actualFiles) {
+  if (!expectedFiles.has(f)) fail('unexpected extra file in staged plugins/: ' + f);
+}
+if (actualFiles.length !== expectedFiles.size) fail('staged file count mismatch');
+const packsObj = {};
+for (const id of [...verified.keys()].sort()) packsObj[id] = verified.get(id);
+if (mode === 'check') {
+  if (!fs.existsSync(sidecarPath)) fail('missing build sidecar: ' + sidecarPath);
+  const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+  if (!sidecar || sidecar.wasm_sha256 !== wasmSha256) {
+    fail('sidecar wasm_sha256 mismatch (rebuild without -SkipCargo)');
+  }
+  const pinned = sidecar.packs;
+  if (!pinned || typeof pinned !== 'object' || Array.isArray(pinned)) {
+    fail('sidecar missing pinned packs map (rebuild without -SkipCargo)');
+  }
+  const pinnedKeys = Object.keys(pinned).sort();
+  const actualKeys = Object.keys(packsObj);
+  if (pinnedKeys.length !== actualKeys.length || pinnedKeys.some((k, i) => k !== actualKeys[i])) {
+    fail('OUT_DIR plugin pack set drifted from -SkipCargo sidecar (rebuild without -SkipCargo)');
+  }
+  for (const id of actualKeys) {
+    if (pinned[id] !== packsObj[id]) {
+      fail('OUT_DIR pack ' + id + ' hash drifted from -SkipCargo sidecar (pinned=' + pinned[id] + ', actual=' + packsObj[id] + '; rebuild without -SkipCargo)');
+    }
+  }
+} else if (mode === 'write') {
+  const payload = JSON.stringify({ wasm_sha256: wasmSha256, out_dir: outDir, packs: packsObj }) + '\n';
+  const tmp = sidecarPath + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, payload, 'utf8');
+  fs.renameSync(tmp, sidecarPath);
+} else {
+  fail('unknown verify mode: ' + mode);
+}
+console.log('web plugin packs: verified ' + actualFiles.length + ' files against index.json, PSBC_PACKS, and sidecar');
+'@
+  $sidecarMode = if ($SkipCargo) { 'check' } else { 'write' }
+  & $js -e $verifyPacksScript $pluginsOut $pluginIndexPath $jsBuiltinsPath $sidecarMode $wasmSidecar $wasmSha256 $resolvedDesktopOutDir
+  if ($LASTEXITCODE) { throw "web plugin packs verification failed ($LASTEXITCODE)" }
   # The page (with its external CSP scripts, the build's id and English messages) and its service worker.
   $pageArgs = @($next)
   if ($Playground) { $pageArgs += '--playground' }
@@ -458,7 +960,7 @@ if (-not $NoBuild) {
   if ($emitBrotli) {
     $brotliScript = @'
 const z = require('node:zlib'), fs = require('node:fs'), p = require('node:path');
-const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff', '.md', '.body']);
+const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff', '.md', '.body', '.psbcpack']);
 const text = new Set(['.js', '.html', '.json', '.webmanifest', '.dic', '.aff', '.md', '.body']);
 const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(p.join(d, e.name)) : [p.join(d, e.name)]);
 let count = 0, raw = 0, packed = 0;
@@ -532,6 +1034,8 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
     $mermaidBrBytes = & $sizeOf (Join-Path $next 'mermaid.wasm.br')
     $spellRawBytes = & $sizeOf (Join-Path $next 'spell.wasm')
     $spellBrBytes = & $sizeOf (Join-Path $next 'spell.wasm.br')
+    $terminalRawBytes = & $sizeOf (Join-Path $next 'terminal.wasm')
+    $terminalBrBytes = & $sizeOf (Join-Path $next 'terminal.wasm.br')
     $eagerFontFiles = @('InterVariable.woff2', 'OpenMono-Regular.woff2', 'OpenMono-Bold.woff2')
     [int64]$eagerWoff2Bytes = 0
     foreach ($f in $eagerFontFiles) { $eagerWoff2Bytes += & $sizeOf (Join-Path $next "fonts/$f") }
@@ -541,6 +1045,9 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
     $iconItems = @(Get-ChildItem -LiteralPath (Join-Path $next 'icons') -Filter $(if ($emitBrotli) { '*.json.br' } else { '*.json' }) -File -ErrorAction SilentlyContinue)
     [int64]$lazyIconsBytes = 0
     foreach ($item in $iconItems) { $lazyIconsBytes += [int64]$item.Length }
+    $pluginPackItems = @(Get-ChildItem -LiteralPath (Join-Path $next 'plugins') -Filter $(if ($emitBrotli) { '*.psbcpack.br' } else { '*.psbcpack' }) -File -ErrorAction SilentlyContinue)
+    [int64]$lazyPluginPacksBytes = 0
+    foreach ($item in $pluginPackItems) { $lazyPluginPacksBytes += [int64]$item.Length }
 
     # Fast-release skips fat LTO and Binaryen `wasm-opt -Oz --converge` (which normally saves ~38%),
     # so enforce a documented 50.0 MiB default raw budget (overridable via WASM_BUDGET_RAW_MB)
@@ -578,20 +1085,57 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
         ('| `mermaid.wasm` (raw) | {0} | - |' -f (& $fmtSize $mermaidRawBytes)),
         ('| `mermaid.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $mermaidBrBytes)),
         ('| `spell.wasm` (raw) | {0} | - |' -f (& $fmtSize $spellRawBytes)),
-        ('| `spell.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $spellBrBytes))
+        ('| `spell.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $spellBrBytes)),
+        ('| `terminal.wasm` (raw) | {0} | - |' -f (& $fmtSize $terminalRawBytes)),
+        ('| `terminal.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $terminalBrBytes))
       )
     } else {
       $summaryLines += @(
         ('| `highlights.wasm` (raw) | {0} | - |' -f (& $fmtSize $highlightsRawBytes)),
         ('| `mermaid.wasm` (raw) | {0} | - |' -f (& $fmtSize $mermaidRawBytes)),
-        ('| `spell.wasm` (raw) | {0} | - |' -f (& $fmtSize $spellRawBytes))
+        ('| `spell.wasm` (raw) | {0} | - |' -f (& $fmtSize $spellRawBytes)),
+        ('| `terminal.wasm` (raw) | {0} | - |' -f (& $fmtSize $terminalRawBytes))
       )
     }
+    $splitManifestOut = Join-Path $next 'split-manifest.json'
+    if (Test-Path -LiteralPath $splitManifestOut -PathType Leaf) {
+      $sm = Get-Content -Raw -LiteralPath $splitManifestOut | ConvertFrom-Json
+      $splitFiles = [System.Collections.Generic.List[string]]::new()
+      if ($null -ne $sm.shared -and -not [string]::IsNullOrWhiteSpace([string]$sm.shared.file)) {
+        $splitFiles.Add([string]$sm.shared.file)
+      }
+      foreach ($ch in @($sm.chunks)) {
+        if ($null -ne $ch -and -not [string]::IsNullOrWhiteSpace([string]$ch.file)) {
+          $splitFiles.Add([string]$ch.file)
+        }
+      }
+      [int64]$splitTotalRaw = 0
+      [int64]$splitTotalBr = 0
+      foreach ($sf in $splitFiles) {
+        $sfRaw = & $sizeOf (Join-Path $next $sf)
+        $splitTotalRaw += $sfRaw
+        $sfBr = & $sizeOf (Join-Path $next "$sf.br")
+        $splitTotalBr += if ($emitBrotli -and $sfBr -gt 0) { $sfBr } else { $sfRaw }
+        if ($emitBrotli -and $sfBr -gt 0) {
+          $summaryLines += ('| `{0}` (raw / Br-11) | {1} / {2} | - |' -f $sf, (& $fmtSize $sfRaw), (& $fmtSize $sfBr))
+        } else {
+          $summaryLines += ('| `{0}` (raw) | {1} | - |' -f $sf, (& $fmtSize $sfRaw))
+        }
+      }
+      $splitSummarySize = if ($emitBrotli) {
+        '{0} raw / {1} Br-11' -f (& $fmtSize $splitTotalRaw), (& $fmtSize $splitTotalBr)
+      } else {
+        '{0} raw' -f (& $fmtSize $splitTotalRaw)
+      }
+      $summaryLines += ('| Lazy split chunks ({0} files) | {1} | - |' -f $splitFiles.Count, $splitSummarySize)
+    }
     $iconLabel = if ($emitBrotli) { 'icons/*.json.br' } else { 'icons/*.json' }
+    $pluginPackLabel = if ($emitBrotli) { 'plugins/*.psbcpack.br' } else { 'plugins/*.psbcpack' }
     $summaryLines += @(
       ('| Eager fonts (`.woff2`, {0} faces) | {1} | - |' -f $eagerFontFiles.Count, (& $fmtSize $eagerWoff2Bytes)),
       ('| Lazy fonts (`.woff2`, {0} faces) | {1} | - |' -f $lazyFontFiles.Count, (& $fmtSize $lazyWoff2Bytes)),
       ('| Lazy icons (`{0}`, {1} files) | {2} | - |' -f $iconLabel, $iconItems.Count, (& $fmtSize $lazyIconsBytes)),
+      ('| Lazy plugin packs (`{0}`, {1} files) | {2} | - |' -f $pluginPackLabel, $pluginPackItems.Count, (& $fmtSize $lazyPluginPacksBytes)),
       ''
     )
     foreach ($line in $summaryLines) { Write-Host $line }

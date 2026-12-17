@@ -392,61 +392,50 @@ impl FilterTarget {
     }
 
     fn candidates(self, app: &App, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
-        match self {
-            Self::Files => {
-                let list = app.filtered_files(sid, query);
-                let cur = app
-                    .kernel
-                    .slots
-                    .get(&crate::files::FILES)
-                    .sessions
-                    .get(sid)
-                    .and_then(|w| w.highlighted_filter_path.clone());
-                (list, cur)
-            }
-            Self::Review => {
-                let sr = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
-                let list = sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default();
-                let cur = sr.and_then(|r| r.highlighted_filter_path.clone());
-                (list, cur)
-            }
-        }
+        let is_files = matches!(self, Self::Files);
+        crate::files::split::ready_module(app).map_or_else(|| (Vec::new(), None), |m| (m.filter_candidates)(app, is_files, sid, query))
     }
 
     fn open_match(self, app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
         match self {
-            Self::Files => crate::files::ops::open_workspace_file_or_page(app, path, false, tx),
-            Self::Review => {
-                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
-                    sr.show(path);
-                    sr.reveal_in_tree(path, tx);
-                }
-                crate::review::request_missing_file_texts(app, sid);
-            }
+            Self::Files => crate::files::split::open_file_or_page(app, path, false, tx),
+            Self::Review => crate::files::split::filter_open_review(app, sid, path, tx),
         }
     }
 
     fn set_highlight(self, app: &mut App, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
-        match self {
-            Self::Files => {
-                if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
-                    ws.highlighted_filter_path.clone_from(&path);
-                }
-                if let (Some(next), Some(tx)) = (path, tx) {
-                    tx.scroll_into_view(format!("ff:{next}"));
-                }
-            }
-            Self::Review => {
-                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
-                    sr.highlighted_filter_path.clone_from(&path);
-                    sr.stamp += 1;
-                }
-                if let (Some(next), Some(tx)) = (path, tx) {
-                    tx.scroll_into_view(format!("rf:{next}"));
-                }
-            }
+        if let Some(m) = crate::files::split::ready_module(app) {
+            (m.filter_set_highlight)(app, matches!(self, Self::Files), sid, path, tx);
         }
     }
+}
+
+pub(crate) fn filter_candidates_impl(app: &App, is_files: bool, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
+    if is_files {
+        let list = app.filtered_files(sid, query);
+        let cur = app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).and_then(|w| w.highlighted_filter_path.clone());
+        return (list, cur);
+    }
+    let sr = native::diff::session_review(app, sid);
+    (sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default(), sr.and_then(|r| r.highlighted_filter_path.clone()))
+}
+
+pub(crate) fn filter_open_review_impl(app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
+    let mut matched = false;
+    native::diff::with_review_mut(app, sid, |sr| { sr.show(path); sr.reveal_in_tree(path, tx); matched = true; });
+    if matched { crate::review::request_missing_file_texts(app, sid); }
+}
+
+pub(crate) fn filter_set_highlight_impl(app: &mut App, is_files: bool, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
+    if is_files {
+        if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
+            ws.highlighted_filter_path.clone_from(&path);
+        }
+        if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("ff:{next}")); }
+        return;
+    }
+    native::diff::with_review_mut(app, sid, |sr| { sr.highlighted_filter_path.clone_from(&path); sr.stamp += 1; });
+    if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("rf:{next}")); }
 }
 
 fn clear_filter_highlight(app: &mut App, field_key: &str) {
@@ -586,7 +575,7 @@ fn settings_row(a: &mut NodeArgs) -> Result<El, String> {
     let id = a.string("id").unwrap_or_default().to_owned();
     let control = if a.children.is_empty() { el() } else { a.children.remove(0) };
     let row = crate::settings::setting(&pal, &id, a.string("title").unwrap_or_default(), a.string("description").unwrap_or_default(), control);
-    let lit = cx::with_app(|app| crate::settings::search::reveal_of(app, &id)).flatten();
+    let lit = cx::with_app(|app| crate::settings::reveal_of_app(app, &id)).flatten();
     Ok(crate::settings::pages::revealed(&pal, lit, 20.0, row))
 }
 

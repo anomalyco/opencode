@@ -1,4 +1,4 @@
-//! Pure restoration state, route/tab/notice DTOs, inbox disclosures, and organized-sidebar
+//! Pure restoration state, route/tab/notice DTOs, Home's automation fold, and organized-sidebar
 //! serialization for `opencode-feature-restore`.
 
 use std::cell::{Cell, RefCell};
@@ -145,103 +145,20 @@ pub enum StorageNotice {
     SeedFailed { why: String, settled: bool },
 }
 
-/// Where the inbox lists its working sessions (`sidebar.inbox`'s `workingPlacement`).
+/// Home's automation fold, kept in Desktop's `sidebar.inbox` row (`homeAutomationsExpanded`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum WorkingPlacement {
-    /// A shelf pinned below the scrolling list.
-    #[default]
-    Shelf,
-    /// A group in the list, between the active and the archived sessions.
-    Inline,
-}
-
-impl WorkingPlacement {
-    pub fn name(self) -> &'static str {
-        match self {
-            WorkingPlacement::Shelf => "shelf",
-            WorkingPlacement::Inline => "inline",
-        }
-    }
-}
-
-/// The inbox's disclosures, as Desktop's `sidebar.inbox` (`inbox.tsx`): Working open, Recent
-/// showing its first ten, Archived shut, Working on its shelf; and Home's automation folds, shut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InboxUi {
-    pub working_expanded: bool,
-    pub recent_expanded: bool,
-    pub archived_expanded: bool,
-    pub working_placement: WorkingPlacement,
     pub home_automations: bool,
-}
-
-impl Default for InboxUi {
-    fn default() -> Self {
-        InboxUi {
-            working_expanded: true,
-            recent_expanded: false,
-            archived_expanded: false,
-            working_placement: WorkingPlacement::Shelf,
-            home_automations: false,
-        }
-    }
 }
 
 impl InboxUi {
     pub fn to_json(self) -> Value {
-        self.to_json_with_cutoffs(None)
-    }
-
-    pub fn to_json_with_cutoffs(self, cutoffs: Option<&BTreeMap<String, i64>>) -> Value {
-        let mut out = json!({
-            "workingExpanded": self.working_expanded,
-            "recentExpanded": self.recent_expanded,
-            "archivedExpanded": self.archived_expanded,
-            "workingPlacement": self.working_placement.name(),
-            "homeAutomationsExpanded": self.home_automations,
-        });
-        if let (Some(map), Some(obj)) = (cutoffs, out.as_object_mut()) {
-            let entries: serde_json::Map<String, Value> =
-                map.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            obj.insert("serverCutoffs".into(), Value::Object(entries));
-        }
-        out
+        json!({ "homeAutomationsExpanded": self.home_automations })
     }
 
     pub fn from_json(v: &Value) -> InboxUi {
-        let d = InboxUi::default();
-        InboxUi {
-            working_expanded: v["workingExpanded"].as_bool().unwrap_or(d.working_expanded),
-            recent_expanded: v["recentExpanded"].as_bool().unwrap_or(d.recent_expanded),
-            archived_expanded: v["archivedExpanded"]
-                .as_bool()
-                .unwrap_or(d.archived_expanded),
-            working_placement: if v["workingPlacement"].as_str() == Some("inline") {
-                WorkingPlacement::Inline
-            } else {
-                WorkingPlacement::Shelf
-            },
-            home_automations: v["homeAutomationsExpanded"]
-                .as_bool()
-                .unwrap_or(d.home_automations),
-        }
+        InboxUi { home_automations: v["homeAutomationsExpanded"].as_bool().unwrap_or(false) }
     }
-}
-
-/// Parses `sidebar.inbox`'s persisted `serverCutoffs` map (`opencode#67442`), dropping non-finite
-/// or non-numeric entries while preserving the rest. Returns `None` when the key is absent.
-pub fn parse_inbox_server_cutoffs(v: &Value) -> Option<BTreeMap<String, i64>> {
-    let obj = v.get("serverCutoffs")?.as_object()?;
-    let mut map = BTreeMap::new();
-    for (k, val) in obj {
-        if let Some(ms) = val
-            .as_i64()
-            .or_else(|| val.as_f64().filter(|n| n.is_finite()).map(|n| n as i64))
-        {
-            map.insert(k.clone(), ms);
-        }
-    }
-    Some(map)
 }
 
 /// Cheap monotonic version tuple read per poll so [`crate::poll_restore`] skips hashing and
@@ -321,9 +238,6 @@ pub struct Restore {
     /// Display-only owning server captured for parked session drafts (sidebar indicator).
     pub(crate) draft_owners: HashMap<String, ServerKey>,
     pub inbox: InboxUi,
-    /// Per-server inbox cutoff timestamps in epoch ms (`sidebar.inbox.serverCutoffs`, `opencode#67442`).
-    /// `None` until first initialized; `0` means no cutoff (already-connected server).
-    pub inbox_server_cutoffs: Option<BTreeMap<String, i64>>,
     /// The saved tabs and closed tabs this build can't read, written back after its own
     /// (`WindowDoc::unread_tabs`), so a launch never loses a tab it doesn't show.
     pub unread_tabs: Vec<Value>,
@@ -619,6 +533,7 @@ impl Restore {
         clock: f64,
         force_deferred: bool,
         can_drop_boot_preview: Option<&dyn Fn(&ServerKey) -> bool>,
+        same_server: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) -> bool {
         let maintenance = can_drop_boot_preview.is_some() || force_deferred;
         let stale_boot = can_drop_boot_preview.is_some_and(|can_drop| {
@@ -631,7 +546,7 @@ impl Restore {
         stale_boot
             || self
                 .copies
-                .has_trimmable_deferred(current_route, clock, force_deferred)
+                .has_trimmable_deferred(current_route, clock, force_deferred, same_server)
             || (maintenance && self.has_trimmable_drafts())
     }
 
@@ -639,8 +554,7 @@ impl Restore {
     /// `boot_previews`, `written`, `previews`, `drafts`, `parked`, `edits`, `undo`, and
     /// `blobs`.
     ///
-    /// Intentionally excludes tiny static metadata (`unread_tabs`, `unread_closed`,
-    /// `inbox_server_cutoffs`, `shown`, shared `ServerKey` `Arc<str>` payloads, and
+    /// Intentionally excludes tiny static metadata (`unread_tabs`, `unread_closed`, `shown`, shared `ServerKey` `Arc<str>` payloads, and
     /// `Quote::source` JSON values) and approximates private `rune::TextEdit` undo/redo step
     /// payloads at 64 B per step.
     pub fn estimated_bytes(&self) -> usize {

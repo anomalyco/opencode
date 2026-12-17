@@ -590,7 +590,11 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
     let mut dir_cache: FxHashMap<(&'a str, &'a str), Option<&'a str>> = FxHashMap::default();
     let mut req_flags: FxHashMap<&'a str, (bool, bool)> = FxHashMap::default();
     if !app.requests.is_empty() {
-        let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT);
+        let sent = app
+            .kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(app.checkout.active_untracked());
         for (sid, req_id) in app.requests.iter() {
             let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
                 Some(opencode_kit::model::Pending::Form { .. }) => (true, false),

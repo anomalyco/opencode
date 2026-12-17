@@ -67,13 +67,7 @@ fn sidebar_shows_draft_title(s: &App) -> bool {
     use crate::tabs::actions::NavSurface;
     s.shows_sidebar()
         && (*rune::Tracked::untracked(&s.sidebar_open) || s.peek_state().shown())
-        && matches!(
-            s.nav_surface(),
-            NavSurface::Inbox
-                | NavSurface::Recent
-                | NavSurface::ConsolidatedList
-                | NavSurface::NewNavSessions
-        )
+        && s.nav_surface() == NavSurface::Sessions
 }
 
 fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
@@ -146,15 +140,11 @@ impl session_view::dock::DockHost for App {
     fn dock_auto_accept(&self, session: &str) -> bool {
         self.auto_accepts(session)
     }
-    fn dock_question_composer(&self) -> bool {
-        // On by default in every build (`settings/model.tsx`, `opencode#68047`).
-        self.settings.question_composer()
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
+        crate::permission::menu_button(self, id, trigger)
     }
-    fn dock_question_submit(&self) -> session_view::dock::question::SubmitKey {
-        match self.settings.question_submit {
-            crate::settings::QuestionSubmitKey::Enter => session_view::dock::question::SubmitKey::Enter,
-            crate::settings::QuestionSubmitKey::ModEnter => session_view::dock::question::SubmitKey::ModEnter,
-        }
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String {
+        crate::automations::format::pending_trigger_label(trigger)
     }
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         self.reply_permission(id, decision);
@@ -172,7 +162,11 @@ impl session_view::dock::DockHost for App {
         self.pending.iter().any(|p| p.id() == id)
     }
     fn dock_busy(&self, id: &str) -> bool {
-        self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id)
+        self.kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked())
+            .busy(id)
     }
     fn dock_refocus(&self) -> bool {
         self.subagent_page().is_none()
@@ -542,7 +536,10 @@ impl ComposerHost for App {
                 if let Some(sidebar) = sidebar_token {
                     tx.invalidate_region(sidebar);
                 }
-                tx.request_poll();
+                self.arm_composer_draft_persist(tx);
+                if crate::plugin_host::services::composer_state::has_composer_text_observers(self) {
+                    tx.request_poll();
+                }
             }
         }
     }

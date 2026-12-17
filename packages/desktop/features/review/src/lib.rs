@@ -325,6 +325,42 @@ impl Default for ReviewPane {
 }
 
 impl ReviewPane {
+    /// Returns session `sid`'s review when it belongs to `live_base` (or fixture/offline state
+    /// when `live_base` is `None`).
+    pub fn session_for(&self, sid: &str, live_base: Option<&str>) -> Option<&SessionReview> {
+        let base = live_base.unwrap_or("");
+        self.sessions.get(sid).filter(|sr| sr.server_base == base)
+    }
+
+    /// Mutable counterpart to [`Self::session_for`].
+    pub fn session_for_mut(&mut self, sid: &str, live_base: Option<&str>) -> Option<&mut SessionReview> {
+        let base = live_base.unwrap_or("");
+        self.sessions.get_mut(sid).filter(|sr| sr.server_base == base)
+    }
+
+    /// Mutable diff document for `sid` on `live_base`, falling back to [`Self::empty_diffs`].
+    pub fn diffs_for_mut(&mut self, sid: &str, live_base: Option<&str>) -> &mut DiffDocState {
+        let base = live_base.unwrap_or("");
+        match self.sessions.get_mut(sid).filter(|sr| sr.server_base == base) {
+            Some(sr) => &mut sr.diffs,
+            None => &mut self.empty_diffs,
+        }
+    }
+
+    /// Whether any session on `live_base` has a deferred pane width waiting to flush.
+    pub fn has_deferred_pane_width(&self, live_base: Option<&str>) -> bool {
+        let base = live_base.unwrap_or("");
+        self.sessions.values().any(|sr| sr.server_base == base && sr.deferred_pane_width.get().is_some())
+    }
+
+    /// Clears deferred pane widths for every session on `live_base`.
+    pub fn clear_deferred_pane_widths(&self, live_base: Option<&str>) {
+        let base = live_base.unwrap_or("");
+        for sr in self.sessions.values().filter(|sr| sr.server_base == base) {
+            sr.deferred_pane_width.set(None);
+        }
+    }
+
     /// Effective diff layout style applied to session `sid`'s rendered review diff: forces
     /// [`DiffMode::Unified`] while that session's [`SessionReview::diff_width`] is
     /// [`DiffWidthMode::Compact`] (`< 680 pt`) without mutating the user's saved
@@ -488,6 +524,8 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
     fn show_review_tab(&mut self, _sid: &str, _focus_panel: bool, _tx: &mut Tx) {}
     fn open_file_in_files_panel(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) {}
     fn spawn_job(&mut self, _job: ReviewJob) {}
+    /// Weak token alive while the checked-out server's job queue exists.
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> { None }
     fn trace_review_asked(&self, _sid: &str, _revision: u64) {}
     fn trace_review_landed(&self, _sid: &str, _revision: u64, _swap: Instant, _files: usize) {}
     fn on_review_changed(&mut self, _sid: &str) {}

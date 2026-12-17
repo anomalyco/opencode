@@ -33,6 +33,7 @@ pub(crate) struct Dependencies {
     shells: Box<[Box<str>]>,
     sessions: Box<[Box<str>]>,
     mcp_widths: McpWidths,
+    pub(crate) mcp_apps: bool,
     pub(crate) math: bool,
     pub(crate) diagram: bool,
     pub(crate) fallback: bool,
@@ -112,6 +113,7 @@ impl Dependencies {
                 }
                 _ => {
                     let Some(t) = st.tool_ref() else { continue };
+                    deps.mcp_apps |= t.summary().has_mcp_app();
                     deps.images |= !t.files.is_empty();
                     if !mcp_overflow && crate::turns::codemode::split_tool_namespace(t.name).is_some()
                         && let Some(need) = crate::tools::codemode::mcp_min_width(t.summary(), t.name, t.summary().repeat_count())

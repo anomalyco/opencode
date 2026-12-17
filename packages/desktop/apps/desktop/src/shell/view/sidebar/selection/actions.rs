@@ -7,6 +7,7 @@ use rune::Tx;
 
 use crate::App;
 use crate::session_menu::preferences::{self, Kind};
+use crate::shell::navigation::hide;
 use crate::tabs::pins;
 
 use super::model::{HideAction, PinTarget};
@@ -39,7 +40,8 @@ pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     clear(s, tx);
     for target in targets {
         if target.items.iter().any(|i| i.nav_uid.is_some()) {
-            preferences::show_again(s, &target.server, &target.session_id);
+            crate::servers::runtime::with_server(s, &target.server, |s| s.restore_nav_session(&target.session_id, tx));
+            continue;
         }
         if let Some(inbox_key) = target.items.iter().find_map(|i| i.inbox_key.as_deref()) {
             s.on_inbox_row(inbox_key, |s, id| s.unarchive_session(id));
@@ -76,6 +78,7 @@ pub(crate) fn mark_selected_read(s: &mut App, tx: &mut Tx) {
         return;
     }
     tx.instant();
+    announce_read(s, targets.len(), true, tx);
     for target in targets {
         let id = target.session_id;
         crate::servers::runtime::with_server(s, &target.server, |s| {
@@ -90,6 +93,7 @@ pub(crate) fn mark_selected_unread(s: &mut App, tx: &mut Tx) {
         return;
     }
     tx.instant();
+    announce_read(s, targets.len(), false, tx);
     for target in targets {
         let srv = target.server;
         let id = target.session_id;
@@ -98,6 +102,18 @@ pub(crate) fn mark_selected_unread(s: &mut App, tx: &mut Tx) {
             crate::session_menu::unread::set(s, &srv, &root, true);
         });
     }
+}
+
+fn announce_read(s: &App, count: usize, read: bool, tx: &mut Tx) {
+    if !s.settings.new_navigation.enabled {
+        return;
+    }
+    let message = if read {
+        opencode_i18n::plural!("navigation.announce.markedAllRead", count)
+    } else {
+        opencode_i18n::plural!("navigation.announce.markedAllUnread", count)
+    };
+    tx.announce(message, rune::LiveRegion::Polite);
 }
 
 pub(crate) fn toggle_pin_selected(s: &mut App, tx: &mut Tx) {
@@ -110,21 +126,11 @@ pub(crate) fn toggle_pin_selected(s: &mut App, tx: &mut Tx) {
         let Some(pin) = target.items.into_iter().find_map(|i| i.pin) else {
             continue;
         };
-        match pin.target {
-            PinTarget::Recent(key) => {
-                if info.all_pinned {
-                    s.project_state.recent.unpin(&key);
-                } else if !pin.pinned {
-                    s.project_state.recent.pin(key);
-                }
-            }
-            PinTarget::Nav(r) => {
-                if info.all_pinned {
-                    pins::update(s, |doc| doc.unpin(&r));
-                } else if !pin.pinned {
-                    pins::update(s, |doc| doc.pin(r));
-                }
-            }
+        let PinTarget::Nav(r) = pin.target;
+        if info.all_pinned {
+            pins::update(s, |doc| doc.unpin(&r));
+        } else if !pin.pinned {
+            pins::update(s, |doc| doc.pin(r));
         }
     }
 }
@@ -148,15 +154,14 @@ pub(crate) fn hide_selected(s: &mut App, tx: &mut Tx) {
     }
     clear(s, tx);
     for action in actions {
-        match action {
-            HideAction::Recent { server, session_id } => {
-                preferences::update(s, Kind::Hidden, &server, &session_id, true);
-            }
-            HideAction::UntilReply { server, session_id, uid, activity } => {
-                crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
-                preferences::hide_until_reply(s, &server, &session_id, activity);
-            }
-        }
+        let HideAction::UntilReply { server, session_id, uid, activity } = action;
+        crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
+        let at = if s.settings.new_navigation.enabled {
+            hide::live_activity(s, &server, &session_id, activity)
+        } else {
+            activity
+        };
+        preferences::hide_until_reply(s, &server, &session_id, at);
     }
 }
 
@@ -196,8 +201,10 @@ pub(crate) fn execute_delete_selected(s: &mut App, tx: &mut Tx) {
     let Some(targets) = s.kernel.slots.get_mut(&SIDEBAR_SELECTION).confirm_delete.take() else {
         return;
     };
+    let order = s.nav_delete_order(tx);
     s.on_overlay_closed(BULK_DELETE_OVERLAY_ID);
     clear(s, tx);
     s.delete_sessions_bulk(targets, tx);
+    s.nav_focus_after_delete(order, tx);
     tx.animated();
 }

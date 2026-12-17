@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "伺服器處理程序意外終止",
   "rune.sidecar.startTimedOut": "等待背景服務啟動逾時",
   "rune.sidecar.competing": "另一個 OpenCode 執行個體可能正在爭用本機背景服務。",
-  "rune.sidecar.retrying": "正在重試啟動本機背景服務（第 {{attempt}} 次嘗試）。另一個 OpenCode 執行個體可能正在取代它。"
+  "rune.sidecar.retrying": "正在重試啟動本機背景服務（第 {{attempt}} 次嘗試）。另一個 OpenCode 執行個體可能正在取代它。",
+  "rune.settings.shortcuts.recordKeys": "錄製按鍵",
+  "rune.settings.shortcuts.stopRecording": "停止錄製"
 }

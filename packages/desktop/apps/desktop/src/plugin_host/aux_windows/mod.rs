@@ -518,7 +518,7 @@ mod native {
         let aux_waker = app_handle.as_ref().map(app_waker);
         let render_ctx = parent_handle.clone().map(|ph| (ph, aux_waker));
         let built = host::with_aux_render_context(render_ctx, || {
-            let Some(script) = app.plugins.list[i].adopted_script() else {
+            let Some(script) = app.plugins.list[i].adopted_script().and_then(crate::plugin_host::runtime::engine::as_script) else {
                 return rune::el();
             };
             dispatch::with_event_routing(script, mailbox_key, Rc::from(plugin), id.to_owned(), vm_id, parent_handle, || {
@@ -678,6 +678,6 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::{
     AUX_HOST, AUX_MANAGER, WindowAction, apply_action, aux_render_context, forward_requests,
-    has_open, hide_all, is_aux, is_open_in, list_version, reap_plugin, show_all, sync_renders,
+    has_open, hide_all, is_aux, is_open_in, list_version, reap_plugin, show_all,
     version,
 };

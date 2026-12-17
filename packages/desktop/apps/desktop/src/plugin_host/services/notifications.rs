@@ -300,7 +300,9 @@ pub fn on_clicked(app: &mut App, plugin_id: &str, callback_id: &str, tx: &mut Tx
         if let Some(target) = crate::plugin_host::runtime::app_half::find(&cb.plugin_id)
             && target.script.vm_id() == cb.vm_id
         {
-            cx::enter(app, || target.script.spawn_fn(&cb.func, &[], Some(&mut *tx)).ok());
+            if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+                cx::enter(app, || (eng.spawn_fn)(&*target.script, &cb.func, &[], Some(&mut *tx)));
+            }
             crate::plugin_host::bridge::requests::carry_out(app, tx);
         }
     }

@@ -112,6 +112,9 @@ impl PickerHost for App {
     fn picker_presets_single_list(&self) -> bool {
         self.settings.model_presets_list()
     }
+    fn picker_number_hints(&self) -> bool {
+        crate::tab_hints::picker_numbers(self)
+    }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
     }
@@ -238,7 +241,7 @@ impl PickerHost for App {
         }
     }
     fn picker_open_unpaid(&mut self, tx: &mut Tx) -> bool {
-        crate::connect::unpaid::open(self, tx);
+        crate::connect::open_unpaid(self, tx);
         true
     }
     fn picker_projects(&self) -> Vec<Item> {

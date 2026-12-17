@@ -19,6 +19,11 @@ pub struct Shared<T>(Rc<T>);
 
 impl<T> Shared<T> {
     #[inline]
+    pub(crate) fn new(value: T) -> Self {
+        Self(Rc::new(value))
+    }
+
+    #[inline]
     pub fn share(&self) -> Rc<T> {
         Rc::clone(&self.0)
     }
@@ -256,9 +261,9 @@ pub enum SectionKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusBucket {
-    Attention,
+    NeedsYou,
     Running,
-    Recent,
+    Idle,
 }
 
 /// Group by Date's sections: calendar days by last activity, from local midnight, with the week
@@ -379,6 +384,8 @@ pub struct SessionRow {
     pub pinned: bool,
     pub selected: bool,
     pub archived: bool,
+    /// Archived or hidden, but kept in the active list because it needs you.
+    pub surfaced: bool,
     pub hidden_until_reply: bool,
     pub more: Vec<SubagentMore>,
 }
@@ -487,6 +494,7 @@ pub struct Section {
     pub collapsible: bool,
     pub collapsed: bool,
     pub rows: Vec<Row>,
+    /// Rows held back by Show's window; show "Show more" when above zero.
     pub more: usize,
     pub hidden_mark: Option<HiddenMark>,
     /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
@@ -508,6 +516,9 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
+    /// Index of the `SectionKind::Pinned` section, rendered above the Sessions bar instead of
+    /// in the virtualized lines.
+    pub pinned_idx: Option<usize>,
 }
 
 impl ListView {

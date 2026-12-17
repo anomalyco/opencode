@@ -89,7 +89,6 @@ mod web {
         pub fn open_workspace_preview_tab(&mut self, _: &str, _: &str, _: Option<SessionPane>, _: bool) -> u64 { 0 }
         pub fn try_open_artifact_link(&mut self, _: &str, _: &str) -> bool { false }
         pub fn open_new_browser_tab_for_session(&mut self, _: Option<&str>, _: &str, _: Option<SessionPane>, _: bool) -> u64 { 0 }
-        pub fn browser_links_enabled(&self) -> bool { false }
         pub fn browser_agent_pages_enabled(&self) -> bool { true }
         pub fn sync_visible_browser_tabs(&mut self) {}
         pub fn session_browser_heard(&self, _: &opencode_kit::servers::ServerKey, _: &str) -> Option<u64> { None }
@@ -352,6 +351,9 @@ mod native {
             let Some((plugin, tid)) = split_panel_key(key) else {
                 return true;
             };
+            if plugin == crate::surfaces::mcp_apps::PLUGIN {
+                return crate::surfaces::mcp_apps::panel_tab_on_active_server(self, tid);
+            }
             if plugin != PLUGIN {
                 return true;
             }
@@ -382,11 +384,6 @@ mod native {
                 self.workspace_panes.browser.site_permissions_version =
                     crate::plugin_host::services::store::store_version("browser", "rune.sitePermissions");
             }
-        }
-
-        /// Whether `Settings > Browser` (`Open links in`) picks OpenCode over the default browser (defaults to `true`).
-        pub fn browser_links_enabled(&self) -> bool {
-            browser_pref_bool("links", true)
         }
 
         /// Whether "Open browser automatically" (`Settings > Browser`) is enabled (defaults to `true`).

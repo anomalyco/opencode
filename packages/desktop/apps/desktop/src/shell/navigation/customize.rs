@@ -59,19 +59,40 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
     });
     let section = format!("project:{}\0{id}", server.as_str());
     super::state_mut(s).collapsed.remove(&section);
-    let (_, view) = super::cached_view(s);
-    if view.sections.iter().find(|sec| sec.id == section).is_none_or(|sec| sec.rows.is_empty() && sec.more > 0) {
-        // A closed project may only have older sessions. Widen just its own Show window.
-        super::state_mut(s).expanded.entry(section.clone()).or_insert(1);
+    if s.settings.new_navigation.enabled {
+        let (_, view) = super::cached_view(s);
+        if view.sections.iter().find(|sec| sec.id == section).is_none_or(|sec| sec.rows.is_empty() && sec.more > 0) {
+            // A reopened project may only have sessions older than the selected window.
+            super::state_mut(s).expanded.entry(section.clone()).or_insert(1);
+        }
     }
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
 
 fn build_menu(s: &App) -> Menu {
     let nav = &s.settings.new_navigation;
-    let servers = crate::servers::registry::visible(s).len();
-    let eff_group = nav.group_by.effective(servers);
+    let servers = if nav.enabled {
+        crate::shell::navigation::source::eligible_server_count(s)
+    } else {
+        crate::servers::registry::visible(s).len()
+    };
+    let eff_group = nav.effective_group_by(servers);
 
+    if nav.enabled {
+        return experiment_menu(s, servers, eff_group);
+    }
+    Menu::new(t!("navigation.view.title"))
+        .align(Align::End)
+        .min_width(220.0)
+        .gap(4.0)
+        .item(Item::new("navv:toggle:groupStatus", t!("rune.navigation.groupByStatus")).checked(eff_group == GroupBy::Status))
+        .separator()
+        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project))
+        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)))
+}
+
+fn experiment_menu(s: &App, servers: usize, eff_group: GroupBy) -> Menu {
+    let nav = &s.settings.new_navigation;
     let group_by = GroupBy::for_servers(servers).into_iter().fold(
         Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
@@ -125,7 +146,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     }
     if rest == "rowDetails:custom" || rest == "editLayout" {
         // Custom takes effect when the dialog's Done saves a layout, so cancelling keeps the previous Row details.
-        super::layout_editor::open(s, tx);
+        super::layout_editor::open(s, ANCHOR, tx);
         return;
     }
     if let Some(v) = rest.strip_prefix("rowDetails:") {
@@ -144,8 +165,51 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         "toggle:runningAtBottom" => {
             s.change_settings(|x| x.new_navigation.running_at_bottom = !x.new_navigation.running_at_bottom)
         }
+        "toggle:groupStatus" => s.change_settings(|x| {
+            x.new_navigation.group_by = if x.new_navigation.group_by == GroupBy::Status { GroupBy::None } else { GroupBy::Status };
+        }),
+        "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
+        "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
         _ => {}
     }
+}
+
+fn open_menu(s: &mut App, tx: &mut Tx) {
+    let (menu, pick) = list_options(s);
+    if !s.settings.new_navigation.enabled {
+        popup::open_drawn(s, menu, ANCHOR, tx, pick);
+        return;
+    }
+    popup::open_multi(s, (menu, pick), ANCHOR, tx, |s, id, tx| {
+        if id.starts_with("navv:open:") || matches!(id, "navv:rowDetails:custom" | "navv:editLayout") {
+            return None;
+        }
+        handle_pick(s, id, tx);
+        Some(list_options(s))
+    });
+}
+
+fn list_options(s: &App) -> (Menu, popup::Pick<App>) {
+    let mut menu = build_menu(s);
+    let mut targets = Vec::new();
+    if s.settings.new_navigation.group_by == GroupBy::Project {
+        let projects = closed_projects(s, &mut targets);
+        if !projects.is_empty() {
+            menu = menu.separator().submenu("navv:open", t!("command.project.open"), projects);
+        }
+    }
+    let pick: popup::Pick<App> = Box::new(move |s, picked, tx| {
+        if let Some(id) = picked {
+            tx.instant();
+            let picked = id.strip_prefix("navv:open:").and_then(|n| n.parse::<usize>().ok());
+            if let Some((server, project)) = picked.and_then(|i| targets.get(i)) {
+                reopen(s, server, project, tx);
+            } else {
+                handle_pick(s, id, tx);
+            }
+        }
+    });
+    (menu, pick)
 }
 
 /// Sliders icon button opening the List options menu (`NavigationViewMenu`).
@@ -164,26 +228,7 @@ pub fn button(s: &App, p: &Pal) -> El {
         .fill(if open { p.pressed } else { Color::TRANSPARENT })
         .hover(if open { p.pressed } else { p.hover })
         .press(p.pressed)
-        .menu_button(ANCHOR, |s: &mut App, tx: &mut Tx| {
-            let mut menu = build_menu(s);
-            let mut targets = Vec::new();
-            if s.settings.new_navigation.group_by == GroupBy::Project {
-                let projects = closed_projects(s, &mut targets);
-                if !projects.is_empty() {
-                    menu = menu.separator().submenu("navv:open", t!("command.project.open"), projects);
-                }
-            }
-            popup::open_drawn(s, menu, ANCHOR.to_owned(), tx, move |s: &mut App, picked, tx| {
-                if let Some(id) = picked {
-                    tx.instant();
-                    let picked = id.strip_prefix("navv:open:").and_then(|n| n.parse::<usize>().ok());
-                    if let Some((server, project)) = picked.and_then(|i| targets.get(i)) {
-                        reopen(s, server, project, tx);
-                    } else {
-                        handle_pick(s, id, tx);
-                    }
-                }
-            });
-        })
-        .child(icon(&ic::SLIDERS, 14.0).color(if open { p.icon } else { p.icon_muted }))
+        .menu_button(ANCHOR, open_menu)
+        // 15 pt: the sliders glyph then spans the same width as the rows' 14 pt activity ring.
+        .child(icon(&ic::SLIDERS, 15.0).color(if open { p.icon } else { p.icon_muted }))
 }

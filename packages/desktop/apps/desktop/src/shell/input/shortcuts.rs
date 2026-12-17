@@ -94,6 +94,7 @@ const TABLE: &[Entry] = &[
     cmd(Bind::SessionNext, Phase::AfterPlugins, true),
     cmd(Bind::UnseenPrev, Phase::AfterPlugins, true),
     cmd(Bind::UnseenNext, Phase::AfterPlugins, true),
+    cmd(Bind::NextAttention, Phase::AfterPlugins, true),
     direct(Bind::TabPrev, Phase::AfterPlugins, true, |s, tx| {
         s.select_adjacent(-1, tx);
         true
@@ -114,6 +115,7 @@ const TABLE: &[Entry] = &[
     cmd(Bind::SettingsWindow, Phase::AfterPlugins, true),
     cmd(Bind::Settings, Phase::AfterPlugins, true),
     cmd(Bind::TabReopen, Phase::AfterPlugins, true),
+    cmd(Bind::TabClosedSearch, Phase::AfterPlugins, true),
     direct(Bind::TabNew, Phase::AfterPlugins, true, |s, tx| {
         s.new_session(tx);
         true
@@ -173,9 +175,11 @@ const TABLE: &[Entry] = &[
     // ── Global (checked ahead of field editing in composer/Home search, and after picker_key) ───
     // Top tabs have no sidebar: the keys pass through, as Desktop registers no command there.
     direct(Bind::Sidebar, Phase::Global, false, |s, tx| s.shows_sidebar() && s.toggle_sidebar(tx)),
-    // The former Home shortcut opens session search.
+    // Toggles Home, focusing its search on the way in.
     direct(Bind::Home, Phase::Global, false, |s, tx| {
-        s.open_session_search(tx);
+        if s.toggle_home(tx) {
+            s.focus_home_search(tx);
+        }
         true
     }),
     direct(Bind::Knobs, Phase::Global, cfg!(feature = "knobs"), crate::knobs::toggle),
@@ -240,11 +244,12 @@ pub fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     dispatch(s, entry, tx)
 }
 
-pub(crate) fn is_navigation(ev: &KeyEvent, tx: &Tx) -> bool {
+pub(crate) fn is_navigation(s: &App, ev: &KeyEvent, tx: &Tx) -> bool {
     [Bind::SessionPrev, Bind::SessionNext, Bind::UnseenPrev, Bind::UnseenNext,
         Bind::TabPrev, Bind::TabNext, Bind::Tab1, Bind::Tab2, Bind::Tab3, Bind::Tab4,
         Bind::Tab5, Bind::Tab6, Bind::Tab7, Bind::Tab8, Bind::Tab9]
         .iter().any(|bind| bind.matches_tx(ev, tx))
+        || (s.settings.new_navigation.enabled && Bind::NextAttention.matches_tx(ev, tx))
 }
 
 /// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`, `Bind::Knobs`), trying each matching entry

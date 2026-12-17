@@ -83,11 +83,16 @@ fn side_toggle_shown(host: &dyn PanelsHost) -> bool {
 /// the chat header (`opencode#65213`, `UP-131`). Returns `false` when the open `Side` pane is a
 /// chromeless sole-tab compact strip so the chat header reserves `header-side-slot` beside the
 /// sliding toggle.
-pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+/// Like [`toggle_in_strip`], ignoring `side_open(host)` so retained closed side bodies hash and
+/// render the same toggle-slot flag they use when open without duplicating the condition.
+pub(super) fn toggle_in_strip_when_open(host: &dyn PanelsHost) -> bool {
     side_toggle_shown(host)
-        && side_open(host)
         && !crate::width::side_bar_hidden(host)
         && session_row_available(host, host.side().laid_w.get()) > 0.0
+}
+
+pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+    side_open(host) && toggle_in_strip_when_open(host)
 }
 
 fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {

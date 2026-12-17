@@ -10,7 +10,7 @@
 use opencode_kit::model::{
     Assistant, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, Notice, NoticeKind,
     Retry, StepError, capitalize, decode_go_refusal, effort_label, has_raw_go_action,
-    is_default_effort,
+    is_default_effort, parse_iso_ms,
 };
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
 
@@ -65,30 +65,7 @@ fn resets_at(e: &StepError) -> Option<i64> {
 
 /// `2026-11-01T00:00:00Z` or with `.000` and a `+hh:mm` offset, in epoch ms.
 pub fn parse_iso(t: &str) -> Option<i64> {
-    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
-    let (y, mo, d, h, mi, sec) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    let mut rest = &t[19..];
-    if let Some(frac) = rest.strip_prefix('.') {
-        rest = frac.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    let offset = match rest {
-        "Z" | "" => 0,
-        o => {
-            let sign = if o.starts_with('-') { -1 } else { 1 };
-            let hm = o.get(1..)?;
-            let (oh, om) = hm.split_once(':').unwrap_or((hm.get(..2)?, hm.get(2..).unwrap_or("0")));
-            sign * (oh.parse::<i64>().ok()? * 60 + om.parse::<i64>().ok()?) * 60
-        }
-    };
-    Some((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec - offset) * 1000)
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+    if t.len() >= 19 { parse_iso_ms(t) } else { None }
 }
 
 pub use opencode_ui::style::moment;

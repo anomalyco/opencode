@@ -1,4 +1,4 @@
-//! The open session tree's running background jobs (`packages/app/src/session/requests/model.ts`,
+//! The server's running background jobs (`packages/app/src/session/requests/model.ts`,
 //! `packages/app/src/session/requests/background.ts`, anomalyco/opencode#64790, #64966).
 //!
 //! Uses `opencode_kit::model::JobTracker` per server scope so in-flight `experimental.job.updated`
@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use opencode_kit::model::{
-    JobInfo, JobKind, JobProgress, JobStatus, JobTracker, JobTrackerEffect, JobTrackerEvent, Message, Part, ToolStatus,
+    JobInfo, JobKind, JobListScope, JobProgress, JobStatus, JobTracker, JobTrackerEffect, JobTrackerEvent, Message, Part, ToolStatus,
     is_job_event, parse_job_updated,
 };
 use serde_json::Value;
@@ -37,34 +37,45 @@ pub fn tracker(host: &dyn SubagentsHost) -> Option<&JobTracker> {
 
 fn dispatch(host: &mut dyn SubagentsHost, event: JobTrackerEvent) {
     let scope = host.server_scope().to_owned();
-    let effects = host.shells_mut().jobs.entry(scope).or_default().step(event);
+    let tracker = host.shells_mut().jobs.entry(scope).or_default();
+    let before = tracker.working_version();
+    let effects = tracker.step(event);
+    if tracker.working_version() != before {
+        host.working_jobs_changed();
+    }
     for effect in effects {
         match effect {
-            JobTrackerEffect::List { attempt, session } => host.spawn_shell_request(SubagentJob::Server {
-                request: SubagentRequest::ListJobs { attempt, session },
+            JobTrackerEffect::List { attempt, scope } => host.spawn_shell_request(SubagentJob::Server {
+                request: SubagentRequest::ListJobs { attempt, scope },
                 sync_if_headless: true,
             }),
         }
     }
 }
 
-/// Lists the running jobs in `session`'s tree when a session opens or reconnects.
+fn open(host: &mut dyn SubagentsHost, scope: JobListScope) {
+    if host.is_live() && tracker(host).is_none_or(|t| t.can_list(&scope)) {
+        dispatch(host, JobTrackerEvent::Opened { scope });
+    }
+}
+
+/// Hydrate the server once per connection, even when no session is open.
+pub fn list_all(host: &mut dyn SubagentsHost) {
+    open(host, JobListScope::All);
+}
+
+/// Refresh a session tree when it opens or a subagent stops.
 pub fn list(host: &mut dyn SubagentsHost, session: &str) {
-    if session.is_empty() || !host.is_live() {
-        return;
+    if !session.is_empty() {
+        open(host, JobListScope::Tree(session.to_owned()));
     }
-    if tracker(host).is_some_and(JobTracker::is_unsupported) {
-        return;
-    }
-    dispatch(host, JobTrackerEvent::Opened { session: session.to_owned() });
 }
 
 /// Clears the active server's cached jobs and `Unsupported` state on reconnect so a restarted
 /// or upgraded server is probed afresh.
 pub fn reset(host: &mut dyn SubagentsHost) {
-    let scope = host.server_scope().to_owned();
-    if host.shells().jobs.get(&scope).is_some_and(|t| !t.is_empty() || t.is_loading() || t.is_unsupported()) {
-        host.shells_mut().jobs.entry(scope).or_default().step(JobTrackerEvent::Reset);
+    if tracker(host).is_some() {
+        dispatch(host, JobTrackerEvent::Reset);
     }
 }
 

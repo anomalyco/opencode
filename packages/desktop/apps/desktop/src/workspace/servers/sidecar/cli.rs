@@ -356,8 +356,18 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
     if let Some(bundled) = find_bundled_cli(isolated) {
         let version = bundled_version(&bundled)?;
         let (binary, staged) = if packaged() || isolated {
-            let dest = stage_cli(&bundled, &version)?;
-            (dest.clone(), Some(dest))
+            match stage_cli(&bundled, &version) {
+                Ok(dest) => (dest.clone(), Some(dest)),
+                #[cfg(target_os = "linux")]
+                Err(err) if std::env::var_os("APPDIR").is_none() => {
+                    eprintln!(
+                        "opencode-rune: failed to stage bundled CLI ({err}); falling back to {}",
+                        bundled.display()
+                    );
+                    (bundled, None)
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             (bundled, None)
         };

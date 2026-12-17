@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proces servera sa neočakávane ukončil",
   "rune.sidecar.startTimedOut": "Vypršal časový limit čakania na spustenie služby na pozadí",
   "rune.sidecar.competing": "Iná inštancia OpenCode môže súperiť o lokálnu službu na pozadí.",
-  "rune.sidecar.retrying": "Opakuje sa spustenie lokálnej služby na pozadí (pokus č. {{attempt}}). Môže ju nahrádzať iná inštancia OpenCode."
+  "rune.sidecar.retrying": "Opakuje sa spustenie lokálnej služby na pozadí (pokus č. {{attempt}}). Môže ju nahrádzať iná inštancia OpenCode.",
+  "rune.settings.shortcuts.recordKeys": "Zaznamenať klávesy",
+  "rune.settings.shortcuts.stopRecording": "Zastaviť záznam"
 }

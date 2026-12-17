@@ -270,7 +270,13 @@ impl binding::Service for ComposerServiceHost {
     ) -> JsResult<()> {
         let kind = opts.and_then(|o| o.kind).unwrap_or(spec::GhostTextKind::Suggestion);
         let text = text.filter(|s| !s.trim().is_empty());
-        cx::ask(&self.vmx.half.id, Request::ComposerGhostText { vm: self.vmx.vm.get(), text, kind });
+        let Some(route_key) = cx::with_app(composer_state::current_route_key) else {
+            return Ok(());
+        };
+        cx::ask(
+            &self.vmx.half.id,
+            Request::ComposerGhostText { vm: self.vmx.vm.get(), text, kind, route_key },
+        );
         Ok(())
     }
 

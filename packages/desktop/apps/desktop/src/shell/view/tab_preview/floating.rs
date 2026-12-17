@@ -44,12 +44,6 @@ mod imp {
 
     pub(in super::super) fn on_close(_: &mut App) {}
 
-    #[inline]
-    pub(in super::super) fn bridge_of(_: &App) -> PopupBridge {
-        PopupBridge
-    }
-
-    pub(in super::super) fn dismiss_from_scroll(_: &PopupBridge) {}
     pub(in super::super) fn sync_previewed(_: &App, _: Option<(&str, &str)>, _: &mut Tx) {}
 
     #[allow(clippy::too_many_arguments)]
@@ -213,33 +207,12 @@ mod imp {
     }
 
     #[inline]
-    pub(in super::super) fn bridge_of(app: &App) -> PopupBridge {
+    fn bridge_of(app: &App) -> PopupBridge {
         app.kernel
             .slots
             .untracked(&TAB_PREVIEW_POPUP)
             .bridge
             .clone()
-    }
-
-    pub(in super::super) fn dismiss_from_scroll(bridge: &PopupBridge) {
-        let Ok(mut guard) = bridge.inner.try_borrow_mut() else {
-            return;
-        };
-        let inner = &mut *guard;
-        if inner.flush_pending_release() {
-            return;
-        }
-        let had_open = !inner.state.is_closed()
-            || matches!(inner.staged, StagedState::Dirty(_))
-            || inner.host.as_ref().is_some_and(PopupHost::has_live_popups);
-        if !had_open {
-            return;
-        }
-        inner.staged = StagedState::Idle;
-        let effects = inner.dismiss_floating();
-        let _ = inner.run_effects("", effects);
-        let _ = inner.drain_notifications("");
-        inner.nudge_wake();
     }
 
     fn dismiss_now(app: &App, tx: &mut Tx) {
@@ -544,6 +517,6 @@ pub(crate) use imp::{PopupBridge, install, on_frame_drawn, on_window_focus};
 pub(crate) use imp::estimated_bytes;
 pub(crate) use imp::{on_visibility, trim_idle, wake_epoch};
 pub(super) use imp::{
-    TAB_PREVIEW_POPUP, bridge_of, dismiss_from_scroll, on_close, poll, setup_waker, stage_none,
+    TAB_PREVIEW_POPUP, on_close, poll, setup_waker, stage_none,
     sync_previewed, try_stage_native,
 };

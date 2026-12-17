@@ -11,12 +11,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
-use pulldown_cmark::{Event, Parser, Tag};
+use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
 use crate::media::{
     ClipFace, ClipKind, ClipSlots, PLAY_ICON, ReplyMediaLoad, failed_clip_button, inline_play_pill,
-    parse::{format_reference_defs, has_visible_markdown, md_options, middle_truncate},
+    parse::{format_reference_defs, has_visible_markdown, markdown_parser, middle_truncate},
 };
 use crate::{TimelineHost, palette::Pal};
 
@@ -295,7 +295,7 @@ impl Clips {
 pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
     // During streaming the final paragraph may still acquire more prose.
     if streaming || !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
-    let parser = Parser::new_ext(src, md_options());
+    let parser = markdown_parser(src);
     let ref_defs = format_reference_defs(parser.reference_definitions());
     let mut depth = 0;
     let mut paragraph = false;

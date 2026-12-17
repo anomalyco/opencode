@@ -13,7 +13,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::mpsc::Receiver;
 
 use opencode_kit::client::Incoming;
-use opencode_kit::model::Project;
+use opencode_kit::model::{Model, Project};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rune::machine::Attempt;
@@ -208,10 +208,6 @@ impl Half {
             .merge(server_data_r)
             .merge(crate::inbox_model::parked_archived_readiness(s, key, source, now, now_inst));
         if out.is_ready() { return out; }
-        if s.tab_layout() == crate::layout_state::TabLayout::Inbox {
-            out = out.merge(Tracked::untracked(&self.branches).parked_readiness(key, source, now, now_inst));
-            if out.is_ready() { return out; }
-        }
         out = out.merge(s.services.session_states.parked_readiness(key.as_str(), now, now_inst, |sid| store.has_session_untracked(sid)));
         if out.is_ready() { return out; }
         let routed = match Tracked::untracked(&s.route) {
@@ -232,7 +228,7 @@ impl Half {
         out = out.merge(Tracked::untracked(&self.pages).parked_readiness(parked_fp, routed, stall_suppressed, now_inst));
         if out.is_ready() { return out; }
         if let Some(cells) = cells {
-            if snap::is_parked_stale(s, key, self, &cells) {
+            if snap::is_parked_stale(s, key, &cells) {
                 return ParkedReadiness::ReadyNow;
             }
             let source_cell = (Tracked::id(&self.source), Tracked::version(&self.source));
@@ -357,6 +353,25 @@ impl Checkout {
         self.state_untracked().snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.busy)
     }
 
+    /// Whether tab `id`'s session (or its root) was archived on `server` as of its last snapshot
+    /// (untracked). Returns `None` when no snapshot exists or the session or its root was absent
+    /// from the server's list.
+    pub fn snap_archived(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        self.state_untracked()
+            .snaps
+            .get(&(server.clone(), id.to_owned()))
+            .and_then(|s| s.archived)
+    }
+
+    /// Unresolved root ancestor ID for tab `id` on `server` when its root was absent from the
+    /// server's list at snapshot time (untracked), for `sidebar_inbox.archives` fallback.
+    pub fn snap_missing_root(&self, server: &ServerKey, id: &str) -> Option<&str> {
+        self.state_untracked()
+            .snaps
+            .get(&(server.clone(), id.to_owned()))
+            .and_then(|s| s.missing_root.as_deref())
+    }
+
     /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
     /// last worked against it.
     pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {
@@ -445,6 +460,7 @@ impl Checkout {
                 (Tracked::id(&half.source), Tracked::version(&half.source)),
                 (Tracked::id(&half.closed), Tracked::version(&half.closed)),
                 Tracked::untracked(&half.branches).version(),
+                s.working_jobs_version(key),
                 (Tracked::id(&half.new_worktree), Tracked::version(&half.new_worktree)),
                 cells,
             )
@@ -467,6 +483,23 @@ impl Checkout {
 
     pub(crate) fn active_untracked(&self) -> &ServerKey {
         &self.slot.active
+    }
+
+    /// Resolves `server` to the matching checkout key (`active` or `parked`), matching equivalent
+    /// `wasm32` peer aliases without swapping checkouts.
+    pub(crate) fn resolve_server(&self, server: &ServerKey) -> Option<ServerKey> {
+        if super::runtime::same_peer_key(&self.slot.active, server) {
+            return Some(self.slot.active.clone());
+        }
+        self.slot.parked.iter().find(|(k, ..)| super::runtime::same_peer_key(k, server)).map(|(k, ..)| k.clone())
+    }
+
+    /// Models cached on parked `server`, registering tracked reads on `state` and that half's
+    /// picker catalog without swapping checkouts.
+    pub(crate) fn parked_models(&self, server: &ServerKey) -> Option<&[Model]> {
+        let _ = &*self.state;
+        let (_, _, half) = self.slot.parked.iter().find(|(k, ..)| super::runtime::same_peer_key(k, server))?;
+        Some(&half.pickers.models)
     }
 
     pub(super) fn keys_untracked(&self) -> Vec<ServerKey> {
@@ -636,6 +669,9 @@ impl Checkout {
             .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Snap>() + 1);
         for ((_, id), snap) in snaps {
             total = total.saturating_add(id.capacity());
+            if let Some(root) = &snap.missing_root {
+                total = total.saturating_add(root.len());
+            }
             if let Some(proj) = &snap.project
                 && seen_bytes.insert(std::sync::Arc::as_ptr(proj).addr())
             {

@@ -1,6 +1,6 @@
 //! The Desktop window as a host for the shared session timeline.
 
-mod state;
+pub(crate) mod state;
 
 pub(crate) use state::CodeWrapState;
 
@@ -29,10 +29,11 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
         return Some(ForkSourceRef::Missing);
     }
     let srv = crate::servers::runtime::active(app);
+    let same = crate::servers::runtime::same_peer_key;
     let find = |id: &str| {
         app.session_untracked(id)
             .or_else(|| app.inbox_archived().iter().find(|a| a.id == id))
-            .or_else(|| app.kernel.slots.untracked(&crate::mentions::MENTIONS).found_session(srv, id))
+            .or_else(|| app.kernel.slots.untracked(&crate::mentions::MENTIONS).found_session_matching(srv, id, same))
     };
     if let Some(parent) = find(source_id) {
         return Some(ForkSourceRef::Known { id: source_id, title: &parent.title });
@@ -42,7 +43,7 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
     };
     if trigger_lookup
         && let Some(r) = requests
-        && app.kernel.slots.untracked(&crate::mentions::SESSION_REFS).mark_asked_with(source_id, |old| find(old).is_some())
+        && app.kernel.slots.untracked(&crate::mentions::SESSION_REFS).mark_asked_on(srv, source_id, |old| find(old).is_some(), same)
     {
         r.send(Request::Lookup(source_id.to_owned())).ok();
     }
@@ -147,6 +148,23 @@ impl session_view::TimelineHost for App {
         let _paused = rune::tracked::Paused::new();
         crate::session::meta::flags::full_codemode(self, session)
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_enabled(&self, session: &str) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        crate::session::meta::flags::mcp_apps(self, session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_stamp(&self, session: &str) -> u64 {
+        crate::surfaces::mcp_apps::stamp(self, session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_mcp_apps(&self, p: &palette::Pal, session: &str, call: &session_view::tools::Call<'_>) -> Option<rune::El> {
+        crate::surfaces::mcp_apps::render(self, p, session, call)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_height(&self, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
+        crate::surfaces::mcp_apps::height(self, session, call)
+    }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
     }
@@ -247,9 +265,9 @@ impl session_view::TimelineHost for App {
         state::is_session_executing(self, session)
     }
     fn timeline_busy(&self, t: &Transcript) -> bool {
-        // Unified busy definition (`App::subtree_busy` / `App::session_busy`): covers server
+        // Unified busy definition (`App::timeline_live` / `App::session_busy`): covers server
         // running set (with `/api/session/active` retry and SSE overlay), queued/steered/compaction
-        // inbox work (`project-avatar-state.ts:98-114`), running or approval-waiting sub-agents,
+        // inbox work (`project-avatar-state.ts:98-114`), approval-waiting sub-agents,
         // and unsettled-turn fallback before `/api/session/active` syncs, while keeping settled
         // idle sessions idle (`message-timeline.tsx:468-483,549`, `turn-phase-machine.ts:57`).
         state::is_session_live(self, &t.session)
@@ -290,9 +308,6 @@ impl session_view::TimelineHost for App {
             [1, 0, 0] if task.is_some() => task.map(str::to_owned),
             [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
         }
-    }
-    fn subagents_awaited(&self, session: &str) -> usize {
-        state::subagents_awaited(self, session)
     }
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
@@ -372,7 +387,7 @@ impl session_view::TimelineHost for App {
             settings::FileLinks::SidePanel => crate::files::ReplyFileClick::SidePanel,
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
         };
-        crate::files::click_reply_link(self, url, click, tx);
+        crate::files::split::click_reply_link(self, url, click, tx);
     }
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         crate::open_in::open_external(tx, url);
@@ -404,7 +419,7 @@ impl session_view::TimelineHost for App {
         crate::files::reply::video(self, session, url)
     }
     fn fullscreen_reply_video(&mut self, name: &str, clip: std::rc::Rc<dyn AsRef<rune::Player>>, tx: &mut Tx) {
-        crate::files::video::enter_reply_fullscreen(self, name, clip, tx);
+        crate::files::split::enter_reply_fullscreen(self, name, clip, tx);
     }
     fn load_reply_video(
         &mut self,
@@ -459,10 +474,10 @@ impl session_view::TimelineHost for App {
         crate::session::media::index(self, session)
     }
     fn reply_link_help(url: &str) -> Option<String> {
-        crate::files::link_tip::tip(url, "")
+        crate::files::split::link_tip(url)
     }
     fn reply_link_help_version() -> Option<u64> {
-        Some(crate::files::link_tip::version())
+        Some(crate::files::split::link_tip_version())
     }
     fn code_block_actions(p: &palette::Pal, language: Option<&str>, source: &str) -> Vec<rune::El> {
         plugin_host::code_block_actions(p, language, source)
@@ -588,6 +603,9 @@ impl session_view::TimelineHost for App {
     const HAS_CHIP_PREVIEW: bool = true;
     fn chip_preview(&self) -> Option<&session_view::session_chips::preview::ChipPreview> {
         Some(self.kernel.slots.get(&crate::app::CHIP_PREVIEW))
+    }
+    fn chip_preview_untracked(&self) -> Option<&session_view::session_chips::preview::ChipPreview> {
+        self.kernel.slots.try_untracked(&crate::app::CHIP_PREVIEW)
     }
     fn chip_preview_mut(&mut self) -> Option<&mut session_view::session_chips::preview::ChipPreview> {
         Some(self.kernel.slots.get_mut(&crate::app::CHIP_PREVIEW))

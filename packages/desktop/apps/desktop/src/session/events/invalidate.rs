@@ -60,7 +60,7 @@ impl App {
                 }
             }
             if ty == "agent.updated" {
-                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             }
         }
         if matches!(ty, "credential.updated" | "credential.switched" | "integration.updated") {
@@ -75,7 +75,7 @@ impl App {
             ) {
                 changed = true;
             }
-            crate::settings::pages::go_usage::invalidate(self, &server);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::GoUsage(&server));
         }
         if ty == "command.updated" {
             // Refresh composer slash commands on both location-scoped and locationless deferred
@@ -85,24 +85,22 @@ impl App {
             changed = true;
         }
         if ty == "skill.updated" {
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
-            crate::settings::pages::extensions::on_skill_updated(self);
-            crate::settings::pages::project_extensions::on_updated(self, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SkillUpdated(loc));
             changed = true;
         }
         if ty == "reference.updated" {
             // `packages/client/src/solid/data.ts:1569-1571`
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             changed = true;
         }
         if ty == "config.updated" {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, None);
-            crate::settings::pages::extensions::on_config_updated(self);
-            crate::settings::pages::project_extensions::on_updated(self, loc);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::ConfigUpdated(loc));
             crate::automations::source::invalidate_commands(self, &server, None, true);
         }
         if ty == "env_secret.updated" {
-            crate::settings::pages::secrets::on_updated(self);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SecretsUpdated);
             changed = true;
         }
         if matches!(ty, "config.updated" | "shell-select.updated") {

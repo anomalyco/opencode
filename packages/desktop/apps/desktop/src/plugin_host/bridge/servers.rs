@@ -607,6 +607,7 @@ pub fn dialog_shows(app: &App) -> bool {
         || app.kernel.slots.get(&crate::session_menu::MENUS).confirming().is_some()
         || app.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
         || app.kernel.slots.get(&crate::mcp::MCP).open.is_some()
+        || crate::connect::has_pending_modal(app)
         || crate::servers::dialog::is_open(app)
         || app.kernel.slots.get(&crate::projects::REMOTE_PICKER).is_open()
 }

@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Þjónsferlið stöðvaðist óvænt",
   "rune.sidecar.startTimedOut": "Bið eftir ræsingu bakgrunnsþjónustunnar rann út á tíma",
   "rune.sidecar.competing": "Annað tilvik af OpenCode gæti verið að keppa um staðbundnu bakgrunnsþjónustuna.",
-  "rune.sidecar.retrying": "Reyni aftur að ræsa staðbundnu bakgrunnsþjónustuna (tilraun #{{attempt}}). Annað tilvik af OpenCode gæti verið að skipta henni út."
+  "rune.sidecar.retrying": "Reyni aftur að ræsa staðbundnu bakgrunnsþjónustuna (tilraun #{{attempt}}). Annað tilvik af OpenCode gæti verið að skipta henni út.",
+  "rune.settings.shortcuts.recordKeys": "Skrá lykla",
+  "rune.settings.shortcuts.stopRecording": "Stöðva skráningu"
 }

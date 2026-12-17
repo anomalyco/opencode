@@ -59,6 +59,15 @@ pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
     if DRAINING.get() || app.plugins.pending_requests.borrow().is_empty() {
         return;
     }
+    if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+        (eng.carry_out_requests)(app, tx, limit);
+    }
+}
+
+pub(in crate::plugin_host) fn carry_out_bounded_impl(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
+    if DRAINING.get() || app.plugins.pending_requests.borrow().is_empty() {
+        return;
+    }
     DRAINING.set(true);
     let _guard = DrainGuard;
     let max_rounds = if limit.is_some() { 1 } else { MAX_UNBOUNDED_ROUNDS };
@@ -159,7 +168,13 @@ pub fn step_flyout(app: &mut App, plugin: Option<&std::rc::Rc<str>>, event: Flyo
         tx.instant();
     }
     if let Some(at) = effect.wake_at {
-        tx.wake_after(std::time::Duration::from_secs_f64((at - clock).max(0.0)));
+        let secs = at - clock;
+        let delay = if secs > 0.0 {
+            std::time::Duration::try_from_secs_f64(secs).unwrap_or(std::time::Duration::MAX)
+        } else {
+            std::time::Duration::ZERO
+        };
+        tx.wake_after(delay);
     }
 }
 

@@ -27,6 +27,13 @@ use rune::{
     OwnedIcon,
 };
 
+/// Desktop's `clock` icon (`packages/ui/src/icons/catalog.ts`), as the Automations page draws it.
+pub static CLOCK_ICON: Icon = Icon {
+    name: "clock",
+    view: 16.0,
+    body: r#"<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// Desktop's `terminal` icon (`additional-icons.ts`): a prompt in a box.
 pub static TERMINAL_ICON: Icon = Icon {
     name: "terminal-tab",
@@ -674,6 +681,7 @@ pub fn panel_icon(name: &str) -> &'static Icon {
         "review" => &ic::REVIEW,
         "code" => &ic::CODE_LINES,
         "file-tree" => &ic::FILE_TREE,
+        "clock" => &CLOCK_ICON,
         _ => &ic::FOLDER,
     }
 }

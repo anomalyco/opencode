@@ -476,5 +476,7 @@
   "rune.sidecar.terminatedUnexpectedly": "El proceso del servidor terminó de forma inesperada",
   "rune.sidecar.startTimedOut": "Se agotó el tiempo de espera al iniciar el servicio en segundo plano",
   "rune.sidecar.competing": "Es posible que otra instancia de OpenCode esté compitiendo por el servicio local en segundo plano.",
-  "rune.sidecar.retrying": "Reintentando iniciar el servicio local en segundo plano (intento n.º {{attempt}}). Es posible que otra instancia de OpenCode lo esté reemplazando."
+  "rune.sidecar.retrying": "Reintentando iniciar el servicio local en segundo plano (intento n.º {{attempt}}). Es posible que otra instancia de OpenCode lo esté reemplazando.",
+  "rune.settings.shortcuts.recordKeys": "Grabar teclas",
+  "rune.settings.shortcuts.stopRecording": "Detener grabación"
 }

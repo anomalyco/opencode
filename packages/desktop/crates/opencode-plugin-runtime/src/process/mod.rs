@@ -18,9 +18,9 @@
 pub mod service;
 mod worker;
 
-use std::io::Write;
 use std::ops::ControlFlow;
-use std::process::{Child, ChildStdin};
+use std::process::Child;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -162,7 +162,7 @@ impl Life {
 struct Ctl {
     life: Mutex<Life>,
     done: Condvar,
-    stdin: Mutex<Option<ChildStdin>>,
+    stdin: Mutex<Option<Sender<Vec<u8>>>>,
 }
 
 impl Default for Ctl {
@@ -193,11 +193,16 @@ pub struct Control(Arc<Ctl>);
 
 impl Control {
     pub fn write(&self, bytes: &[u8], close: bool) -> bool {
-        let Ok(mut stdin) = self.0.stdin.lock() else { return false };
-        let ok = stdin.as_mut().is_some_and(|s| s.write_all(bytes).and_then(|()| s.flush()).is_ok());
-        if close {
-            *stdin = None;
-        }
+        let (ok, dropped) = {
+            let Ok(mut stdin) = self.0.stdin.lock() else { return false };
+            // Lock order is strictly `stdin -> life` (never reversed), rejecting writes once
+            // `LifeEvent::Stop` or `LifeEvent::Exited` fires (even while readers drain).
+            let ok = self.0.is_active()
+                && stdin.as_ref().is_some_and(|tx| tx.send(bytes.to_vec()).is_ok());
+            let dropped = if close || !ok { stdin.take() } else { None };
+            (ok, dropped)
+        };
+        drop(dropped);
         ok
     }
 

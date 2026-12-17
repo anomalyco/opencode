@@ -104,8 +104,6 @@ pub struct App {
     pub layout: rune::Tracked<layout_state::Shell>,
     /// The Inbox layout's request times, branches and height (`inbox_model.rs`).
     pub sidebar_inbox: inbox_model::SidebarInbox,
-    /// Untracked sidebar inbox focus-rescue state machine (`session/inbox/focus.rs`).
-    pub(crate) inbox_focus: crate::session::inbox::focus::FocusRescue,
     /// UI zoom, 1.0 = 100% (see `view::app`).
     pub zoom: rune::Tracked<f32>,
     /// Changed files' diffs (`turn_diffs.rs`).
@@ -299,7 +297,12 @@ impl App {
     fn finish_bootstrap(&mut self, allow_knob_args: bool) {
         appearance::apply_args(self);
         if let Some(layout) = arg("--tab-layout") {
-            self.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
+            // `horizontal` shows Tabs at the top, `vertical` Tabs at the side.
+            self.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
+            self.settings.new_navigation.tab_position = match layout_state::TabLayout::parse(Some(&layout)) {
+                layout_state::TabLayout::Horizontal => crate::settings::new_navigation::TabPosition::Top,
+                layout_state::TabLayout::Vertical => crate::settings::new_navigation::TabPosition::Side,
+            };
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
         self.apply_appearance();
@@ -373,6 +376,7 @@ impl App {
             }
         }
         *self.diag.status = "Fixture".into();
+        *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         #[cfg(not(target_arch = "wasm32"))]
         {
             *self.kernel.slots.get_mut(&crate::open_in::OPEN_IN) = crate::open_in::OpenIn::with(std::sync::Arc::new(crate::open_in::Fixed(vec!["vscode", "cursor", "zed", "terminal", "ghostty", "xcode", "powershell"])));
@@ -384,7 +388,7 @@ impl App {
         *self.fixture_run.fixture = v;
         *self.source = Source::Fixture;
         self.clear_inbox_list_reads();
-        self.init_used_projects(None);
+        self.init_used_projects(projects::ProjectSeed::Fixture);
         self.sort_projects();
         if arg("--directory").is_none() && let Some(p) = self.projects.first() {
             *self.default_dir = p.directory.clone();
@@ -458,11 +462,8 @@ impl App {
         if !local_disabled && deferred && self.launch.phase(ServerKey::SIDECAR).is_none() {
             self.launch.set_phase(ServerKey::SIDECAR, launch::Phase::Waiting { beta_tabs: false, fallback_fixture });
         }
-        if let Some(first) = first {
-            self.apply_first(first);
-            // Read before the source goes live: this client's used projects, none on a fresh profile.
-            self.init_used_projects(Some(tabs::load_projects(&server.base).unwrap_or_default()));
-        }
+        let had_first = first.is_some();
+        if let Some(first) = first { self.apply_first(first); }
         if let Some(z) = tabs::load_zoom() {
             *self.zoom = clamp_zoom(z);
         }
@@ -489,7 +490,12 @@ impl App {
         *self.fixture_run.base_ms = wall_ms();
         *self.now_ms = *self.fixture_run.base_ms;
         let allow_send = !flag("--read-only") && attended();
+        let init_base = had_first.then(|| server.base.clone());
         *self.source = Source::Live { server, requests: None, writes: None, allow_send };
+        if let Some(base) = init_base {
+            let saved = tabs::load_projects_for_key(servers::runtime::active(self), &base);
+            self.init_used_projects(projects::ProjectSeed::Live(saved));
+        }
         self.clear_inbox_list_reads();
         self.open_outbox();
         // A window whose server answers after its first frame lists what that server last listed.
@@ -599,8 +605,8 @@ impl App {
     pub fn persists(&self) -> bool { self.live() && attended() }
 
     /// Hydrates any launch stores and background boot previews deferred past Frame 0.
-    pub(crate) fn hydrate_deferred_launch(&mut self, tx: &mut Tx) {
-        model_prefs::hydrate_all(self, tx);
+    pub(crate) fn hydrate_deferred_launch(&mut self) {
+        model_prefs::hydrate_all(self);
     }
 
     /// Asks the server for one session's info (live only).
@@ -617,6 +623,7 @@ impl App {
     pub(crate) fn rest(s: &mut App, tx: &mut rune::Tx) -> bool {
         s.flush_pending_placement(tx);
         s.hibernate_orphaned_browser_tabs();
+        crate::surfaces::mcp_apps::on_rest(s);
         crate::shell::memory_reclaim::rest_all(s, tx)
     }
 
@@ -726,6 +733,12 @@ impl App {
         self.pending.iter().any(is_perm) && { let root = self.root_of(id); self.pending.iter().any(|p| is_perm(p) && self.root_of(p.session()) == root) }
     }
 
+    /// What a session's own timeline counts as running: its own run, or a permission its family
+    /// waits on. Subagents still running under an idle session show in their capsule instead.
+    pub fn timeline_live(&self, id: &str) -> bool {
+        self.session_busy(id) || (!self.stops.pending(id) && self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == self.root_of(id)))
+    }
+
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus
     /// unsettled-turn fallback while `/api/session/active` has not yet synced). Detached
     /// background helpers keep the activity chip busy, not this session's Send button.
@@ -747,9 +760,6 @@ impl App {
     /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
-        if self.project_navigation() && home {
-            return view::home::browse::start(self, tx);
-        }
         if home && crate::projects::home::is_verifying(self) {
             return;
         }

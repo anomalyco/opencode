@@ -63,20 +63,25 @@ pub(super) fn row_start(nesting: Nesting, depth: usize) -> f32 {
 }
 
 /// A rail is centered under its parent's 16 pt avatar or status slot.
-fn rail(p: &Pal, nesting: Nesting, parent_depth: usize, top: f32, bottom: f32) -> El {
-    let x = row_start(nesting, parent_depth) + 7.5;
+fn rail(p: &Pal, nesting: Nesting, parent_depth: usize, top: f32, bottom: f32, enabled: bool) -> El {
+    let x = if enabled {
+        parent_depth as f32 * indent_step(nesting) + if nesting == Nesting::Iconless { 8.0 } else { 15.5 }
+    } else {
+        row_start(nesting, parent_depth) + 7.5
+    };
     el().pin(Some(x), Some(top), None, Some(bottom)).w(1.0).fill(p.q.border_strong)
 }
 
-pub(super) fn stem(p: &Pal, nesting: Nesting, depth: usize, top: f32) -> El {
-    rail(p, nesting, depth, top, 0.0).key("stem")
+pub(super) fn stem(p: &Pal, nesting: Nesting, depth: usize, top: f32, enabled: bool) -> El {
+    rail(p, nesting, depth, top, 0.0, enabled).key("stem")
 }
 
 /// Virtual rows paint their own segment, including the gap above them. Carry outer
 /// rails through deeper branches and stop each one at its last descendant.
-pub(super) fn guides(p: &Pal, nesting: Nesting, depth: usize, next_depth: usize, trim: f32) -> impl Iterator<Item = El> + '_ {
-    (0..depth).map(move |parent| {
+pub(super) fn guides(p: &Pal, nesting: Nesting, depth: usize, next_depth: usize, trim: f32, enabled: bool) -> impl Iterator<Item = El> + '_ {
+    let first = if enabled { depth.saturating_sub(1) } else { 0 };
+    (first..depth).map(move |parent| {
         let bottom = if parent < next_depth { 0.0 } else { trim };
-        rail(p, nesting, parent, -super::ROW_GAP, bottom).key(format!("guide-{parent}"))
+        rail(p, nesting, parent, if enabled { 0.0 } else { -super::ROW_GAP }, bottom, enabled).key(format!("guide-{parent}"))
     })
 }

@@ -199,25 +199,19 @@ impl Replies {
                 sid.to_owned(),
             );
             let started = rune::task::spawn("reply-code-links", move || {
-                let entries: Vec<(String, Option<ReplyMatch>)> = ask
-                    .into_iter()
-                    .map(|code| {
-                        let result = resolve(&code);
-                        (code, result)
-                    })
-                    .collect();
-                let bytes = answer_bytes(&session, &entries);
-                queued_bytes.fetch_add(bytes, Ordering::Release);
-                if out
-                    .send(Answer { sid: session, attempt, entries, queued_bytes: bytes })
-                    .is_ok()
-                {
-                    if let Some(wake) = wake {
-                        wake();
-                    }
-                } else {
-                    queued_bytes.fetch_sub(bytes, Ordering::Relaxed);
+                let mut guard = ReplyGuard {
+                    out,
+                    queued_bytes,
+                    wake,
+                    sid: session,
+                    attempt,
+                    entries: ask.into_iter().map(|code| (code, None)).collect(),
+                    done: false,
+                };
+                for (code, slot) in &mut guard.entries {
+                    *slot = resolve(code.as_str());
                 }
+                guard.finish();
             });
             if started.is_err() {
                 paths.entries.retain(|key, c| {
@@ -296,5 +290,46 @@ impl Replies {
             }
         }
         changed
+    }
+}
+
+/// Delivers resolved (or `None`-filled fallback) [`Answer`] entries on drop so a worker unwind
+/// never leaves [`Replies`] entries wedged in [`Check::Checking`].
+struct ReplyGuard {
+    out: Sender<Answer>,
+    queued_bytes: Arc<AtomicUsize>,
+    wake: Option<Waker>,
+    sid: String,
+    attempt: u64,
+    entries: Vec<(String, Option<ReplyMatch>)>,
+    done: bool,
+}
+
+impl ReplyGuard {
+    fn deliver(&mut self) {
+        self.done = true;
+        let sid = std::mem::take(&mut self.sid);
+        let entries = std::mem::take(&mut self.entries);
+        let bytes = answer_bytes(&sid, &entries);
+        self.queued_bytes.fetch_add(bytes, Ordering::Release);
+        if self.out.send(Answer { sid, attempt: self.attempt, entries, queued_bytes: bytes }).is_ok() {
+            if let Some(wake) = self.wake.take() {
+                wake();
+            }
+        } else {
+            self.queued_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        }
+    }
+
+    fn finish(mut self) {
+        self.deliver();
+    }
+}
+
+impl Drop for ReplyGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            self.deliver();
+        }
     }
 }

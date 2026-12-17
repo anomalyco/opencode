@@ -2,8 +2,11 @@
 
 pub use opencode_feature_inbox::queue::*;
 
+mod drafts;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
+
+pub(crate) use drafts::owns_session_draft;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -23,6 +26,13 @@ use crate::{App, Route, Source};
 #[derive(Default)]
 pub(crate) struct ServerQueues {
     by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
+    /// Queue drafts parked per server when another server owned the shared `RESTORE` slot.
+    parked_drafts: HashMap<ServerKey, HashMap<String, drafts::ParkedDraft>>,
+    /// Monotonic revision bumped whenever `parked_drafts` mutates (for full draft syncs).
+    parked_drafts_rev: u64,
+    /// Skips `resume_queue_edit` right after `park_queue_edit` ignores an alias-equivalent
+    /// same-session server transition in `show_draft`.
+    alias_resume_skip: RefCell<Option<(ServerKey, String)>>,
     reveals: RefCell<HashMap<ServerKey, RowReveals>>,
     empty: HashMap<String, machine::Queue>,
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
@@ -36,12 +46,15 @@ impl ServerQueues {
         self.card.next_key(file)
     }
 
+    pub(crate) fn parked_drafts_rev(&self) -> u64 { self.parked_drafts_rev }
+
     pub(crate) fn for_server(&self, server: &ServerKey) -> &HashMap<String, machine::Queue> {
-        self.by_server.get(server).unwrap_or(&self.empty)
+        peer_get(&self.by_server, server).unwrap_or(&self.empty)
     }
 
     fn for_server_mut(&mut self, server: ServerKey) -> &mut HashMap<String, machine::Queue> {
-        self.by_server.entry(server).or_default()
+        let key = peer_key(&self.by_server, &server).unwrap_or(server);
+        self.by_server.entry(key).or_default()
     }
 
     pub(crate) fn has(&self, app: &App, session: &str) -> bool {
@@ -54,10 +67,12 @@ impl ServerQueues {
 
     fn with_reveals(&self, server: &ServerKey, f: impl FnOnce(&RowReveals)) {
         let mut map = self.reveals.borrow_mut();
-        if let Some(rev) = map.get(server) {
+        let Some(key) = peer_key(&map, server) else { return };
+        let empty = map.get(&key).is_some_and(|rev| {
             f(rev);
-            if rev.is_empty() { map.remove(server); }
-        }
+            rev.is_empty()
+        });
+        if empty { map.remove(&key); }
     }
 
     pub(crate) fn forget_reveals_session(&self, server: &ServerKey, session: &str) {
@@ -69,23 +84,59 @@ impl ServerQueues {
     }
 
     pub(crate) fn edit_any(&self, session: &str) -> Option<&machine::Edit> {
-        self.by_server.values().find_map(|m| m.get(session).and_then(machine::Queue::edit))
+        let current = crate::servers::runtime::current();
+        self.for_server(&current).get(session).and_then(machine::Queue::edit)
     }
 
-    fn server_editing(&self, session: &str) -> Option<ServerKey> {
+    pub(super) fn server_editing_for(&self, server: &ServerKey, session: &str) -> Option<ServerKey> {
         self.by_server
             .iter()
-            .find(|(_, m)| m.get(session).is_some_and(|q| q.editing().is_some()))
+            .find(|(k, m)| {
+                crate::servers::runtime::same_peer_key(k, server)
+                    && m.get(session).is_some_and(|q| q.editing().is_some())
+            })
             .map(|(k, _)| k.clone())
     }
 
-    fn servers_with_edits(&self) -> Vec<ServerKey> {
+    pub(super) fn unique_server_editing(&self, session: &str) -> Option<ServerKey> {
+        let mut found: Option<&ServerKey> = None;
+        for (k, m) in &self.by_server {
+            if m.get(session).is_some_and(|q| q.editing().is_some()) {
+                match found {
+                    None => found = Some(k),
+                    Some(prev) if crate::servers::runtime::same_peer_key(prev, k) => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        found.cloned()
+    }
+
+    pub(super) fn servers_with_edits(&self) -> Vec<ServerKey> {
         self.by_server
             .iter()
             .filter(|(_, m)| m.values().any(|q| q.editing().is_some()))
             .map(|(k, _)| k.clone())
             .collect()
     }
+}
+
+fn peer_key<V>(map: &HashMap<ServerKey, V>, server: &ServerKey) -> Option<ServerKey> {
+    if map.contains_key(server) {
+        Some(server.clone())
+    } else {
+        map.keys()
+            .find(|k| crate::servers::runtime::same_peer_key(k, server))
+            .cloned()
+    }
+}
+
+fn peer_get<'a, V>(map: &'a HashMap<ServerKey, V>, server: &ServerKey) -> Option<&'a V> {
+    map.get(server).or_else(|| {
+        map.iter()
+            .find(|(k, _)| crate::servers::runtime::same_peer_key(k, server))
+            .map(|(_, v)| v)
+    })
 }
 
 #[derive(Default)]
@@ -160,32 +211,37 @@ impl QueueHost for App {
 
     fn queue_drag(&self) -> &drag::Drag {
         let drag = self.kernel.slots.get(&QUEUE_DRAG);
-        drag.by_server.get(self.checkout.active_untracked()).unwrap_or(&drag.empty)
+        peer_get(&drag.by_server, self.checkout.active_untracked()).unwrap_or(&drag.empty)
     }
 
     fn queue_drag_mut(&mut self) -> &mut drag::Drag {
-        let key = self.checkout.active_untracked().clone();
-        self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.entry(key).or_default()
+        let server = self.checkout.active_untracked().clone();
+        let by = &mut self.kernel.slots.get_mut(&QUEUE_DRAG).by_server;
+        let key = peer_key(by, &server).unwrap_or(server);
+        by.entry(key).or_default()
     }
 
     fn queue_runs(&self) -> &run::Runs {
         let runs = self.kernel.slots.get(&QUEUE_RUNS);
-        runs.by_server.get(self.checkout.active_untracked()).unwrap_or(&runs.empty)
+        peer_get(&runs.by_server, self.checkout.active_untracked()).unwrap_or(&runs.empty)
     }
 
     fn queue_runs_mut(&mut self) -> &mut run::Runs {
-        let key = self.checkout.active_untracked().clone();
-        self.kernel.slots.get_mut(&QUEUE_RUNS).by_server.entry(key).or_default()
+        let server = self.checkout.active_untracked().clone();
+        let by = &mut self.kernel.slots.get_mut(&QUEUE_RUNS).by_server;
+        let key = peer_key(by, &server).unwrap_or(server);
+        by.entry(key).or_default()
     }
 
     fn queue_reveals(&self) -> RowReveals {
         let key = self.checkout.active_untracked();
         let mut map = self.kernel.slots.untracked(&QUEUE_OPS).reveals.borrow_mut();
-        map.get(key).cloned().unwrap_or_else(|| {
-            let r = RowReveals::default();
-            map.insert(key.clone(), r.clone());
-            r
-        })
+        if let Some(r) = peer_get(&map, key) {
+            return r.clone();
+        }
+        let r = RowReveals::default();
+        map.insert(key.clone(), r.clone());
+        r
     }
 
     fn queue_card(&self) -> &transfer::CardHandoff {
@@ -224,7 +280,7 @@ impl QueueHost for App {
         matches!(
             &*self.route,
             Route::Session { id, server }
-                if id == session && *server == *self.checkout.active_untracked()
+                if id == session && crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
         ) && crate::view::session_timeline_visible(self)
             && (self.fixture_run.stage.is_some()
                 || crate::session_state::view(self, session) == crate::session_state::View::Session)
@@ -338,41 +394,15 @@ impl QueueHost for App {
     }
 
     fn composer_holds_session(&self, session: &str) -> bool {
-        crate::restore::composer_holds(self, session)
+        drafts::composer_holds_session(self, session)
     }
 
     fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) {
-        if let Some(key) = crate::restore::draft_key(&Route::here(session.into())) {
-            let mode = if draft.shell {
-                session_view::composer::mode::Mode::Shell
-            } else {
-                session_view::composer::mode::Mode::Normal
-            };
-            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), mode);
-            let parked = crate::restore::Parked::from_parts(
-                draft.entry.pills,
-                Some(draft.caret.min(draft.entry.text.len())),
-                draft.files,
-                draft.paths,
-                draft.context,
-                draft.quotes,
-            );
-            self.park_draft(key, draft.entry.text, parked);
-        }
+        drafts::set_parked_draft(self, session, draft);
     }
 
     fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
-        if let Some(key) = crate::restore::draft_key(&Route::here(session.into())) {
-            let server = crate::servers::runtime::current();
-            let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
-            let current = r.draft_text_owned(&key).unwrap_or_default();
-            let merged = machine::merged_text(&current, &text);
-            r.set_draft_text(key.clone(), merged);
-            if r.draft_owner(&key).is_none() { r.set_draft_owner(key.clone(), server); }
-            let parked = r.parked.entry(key).or_default();
-            parked.files.extend(files.into_iter().map(crate::restore::ParkedFile::loaded));
-            parked.paths.extend(paths);
-        }
+        drafts::merge_parked_draft(self, session, text, files, paths);
     }
 
     fn edit_wire(&self) -> EditWire {
@@ -416,7 +446,8 @@ impl QueueHost for App {
     }
 
     fn offer_undo_removed(&mut self, session: &str, removed: Removed) {
-        crate::undo::offer(self, opencode_i18n::t!("rune.undo.queueRemoved"), crate::undo::Undoable::Unqueued { session: session.to_owned(), removed });
+        let server = self.checkout.active_untracked().clone();
+        crate::undo::offer(self, opencode_i18n::t!("rune.undo.queueRemoved"), crate::undo::Undoable::Unqueued { server, session: session.to_owned(), removed });
     }
 
     fn queue_can_wait(&self, session: &str) -> bool {
@@ -607,30 +638,42 @@ impl App {
         poll_timers_parked(self, tx)
     }
 
-    /// True when `session`'s composer or parked draft slot belongs strictly to `server` (window-wide, not swapped by `Half::swap`).
-    fn owns_queue_draft(&self, server: &ServerKey, session: &str) -> bool {
-        let Some(r) = self.kernel.slots.try_untracked(&crate::restore::RESTORE) else { return false };
-        match (r.shown.as_deref(), rune::Tracked::untracked(&self.route)) {
-            (Some(s), _) if s == session => r.shown_server() == Some(server),
-            (None, Route::Session { server: sv, id }) if id == session => sv == server,
-            (None, Route::Draft(id)) if id == session => false,
-            _ => r.draft_owner(session) == Some(server) && { let t = rune::Tracked::untracked(&self.tabs); t.iter().any(|x| !x.is_draft() && x.server == *server && x.id == session) && !t.iter().any(|x| !x.is_draft() && x.server != *server && x.id == session) },
-        }
-    }
-
     pub(crate) fn forget_server_queues(&mut self, server: &ServerKey) {
-        if *server == *self.checkout.active_untracked() && crate::windows::peer::is_unjoined(self) {
+        use crate::servers::runtime::same_peer_key;
+        crate::undo::prune_unqueued_for_server(self, server);
+        if same_peer_key(server, self.checkout.active_untracked()) && crate::windows::peer::is_unjoined(self) {
             self.clear_inbox_list_reads();
         }
-        if let Some(mut runs) = self.kernel.slots.get_mut(&QUEUE_RUNS).by_server.remove(server) { runs.abort_all(); }
-        let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
-        slot.reveals.borrow_mut().remove(server);
-        if let Some(ops) = slot.by_server.remove(server) {
-            let mut editing: Vec<_> = ops.into_iter().filter(|(sid, q)| q.editing().is_some() && self.owns_queue_draft(server, sid)).collect();
-            let restore = |s: &mut App, items: &mut Vec<(String, machine::Queue)>| { for (sid, mut q) in items.drain(..) { leave_removed_queue(s, &sid, &mut q); } };
-            if !editing.is_empty() && crate::servers::runtime::with_server_no_snap(self, server, |s| restore(s, &mut editing)).is_none() { restore(self, &mut editing); }
+        // Keep in-memory parked drafts when `server` stays configured (connection replace,
+        // port/auth change, or sign-out); drop them on permanent removal or non-live runs.
+        let keep_parked = self.live()
+            && crate::servers::registry::list(self).iter().any(|e| same_peer_key(&e.key(), server));
+        let runs_by = &mut self.kernel.slots.get_mut(&QUEUE_RUNS).by_server;
+        let run_keys: Vec<ServerKey> = runs_by.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
+        for k in run_keys {
+            if let Some(mut runs) = runs_by.remove(&k) { runs.abort_all(); }
         }
-        self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.remove(server);
+        let removed_ops: Vec<_> = {
+            let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
+            slot.reveals.borrow_mut().retain(|k, _| !same_peer_key(k, server));
+            if !keep_parked { slot.forget_parked_server(server); }
+            let op_keys: Vec<ServerKey> = slot.by_server.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
+            op_keys.into_iter().filter_map(|k| slot.by_server.remove(&k).map(|ops| (k, ops))).collect()
+        };
+        for (k, ops) in removed_ops {
+            let mut editing: Vec<_> = ops.into_iter().filter(|(sid, q)| q.editing().is_some() && self.owns_queue_draft(&k, sid)).collect();
+            let restore = |s: &mut App, items: &mut Vec<(String, machine::Queue)>| { for (sid, mut q) in items.drain(..) { leave_removed_queue(s, &sid, &mut q); } };
+            if !editing.is_empty()
+                && crate::servers::runtime::with_server_no_snap(self, &k, |s| restore(s, &mut editing)).is_none()
+                && same_peer_key(self.checkout.active_untracked(), &k)
+            {
+                restore(self, &mut editing);
+            }
+        }
+        if !keep_parked && self.kernel.slots.untracked(&QUEUE_OPS).has_parked_server(server) {
+            self.kernel.slots.get_mut(&QUEUE_OPS).forget_parked_server(server);
+        }
+        self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.retain(|k, _| !same_peer_key(k, server));
     }
 
     pub(crate) fn forget_session_queues(&mut self, ids: &[String]) {
@@ -639,7 +682,9 @@ impl App {
             leave_edit(self, id);
             self.queue_runs_mut().abort_session(id);
             self.queue_ops_mut().remove(id);
-            if let Some(ops) = self.kernel.slots.try_untracked(&QUEUE_OPS) { ops.forget_reveals_session(&server, id); }
+            let ops = self.kernel.slots.get_mut(&QUEUE_OPS);
+            ops.forget_reveals_session(&server, id);
+            ops.forget_parked_session(&server, id);
         }
     }
 
@@ -669,81 +714,6 @@ impl App {
 
     pub fn confirm_queue_edit(&mut self, alternate: bool) -> ConfirmedEdit {
         confirm_edit(self, alternate)
-    }
-
-    pub(crate) fn park_queue_edit(&mut self, session: &str) {
-        if self.queue_ops().get(session).and_then(machine::Queue::editing).is_some() {
-            park_edit(self, session);
-        } else if let Some(key) = self.kernel.slots.untracked(&QUEUE_OPS).server_editing(session) {
-            crate::servers::runtime::with_server_no_snap(self, &key, |s| park_edit(s, session));
-        }
-    }
-
-    pub(crate) fn resume_queue_edit(&mut self, session: &str) {
-        if self.queue_ops().get(session).and_then(machine::Queue::editing).is_some() {
-            resume_edit(self, session);
-        } else if let Some(key) = self.kernel.slots.untracked(&QUEUE_OPS).server_editing(session) {
-            crate::servers::runtime::with_server_no_snap(self, &key, |s| resume_edit(s, session));
-        }
-    }
-
-    /// Leaves any active queue edit for `session` on the currently checked-out server only.
-    pub(crate) fn leave_session_queue_edit_local(&mut self, session: &str) {
-        if self.queue_ops().get(session).and_then(machine::Queue::editing).is_some() {
-            leave_edit(self, session);
-        }
-    }
-
-    pub(crate) fn leave_session_queue_edit(&mut self, session: &str) {
-        if self.queue_ops().get(session).and_then(machine::Queue::editing).is_some() {
-            leave_edit(self, session);
-        } else if let Some(key) = self.kernel.slots.untracked(&QUEUE_OPS).server_editing(session) {
-            crate::servers::runtime::with_server_no_snap(self, &key, |s| leave_edit(s, session));
-        }
-    }
-
-    pub(crate) fn leave_queue_edits(&mut self) {
-        for key in self.kernel.slots.untracked(&QUEUE_OPS).servers_with_edits() {
-            crate::servers::runtime::with_server_no_snap(self, &key, |s| leave_edits(s));
-        }
-    }
-
-    pub(crate) fn active_queue_edit_stash(
-        &self,
-        session: &str,
-    ) -> Option<(
-        opencode_runtime::SavedDraft,
-        Vec<opencode_runtime::ContextFile>,
-        session_view::composer::mode::Mode,
-    )> {
-        if !crate::restore::composer_holds(self, session) {
-            return None;
-        }
-        let edit = self
-            .queue_ops()
-            .get(session)
-            .and_then(machine::Queue::edit)
-            .or_else(|| self.kernel.slots.get(&QUEUE_OPS).edit_any(session))?;
-        let stash = &edit.stash;
-        let mode = if stash.shell {
-            session_view::composer::mode::Mode::Shell
-        } else {
-            session_view::composer::mode::Mode::Normal
-        };
-        Some((
-            opencode_runtime::SavedDraft {
-                entry: opencode_runtime::Entry {
-                    text: stash.entry.text.clone(),
-                    pills: stash.entry.pills.clone(),
-                },
-                caret: stash.caret,
-                files: stash.files.clone(),
-                paths: stash.paths.clone(),
-                quotes: stash.quotes.clone(),
-            },
-            stash.context.clone(),
-            mode,
-        ))
     }
 
     pub(crate) fn queue_edit_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {

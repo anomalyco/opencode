@@ -20,7 +20,7 @@ use rune::machine::{Attempt, Seq};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use machine::{Effect, Event, step};
-pub use request::execute_request;
+pub use request::{execute_list_request, execute_request};
 pub use ui::{status_dot, status_ink};
 
 /// Overlay stack identifier for the MCPs dialog (`opencode_kernel::OverlayStack`).
@@ -109,6 +109,16 @@ pub enum McpReply {
 pub trait McpHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
     fn mcp(&self) -> &Mcp;
     fn mcp_mut(&mut self) -> &mut Mcp;
+    /// Untracked shared reference to the MCP state when registered (avoids recording a `Tracked`
+    /// read or panicking when the slot is absent during server teardown).
+    fn mcp_untracked(&self) -> Option<&Mcp> {
+        Some(self.mcp())
+    }
+    /// Whether `a` and `b` identify the same live server peer (hosts with aliased peer keys may
+    /// override this to compare canonical peers).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        a == b
+    }
     /// The server the window currently works against (defaults to the local sidecar).
     fn active_server(&self) -> ServerKey {
         ServerKey::sidecar()
@@ -213,6 +223,14 @@ impl Mcp {
         dropped
     }
 
+    /// Removes a single pending toggle from the in-flight list (returning `true` if present),
+    /// used when a deferred toggle's lazy Wasm chunk fails to load or its connection expires.
+    pub fn clear_toggle(&mut self, toggle: &Toggle) -> bool {
+        let before = self.toggles.len();
+        self.toggles.retain(|t| t != toggle);
+        self.toggles.len() != before
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -304,6 +322,25 @@ pub fn close_dialog(host: &mut dyn McpHost, tx: &mut Tx) {
     host.auto_focus_composer(tx);
 }
 
+/// Closes an open MCP dialog (on permanent removal) and browser OAuth sign-in dialog targeting
+/// `server`, without bumping `mcp_mut` when neither matches.
+pub fn close_for_server(host: &mut dyn McpHost, server: &ServerKey, permanent: bool, tx: &mut Tx) {
+    let Some(mcp) = host.mcp_untracked() else {
+        return;
+    };
+    let close_open = permanent && mcp.open.as_ref().is_some_and(|o| host.same_peer_key(&o.server, server));
+    let close_sign_in = mcp.sign_in.as_ref().is_some_and(|x| host.same_peer_key(&x.server, server));
+    if !close_open && !close_sign_in {
+        return;
+    }
+    if close_sign_in {
+        sign_in::close_for_server(host, permanent, tx);
+    }
+    if close_open {
+        close_dialog(host, tx);
+    }
+}
+
 /// The error view of `name`, opened from the list, while it has failed.
 pub fn open_detail(host: &mut dyn McpHost, name: &str) {
     open_detail_with(host, name, true);
@@ -345,6 +382,29 @@ pub fn toggle_server_on(host: &mut dyn McpHost, server: ServerKey, dir: &str, na
     let status = host.mcp().servers_on(&server, dir).and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
     let effects = step(host.mcp_mut(), Event::ToggleRequested { server, dir, name, enabled, status: status.as_ref() });
     apply_effects(host, effects, &mut Tx::default());
+}
+
+/// Applies [`McpReply::ServersListed`] without pulling dialog error-view or OAuth transition code
+/// when no MCP detail view is open for `(server, dir)`. Returns `Some(reply)` otherwise.
+pub fn apply_list_reply_on(host: &mut dyn McpHost, server: &ServerKey, reply: McpReply, tx: &mut Tx) -> Option<McpReply> {
+    match reply {
+        McpReply::ServersListed { dir, result } => {
+            if let Ok(list) = result {
+                let open_detail = host
+                    .mcp_untracked()
+                    .and_then(|m| m.open.as_ref())
+                    .is_some_and(|o| o.server == *server && o.dir == dir && !matches!(o.detail, Detail::Closed));
+                if open_detail {
+                    return Some(McpReply::ServersListed { dir, result: Ok(list) });
+                }
+                tx.instant();
+                host.mcp_mut().servers.insert((server.clone(), dir), list);
+            }
+            None
+        }
+        McpReply::None => None,
+        other => Some(other),
+    }
 }
 
 /// Applies a completed [`McpReply`] back onto `host` on the UI thread for the active server.

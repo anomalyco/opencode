@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Սերվերի գործընթացն անսպասելիորեն դադարեցվեց",
   "rune.sidecar.startTimedOut": "Ֆոնային ծառայության գործարկման սպասման ժամանակը սպառվեց",
   "rune.sidecar.competing": "OpenCode-ի մեկ այլ օրինակ կարող է մրցակցել տեղական ֆոնային ծառայության համար։",
-  "rune.sidecar.retrying": "Տեղական ֆոնային ծառայության կրկնակի գործարկում (փորձ #{{attempt}})։ OpenCode-ի մեկ այլ օրինակ կարող է փոխարինել դրան։"
+  "rune.sidecar.retrying": "Տեղական ֆոնային ծառայության կրկնակի գործարկում (փորձ #{{attempt}})։ OpenCode-ի մեկ այլ օրինակ կարող է փոխարինել դրան։",
+  "rune.settings.shortcuts.recordKeys": "Գրանցել ստեղները",
+  "rune.settings.shortcuts.stopRecording": "Դադարեցնել գրանցումը"
 }

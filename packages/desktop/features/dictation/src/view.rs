@@ -23,10 +23,9 @@ const MIC: Icon = Icon {
 fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     let d = host.dictation();
     let backend = resolve_backend(host);
-    // Off Windows the mic hides without Hex: the first toolbar starts the watcher.
+    // The first toolbar starts the presence watcher so the mic stays hidden without Hex.
     // Its waker comes with the window's first frame (`on_ready`).
-    if !hex_client::MIC_WITHOUT_HEX
-        && !d.watching.get()
+    if !d.watching.get()
         && let Some(wake) = host.dictation_waker()
     {
         backend.watch(Some(&wake));
@@ -78,8 +77,7 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
 }
 
 /// What sits before Send, as in the iOS app's composer: the mic, a quiet stop while it listens,
-/// and a spinner in the stop while the words come. Nothing while Hex isn't there (except on
-/// Windows, where the mic offers Hex's download).
+/// and a spinner in the stop while the words come. Nothing while Hex isn't there.
 pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     let (mut b, clickable) = toolbar_button(host, p)?;
     if clickable {

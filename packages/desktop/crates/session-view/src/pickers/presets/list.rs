@@ -103,7 +103,7 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
         if rows.is_empty() {
             return;
         }
-        out.push(Entry::Heading { label: label.to_owned(), count: None });
+        out.push(Entry::Heading { label: label.to_owned() });
         for (row, host) in rows.into_iter().zip(hosts) {
             out.push(Entry::Row { row, number: None, host: host.clone() });
         }
@@ -130,7 +130,7 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
             row
         })
         .collect();
-    out.extend(group_rows(pk, valid, models, true));
+    out.extend(group_rows(pk, valid, models));
 
     // ⌘1 to ⌘9 are the first nine rows, whatever they are, as in a search.
     renumber_search(out)

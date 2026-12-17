@@ -70,7 +70,7 @@ enum Answer {
         pid: Option<u32>,
         sidecar_gen: u64,
         notice_gen: u64,
-        discovered: Option<opencode_kit::client::Server>,
+        discovered: Option<(opencode_kit::client::Server, bool)>,
     },
     /// Its home folder, asked for once it answers (`sync.data.path.home`), after the probe's
     /// answer: a server that just started takes seconds over it.
@@ -338,7 +338,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             continue;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let fresh_sidecar = !key.is_sidecar() || sidecar_gen == super::sidecar::published_version();
+        let fresh_sidecar = !key.is_sidecar()
+            || (sidecar_gen == super::sidecar::published_version()
+                && !(discovered.as_ref().is_some_and(|d| d.1)
+                    && super::sidecar::managed()
+                    && super::sidecar::is_starting()));
         #[cfg(target_arch = "wasm32")]
         let fresh_sidecar = {
             let _ = (pid, sidecar_gen, notice_gen);
@@ -353,7 +357,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             crate::plugin_host::servers::set_own_version(s, version);
         }
         if fresh_sidecar
-            && let Some(actual) = discovered
+            && let Some((actual, _)) = discovered
             && crate::servers::runtime::own_server()
                 .as_ref()
                 .is_none_or(|o| o.base != actual.base || o.auth_header() != actual.auth_header())
@@ -654,6 +658,28 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn server_from_local(svc: opencode_kit::local_service::LocalService) -> opencode_kit::client::Server {
+    let srv = opencode_kit::client::Server::anonymous(&svc.base);
+    match svc.password.as_deref() {
+        Some(pw) => srv.with_password(pw),
+        None => srv,
+    }
+}
+
+/// Resolves the managed local sidecar target without adopting an outdated daemon or dead `:4096`.
+#[cfg(not(target_arch = "wasm32"))]
+fn managed_sidecar_candidate(sidecar_gen: u64, skip_unreachable: bool) -> Option<opencode_kit::client::Server> {
+    if sidecar_gen > 0 && let Some(published) = super::sidecar::current() {
+        return (!skip_unreachable || published.reachable()).then_some(published);
+    }
+    let file = super::sidecar::registration_file_cached()?;
+    opencode_kit::local_service::read_local_service_from(&[file])
+        .map(server_from_local)
+        .filter(|c| !skip_unreachable || c.reachable())
+        .filter(super::sidecar::head_start_matches)
+}
+
 /// Runs `checkServerHealth` on a worker thread and fetches `/api/location` once on first healthy
 /// answer to infer the server's home folder (`loadPathQuery`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -681,30 +707,51 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     crate::plugin_host::tasks::run_health(move || {
         let (mut sidecar_gen, mut notice_gen) =
             if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
-        let current = if discover_sidecar {
-            opencode_kit::local_service::discover_local_server(&server)
+        let managed = discover_sidecar && super::sidecar::managed();
+        let unversioned_idle = managed && super::sidecar::bundled_probe_version().is_none() && !super::sidecar::is_starting();
+        let (mut server, mut accepted) = if managed {
+            managed_sidecar_candidate(sidecar_gen, unversioned_idle).map_or_else(|| (server, false), |c| (c, true))
+        } else if discover_sidecar {
+            (opencode_kit::local_service::discover_local_server(&server), true)
         } else {
-            server.clone()
+            (server, true)
         };
-        let (result, pid) = probe_http(&current, &conn);
-        let (server, result, pid) = (current, result, pid);
-        let (server, result, pid) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
-            && discover_sidecar
-            && super::sidecar::managed()
+        let (mut result, mut pid) = if accepted { probe_http(&server, &conn) } else { (ProbeResult::Unreachable, None) };
+        let mut from_fallback = false;
+        if unversioned_idle
+            && (!accepted || matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized))
+            && !super::sidecar::is_starting()
+        {
+            let (fallback, up) = opencode_kit::local_service::discover_local_reach(&server, None);
+            if up != Some(false)
+                && (!accepted || fallback.base != server.base || fallback.auth_header() != server.auth_header())
+                && super::sidecar::published_version() == sidecar_gen
+                && !super::sidecar::is_starting()
+            {
+                let (fb_res, fb_pid) = probe_http(&fallback, &conn);
+                if super::sidecar::published_version() == sidecar_gen && !super::sidecar::is_starting() {
+                    (result, pid, server, accepted, from_fallback) = (fb_res, fb_pid, fallback, true, true);
+                }
+            }
+        }
+        let (server, result, pid, accepted) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
+            && managed
+            && super::sidecar::published_version() == sidecar_gen
+            && !super::sidecar::is_starting()
         {
             match super::sidecar::reconnect_with_tokens() {
                 Ok((restarted, tokens)) => {
-                    (sidecar_gen, notice_gen) = tokens;
+                    (sidecar_gen, notice_gen, from_fallback) = (tokens.0, tokens.1, false);
                     let (res, pid) = probe_http(&restarted, &conn);
-                    (restarted, res, pid)
+                    (restarted, res, pid, true)
                 }
-                Err(_) => (server, result, pid),
+                Err(_) => (server, result, pid, accepted),
             }
         } else {
-            (server, result, pid)
+            (server, result, pid, accepted)
         };
         let healthy = matches!(result, ProbeResult::Healthy { .. });
-        let discovered = discover_sidecar.then(|| server.clone());
+        let discovered = (discover_sidecar && (!managed || (accepted && healthy))).then(|| (server.clone(), from_fallback));
         if send
             .send(Answer::Probe {
                 key: key.clone(),

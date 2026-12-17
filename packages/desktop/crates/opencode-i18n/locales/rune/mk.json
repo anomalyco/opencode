@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Процесот на серверот е неочекувано прекинат",
   "rune.sidecar.startTimedOut": "Истече времето за чекање да се стартува заднинската услуга",
   "rune.sidecar.competing": "Друга инстанца на OpenCode можеби се натпреварува за локалната заднинска услуга.",
-  "rune.sidecar.retrying": "Повторен обид за стартување на локалната заднинска услуга (обид бр. {{attempt}}). Друга инстанца на OpenCode можеби ја заменува."
+  "rune.sidecar.retrying": "Повторен обид за стартување на локалната заднинска услуга (обид бр. {{attempt}}). Друга инстанца на OpenCode можеби ја заменува.",
+  "rune.settings.shortcuts.recordKeys": "Сними копчиња",
+  "rune.settings.shortcuts.stopRecording": "Запри снимање"
 }

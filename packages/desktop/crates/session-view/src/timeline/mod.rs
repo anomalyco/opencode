@@ -462,7 +462,7 @@ fn timeline_inner<S: TimelineHost>(
                             &env_row.focus_key,
                             highlighted,
                             &chrome::VirtualRowHooks {
-                                find_row_version: &|k| s.find_row_version(k),
+                                find_row_version: &|_| r.host_version(s, &t.session),
                                 stamp_lookup: &|find_ver| {
                                     stamp_cache::lookup(
                                         s,

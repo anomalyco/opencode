@@ -51,7 +51,187 @@ fn mark_clean_session_work(pane_key: &std::rc::Rc<std::cell::Cell<[f32; 2]>>, fi
     });
 }
 
+/// Active per-session debounced file search backed by [`rune::Latest`] (100 ms debounce, shared
+/// 4-worker concurrency cap, and pre-execution cancellation) plus an atomic flag to skip starting
+/// `fetch_live_find` if superseded or forgotten just after dequeuing.
+pub(crate) struct FindFetch {
+    pub(crate) server_base: String,
+    pub(crate) fetch: rune::Latest<crate::FindBatch>,
+    pub(crate) active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FindFetch {
+    pub(crate) fn cancel(&self) {
+        self.active.store(false, std::sync::atomic::Ordering::Release);
+        self.fetch.cancel();
+    }
+}
+
+/// Runs `fetch_live_find` under `catch_unwind` (skipping the request if cancelled) and returns an
+/// empty [`crate::FindBatch`] on unwind so `Latest` still settles and wakes `poll_files`.
+fn run_live_find(
+    srv: Server,
+    directory: String,
+    session_id: String,
+    seq: u64,
+    query: String,
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> crate::FindBatch {
+    let dir_key = crate::path_index::DirKey::live(&srv.base, &directory);
+    let q = query.as_str();
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        if !active.load(std::sync::atomic::Ordering::Acquire) {
+            return Vec::new();
+        }
+        fetch_live_find(&srv, &directory, q, 100)
+    }))
+    .unwrap_or_default();
+    crate::FindBatch { dir_key, session_id, seq, query, found }
+}
+
+/// Submits (or supersedes) `sid`'s per-session [`rune::Latest`] file search with a 100 ms debounce.
+pub(crate) fn submit_file_search(
+    pane: &mut crate::FilesPane,
+    sid: String,
+    server_base: String,
+    srv: Server,
+    directory: String,
+    seq: u64,
+    query: String,
+) {
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let waker = pane.waker.as_ref();
+    let entry = match pane.find_fetches.entry(sid.clone()) {
+        std::collections::hash_map::Entry::Occupied(o) => {
+            let entry = o.into_mut();
+            entry.active.store(false, std::sync::atomic::Ordering::Release);
+            entry.active = std::sync::Arc::clone(&active);
+            entry.server_base = server_base;
+            entry
+        }
+        std::collections::hash_map::Entry::Vacant(v) => v.insert(FindFetch {
+            server_base,
+            fetch: waker
+                .cloned()
+                .map_or_else(rune::Latest::default, rune::Latest::new)
+                .debounce(std::time::Duration::from_millis(100)),
+            active: std::sync::Arc::clone(&active),
+        }),
+    };
+    entry.fetch.request((srv, directory, sid, seq, query, active), |(srv, dir, sid, seq, q, active)| {
+        run_live_find(srv, dir, sid, seq, q, active)
+    });
+}
+
+fn find_root_matches(host: &dyn crate::FilesHost, sid: &str, dir_key: &crate::path_index::DirKey) -> bool {
+    host.session_live_dir_key(sid)
+        .is_some_and(|(base, dir)| !base.is_empty() && !dir.is_empty() && dir_key.matches_live(&base, &dir))
+}
+
+/// Drains settled per-session file searches and cancels/prunes entries whose session disappeared,
+/// left [`crate::Search::Searching`], or settled without a reply, without calling `files_mut` while
+/// all remain pending.
+pub(crate) fn poll_file_searches(host: &mut dyn crate::FilesHost) -> bool {
+    let (mut landed, mut prune) = (Vec::new(), Vec::new());
+    {
+        let files = host.files();
+        for (sid, entry) in &files.find_fetches {
+            let searching = files
+                .sessions
+                .get(sid)
+                .is_some_and(|ws| matches!(ws.search, crate::Search::Searching { .. }));
+            if !searching {
+                entry.cancel();
+                prune.push(sid.clone());
+            } else if let Some(batch) = entry.fetch.take() {
+                prune.push(sid.clone());
+                if batch.session_id == *sid { landed.push(batch); }
+            } else if !entry.fetch.is_busy() {
+                entry.cancel();
+                prune.push(sid.clone());
+            }
+        }
+    }
+    if prune.is_empty() { return false; }
+    {
+        let pane = host.files_mut();
+        for sid in &prune {
+            if let Some(removed) = pane.find_fetches.remove(sid) { removed.cancel(); }
+        }
+        crate::shrink_if_empty(&mut pane.find_fetches);
+    }
+    let mut changed = false;
+    for batch in landed {
+        let awaiting = host.files().sessions.get(&batch.session_id).is_some_and(|ws| {
+            ws.search_seq == batch.seq
+                && matches!(&ws.search, crate::Search::Searching { query, .. } if query == &batch.query)
+        });
+        if !awaiting { continue; }
+        let same_root = find_root_matches(host, &batch.session_id, &batch.dir_key);
+        if let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id) {
+            changed |= if same_root {
+                ws.search.answered(&batch.query, batch.found)
+            } else {
+                ws.search = crate::Search::Idle;
+                true
+            };
+        }
+    }
+    let stuck: Vec<String> = {
+        let sessions = &host.files().sessions;
+        prune
+            .into_iter()
+            .filter(|sid| sessions.get(sid).is_some_and(|ws| matches!(ws.search, crate::Search::Searching { .. })))
+            .collect()
+    };
+    if !stuck.is_empty() {
+        let pane = host.files_mut();
+        for sid in stuck {
+            if let Some(ws) = pane.sessions.get_mut(&sid) {
+                ws.search = crate::Search::Idle;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 impl crate::FilesPane {
+    /// True when any active file search targets `server_base` (read-only for untracked checks).
+    pub fn has_pending_searches_for(&self, server_base: &str) -> bool {
+        let base = crate::watch::normalize_server_base(server_base);
+        !base.is_empty() && self.find_fetches.values().any(|f| f.server_base == base)
+    }
+
+    /// Cancels and drops outstanding per-session file searches targeting `server_base`, bumps their
+    /// sequence counters, and resets matching `Search::Searching` sessions to `Search::Idle` so a
+    /// removed or replaced connection at the same base URL cannot accept an obsolete reply.
+    pub fn forget_server_searches(&mut self, server_base: &str) {
+        let base = crate::watch::normalize_server_base(server_base);
+        if base.is_empty() || self.find_fetches.is_empty() { return; }
+        let mut removed = Vec::new();
+        self.find_fetches.retain(|sid, entry| {
+            if entry.server_base == base {
+                entry.cancel();
+                removed.push(sid.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if removed.is_empty() { return; }
+        crate::shrink_if_empty(&mut self.find_fetches);
+        for sid in removed {
+            if let Some(ws) = self.sessions.get_mut(&sid) {
+                self.find_seq = self.find_seq.wrapping_add(1).max(1);
+                ws.search_seq = self.find_seq;
+                if matches!(ws.search, crate::Search::Searching { .. }) {
+                    ws.search = crate::Search::Idle;
+                }
+            }
+        }
+    }
+
     /// O(1) check of non-session fields that can become active without bumping `Tracked<FilesPane>`.
     #[inline]
     fn has_direct_pending_work(&self) -> bool {
@@ -63,7 +243,7 @@ impl crate::FilesPane {
             || self.fullscreen_video_needs_reconcile()
             || self.pending_dir_batches.get() > 0
             || self.reads.has_active()
-            || self.find_fetch.is_pending()
+            || !self.find_fetches.is_empty()
             || self.shown != self.shown_watched
             || !self.pending_mounted_images.borrow().is_empty()
             || !self.pending_script_reads.borrow().is_empty()

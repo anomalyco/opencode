@@ -153,7 +153,7 @@ impl RowLayout {
 
     /// Moves `item` into `lane` at `index` (clamped) or at its end. Title never goes to Hidden.
     pub fn move_item(&self, item: RowItem, lane: Lane, index: Option<usize>) -> Self {
-        if item == RowItem::Title && lane == Lane::Hidden {
+        if lane == Lane::Hidden && (item == RowItem::Title || self.hidden.contains(&item)) {
             return self.clone();
         }
         let mut next = self.clone();
@@ -161,7 +161,8 @@ impl RowLayout {
             next.lane_mut(l).retain(|&x| x != item);
         }
         let target = next.lane_mut(lane);
-        let at = index.map_or(target.len(), |i| i.min(target.len()));
+        // Hidden is unordered. Dropping a visible item there always appends.
+        let at = if lane == Lane::Hidden { target.len() } else { index.unwrap_or(target.len()).min(target.len()) };
         target.insert(at, item);
         next
     }

@@ -124,32 +124,32 @@ describe("data sync steps", () => {
     ])
   })
 
-  test("replaces a retention cohort only after its query returns", async () => {
+  test("replaces all retention tiers together after the query returns, even when a tier has no rows", async () => {
     const events: string[] = []
-
+    const row = {
+      cohort_date: "2026-10-05",
+      dataset: "zen",
+      provider: "lab",
+      model: "model-a",
+      eligible_users: "10",
+      retained_users: "4",
+    }
     const result = await Effect.runPromise(
       syncRetentionCohort(retentionPeriod, catalog).pipe(
         Effect.provide(
           services({
             events,
             rows: [
-              {
-                cohort_date: "2026-10-05",
-                dataset: "zen",
-                tier: "Go",
-                provider: "lab",
-                model: "model-a",
-                eligible_users: "10",
-                retained_users: "4",
-              },
+              { ...row, tier: "Go" },
+              { ...row, tier: "all", retained_users: "7" },
             ],
           }),
         ),
       ),
     )
 
-    expect(result).toEqual({ cohortDate: "2026-10-05", rows: 1 })
-    expect(events).toEqual(["query", 'replace ["2026-10-05"] zen Go model-a:10:4'])
+    expect(result).toEqual({ cohortDate: "2026-10-05", rows: 2 })
+    expect(events).toEqual(["query", 'replace ["2026-10-05"] zen Go,Zen,all Go:model-a:10:4,all:model-a:10:7'])
   })
 
   test("keeps the existing cohort when its query fails", async () => {
@@ -266,8 +266,8 @@ function services(input: { events: string[]; rows?: R2SqlData[]; failure?: Insta
         replace: (rows, scope) =>
           Effect.sync(() => {
             input.events.push(
-              `replace ${JSON.stringify(scope.cohortDates)} ${scope.dataset} ${scope.tier} ${rows
-                .map((row) => `${row.model}:${row.eligible_users}:${row.retained_users}`)
+              `replace ${JSON.stringify(scope.cohortDates)} ${scope.dataset} ${scope.tiers.join(",")} ${rows
+                .map((row) => `${row.tier}:${row.model}:${row.eligible_users}:${row.retained_users}`)
                 .join(",")}`,
             )
           }),

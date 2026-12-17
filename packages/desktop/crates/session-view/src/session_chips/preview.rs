@@ -31,24 +31,166 @@ const TITLE: TextStyle = TextStyle::new(13.0, 530.0)
 const META: TextStyle = TextStyle::new(11.0, 480.0).lh(15.0).features("\"tnum\"");
 const SID: TextStyle = TextStyle::new(10.5, 440.0).mono().lh(15.0);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Target {
     id: String,
     rect: [f32; 4],
     session: Option<String>,
 }
 
+impl Target {
+    fn new(id: &str, rect: [f32; 4], session: Option<String>) -> Self {
+        Self { id: id.to_owned(), rect, session }
+    }
+
+    fn matches(&self, id: &str, rect: [f32; 4], session: Option<&str>) -> bool {
+        self.id == id
+            && self.rect.map(f32::to_bits) == rect.map(f32::to_bits)
+            && self.session.as_deref() == session
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+enum State {
+    #[default]
+    Idle,
+    Warm { until: f64 },
+    Pending { target: Target, open_at: f64 },
+    Shown(Target),
+}
+
+enum Event<'a> {
+    Hover { id: &'a str, rect: [f32; 4], session: Option<String>, now: f64 },
+    Leave { now: f64 },
+    Dismiss,
+    Poll { session_matches: bool, now: f64 },
+}
+
+#[derive(Clone, Copy, Default)]
+enum Wake {
+    #[default]
+    Keep,
+    At(f64),
+    Cancel,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Effects {
+    wake: Wake,
+    instant: bool,
+    changed: bool,
+}
+
+impl State {
+    fn hover_is_noop(&self, id: &str, rect: [f32; 4], session: Option<&str>, now: f64) -> bool {
+        match self {
+            Self::Shown(target) => target.matches(id, rect, session),
+            Self::Pending { target, open_at } => {
+                target.matches(id, rect, session) && open_at.to_bits() == (now + OPEN_DELAY).to_bits()
+            }
+            Self::Idle | Self::Warm { .. } => false,
+        }
+    }
+}
+
+fn step(state: &mut State, event: Event<'_>) -> Effects {
+    match (std::mem::take(state), event) {
+        (State::Shown(target), Event::Hover { id, rect, session, .. })
+            if target.matches(id, rect, session.as_deref()) =>
+        {
+            *state = State::Shown(target);
+            Effects::default()
+        }
+        (State::Shown(_), Event::Hover { id, rect, session, .. }) => {
+            *state = State::Shown(Target::new(id, rect, session));
+            Effects { wake: Wake::Keep, instant: true, changed: true }
+        }
+        (State::Warm { until }, Event::Hover { id, rect, session, now }) if now <= until => {
+            *state = State::Shown(Target::new(id, rect, session));
+            Effects { wake: Wake::Keep, instant: true, changed: true }
+        }
+        (State::Pending { target, open_at }, Event::Hover { id, rect, session, now }) => {
+            let next_open_at = now + OPEN_DELAY;
+            if target.matches(id, rect, session.as_deref()) {
+                if open_at.to_bits() == next_open_at.to_bits() {
+                    *state = State::Pending { target, open_at };
+                    return Effects::default();
+                }
+                *state = State::Pending { target, open_at: next_open_at };
+            } else {
+                *state = State::Pending { target: Target::new(id, rect, session), open_at: next_open_at };
+            }
+            Effects { wake: Wake::At(next_open_at), instant: false, changed: false }
+        }
+        (State::Idle | State::Warm { .. }, Event::Hover { id, rect, session, now }) => {
+            let open_at = now + OPEN_DELAY;
+            *state = State::Pending { target: Target::new(id, rect, session), open_at };
+            Effects { wake: Wake::At(open_at), instant: false, changed: false }
+        }
+        (State::Shown(_), Event::Leave { now }) => {
+            *state = State::Warm { until: now + SKIP_WINDOW };
+            Effects { wake: Wake::Keep, instant: true, changed: false }
+        }
+        (State::Pending { .. }, Event::Leave { .. }) => {
+            Effects { wake: Wake::Cancel, instant: false, changed: false }
+        }
+        (prev @ (State::Idle | State::Warm { .. }), Event::Leave { .. }) => {
+            *state = prev;
+            Effects::default()
+        }
+        (State::Idle | State::Warm { .. }, Event::Dismiss) => Effects::default(),
+        (State::Pending { .. }, Event::Dismiss) => {
+            Effects { wake: Wake::Cancel, instant: true, changed: false }
+        }
+        (State::Shown(_), Event::Dismiss) => {
+            Effects { wake: Wake::Keep, instant: true, changed: false }
+        }
+        (State::Shown(target), Event::Poll { session_matches: true, .. }) => {
+            *state = State::Shown(target);
+            Effects::default()
+        }
+        (State::Shown(_), Event::Poll { session_matches: false, .. }) => {
+            Effects { wake: Wake::Keep, instant: true, changed: true }
+        }
+        (State::Pending { .. }, Event::Poll { session_matches: false, .. }) => {
+            Effects { wake: Wake::Cancel, instant: false, changed: false }
+        }
+        (State::Pending { target, open_at }, Event::Poll { session_matches: true, now }) => {
+            if now + 1e-3 < open_at {
+                *state = State::Pending { target, open_at };
+                Effects::default()
+            } else {
+                *state = State::Shown(target);
+                Effects { wake: Wake::Cancel, instant: true, changed: true }
+            }
+        }
+        (prev @ (State::Idle | State::Warm { .. }), Event::Poll { .. }) => {
+            *state = prev;
+            Effects::default()
+        }
+    }
+}
+
+fn apply_effects(fx: Effects, tx: &mut Tx) {
+    match fx.wake {
+        Wake::Keep => {}
+        Wake::At(due) => tx.wake_at_key(CHIP_PREVIEW_WAKE, due),
+        Wake::Cancel => tx.cancel_wake(CHIP_PREVIEW_WAKE),
+    }
+    if fx.instant {
+        tx.instant();
+    }
+}
+
 /// Per-window hover state for inline session-chip preview cards.
 #[derive(Default)]
 pub struct ChipPreview {
-    pending: Option<(Target, f64)>,
-    shown: Option<Target>,
-    warm_until: f64,
+    state: State,
 }
 
 impl ChipPreview {
     pub fn is_open(&self) -> bool {
-        self.shown.is_some()
+        matches!(self.state, State::Shown(_))
     }
 }
 
@@ -79,93 +221,74 @@ pub fn on_link_hover<S: TimelineHost>(
     tx: &mut Tx,
 ) {
     let now = s.clock();
-    let active_session = s.active_session_id().map(str::to_owned);
-    let target = url
+    let hovered = url
         .and_then(session_of_link)
         .zip(rect)
-        .filter(|(_, r)| r.iter().all(|v| v.is_finite()) && (r[2] > 0.0 || r[3] > 0.0))
-        .map(|(id, rect)| Target {
-            id: id.to_owned(),
+        .filter(|(_, r)| r.iter().all(|v| v.is_finite()) && (r[2] > 0.0 || r[3] > 0.0));
+    let noop = match (s.chip_preview_untracked(), hovered) {
+        (Some(preview), Some((id, rect))) => preview.state.hover_is_noop(id, rect, s.active_session_id(), now),
+        (Some(preview), None) => matches!(preview.state, State::Idle | State::Warm { .. }),
+        (None, None) => true,
+        (None, Some(_)) => !S::HAS_CHIP_PREVIEW,
+    };
+    if noop {
+        return;
+    }
+    let event = match hovered {
+        Some((id, rect)) => Event::Hover {
+            id,
             rect,
-            session: active_session,
-        });
+            session: s.active_session_id().map(str::to_owned),
+            now,
+        },
+        None => Event::Leave { now },
+    };
     let Some(preview) = s.chip_preview_mut() else {
         return;
     };
-    match target {
-        Some(t) => {
-            if preview.shown.as_ref() == Some(&t) {
-                return;
-            }
-            if preview.shown.is_some() || now <= preview.warm_until {
-                preview.pending = None;
-                preview.shown = Some(t);
-                tx.cancel_wake(CHIP_PREVIEW_WAKE);
-                tx.instant();
-            } else {
-                let open_at = now + OPEN_DELAY;
-                preview.pending = Some((t, open_at));
-                tx.wake_at_key(CHIP_PREVIEW_WAKE, open_at);
-            }
-        }
-        None => {
-            let was_open = preview.shown.take().is_some();
-            preview.pending = None;
-            tx.cancel_wake(CHIP_PREVIEW_WAKE);
-            if was_open {
-                preview.warm_until = now + SKIP_WINDOW;
-                tx.instant();
-            }
-        }
-    }
+    apply_effects(step(&mut preview.state, event), tx);
 }
 
 /// Immediately closes any open or pending session-chip hover card.
 pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+    if s.chip_preview_untracked().is_none_or(|p| matches!(p.state, State::Idle)) {
+        return;
+    }
     let Some(preview) = s.chip_preview_mut() else {
         return;
     };
-    let had = preview.shown.take().is_some() || preview.pending.take().is_some();
-    preview.warm_until = 0.0;
-    tx.cancel_wake(CHIP_PREVIEW_WAKE);
-    if had {
-        tx.instant();
-    }
+    apply_effects(step(&mut preview.state, Event::Dismiss), tx);
 }
 
 /// Advances the hover-dwell timer and dismisses stale cards after a session switch.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    let active = s.active_session_id().map(str::to_owned);
+    let session_matches = {
+        let Some(preview) = s.chip_preview_untracked() else {
+            return false;
+        };
+        match &preview.state {
+            State::Idle | State::Warm { .. } => return false,
+            State::Shown(target) => {
+                if target.session.as_deref() == s.active_session_id() {
+                    return false;
+                }
+                false
+            }
+            State::Pending { target, open_at } => {
+                let same = target.session.as_deref() == s.active_session_id();
+                if same && now + 1e-3 < *open_at {
+                    return false;
+                }
+                same
+            }
+        }
+    };
     let Some(preview) = s.chip_preview_mut() else {
         return false;
     };
-    if let Some(shown) = &preview.shown
-        && shown.session != active
-    {
-        preview.shown = None;
-        preview.pending = None;
-        preview.warm_until = 0.0;
-        tx.cancel_wake(CHIP_PREVIEW_WAKE);
-        tx.instant();
-        return true;
-    }
-    if let Some((target, open_at)) = &preview.pending {
-        if target.session != active {
-            preview.pending = None;
-            tx.cancel_wake(CHIP_PREVIEW_WAKE);
-            return false;
-        }
-        if now + 1e-3 < *open_at {
-            tx.wake_at_key(CHIP_PREVIEW_WAKE, *open_at);
-            return false;
-        }
-        let target = preview.pending.take().map(|(t, _)| t);
-        preview.shown = target;
-        tx.cancel_wake(CHIP_PREVIEW_WAKE);
-        tx.instant();
-        return true;
-    }
-    false
+    let fx = step(&mut preview.state, Event::Poll { session_matches, now });
+    apply_effects(fx, tx);
+    fx.changed
 }
 
 fn eyebrow_text(info: &SessionRef) -> Option<String> {
@@ -199,7 +322,9 @@ fn status_row(p: &Pal, info: &SessionRef, now_ms: i64) -> Option<El> {
 
 /// Renders the V2 session hover card anchored to the hovered chip, when open.
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
-    let target = s.chip_preview()?.shown.as_ref()?;
+    let State::Shown(target) = &s.chip_preview()?.state else {
+        return None;
+    };
     if target.session.as_deref() != s.active_session_id() {
         return None;
     }

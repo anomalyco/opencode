@@ -60,7 +60,6 @@ const ADDRESS_BLANK_EPOCH = Object.freeze({ url: "", loading: false, settled: 0,
 const CLOSED_FIND = Object.freeze({ status: "closed", query: "" });
 const INITIAL_SITE_STATE = Object.freeze({ status: "closed", attempt: 0, detailed: false });
 const DEFAULT_PREFS = Object.freeze({
-    links: true,
     agentPages: true,
     advanced: false,
     welcomed: false,
@@ -74,7 +73,6 @@ function normalizePreferences(raw) {
         return { ...DEFAULT_PREFS };
     }
     return {
-        links: raw.links !== false,
         agentPages: raw.agentPages !== false,
         advanced: raw.advanced === true,
         welcomed: raw.welcomed === true,
@@ -86,12 +84,6 @@ function normalizePreferences(raw) {
 
 function settingsEntries(i18n, caps) {
     const out = [
-        {
-            id: "settings-browser-links",
-            title: i18n.T("settings.links.title"),
-            description: i18n.T("settings.links.description"),
-            keywords: "links open system default browser opencode's browser web shift click",
-        },
         {
             id: "settings-browser-mute-agent",
             title: i18n.T("settings.sound.muteAgent.title"),
@@ -333,7 +325,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const extLinkEditor = ctx.CreateEditor("");
     const siteSearch = ctx.CreateEditor("");
     const stored = Store.Value("history", { visits: [] });
-    const prefsStore = Store.Value("preferences", { links: true, agentPages: true, advanced: false, welcomed: false });
+    const prefsStore = Store.Value("preferences", { agentPages: true, advanced: false, welcomed: false });
     const sitePermsStore = Store.Value("rune.sitePermissions", []);
     const extensionsStore = Store.Value("extensions", []);
     const extContract = Contracts.Use("browser.extensions");

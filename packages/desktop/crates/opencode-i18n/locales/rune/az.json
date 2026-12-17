@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Server prosesi gözlənilmədən dayandırıldı",
   "rune.sidecar.startTimedOut": "Arxa plan xidmətinin işə düşməsini gözləmə vaxtı bitdi",
   "rune.sidecar.competing": "Başqa bir OpenCode nüsxəsi yerli arxa plan xidməti üçün rəqabət apara bilər.",
-  "rune.sidecar.retrying": "Yerli arxa plan xidmətinin işə salınmasına təkrar cəhd edilir (cəhd #{{attempt}}). Başqa bir OpenCode nüsxəsi onu əvəz edə bilər."
+  "rune.sidecar.retrying": "Yerli arxa plan xidmətinin işə salınmasına təkrar cəhd edilir (cəhd #{{attempt}}). Başqa bir OpenCode nüsxəsi onu əvəz edə bilər.",
+  "rune.settings.shortcuts.recordKeys": "Düymələri qeyd et",
+  "rune.settings.shortcuts.stopRecording": "Qeydi dayandır"
 }

@@ -8,7 +8,7 @@ use rune::machine::Effects;
 use rune::{Anim, Curve, Easing, El, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
-use super::classic::{
+use super::shared::{
     COMPOSER_HEADER_CHROME, FOLD, MIN_PROMPT_W, ProgressMode, dock_narrower_than, header_icon_btn,
     progress, progress_w, use_compact_progress,
 };
@@ -84,7 +84,7 @@ pub enum Event<'a> {
     ActiveOption(Option<usize>),
     Highlight { option: usize, modality: InputModality },
     Checked(Option<usize>),
-    Fold { classic: bool, minimized: bool },
+    Fold { minimized: bool },
     HeaderHovered(bool),
     ActionsHovered(bool),
     FoldKeyFocus(bool),
@@ -93,10 +93,9 @@ pub enum Event<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Instant,
-    CurveFold,
     MorphFold,
     FocusMinimize(bool),
-    LandOpen { classic: bool },
+    LandOpen,
 }
 
 /// Pure transition function for [`Dock`]'s active UI state machine.
@@ -145,21 +144,17 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
             }
             Effects::none()
         }
-        Event::Fold { classic, minimized } => {
+        Event::Fold { minimized } => {
             let State::Active(a) = state else { return Effects::none() };
-            if classic {
-                a.modality = InputModality::Pointer;
-            }
             match (a.fold, minimized) {
                 (FoldPhase::Open { .. }, true) => {
                     let vis = a.modality == InputModality::Keyboard;
                     (a.fold, a.header_pointer) = (FoldPhase::Minimized, HeaderPointer::Outside);
-                    if classic { Effects::one(Effect::CurveFold) } else { Effects::two(Effect::MorphFold, Effect::FocusMinimize(vis)) }
+                    Effects::two(Effect::MorphFold, Effect::FocusMinimize(vis))
                 }
                 (FoldPhase::Minimized, false) => {
                     (a.fold, a.header_pointer) = (FoldPhase::default(), HeaderPointer::Outside);
-                    let curve = if classic { Effect::CurveFold } else { Effect::MorphFold };
-                    Effects::two(curve, Effect::LandOpen { classic })
+                    Effects::two(Effect::MorphFold, Effect::LandOpen)
                 }
                 _ => Effects::none(),
             }
@@ -200,9 +195,6 @@ pub(super) fn run_dock_event<S: DockHost>(s: &mut S, f: &Form, tab: usize, event
             Effect::Instant => {
                 tx.instant();
             }
-            Effect::CurveFold => {
-                tx.motion_curve(FOLD);
-            }
             Effect::MorphFold => {
                 tx.animated();
                 tx.motion_curve(FOLD);
@@ -211,13 +203,7 @@ pub(super) fn run_dock_event<S: DockHost>(s: &mut S, f: &Form, tab: usize, event
             Effect::FocusMinimize(visible) => {
                 tx.focus("q-minimize", visible);
             }
-            Effect::LandOpen { classic: true } => {
-                if rows(&f.fields[tab]).is_empty() && has_custom(&f.fields[tab]) {
-                    enter_field(s, f, tab);
-                    tx.focus_when_shown("q-input", false);
-                }
-            }
-            Effect::LandOpen { classic: false } => super::composer::land(s, f, tab, tx),
+            Effect::LandOpen => super::composer::land(s, f, tab, tx),
         }
     }
 }
@@ -237,7 +223,7 @@ fn set_fold<S: DockHost>(s: &mut S, f: &Form, minimized: bool, tx: &mut Tx) {
         if minimized {
             stop_typing(s, f, tab);
         }
-        run_dock_event(s, f, tab, Event::Fold { classic: false, minimized }, tx);
+        run_dock_event(s, f, tab, Event::Fold { minimized }, tx);
     }
 }
 

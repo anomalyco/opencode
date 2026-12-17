@@ -4,7 +4,9 @@
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::ThreadId;
 
 use opencode_plugin_runtime::bindings::{
     TypedCompleter, records::office_document as doc_keys, services::office as binding,
@@ -31,6 +33,9 @@ const MAX_READ_BYTES: u64 = crate::office::MAX_BYTES as u64;
 const MAX_READ_BYTES: u64 = 64 << 20;
 
 static NEXT_OPEN_REQ: AtomicU64 = AtomicU64::new(1);
+/// Request ids whose deferred cancellation callback dropped before running (for example when the
+/// window closed and dropped `window_rx`), drained on the next UI-thread `PENDING_OPENS` access.
+static ABANDONED_OPENS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// Open Office document ids owned by each plugin half VM: `doc_id -> (half_token, vm_id)`.
@@ -38,6 +43,111 @@ thread_local! {
     /// In-flight async `Office.OpenAsync` reads kept on the UI thread so background jobs only
     /// carry `Send` request ids while completions verify the original `Weak<Half>` and `adopted_vm`.
     static PENDING_OPENS: RefCell<FxHashMap<u64, (usize, u64, Weak<Half>)>> = RefCell::default();
+}
+
+fn drain_abandoned_opens(pending: &mut FxHashMap<u64, (usize, u64, Weak<Half>)>) {
+    let stale = {
+        let mut abandoned =
+            ABANDONED_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if abandoned.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *abandoned)
+    };
+    for req_id in stale {
+        pending.remove(&req_id);
+    }
+}
+
+/// Completion state held until an in-flight `Office.OpenAsync` finishes or is cancelled on drop.
+struct PendingOpenCleanup {
+    req_id: u64,
+    vm: u64,
+    waker: Option<rune::Waker>,
+    done: TypedCompleter<spec::OfficeFile>,
+}
+
+/// Records `req_id` in `ABANDONED_OPENS` if a deferred cancellation callback drops unrun (for
+/// example on window close) without retaining `done` or `waker` in the global static mutex.
+struct AbandonedOpenReq(Option<u64>);
+
+impl AbandonedOpenReq {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for AbandonedOpenReq {
+    fn drop(&mut self) {
+        if let Some(req_id) = self.0.take() {
+            ABANDONED_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(req_id);
+        }
+    }
+}
+
+/// Settles a still-live abandoned `Office.OpenAsync` with an explicit unreadable error so callers
+/// never observe `Completer::drop`'s `null` value.
+fn cancel_open(half: &Weak<Half>, cleanup: PendingOpenCleanup) {
+    if owner_token(half, cleanup.vm, true).is_none() {
+        return;
+    }
+    cleanup.done.resolve(answer(
+        0,
+        spec::OfficeSignature::Unreadable,
+        Some("Office open cancelled".into()),
+    ));
+    if let Some(waker) = cleanup.waker {
+        waker();
+    }
+}
+
+/// Removes an in-flight `PENDING_OPENS` entry and settles its `OpenAsync` promise if its `app.job`
+/// closure or `Apply` reply is dropped before running (for example on server removal, `401`
+/// `refit`, or worker unwind).
+struct PendingOpenGuard<F: Fn(crate::jobs::Apply) + Send> {
+    cleanup: Option<PendingOpenCleanup>,
+    ui_thread: ThreadId,
+    deliver: F,
+}
+
+impl<F: Fn(crate::jobs::Apply) + Send> PendingOpenGuard<F> {
+    fn disarm(mut self) -> Option<PendingOpenCleanup> {
+        self.cleanup.take()
+    }
+}
+
+impl<F: Fn(crate::jobs::Apply) + Send> Drop for PendingOpenGuard<F> {
+    fn drop(&mut self) {
+        let Some(cleanup) = self.cleanup.take() else {
+            return;
+        };
+        if std::thread::current().id() == self.ui_thread {
+            match PENDING_OPENS.try_with(|pending| {
+                let Ok(mut pending) = pending.try_borrow_mut() else {
+                    return None;
+                };
+                Some(pending.remove(&cleanup.req_id).map(|(_, _, half)| half))
+            }) {
+                Ok(Some(Some(half))) => {
+                    cancel_open(&half, cleanup);
+                    return;
+                }
+                Ok(Some(None)) | Err(_) => return,
+                Ok(None) => {}
+            }
+        }
+        let fallback = AbandonedOpenReq(Some(cleanup.req_id));
+        (self.deliver)(Box::new(move |_: &mut App, _: &mut rune::Tx| {
+            fallback.disarm();
+            let half = PENDING_OPENS.with_borrow_mut(|pending| {
+                drain_abandoned_opens(pending);
+                pending.remove(&cleanup.req_id).map(|(_, _, half)| half)
+            });
+            if let Some(half) = half {
+                cancel_open(&half, cleanup);
+            }
+        }));
+    }
 }
 
 fn track_doc(token: usize, vm: u64, doc_id: u64) {
@@ -57,6 +167,7 @@ fn untrack_doc(doc_id: u64) {
 pub(crate) fn reap(half: &Half, keep_vm: Option<u64>) {
     let token = Rc::as_ptr(&half.token) as usize;
     PENDING_OPENS.with_borrow_mut(|pending| {
+        drain_abandoned_opens(pending);
         pending.retain(|_, (owner_tok, owner_vm, weak)| {
             weak.strong_count() > 0 && (*owner_tok != token || Some(*owner_vm) == keep_vm)
         });
@@ -231,9 +342,16 @@ fn open(
             )
         };
         let req_id = NEXT_OPEN_REQ.fetch_add(1, Ordering::Relaxed);
+        let deliver = app.deliverer();
         PENDING_OPENS.with_borrow_mut(|pending| {
+            drain_abandoned_opens(pending);
             pending.insert(req_id, (half_token, vm, half));
         });
+        let guard = PendingOpenGuard {
+            cleanup: Some(PendingOpenCleanup { req_id, vm, waker, done }),
+            ui_thread: std::thread::current().id(),
+            deliver,
+        };
         app.job(move |srv| {
             let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).map_err(|e| {
                 let size = match e.kind {
@@ -243,10 +361,15 @@ fn open(
                 (size, e.to_string())
             });
             Box::new(move |_: &mut App, _: &mut rune::Tx| {
-                let Some((_, _, half)) = PENDING_OPENS.with_borrow_mut(|pending| pending.remove(&req_id)) else {
+                let Some(cleanup) = guard.disarm() else {
                     return;
                 };
-                finish_open(&half, vm, false, kind, waker, done, bytes);
+                let Some((_, _, half)) =
+                    PENDING_OPENS.with_borrow_mut(|pending| pending.remove(&cleanup.req_id))
+                else {
+                    return;
+                };
+                finish_open(&half, cleanup.vm, false, kind, cleanup.waker, cleanup.done, bytes);
             }) as crate::jobs::Apply
         });
     })

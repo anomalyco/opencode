@@ -3,8 +3,9 @@
 pub use opencode_feature_files::*;
 
 pub(crate) mod pdf;
-mod pose;
+pub(crate) mod pose;
 pub(crate) mod reply;
+pub(crate) mod split;
 
 pub(crate) use self::pose::{
     code_pose_stamp, html_pose_doc_stamp, narrow_owns_pose, pane_pose_bottom_corners,
@@ -26,9 +27,18 @@ use serde_json::Value;
 use session_view::palette::Pal;
 
 use crate::panels::SessionPane;
-use crate::{App, Source};
+use crate::{App, Route, Source};
 
 pub(crate) static FILES: Slot<FilesPane> = Slot::new();
+
+/// Resolves a session's directory (falling back to `draft_dir`) without coercing `App` to `&dyn FilesHost`.
+pub(crate) fn app_link_directory(app: &App, sid: &str) -> String {
+    app.session_untracked(sid)
+        .map(|s| s.directory.as_str())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| app.draft_dir())
+        .to_owned()
+}
 
 impl FilesHost for App {
     crate::kernel::impl_app_slot_methods!(FILES => get: files, untracked: files_untracked, mut: files_mut, touch: touch_files -> FilesPane);
@@ -61,6 +71,70 @@ impl FilesHost for App {
         fn forget_pdf_session(&mut self, sid: &str) = forget_session;
     );
     crate::kernel::impl_app_spawn_reply_job!(FilesJob, execute_job, apply_reply);
+
+    fn checked_out_active_session_id(&self) -> Option<&str> {
+        match &*self.route {
+            Route::Session { server, id }
+                if !self.live()
+                    || crate::servers::runtime::same_peer_key(
+                        server,
+                        crate::servers::runtime::active(self),
+                    ) =>
+            {
+                Some(id.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn session_live_dir_key(&self, sid: &str) -> Option<(String, String)> {
+        let srv = self.live_server_ref()?;
+        if let Some(info) = self.session_untracked(sid) {
+            return (!info.directory.is_empty())
+                .then(|| (srv.base.clone(), info.directory.as_str().to_owned()));
+        }
+        let active = self.checkout.active_untracked();
+        let mut found: Option<(&opencode_kit::servers::ServerKey, Option<String>)> = None;
+        for key in self.checkout.keys_untracked_ref().skip(1) {
+            if crate::servers::runtime::same_peer_key(key, active) {
+                continue;
+            }
+            let Some(dir) = self
+                .checkout
+                .with_parked_nav(key, |link, _, _, _, _| {
+                    link.with_home_data(|_, sessions, _, _, _| {
+                        sessions.iter().find(|s| s.id == sid).map(|s| s.directory.as_str().to_owned())
+                    })
+                })
+                .flatten()
+                .flatten()
+            else {
+                continue;
+            };
+            if let Some((prev, _)) = &found {
+                if !crate::servers::runtime::same_peer_key(prev, key) {
+                    return None;
+                }
+                continue;
+            }
+            found = Some((key, (!dir.is_empty()).then_some(dir)));
+        }
+        let (key, Some(dir)) = found? else { return None };
+        #[cfg(not(target_arch = "wasm32"))]
+        let base = crate::servers::runtime::live_server_for_key(self, key)?.base;
+        #[cfg(target_arch = "wasm32")]
+        let base = {
+            if crate::servers::runtime::signed_out(key) {
+                return None;
+            }
+            crate::servers::runtime::listed()
+                .into_iter()
+                .find(|l| l.key == *key && !l.signed_out)
+                .map(|l| l.server.base)
+                .or_else(|| key.is_sidecar().then(crate::servers::runtime::own_server).flatten().map(|s| s.base))?
+        };
+        Some((base, dir))
+    }
 
     fn session_physical_directory(&self, sid: &str) -> Option<String> {
         let dir = self.session_directory(sid).filter(|d| !d.is_empty()).unwrap_or_else(|| self.draft_dir());
@@ -132,6 +206,10 @@ impl FilesHost for App {
         session_view::images::viewer::open_markdown_image(self, id, name, directory, src, image, None, tx);
     }
 
+    fn math_client(&self) -> Option<&rune_kit::math::Client> {
+        Some(self.kernel.slots.untracked(&crate::app::MATH))
+    }
+
     fn open_diagram_id(&self) -> Option<u64> {
         self.timeline_fx.diagram.open_file_id()
     }
@@ -150,6 +228,10 @@ impl FilesHost for App {
         matches!(*self.source, Source::Fixture)
             .then_some(&*self.fixture_run.fixture)
             .filter(|v| !v.is_null())
+    }
+
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        reply::web_menu(self, url, crate::surfaces::browser::links::LinkSource::FileViewer, press, tx)
     }
 
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
@@ -476,11 +558,11 @@ impl FilesHost for App {
 
 
     fn review_file_status(&self, sid: &str, path: &str) -> Option<FileStatus> {
+        let live_base = self.live_server_ref().map(|s| s.base.as_str());
         self.kernel
             .slots
             .get(&crate::review::REVIEW)
-            .sessions
-            .get(sid)
+            .session_for(sid, live_base)
             .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
             .map(|m| m.status)
     }
@@ -518,24 +600,37 @@ impl Feature<App> for FilesFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&split::WORKSPACE_CODE_SPLIT);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&FILES);
         builder.register_slot(&pdf::PDF_PREVIEWS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.files.video")
                 .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
-                    video::fullscreen_overlay(s, &p, cx)
+                    split::ready_module(s).map_or_else(Vec::new, |m| {
+                        (m.render_video_overlay)(s, &crate::palette::pal(s.dark(cx)), cx)
+                    })
                 })
                 .above("overlay.tool_details")
-                .with_key(|s, ev, tx| video::fullscreen_key(s, ev, tx)),
+                .with_key(|s, ev, tx| split::ready_module(s).is_some_and(|m| (m.key_video_overlay)(s, ev, tx))),
         );
-        builder.add_setup("files.waker", |s, w| s.kernel.slots.get_mut(&FILES).set_waker(w));
+        builder.add_setup("files.split_waker", |s, w| {
+            rune::split::set_stale_build_waker(w.clone());
+            s.kernel.slots.get_or_default_mut_untracked(&split::WORKSPACE_CODE_SPLIT).set_waker(w.clone());
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            split::init_eager(s, w);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let _ = w;
+        });
         // Precaution: reads `active_session_id()`, which `jobs.poll` closures may mutate.
         builder
             .schedule(crate::tick::stage::INGEST_PAGES, "files.reply_links", |s, _, tx| {
-                poll_reply_links(s, tx)
+                split::ready_module(s).is_some_and(|m| (m.poll_reply_links)(s, tx))
             })
             .after("jobs.poll");
+        builder
+            .schedule(crate::tick::stage::REACT_PANELS, "files.split", |s, _, tx| split::poll(s, tx))
+            .after("panels.poll");
         // Known/precaution: `files.poll` (`finish_file_link`) can open a side tab mutating
         // `panels::SIDE`, while `review.poll` reads `side_open()` (`should_refresh_on_poll`).
         builder

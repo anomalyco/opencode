@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use wasm_bindgen::JsValue;
 use web_sys::{IdbRequest, IdbTransaction, IdbTransactionMode};
 
@@ -111,7 +112,7 @@ fn outbox_from(text: &str) -> Option<OutboxRow> {
         operation_json: s("operation_json"),
         draft_json: s("draft_json"),
         prompt_json: opt("prompt_json"),
-        attachments: serde_json::from_value(v["attachments"].clone()).unwrap_or_default(),
+        attachments: Deserialize::deserialize(&v["attachments"]).unwrap_or_default(),
         paths_json: s("paths_json"),
         inbox: flag("inbox", false),
         why: s("why"),

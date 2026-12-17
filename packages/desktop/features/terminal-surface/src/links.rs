@@ -558,14 +558,14 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
         let is_file = url.trim().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
         if is_file {
             if browser_policy::osc8_needs_confirm(&visible, &url) {
-                crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+                crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             } else {
                 host.open_link(&sid, &url, tx);
             }
             return;
         }
         if browser_policy::osc8_needs_confirm(&visible, &url) {
-            crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+            crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             return;
         }
         host.open_web_link(&sid, &url, shift, tx);

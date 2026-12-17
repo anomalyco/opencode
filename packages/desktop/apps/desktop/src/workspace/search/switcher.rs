@@ -487,7 +487,7 @@ impl SwitcherHost for App {
 
     fn reveal_setting(&mut self, id: &str, tx: &mut Tx) {
         if let Some(e) = crate::settings::search::find_by_id(self, id) {
-            crate::settings::search::reveal(self, &e, tx);
+            crate::settings::reveal_setting(self, e, tx);
         }
     }
 
@@ -497,7 +497,7 @@ impl SwitcherHost for App {
     }
 
     fn local_workspace_files(&self, session_id: &str, query: &str, limit: usize) -> Vec<String> {
-        self.kernel.slots.get(&crate::files::FILES).sessions.get(session_id).map(|w| w.local_files(query, limit)).unwrap_or_default()
+        crate::files::split::ready_module(self).map_or_else(Vec::new, |m| (m.local_workspace_files)(self, session_id, query, limit))
     }
 
     fn fixture_find(&self) -> Option<(Vec<String>, Option<f64>)> {
@@ -603,7 +603,13 @@ impl SwitcherHost for App {
     }
 
     fn remote_session_marks(&self, server: &ServerKey, id: &str, remote: Option<&SessionInfo>) -> SessionMarks {
-        SessionMarks { attention: false, busy: self.checkout.snap_busy(server, id), unread: remote.is_some_and(SessionInfo::unread) }
+        let _ = self.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+        let busy = self.checkout.snap_busy(server, id)
+            || self.checkout.snap(server, id) == Some(crate::TabStatus::Busy)
+            || self.working_jobs_on(server).any(|job| {
+                job.session_id == id || crate::session_state::tab_root_of(self, server, &job.session_id) == id
+            });
+        SessionMarks { attention: false, busy, unread: remote.is_some_and(SessionInfo::unread) }
     }
 
     fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {

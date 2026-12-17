@@ -38,7 +38,7 @@ use tungstenite::WebSocket;
 use tungstenite::stream::MaybeTlsStream;
 
 use crate::connection::{Connection, Effect, Event, Failure, Size, Sizing};
-use crate::core::VtCore;
+use crate::VtCore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::inbox::{SocketWait, WatchedSocket};
 use crate::pty::{
@@ -391,6 +391,8 @@ impl<'a> Worker<'a> {
         }
         let _ = screen.core.take_pty_writes();
         screen.changed(shared, waker);
+        #[cfg(target_arch = "wasm32")]
+        if screen.core.failed_error().is_some() { return None; }
         Some(Self {
             conn: Connection::new(),
             sizing: Sizing::Unmeasured,
@@ -409,6 +411,7 @@ impl<'a> Worker<'a> {
     }
 
     /// The socket couldn't be set up (`socket.errored`): the connection says how that ends.
+    #[cfg(not(target_arch = "wasm32"))]
     fn errored(&mut self) {
         self.deferred = None;
         for effect in self.conn.step(Event::SocketErrored) {
@@ -637,6 +640,8 @@ impl<'a> Worker<'a> {
                 self.deferred = None;
                 let code = *code;
                 self.screen.last(self.shared, self.waker);
+                #[cfg(target_arch = "wasm32")]
+                if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
                 return Flow::End(Some(SessionStatus::Exited { code }));
             }
         }
@@ -674,6 +679,8 @@ impl<'a> Worker<'a> {
             .min()
             .map(|at| at.saturating_duration_since(Instant::now()))
         };
+        #[cfg(target_arch = "wasm32")]
+        if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
         Flow::Wait(timeout)
     }
 
@@ -687,7 +694,7 @@ impl<'a> Worker<'a> {
                     if reset {
                         core.feed(b"\x1bc");
                         core.feed(DEFAULT_CURSOR);
-                        core.mouse.reset();
+                        core.reset_mouse();
                     }
                     if let Some(checkpoint) = checkpoint {
                         core.feed(&checkpoint);

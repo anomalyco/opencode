@@ -428,16 +428,6 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
     }
 }
 
-/// Returns the non-empty directory of the exact `(server, id)` non-draft session tab, without
-/// `App::tab`'s bare-ID cross-server fallback (sidecar `session_uid` returns the bare `id`).
-fn session_tab_dir<'a>(s: &'a App, server: &ServerKey, id: &str) -> Option<&'a str> {
-    s.tabs
-        .iter()
-        .find(|t| !t.is_draft() && t.server == *server && t.id.as_str() == id)
-        .map(|t| t.directory.as_str())
-        .filter(|d| !d.is_empty())
-}
-
 /// Polls flag loading (and backoff retries) for the routed location on the active live server.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     if !matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }) {
@@ -490,21 +480,24 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     }
     let raw_dir = match &*s.route {
         Route::Session { id, server: routed } => {
-            if *routed != server {
+            if !crate::servers::runtime::same_peer_key(routed, &server) {
                 finish(s, stamp, false);
                 return false;
             }
             match s.session_untracked(id) {
                 Some(info) => Some((!info.directory.is_empty()).then(|| info.directory.clone())),
-                None => session_tab_dir(s, &server, id).map(|d| Some(d.to_owned())),
+                None => s.route_session_dir(&server, id).map(|d| Some(d.to_owned())),
             }
         }
         Route::Draft(id) => {
-            if s.tab(id).is_some_and(|t| t.server != server) {
-                finish(s, stamp, false);
-                return false;
-            }
-            let d = s.draft_dir();
+            let d = match s.tabs.iter().find(|t| t.is_draft() && t.id == *id) {
+                Some(t) if !crate::servers::runtime::same_peer_key(&t.server, &server) => {
+                    finish(s, stamp, false);
+                    return false;
+                }
+                Some(t) => t.directory.as_str(),
+                None => s.draft_dir(),
+            };
             (!d.is_empty()).then(|| Some(d.to_owned()))
         }
         Route::Home | Route::Automations => None,
@@ -572,18 +565,34 @@ pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, en
 /// Reads boolean flag `name` for `session`'s directory on the active server (`false` if unset).
 /// Before the session loads its tab's directory stands in; with neither known it reads `false`
 /// rather than the default location's flags.
-pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
+fn session_flag_map<'a>(s: &'a App, session: &str, tracked: bool) -> Option<&'a BTreeMap<String, bool>> {
     let server = crate::servers::runtime::active(s);
     let directory = match s.session_untracked(session) {
         Some(info) => (!info.directory.is_empty()).then_some(info.directory.as_str()),
-        None => match session_tab_dir(s, server, session) {
-            Some(dir) => Some(dir),
-            None => return false,
-        },
+        None => Some(s.route_session_dir(server, session)?),
     };
-    let store = s.kernel.slots.get(&FLAGS);
+    let store = if tracked { s.kernel.slots.get(&FLAGS) } else { s.kernel.slots.untracked(&FLAGS) };
     let key = store.resolve_key(server, directory);
-    store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false)
+    store.entries.get(&key).and_then(FlagEntry::map)
+}
+
+pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
+    session_flag_map(s, session, true).and_then(|m| m.get(name).copied()).unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mcp_apps(s: &App, session: &str) -> bool { flag(s, session, "mcp_apps") }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mcp_apps_disabled(s: &App, session: &str) -> bool {
+    session_flag_map(s, session, false).is_some_and(|m| m.get("mcp_apps").copied() != Some(true))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_cached_server_flag(s: &mut App, server: &ServerKey, name: &str, enabled: bool) {
+    let store = s.kernel.slots.get_mut(&FLAGS);
+    let key = store.resolve_key(server, None);
+    if let Some(FlagEntry::Loaded(map)) = store.entries.get_mut(&key) { map.insert(name.to_owned(), enabled); }
 }
 
 /// The server's `full_codemode` flag (`packages/app/src/session/timeline/message-timeline.tsx:126`).

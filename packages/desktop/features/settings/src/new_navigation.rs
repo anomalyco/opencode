@@ -1,24 +1,32 @@
-//! New navigation experiment contract, persisted settings, and first-enable seeding
+//! Navigation settings and effective contracts shared by Settings and the shell
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
 use opencode_i18n::t;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::prefs::{Navigation, Organize, TabGrouping, named_enum};
+use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
-use crate::types::TabLayout;
 
-/// Whether this build offers the New navigation experiment (local, dev, and PR verification builds,
-/// matching `question_composer_available` in `prefs.rs` and `newNavigationAvailable` in `settings/model.tsx`).
-pub fn available() -> bool {
+/// Whether this build shows the sidebar's options menu while New navigation is off (local, dev
+/// and PR builds). Elsewhere the off sidebar stays its plain list: pinned sessions, then the rest.
+pub fn options_available() -> bool {
     let channel = crate::build_channel();
     matches!(channel, "local" | "dev") || channel.starts_with("pr-")
+}
+
+/// Explicit opt-in key inside the navigation object; distinct from the legacy `enabled` key.
+/// Absent means follow the channel default: on for local/dev, off for PR/stable/other.
+pub const EXPERIMENTAL_ENABLED_KEY: &str = "experimentalEnabled";
+
+/// Channel default when `experimentalEnabled` is absent: local/dev only.
+fn default_enabled() -> bool {
+    matches!(crate::build_channel(), "local" | "dev")
 }
 
 named_enum! {
     NavMode {
         Tabs => "tabs", "navigation.setting.mode.tabs",
-        Sessions => "sessions", "navigation.setting.mode.sessions",
+        Sessions => "sessions", "rune.navigation.mode.sidebar",
     } default Tabs
 }
 
@@ -26,7 +34,7 @@ named_enum! {
     TabPosition {
         Top => "top", "navigation.setting.tabPosition.top",
         Side => "side", "navigation.setting.tabPosition.side",
-    } default Side
+    } default Top
 }
 
 named_enum! {
@@ -46,8 +54,7 @@ impl GroupBy {
         if servers > 1 { Self::ALL.to_vec() } else { vec![Self::None, Self::Status, Self::Project, Self::Date] }
     }
 
-    /// Grouping the list uses: Server with one server reads as None, while the saved choice returns
-    /// once a second server appears (`effectiveGroupBy`, `opencode#69103`).
+    /// Server with one server reads as None, while the saved choice returns with a second server.
     pub fn effective(self, servers: usize) -> Self {
         if self == Self::Server && servers < 2 { Self::None } else { self }
     }
@@ -92,12 +99,23 @@ named_enum! {
 }
 
 impl ShowWindow {
-    /// Label shown in the List options menu: names Custom as `Last N days` (`view-menu.tsx`).
+    /// Names Custom as `Last N days` in the List options menu.
     pub fn menu_label(self, show_days: u16) -> String {
         if self == Self::Custom {
             t!("navigation.setting.show.days", count = show_days)
         } else {
             self.label().to_owned()
+        }
+    }
+
+    /// Look-back in days when enabled; `None` for All.
+    pub fn days(self, show_days: u16) -> Option<i64> {
+        match self {
+            Self::Day => Some(1),
+            Self::Week => Some(7),
+            Self::Month => Some(30),
+            Self::Custom => Some(i64::from(clamp_show_days(i64::from(show_days)))),
+            Self::All => None,
         }
     }
 }
@@ -111,20 +129,33 @@ named_enum! {
     } optional
 }
 
-/// Normalizes row actions to canonical `ROW_ACTIONS` order, deduplicated (`settings/model.tsx:420`).
-pub fn normalize_row_actions(actions: &[RowAction]) -> Vec<RowAction> {
-    RowAction::ALL.into_iter().filter(|a| actions.contains(a)).collect()
+impl RowAction {
+    /// Enabled canonical order: Mark read, Hide until reply, Pin, Archive.
+    pub const CANONICAL: [Self; 4] = [Self::MarkRead, Self::HideUntilReply, Self::Pin, Self::Archive];
+
+    /// Canonical order while enabled; existing production order while off.
+    pub fn display_order(enabled: bool) -> &'static [Self] {
+        if enabled { &Self::CANONICAL } else { &Self::ALL }
+    }
 }
 
-/// Toggles `action` in `list`, preserving canonical `ROW_ACTIONS` order (`row-actions.tsx:8-14`).
-pub fn toggle_row_action(list: &[RowAction], action: RowAction, on: bool) -> Vec<RowAction> {
+/// Normalizes row actions to canonical enabled order, deduplicated (`settings/model.tsx:420`).
+pub fn normalize_row_actions(actions: &[RowAction]) -> Vec<RowAction> {
+    RowAction::CANONICAL.into_iter().filter(|a| actions.contains(a)).collect()
+}
+
+/// Toggles `action` in `list`, preserving the display order for `enabled`
+/// (`row-actions.tsx:8-14`). Off keeps the existing production order.
+pub fn toggle_row_action_for(list: &[RowAction], action: RowAction, on: bool, enabled: bool) -> Vec<RowAction> {
     if list.contains(&action) == on {
         return list.to_vec();
     }
-    if !on {
-        return list.iter().copied().filter(|&a| a != action).collect();
-    }
-    RowAction::ALL.into_iter().filter(|&a| a == action || list.contains(&a)).collect()
+    let next: Vec<RowAction> = if on {
+        list.iter().copied().chain(std::iter::once(action)).collect()
+    } else {
+        list.iter().copied().filter(|&a| a != action).collect()
+    };
+    RowAction::display_order(enabled).iter().copied().filter(|a| next.contains(a)).collect()
 }
 
 named_enum! {
@@ -135,11 +166,24 @@ named_enum! {
     } default Never
 }
 
-/// Persisted under `settings.v3` -> `navigation` (`NavigationSettings`, `model.ts:81-109`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Persisted under `settings.v3` -> `navigation`.
+///
+/// Active fields always hold the behavior in force. Legacy-object `dormant` preferences stay parked
+/// while off or channel-default on; explicit toggling swaps active and dormant choices.
+#[derive(Clone, Debug, PartialEq)]
 pub struct NavigationSettings {
+    /// Effective opt-in: stored `experimentalEnabled` when explicit, else the channel default.
     pub enabled: bool,
+    /// Whether `experimentalEnabled` is explicit and must be persisted; implied channel defaults
+    /// are omitted from serialization.
+    enabled_explicit: bool,
+    /// Preserved profile seed marker; an existing saved object without it reads as seeded.
     pub seeded: bool,
+    /// Legacy experiment `enabled` value, preserved but never treated as the new opt-in.
+    pub legacy_enabled: Option<bool>,
+    /// Parked inactive legacy preferences while a legacy-off profile is off, or production choices
+    /// while it is on.
+    pub dormant: Option<Box<Value>>,
     pub mode: NavMode,
     pub tab_position: TabPosition,
     pub group_by: GroupBy,
@@ -147,6 +191,8 @@ pub struct NavigationSettings {
     pub row_layout: Option<RowLayout>,
     pub show: ShowWindow,
     pub show_days: u16,
+    pub show_project: bool,
+    pub show_server: bool,
     pub row_actions: Vec<RowAction>,
     pub subagents: bool,
     pub archived: bool,
@@ -154,22 +200,25 @@ pub struct NavigationSettings {
     pub auto_archive: AutoArchive,
 }
 
-/// Rune departs from official's defaults (`model.ts` Tabs, `show: "week"`, Archive) on purpose:
-/// New navigation starts as the mobile apps' drawer (`opencode-mobile/ios/README.md` Sessions),
-/// one list of every session newest first under the sessions you pinned, so pins and their order
-/// read the same on desktop and phone.
+/// Existing production layout defaults: Top tabs, compact rows, no grouping, All sessions, Pin on
+/// hover. The experiment opt-in follows the channel default.
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: default_enabled(),
+            enabled_explicit: false,
             seeded: false,
-            mode: NavMode::Sessions,
-            tab_position: TabPosition::Side,
+            legacy_enabled: None,
+            dormant: None,
+            mode: NavMode::Tabs,
+            tab_position: TabPosition::Top,
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
             row_layout: None,
             show: ShowWindow::All,
             show_days: SHOW_DAYS_DEFAULT,
+            show_project: false,
+            show_server: false,
             row_actions: vec![RowAction::Pin],
             subagents: false,
             archived: false,
@@ -179,15 +228,123 @@ impl Default for NavigationSettings {
     }
 }
 
-impl NavigationSettings {
-    /// The mobile drawer's list (see `Default`), keeping the row layout someone already edited.
-    fn mobile(&self) -> Self {
-        Self { enabled: self.enabled, seeded: self.seeded, row_layout: self.row_layout.clone(), ..Self::default() }
+fn put(obj: &mut Map<String, Value>, key: &'static str, value: Option<Value>) {
+    if let Some(value) = value {
+        obj.insert(key.to_owned(), value);
+    } else {
+        obj.remove(key);
     }
 }
 
 impl NavigationSettings {
+    fn write_preferences(&self, obj: &mut Map<String, Value>) {
+        let actions: Vec<&str> = self.row_actions.iter().map(|a| a.name()).collect();
+        put(obj, "mode", Some(json!(self.mode.name())));
+        put(obj, "tabPosition", Some(json!(self.tab_position.name())));
+        put(obj, "groupBy", Some(json!(self.group_by.name())));
+        put(obj, "rowDetails", Some(json!(self.row_details.name())));
+        put(obj, "show", Some(json!(self.show.name())));
+        put(obj, "showDays", Some(json!(self.show_days)));
+        put(obj, "showProject", Some(json!(self.show_project)));
+        put(obj, "showServer", Some(json!(self.show_server)));
+        put(obj, "rowActions", Some(json!(actions)));
+        put(obj, "subagents", Some(json!(self.subagents)));
+        put(obj, "archived", Some(json!(self.archived)));
+        put(obj, "runningAtBottom", Some(json!(self.running_at_bottom)));
+        put(obj, "autoArchive", Some(json!(self.auto_archive.name())));
+        put(obj, "rowLayout", self.row_layout.as_ref().map(RowLayout::to_json));
+    }
+
+    fn write_json(&self, obj: &mut Map<String, Value>) {
+        self.write_preferences(obj);
+        put(obj, EXPERIMENTAL_ENABLED_KEY, self.enabled_explicit.then(|| json!(self.enabled)));
+        put(obj, "seeded", Some(json!(self.seeded)));
+        put(obj, "enabled", self.legacy_enabled.map(|enabled| json!(enabled)));
+        put(obj, "dormant", self.dormant.as_ref().map(|dormant| (**dormant).clone()));
+    }
+
+    fn preferences_json(&self) -> Value {
+        let mut obj = Map::new();
+        self.write_preferences(&mut obj);
+        Value::Object(obj)
+    }
+
+    /// Applies the typed fields to an existing raw object, preserving unknown keys and explicitly
+    /// removing owned optional keys that are absent (cleared `rowLayout`, implied opt-in, etc.).
+    pub(crate) fn merge_json(&self, existing: Option<&Map<String, Value>>) -> Value {
+        let mut obj = existing.cloned().unwrap_or_default();
+        self.write_json(&mut obj);
+        Value::Object(obj)
+    }
+
+    fn load_preferences(&mut self, v: &Value) {
+        let d = Self::default();
+        self.mode = NavMode::parse(v["mode"].as_str());
+        self.tab_position = TabPosition::parse(v["tabPosition"].as_str());
+        self.group_by = GroupBy::parse(v["groupBy"].as_str());
+        self.row_details = RowDetails::parse(v["rowDetails"].as_str());
+        self.row_layout = RowLayout::from_json(&v["rowLayout"]);
+        self.show = match v.get("show").and_then(Value::as_str) {
+            Some(name) => ShowWindow::parse(Some(name)),
+            None => d.show,
+        };
+        self.show_days = parse_show_days(&v["showDays"]);
+        self.show_project = v["showProject"].as_bool().unwrap_or(d.show_project);
+        self.show_server = v["showServer"].as_bool().unwrap_or(d.show_server);
+        self.row_actions = match v.get("rowActions").and_then(Value::as_array) {
+            Some(arr) => arr.iter().filter_map(|x| RowAction::parse(x.as_str()?)).collect::<Vec<_>>(),
+            None => d.row_actions,
+        };
+        self.subagents = v["subagents"].as_bool().unwrap_or(d.subagents);
+        self.archived = v["archived"].as_bool().unwrap_or(d.archived);
+        self.running_at_bottom = v["runningAtBottom"].as_bool().unwrap_or(d.running_at_bottom);
+        self.auto_archive = AutoArchive::parse(v["autoArchive"].as_str());
+    }
+
+    /// Stores an explicit opt-in/out. Legacy experiment-off profiles swap active production and
+    /// dormant experimental choices only when moving between production and explicit-experimental
+    /// state; leaving an implied channel-default on keeps production choices active.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        let active_is_experimental = self.enabled_explicit && self.enabled;
+        if self.legacy_enabled == Some(false)
+            && active_is_experimental != enabled
+            && let Some(dormant) = self.dormant.take()
+        {
+            let active = self.preferences_json();
+            self.load_preferences(&dormant);
+            self.dormant = Some(Box::new(active));
+        }
+        self.enabled = enabled;
+        self.enabled_explicit = true;
+        if enabled {
+            self.seeded = true;
+        }
+    }
+
+    /// Full grouping while enabled; while off preserves the existing channel-gated behavior.
+    pub fn effective_group_by(&self, servers: usize) -> GroupBy {
+        if self.enabled {
+            return self.group_by.effective(servers);
+        }
+        if options_available() && self.group_by == GroupBy::Status { GroupBy::Status } else { GroupBy::None }
+    }
+
+    pub fn effective_show(&self) -> ShowWindow {
+        if self.enabled { self.show } else { ShowWindow::All }
+    }
+
+    pub fn effective_show_days(&self) -> u16 {
+        clamp_show_days(i64::from(self.show_days))
+    }
+
+    pub fn show_window_days(&self) -> Option<i64> {
+        self.effective_show().days(self.effective_show_days())
+    }
+
     pub fn shown_layout(&self) -> Option<RowLayout> {
+        if !self.enabled {
+            return None;
+        }
         match self.row_details {
             RowDetails::Compact => None,
             RowDetails::Detailed => Some(RowLayout::default()),
@@ -195,77 +352,67 @@ impl NavigationSettings {
         }
     }
 
+    pub fn effective_row_actions(&self) -> Vec<RowAction> {
+        if self.enabled { normalize_row_actions(&self.row_actions) } else { self.row_actions.clone() }
+    }
+
+    pub fn effective_subagents(&self) -> bool {
+        self.enabled && self.subagents
+    }
+
+    pub fn effective_archived(&self) -> bool {
+        self.enabled && self.archived
+    }
+
+    pub fn effective_running_at_bottom(&self) -> bool {
+        self.enabled && self.running_at_bottom
+    }
+
+    pub fn effective_show_project(&self) -> bool {
+        (self.enabled || options_available()) && self.show_project
+    }
+
+    pub fn effective_show_server(&self) -> bool {
+        (self.enabled || options_available()) && self.show_server
+    }
+
     pub fn to_json(&self) -> Value {
-        let actions: Vec<&str> = normalize_row_actions(&self.row_actions).into_iter().map(RowAction::name).collect();
-        let mut obj = json!({
-            "enabled": self.enabled,
-            "seeded": self.seeded,
-            "mode": self.mode.name(),
-            "tabPosition": self.tab_position.name(),
-            "groupBy": self.group_by.name(),
-            "rowDetails": self.row_details.name(),
-            "show": self.show.name(),
-            "showDays": self.show_days,
-            "rowActions": actions,
-            "subagents": self.subagents,
-            "archived": self.archived,
-            "runningAtBottom": self.running_at_bottom,
-            "autoArchive": self.auto_archive.name(),
-        });
-        if let Some(layout) = &self.row_layout {
-            obj["rowLayout"] = layout.to_json();
-        }
-        obj
+        let mut obj = Map::new();
+        self.write_json(&mut obj);
+        Value::Object(obj)
     }
 
     pub fn from_json(v: &Value) -> Self {
-        let d = Self::default();
         if !v.is_object() {
-            return d;
+            return Self::default();
         }
-        let actions = v["rowActions"]
-            .as_array()
-            .map(|a| normalize_row_actions(&a.iter().filter_map(|x| RowAction::parse(x.as_str()?)).collect::<Vec<_>>()))
-            .unwrap_or(d.row_actions);
-        Self {
-            enabled: v["enabled"].as_bool().unwrap_or(d.enabled),
-            seeded: v["seeded"].as_bool().unwrap_or(d.seeded),
-            mode: NavMode::parse(v["mode"].as_str()),
-            tab_position: TabPosition::parse(v["tabPosition"].as_str()),
-            group_by: GroupBy::parse(v["groupBy"].as_str()),
-            row_details: RowDetails::parse(v["rowDetails"].as_str()),
-            row_layout: RowLayout::from_json(&v["rowLayout"]),
-            show: ShowWindow::parse(v["show"].as_str()),
-            show_days: parse_show_days(&v["showDays"]),
-            row_actions: actions,
-            subagents: v["subagents"].as_bool().unwrap_or(d.subagents),
-            archived: v["archived"].as_bool().unwrap_or(d.archived),
-            running_at_bottom: v["runningAtBottom"].as_bool().unwrap_or(d.running_at_bottom),
-            auto_archive: AutoArchive::parse(v["autoArchive"].as_str()),
+        let explicit = v.get(EXPERIMENTAL_ENABLED_KEY).and_then(Value::as_bool);
+        let mut settings = Self {
+            enabled: explicit.unwrap_or_else(default_enabled),
+            enabled_explicit: explicit.is_some(),
+            seeded: v.get("seeded").and_then(Value::as_bool).unwrap_or(true),
+            legacy_enabled: v.get("enabled").and_then(Value::as_bool),
+            dormant: v.get("dormant").filter(|d| d.is_object()).cloned().map(Box::new),
+            ..Self::default()
+        };
+        settings.load_preferences(v);
+        // First upgrade of a legacy experiment-off object: park its stored choices under `dormant`
+        // and keep active raw fields at production defaults unless explicitly opted in.
+        if settings.legacy_enabled == Some(false) && settings.dormant.is_none() {
+            if settings.enabled_explicit && settings.enabled {
+                settings.dormant = Some(Box::new(Self::default().preferences_json()));
+            } else {
+                let dormant = settings.preferences_json();
+                settings = Self {
+                    enabled: settings.enabled,
+                    enabled_explicit: settings.enabled_explicit,
+                    seeded: settings.seeded,
+                    legacy_enabled: settings.legacy_enabled,
+                    dormant: Some(Box::new(dormant)),
+                    ..Self::default()
+                };
+            }
         }
+        settings
     }
-}
-
-/// First-enable seeding from legacy sidebar settings (`seedNavigation`, `seed.ts:1-42`).
-///
-/// Differs from official on purpose: everyone starts on the mobile drawer's list
-/// (`NavigationSettings::mobile`), Desktop's default top tabs included, instead of official's
-/// per-sidebar mix. Only someone who picked Consolidated's tabs, an experiment of its own, keeps
-/// them; Settings › Layout › Tabs brings tabs back in one click.
-pub fn seed(
-    tab_layout: TabLayout,
-    sidebar_organize: Organize,
-    prototype_navigation: Navigation,
-    _prototype_grouping: TabGrouping,
-    current: &NavigationSettings,
-) -> NavigationSettings {
-    let mut next = current.clone();
-    next.enabled = true;
-    next.seeded = true;
-    if sidebar_organize.effective() == Organize::Consolidated && prototype_navigation == Navigation::Tabs {
-        next.mode = NavMode::Tabs;
-        next.tab_position = if tab_layout == TabLayout::Horizontal { TabPosition::Top } else { TabPosition::Side };
-        return next;
-    }
-    next.mobile()
 }
