@@ -272,15 +272,16 @@ pub fn move_for(ev: &KeyEvent, tx: &Tx) -> Option<Move> {
     if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
         return Some(if step > 0 { Move::Next } else { Move::Previous });
     }
-    if ev.mods.shift || ev.mods.ctrl {
+    let mac = tx.key_platform() == rune::KeyPlatform::Mac;
+    if ev.mods.shift || ev.mods.ctrl || (ev.mods.logo && !(mac && ev.mods.cmd)) {
         return None;
     }
-    let section = ev.mods.cmd || ev.mods.alt;
+    let section = ev.mods.alt || (mac && ev.mods.cmd);
     match ev.key {
-        Key::Down => Some(if section { Move::NextSection } else { Move::Next }),
-        Key::Up => Some(if section { Move::PreviousSection } else { Move::Previous }),
-        Key::Home if !section => Some(Move::First),
-        Key::End if !section => Some(Move::Last),
+        Key::Down if section => Some(Move::NextSection),
+        Key::Up if section => Some(Move::PreviousSection),
+        Key::Home if ev.mods == Default::default() => Some(Move::First),
+        Key::End if ev.mods == Default::default() => Some(Move::Last),
         _ => None,
     }
 }

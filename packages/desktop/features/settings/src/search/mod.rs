@@ -644,7 +644,7 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         None
     } else if let Some(step) = step {
         Some(opencode_ui::popover::cycle(list.len(), Some(at), step))
-    } else if ev.mods.shift || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
+    } else if ev.mods != Default::default() {
         None
     } else {
         match ev.key {
