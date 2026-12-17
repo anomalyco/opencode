@@ -125,18 +125,19 @@ export const layer = Layer.effect(
       return yield* new ModelNotSelectedError({ sessionID: session.id })
     })
 
-    const waitForCatalogUpdate = Effect.scoped(
-      Effect.gen(function* () {
-        const ready = yield* Deferred.make<void>()
-        const unsubscribe = yield* bus.listen((event) =>
-          event.type === "model.updated" || event.type === "provider.updated"
-            ? Deferred.succeed(ready, undefined).pipe(Effect.asVoid)
-            : Effect.void,
-        )
-        yield* Effect.addFinalizer(() => unsubscribe)
-        return yield* Deferred.await(ready).pipe(Effect.timeoutOption("15 seconds"))
-      }),
-    )
+    const waitForCatalogUpdate = (timeoutMs: number) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const ready = yield* Deferred.make<void>()
+          const unsubscribe = yield* bus.listen((event) =>
+            event.type === "model.updated" || event.type === "provider.updated"
+              ? Deferred.succeed(ready, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          )
+          yield* Effect.addFinalizer(() => unsubscribe)
+          return yield* Deferred.await(ready).pipe(Effect.timeoutOption(`${timeoutMs} millis`))
+        }),
+      )
 
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
@@ -146,12 +147,17 @@ export const layer = Layer.effect(
         Effect.catchTag("SessionRunnerModel.ModelNotSelectedError", () => Effect.succeed(undefined)),
       )
       if (first) return first
-      // Wait for async catalog/provider discovery (e.g. Ollama) if no models are available yet.
-      if ((yield* available()).length === 0) {
-        const updated = yield* waitForCatalogUpdate
-        if (updated._tag === "Some") {
-          return yield* trySelect(session, available)
-        }
+      // Wait for async catalog/provider discovery (e.g. Ollama) whenever no selectable model is available yet.
+      const deadline = Date.now() + 15_000
+      while (Date.now() < deadline) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        const updated = yield* waitForCatalogUpdate(remaining)
+        if (updated._tag === "None") break
+        const next = yield* trySelect(session, available).pipe(
+          Effect.catchTag("SessionRunnerModel.ModelNotSelectedError", () => Effect.succeed(undefined)),
+        )
+        if (next) return next
       }
       return yield* new ModelNotSelectedError({ sessionID: session.id })
     })

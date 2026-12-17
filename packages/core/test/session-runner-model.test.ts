@@ -149,5 +149,5 @@ describe("SessionRunnerModel.select", () => {
     )
 
     expect(exit._tag).toBe("Failure")
-  })
+  }, { timeout: 20_000 })
 })
