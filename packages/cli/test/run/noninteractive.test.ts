@@ -922,10 +922,29 @@ describe("runNonInteractivePrompt", () => {
       turn: (id) => [prompted(id), settled()],
       jobs: () => [old, persistent, childPersistent],
     })
-    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
-    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve" })
-    expect(output.sdk.experimental.job.cancel).not.toHaveBeenCalledWith({ id: "sh_old" })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(2)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve", quiet: true })
+    expect(output.sdk.session.prompt).toHaveBeenCalledTimes(1)
     expect(output.sdk.shell.remove).not.toHaveBeenCalled()
+  })
+
+  test("exit cleanup cancels persistent shells quietly so no cancelled notice starts another turn", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    let turns = 0
+    const output = await capture({
+      format: "json",
+      turn: (id) => {
+        turns += 1
+        return [prompted(id), settled()]
+      },
+      jobs: () => [persistent],
+    })
+    expect(turns).toBe(1)
+    expect(output.exitCode ?? 0).toBe(0)
+    expect(output.sdk.session.prompt).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
   })
 
   test("cancels this prompt's persistent shells when the run ends in error", async () => {
@@ -935,7 +954,8 @@ describe("runNonInteractivePrompt", () => {
       jobs: () => [{ ...shellJob("sh_serve", "bun dev"), persistent: true }],
     })
     expect(output.exitCode).toBe(1)
-    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
   })
 
   test("cancelling while waiting cancels this prompt's persistent shells through their jobs", async () => {
@@ -959,8 +979,9 @@ describe("runNonInteractivePrompt", () => {
     expect(sdk.shell.remove).toHaveBeenCalledWith({ id: "sh_train", location: { directory: "/work tree" } })
     expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_serve" }))
     expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_child_serve" }))
-    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
-    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve" })
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledTimes(2)
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve", quiet: true })
   })
 
   test("cancelling while waiting on background work stops the Session and this prompt's jobs", async () => {
