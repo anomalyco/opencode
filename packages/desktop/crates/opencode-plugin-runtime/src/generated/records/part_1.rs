@@ -4,14 +4,11 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code, unused_imports)]
 
-use std::collections::BTreeMap;
-
 use opencode_plugin_spec as spec;
 use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsError, JsResult};
 
-use crate::bindings::{EncodeData, EncodeVal};
-use crate::js::record;
+use crate::bindings::{EncodeData, EncodeVal, data_from_pairs, val_from_pairs};
 
 /// Static property keys for `AudioInputDevice` (zero dynamic key interning).
 pub mod audio_input_device {
@@ -23,11 +20,11 @@ pub mod audio_input_device {
 
 impl EncodeData for spec::AudioInputDevice {
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(audio_input_device::KEY_ID.as_str().to_owned(), self.id.encode_data());
-        out.insert(audio_input_device::KEY_NAME.as_str().to_owned(), self.name.encode_data());
-        out.insert(audio_input_device::KEY_IS_DEFAULT.as_str().to_owned(), self.is_default.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (audio_input_device::KEY_ID.as_str(), Some(self.id.encode_data())),
+            (audio_input_device::KEY_NAME.as_str(), Some(self.name.encode_data())),
+            (audio_input_device::KEY_IS_DEFAULT.as_str(), Some(self.is_default.encode_data())),
+        ])
     }
 }
 
@@ -81,11 +78,11 @@ pub mod audio_voice {
 
 impl EncodeData for spec::AudioVoice {
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(audio_voice::KEY_ID.as_str().to_owned(), self.id.encode_data());
-        out.insert(audio_voice::KEY_NAME.as_str().to_owned(), self.name.encode_data());
-        out.insert(audio_voice::KEY_LOCALE.as_str().to_owned(), self.locale.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (audio_voice::KEY_ID.as_str(), Some(self.id.encode_data())),
+            (audio_voice::KEY_NAME.as_str(), Some(self.name.encode_data())),
+            (audio_voice::KEY_LOCALE.as_str(), Some(self.locale.encode_data())),
+        ])
     }
 }
 
@@ -109,16 +106,13 @@ pub mod browser_tab_info {
 #[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::BrowserTabInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_url = self.url.encode_val(ctx);
-        let v_title = self.title.encode_val(ctx);
-        let v_open = self.open.encode_val(ctx);
-        record(ctx, 4, |out| {
-            out.key_val(browser_tab_info::KEY_ID, v_id);
-            out.key_val(browser_tab_info::KEY_URL, v_url);
-            out.key_val(browser_tab_info::KEY_TITLE, v_title);
-            out.key_val(browser_tab_info::KEY_OPEN, v_open);
-        })
+        let pairs = [
+            (browser_tab_info::KEY_ID, Some(self.id.encode_val(ctx))),
+            (browser_tab_info::KEY_URL, Some(self.url.encode_val(ctx))),
+            (browser_tab_info::KEY_TITLE, Some(self.title.encode_val(ctx))),
+            (browser_tab_info::KEY_OPEN, Some(self.open.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -131,12 +125,11 @@ pub mod cli_command {
 
 impl EncodeVal for spec::CliCommand {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_program = self.program.encode_val(ctx);
-        let v_args = self.args.encode_val(ctx);
-        record(ctx, 2, |out| {
-            out.key_val(cli_command::KEY_PROGRAM, v_program);
-            out.key_val(cli_command::KEY_ARGS, v_args);
-        })
+        let pairs = [
+            (cli_command::KEY_PROGRAM, Some(self.program.encode_val(ctx))),
+            (cli_command::KEY_ARGS, Some(self.args.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -150,17 +143,15 @@ pub mod composer_model {
 }
 
 impl EncodeVal for spec::ComposerModel {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_provider_id = self.provider_id.encode_val(ctx);
-        let v_model_id = self.model_id.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        let v_variant = self.variant.map(|v| v.encode_val(ctx));
-        record(ctx, 4, |out| {
-            out.key_val(composer_model::KEY_PROVIDER_ID, v_provider_id);
-            out.key_val(composer_model::KEY_MODEL_ID, v_model_id);
-            out.key_val(composer_model::KEY_NAME, v_name);
-            if let Some(v) = v_variant { out.key_val(composer_model::KEY_VARIANT, v); }
-        })
+        let pairs = [
+            (composer_model::KEY_PROVIDER_ID, Some(self.provider_id.encode_val(ctx))),
+            (composer_model::KEY_MODEL_ID, Some(self.model_id.encode_val(ctx))),
+            (composer_model::KEY_NAME, Some(self.name.encode_val(ctx))),
+            (composer_model::KEY_VARIANT, match self.variant { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -173,15 +164,14 @@ pub mod console_eval_result {
 }
 
 impl EncodeVal for spec::ConsoleEvalResult {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_ok = self.ok.encode_val(ctx);
-        let v_value = self.value.map(|v| v.encode_val(ctx));
-        let v_error = self.error.map(|v| v.encode_val(ctx));
-        record(ctx, 3, |out| {
-            out.key_val(console_eval_result::KEY_OK, v_ok);
-            if let Some(v) = v_value { out.key_val(console_eval_result::KEY_VALUE, v); }
-            if let Some(v) = v_error { out.key_val(console_eval_result::KEY_ERROR, v); }
-        })
+        let pairs = [
+            (console_eval_result::KEY_OK, Some(self.ok.encode_val(ctx))),
+            (console_eval_result::KEY_VALUE, match self.value { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (console_eval_result::KEY_ERROR, match self.error { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -198,23 +188,18 @@ pub mod console_line {
 }
 
 impl EncodeVal for spec::ConsoleLine {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_plugin = self.plugin.encode_val(ctx);
-        let v_level = self.level.encode_val(ctx);
-        let v_message = self.message.encode_val(ctx);
-        let v_file = self.file.map(|v| v.encode_val(ctx));
-        let v_line = self.line.map(|v| v.encode_val(ctx));
-        let v_href = self.href.map(|v| v.encode_val(ctx));
-        let v_count = self.count.encode_val(ctx);
-        record(ctx, 7, |out| {
-            out.key_val(console_line::KEY_PLUGIN, v_plugin);
-            out.key_val(console_line::KEY_LEVEL, v_level);
-            out.key_val(console_line::KEY_MESSAGE, v_message);
-            if let Some(v) = v_file { out.key_val(console_line::KEY_FILE, v); }
-            if let Some(v) = v_line { out.key_val(console_line::KEY_LINE, v); }
-            if let Some(v) = v_href { out.key_val(console_line::KEY_HREF, v); }
-            out.key_val(console_line::KEY_COUNT, v_count);
-        })
+        let pairs = [
+            (console_line::KEY_PLUGIN, Some(self.plugin.encode_val(ctx))),
+            (console_line::KEY_LEVEL, Some(self.level.encode_val(ctx))),
+            (console_line::KEY_MESSAGE, Some(self.message.encode_val(ctx))),
+            (console_line::KEY_FILE, match self.file { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (console_line::KEY_LINE, match self.line { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (console_line::KEY_HREF, match self.href { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (console_line::KEY_COUNT, Some(self.count.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -267,16 +252,13 @@ pub mod diff_file {
 
 impl EncodeVal for spec::DiffFile {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_path = self.path.encode_val(ctx);
-        let v_status = self.status.encode_val(ctx);
-        let v_added = self.added.encode_val(ctx);
-        let v_removed = self.removed.encode_val(ctx);
-        record(ctx, 4, |out| {
-            out.key_val(diff_file::KEY_PATH, v_path);
-            out.key_val(diff_file::KEY_STATUS, v_status);
-            out.key_val(diff_file::KEY_ADDED, v_added);
-            out.key_val(diff_file::KEY_REMOVED, v_removed);
-        })
+        let pairs = [
+            (diff_file::KEY_PATH, Some(self.path.encode_val(ctx))),
+            (diff_file::KEY_STATUS, Some(self.status.encode_val(ctx))),
+            (diff_file::KEY_ADDED, Some(self.added.encode_val(ctx))),
+            (diff_file::KEY_REMOVED, Some(self.removed.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -293,23 +275,18 @@ pub mod diff_summary {
 }
 
 impl EncodeVal for spec::DiffSummary {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_session_id = self.session_id.map(|v| v.encode_val(ctx));
-        let v_status = self.status.encode_val(ctx);
-        let v_source = self.source.encode_val(ctx);
-        let v_files = self.files.encode_val(ctx);
-        let v_added = self.added.encode_val(ctx);
-        let v_removed = self.removed.encode_val(ctx);
-        let v_dirty = self.dirty.encode_val(ctx);
-        record(ctx, 7, |out| {
-            if let Some(v) = v_session_id { out.key_val(diff_summary::KEY_SESSION_ID, v); }
-            out.key_val(diff_summary::KEY_STATUS, v_status);
-            out.key_val(diff_summary::KEY_SOURCE, v_source);
-            out.key_val(diff_summary::KEY_FILES, v_files);
-            out.key_val(diff_summary::KEY_ADDED, v_added);
-            out.key_val(diff_summary::KEY_REMOVED, v_removed);
-            out.key_val(diff_summary::KEY_DIRTY, v_dirty);
-        })
+        let pairs = [
+            (diff_summary::KEY_SESSION_ID, match self.session_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (diff_summary::KEY_STATUS, Some(self.status.encode_val(ctx))),
+            (diff_summary::KEY_SOURCE, Some(self.source.encode_val(ctx))),
+            (diff_summary::KEY_FILES, Some(self.files.encode_val(ctx))),
+            (diff_summary::KEY_ADDED, Some(self.added.encode_val(ctx))),
+            (diff_summary::KEY_REMOVED, Some(self.removed.encode_val(ctx))),
+            (diff_summary::KEY_DIRTY, Some(self.dirty.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -325,13 +302,13 @@ pub mod dir_entry {
 
 impl EncodeData for spec::DirEntry {
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(dir_entry::KEY_NAME.as_str().to_owned(), self.name.encode_data());
-        out.insert(dir_entry::KEY_PATH.as_str().to_owned(), self.path.encode_data());
-        out.insert(dir_entry::KEY_IS_DIR.as_str().to_owned(), self.is_dir.encode_data());
-        out.insert(dir_entry::KEY_SIZE.as_str().to_owned(), self.size.encode_data());
-        out.insert(dir_entry::KEY_MODIFIED.as_str().to_owned(), self.modified.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (dir_entry::KEY_NAME.as_str(), Some(self.name.encode_data())),
+            (dir_entry::KEY_PATH.as_str(), Some(self.path.encode_data())),
+            (dir_entry::KEY_IS_DIR.as_str(), Some(self.is_dir.encode_data())),
+            (dir_entry::KEY_SIZE.as_str(), Some(self.size.encode_data())),
+            (dir_entry::KEY_MODIFIED.as_str(), Some(self.modified.encode_data())),
+        ])
     }
 }
 
@@ -347,21 +324,17 @@ pub mod draft_comment {
 }
 
 impl EncodeVal for spec::DraftComment {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_file = self.file.encode_val(ctx);
-        let v_start_line = self.start_line.encode_val(ctx);
-        let v_stop_line = self.stop_line.encode_val(ctx);
-        let v_comment = self.comment.encode_val(ctx);
-        let v_side = self.side.map(|v| v.encode_val(ctx));
-        record(ctx, 6, |out| {
-            out.key_val(draft_comment::KEY_ID, v_id);
-            out.key_val(draft_comment::KEY_FILE, v_file);
-            out.key_val(draft_comment::KEY_START_LINE, v_start_line);
-            out.key_val(draft_comment::KEY_STOP_LINE, v_stop_line);
-            out.key_val(draft_comment::KEY_COMMENT, v_comment);
-            if let Some(v) = v_side { out.key_val(draft_comment::KEY_SIDE, v); }
-        })
+        let pairs = [
+            (draft_comment::KEY_ID, Some(self.id.encode_val(ctx))),
+            (draft_comment::KEY_FILE, Some(self.file.encode_val(ctx))),
+            (draft_comment::KEY_START_LINE, Some(self.start_line.encode_val(ctx))),
+            (draft_comment::KEY_STOP_LINE, Some(self.stop_line.encode_val(ctx))),
+            (draft_comment::KEY_COMMENT, Some(self.comment.encode_val(ctx))),
+            (draft_comment::KEY_SIDE, match self.side { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -380,23 +353,18 @@ pub mod embed_state {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::EmbedState {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_status = self.status.encode_val(ctx);
-        let v_url = self.url.encode_val(ctx);
-        let v_title = self.title.encode_val(ctx);
-        let v_loading = self.loading.encode_val(ctx);
-        let v_can_go_back = self.can_go_back.encode_val(ctx);
-        let v_can_go_forward = self.can_go_forward.encode_val(ctx);
-        let v_error = self.error.map(|v| v.encode_val(ctx));
-        record(ctx, 7, |out| {
-            out.key_val(embed_state::KEY_STATUS, v_status);
-            out.key_val(embed_state::KEY_URL, v_url);
-            out.key_val(embed_state::KEY_TITLE, v_title);
-            out.key_val(embed_state::KEY_LOADING, v_loading);
-            out.key_val(embed_state::KEY_CAN_GO_BACK, v_can_go_back);
-            out.key_val(embed_state::KEY_CAN_GO_FORWARD, v_can_go_forward);
-            if let Some(v) = v_error { out.key_val(embed_state::KEY_ERROR, v); }
-        })
+        let pairs = [
+            (embed_state::KEY_STATUS, Some(self.status.encode_val(ctx))),
+            (embed_state::KEY_URL, Some(self.url.encode_val(ctx))),
+            (embed_state::KEY_TITLE, Some(self.title.encode_val(ctx))),
+            (embed_state::KEY_LOADING, Some(self.loading.encode_val(ctx))),
+            (embed_state::KEY_CAN_GO_BACK, Some(self.can_go_back.encode_val(ctx))),
+            (embed_state::KEY_CAN_GO_FORWARD, Some(self.can_go_forward.encode_val(ctx))),
+            (embed_state::KEY_ERROR, match self.error { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -427,14 +395,34 @@ pub mod http_response {
 }
 
 impl EncodeData for spec::HttpResponse {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(http_response::KEY_OK.as_str().to_owned(), self.ok.encode_data());
-        out.insert(http_response::KEY_STATUS.as_str().to_owned(), self.status.encode_data());
-        out.insert(http_response::KEY_HEADERS.as_str().to_owned(), self.headers.encode_data());
-        out.insert(http_response::KEY_TEXT.as_str().to_owned(), self.text.encode_data());
-        if let Some(v) = self.json { out.insert(http_response::KEY_JSON.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(http_response::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (http_response::KEY_OK.as_str(), Some(self.ok.encode_data())),
+            (http_response::KEY_STATUS.as_str(), Some(self.status.encode_data())),
+            (http_response::KEY_HEADERS.as_str(), Some(self.headers.encode_data())),
+            (http_response::KEY_TEXT.as_str(), Some(self.text.encode_data())),
+            (http_response::KEY_JSON.as_str(), match self.json { Some(v) => Some(v.encode_data()), None => None }),
+            (http_response::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+        ])
+    }
+}
+
+/// Static property keys for `ImageLoadOptions` (zero dynamic key interning).
+pub mod image_load_options {
+    use opencode_plugin_spec as spec;
+    use rune_psychoscript::bridge::{HostCtx, Key, Val};
+    use rune_psychoscript::{JsError, JsResult};
+    pub const KEY_MAX_SIZE: Key = Key::new("maxSize");
+
+    /// Reads `ImageLoadOptions` directly from a JS object using static keys.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::ImageLoadOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("ImageLoadOptions: expected object"));
+        }
+        let mut out = spec::ImageLoadOptions::default();
+        out.max_size = ctx.obj_get_f64(obj, KEY_MAX_SIZE).filter(|n| n.is_finite()).map(|n| n as i64);
+        Ok(out)
     }
 }

@@ -191,7 +191,7 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
         ));
         o.line(&format!("/// Handwritten opt-outs (attach separately): {}.", quote_list(&handwritten)));
     }
-    o.line("pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {");
+    o.line("pub fn register(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<dyn Service>) -> JsResult<()> {");
     o.line("    check_service_half(SERVICE, HALVES, half)?;");
     let count = parsed_methods.len();
     for (idx, pm) in parsed_methods.iter().enumerate() {

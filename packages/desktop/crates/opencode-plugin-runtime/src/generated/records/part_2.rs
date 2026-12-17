@@ -4,33 +4,11 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code, unused_imports)]
 
-use std::collections::BTreeMap;
-
 use opencode_plugin_spec as spec;
 use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsError, JsResult};
 
-use crate::bindings::{EncodeData, EncodeVal};
-use crate::js::record;
-
-/// Static property keys for `ImageLoadOptions` (zero dynamic key interning).
-pub mod image_load_options {
-    use opencode_plugin_spec as spec;
-    use rune_psychoscript::bridge::{HostCtx, Key, Val};
-    use rune_psychoscript::{JsError, JsResult};
-    pub const KEY_MAX_SIZE: Key = Key::new("maxSize");
-
-    /// Reads `ImageLoadOptions` directly from a JS object using static keys.
-    #[allow(clippy::field_reassign_with_default)]
-    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::ImageLoadOptions> {
-        if !ctx.is_object(obj) {
-            return Err(JsError::runtime("ImageLoadOptions: expected object"));
-        }
-        let mut out = spec::ImageLoadOptions::default();
-        out.max_size = ctx.obj_get_f64(obj, KEY_MAX_SIZE).filter(|n| n.is_finite()).map(|n| n as i64);
-        Ok(out)
-    }
-}
+use crate::bindings::{EncodeData, EncodeVal, data_from_pairs, val_from_pairs};
 
 /// Static property keys for `ImageState` (zero dynamic key interning).
 pub mod image_state {
@@ -42,17 +20,15 @@ pub mod image_state {
 }
 
 impl EncodeVal for spec::ImageState {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_status = self.status.encode_val(ctx);
-        let v_width = self.width.map(|v| v.encode_val(ctx));
-        let v_height = self.height.map(|v| v.encode_val(ctx));
-        let v_error = self.error.map(|v| v.encode_val(ctx));
-        record(ctx, 4, |out| {
-            out.key_val(image_state::KEY_STATUS, v_status);
-            if let Some(v) = v_width { out.key_val(image_state::KEY_WIDTH, v); }
-            if let Some(v) = v_height { out.key_val(image_state::KEY_HEIGHT, v); }
-            if let Some(v) = v_error { out.key_val(image_state::KEY_ERROR, v); }
-        })
+        let pairs = [
+            (image_state::KEY_STATUS, Some(self.status.encode_val(ctx))),
+            (image_state::KEY_WIDTH, match self.width { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (image_state::KEY_HEIGHT, match self.height { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (image_state::KEY_ERROR, match self.error { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -67,16 +43,13 @@ pub mod locale_info {
 
 impl EncodeVal for spec::LocaleInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_tag = self.tag.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        let v_direction = self.direction.encode_val(ctx);
-        record(ctx, 4, |out| {
-            out.key_val(locale_info::KEY_ID, v_id);
-            out.key_val(locale_info::KEY_TAG, v_tag);
-            out.key_val(locale_info::KEY_NAME, v_name);
-            out.key_val(locale_info::KEY_DIRECTION, v_direction);
-        })
+        let pairs = [
+            (locale_info::KEY_ID, Some(self.id.encode_val(ctx))),
+            (locale_info::KEY_TAG, Some(self.tag.encode_val(ctx))),
+            (locale_info::KEY_NAME, Some(self.name.encode_val(ctx))),
+            (locale_info::KEY_DIRECTION, Some(self.direction.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -93,23 +66,18 @@ pub mod model_entry {
 }
 
 impl EncodeVal for spec::ModelEntry {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_provider_id = self.provider_id.encode_val(ctx);
-        let v_model_id = self.model_id.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        let v_provider_name = self.provider_name.map(|v| v.encode_val(ctx));
-        let v_integration = self.integration.map(|v| v.encode_val(ctx));
-        let v_free = self.free.encode_val(ctx);
-        let v_paid = self.paid.encode_val(ctx);
-        record(ctx, 7, |out| {
-            out.key_val(model_entry::KEY_PROVIDER_ID, v_provider_id);
-            out.key_val(model_entry::KEY_MODEL_ID, v_model_id);
-            out.key_val(model_entry::KEY_NAME, v_name);
-            if let Some(v) = v_provider_name { out.key_val(model_entry::KEY_PROVIDER_NAME, v); }
-            if let Some(v) = v_integration { out.key_val(model_entry::KEY_INTEGRATION, v); }
-            out.key_val(model_entry::KEY_FREE, v_free);
-            out.key_val(model_entry::KEY_PAID, v_paid);
-        })
+        let pairs = [
+            (model_entry::KEY_PROVIDER_ID, Some(self.provider_id.encode_val(ctx))),
+            (model_entry::KEY_MODEL_ID, Some(self.model_id.encode_val(ctx))),
+            (model_entry::KEY_NAME, Some(self.name.encode_val(ctx))),
+            (model_entry::KEY_PROVIDER_NAME, match self.provider_name { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (model_entry::KEY_INTEGRATION, match self.integration { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (model_entry::KEY_FREE, Some(self.free.encode_val(ctx))),
+            (model_entry::KEY_PAID, Some(self.paid.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -124,19 +92,16 @@ pub mod model_info {
 }
 
 impl EncodeVal for spec::ModelInfo {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_provider_name = self.provider_name.map(|v| v.encode_val(ctx));
-        let v_model_name = self.model_name.map(|v| v.encode_val(ctx));
-        let v_context_limit = self.context_limit.map(|v| v.encode_val(ctx));
-        let v_output_limit = self.output_limit.map(|v| v.encode_val(ctx));
-        let v_paid = self.paid.map(|v| v.encode_val(ctx));
-        record(ctx, 5, |out| {
-            if let Some(v) = v_provider_name { out.key_val(model_info::KEY_PROVIDER_NAME, v); }
-            if let Some(v) = v_model_name { out.key_val(model_info::KEY_MODEL_NAME, v); }
-            if let Some(v) = v_context_limit { out.key_val(model_info::KEY_CONTEXT_LIMIT, v); }
-            if let Some(v) = v_output_limit { out.key_val(model_info::KEY_OUTPUT_LIMIT, v); }
-            if let Some(v) = v_paid { out.key_val(model_info::KEY_PAID, v); }
-        })
+        let pairs = [
+            (model_info::KEY_PROVIDER_NAME, match self.provider_name { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (model_info::KEY_MODEL_NAME, match self.model_name { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (model_info::KEY_CONTEXT_LIMIT, match self.context_limit { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (model_info::KEY_OUTPUT_LIMIT, match self.output_limit { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (model_info::KEY_PAID, match self.paid { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -197,12 +162,12 @@ pub mod office_document {
 #[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::OfficeDocument {
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(office_document::KEY_ID.as_str().to_owned(), self.id.encode_data());
-        out.insert(office_document::KEY_KIND.as_str().to_owned(), self.kind.encode_data());
-        out.insert(office_document::KEY_PAGES.as_str().to_owned(), self.pages.encode_data());
-        out.insert(office_document::KEY_SHEETS.as_str().to_owned(), self.sheets.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (office_document::KEY_ID.as_str(), Some(self.id.encode_data())),
+            (office_document::KEY_KIND.as_str(), Some(self.kind.encode_data())),
+            (office_document::KEY_PAGES.as_str(), Some(self.pages.encode_data())),
+            (office_document::KEY_SHEETS.as_str(), Some(self.sheets.encode_data())),
+        ])
     }
 }
 
@@ -218,13 +183,14 @@ pub mod office_file {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::OfficeFile {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(office_file::KEY_SIZE.as_str().to_owned(), self.size.encode_data());
-        out.insert(office_file::KEY_SIGNATURE.as_str().to_owned(), self.signature.encode_data());
-        if let Some(v) = self.document { out.insert(office_file::KEY_DOCUMENT.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(office_file::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (office_file::KEY_SIZE.as_str(), Some(self.size.encode_data())),
+            (office_file::KEY_SIGNATURE.as_str(), Some(self.signature.encode_data())),
+            (office_file::KEY_DOCUMENT.as_str(), match self.document { Some(v) => Some(v.encode_data()), None => None }),
+            (office_file::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+        ])
     }
 }
 
@@ -238,12 +204,11 @@ pub mod open_in_app {
 
 impl EncodeVal for spec::OpenInApp {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        record(ctx, 2, |out| {
-            out.key_val(open_in_app::KEY_ID, v_id);
-            out.key_val(open_in_app::KEY_NAME, v_name);
-        })
+        let pairs = [
+            (open_in_app::KEY_ID, Some(self.id.encode_val(ctx))),
+            (open_in_app::KEY_NAME, Some(self.name.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -256,10 +221,10 @@ pub mod pairing_code {
 
 impl EncodeData for spec::PairingCode {
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(pairing_code::KEY_CODE.as_str().to_owned(), self.code.encode_data());
-        out.insert(pairing_code::KEY_EXPIRES_IN.as_str().to_owned(), self.expires_in.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (pairing_code::KEY_CODE.as_str(), Some(self.code.encode_data())),
+            (pairing_code::KEY_EXPIRES_IN.as_str(), Some(self.expires_in.encode_data())),
+        ])
     }
 }
 
@@ -273,14 +238,12 @@ pub mod panel_sidebar_info {
 
 impl EncodeVal for spec::PanelSidebarInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_opened = self.opened.encode_val(ctx);
-        let v_width = self.width.encode_val(ctx);
-        let v_side = self.side.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(panel_sidebar_info::KEY_OPENED, v_opened);
-            out.key_val(panel_sidebar_info::KEY_WIDTH, v_width);
-            out.key_val(panel_sidebar_info::KEY_SIDE, v_side);
-        })
+        let pairs = [
+            (panel_sidebar_info::KEY_OPENED, Some(self.opened.encode_val(ctx))),
+            (panel_sidebar_info::KEY_WIDTH, Some(self.width.encode_val(ctx))),
+            (panel_sidebar_info::KEY_SIDE, Some(self.side.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -294,14 +257,12 @@ pub mod plugin_metrics {
 
 impl EncodeVal for spec::PluginMetrics {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_memory_kb = self.memory_kb.encode_val(ctx);
-        let v_render_us = self.render_us.encode_val(ctx);
-        let v_memo_hit_rate = self.memo_hit_rate.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(plugin_metrics::KEY_MEMORY_KB, v_memory_kb);
-            out.key_val(plugin_metrics::KEY_RENDER_US, v_render_us);
-            out.key_val(plugin_metrics::KEY_MEMO_HIT_RATE, v_memo_hit_rate);
-        })
+        let pairs = [
+            (plugin_metrics::KEY_MEMORY_KB, Some(self.memory_kb.encode_val(ctx))),
+            (plugin_metrics::KEY_RENDER_US, Some(self.render_us.encode_val(ctx))),
+            (plugin_metrics::KEY_MEMO_HIT_RATE, Some(self.memo_hit_rate.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -319,15 +280,16 @@ pub mod process_output {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::ProcessOutput {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(process_output::KEY_OK.as_str().to_owned(), self.ok.encode_data());
-        if let Some(v) = self.code { out.insert(process_output::KEY_CODE.as_str().to_owned(), v.encode_data()); }
-        out.insert(process_output::KEY_STDOUT.as_str().to_owned(), self.stdout.encode_data());
-        out.insert(process_output::KEY_STDERR.as_str().to_owned(), self.stderr.encode_data());
-        if let Some(v) = self.error { out.insert(process_output::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        out.insert(process_output::KEY_TIMED_OUT.as_str().to_owned(), self.timed_out.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (process_output::KEY_OK.as_str(), Some(self.ok.encode_data())),
+            (process_output::KEY_CODE.as_str(), match self.code { Some(v) => Some(v.encode_data()), None => None }),
+            (process_output::KEY_STDOUT.as_str(), Some(self.stdout.encode_data())),
+            (process_output::KEY_STDERR.as_str(), Some(self.stderr.encode_data())),
+            (process_output::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+            (process_output::KEY_TIMED_OUT.as_str(), Some(self.timed_out.encode_data())),
+        ])
     }
 }
 
@@ -343,14 +305,12 @@ pub mod qr_code {
 #[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::QrCode {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_size = self.size.encode_val(ctx);
-        let v_modules = self.modules.encode_val(ctx);
-        let v_icon = self.icon.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(qr_code::KEY_SIZE, v_size);
-            out.key_val(qr_code::KEY_MODULES, v_modules);
-            out.key_val(qr_code::KEY_ICON, v_icon);
-        })
+        let pairs = [
+            (qr_code::KEY_SIZE, Some(self.size.encode_val(ctx))),
+            (qr_code::KEY_MODULES, Some(self.modules.encode_val(ctx))),
+            (qr_code::KEY_ICON, Some(self.icon.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -362,11 +322,12 @@ pub mod read_result {
 }
 
 impl EncodeData for spec::ReadResult {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        if let Some(v) = self.text { out.insert(read_result::KEY_TEXT.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(read_result::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (read_result::KEY_TEXT.as_str(), match self.text { Some(v) => Some(v.encode_data()), None => None }),
+            (read_result::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+        ])
     }
 }
 
@@ -397,11 +358,12 @@ pub mod save_result {
 }
 
 impl EncodeData for spec::SaveResult {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        if let Some(v) = self.path { out.insert(save_result::KEY_PATH.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(save_result::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (save_result::KEY_PATH.as_str(), match self.path { Some(v) => Some(v.encode_data()), None => None }),
+            (save_result::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+        ])
     }
 }
 
@@ -415,13 +377,61 @@ pub mod server_endpoint_info {
 
 impl EncodeVal for spec::ServerEndpointInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_key = self.key.encode_val(ctx);
-        let v_url = self.url.encode_val(ctx);
-        let v_same_machine = self.same_machine.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(server_endpoint_info::KEY_KEY, v_key);
-            out.key_val(server_endpoint_info::KEY_URL, v_url);
-            out.key_val(server_endpoint_info::KEY_SAME_MACHINE, v_same_machine);
-        })
+        let pairs = [
+            (server_endpoint_info::KEY_KEY, Some(self.key.encode_val(ctx))),
+            (server_endpoint_info::KEY_URL, Some(self.url.encode_val(ctx))),
+            (server_endpoint_info::KEY_SAME_MACHINE, Some(self.same_machine.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
+    }
+}
+
+/// Static property keys for `ServerHealth` (zero dynamic key interning).
+pub mod server_health {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_HEALTHY: Key = Key::new("healthy");
+    pub const KEY_VERSION: Key = Key::new("version");
+    pub const KEY_INCOMPATIBLE: Key = Key::new("incompatible");
+    pub const KEY_CHECKING: Key = Key::new("checking");
+}
+
+impl EncodeVal for spec::ServerHealth {
+    #[allow(clippy::manual_map)]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let pairs = [
+            (server_health::KEY_HEALTHY, Some(self.healthy.encode_val(ctx))),
+            (server_health::KEY_VERSION, match self.version { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (server_health::KEY_INCOMPATIBLE, match self.incompatible { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (server_health::KEY_CHECKING, match self.checking { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
+    }
+}
+
+/// Static property keys for `ServerInfo` (zero dynamic key interning).
+pub mod server_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_KEY: Key = Key::new("key");
+    pub const KEY_NAME: Key = Key::new("name");
+    pub const KEY_LABEL: Key = Key::new("label");
+    pub const KEY_STATE: Key = Key::new("state");
+    pub const KEY_IS_LOCAL: Key = Key::new("isLocal");
+    pub const KEY_CURRENT: Key = Key::new("current");
+    pub const KEY_VERSION: Key = Key::new("version");
+}
+
+impl EncodeVal for spec::ServerInfo {
+    #[allow(clippy::manual_map)]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let pairs = [
+            (server_info::KEY_KEY, Some(self.key.encode_val(ctx))),
+            (server_info::KEY_NAME, Some(self.name.encode_val(ctx))),
+            (server_info::KEY_LABEL, match self.label { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (server_info::KEY_STATE, Some(self.state.encode_val(ctx))),
+            (server_info::KEY_IS_LOCAL, Some(self.is_local.encode_val(ctx))),
+            (server_info::KEY_CURRENT, Some(self.current.encode_val(ctx))),
+            (server_info::KEY_VERSION, match self.version { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }

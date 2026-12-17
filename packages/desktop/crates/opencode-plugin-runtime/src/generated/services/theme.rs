@@ -45,7 +45,7 @@ pub trait Service: 'static {
 
 /// Registers the contract-bound `Theme` methods on `obj` using static keys after checking `half`.
 /// Handwritten opt-outs (attach separately): "Font".
-pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
+pub fn register(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<dyn Service>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
     let svc_0 = Rc::clone(&svc);
     method(ctx, obj, KEY_CURRENT.as_str(), move |ctx, _args| {

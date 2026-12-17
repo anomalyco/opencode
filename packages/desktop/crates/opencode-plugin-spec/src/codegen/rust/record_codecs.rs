@@ -267,14 +267,11 @@ pub(super) fn runtime_record_files(c: &Contract, services: &[&Service]) -> Resul
             "Static property keys, field decoders, and directional encoders for bound contract records (part {}).",
             idx + 1
         ));
-        o.line("use std::collections::BTreeMap;");
-        o.blank();
         o.line("use opencode_plugin_spec as spec;");
         o.line("use rune_psychoscript::bridge::{HostCtx, Key, Val};");
         o.line("use rune_psychoscript::{Data, JsError, JsResult};");
         o.blank();
-        o.line("use crate::bindings::{EncodeData, EncodeVal};");
-        o.line("use crate::js::record;");
+        o.line("use crate::bindings::{EncodeData, EncodeVal, data_from_pairs, val_from_pairs};");
         for block in blocks {
             o.blank();
             o.line(block.trim_end_matches('\n'));
@@ -420,36 +417,36 @@ fn render_record_block(
     }
     o.line("}");
 
+    let has_optional = data_fields.iter().any(|f| sig::strip_optional(&f.ty).1);
     if let Some(desktop_only) = sync {
         o.blank();
         if desktop_only {
             o.line("#[cfg(not(target_arch = \"wasm32\"))]");
         }
         o.line(&format!("impl EncodeVal for spec::{} {{", t.name));
+        if has_optional {
+            o.line("    #[allow(clippy::manual_map)]");
+        }
         o.line("    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {");
-        for f in &data_fields {
-            let (_, optional) = sig::strip_optional(&f.ty);
-            let field_rs = snake(&f.name);
-            let var = format!("v_{}", field_rs.trim_start_matches("r#"));
-            if optional {
-                o.line(&format!("        let {var} = self.{field_rs}.map(|v| v.encode_val(ctx));"));
-            } else {
-                o.line(&format!("        let {var} = self.{field_rs}.encode_val(ctx);"));
+        if data_fields.is_empty() {
+            o.line("        val_from_pairs(ctx, &[])");
+        } else {
+            o.line("        let pairs = [");
+            for f in &data_fields {
+                let (_, optional) = sig::strip_optional(&f.ty);
+                let field_rs = snake(&f.name);
+                let key = format!("{mod_name}::KEY_{}", upper(&f.name));
+                if optional {
+                    o.line(&format!(
+                        "            ({key}, match self.{field_rs} {{ Some(v) => Some(v.encode_val(ctx)), None => None }}),"
+                    ));
+                } else {
+                    o.line(&format!("            ({key}, Some(self.{field_rs}.encode_val(ctx))),"));
+                }
             }
+            o.line("        ];");
+            o.line("        val_from_pairs(ctx, &pairs)");
         }
-        o.line(&format!("        record(ctx, {}, |out| {{", data_fields.len()));
-        for f in &data_fields {
-            let (_, optional) = sig::strip_optional(&f.ty);
-            let field_rs = snake(&f.name);
-            let var = format!("v_{}", field_rs.trim_start_matches("r#"));
-            let key = format!("{mod_name}::KEY_{}", upper(&f.name));
-            if optional {
-                o.line(&format!("            if let Some(v) = {var} {{ out.key_val({key}, v); }}"));
-            } else {
-                o.line(&format!("            out.key_val({key}, {var});"));
-            }
-        }
-        o.line("        })");
         o.line("    }");
         o.line("}");
     }
@@ -459,19 +456,28 @@ fn render_record_block(
             o.line("#[cfg(not(target_arch = \"wasm32\"))]");
         }
         o.line(&format!("impl EncodeData for spec::{} {{", t.name));
-        o.line("    fn encode_data(self) -> Data {");
-        o.line("        let mut out = BTreeMap::new();");
-        for f in &data_fields {
-            let (_, optional) = sig::strip_optional(&f.ty);
-            let field_rs = snake(&f.name);
-            let key = format!("{mod_name}::KEY_{}.as_str()", upper(&f.name));
-            if optional {
-                o.line(&format!("        if let Some(v) = self.{field_rs} {{ out.insert({key}.to_owned(), v.encode_data()); }}"));
-            } else {
-                o.line(&format!("        out.insert({key}.to_owned(), self.{field_rs}.encode_data());"));
-            }
+        if has_optional {
+            o.line("    #[allow(clippy::manual_map)]");
         }
-        o.line("        Data::Map(out)");
+        o.line("    fn encode_data(self) -> Data {");
+        if data_fields.is_empty() {
+            o.line("        data_from_pairs(&mut [])");
+        } else {
+            o.line("        data_from_pairs(&mut [");
+            for f in &data_fields {
+                let (_, optional) = sig::strip_optional(&f.ty);
+                let field_rs = snake(&f.name);
+                let key = format!("{mod_name}::KEY_{}.as_str()", upper(&f.name));
+                if optional {
+                    o.line(&format!(
+                        "            ({key}, match self.{field_rs} {{ Some(v) => Some(v.encode_data()), None => None }}),"
+                    ));
+                } else {
+                    o.line(&format!("            ({key}, Some(self.{field_rs}.encode_data())),"));
+                }
+            }
+            o.line("        ])");
+        }
         o.line("    }");
         o.line("}");
     }

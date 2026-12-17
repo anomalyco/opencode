@@ -35,7 +35,7 @@ pub trait Service: 'static {
 }
 
 /// Registers all `Askpass` methods on `obj` using static keys after checking `half`.
-pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
+pub fn register(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<dyn Service>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
     method(ctx, obj, KEY_LISTEN.as_str(), move |ctx, _args| {
         Ok(svc.listen(ctx)?.encode_val(ctx))

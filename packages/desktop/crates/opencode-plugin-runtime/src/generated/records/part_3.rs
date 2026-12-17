@@ -4,71 +4,11 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code, unused_imports)]
 
-use std::collections::BTreeMap;
-
 use opencode_plugin_spec as spec;
 use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsError, JsResult};
 
-use crate::bindings::{EncodeData, EncodeVal};
-use crate::js::record;
-
-/// Static property keys for `ServerHealth` (zero dynamic key interning).
-pub mod server_health {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_HEALTHY: Key = Key::new("healthy");
-    pub const KEY_VERSION: Key = Key::new("version");
-    pub const KEY_INCOMPATIBLE: Key = Key::new("incompatible");
-    pub const KEY_CHECKING: Key = Key::new("checking");
-}
-
-impl EncodeVal for spec::ServerHealth {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_healthy = self.healthy.encode_val(ctx);
-        let v_version = self.version.map(|v| v.encode_val(ctx));
-        let v_incompatible = self.incompatible.map(|v| v.encode_val(ctx));
-        let v_checking = self.checking.map(|v| v.encode_val(ctx));
-        record(ctx, 4, |out| {
-            out.key_val(server_health::KEY_HEALTHY, v_healthy);
-            if let Some(v) = v_version { out.key_val(server_health::KEY_VERSION, v); }
-            if let Some(v) = v_incompatible { out.key_val(server_health::KEY_INCOMPATIBLE, v); }
-            if let Some(v) = v_checking { out.key_val(server_health::KEY_CHECKING, v); }
-        })
-    }
-}
-
-/// Static property keys for `ServerInfo` (zero dynamic key interning).
-pub mod server_info {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_KEY: Key = Key::new("key");
-    pub const KEY_NAME: Key = Key::new("name");
-    pub const KEY_LABEL: Key = Key::new("label");
-    pub const KEY_STATE: Key = Key::new("state");
-    pub const KEY_IS_LOCAL: Key = Key::new("isLocal");
-    pub const KEY_CURRENT: Key = Key::new("current");
-    pub const KEY_VERSION: Key = Key::new("version");
-}
-
-impl EncodeVal for spec::ServerInfo {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_key = self.key.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        let v_label = self.label.map(|v| v.encode_val(ctx));
-        let v_state = self.state.encode_val(ctx);
-        let v_is_local = self.is_local.encode_val(ctx);
-        let v_current = self.current.encode_val(ctx);
-        let v_version = self.version.map(|v| v.encode_val(ctx));
-        record(ctx, 7, |out| {
-            out.key_val(server_info::KEY_KEY, v_key);
-            out.key_val(server_info::KEY_NAME, v_name);
-            if let Some(v) = v_label { out.key_val(server_info::KEY_LABEL, v); }
-            out.key_val(server_info::KEY_STATE, v_state);
-            out.key_val(server_info::KEY_IS_LOCAL, v_is_local);
-            out.key_val(server_info::KEY_CURRENT, v_current);
-            if let Some(v) = v_version { out.key_val(server_info::KEY_VERSION, v); }
-        })
-    }
-}
+use crate::bindings::{EncodeData, EncodeVal, data_from_pairs, val_from_pairs};
 
 /// Static property keys for `ServerPluginFeatures` (zero dynamic key interning).
 pub mod server_plugin_features {
@@ -81,12 +21,12 @@ pub mod server_plugin_features {
 
 impl EncodeData for spec::ServerPluginFeatures {
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(server_plugin_features::KEY_SERVER.as_str().to_owned(), self.server.encode_data());
-        out.insert(server_plugin_features::KEY_TUI.as_str().to_owned(), self.tui.encode_data());
-        out.insert(server_plugin_features::KEY_RPC.as_str().to_owned(), self.rpc.encode_data());
-        out.insert(server_plugin_features::KEY_GUI.as_str().to_owned(), self.gui.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (server_plugin_features::KEY_SERVER.as_str(), Some(self.server.encode_data())),
+            (server_plugin_features::KEY_TUI.as_str(), Some(self.tui.encode_data())),
+            (server_plugin_features::KEY_RPC.as_str(), Some(self.rpc.encode_data())),
+            (server_plugin_features::KEY_GUI.as_str(), Some(self.gui.encode_data())),
+        ])
     }
 }
 
@@ -106,19 +46,20 @@ pub mod server_plugin_info {
 }
 
 impl EncodeData for spec::ServerPluginInfo {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(server_plugin_info::KEY_ID.as_str().to_owned(), self.id.encode_data());
-        out.insert(server_plugin_info::KEY_LABEL.as_str().to_owned(), self.label.encode_data());
-        out.insert(server_plugin_info::KEY_SOURCE.as_str().to_owned(), self.source.encode_data());
-        if let Some(v) = self.target { out.insert(server_plugin_info::KEY_TARGET.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.version { out.insert(server_plugin_info::KEY_VERSION.as_str().to_owned(), v.encode_data()); }
-        out.insert(server_plugin_info::KEY_OUTDATED.as_str().to_owned(), self.outdated.encode_data());
-        if let Some(v) = self.updating { out.insert(server_plugin_info::KEY_UPDATING.as_str().to_owned(), v.encode_data()); }
-        out.insert(server_plugin_info::KEY_STATE.as_str().to_owned(), self.state.encode_data());
-        if let Some(v) = self.error { out.insert(server_plugin_info::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        out.insert(server_plugin_info::KEY_FEATURES.as_str().to_owned(), self.features.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (server_plugin_info::KEY_ID.as_str(), Some(self.id.encode_data())),
+            (server_plugin_info::KEY_LABEL.as_str(), Some(self.label.encode_data())),
+            (server_plugin_info::KEY_SOURCE.as_str(), Some(self.source.encode_data())),
+            (server_plugin_info::KEY_TARGET.as_str(), match self.target { Some(v) => Some(v.encode_data()), None => None }),
+            (server_plugin_info::KEY_VERSION.as_str(), match self.version { Some(v) => Some(v.encode_data()), None => None }),
+            (server_plugin_info::KEY_OUTDATED.as_str(), Some(self.outdated.encode_data())),
+            (server_plugin_info::KEY_UPDATING.as_str(), match self.updating { Some(v) => Some(v.encode_data()), None => None }),
+            (server_plugin_info::KEY_STATE.as_str(), Some(self.state.encode_data())),
+            (server_plugin_info::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+            (server_plugin_info::KEY_FEATURES.as_str(), Some(self.features.encode_data())),
+        ])
     }
 }
 
@@ -133,14 +74,15 @@ pub mod server_response {
 }
 
 impl EncodeData for spec::ServerResponse {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(server_response::KEY_OK.as_str().to_owned(), self.ok.encode_data());
-        out.insert(server_response::KEY_STATUS.as_str().to_owned(), self.status.encode_data());
-        if let Some(v) = self.json { out.insert(server_response::KEY_JSON.as_str().to_owned(), v.encode_data()); }
-        out.insert(server_response::KEY_TEXT.as_str().to_owned(), self.text.encode_data());
-        if let Some(v) = self.error { out.insert(server_response::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (server_response::KEY_OK.as_str(), Some(self.ok.encode_data())),
+            (server_response::KEY_STATUS.as_str(), Some(self.status.encode_data())),
+            (server_response::KEY_JSON.as_str(), match self.json { Some(v) => Some(v.encode_data()), None => None }),
+            (server_response::KEY_TEXT.as_str(), Some(self.text.encode_data())),
+            (server_response::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+        ])
     }
 }
 
@@ -175,59 +117,36 @@ pub mod session {
 }
 
 impl EncodeVal for spec::Session {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_server_id = self.server_id.encode_val(ctx);
-        let v_directory = self.directory.encode_val(ctx);
-        let v_title = self.title.encode_val(ctx);
-        let v_parent_id = self.parent_id.map(|v| v.encode_val(ctx));
-        let v_project_id = self.project_id.map(|v| v.encode_val(ctx));
-        let v_agent = self.agent.map(|v| v.encode_val(ctx));
-        let v_variant = self.variant.map(|v| v.encode_val(ctx));
-        let v_busy = self.busy.encode_val(ctx);
-        let v_version = self.version.encode_val(ctx);
-        let v_messages_version = self.messages_version.encode_val(ctx);
-        let v_cost = self.cost.encode_val(ctx);
-        let v_usage = self.usage.map(|v| v.encode_val(ctx));
-        let v_usage_provider_id = self.usage_provider_id.map(|v| v.encode_val(ctx));
-        let v_usage_model_id = self.usage_model_id.map(|v| v.encode_val(ctx));
-        let v_usage_message_id = self.usage_message_id.map(|v| v.encode_val(ctx));
-        let v_window_start = self.window_start.map(|v| v.encode_val(ctx));
-        let v_usage_created = self.usage_created.map(|v| v.encode_val(ctx));
-        let v_provider_id = self.provider_id.map(|v| v.encode_val(ctx));
-        let v_model_id = self.model_id.map(|v| v.encode_val(ctx));
-        let v_created = self.created.map(|v| v.encode_val(ctx));
-        let v_updated = self.updated.map(|v| v.encode_val(ctx));
-        let v_messages = self.messages.map(|v| v.encode_val(ctx));
-        let v_last_error_status = self.last_error_status.map(|v| v.encode_val(ctx));
-        let v_status = self.status.map(|v| v.encode_val(ctx));
-        record(ctx, 25, |out| {
-            out.key_val(session::KEY_ID, v_id);
-            out.key_val(session::KEY_SERVER_ID, v_server_id);
-            out.key_val(session::KEY_DIRECTORY, v_directory);
-            out.key_val(session::KEY_TITLE, v_title);
-            if let Some(v) = v_parent_id { out.key_val(session::KEY_PARENT_ID, v); }
-            if let Some(v) = v_project_id { out.key_val(session::KEY_PROJECT_ID, v); }
-            if let Some(v) = v_agent { out.key_val(session::KEY_AGENT, v); }
-            if let Some(v) = v_variant { out.key_val(session::KEY_VARIANT, v); }
-            out.key_val(session::KEY_BUSY, v_busy);
-            out.key_val(session::KEY_VERSION, v_version);
-            out.key_val(session::KEY_MESSAGES_VERSION, v_messages_version);
-            out.key_val(session::KEY_COST, v_cost);
-            if let Some(v) = v_usage { out.key_val(session::KEY_USAGE, v); }
-            if let Some(v) = v_usage_provider_id { out.key_val(session::KEY_USAGE_PROVIDER_ID, v); }
-            if let Some(v) = v_usage_model_id { out.key_val(session::KEY_USAGE_MODEL_ID, v); }
-            if let Some(v) = v_usage_message_id { out.key_val(session::KEY_USAGE_MESSAGE_ID, v); }
-            if let Some(v) = v_window_start { out.key_val(session::KEY_WINDOW_START, v); }
-            if let Some(v) = v_usage_created { out.key_val(session::KEY_USAGE_CREATED, v); }
-            if let Some(v) = v_provider_id { out.key_val(session::KEY_PROVIDER_ID, v); }
-            if let Some(v) = v_model_id { out.key_val(session::KEY_MODEL_ID, v); }
-            if let Some(v) = v_created { out.key_val(session::KEY_CREATED, v); }
-            if let Some(v) = v_updated { out.key_val(session::KEY_UPDATED, v); }
-            if let Some(v) = v_messages { out.key_val(session::KEY_MESSAGES, v); }
-            if let Some(v) = v_last_error_status { out.key_val(session::KEY_LAST_ERROR_STATUS, v); }
-            if let Some(v) = v_status { out.key_val(session::KEY_STATUS, v); }
-        })
+        let pairs = [
+            (session::KEY_ID, Some(self.id.encode_val(ctx))),
+            (session::KEY_SERVER_ID, Some(self.server_id.encode_val(ctx))),
+            (session::KEY_DIRECTORY, Some(self.directory.encode_val(ctx))),
+            (session::KEY_TITLE, Some(self.title.encode_val(ctx))),
+            (session::KEY_PARENT_ID, match self.parent_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_PROJECT_ID, match self.project_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_AGENT, match self.agent { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_VARIANT, match self.variant { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_BUSY, Some(self.busy.encode_val(ctx))),
+            (session::KEY_VERSION, Some(self.version.encode_val(ctx))),
+            (session::KEY_MESSAGES_VERSION, Some(self.messages_version.encode_val(ctx))),
+            (session::KEY_COST, Some(self.cost.encode_val(ctx))),
+            (session::KEY_USAGE, match self.usage { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_USAGE_PROVIDER_ID, match self.usage_provider_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_USAGE_MODEL_ID, match self.usage_model_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_USAGE_MESSAGE_ID, match self.usage_message_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_WINDOW_START, match self.window_start { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_USAGE_CREATED, match self.usage_created { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_PROVIDER_ID, match self.provider_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_MODEL_ID, match self.model_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_CREATED, match self.created { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_UPDATED, match self.updated { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_MESSAGES, match self.messages { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_LAST_ERROR_STATUS, match self.last_error_status { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (session::KEY_STATUS, match self.status { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -243,18 +162,14 @@ pub mod session_usage {
 
 impl EncodeVal for spec::SessionUsage {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_input = self.input.encode_val(ctx);
-        let v_output = self.output.encode_val(ctx);
-        let v_reasoning = self.reasoning.encode_val(ctx);
-        let v_cache_read = self.cache_read.encode_val(ctx);
-        let v_cache_write = self.cache_write.encode_val(ctx);
-        record(ctx, 5, |out| {
-            out.key_val(session_usage::KEY_INPUT, v_input);
-            out.key_val(session_usage::KEY_OUTPUT, v_output);
-            out.key_val(session_usage::KEY_REASONING, v_reasoning);
-            out.key_val(session_usage::KEY_CACHE_READ, v_cache_read);
-            out.key_val(session_usage::KEY_CACHE_WRITE, v_cache_write);
-        })
+        let pairs = [
+            (session_usage::KEY_INPUT, Some(self.input.encode_val(ctx))),
+            (session_usage::KEY_OUTPUT, Some(self.output.encode_val(ctx))),
+            (session_usage::KEY_REASONING, Some(self.reasoning.encode_val(ctx))),
+            (session_usage::KEY_CACHE_READ, Some(self.cache_read.encode_val(ctx))),
+            (session_usage::KEY_CACHE_WRITE, Some(self.cache_write.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -269,12 +184,12 @@ pub mod stat_result {
 
 impl EncodeData for spec::StatResult {
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(stat_result::KEY_EXISTS.as_str().to_owned(), self.exists.encode_data());
-        out.insert(stat_result::KEY_IS_DIR.as_str().to_owned(), self.is_dir.encode_data());
-        out.insert(stat_result::KEY_SIZE.as_str().to_owned(), self.size.encode_data());
-        out.insert(stat_result::KEY_MODIFIED.as_str().to_owned(), self.modified.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (stat_result::KEY_EXISTS.as_str(), Some(self.exists.encode_data())),
+            (stat_result::KEY_IS_DIR.as_str(), Some(self.is_dir.encode_data())),
+            (stat_result::KEY_SIZE.as_str(), Some(self.size.encode_data())),
+            (stat_result::KEY_MODIFIED.as_str(), Some(self.modified.encode_data())),
+        ])
     }
 }
 
@@ -291,23 +206,18 @@ pub mod tab_info {
 }
 
 impl EncodeVal for spec::TabInfo {
+    #[allow(clippy::manual_map)]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_kind = self.kind.encode_val(ctx);
-        let v_title = self.title.encode_val(ctx);
-        let v_server = self.server.encode_val(ctx);
-        let v_directory = self.directory.encode_val(ctx);
-        let v_session_id = self.session_id.map(|v| v.encode_val(ctx));
-        let v_active = self.active.encode_val(ctx);
-        record(ctx, 7, |out| {
-            out.key_val(tab_info::KEY_ID, v_id);
-            out.key_val(tab_info::KEY_KIND, v_kind);
-            out.key_val(tab_info::KEY_TITLE, v_title);
-            out.key_val(tab_info::KEY_SERVER, v_server);
-            out.key_val(tab_info::KEY_DIRECTORY, v_directory);
-            if let Some(v) = v_session_id { out.key_val(tab_info::KEY_SESSION_ID, v); }
-            out.key_val(tab_info::KEY_ACTIVE, v_active);
-        })
+        let pairs = [
+            (tab_info::KEY_ID, Some(self.id.encode_val(ctx))),
+            (tab_info::KEY_KIND, Some(self.kind.encode_val(ctx))),
+            (tab_info::KEY_TITLE, Some(self.title.encode_val(ctx))),
+            (tab_info::KEY_SERVER, Some(self.server.encode_val(ctx))),
+            (tab_info::KEY_DIRECTORY, Some(self.directory.encode_val(ctx))),
+            (tab_info::KEY_SESSION_ID, match self.session_id { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (tab_info::KEY_ACTIVE, Some(self.active.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -322,16 +232,13 @@ pub mod terminal_info {
 
 impl EncodeVal for spec::TerminalInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_title = self.title.encode_val(ctx);
-        let v_number = self.number.encode_val(ctx);
-        let v_hidden = self.hidden.encode_val(ctx);
-        record(ctx, 4, |out| {
-            out.key_val(terminal_info::KEY_ID, v_id);
-            out.key_val(terminal_info::KEY_TITLE, v_title);
-            out.key_val(terminal_info::KEY_NUMBER, v_number);
-            out.key_val(terminal_info::KEY_HIDDEN, v_hidden);
-        })
+        let pairs = [
+            (terminal_info::KEY_ID, Some(self.id.encode_val(ctx))),
+            (terminal_info::KEY_TITLE, Some(self.title.encode_val(ctx))),
+            (terminal_info::KEY_NUMBER, Some(self.number.encode_val(ctx))),
+            (terminal_info::KEY_HIDDEN, Some(self.hidden.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -343,11 +250,12 @@ pub mod terminal_opened {
 }
 
 impl EncodeData for spec::TerminalOpened {
+    #[allow(clippy::manual_map)]
     fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        if let Some(v) = self.id { out.insert(terminal_opened::KEY_ID.as_str().to_owned(), v.encode_data()); }
-        out.insert(terminal_opened::KEY_PLACEMENT.as_str().to_owned(), self.placement.encode_data());
-        Data::Map(out)
+        data_from_pairs(&mut [
+            (terminal_opened::KEY_ID.as_str(), match self.id { Some(v) => Some(v.encode_data()), None => None }),
+            (terminal_opened::KEY_PLACEMENT.as_str(), Some(self.placement.encode_data())),
+        ])
     }
 }
 
@@ -361,14 +269,12 @@ pub mod theme_info {
 
 impl EncodeVal for spec::ThemeInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        let v_scheme = self.scheme.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(theme_info::KEY_ID, v_id);
-            out.key_val(theme_info::KEY_NAME, v_name);
-            out.key_val(theme_info::KEY_SCHEME, v_scheme);
-        })
+        let pairs = [
+            (theme_info::KEY_ID, Some(self.id.encode_val(ctx))),
+            (theme_info::KEY_NAME, Some(self.name.encode_val(ctx))),
+            (theme_info::KEY_SCHEME, Some(self.scheme.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }
 
@@ -408,21 +314,129 @@ pub mod turn_summary {
 
 impl EncodeVal for spec::TurnSummary {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_message_id = self.message_id.encode_val(ctx);
-        let v_role = self.role.encode_val(ctx);
-        let v_text = self.text.encode_val(ctx);
-        let v_timestamp = self.timestamp.encode_val(ctx);
-        let v_steps = self.steps.encode_val(ctx);
-        let v_completed = self.completed.encode_val(ctx);
-        record(ctx, 7, |out| {
-            out.key_val(turn_summary::KEY_ID, v_id);
-            out.key_val(turn_summary::KEY_MESSAGE_ID, v_message_id);
-            out.key_val(turn_summary::KEY_ROLE, v_role);
-            out.key_val(turn_summary::KEY_TEXT, v_text);
-            out.key_val(turn_summary::KEY_TIMESTAMP, v_timestamp);
-            out.key_val(turn_summary::KEY_STEPS, v_steps);
-            out.key_val(turn_summary::KEY_COMPLETED, v_completed);
-        })
+        let pairs = [
+            (turn_summary::KEY_ID, Some(self.id.encode_val(ctx))),
+            (turn_summary::KEY_MESSAGE_ID, Some(self.message_id.encode_val(ctx))),
+            (turn_summary::KEY_ROLE, Some(self.role.encode_val(ctx))),
+            (turn_summary::KEY_TEXT, Some(self.text.encode_val(ctx))),
+            (turn_summary::KEY_TIMESTAMP, Some(self.timestamp.encode_val(ctx))),
+            (turn_summary::KEY_STEPS, Some(self.steps.encode_val(ctx))),
+            (turn_summary::KEY_COMPLETED, Some(self.completed.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
+    }
+}
+
+/// Static property keys for `UpdaterState` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod updater_state {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_PHASE: Key = Key::new("phase");
+    pub const KEY_VERSION: Key = Key::new("version");
+    pub const KEY_PROGRESS: Key = Key::new("progress");
+    pub const KEY_NOTES: Key = Key::new("notes");
+    pub const KEY_ERROR: Key = Key::new("error");
+    pub const KEY_STAGE: Key = Key::new("stage");
+    pub const KEY_BYTES_DOWNLOADED: Key = Key::new("bytesDownloaded");
+    pub const KEY_TOTAL_BYTES: Key = Key::new("totalBytes");
+    pub const KEY_STAGING_VERSION: Key = Key::new("stagingVersion");
+    pub const KEY_SUPPORTS_INSTALL_ON_QUIT: Key = Key::new("supportsInstallOnQuit");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EncodeVal for spec::UpdaterState {
+    #[allow(clippy::manual_map)]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let pairs = [
+            (updater_state::KEY_PHASE, Some(self.phase.encode_val(ctx))),
+            (updater_state::KEY_VERSION, match self.version { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_PROGRESS, match self.progress { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_NOTES, match self.notes { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_ERROR, match self.error { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_STAGE, match self.stage { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_BYTES_DOWNLOADED, match self.bytes_downloaded { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_TOTAL_BYTES, match self.total_bytes { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_STAGING_VERSION, match self.staging_version { Some(v) => Some(v.encode_val(ctx)), None => None }),
+            (updater_state::KEY_SUPPORTS_INSTALL_ON_QUIT, Some(self.supports_install_on_quit.encode_val(ctx))),
+        ];
+        val_from_pairs(ctx, &pairs)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EncodeData for spec::UpdaterState {
+    #[allow(clippy::manual_map)]
+    fn encode_data(self) -> Data {
+        data_from_pairs(&mut [
+            (updater_state::KEY_PHASE.as_str(), Some(self.phase.encode_data())),
+            (updater_state::KEY_VERSION.as_str(), match self.version { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_PROGRESS.as_str(), match self.progress { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_NOTES.as_str(), match self.notes { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_ERROR.as_str(), match self.error { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_STAGE.as_str(), match self.stage { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_BYTES_DOWNLOADED.as_str(), match self.bytes_downloaded { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_TOTAL_BYTES.as_str(), match self.total_bytes { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_STAGING_VERSION.as_str(), match self.staging_version { Some(v) => Some(v.encode_data()), None => None }),
+            (updater_state::KEY_SUPPORTS_INSTALL_ON_QUIT.as_str(), Some(self.supports_install_on_quit.encode_data())),
+        ])
+    }
+}
+
+/// Static property keys for `VideoOpenOptions` (zero dynamic key interning).
+pub mod video_open_options {
+    use opencode_plugin_spec as spec;
+    use rune_psychoscript::bridge::{HostCtx, Key, Val};
+    use rune_psychoscript::{JsError, JsResult};
+    pub const KEY_PLAYING: Key = Key::new("playing");
+    pub const KEY_MUTED: Key = Key::new("muted");
+    pub const KEY_LOOP: Key = Key::new("loop");
+    pub const KEY_VOLUME: Key = Key::new("volume");
+
+    /// Reads `VideoOpenOptions` directly from a JS object using static keys.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::VideoOpenOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("VideoOpenOptions: expected object"));
+        }
+        let mut out = spec::VideoOpenOptions::default();
+        out.playing = ctx.obj_get(obj, KEY_PLAYING).and_then(Val::as_bool);
+        out.muted = ctx.obj_get(obj, KEY_MUTED).and_then(Val::as_bool);
+        out.r#loop = ctx.obj_get(obj, KEY_LOOP).and_then(Val::as_bool);
+        out.volume = ctx.obj_get_f64(obj, KEY_VOLUME);
+        Ok(out)
+    }
+}
+
+/// Static property keys for `VideoState` (zero dynamic key interning).
+pub mod video_state {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_STATUS: Key = Key::new("status");
+    pub const KEY_PLAYING: Key = Key::new("playing");
+    pub const KEY_MUTED: Key = Key::new("muted");
+    pub const KEY_LOOP: Key = Key::new("loop");
+    pub const KEY_VOLUME: Key = Key::new("volume");
+    pub const KEY_TIME: Key = Key::new("time");
+    pub const KEY_DURATION: Key = Key::new("duration");
+    pub const KEY_WIDTH: Key = Key::new("width");
+    pub const KEY_HEIGHT: Key = Key::new("height");
+    pub const KEY_ERROR: Key = Key::new("error");
+}
+
+impl EncodeVal for spec::VideoState {
+    #[allow(clippy::manual_map)]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let pairs = [
+            (video_state::KEY_STATUS, Some(self.status.encode_val(ctx))),
+            (video_state::KEY_PLAYING, Some(self.playing.encode_val(ctx))),
+            (video_state::KEY_MUTED, Some(self.muted.encode_val(ctx))),
+            (video_state::KEY_LOOP, Some(self.r#loop.encode_val(ctx))),
+            (video_state::KEY_VOLUME, Some(self.volume.encode_val(ctx))),
+            (video_state::KEY_TIME, Some(self.time.encode_val(ctx))),
+            (video_state::KEY_DURATION, Some(self.duration.encode_val(ctx))),
+            (video_state::KEY_WIDTH, Some(self.width.encode_val(ctx))),
+            (video_state::KEY_HEIGHT, Some(self.height.encode_val(ctx))),
+            (video_state::KEY_ERROR, match self.error { Some(v) => Some(v.encode_val(ctx)), None => None }),
+        ];
+        val_from_pairs(ctx, &pairs)
     }
 }

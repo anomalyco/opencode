@@ -125,13 +125,7 @@ pub fn install_async_tracker(ctx: &mut HostCtx<'_>, count: Arc<AtomicU32>) -> Js
     Ok(())
 }
 
-/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
-pub fn tracked_async_fn(
-    ctx: &mut HostCtx<'_>,
-    name: &str,
-    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
-) -> JsResult<Val> {
-    let raw = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+fn wrap_tracked_async(ctx: &mut HostCtx<'_>, raw: Val) -> JsResult<Val> {
     if !ctx.is_fn(raw) {
         return Err(JsError::runtime("failed to wrap async host function"));
     }
@@ -140,6 +134,16 @@ pub fn tracked_async_fn(
     };
     let args = [raw, tracker.begin.val(ctx), tracker.end.val(ctx)];
     call_fn_val(ctx, tracker.wrap.val(ctx), Val::UNDEFINED, &args)
+}
+
+/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
+pub fn tracked_async_fn(
+    ctx: &mut HostCtx<'_>,
+    name: &str,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
+) -> JsResult<Val> {
+    let raw = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+    wrap_tracked_async(ctx, raw)
 }
 
 /// Attaches an async Promise-returning host method `name` directly onto JS object `obj`.
@@ -212,9 +216,17 @@ pub fn decode_data<T: DeserializeOwned>(data: &Data) -> Result<T, serde_json::Er
     T::deserialize(&json)
 }
 
-#[inline]
+fn val_to_json(ctx: &HostCtx<'_>, val: Val) -> serde_json::Value {
+    Data::from_val(ctx, val).to_json()
+}
+
+pub(crate) fn decode_err(label: &str, err: &serde_json::Error) -> JsError {
+    JsError::runtime(format!("{label}: {err}"))
+}
+
 pub(crate) fn decode_val_as<T: DeserializeOwned>(ctx: &HostCtx<'_>, val: Val, label: &str) -> JsResult<T> {
-    decode_data(&Data::from_val(ctx, val)).map_err(|e| JsError::runtime(format!("{label}: {e}")))
+    let json = val_to_json(ctx, val);
+    T::deserialize(&json).map_err(|e| decode_err(label, &e))
 }
 
 fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {

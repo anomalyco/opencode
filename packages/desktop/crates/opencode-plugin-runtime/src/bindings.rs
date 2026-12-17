@@ -13,11 +13,11 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use opencode_plugin_spec as spec;
-use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsResult, JsVal};
 use serde::de::DeserializeOwned;
 
-use crate::js::{JsArgs, arg_opt_str, arg_str, decode_val_as, opt_arg};
+use crate::js::{JsArgs, arg_opt_str, arg_str, decode_err, decode_val_as, opt_arg};
 
 pub use crate::generated::{records, services};
 
@@ -86,7 +86,7 @@ pub fn arg_record_vec<T: DeserializeOwned>(
 ) -> JsResult<Vec<T>> {
     match Data::from_val(ctx, args.arg(index)) {
         Data::Map(m) if m.is_empty() => Ok(Vec::new()),
-        other => crate::js::decode_data(&other).map_err(|e| JsError::runtime(format!("{label}: {e}"))),
+        other => crate::js::decode_data(&other).map_err(|e| decode_err(label, &e)),
     }
 }
 
@@ -166,6 +166,32 @@ pub trait EncodeVal {
 /// Encodes a typed contract async return value into a `Send` [`Data`] payload.
 pub trait EncodeData {
     fn encode_data(self) -> Data;
+}
+
+/// Builds a plain JS object from stack-allocated `(key, Option<Val>)` pairs without
+/// monomorphizing a [`Record::build`](rune_psychoscript::Record::build) closure per record type.
+/// `None` entries are omitted; `pairs.len()` preserves the pre-reserved property slot count.
+pub fn val_from_pairs(ctx: &mut HostCtx<'_>, pairs: &[(Key, Option<Val>)]) -> Val {
+    let out = ctx.new_object(pairs.len());
+    for &(k, v) in pairs {
+        if let Some(val) = v {
+            ctx.obj_set(out, k, val);
+        }
+    }
+    out
+}
+
+/// Builds a [`Data::Map`] from stack-allocated `(key, Option<Data>)` pairs without
+/// duplicating `BTreeMap::insert` calls across generated record encoders or cloning [`Data`].
+/// `None` entries are omitted; `Some(Data::Nil)` is preserved for required fields.
+pub fn data_from_pairs(pairs: &mut [(&str, Option<Data>)]) -> Data {
+    let mut out = BTreeMap::new();
+    for (k, v) in pairs {
+        if let Some(val) = v.take() {
+            out.insert((*k).to_owned(), val);
+        }
+    }
+    Data::Map(out)
 }
 
 macro_rules! impl_encode {
