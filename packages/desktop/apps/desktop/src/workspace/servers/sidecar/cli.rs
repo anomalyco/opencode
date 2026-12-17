@@ -201,19 +201,19 @@ pub(super) fn parse_cli_version(output: &str) -> Result<String, String> {
 }
 
 /// serviceVersion (packages/desktop/src/main/service/cli-version.ts:10-22).
-pub(super) fn service_version(isolated: bool, mode: ConnectMode, version: &str) -> Option<String> {
+pub(super) fn service_version(isolated: bool, mode: ConnectMode, version: &str) -> Option<&str> {
     if mode == ConnectMode::Reconnect {
         return None;
     }
     if build_channel() == "beta" && !isolated {
         return None;
     }
-    Some(version.to_owned())
+    Some(version)
 }
 
 /// shouldRetryEnsure (packages/desktop/src/main/service/cli-version.ts:25-32).
-pub(super) fn should_retry_ensure(version: Option<&str>, message: &str) -> bool {
-    if version.is_some() {
+pub(super) fn should_retry_ensure(requirement: super::probe::VersionRequirement<'_>, message: &str) -> bool {
+    if requirement != super::probe::VersionRequirement::Any {
         return false;
     }
     message == super::service::ERR_START_FAILED || super::service::is_timed_out_error(message)

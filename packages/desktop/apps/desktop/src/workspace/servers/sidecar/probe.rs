@@ -102,10 +102,79 @@ pub(super) fn same_registration(left: &Info, right: &Info) -> bool {
     same_info(left, right) && left.password == right.password
 }
 
-/// matchesVersion() (`packages/client/src/service-version.ts:3-8`).
-pub(super) fn matches_version(version: Option<&str>, required: Option<&str>) -> bool {
-    let Some(req) = required else { return true };
-    version == Some(req)
+/// How a running local background service's version is matched before reusing or replacing it
+/// (`packages/cli-rs/parity/deviations/S03-never-replace.md`, `#55429`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VersionRequirement<'a> {
+    /// Accept any version (reconnects, beta channel, unbundled CLI, or reused dev server).
+    Any,
+    /// Reject only strictly older ordered releases; keep newer releases, same-core prereleases,
+    /// and unordered builds (`0.0.0-dev-*`, `0.0.0-beta-*`, `local`) so launch never downgrades.
+    AtLeast(&'a str),
+    /// Require exact string equality (explicit user-triggered "Restart local server").
+    Exact(&'a str),
+}
+
+/// Parses the ordered `[major, minor, patch]` release core from a version string, matching
+/// `packages/cli-rs/crates/service/src/discover.rs::older` and
+/// `packages/cli/src/services/service-version.ts::older`.
+///
+/// Builds without a release number (`local`, `0.0.0`, `0.0.0-dev-*`, `0.0.0-beta-*`, malformed
+/// strings) return `None` and have no release order; prereleases share their release core.
+fn release_core(version: &str) -> Option<[u64; 3]> {
+    let trimmed = version.trim();
+    let trimmed = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
+    let (core, rest) = match trimmed.find(['-', '+']) {
+        Some(idx) => (&trimmed[..idx], Some(&trimmed[idx..])),
+        None => (trimmed, None),
+    };
+    if let Some(suffix) = rest {
+        let valid_ident = |s: &str| {
+            !s.is_empty()
+                && s.split('.').all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        };
+        if let Some(after_dash) = suffix.strip_prefix('-') {
+            let (pre, build) = match after_dash.split_once('+') {
+                Some((p, b)) => (p, Some(b)),
+                None => (after_dash, None),
+            };
+            if !valid_ident(pre) || build.is_some_and(|b| !valid_ident(b)) {
+                return None;
+            }
+        } else if let Some(build) = suffix.strip_prefix('+')
+            && !valid_ident(build)
+        {
+            return None;
+        }
+    }
+    let parse_part = |part: &str| -> Option<u64> {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+            return None;
+        }
+        part.parse::<u64>().ok()
+    };
+    let mut parts = core.split('.');
+    let release = [parse_part(parts.next()?)?, parse_part(parts.next()?)?, parse_part(parts.next()?)?];
+    (parts.next().is_none() && release != [0, 0, 0]).then_some(release)
+}
+
+/// Whether `running` is strictly older than `required` by ordered release number.
+/// Unordered builds (`local`, `0.0.0-dev-*`, `0.0.0-beta-*`, unparseable strings) are never
+/// considered older than anything, and nothing is considered older than them.
+fn is_older_release(running: &str, required: &str) -> bool {
+    matches!((release_core(running), release_core(required)), (Some(a), Some(b)) if a < b)
+}
+
+/// matchesVersion() (`packages/client/src/service-version.ts:3-8`,
+/// `packages/cli-rs/parity/deviations/S03-never-replace.md`).
+pub(super) fn matches_version(version: Option<&str>, required: VersionRequirement<'_>) -> bool {
+    match required {
+        VersionRequirement::Any => true,
+        VersionRequirement::AtLeast(req) => {
+            version.is_some_and(|ver| !ver.trim().is_empty() && !is_older_release(ver, req))
+        }
+        VersionRequirement::Exact(req) => version == Some(req),
+    }
 }
 
 pub(super) const ERR_INCOMPATIBLE_PROTOCOL: &str =
@@ -113,8 +182,8 @@ pub(super) const ERR_INCOMPATIBLE_PROTOCOL: &str =
 pub(super) const ERR_START_FAILED: &str = "Background service failed to start";
 
 /// decide() (`packages/client/src/service-probe.ts:22-32`).
-pub(super) fn decide(service: &LocalService, required_version: Option<&str>) -> Decision {
-    if !matches_version(service.version.as_deref(), required_version) {
+pub(super) fn decide(service: &LocalService, required: VersionRequirement<'_>) -> Decision {
+    if !matches_version(service.version.as_deref(), required) {
         let pty = if service.state == ServiceState::Ready { PtyMode::Handoff } else { PtyMode::Clear };
         return Decision::Replace { pty };
     }
@@ -129,15 +198,16 @@ pub(super) fn decide(service: &LocalService, required_version: Option<&str>) -> 
 }
 
 /// Validates that `file` (`service.json`) registers the same local endpoint (`base`, `auth`)
-/// and exact `required_version`, so `launch::head_start` never adopts an outdated pre-update daemon.
+/// and satisfies `required`, so `launch::head_start` never adopts an outdated pre-update daemon
+/// while still adopting a newer or cross-channel daemon.
 pub(super) fn registration_matches(
     file: &Path,
     base: &str,
     auth: Option<&str>,
-    required_version: &str,
+    required: VersionRequirement<'_>,
 ) -> bool {
     let Some(info) = read_info(file) else { return false };
-    if !matches_version(info.version.as_deref(), Some(required_version)) {
+    if !matches_version(info.version.as_deref(), required) {
         return false;
     }
     if auth_header(info.password.as_deref()).as_deref() != auth {
