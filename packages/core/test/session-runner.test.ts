@@ -4749,6 +4749,22 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[1]?.maxTokens).toBe(16_000)
   })
 
+  scenario("settles automatic compaction when a compaction hook dies", function* (s) {
+    s.currentModel = smallWindowModel
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "text-hook-first", 59_000))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "compaction", () => Effect.die(new Error("hook rejected")))
+    yield* s.admit("Recent request ".repeat(400))
+
+    expect(Exit.isFailure(yield* s.resume.pipe(Effect.exit))).toBeTrue()
+    expect(s.requests).toHaveLength(0)
+    expect((yield* s.context).filter((message) => message.type === "compaction")).toMatchObject([
+      { status: "failed", reason: "auto", error: { type: "unknown", message: "hook rejected" } },
+    ])
+  })
+
   scenario("publishes the original overflow when recovery summarization fails", function* (s) {
     yield* setupOverflowRecovery(s)
     yield* s.llm.push(
