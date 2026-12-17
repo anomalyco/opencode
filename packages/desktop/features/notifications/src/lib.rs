@@ -419,55 +419,70 @@ fn sync_sink(host: &mut dyn NotificationsHost, recheck_unavailable: bool) {
     }
 }
 
-/// Request `id` was answered (here, in another window, from its toast, or the server settled
-/// it): its notification goes, as the dock's does.
+/// Builds a deterministic OS notification ID for `(prefix, server, id)`.
+///
+/// Sidecar (and empty legacy) keys stay `"{prefix}-{id}"` so pre-restart sidecar toasts still
+/// clear; non-sidecar servers include a 64-bit FNV-1a hash while keeping `req-` / `run-` prefixes.
+pub(crate) fn note_os_id(prefix: &str, server: &str, id: &str) -> String {
+    if server.is_empty() || server == ServerKey::SIDECAR {
+        return format!("{prefix}-{id}");
+    }
+    let hash = server.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{prefix}-{hash:016x}-{id}")
+}
+
+fn clear_os_note(host: &mut dyn NotificationsHost, prefix: &str, server: &ServerKey, id: &str, remove: fn(&mut Notifier, &str)) {
+    if id.is_empty() {
+        return;
+    }
+    ensure_sink(host);
+    if !host.notifier().shows() {
+        return;
+    }
+    let os_id = note_os_id(prefix, server.as_str(), id);
+    remove(host.notifier_mut(), &os_id);
+}
+
+/// Request `id` was answered on the active server: its notification goes, as the dock's does.
 pub fn answered(host: &mut dyn NotificationsHost, id: &str) {
-    if id.is_empty() {
-        return;
-    }
-    ensure_sink(host);
-    if !host.notifier().shows() {
-        return;
-    }
-    host.notifier_mut().remove_delivered(&format!("req-{id}"));
+    let server = host.active_server_key();
+    answered_on(host, &server, id);
 }
 
-/// Like [`answered`], for an actionable toast button click that proves `req-{id}` is still
-/// present in the OS notification list (symmetric with `run-` click dismissal in [`poll`]).
-pub(crate) fn answered_click(host: &mut dyn NotificationsHost, id: &str) {
-    if id.is_empty() {
-        return;
-    }
-    ensure_sink(host);
-    if !host.notifier().shows() {
-        return;
-    }
-    host.notifier_mut().force_remove_delivered(&format!("req-{id}"));
+/// Like [`answered`], targeting `server` explicitly.
+pub fn answered_on(host: &mut dyn NotificationsHost, server: &ServerKey, id: &str) {
+    clear_os_note(host, "req", server, id, Notifier::remove_delivered);
 }
 
-/// A session's run notification goes once the session has been looked at.
+/// Like [`answered_on`], for an actionable toast button click that proves the request toast is
+/// still present in the OS notification list (symmetric with `run-` click dismissal in [`poll`]).
+pub(crate) fn answered_click_on(host: &mut dyn NotificationsHost, server: &ServerKey, id: &str) {
+    clear_os_note(host, "req", server, id, Notifier::force_remove_delivered);
+}
+
+/// A session's run notification on the active server goes once the session has been looked at.
 pub fn seen(host: &mut dyn NotificationsHost, session: &str) {
-    if session.is_empty() {
-        return;
-    }
-    ensure_sink(host);
-    if !host.notifier().shows() {
-        return;
-    }
-    host.notifier_mut().remove_delivered(&format!("run-{session}"));
+    let server = host.active_server_key();
+    seen_on(host, &server, session);
 }
 
-/// Clears a session's run notification only when this process's coordinator already tracks it
-/// (used during rapid held-key tab scrubbing before the final target settles).
+/// Like [`seen`], targeting `server` explicitly.
+pub fn seen_on(host: &mut dyn NotificationsHost, server: &ServerKey, session: &str) {
+    clear_os_note(host, "run", server, session, Notifier::remove_delivered);
+}
+
+/// Clears a session's run notification on the active server only when this process's coordinator
+/// already tracks it (used during rapid held-key tab scrubbing before the final target settles).
 pub fn seen_if_shown(host: &mut dyn NotificationsHost, session: &str) {
-    if session.is_empty() {
-        return;
-    }
-    ensure_sink(host);
-    if !host.notifier().shows() {
-        return;
-    }
-    host.notifier_mut().take_out(&format!("run-{session}"));
+    let server = host.active_server_key();
+    seen_if_shown_on(host, &server, session);
+}
+
+/// Like [`seen_if_shown`], targeting `server` explicitly.
+pub fn seen_if_shown_on(host: &mut dyn NotificationsHost, server: &ServerKey, session: &str) {
+    clear_os_note(host, "run", server, session, Notifier::take_out);
 }
 
 /// The app quits: the requests of its own server and extension toasts end with it, so their notifications go.
@@ -504,6 +519,7 @@ pub fn on_action(host: &mut dyn NotificationsHost, click: &mut rune_notify::Clic
 pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
     sync_sink(host, false);
     let mut opened = false;
+    let mut waiting = false;
     for mut click in actions::take(host) {
         if click.get("kind") == Some("plugin") {
             let plugin_id = click.get("plugin_id").unwrap_or("").to_owned();
@@ -548,6 +564,7 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
             }
             actions::Outcome::Wait => {
                 CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(click);
+                waiting = true;
                 continue;
             }
             actions::Outcome::Open => {}
@@ -567,12 +584,15 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
         host.open_session_from_notification(&server, session, tx);
         opened = true;
     }
+    if waiting {
+        tx.wake_after(std::time::Duration::from_millis(50));
+    }
     opened
 }
 
 /// The server a click's notification came from: its key, or, from a build that named servers by
 /// address, the app's own server's address.
-fn click_server(own_base: Option<&str>, from: &str) -> ServerKey {
+pub(crate) fn click_server(own_base: Option<&str>, from: &str) -> ServerKey {
     if from.is_empty() || own_base == Some(from) {
         return ServerKey::sidecar();
     }

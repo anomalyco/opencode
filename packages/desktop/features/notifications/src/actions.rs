@@ -157,34 +157,75 @@ pub enum Outcome {
     Open,
 }
 
-/// Polls a waiting click waits for its request, at most: the launch's connection and the read.
+/// Retry-budget ticks a waiting click waits for its request (`200 * 50 ms = 10 s` total).
 const TRIES: u32 = 200;
+/// Minimum interval (seconds) between retry-budget increments (matches `poll`'s 50 ms wake).
+const TRY_INTERVAL_SECS: f64 = 0.05;
+/// Minimum interval (seconds) between `read_requests_on` retries after the initial miss.
+const READ_INTERVAL_SECS: f64 = 0.25;
+/// One-nanosecond tolerance so IEEE-754 decimal steps (e.g. `0.15 - 0.10`) satisfy `0.05`.
+const CLOCK_EPS: f64 = 1e-9;
 const TRIED: &str = "rune.tries";
+const TRIED_AT: &str = "rune.tried_at";
+const READ_AT: &str = "rune.read_at";
+
+fn clock_info(click: &rune_notify::Click, key: &str) -> Option<f64> {
+    click.get(key)?.parse::<f64>().ok().filter(|t| t.is_finite())
+}
+
+fn set_info(click: &mut rune_notify::Click, key: &str, value: String) {
+    click.info.retain(|(k, _)| k != key);
+    click.info.push((key.to_owned(), value));
+}
 
 /// Answers `click`'s button, when it's one this window can answer.
 pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> Outcome {
     let (Some(action), Some(request)) = (click.action().map(str::to_owned), click.get("request").map(str::to_owned)) else {
         return Outcome::Open;
     };
-    if !host.has_pending_request(&request) {
+    let server = crate::click_server(host.own_server_base().as_deref(), click.get("server").unwrap_or(""));
+    if !host.is_known_live_server(&server) {
+        return Outcome::Open;
+    }
+    if !host.has_pending_request_on(&server, &request) {
         let tries = click.get(TRIED).and_then(|t| t.parse::<u32>().ok()).unwrap_or(0);
         let session = click.get("session").unwrap_or_default().to_owned();
-        let has_tab = !session.is_empty() && {
-            let root = host.root_session_id(&session).to_owned();
-            host.has_tab_for_root(&root)
-        };
+        let has_tab = !session.is_empty() && host.has_tab_for_session_on(&server, &session);
         if tries >= TRIES || !has_tab {
             return Outcome::Open;
         }
-        host.read_requests(&session);
-        click.info.retain(|(k, _)| k != TRIED);
-        click.info.push((TRIED.to_owned(), (tries + 1).to_string()));
+        let now = host.clock();
+        if now.is_finite() {
+            let stamp = now.to_string();
+            let read_at = clock_info(click, READ_AT);
+            let read_due = tries == 0
+                || read_at.is_none_or(|prev| now >= prev && now - prev >= READ_INTERVAL_SECS - CLOCK_EPS);
+            if read_due {
+                host.read_requests_on(&server, &session);
+                set_info(click, READ_AT, stamp.clone());
+            } else if read_at.is_some_and(|prev| now < prev) {
+                set_info(click, READ_AT, stamp.clone());
+            }
+            let tried_at = clock_info(click, TRIED_AT);
+            let try_due = tries == 0
+                || tried_at.is_none_or(|prev| now < prev || now - prev >= TRY_INTERVAL_SECS - CLOCK_EPS);
+            if try_due {
+                set_info(click, TRIED, (tries + 1).to_string());
+                set_info(click, TRIED_AT, stamp);
+            }
+        } else {
+            click.info.retain(|(k, _)| k != TRIED_AT && k != READ_AT);
+            if tries % 5 == 0 {
+                host.read_requests_on(&server, &session);
+            }
+            set_info(click, TRIED, (tries + 1).to_string());
+        }
         return Outcome::Wait;
     }
     let request = request.as_str();
     match click.get("kind") {
         Some("permission") if matches!(action.as_str(), "once" | "always" | "reject") => {
-            host.reply_permission_or_question(request, NotificationReply::Permission(&action));
+            host.reply_permission_or_question_on(&server, request, NotificationReply::Permission(&action));
         }
         Some("question") => {
             let field = click.get("field").unwrap_or_default().to_owned();
@@ -199,11 +240,11 @@ pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> 
                     None => return Outcome::Open,
                 },
             };
-            host.reply_permission_or_question(request, NotificationReply::Question(json!({ field: value })));
+            host.reply_permission_or_question_on(&server, request, NotificationReply::Question(json!({ field: value })));
         }
         _ => return Outcome::Open,
     }
-    crate::answered_click(host, request);
+    crate::answered_click_on(host, &server, request);
     Outcome::Answered
 }
 
