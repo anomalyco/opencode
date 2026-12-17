@@ -221,7 +221,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut sent = false;
     for effect in s.queue.submit.step(event) {
         let Effect::Submit { mode } = effect;
-        s.submit_mode(mode, tx);
+        s.submit_mode_from(mode, crate::send::PromptOrigin::Deferred, tx);
         sent = true;
     }
     sent
