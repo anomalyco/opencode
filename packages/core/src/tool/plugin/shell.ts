@@ -650,7 +650,7 @@ export const Plugin = {
                   cause instanceof Machine.Unknown
                 )
                   return Effect.fail(error)
-                return restore(Effect.raceFirst(validateWorkdir(remote), stoppedBeforeStart)).pipe(
+                return restore(Effect.raceFirst(validateWorkdir(remote, workingDirectory), stoppedBeforeStart)).pipe(
                   Effect.catchTag("Environment.Failed", () => Effect.fail(error)),
                   Effect.andThen(Effect.fail(error)),
                 )
