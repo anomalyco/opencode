@@ -130,6 +130,8 @@ pub struct Notifier {
     /// Registered `(id, waker)` keeping this window's weak entry in [`WAKERS`] alive for the
     /// lifetime of the window and unregistered on [`Drop`].
     waker: Option<(u64, Waker)>,
+    /// Active wait states for actionable toast clicks whose request is not loaded yet.
+    pub(crate) action_waits: Vec<actions::ActionWait>,
 }
 
 impl Drop for Notifier {
@@ -453,6 +455,7 @@ pub fn answered(host: &mut dyn NotificationsHost, id: &str) {
 
 /// Like [`answered`], targeting `server` explicitly.
 pub fn answered_on(host: &mut dyn NotificationsHost, server: &ServerKey, id: &str) {
+    actions::forget_request(host, server, id);
     clear_os_note(host, "req", server, id, Notifier::remove_delivered);
 }
 
@@ -507,6 +510,11 @@ pub fn quitting(host: &mut dyn NotificationsHost) {
             sink.remove(&id);
         }
     });
+}
+
+/// Drops pending wait/retry state and queued actionable clicks targeting `server`.
+pub fn forget_server(host: &mut dyn NotificationsHost, server: &ServerKey) {
+    actions::forget_server(host, server);
 }
 
 /// Answers an actionable toast click (`permission` decision or `question` reply) against `host`.
@@ -585,7 +593,9 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
         opened = true;
     }
     if waiting {
-        tx.wake_after(std::time::Duration::from_millis(50));
+        tx.wake_after(actions::POLL_INTERVAL);
+    } else if let Some(delay) = actions::prune_expired(host) {
+        tx.wake_after(delay);
     }
     opened
 }

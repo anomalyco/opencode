@@ -51,6 +51,17 @@ pub(crate) fn shows(s: &App) -> bool {
     s.kernel.slots.get(&NOTIFIER).shows()
 }
 
+/// Drops pending actionable-toast wait state and queued clicks targeting `server`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn forget_server(s: &mut App, server: &ServerKey) {
+    if s.kernel.slots.try_untracked(&NOTIFIER).is_some() {
+        opencode_feature_notifications::forget_server(s, server);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn forget_server(_: &mut App, _: &opencode_kit::servers::ServerKey) {}
+
 #[cfg(target_arch = "wasm32")]
 pub fn answered(_: &mut App, _: &str) {}
 
