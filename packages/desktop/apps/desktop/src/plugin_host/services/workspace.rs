@@ -163,17 +163,11 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     half.watchers.reap(keep_vm);
 }
 
+/// Active workspace directory for the current route: delegates to [`App::composer_directory`] so
+/// sessions never fall back to `draft_dir()`, while `Home`/`Automations` keep `draft_dir()`
+/// locally (non-live or local sidecar) and return empty on remote live servers.
 pub(super) fn raw_workspace_dir(app: &App) -> String {
-    use crate::servers::runtime::{active, same_peer_key as same};
-    match &*app.route {
-        crate::Route::Session { server, id } if !app.live() || same(server, active(app)) => app.session_untracked(id)
-            .map(|s| s.directory.as_str()).filter(|d| !d.is_empty())
-            .or_else(|| app.tabs.iter().find(|t| !t.is_draft() && same(&t.server, server) && t.id == *id).map(|t| t.directory.as_str()))
-            .unwrap_or_default().to_owned(),
-        crate::Route::Draft(id) => app.tabs.iter().find(|t| t.is_draft() && t.id == *id)
-            .map_or_else(|| app.draft_dir().to_owned(), |t| if !app.live() || same(&t.server, active(app)) { t.directory.clone() } else { String::new() }),
-        crate::Route::Session { .. } | crate::Route::Home | crate::Route::Automations => String::new(),
-    }
+    app.composer_directory()
 }
 
 /// Resolves the active workspace's verified local physical root, refusing remote servers

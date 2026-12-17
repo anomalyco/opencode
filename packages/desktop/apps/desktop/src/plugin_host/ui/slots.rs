@@ -227,23 +227,7 @@ pub(super) fn norm_opt_str(v: Option<&str>) -> Option<&str> {
 pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
     match &*app.route {
         Route::Session { server: route_server, id } => {
-            let dir = (!app.live()
-                || crate::servers::runtime::same_peer_key(route_server, crate::servers::runtime::active(app)))
-                .then(|| app.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()))
-                .flatten()
-                .or_else(|| {
-                    app.tabs
-                        .iter()
-                        .find(|t| {
-                            !t.is_draft()
-                                && crate::servers::runtime::same_peer_key(&t.server, route_server)
-                                && t.id == *id
-                        })
-                        .map(|t| t.directory.as_str())
-                        .filter(|d| !d.is_empty())
-                })
-                .map(Cow::Borrowed);
-            (route_server.as_str(), dir)
+            (route_server.as_str(), app.route_session_dir(route_server, id).map(Cow::Borrowed))
         }
         Route::Draft(id) => match app.tabs.iter().find(|t| t.is_draft() && t.id == *id) {
             Some(t) => (

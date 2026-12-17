@@ -48,17 +48,10 @@ impl McpHost for App {
         let active = crate::servers::runtime::active(self);
         let on_active = |server: &ServerKey| !self.live() || crate::servers::runtime::same_peer_key(server, active);
         match &*self.route {
-            crate::Route::Session { server, id } if on_active(server) => self
-                .session(id)
-                .map(|s| s.directory.clone())
-                .filter(|d| !d.is_empty())
-                .or_else(|| {
-                    self.tabs
-                        .iter()
-                        .find(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, server) && t.id == *id)
-                        .map(|t| t.directory.clone())
-                })
-                .unwrap_or_default(),
+            crate::Route::Session { server, id } if on_active(server) => {
+                let _ = &*self.sessions;
+                self.route_session_dir(server, id).unwrap_or_default().to_owned()
+            }
             crate::Route::Draft(id) => self
                 .tabs
                 .iter()

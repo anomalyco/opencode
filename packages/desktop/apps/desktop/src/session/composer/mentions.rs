@@ -57,22 +57,9 @@ fn composer_dir(app: &App) -> Option<&str> {
     let server = crate::servers::runtime::active(app);
     match &*app.route {
         Route::Session { server: route_server, id } => {
-            if live && !crate::servers::runtime::same_peer_key(route_server, server) {
-                return None;
-            }
-            app.session_untracked(id)
-                .map(|s| s.directory.as_str())
-                .filter(|d| !d.is_empty())
-                .or_else(|| {
-                    app.tabs
-                        .iter()
-                        .find(|t| {
-                            !t.is_draft()
-                                && crate::servers::runtime::same_peer_key(&t.server, route_server)
-                                && t.id == *id
-                        })
-                        .map(|t| t.directory.as_str())
-                })
+            (!live || crate::servers::runtime::same_peer_key(route_server, server))
+                .then(|| app.route_session_dir(route_server, id))
+                .flatten()
         }
         Route::Draft(id) => match app.tabs.iter().find(|t| t.is_draft() && t.id == *id) {
             Some(t) if !live || crate::servers::runtime::same_peer_key(&t.server, server) => {
@@ -335,6 +322,31 @@ impl MentionsHost for App {
 }
 
 impl App {
+    /// Non-empty directory for session `(server, id)`: reads `session_untracked(id)` only when
+    /// `!self.live()` or `same_peer_key(server, active(self))`, falling back to the matching
+    /// non-draft `(server, id)` tab's non-empty directory.
+    pub(crate) fn route_session_dir(
+        &self,
+        server: &opencode_kit::servers::ServerKey,
+        id: &str,
+    ) -> Option<&str> {
+        (!self.live()
+            || crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self)))
+            .then(|| self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()))
+            .flatten()
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .find(|t| {
+                        !t.is_draft()
+                            && crate::servers::runtime::same_peer_key(&t.server, server)
+                            && t.id == id
+                    })
+                    .map(|t| t.directory.as_str())
+                    .filter(|d| !d.is_empty())
+            })
+    }
+
     /// The composer's directory: the open session's, or where a new one starts.
     pub fn composer_directory(&self) -> String {
         composer_dir(self).unwrap_or_default().to_owned()
