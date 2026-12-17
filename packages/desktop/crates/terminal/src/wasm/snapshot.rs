@@ -269,7 +269,7 @@ pub(crate) fn decode_snapshot(
 
     let hyperlinks = match r.u8().ok_or(Malformed)? {
         0 => None,
-        1 => Some(Arc::new(decode_hyperlinks(&mut r, rows).ok_or(Malformed)?)),
+        1 => Some(Arc::new(decode_hyperlinks(&mut r, cols, rows).ok_or(Malformed)?)),
         _ => return Err(Malformed),
     };
 
@@ -328,7 +328,7 @@ fn decode_find(r: &mut Reader<'_>, rows: u16) -> Option<FindView> {
     Some(FindView { total, selected, hits })
 }
 
-fn decode_hyperlinks(r: &mut Reader<'_>, rows: u16) -> Option<HyperlinkView> {
+fn decode_hyperlinks(r: &mut Reader<'_>, cols: u16, rows: u16) -> Option<HyperlinkView> {
     let truncated = r.bool()?;
     let uri_count = r.u32()? as usize;
     if uri_count > MAX_HYPERLINK_URIS { return None; }
@@ -350,7 +350,7 @@ fn decode_hyperlinks(r: &mut Reader<'_>, rows: u16) -> Option<HyperlinkView> {
         let start = r.u16()?;
         let end = r.u16()?;
         let uri = r.u32()?;
-        if row >= rows || start > end || (uri as usize) >= uris.len() { return None; }
+        if row >= rows || start > end || end >= cols || (uri as usize) >= uris.len() { return None; }
         if let Some((pr, pe)) = prev && (row, start) <= (pr, pe) { return None; }
         prev = Some((row, end));
         spans.push(HyperlinkSpan { row, start, end, uri });
