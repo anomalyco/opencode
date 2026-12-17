@@ -137,9 +137,11 @@ pub enum Panel {
     Script { script: crate::jobs::Script, code: String, phase: ScriptPhase, back_lit: bool },
 }
 
-/// The machine: the panel, the counter its attempts come from, and the Stops in flight by row
-/// key (a shell's id, a script's job id, a subagent's session) with their attempts. `armed`: the
-/// row whose Stop was pressed once and waits for a second press to confirm, with when (ms).
+/// The machine: the panel, the counter its attempts come from, and the Stops in flight keyed by
+/// unique attempt (`stopping_entries`: `(scope, key)`, where `key` is a shell's id, a script's job
+/// id, or a subagent's session). `stopping` stays synchronized with every key that still has at
+/// least one in-flight attempt for callers reading `.keys()`. `armed`: the row whose Stop was
+/// pressed once and waits for a second press to confirm, with when (ms).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub panel: Panel,
@@ -147,7 +149,7 @@ pub struct Activity {
     pub panel_attempt: u64,
     issued: u64,
     pub stopping: BTreeMap<String, u64>,
-    pub stopping_scopes: BTreeMap<u64, String>,
+    pub stopping_entries: BTreeMap<u64, (String, String)>,
     pub armed: Option<(String, i64)>,
 }
 
@@ -223,9 +225,7 @@ impl Activity {
 
     /// Whether a stop for `key` is currently in flight in `scope`.
     pub fn is_stopping_in(&self, scope: &str, key: &str, same: impl Fn(&str, &str) -> bool) -> bool {
-        self.stopping
-            .get(key)
-            .is_some_and(|attempt| self.stopping_scopes.get(attempt).is_some_and(|s| same(s, scope)))
+        self.stopping_entries.values().any(|(s, k)| k == key && same(s, scope))
     }
 }
 
@@ -464,17 +464,13 @@ fn request_stop(
     }
     let issued = state.issued + 1;
     let mut stopping = state.stopping;
-    let replaced = stopping.insert(key.clone(), issued);
-    let mut stopping_scopes = state.stopping_scopes;
-    let mut effects = Vec::with_capacity(2 + usize::from(replaced.is_some()));
-    if let Some(prev) = replaced {
-        stopping_scopes.remove(&prev);
-        effects.push(Effect::TimerCancel(Some(prev)));
-    }
-    stopping_scopes.insert(issued, scope.to_owned());
-    effects.push(Effect::RunStop { attempt: issued, key, kind });
-    effects.push(Effect::TimerStart { attempt: issued, timer: Timer::Stopping });
-    (Activity { issued, stopping, stopping_scopes, ..state }, effects)
+    stopping.insert(key.clone(), issued);
+    let mut stopping_entries = state.stopping_entries;
+    stopping_entries.insert(issued, (scope.to_owned(), key.clone()));
+    (
+        Activity { issued, stopping, stopping_entries, ..state },
+        vec![Effect::RunStop { attempt: issued, key, kind }, Effect::TimerStart { attempt: issued, timer: Timer::Stopping }],
+    )
 }
 
 /// A Stop settled (`Some((reply_scope, stopped, now))`) or timed out.
@@ -486,25 +482,28 @@ fn settle_stop(
     scope: &str,
     same_scope: &impl Fn(&str, &str) -> bool,
 ) -> (Activity, Vec<Effect>) {
-    let Some(key) = state.stopping.iter().find(|(_, a)| **a == attempt).map(|(k, _)| k.clone()) else {
-        return (state, Vec::new());
-    };
-    let stop_scope = state.stopping_scopes.get(&attempt).cloned();
-    if let Some((expected, _, _)) = settled
-        && !stop_scope.as_deref().is_some_and(|ss| same_scope(ss, expected))
-    {
+    let matches = state
+        .stopping_entries
+        .get(&attempt)
+        .is_some_and(|(ss, _)| settled.is_none_or(|(expected, _, _)| same_scope(ss, expected)));
+    if !matches {
         return (state, Vec::new());
     }
+    let mut stopping_entries = state.stopping_entries;
+    let Some((stop_scope, key)) = stopping_entries.remove(&attempt) else {
+        return (Activity { stopping_entries, ..state }, Vec::new());
+    };
     let mut stopping = state.stopping;
-    stopping.remove(&key);
-    let mut stopping_scopes = state.stopping_scopes;
-    stopping_scopes.remove(&attempt);
+    if let Some(other) = stopping_entries.iter().rev().find_map(|(&a, (_, k))| (*k == key).then_some(a)) {
+        stopping.insert(key.clone(), other);
+    } else {
+        stopping.remove(&key);
+    }
     let cancel = Effect::TimerCancel(Some(attempt));
-    let same_panel = same_scope(&state.panel_scope, scope)
-        && stop_scope.as_deref().is_some_and(|ss| same_scope(&state.panel_scope, ss));
+    let same_panel = same_scope(&state.panel_scope, scope) && same_scope(&state.panel_scope, &stop_scope);
     let shown_shell = same_panel && matches!(&state.panel, Panel::Shell { shell, phase: Phase::Running, .. } if shell.id == key);
     let shown_script = same_panel && matches!(&state.panel, Panel::Script { script, phase: ScriptPhase::Running, .. } if script.id == key);
-    let state = Activity { stopping, stopping_scopes, ..state };
+    let state = Activity { stopping, stopping_entries, ..state };
     if shown_script {
         if let Some((_, true, now)) = settled
             && let Panel::Script { script, code, back_lit, .. } = state.panel

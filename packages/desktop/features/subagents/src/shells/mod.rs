@@ -368,9 +368,9 @@ pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
             let matches_stop = host
                 .shells()
                 .activity
-                .stopping_scopes
+                .stopping_entries
                 .get(&attempt)
-                .is_some_and(|s| host.same_server_scope(s, &scope));
+                .is_some_and(|(s, _)| host.same_server_scope(s, &scope));
             if !matches_stop {
                 return;
             }
