@@ -25,12 +25,13 @@ const ACTION_GAP: f32 = 2.0;
 const ACTION_CLEAR_GAP: f32 = 4.0;
 pub(super) const ROW_END_PAD: f32 = 6.0;
 /// How far right of the row's end padding the action bar sits, so the archive glyph lines up
-/// optically with the busy spinner (`status_mark`, `BUSY_GLYPH` centred in a 16 pt cell): the
-/// archive box's side wall ends where the spinner's last dot column ends, and only the lid's
-/// 1-unit lip overhangs past it. The dots span 1..15 of their 16 view; the archive's wall ends at
-/// 14 of 16 and its lid at 15 (`ACTION_ICON` centred in an `ACTION_BTN` button).
+/// optically with the busy spinner (`status_mark`, `BUSY_GLYPH` centred in a 16 pt cell). Both
+/// ink 1/16 short of their box edge (the radar dots and the archive path each span 1..15 of 16),
+/// so the first terms put their ink edges flush; the archive's solid lid reads heavier than the
+/// spinner's faint outer dots, so it sits `OPTICAL_INSET` further in.
 pub(super) const ACTION_END_SHIFT: f32 =
-    (ACTION_BTN - ACTION_ICON) / 2.0 + 2.0 * ACTION_ICON / 16.0 - (16.0 - BUSY_GLYPH) / 2.0 - BUSY_GLYPH / 16.0;
+    (ACTION_BTN - ACTION_ICON) / 2.0 + ACTION_ICON / 16.0 - (16.0 - BUSY_GLYPH) / 2.0 - BUSY_GLYPH / 16.0 - OPTICAL_INSET;
+const OPTICAL_INSET: f32 = 1.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ArchiveAction {
