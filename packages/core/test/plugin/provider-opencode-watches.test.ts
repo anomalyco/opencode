@@ -1272,9 +1272,10 @@ describe("OpencodeWatches.shellTarget", () => {
 
   it.effect("uses GitHub's moved repository location for a push target, and skips ambiguous notices", () =>
     Effect.sync(() => {
+      // Captured sideband lines end in padding spaces, or a terminal clear sequence on a TTY.
       const movedHttps = [
-        "remote: This repository moved. Please use the new location:",
-        "remote:   https://github.com/new-owner/new-repo.git",
+        "remote: This repository moved. Please use the new location:        ",
+        "remote:   https://github.com/new-owner/new-repo.git        ",
         "To https://github.com/old-owner/old-repo.git",
         "   1111111..2222222  main -> main",
         "",
@@ -1286,8 +1287,8 @@ describe("OpencodeWatches.shellTarget", () => {
       })
 
       const movedSsh = [
-        "remote: This repository moved. Please use the new location:",
-        "remote:   git@github.com:new-owner/new-repo.git",
+        "remote: This repository moved. Please use the new location:\x1b[K",
+        "remote:   git@github.com:new-owner/new-repo.git\x1b[K",
         "To github.com:old-owner/old-repo.git",
         " * [new branch]      feature -> feature",
         "",

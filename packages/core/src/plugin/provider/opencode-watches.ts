@@ -782,10 +782,11 @@ export function shellTarget(command: string, shell: typeof ShellOutput.Type) {
   if (!/(?:^|[\s;&|(])git\s+(?:-C\s+\S+\s+)?push\b/.test(command)) return undefined
   // Git doesn't print the full SHA a commit watch needs, so the push watches its branch.
   // GitHub's transfer notice points at the canonical repository; the To line still shows the legacy one.
+  // Sideband lines end with padding spaces or a terminal clear sequence.
   const moved = new Set(
     Array.from(
       shell.output.matchAll(
-        /^remote: This repository moved\. Please use the new location:\r?\nremote:[ \t]+(?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/gm,
+        /^remote: This repository moved\. Please use the new location:(?:[ \t]|\x1b\[K)*\r?\nremote:[ \t]+(?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?(?:[ \t]|\x1b\[K)*$/gm,
       ),
       (match) => match[1],
     ),
