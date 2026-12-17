@@ -355,15 +355,24 @@ fn render_session_row(
             (p, sv) => p.or(sv),
         }
     }).flatten();
-    // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
-    // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
+    // Read the drag slots outside the row's `rune::memo` so the sidebar region subscribes to
+    // them; the row's drag offset and lifted flag join `row_ver` so only rows whose place
+    // changes rebuild. Pinned rows reorder among themselves (`pin_drag.rs`); every other root
+    // row in a list with manual groups can be dragged onto a group (`group_drag.rs`).
     let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
+    let group_draggable = !draggable && super::group_drag::eligible(s, sr);
     let (drag_offset, drag_lifted) = if draggable {
         let drag = s.kernel.slots.get(&super::pin_drag::PIN_DRAG);
+        (drag.offset(sr.uid()), drag.lifted(sr.uid()))
+    } else if group_draggable {
+        let drag = s.kernel.slots.get(&super::group_drag::GROUP_DRAG);
         (drag.offset(sr.uid()), drag.lifted(sr.uid()))
     } else {
         (0.0, false)
     };
+    // A group highlighted as the drop target washes its rows too, so the whole container reads as
+    // one drop zone rather than only its header.
+    let drop_target = super::group_drag::row_target(s, &info.key);
     let row_key = format!("nav-row-{}", sr.uid());
     let heard = s.session_browser_heard(&info.server, &info.id);
     let row_ver = {
@@ -382,7 +391,7 @@ fn render_session_row(
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree.as_deref()),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
-            (drag_offset.to_bits(), drag_lifted),
+            (drag_offset.to_bits(), drag_lifted, drop_target),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
             (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref(), subtitle.as_deref()),
         )
@@ -543,11 +552,20 @@ fn render_session_row(
             .focus_inset(p)
             .hover_group_focus()
             .hover_motion(INSTANT, INSTANT)
-            .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
+            .fill(if drop_target {
+                p.accent.alpha(if p.dark { 0.16 } else { 0.10 })
+            } else if highlighted || marked {
+                p.pressed
+            } else {
+                Color::TRANSPARENT
+            })
             .hover(if highlighted { p.pressed } else { p.hover })
             .press(p.pressed)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 if draggable && super::pin_drag::take_press(s, &uid_press) {
+                    return;
+                }
+                if group_draggable && super::group_drag::take_press(s, &uid_press) {
                     return;
                 }
                 if crate::view::sidebar::selection::handle_press(s, &sel_press, tx) {
@@ -572,7 +590,13 @@ fn render_session_row(
             .children(heard.map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
             .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
-        let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
+        let row_el = if draggable {
+            pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted)
+        } else if group_draggable {
+            group_drag_row(row_el, sr.uid(), &sr.session.key, drag_offset, drag_lifted, sr.status != Status::Working)
+        } else {
+            row_el
+        };
         if muted || has_draft {
             let tab_status = match sr.status {
                 Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
@@ -624,6 +648,24 @@ fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
             super::pin_drag::note_rect(s, &rect_uid, rect);
         })
         .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::pin_drag::on_drag(s, &drag_uid, d, tx))
+        .offset(0.0, offset);
+    if lifted {
+        row_el.raise().offset_motion(rune::Anim::INSTANT)
+    } else {
+        row_el.offset_motion(PIN_GLIDE)
+    }
+}
+
+/// A session row that can be dragged into or out of a manual group (`group_drag.rs`): it
+/// reports where it lays out, follows the pointer while lifted, and reports its drag.
+fn group_drag_row(row_el: El, uid: &str, key: &str, offset: f32, lifted: bool, take_out: bool) -> El {
+    let (rect_uid, layout_key, drag_uid, drag_key) = (uid.to_owned(), key.to_owned(), uid.to_owned(), key.to_owned());
+    let row_el = row_el
+        .on_layout_tx(move |s: &mut App, rect: [f32; 4], tx: &mut Tx| {
+            tx.live_only();
+            super::group_drag::note_row_rect(s, &rect_uid, &layout_key, rect, take_out);
+        })
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::group_drag::on_drag(s, &drag_uid, &drag_key, d, tx))
         .offset(0.0, offset);
     if lifted {
         row_el.raise().offset_motion(rune::Anim::INSTANT)

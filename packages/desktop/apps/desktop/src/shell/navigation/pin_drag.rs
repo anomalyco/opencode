@@ -18,6 +18,7 @@ use rune::{Drag, Phase, Tx};
 use rustc_hash::FxHashMap;
 
 use super::view_model::{Row, SectionKind};
+use super::group_drag;
 use crate::App;
 use crate::tabs::pins::{self, PinRef};
 
@@ -42,8 +43,9 @@ pub(crate) enum PinDrag {
     /// Row `uid` is down and the pointer hasn't gone past the slop.
     Pressed { uid: String, touch: bool },
     /// Row `uid` follows the pointer: it started at `from` of `uids` (top and height of each in
-    /// `slots`), is over slot `to`, `dy` from where it started.
-    Lifted { uid: String, uids: Vec<String>, slots: Vec<[f32; 2]>, from: usize, to: usize, dy: f32 },
+    /// `slots`), is over slot `to`, `dy` from where it started. `external` names a manual group
+    /// the row is over instead (dragging a pinned session out of Pinned and into that group).
+    Lifted { uid: String, uids: Vec<String>, slots: Vec<[f32; 2]>, from: usize, to: usize, dy: f32, external: Option<String> },
     /// Let go after a drag: the press the release sends to row `uid` doesn't open it. Cleared by
     /// that press, or by `poll` on the next tick when no press arrives.
     Dropped { uid: String },
@@ -52,8 +54,8 @@ pub(crate) enum PinDrag {
 pub(crate) enum Event<'a> {
     Down { uid: &'a str, touch: bool },
     /// The pointer, `dx`/`dy` from the press; `rows` is the section's pinned rows now, each with
-    /// its top and height.
-    Move { dx: f32, dy: f32, rows: &'a [(String, [f32; 2])] },
+    /// its top and height; `external` is the manual group under the lifted row, if any.
+    Move { dx: f32, dy: f32, rows: &'a [(String, [f32; 2])], external: Option<&'a str> },
     /// The pointer let go, or the gesture was taken away (`cancelled`, Escape included).
     Up { cancelled: bool },
     /// Row `uid`'s press.
@@ -68,6 +70,8 @@ pub(crate) enum Effect {
     Redraw,
     /// The pinned rows in their new order.
     Reorder { uids: Vec<String> },
+    /// The lifted pinned row was dropped on manual group `gid`.
+    AssignGroup { uid: String, gid: String },
     /// Drop the press: it ends a drag.
     Swallow,
 }
@@ -80,7 +84,7 @@ impl PinDrag {
     /// How far row `uid` sits from its place: the lifted row where the pointer has it, and a row
     /// between its place and the slot it's over one row toward its place.
     pub fn offset(&self, uid: &str) -> f32 {
-        let Self::Lifted { uid: lifted, uids, slots, from, to, dy } = self else { return 0.0 };
+        let Self::Lifted { uid: lifted, uids, slots, from, to, dy, .. } = self else { return 0.0 };
         if uid == lifted {
             return *dy;
         }
@@ -101,18 +105,32 @@ impl PinDrag {
                 *self = Self::Pressed { uid: uid.to_owned(), touch };
                 Effect::None
             }
-            (Self::Pressed { uid, touch }, Event::Move { dx, dy, rows }) => {
+            (Self::Pressed { uid, touch }, Event::Move { dx, dy, rows, external }) => {
                 let from = rows.iter().position(|(u, _)| *u == uid);
                 let slop = if touch { TOUCH_SLOP } else { MOUSE_SLOP };
-                let Some(from) = from.filter(|_| rows.len() > 1 && dx.is_finite() && dy.is_finite() && dx.hypot(dy) >= slop) else {
+                let Some(from) = from.filter(|_| !rows.is_empty() && dx.is_finite() && dy.is_finite() && dx.hypot(dy) >= slop) else {
                     *self = Self::Pressed { uid, touch };
                     return Effect::None;
                 };
                 let (uids, slots) = rows.iter().cloned().unzip();
-                *self = Self::Lifted { uid, uids, slots, from, to: from, dy: 0.0 };
-                self.step(Event::Move { dx, dy, rows })
+                *self = Self::Lifted { uid, uids, slots, from, to: from, dy: 0.0, external: None };
+                self.step(Event::Move { dx, dy, rows, external })
             }
-            (Self::Lifted { uid, uids, slots, from, .. }, Event::Move { dy, .. }) => {
+            (Self::Lifted { uid, uids, slots, from, external: _, .. }, Event::Move { dy, external, .. }) => {
+                if let Some(gid) = external {
+                    // Over a manual group: no pin reorder, follow the pointer freely so the row can
+                    // leave the Pinned block, and remember where it would land.
+                    *self = Self::Lifted {
+                        uid,
+                        uids,
+                        slots,
+                        from,
+                        to: from,
+                        dy: if dy.is_finite() { dy } else { 0.0 },
+                        external: Some(gid.to_owned()),
+                    };
+                    return Effect::Redraw;
+                }
                 let (first, last, own) = (slots[0], slots[slots.len() - 1], slots[from]);
                 let min_dy = first[0] - own[0];
                 let max_dy = ((last[0] + last[1]) - (own[0] + own[1])).max(min_dy);
@@ -123,16 +141,19 @@ impl PinDrag {
                 };
                 let center = own[0] + own[1] / 2.0 + dy;
                 let to = slots.iter().enumerate().filter(|&(i, s)| i != from && s[0] + s[1] / 2.0 < center).count();
-                *self = Self::Lifted { uid, uids, slots, from, to, dy };
+                *self = Self::Lifted { uid, uids, slots, from, to, dy, external: None };
                 Effect::Redraw
             }
-            (Self::Lifted { uid, mut uids, from, to, .. }, Event::Up { cancelled }) => {
+            (Self::Lifted { uid, mut uids, from, to, external, .. }, Event::Up { cancelled }) => {
                 if cancelled {
                     *self = Self::Idle;
                     return Effect::Redraw;
                 }
-                *self = Self::Dropped { uid };
-                if from == to {
+                *self = Self::Dropped { uid: uid.clone() };
+                if let Some(gid) = external {
+                    return Effect::AssignGroup { uid, gid };
+                }
+                if from == to || uids.len() < 2 {
                     return Effect::Redraw;
                 }
                 let moved = uids.remove(from);
@@ -230,16 +251,27 @@ pub(crate) fn on_drag(s: &mut App, uid: &str, d: &mut Drag, tx: &mut Tx) {
                 return;
             }
             let touch = session_view::style::touch_controls();
+            *s.kernel.slots.get_mut(&group_drag::EXTERNAL_HOVER) = None;
             s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Down { uid, touch })
         }
         Phase::Move => {
-            if matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Idle | PinDrag::Dropped { .. }) {
-                return;
-            }
+            let state = s.kernel.slots.untracked(&PIN_DRAG).clone();
+            let lifted_uid = match &state {
+                PinDrag::Pressed { uid, .. } | PinDrag::Lifted { uid, .. } => Some(uid.clone()),
+                _ => None,
+            };
+            let Some(uid) = lifted_uid else { return };
+            // The row's original rect (note_rect ignores reports while lifted) tells where it is.
+            let rect = s.kernel.slots.untracked(&PIN_LIVE).rects.borrow().get(&uid).copied();
+            let group = rect.and_then(|r| group_drag::group_at_point(s, r, d.dy));
+            *s.kernel.slots.get_mut(&group_drag::EXTERNAL_HOVER) = group.as_deref().map(|gid| group_drag::Zone::Group(gid.to_owned()));
             let rows = lift_rows(s);
-            s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, rows: &rows })
+            s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, rows: &rows, external: group.as_deref() })
         }
-        Phase::Up => s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Up { cancelled: d.cancelled() }),
+        Phase::Up => {
+            *s.kernel.slots.get_mut(&group_drag::EXTERNAL_HOVER) = None;
+            s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Up { cancelled: d.cancelled() })
+        }
     };
     match effect {
         Effect::Redraw => tx.animated(),
@@ -248,6 +280,15 @@ pub(crate) fn on_drag(s: &mut App, uid: &str, d: &mut Drag, tx: &mut Tx) {
             let order: Vec<PinRef> = uids.iter().filter_map(|u| by_uid.remove(u)).collect();
             tx.animated();
             write_order(s, order);
+        }
+        Effect::AssignGroup { uid, gid } => {
+            // Out of Pinned and into the manual group: unpin first, then assign.
+            if let Some((_, r)) = pinned_rows(s).into_iter().find(|(u, _)| *u == uid) {
+                let key = super::groups::nav_key(&r.server, &r.session_id);
+                pins::update(s, |d| d.unpin(&r));
+                super::groups::drop_assign(s, &key, Some(&gid), tx);
+                tx.animated();
+            }
         }
         Effect::None | Effect::Swallow => {}
     }

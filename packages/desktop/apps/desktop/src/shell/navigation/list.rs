@@ -293,6 +293,9 @@ pub fn view(s: &App, p: &Pal) -> El {
     } else {
         (&list_view.lines_inline.0, list_view.lines_inline.1)
     };
+    // Rebuild the virtual rows as a drag starts, moves or ends so a drop target's header
+    // repaints its highlight (`group_drag::stamp`); rows themselves stay memoized.
+    let version = version.wrapping_add(super::group_drag::stamp(s));
 
     let body = if list_view.empty && s.live() && crate::launch::waiting(s) {
         let loading = row().key("nav-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p)));
@@ -330,10 +333,18 @@ pub fn view(s: &App, p: &Pal) -> El {
                     let line = built_lines[i];
                     let above = space_above(&built_view, &built_lines, i);
                     let (child, padded_row) = match line {
-                        NavLine::Header { sec } => (
-                            render_section_header(s, &pal, &built_view.sections[sec as usize]).transition(rune::Transition::opacity()),
-                            false,
-                        ),
+                        NavLine::Header { sec } => {
+                            let section = &built_view.sections[sec as usize];
+                            (
+                                super::group_drag::header(
+                                    render_section_header(s, &pal, section).transition(rune::Transition::opacity()),
+                                    s,
+                                    section,
+                                    &pal,
+                                ),
+                                false,
+                            )
+                        }
                         NavLine::Row { sec, row, pos, size } => {
                             let section = &built_view.sections[sec as usize];
                             let row_idx = row as usize;
@@ -456,10 +467,27 @@ pub fn view(s: &App, p: &Pal) -> El {
     // Pinned sessions sit above the Recent bar under their own title, apart from the scrolling
     // list. The block is a growth stack that stays mounted, so the first pin opens it (title
     // included) and the last one closes it on the rows' springs while the bar and list slide.
+    let pin_hover = super::group_drag::zone_hot(s, &super::group_drag::Zone::Pin);
     let pinned_rows = list_view.pinned_idx.map(|idx| {
         let rows = render_section_rows(s, p, &list_view.sections[idx], layout.as_ref(), &input.servers, &settings.row_actions);
         let title = row().key("nav-pinned-bar").w_full().h(28.0).mt(10.0).mb(4.0).px(8.0).center_y().child(text(t!("navigation.section.pinned")).font(SECTION_HEAD).color(p.muted));
-        col().key("nav-pinned-rows").w_full().child(title).child(rows)
+        let block = col()
+            .key("nav-pinned-rows")
+            .w_full()
+            .child(title)
+            .child(rows)
+            .on_layout_tx(|s: &mut App, rect: [f32; 4], tx: &mut Tx| {
+                tx.live_only();
+                super::group_drag::note_pinned_rect(s, rect);
+            });
+        if pin_hover {
+            block
+                .fill(p.accent.alpha(if p.dark { 0.16 } else { 0.10 }))
+                .box_shadow(Pal::ring_in(p.accent.alpha(0.65)))
+                .radius(6.0)
+        } else {
+            block
+        }
     });
     let pinned = col().key("nav-pinned").w_full().growth(GrowthSpec::default()).children(pinned_rows);
 

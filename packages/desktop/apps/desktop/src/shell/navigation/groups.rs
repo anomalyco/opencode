@@ -565,6 +565,27 @@ fn reveal_grouped(s: &mut App, key: &str, group_id: &str, tx: &mut Tx) {
     }
 }
 
+/// Applies a drag drop: puts `key` in manual group `group` (`None` takes it out) and reveals the destination group.
+pub fn drop_assign(s: &mut App, key: &str, group: Option<&str>, tx: &mut Tx) {
+    let mut changed = false;
+    update(s, |d| {
+        changed = d.assign_group(key, group);
+        changed
+    });
+    if !changed {
+        return;
+    }
+    if let Some(gid) = group {
+        // A collapsed group stays collapsed: the session slides into it and the header is left
+        // folded. Only an open group is scrolled to show the row that just landed.
+        let folded = super::state(s).collapsed.contains(&format!("group:{gid}"));
+        if !folded {
+            reveal_grouped(s, key, gid, tx);
+        }
+    }
+    tx.animated();
+}
+
 /// Handles a picked menu item emitted by [`group_menu_lines`].
 pub fn run_group_menu(s: &mut App, key: &str, menu_id: &str, tx: &mut Tx) -> bool {
     let Some(rest) = menu_id.strip_prefix("navgrp:") else { return false };

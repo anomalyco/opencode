@@ -11,6 +11,7 @@ pub mod layout_editor;
 pub mod list;
 pub mod model;
 mod rename;
+pub(crate) mod group_drag;
 pub(crate) mod pin_drag;
 mod row;
 mod row_actions;
@@ -398,6 +399,9 @@ impl Feature<App> for NewNavigationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NEW_NAV);
+        builder.register_slot(&group_drag::GROUP_DRAG);
+        builder.register_slot(&group_drag::GROUP_LIVE);
+        builder.register_slot(&group_drag::EXTERNAL_HOVER);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
         builder.register_overlay(
@@ -434,6 +438,7 @@ impl Feature<App> for NewNavigationFeature {
                 }
             }
             changed |= groups::poll_rename(s, tx);
+            changed |= group_drag::poll(s);
             changed |= pin_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
