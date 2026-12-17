@@ -148,9 +148,7 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
         if cancelled_files {
             let d = &mut host.mentions_mut().directory;
             d.fetch.cancel();
-            if let search::Search::Active { files, .. } = &mut d.search {
-                *files = search::Files::Idle;
-            }
+            search::step(&mut d.seq, &mut d.search, search::Event::Cancelled { files: true, sessions: false });
         } else {
             for due in wakes {
                 tx.wake_at(due);

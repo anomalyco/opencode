@@ -249,8 +249,6 @@ impl Mentions {
 
     /// Cached subagents for `server` scoped to `directory` so subagents never bleed across projects.
     pub fn agents_for(&self, server: &ServerKey, directory: &str) -> &[(String, String)] { self.agents_for_matching(server, directory, |a, b| a == b) }
-    /// Cached skills for `server` (kept for callers without a resolved directory; prefer [`Self::skills_for`]).
-    pub fn skills(&self, server: &ServerKey) -> &[Skill] { self.by_server.get(server).map_or(&[], |s| &s.skills) }
     /// Cached skills for `server` scoped to `directory` so skills never bleed across projects.
     pub fn skills_for(&self, server: &ServerKey, directory: &str) -> &[Skill] { self.skills_for_matching(server, directory, |a, b| a == b) }
     /// Cached references for `server` scoped to `directory` so references never bleed across projects.
@@ -275,9 +273,12 @@ impl Mentions {
     /// A session the `@` search found on `server`.
     pub fn found_session(&self, server: &ServerKey, id: &str) -> Option<&SessionInfo> { self.found_session_matching(server, id, |a, b| a == b) }
 
-    pub(crate) fn found_session_matching(&self, server: &ServerKey, id: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<&SessionInfo> {
-        let find = |s: &ServerMentions| s.found.iter().find(|s| s.id == id);
-        self.by_server.get(server).and_then(find).or_else(|| self.by_server.iter().filter(|(k, _)| *k != server && same_peer(k, server)).find_map(|(_, s)| find(s)))
+    /// Like [`Self::found_session`], matching equivalent peer keys via `same_peer`.
+    pub fn found_session_matching(&self, server: &ServerKey, id: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<&SessionInfo> {
+        self.by_server
+            .get(server)
+            .and_then(|s| s.found.iter().find(|info| info.id == id))
+            .or_else(|| self.by_server.iter().filter(|(k, _)| *k != server && same_peer(k, server)).find_map(|(_, s)| s.found.iter().find(|info| info.id == id)))
     }
 
     /// All sessions found by `@` session searches on `server`.
@@ -287,11 +288,11 @@ impl Mentions {
         lookup_peer(&self.by_server, server, same_peer, |s| (!s.found.is_empty()).then_some(s.found.as_slice()))
     }
 
-    pub(crate) fn catalog_needs_read(&self, server: &ServerKey, directory: &str) -> bool {
-        match self.by_server.get(server).map(|s| &s.catalog) {
-            None | Some(search::Catalog::Unread) => true,
-            Some(search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d } | search::Catalog::Failed { directory: d }) => d != directory,
-        }
+    pub(crate) fn catalog_needs_read(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        !self.by_server.iter().any(|(k, s)| {
+            same_peer(k, server)
+                && matches!(&s.catalog, search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d } | search::Catalog::Failed { directory: d } if d == directory)
+        })
     }
 
     /// Fixture data in the server's shapes: `agent_list` as `/api/agent`, `skills` as `/api/skill`.
@@ -339,20 +340,22 @@ impl Mentions {
         *self.cache.get_mut() = Default::default();
     }
 
-    /// Marks `server`'s cached `/api/agent` + `/api/skill` + `/api/reference` catalog stale when
-    /// `agent.updated`, `skill.updated`, `reference.updated`, or `Incoming::Reconnected` arrives
-    /// (`packages/client/src/solid/data.ts:1522-1540, 1569-1571, 2541-2544`).
-    pub fn invalidate_catalog(&mut self, server: &ServerKey, dir: Option<&str>) {
-        if let Some(entry) = self.by_server.get_mut(server) {
+    /// Marks `server`'s (and any equivalent peer's) cached `/api/agent` + `/api/skill` +
+    /// `/api/reference` catalog stale when `agent.updated`, `skill.updated`, `reference.updated`,
+    /// or `Incoming::Reconnected` arrives (`packages/client/src/solid/data.ts:1522-1540, 1569-1571, 2541-2544`).
+    pub fn invalidate_catalog(&mut self, server: &ServerKey, dir: Option<&str>, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+        let mut cancel_fetch = false;
+        for (k, entry) in &mut self.by_server {
+            if !same_peer(k, server) { continue; }
             let was_reading = matches!(entry.catalog, search::Catalog::Reading { .. });
             search::step_catalog(&mut self.seq, &mut entry.catalog, search::CatalogEvent::Invalidated { directory: dir });
-            if was_reading
-                && matches!(entry.catalog, search::Catalog::Unread)
-                && self.catalog_server.as_ref() == Some(server)
-            {
-                self.catalog_fetch.cancel();
-                self.catalog_server = None;
+            if was_reading && matches!(entry.catalog, search::Catalog::Unread) && self.catalog_server.as_ref().is_some_and(|cur| same_peer(cur, k)) {
+                cancel_fetch = true;
             }
+        }
+        if cancel_fetch || (dir.is_none() && self.catalog_server.as_ref().is_some_and(|cur| same_peer(cur, server))) {
+            self.catalog_fetch.cancel();
+            self.catalog_server = None;
         }
     }
 
@@ -665,6 +668,18 @@ pub fn setup(host: &mut dyn MentionsHost, waker: Waker) {
 /// Whether there is a live server to search (fixtures search locally).
 pub fn is_server(host: &dyn MentionsHost) -> bool {
     host.is_live()
+}
+
+/// Resolves a skill `name_or_id` to its canonical id for `(server, directory)` (or fixture skills
+/// when `host` is not connected to a live server).
+pub fn resolve_skill_id_for<'a>(host: &'a dyn MentionsHost, server: &ServerKey, directory: &str, name_or_id: &str) -> Option<&'a str> {
+    let mentions = host.mentions();
+    let list = if host.is_live() {
+        mentions.skills_for_matching(server, directory, |a, b| host.same_peer_key(a, b))
+    } else {
+        mentions.fixture_skills(server)
+    };
+    list.iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str())
 }
 
 /// The open `@` list's query.

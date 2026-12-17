@@ -115,11 +115,6 @@ impl Lookups {
         true
     }
 
-    /// Legacy unscoped wrapper kept for callers without a server key; prefer [`Self::mark_asked_on`].
-    pub fn mark_asked_with(&self, id: &str, is_resolved: impl Fn(&str) -> bool) -> bool {
-        self.mark_asked_on(&ServerKey::sidecar(), id, is_resolved, |a, b| a == b)
-    }
-
     /// True when any recorded lookup belongs to `server` (or an equivalent peer per `same_peer`).
     pub fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
         self.inner.try_borrow().is_ok_and(|inner| inner.asked.iter().any(|(srv, _)| same_peer(srv, server)))

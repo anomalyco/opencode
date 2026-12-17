@@ -51,6 +51,25 @@ pub(crate) fn forget_server(app: &mut App, key: &opencode_kit::servers::ServerKe
     }
 }
 
+/// Resolves a skill `name_or_id` to its canonical id for the active server peer and routed
+/// session/composer directory (or fixture skills when not connected to a live server).
+pub(crate) fn resolve_skill_id<'a>(app: &'a App, name_or_id: &str) -> Option<&'a str> {
+    let server = crate::servers::runtime::active(app);
+    if !matches!(*app.source, Source::Live { .. }) {
+        return resolve_skill_id_for(app, server, "", name_or_id);
+    }
+    let dir = match &*app.route {
+        Route::Session { id, server: route_server } => {
+            if !crate::servers::runtime::same_peer_key(route_server, server) {
+                return None;
+            }
+            app.session_untracked(id).map(|s| s.directory.as_str())?
+        }
+        _ => app.draft_dir(),
+    };
+    resolve_skill_id_for(app, server, dir, name_or_id)
+}
+
 impl MentionsHost for App {
     fn mentions(&self) -> &Mentions {
         self.kernel.slots.get(&MENTIONS)

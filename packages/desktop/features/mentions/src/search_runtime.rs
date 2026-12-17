@@ -60,23 +60,62 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
     run_search(host, effects, tx);
     let Some(server) = host.live_server() else { return };
     // Only retry a `Catalog::Failed` read for the same directory when the `@` popover just opened,
-    // never on every keystroke while it stays open.
-    match host.mentions().by_server.get(&server_key).map(|s| &s.catalog) {
-        Some(search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d }) if d == &directory => return,
-        Some(search::Catalog::Failed { directory: d }) if d == &directory && !just_opened => return,
-        _ => {}
+    // never on every keystroke while it stays open. Check all matching peer aliases so equivalent
+    // peers share one catalog entry instead of retaining stale independently keyed copies.
+    let (skip_catalog, target_key, stale_aliases) = {
+        let m = host.mentions();
+        let mut skip = false;
+        let mut peers: Vec<&ServerKey> = Vec::new();
+        for (k, s) in &m.by_server {
+            if !host.same_peer_key(k, &server_key) {
+                continue;
+            }
+            peers.push(k);
+            match &s.catalog {
+                search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d } if d == &directory => {
+                    skip = true;
+                    break;
+                }
+                search::Catalog::Failed { directory: d } if d == &directory && !just_opened => {
+                    skip = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if skip {
+            (true, server_key.clone(), Vec::new())
+        } else {
+            let target = peers
+                .iter()
+                .copied()
+                .find(|k| **k == server_key)
+                .or_else(|| peers.iter().copied().min())
+                .cloned()
+                .unwrap_or_else(|| server_key.clone());
+            let aliases: Vec<ServerKey> = peers.into_iter().filter(|k| **k != target).cloned().collect();
+            (false, target, aliases)
+        }
+    };
+    if skip_catalog {
+        return;
     }
     let m = host.mentions_mut();
-    for (k, entry) in &mut m.by_server {
-        if *k != server_key && matches!(entry.catalog, search::Catalog::Reading { .. }) {
-            entry.catalog = search::Catalog::Unread;
+    for alias in &stale_aliases {
+        if let Some(entry) = m.by_server.get_mut(alias) {
+            search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Invalidated { directory: Some(&directory) });
         }
     }
-    let entry = m.by_server.entry(server_key.clone()).or_default();
+    for (k, entry) in &mut m.by_server {
+        if *k != target_key && matches!(entry.catalog, search::Catalog::Reading { .. }) {
+            search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Invalidated { directory: None });
+        }
+    }
+    let entry = m.by_server.entry(target_key.clone()).or_default();
     let Some((attempt, dir)) = search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Wanted { directory: &directory, opened: just_opened }) else {
         return;
     };
-    m.catalog_server = Some(server_key.clone());
+    m.catalog_server = Some(target_key.clone());
     // `/api/skill` answers 503 until the server's plugins load, which `get_ready` waits out.
     // Older servers lack `/api/reference` (HTTP 404); treat 404 as an empty list instead of a
     // failed catalog load.
@@ -95,7 +134,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
             Err(e) if e.status() == Some(404) => Some(Vec::new()),
             Err(_) => None,
         };
-        (server_key, directory, attempt, agents, skills, references)
+        (target_key, directory, attempt, agents, skills, references)
     });
 }
 
@@ -134,10 +173,7 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
             let m = host.mentions_mut();
             if drop_files { m.files_fetch.cancel(); }
             if drop_sessions { m.sessions_fetch.cancel(); }
-            if let search::Search::Active { files, sessions, .. } = &mut m.search {
-                if drop_files { *files = search::Files::Idle; }
-                if drop_sessions { *sessions = search::Sessions::Disabled; }
-            }
+            search::step(&mut m.seq, &mut m.search, search::Event::Cancelled { files: drop_files, sessions: drop_sessions });
             if let Some(due) = m.search.next_due() {
                 tx.wake_at(due);
             }
@@ -242,7 +278,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
         };
         let need_catalog = live
             && has_query
-            && host.mentions().catalog_needs_read(&active_server, &active_directory)
+            && host.mentions().catalog_needs_read(&active_server, &active_directory, |a, b| host.same_peer_key(a, b))
             && host.live_server().is_some();
         if scope_stale || need_catalog {
             sync_search(host, tx);
@@ -284,6 +320,27 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
         }
         return indexed;
     }
+    let catalog_aliases: Vec<ServerKey> = catalog.as_ref().map_or_else(Vec::new, |(srv, ..)| {
+        host.mentions()
+            .by_server
+            .keys()
+            .filter(|k| **k != *srv && host.same_peer_key(k, srv))
+            .cloned()
+            .collect()
+    });
+    let sessions_target = sessions_match.then(|| {
+        let m = host.mentions();
+        if m.by_server.contains_key(&active_server) {
+            active_server.clone()
+        } else {
+            m.by_server
+                .keys()
+                .filter(|k| host.same_peer_key(k, &active_server))
+                .min()
+                .cloned()
+                .unwrap_or_else(|| active_server.clone())
+        }
+    });
     let (changed, effects) = {
         let m = host.mentions_mut();
         let mut changed = indexed;
@@ -294,8 +351,10 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
             }
             // A failed read keeps what was there, as Desktop's location data does, rather than
             // settling on an empty list.
-            let failed = agents.is_none() || skills.is_none() || references.is_none();
+            let (got_agents, got_skills, got_refs) = (agents.is_some(), skills.is_some(), references.is_some());
+            let failed = !got_agents || !got_skills || !got_refs;
             let mut next_root: Option<(String, search::FileRoot)> = None;
+            let mut applied = false;
             if let Some(entry) = m.by_server.get_mut(&srv)
                 && matches!(&entry.catalog, search::Catalog::Reading { directory: d, attempt: a } if *a == attempt && d == &dir)
             {
@@ -323,6 +382,26 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
                 *m.cache.get_mut() = Default::default();
                 changed |= catalog_is_active && dir == active_directory;
                 search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Answered { attempt, failed });
+                applied = true;
+            }
+            if applied {
+                for alias in catalog_aliases {
+                    if let Some(other) = m.by_server.get_mut(&alias) {
+                        if got_agents {
+                            other.agents.clear();
+                            other.agents_directory = None;
+                        }
+                        if got_skills {
+                            other.skills.clear();
+                            other.skills_directory = None;
+                        }
+                        if got_refs {
+                            other.references.clear();
+                            other.references_directory = None;
+                        }
+                        search::step_catalog(&mut m.seq, &mut other.catalog, search::CatalogEvent::Invalidated { directory: None });
+                    }
+                }
             }
             if let Some((query, root)) = next_root {
                 changed |= step_mention_reply(
@@ -349,7 +428,8 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
                 {
                     let fresh_ids: std::collections::HashSet<String> =
                         list.iter().map(|s| s.id.to_string()).collect();
-                    let found = &mut m.by_server.entry(active_server.clone()).or_default().found;
+                    let target = sessions_target.unwrap_or_else(|| active_server.clone());
+                    let found = &mut m.by_server.entry(target).or_default().found;
                     upsert_sessions(found, list);
                     crate::cap_found(found, crate::MAX_FOUND_PER_SERVER, &|id| fresh_ids.contains(id));
                     *m.cache.get_mut() = Default::default();

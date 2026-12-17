@@ -296,7 +296,7 @@ fn recover_location(s: &mut App, location: &sync::Location) {
     let server = crate::servers::runtime::active(s).clone();
     s.sidebar_inbox.branches.enqueue(&server, [location.directory.clone()]);
     s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, dir);
-    s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, dir);
+    s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, dir, crate::servers::runtime::same_peer_key);
     if location.kind == sync::Kind::Draft {
         s.forget_refreshed_worktrees();
     }

@@ -29,10 +29,11 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
         return Some(ForkSourceRef::Missing);
     }
     let srv = crate::servers::runtime::active(app);
+    let same = crate::servers::runtime::same_peer_key;
     let find = |id: &str| {
         app.session_untracked(id)
             .or_else(|| app.inbox_archived().iter().find(|a| a.id == id))
-            .or_else(|| app.kernel.slots.untracked(&crate::mentions::MENTIONS).found_session(srv, id))
+            .or_else(|| app.kernel.slots.untracked(&crate::mentions::MENTIONS).found_session_matching(srv, id, same))
     };
     if let Some(parent) = find(source_id) {
         return Some(ForkSourceRef::Known { id: source_id, title: &parent.title });
@@ -42,7 +43,7 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
     };
     if trigger_lookup
         && let Some(r) = requests
-        && app.kernel.slots.untracked(&crate::mentions::SESSION_REFS).mark_asked_with(source_id, |old| find(old).is_some())
+        && app.kernel.slots.untracked(&crate::mentions::SESSION_REFS).mark_asked_on(srv, source_id, |old| find(old).is_some(), same)
     {
         r.send(Request::Lookup(source_id.to_owned())).ok();
     }
