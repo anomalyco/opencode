@@ -34,14 +34,14 @@ named_enum! {
 
 impl GroupBy {
     /// Group by choices to offer: Server only once there are two servers (`groupBysFor`, `opencode#69103`).
-    pub fn for_servers(servers: usize) -> Vec<Self> {
-        if servers > 1 { Self::ALL.to_vec() } else { vec![Self::None, Self::Status, Self::Project, Self::Date] }
+    /// The Group by choices the sidebar offers: one list, or grouped by status.
+    pub fn for_servers(_servers: usize) -> Vec<Self> {
+        vec![Self::None, Self::Status]
     }
 
-    /// Grouping the list uses: Server with one server reads as None, while the saved choice returns
-    /// once a second server appears (`effectiveGroupBy`, `opencode#69103`).
-    pub fn effective(self, servers: usize) -> Self {
-        if self == Self::Server && servers < 2 { Self::None } else { self }
+    /// Grouping the list uses: only Status groups; any other saved choice reads as None.
+    pub fn effective(self, _servers: usize) -> Self {
+        if self == Self::Status { Self::Status } else { Self::None }
     }
 }
 
@@ -95,6 +95,10 @@ pub struct NavigationSettings {
     pub group_by: GroupBy,
     pub row_details: RowDetails,
     pub row_layout: Option<RowLayout>,
+    /// Each row's second line names its project.
+    pub show_project: bool,
+    /// Each row's second line names its server, once more than one is connected.
+    pub show_server: bool,
     pub row_actions: Vec<RowAction>,
     pub subagents: bool,
     pub archived: bool,
@@ -115,6 +119,8 @@ impl Default for NavigationSettings {
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
             row_layout: None,
+            show_project: true,
+            show_server: true,
             row_actions: vec![RowAction::Pin],
             subagents: false,
             archived: false,
@@ -132,7 +138,14 @@ impl NavigationSettings {
 }
 
 impl NavigationSettings {
+    /// Rows are always compact for now; the project and server second line replaces the
+    /// Detailed and Custom layouts.
     pub fn shown_layout(&self) -> Option<RowLayout> {
+        None
+    }
+
+    #[allow(dead_code)]
+    fn legacy_layout(&self) -> Option<RowLayout> {
         match self.row_details {
             RowDetails::Compact => None,
             RowDetails::Detailed => Some(RowLayout::default()),
@@ -148,6 +161,8 @@ impl NavigationSettings {
             "tabPosition": self.tab_position.name(),
             "groupBy": self.group_by.name(),
             "rowDetails": self.row_details.name(),
+            "showProject": self.show_project,
+            "showServer": self.show_server,
             "rowActions": actions,
             "subagents": self.subagents,
             "archived": self.archived,
@@ -175,6 +190,8 @@ impl NavigationSettings {
             tab_position: TabPosition::parse(v["tabPosition"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
+            show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
+            show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
             subagents: v["subagents"].as_bool().unwrap_or(d.subagents),

@@ -288,6 +288,16 @@ fn render_session_row(
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
     let server_label = (detailed && !under_server && servers_multi)
         .then(|| items::server_name(s, servers, &info.server));
+    // Compact rows' second line: "project · server", each part as the sidebar's menu turns it on.
+    let subtitle = (!detailed).then(|| {
+        let nav = &s.settings.new_navigation;
+        let project = (nav.show_project && !under_project && !info.project_name.is_empty()).then(|| info.project_name.to_string());
+        let server = (nav.show_server && servers_multi && !under_server).then(|| items::server_name(s, servers, &info.server));
+        match (project, server) {
+            (Some(p), Some(sv)) => Some(format!("{p} · {sv}")),
+            (p, sv) => p.or(sv),
+        }
+    }).flatten();
     // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
     // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
     let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
@@ -316,7 +326,7 @@ fn render_session_row(
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, s.session_browser_heard(&info.id)),
-            (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
+            (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref(), subtitle.as_deref()),
         )
             .hash(&mut h);
         h.finish()
@@ -421,32 +431,43 @@ fn render_session_row(
                 (true, None) => Some(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))),
                 (false, e) => e,
             };
-            if under_project || sr.depth > 0 {
+            let (leading, slot) = if under_project || sr.depth > 0 {
                 let show_muted = muted && sr.status != Status::Working;
                 let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
                 let mark = status_mark(p, sr.status).map(|mark| el().size(16.0, 16.0).center().child(mark));
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(mark).child(slot)
+                (mark, slot)
             } else {
-                // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
-                // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
-                // unread), with trailing dot for attention/failure.
+                // 16 pt project avatar: activity ring while working, and every status as a dot on its
+                // corner (blue unread, yellow waiting on you, red failed), so nothing trails the title.
                 let project = session_project(s, sr);
+                let dot = |d| crate::icons::marked_avatar(s, p, project.as_deref(), &info.project_name, opencode_ui::style::dot_color(p, d)).key("avatar");
                 let leading = match sr.status {
                     Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
                     Status::Unread => crate::icons::session_avatar(s, p, project.as_deref(), &info.project_name, false, true).key("avatar"),
-                    _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name)),
+                    Status::Approval | Status::Question => dot(opencode_ui::style::Dot::Attention),
+                    Status::Failed => dot(opencode_ui::style::Dot::Failed),
+                    Status::Idle => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name)),
                 };
-                let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
-                let show_muted = !has_trailing && muted && sr.status != Status::Working;
-                let slot = trailing_for(&|| {
-                    let extra = if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None };
-                    with_draft(extra)
-                });
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(leading).child(slot)
-            }
+                let show_muted = muted && sr.status != Status::Working;
+                let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
+                (Some(leading), slot)
+            };
+            let body = match &subtitle {
+                Some(sub) => col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(slot)
+                    .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.faint).truncate().dir(rune::Direction::Auto)),
+                None => slot,
+            };
+            let align = if subtitle.is_some() { row().grow(1.0).shrink().min_w(0.0).gap(8.0).items_start() } else { row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y() };
+            align.children(leading.map(|l| if subtitle.is_some() { l.mt(1.0) } else { l })).child(body)
         };
 
-        let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
+        let two_line = (detailed && visible_line_count > 1) || subtitle.is_some();
+        let h = if two_line { 44.0 } else { 28.0 };
         let highlighted = sr.selected || multi_selected;
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
         let uid_press = sr.uid().to_owned();
@@ -460,7 +481,7 @@ fn render_session_row(
             .min_h(h)
             .pl(row_start(nesting, sr.depth))
             .pr(end_pad + if always_show_actions { end_clear } else { 0.0 })
-            .py(if detailed { 6.0 } else { 0.0 })
+            .py(if detailed || subtitle.is_some() { 6.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
             .focus_inset(p)
