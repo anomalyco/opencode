@@ -7,6 +7,7 @@ import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
 import { Effect } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
@@ -96,7 +97,7 @@ export const Plugin = define({
           for (const [id, model] of providers.get(providerID)?.models ?? [])
             if (!definitions.has(id) && model.package === undefined && model.variants.length > 0)
               providers.models.update(providerID, id, (model) => {
-                model.variants = respell(model, item.package)
+                model.variants = respell(model, sourcePackage, item.package)
               })
         next.set(item, { providerID, models: definitions, sourcePackage })
       }
@@ -156,7 +157,7 @@ export const Plugin = define({
             models.update(providerID, id, (model) => {
               const pkg = models.provider.get(providerID)?.provider.package
               model.variants = repackaged
-                ? respell(model, pkg)
+                ? respell(model, source?.base?.package ?? definition.sourcePackage, pkg)
                 : [...Variant.resolve({ ...model, package: model.package ?? pkg })]
             })
         }
@@ -229,16 +230,35 @@ function overlayProvider(
   return { current, source, changed, sourcePackage }
 }
 
-/** Spells a model's existing reasoning variants for another package, keeping the variant IDs it offers. */
-function respell(model: Model.Info, pkg: string | undefined) {
+/**
+ * Spells a model's existing reasoning variants for another package, keeping the levels it offers. Only IDs the old
+ * package spelled as effort levels carry over: IDs from a token budget or a toggle (such as `max` or `none`) are not
+ * efforts, so they fall back to the new package's defaults.
+ */
+function respell(model: Model.Info, from: string | undefined, to: string | undefined) {
   const ids = model.variants.map((variant) => variant.id as string)
-  const toggle = ids.length === 2 && ids.includes("none") && ids.includes("thinking")
-  return [
-    ...Variant.resolve({ ...model, package: model.package ?? pkg }, [
-      toggle ? { type: "toggle" } : { type: "effort", values: ids },
-    ]),
+  // A model-level override already set `model.package`, so the old spelling uses only the old effective package.
+  const resolve = (pkg: string | undefined, supports?: readonly Variant.Support[]) => [
+    ...Variant.resolve({ ...model, package: pkg }, supports),
   ]
+  const target = model.package ?? to
+  if (ids.length === 2 && ids.includes("none") && ids.includes("thinking")) return resolve(target, [{ type: "toggle" }])
+  const spelled = resolve(from, [{ type: "effort", values: ids }])
+  const levels = model.variants
+    .filter((variant) => {
+      const effort = spelled.find((item) => item.id === variant.id)
+      return effort !== undefined && isDeepStrictEqual(overlayOf(effort), overlayOf(variant))
+    })
+    .map((variant) => variant.id as string)
+  const respelled = levels.length > 0 ? resolve(target, [{ type: "effort", values: levels }]) : []
+  return respelled.length > 0 ? respelled : resolve(target)
 }
+
+const overlayOf = (variant: Model.Info["variants"][number]) => ({
+  settings: variant.settings,
+  headers: variant.headers,
+  body: variant.body,
+})
 
 /** Applies one configured model, first resetting it to `inherit.base` when it starts again from the catalog. */
 function overlay(
