@@ -203,6 +203,10 @@ impl SettingsHost for App {
         self.live_server_ref().map(|s| s.base.clone())
     }
 
+    fn refresh_custom_themes(&mut self) {
+        crate::appearance::custom_themes::request_rescan(self);
+    }
+
     fn set_language(&mut self, id: &str) {
         crate::language::set(self, id);
     }
