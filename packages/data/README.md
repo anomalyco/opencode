@@ -21,7 +21,9 @@ The data site (opencode.ai/data) is separate from the console. Runtime, database
 
 The sync reads aggregates from R2 SQL and writes them to the `opencode-stats` PlanetScale database. It runs on the `dev` and `production` stages as a Cloudflare Workflow, `DataSyncWorkflow`, in the `opencode-data-sync-<stage>` Worker that `services/data` deploys.
 
-Usage and geography include Go, Free and paid Zen (`product = 'standard'` and `payment_source = 'balance'`), excluding custom and BYOK requests. The sync stores each tier separately. For model and lab stats, read the `all` row for combined users and sessions: a person can use several tiers in one period. Geography sums tokens across the individual tiers.
+Usage and geography include Go, Free and paid Zen (`product = 'standard'` and `payment_source = 'balance'`), excluding custom and BYOK requests. Each sync snapshots the [public Zen model list](https://opencode.ai/zen/v1/models) and counts paid Zen requests only for exact listed IDs, before normalizing aliases. This also applies to retention and history runs. If the list is unavailable or invalid, the plan fails before writing data.
+
+The sync stores each tier separately. For model and lab stats, read the `all` row for combined users and sessions: a person can use several tiers in one period. Geography sums tokens across the individual tiers.
 
 Retention covers Go and paid Zen. The combined cohort pools each user's requests before applying the 10-request and 80% primary-model thresholds. A return on either product counts. The Go and Zen cohorts apply the same rules within each product.
 
