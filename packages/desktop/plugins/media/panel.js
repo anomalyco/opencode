@@ -112,10 +112,12 @@ function grid(env, props, items) {
 // Earlier messages have no loaded turn to jump to.
 function grouped(env, props, items) {
     const prompts = env.Timeline.Turns(props.sessionId).filter((turn) => turn.role === "user");
+    const turn = env.state.turn;
+    const selected = turn ? prompts.findIndex((prompt) => prompt.messageId === turn.id) : -1;
     const groups = [];
     for (const item of items) {
-        let index = prompts.length - 1;
-        while (index >= 0 && prompts[index].messageId !== item.messageID &&
+        let index = selected >= 0 ? selected : prompts.length - 1;
+        while (selected < 0 && index >= 0 && prompts[index].messageId !== item.messageID &&
             (!prompts[index].timestamp || prompts[index].timestamp > item.time.created)) index--;
         let group = groups[groups.length - 1];
         if (!group || group.index !== index) {
@@ -141,7 +143,7 @@ function grouped(env, props, items) {
 function render(env, props) {
     const { I18n, state, kinds } = env;
     const cursor = state.cursors[state.cursors.length - 1];
-    const res = env.page(props.sessionId, state.filter, cursor);
+    const res = env.page(props.sessionId, state.filter, cursor, state.turn);
     const page = res.json;
     const ok = page && Array.isArray(page.data) && page.counts && res.status !== "error";
     const counts = ok ? page.counts : {};
@@ -159,7 +161,10 @@ function render(env, props) {
             },
         }),
         ui.row({ grow: 1 }, []),
-        action("media-group", I18n.T(state.group ? "grid" : "byTurn"), () => {
+        state.turn ? action("media-session", I18n.T("session"), () => {
+            state.turn = null;
+            env.reset();
+        }, false) : action("media-group", I18n.T(state.group ? "grid" : "byTurn"), () => {
             state.group = !state.group;
             env.changed.Fire();
         }, false),
@@ -175,7 +180,7 @@ function render(env, props) {
             const items = page.data.map((item) => tile(env, props, item));
             // Keep the page's image order across turn headings, even if the index refreshes while open.
             const images = items.filter((item) => item.image).map((item) => item.file);
-            const layout = state.group ? grouped : grid;
+            const layout = state.turn || state.group ? grouped : grid;
             body.push(layout(env, { ...props, images }, items));
         } else body.push(caption(I18n.T("empty"), "text-muted"));
         const nav = [];
@@ -198,7 +203,7 @@ function render(env, props) {
     }
     return ui.col({ key: "media-panel", w: "full", h: "full", fill: "bg-base" }, [
         toolbar,
-        ui.col({ key: `media-list-${state.filter}-${cursor || "first"}`, w: "full", grow: 1, minH: 0, scrollY: true }, [
+        ui.col({ key: `media-list-${state.turn ? state.turn.id : "session"}-${state.filter}-${cursor || "first"}`, w: "full", grow: 1, minH: 0, scrollY: true }, [
             ui.col({ w: "full", gap: 12, px: 12, pb: 16 }, body),
         ]),
     ]);

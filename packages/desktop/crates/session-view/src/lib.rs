@@ -342,6 +342,8 @@ pub trait TimelineHost: Sized + 'static {
     fn reply_media_version(&self, _session: &str) -> u64 { 0 }
     fn reply_media_width(&self) -> f32 { self.content_width() }
     fn reply_index(&self, _session: &str) -> Option<&media::index::ReplyIndex> { None }
+    /// Return false to let the gallery expand inline when a host has no Media panel.
+    fn open_turn_media(&mut self, _session: &str, _messages: &[String], _tx: &mut Tx) -> bool { false }
     /// Verifies and resolves a video or audio file strictly on an explicit user click on Play.
     fn load_reply_media(&mut self, _kind: media::ClipKind, _key: &media::ClipKey, _token: u64, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
 

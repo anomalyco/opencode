@@ -19,6 +19,7 @@
   "unavailable": "File unavailable",
   "openFile": "Open file",
   "byTurn": "By turn",
+  "session": "All turns",
   "grid": "Grid",
   "turn": "Turn {{number}}",
   "earlier": "Earlier messages",
