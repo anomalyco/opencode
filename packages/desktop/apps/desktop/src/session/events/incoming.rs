@@ -210,7 +210,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.resync_view();
             crate::session_state::reconnected(s, tx);
             s.kernel.slots.get_mut(&crate::mentions::SESSION_REFS).clear();
-            crate::settings::pages::extensions::on_server_reconnected(s, &active_server);
+            crate::settings::on_invalidate(s, crate::settings::SettingsInvalidation::ServerReconnected(&active_server));
             crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
             {

@@ -597,13 +597,11 @@ impl App {
     }
 
     pub(crate) fn browser_visibility_wake_at(&self, now: Instant, connected: bool) -> Option<Instant> {
-        match (
-            rune::Tracked::untracked(&self.workspace_panes.browser).visibility.slide.wake_at(),
-            self.browser_residency_wake_at(now, connected),
-        ) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let b = rune::Tracked::untracked(&self.workspace_panes.browser);
+        [b.visibility.slide.wake_at(), self.browser_residency_wake_at(now, connected), b.host.drawn_viewport_wake_at()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn step_browser_window_vis(&mut self, event: WindowVisEvent) {
@@ -640,6 +638,7 @@ impl App {
 
     /// Single-clock, single-lock poll returning `(changed, engine_connected, engine_ready)`.
     pub(crate) fn poll_browser_at(&mut self, now: Instant) -> (bool, bool, bool) {
+        super::poll_fast::reconcile_drawn_viewports(self, now);
         self.sync_browser_audio_prefs();
         // Every poll comes here: the pane is written only when the engine has something.
         let (quiet, mut connected, mut ready) = rune::Tracked::untracked(&self.workspace_panes.browser)

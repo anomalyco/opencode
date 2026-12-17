@@ -21,7 +21,7 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
     let on_home = *route == crate::Route::Home;
     let on_draft = matches!(*route, crate::Route::Draft(_));
     IdleActivity {
-        settings: s.settings_open() || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| sp.has_background_work()),
+        settings: s.settings_open() || crate::settings::split_needs_poll(s) || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| sp.has_background_work()),
         switcher: on_home
             || slot_is(sl, &crate::switcher::SWITCHER, |sw| sw.needs_poll())
             || s.session_search.has_pending_work()

@@ -77,7 +77,7 @@ pub(super) fn render_opt_lazy(
         (
             crate::settings::rows_wrap(),
             crate::settings::compact(),
-            crate::settings::search::reveal_stamp(app),
+            crate::settings::reveal_stamp_app(app),
         )
     });
     let panel_scale = (surface.starts_with("panel:") || surface.starts_with("file:"))
@@ -525,7 +525,7 @@ fn page_actions(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::Setti
 }
 
 fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec, f: &JsFn) -> El {
-    let target = crate::settings::search::revealed_target(app).map(str::to_owned);
+    let target = crate::settings::revealed_target_app(app).map(str::to_owned);
     with_join2("page:", &spec.id, |surf| {
         render(app, p, i, surf, f, map([("target", target.map_or(Data::Nil, Data::String))]))
     })
@@ -558,8 +558,8 @@ pub fn settings_pages(app: &App, p: &Pal, page: &str) -> Vec<El> {
     let layout = (crate::settings::rows_wrap(), crate::settings::compact());
     let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
     let locale = opencode_i18n::locale().id();
-    let target = crate::settings::search::revealed_target(app);
-    let reveal = crate::settings::search::reveal_stamp(app);
+    let target = crate::settings::revealed_target_app(app);
+    let reveal = crate::settings::reveal_stamp_app(app);
     found
         .into_iter()
         .filter_map(|(i, key, spec, f)| {
