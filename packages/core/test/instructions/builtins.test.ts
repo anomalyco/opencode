@@ -50,7 +50,8 @@ describe("InstructionBuiltIns", () => {
           `  Workspace root folder: ${projectDirectory}`,
           "  Is directory a git repo: yes",
           `  Platform: ${process.platform}`,
-          `  Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+          `  Prefer ${temporary} over generic system temporary directories such as /tmp for short-lived scratch files; it is pre-created and approved for external access, but it is OS-managed temporary storage shared across sessions and projects, and the OS may delete its contents at any time, even during an active session.`,
+          `  Store scripts, helpers, and artifacts that must outlive a call or session in the workspace or persistent storage, such as the home-memory workspace when enabled, not in ${temporary}.`,
           "</env>",
         ].join("\n"),
       )
