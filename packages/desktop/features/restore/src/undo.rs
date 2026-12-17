@@ -17,7 +17,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::servers::TabKey;
+use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_storage::Lookup;
 use rune::Tx;
 
@@ -458,12 +458,100 @@ fn store_done_histories(host: &mut dyn RestoreHost) {
     }
 }
 
+fn shown_tab_key(r: &crate::Restore, key: &str, server: &ServerKey) -> TabKey {
+    if key.starts_with("draft_") {
+        TabKey::draft(key)
+    } else {
+        TabKey::session(r.shown_server.clone().unwrap_or_else(|| server.clone()), key)
+    }
+}
+
+/// Arms or slides the [`SETTLE`] undo-history deadline for the shown draft using untracked state
+/// without scheduling a full poll. Returns `false` when the caller must call `tx.request_poll()`
+/// (parked candidate from another draft, unloaded undo history, or an elapsed settle window).
+pub fn arm_undo_settle(
+    r: &crate::Restore,
+    window_id: &str,
+    server: &ServerKey,
+    composer: &rune::TextEdit,
+    composer_version: u64,
+    now: f64,
+    tx: &mut Tx,
+) -> bool {
+    if window_id.is_empty() || composer.is_secure() {
+        return true;
+    }
+    let Some(key) = r.shown.as_deref() else { return true };
+    if matches!(
+        &r.undo.candidate.borrow().settle,
+        Settle::Waiting { value: (prev, _), .. } if prev.as_str() != key
+    ) {
+        return false;
+    }
+    let state = r.undo.drafts.get(key).copied();
+    match state {
+        None => return false,
+        Some(Draft::Asked) => return true,
+        Some(Draft::Empty | Draft::Written { .. }) => {}
+    }
+    let len = composer.history_len();
+    let next_print = if len == (0, 0)
+        && matches!(state, Some(Draft::Empty | Draft::Written { len: (0, 0), .. }))
+    {
+        None
+    } else {
+        let p = print_of(&r.undo, key, composer_version, composer);
+        if matches!(state, Some(Draft::Written { print: wp, .. }) if wp == p) {
+            None
+        } else {
+            Some(p)
+        }
+    };
+    let mut cand = r.undo.candidate.borrow_mut();
+    let cand = &mut *cand;
+    let Some(p) = next_print else {
+        if !cand.settle.is_idle() {
+            cand.clear();
+        }
+        return true;
+    };
+    match &mut cand.settle {
+        Settle::Waiting { value: (k, pr), since } if k.as_str() == key && *pr == p => {
+            if now - *since + 1e-9 < SETTLE {
+                tx.wake_at(*since + SETTLE);
+                true
+            } else {
+                false
+            }
+        }
+        Settle::Waiting { value: (k, pr), since } if k.as_str() == key => {
+            *pr = p;
+            *since = now;
+            if cand.doc.is_none() {
+                cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+            }
+            tx.wake_at(now + SETTLE);
+            true
+        }
+        _ => match cand.settle.step(SettleEvent::Changed { value: (key.to_owned(), p), now, delay: SETTLE }) {
+            SettleEffect::WakeAt(at) => {
+                cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+                tx.wake_at(at);
+                true
+            }
+            SettleEffect::Ready(_) => false,
+            SettleEffect::None => true,
+        },
+    }
+}
+
 /// The shown draft's print: the same while its step counts and words are.
 fn print(host: &dyn RestoreHost, key: &str) -> u64 {
-    let version = host.composer_version();
-    let composer = host.composer();
+    print_of(&host.restore().undo, key, host.composer_version(), host.composer())
+}
+
+fn print_of(kept: &Kept, key: &str, version: u64, composer: &rune::TextEdit) -> u64 {
     let len = composer.history_len();
-    let kept = &host.restore().undo;
     let mut slot = kept.print.borrow_mut();
     if let Some(p) = slot.as_mut()
         && p.key == key

@@ -482,6 +482,35 @@ fn flush_drafts_debounced(
     *persisted = Some(prev);
 }
 
+/// Arms `DraftPersistDebounce` for a retained same-route composer edit without polling.
+/// Returns `true` only when the 1.0 s max-wait ceiling elapsed (`draft_debounce` stays pending
+/// for [`flush_pending_active_draft`]); calls `tx.request_poll()` if a full tick is needed.
+pub fn arm_draft_persist(
+    r: &crate::Restore, composer: (u64, u64, u64, u64), full: (u64, u64, u64, u64),
+    server: &opencode_kit::servers::ServerKey, now: f64, tx: &mut rune::Tx,
+) -> bool {
+    let full_key = (full.0, full.1, full.2, full.3, r.hydrated());
+    let Some(prev) = r.versions.get().filter(|p| {
+        p.hydrated == full_key.4
+            && now.is_finite()
+            && r.last_seen_route.get() == Some(full.2)
+            && ((p.parked_drafts, p.tabs, p.route, p.checkout) == full
+                || r.full_drafts_ver.get() == Some(full_key))
+    }) else { tx.request_poll(); return false; };
+    if composer_key(prev) == composer {
+        RouteDraftDebounce::reset(&r.route_draft_debounce); r.reset_draft_debounce(); return false;
+    }
+    if r.route_draft_debounce.get().is_pending() { tx.request_poll(); return false; }
+    if !r.draft_debounce.get().is_pending() { *r.pending_draft_server.borrow_mut() = Some(server.clone()); }
+    let mut state = r.draft_debounce.get();
+    match state.step(DraftPersistDebounceEvent::Dirty { composer, now }) {
+        DraftPersistDebounceEffect::Skip => r.draft_debounce.set(state),
+        DraftPersistDebounceEffect::WakeAt(at) => { r.draft_debounce.set(state); tx.wake_at_key(DRAFT_PERSIST_WAKE_KEY, at); }
+        DraftPersistDebounceEffect::FlushNow => { tx.cancel_wake(DRAFT_PERSIST_WAKE_KEY); return true; }
+    }
+    false
+}
+
 /// Scheduled per-frame persistence tick: debounces expensive layout/tab/`side`/`side.rest`
 /// serialization via `PersistDebounce` (1 s settle, 2 s max wait) while journaling typed composer
 /// draft edits and deletions, crash-recovery route tracking, and draft blob uploads immediately.

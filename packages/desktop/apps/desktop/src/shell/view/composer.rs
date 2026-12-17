@@ -546,7 +546,7 @@ impl ComposerHost for App {
                 if let Some(sidebar) = sidebar_token {
                     tx.invalidate_region(sidebar);
                 }
-                tx.request_poll();
+                self.arm_composer_draft_persist(tx);
             }
         }
     }
