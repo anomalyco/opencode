@@ -316,6 +316,16 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
             // Session details' Automations list opens the page on one automation.
             (None, Some(input)) if id == "automations.open" => crate::automations::open_by_id(app, &input, tx),
+            // Context panel's export button exports that session off the UI thread (including subagents).
+            (None, Some(input))
+                if id == "session.export"
+                    && !input.is_empty()
+                    && plugin.as_ref() == "context"
+                    && app.plugins.is_builtin_plugin(plugin) =>
+            {
+                let server = crate::servers::runtime::active(app).clone();
+                app.export_session_on(&server, &input);
+            }
             (None, Some(input)) => { crate::plugin_host::run_slash(app, &id, &input, tx); }
             (None, None) => app.run_command(&id, tx),
         },
