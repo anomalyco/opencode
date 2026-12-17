@@ -654,6 +654,40 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn server_from_local(svc: opencode_kit::local_service::LocalService) -> opencode_kit::client::Server {
+    let srv = opencode_kit::client::Server::anonymous(&svc.base);
+    match svc.password.as_deref() {
+        Some(pw) => srv.with_password(pw),
+        None => srv,
+    }
+}
+
+/// Resolves the managed local sidecar target without adopting an outdated daemon or dead `:4096`.
+#[cfg(not(target_arch = "wasm32"))]
+fn managed_sidecar_candidate(
+    default: &opencode_kit::client::Server,
+    sidecar_gen: u64,
+) -> Option<opencode_kit::client::Server> {
+    if sidecar_gen > 0
+        && let Some(published) = super::sidecar::current()
+    {
+        return Some(published);
+    }
+    let candidate = super::sidecar::registration_file_cached().map_or_else(
+        || Some(opencode_kit::local_service::discover_local_server(default)),
+        |file| {
+            opencode_kit::local_service::read_local_service_from(&[file])
+                .map(server_from_local)
+                .or_else(|| {
+                    (super::sidecar::bundled_probe_version().is_none() && !super::sidecar::is_starting())
+                        .then(|| opencode_kit::local_service::discover_local_server(default))
+                })
+        },
+    );
+    candidate.filter(super::sidecar::head_start_matches)
+}
+
 /// Runs `checkServerHealth` on a worker thread and fetches `/api/location` once on first healthy
 /// answer to infer the server's home folder (`loadPathQuery`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -681,30 +715,36 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     crate::plugin_host::tasks::run_health(move || {
         let (mut sidecar_gen, mut notice_gen) =
             if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
-        let current = if discover_sidecar {
-            opencode_kit::local_service::discover_local_server(&server)
+        let managed = discover_sidecar && super::sidecar::managed();
+        let (server, accepted) = if managed {
+            if let Some(candidate) = managed_sidecar_candidate(&server, sidecar_gen) {
+                (candidate, true)
+            } else {
+                (server, false)
+            }
+        } else if discover_sidecar {
+            (opencode_kit::local_service::discover_local_server(&server), true)
         } else {
-            server.clone()
+            (server, true)
         };
-        let (result, pid) = probe_http(&current, &conn);
-        let (server, result, pid) = (current, result, pid);
-        let (server, result, pid) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
-            && discover_sidecar
-            && super::sidecar::managed()
+        let (result, pid) = if accepted { probe_http(&server, &conn) } else { (ProbeResult::Unreachable, None) };
+        let (server, result, pid, accepted) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
+            && managed
+            && !super::sidecar::is_starting()
         {
             match super::sidecar::reconnect_with_tokens() {
                 Ok((restarted, tokens)) => {
                     (sidecar_gen, notice_gen) = tokens;
                     let (res, pid) = probe_http(&restarted, &conn);
-                    (restarted, res, pid)
+                    (restarted, res, pid, true)
                 }
-                Err(_) => (server, result, pid),
+                Err(_) => (server, result, pid, accepted),
             }
         } else {
-            (server, result, pid)
+            (server, result, pid, accepted)
         };
         let healthy = matches!(result, ProbeResult::Healthy { .. });
-        let discovered = discover_sidecar.then(|| server.clone());
+        let discovered = (discover_sidecar && (!managed || (accepted && healthy))).then(|| server.clone());
         if send
             .send(Answer::Probe {
                 key: key.clone(),
