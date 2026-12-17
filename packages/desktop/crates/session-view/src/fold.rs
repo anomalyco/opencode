@@ -39,12 +39,10 @@ pub fn viewport_width() -> f32 {
     VIEWPORT_W.get()
 }
 
-/// Where a prompt's bubble is laid out, for folding it: the timeline viewport's width, and
-/// whether the row's top is scrolled above it.
+/// Timeline viewport width used to measure the prompt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fold {
     pub viewport: f32,
-    pub past: bool,
 }
 
 /// Default timeline viewport width before narrow-pane folding measurement.
@@ -249,26 +247,10 @@ pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
     viewport_for_scan(s, session, text, crate::user_markdown::scan_str(text))
 }
 
-/// Whether an opened prompt's top is scrolled above the timeline viewport (`scroll-{session}`).
-/// Evaluated lazily at row build time only for mounted expanded prompts so session projections stay
-/// cacheable regardless of `user-expanded:` disclosures.
-pub fn is_past(session: &str, id: &str) -> bool {
-    let Some(top) = rune::memo::window_layout_with(&format!("scroll-{session}"), |r| r[1]) else {
-        return false;
-    };
-    rune::memo::window_layout_with(&format!("u-{id}"), move |r| r[1] < top - 0.5).unwrap_or(false)
-}
-
-/// Where prompts lay out, for folding them (`fold.rs`): the timeline's width (clamped to the
-/// content column so wide window resizes don't invalidate row memos), and for an opened prompt
-/// whether its top is scrolled above the timeline.
+/// Resolve the fold width once for all prompts in this session.
 pub fn place<'a, S: TimelineHost>(s: &'a S, session: &'a str) -> impl Fn(&str) -> Fold + 'a {
-    let fold_user = s.fold_user_messages();
-    let vp = viewport(s, session);
-    move |id| {
-        let past = fold_user && s.expanded().contains(&key(id)) && is_past(session, id);
-        Fold { viewport: vp, past }
-    }
+    let viewport = viewport(s, session);
+    move |_| Fold { viewport }
 }
 
 const FOLD_MASK_CAP: usize = 256;
@@ -654,7 +636,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
         .pb(bottom_pad)
         .wheel_passes_below()
         .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(-OVERLAP), Some(0.0), Some(0.0)))
-        .child(toggle::<S>(p, id, open, fold.past));
+        .child(toggle::<S>(p, session, id, open));
     let mut body = col();
     if open || shutting {
         let footer = crate::jump::footer(s, session);
@@ -707,7 +689,8 @@ fn veil(surface: Color, height: f32, above: f32) -> El {
         .linear_gradient(std::f32::consts::PI, smooth_down(surface))
 }
 
-fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
+fn toggle<S: TimelineHost>(p: &Pal, session: &str, id: &str, open: bool) -> El {
+    let session = session.to_owned();
     let id = id.to_owned();
     let more = opencode_i18n::t!("ui.message.readMore");
     let less = opencode_i18n::t!("ui.message.showLess");
@@ -733,9 +716,20 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         // The label and the chevron flip in the press's frame.
         .instant_changes()
-        .on_press(move |s: &mut S, tx: &mut Tx| flip(s, &id, past, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| press(s, &session, &id, tx))
         .child(text(label).font(UI_MED).min_w(label_w).color(p.muted).group_color(p.text))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
+}
+
+/// Choose the anchor from the last drawn frame. Reading both rectangles
+/// here keeps scrolling from rebuilding an otherwise unchanged prompt.
+pub fn press<S: TimelineHost>(s: &mut S, session: &str, id: &str, tx: &mut Tx) {
+    let past = s.expanded().contains(&key(id)) && {
+        let marks = s.ends().recall.marks(session);
+        marks.view_drawn_rect().zip(marks.row_drawn_rect(&format!("u-{id}")))
+            .is_some_and(|(view, row)| row[1] < view[1] - 0.5)
+    };
+    flip(s, id, past, tx);
 }
 
 /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds

@@ -124,14 +124,13 @@ impl RowSpec {
         let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
         let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
         let fold_user = ctx.fold_user;
-        let past = fold_user && open && crate::fold::is_past(&t.session, id);
         let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, text.len());
         let viewport = if needs_vp {
             crate::fold::viewport_for_prose(s, &t.session, text, scan)
         } else {
             crate::fold::default_viewport()
         };
-        let fold = crate::fold::Fold { viewport, past };
+        let fold = crate::fold::Fold { viewport };
         let quotes = expanded.stamp_parts("quote-open:", id, ":");
         let fold_spring = (fold_user || prompt_present || quotes != 0)
             .then_some([ctx.fold[1], ctx.fold_bounce_bits]);
@@ -150,7 +149,7 @@ impl RowSpec {
             mentions_h,
             (
                 [above, below, ctx.smooth_timeline, ctx.assistive],
-                [past, fold_user, prompt_present, open, shutting, ctx.springing],
+                [fold_user, prompt_present, open, shutting, ctx.springing],
             ),
             (quotes, fold_spring),
             [fold.viewport.to_bits(), top.to_bits()],
