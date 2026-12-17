@@ -141,7 +141,8 @@ Configure how full-screen TUI sessions are presented and where new sessions star
     "markdown": "rendered",
     "new_location": "launch",
     "permissions": "prompt",
-    "interrupt_behavior": "undo"
+    "interrupt_behavior": "undo",
+    "message_action": "jump"
   }
 }
 ```
@@ -161,6 +162,7 @@ Configure how full-screen TUI sessions are presented and where new sessions star
 | `session.new_location`       | `launch` or `inherit`    | Starts in the TUI launch directory or inherits the active session location. |
 | `session.permissions`        | `prompt` or `autoaccept` | Prompts for permission requests or accepts every request automatically.     |
 | `session.interrupt_behavior` | `undo` or `stop`         | Restores an unanswered prompt on interrupt, or only stops the run.          |
+| `session.message_action`     | `jump` or `revert`       | Selects Jump to or Revert first in Message Actions.                         |
 
 </div>
 
