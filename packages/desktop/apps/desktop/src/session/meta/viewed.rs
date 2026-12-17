@@ -19,6 +19,7 @@ use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Tx;
 use rustc_hash::FxHashMap;
 
+use crate::servers::runtime::same_peer_key;
 use crate::{App, Route, Source};
 
 /// `VIEW_RETRY_DELAY`, `VIEW_RETRY_MAX_DELAY` and `VIEW_RETRY_LIMIT` (`shell/notifications/machine.ts`).
@@ -33,37 +34,41 @@ pub static VIEWING: Slot<Viewing> = Slot::new();
 pub enum Viewing {
     #[default]
     Nothing,
-    /// Routed to `session`, but the window isn't focused or manual unread marks aren't loaded.
-    Waiting { session: String },
-    Viewed { session: String },
+    /// Routed to `(server, session)`, but the window isn't focused or manual unread marks aren't loaded.
+    Waiting { server: ServerKey, session: String },
+    Viewed { server: ServerKey, session: String },
 }
 
 impl Viewing {
+    fn same(srv: &ServerKey, id: &str, target: (&ServerKey, &str)) -> bool {
+        id == target.1 && same_peer_key(srv, target.0)
+    }
+
     /// Read-only check matching [`Self::step`]: `true` when `step` would leave `self` unchanged.
-    fn matches(&self, session: Option<&str>, focused: bool, ready: bool) -> bool {
-        match (self, session) {
+    fn matches(&self, target: Option<(&ServerKey, &str)>, focused: bool, ready: bool) -> bool {
+        match (self, target) {
             (Viewing::Nothing, None) => true,
-            (Viewing::Viewed { session: s }, Some(id)) => s == id,
-            (Viewing::Waiting { session: s }, Some(id)) => s == id && !(focused && ready),
+            (Viewing::Viewed { server, session }, Some(t)) => Self::same(server, session, t),
+            (Viewing::Waiting { server, session }, Some(t)) => Self::same(server, session, t) && !(focused && ready),
             _ => false,
         }
     }
 
     /// `transitionSessionViewed`: `true` when the session has just been viewed.
-    fn step(&mut self, session: Option<&str>, focused: bool, ready: bool) -> bool {
-        let Some(session) = session else {
+    fn step(&mut self, target: Option<(&ServerKey, &str)>, focused: bool, ready: bool) -> bool {
+        let Some((server, session)) = target else {
             *self = Viewing::Nothing;
             return false;
         };
         match self {
-            Viewing::Viewed { session: s } if s == session => false,
+            Viewing::Viewed { server: sv, session: s } if Self::same(sv, s, (server, session)) => false,
             _ if focused && ready => {
-                *self = Viewing::Viewed { session: session.to_owned() };
+                *self = Viewing::Viewed { server: server.clone(), session: session.to_owned() };
                 true
             }
-            Viewing::Waiting { session: s } if s == session => false,
+            Viewing::Waiting { server: sv, session: s } if Self::same(sv, s, (server, session)) => false,
             _ => {
-                *self = Viewing::Waiting { session: session.to_owned() };
+                *self = Viewing::Waiting { server: server.clone(), session: session.to_owned() };
                 false
             }
         }
@@ -166,8 +171,23 @@ thread_local! {
 }
 
 fn dispatch(s: &mut App, root: &str, event: Event) {
-    let key = (crate::servers::runtime::active(s).clone(), root.to_owned());
-    let effect = REPORTS.with_borrow_mut(|reports| reports.entry(key.clone()).or_insert(Report::Unreported { attempt: 0 }).step(event));
+    let server = crate::servers::runtime::active(s).clone();
+    let (key, effect) = REPORTS.with_borrow_mut(|reports| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let key = (server, root.to_owned());
+        #[cfg(target_arch = "wasm32")]
+        let key = {
+            let mut k = (server, root.to_owned());
+            if !reports.contains_key(&k)
+                && let Some((found, _)) = reports.keys().find(|(srv, r)| r == root && same_peer_key(srv, &k.0))
+            {
+                k.0 = found.clone();
+            }
+            k
+        };
+        let effect = reports.entry(key.clone()).or_insert(Report::Unreported { attempt: 0 }).step(event);
+        (key, effect)
+    });
     match effect {
         Some(Effect::Send { idle, attempt }) => {
             if !send(s, root, idle, attempt) {
@@ -350,10 +370,33 @@ pub(crate) fn estimated_bytes() -> usize {
     reports_bytes.saturating_add(bumps_bytes)
 }
 
+/// Clears window [`VIEWING`] state and shared `REPORTS` entries for `server` (or an aliased peer).
+pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
+    let clear_viewing = app.kernel.slots.try_untracked(&VIEWING).is_some_and(|v| match v {
+        Viewing::Nothing => false,
+        Viewing::Waiting { server: sv, .. } | Viewing::Viewed { server: sv, .. } => same_peer_key(sv, server),
+    });
+    if clear_viewing {
+        let _ = app.kernel.slots.get_mut(&VIEWING).step(None, false, false);
+    }
+    REPORTS.with_borrow_mut(|reports| {
+        let before = reports.len();
+        reports.retain(|(k, _), _| !same_peer_key(k, server));
+        if reports.len() != before {
+            if reports.is_empty() && reports.capacity() > 0 {
+                reports.shrink_to_fit();
+            } else if reports.capacity() > reports.len().max(16).saturating_mul(2) {
+                let len = reports.len();
+                reports.shrink_to(len);
+            }
+        }
+    });
+}
+
 /// The server answers again: reports that gave up while it was away go again.
 pub fn connected(s: &mut App) {
     let server = crate::servers::runtime::active(s).clone();
-    let roots: Vec<String> = REPORTS.with_borrow(|reports| reports.keys().filter(|(k, _)| *k == server).map(|(_, r)| r.clone()).collect());
+    let roots: Vec<String> = REPORTS.with_borrow(|reports| reports.keys().filter(|(k, _)| same_peer_key(k, &server)).map(|(_, r)| r.clone()).collect());
     for root in roots {
         dispatch(s, &root, Event::Connected);
     }
@@ -382,7 +425,7 @@ pub(crate) fn parked_readiness(
     REPORTS.with_borrow(|reports| {
         let mut earliest: Option<i64> = None;
         for ((k, _), r) in reports {
-            if k == server && let Some(due) = r.due() {
+            if same_peer_key(k, server) && let Some(due) = r.due() {
                 if due <= now_ms {
                     return ParkedReadiness::ReadyNow;
                 }
@@ -401,7 +444,7 @@ pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     let mut earliest: Option<i64> = None;
     REPORTS.with_borrow(|reports| {
         for ((k, root), r) in reports {
-            if k == server && let Some(due) = r.due() {
+            if same_peer_key(k, server) && let Some(due) = r.due() {
                 if due <= now {
                     due_now.push(root.clone());
                 } else {
@@ -434,12 +477,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let ready = crate::session_menu::unread::ready(s);
     let (has_session, needs_step, unread) = {
         let session = match &*s.route {
-            Route::Session { server, id } if *server == current => Some(id.as_str()),
+            Route::Session { server, id } if same_peer_key(server, &current) => Some((server, id.as_str())),
             _ => None,
         };
         let needs_step = !s.kernel.slots.untracked(&VIEWING).matches(session, focused, ready);
         let unread = match session {
-            Some(id) if focused => s.session(s.root_of(id)).is_some_and(SessionInfo::unread),
+            Some((_, id)) if focused => s.session(s.root_of(id)).is_some_and(SessionInfo::unread),
             _ => false,
         };
         (session.is_some(), needs_step, unread)
@@ -450,11 +493,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !has_session {
         return s.kernel.slots.get_mut(&VIEWING).step(None, focused, ready);
     }
-    let id = match &*s.route {
-        Route::Session { id, .. } => id.clone(),
+    let (server, id) = match &*s.route {
+        Route::Session { server, id } => (server.clone(), id.clone()),
         _ => unreachable!(),
     };
-    let opened = needs_step && s.kernel.slots.get_mut(&VIEWING).step(Some(&id), focused, ready);
+    let opened = needs_step && s.kernel.slots.get_mut(&VIEWING).step(Some((&server, &id)), focused, ready);
     if !focused {
         return opened;
     }

@@ -215,6 +215,32 @@ impl Windows {
         }
     }
 
+    /// True when any cached context window or active `Reader` state belongs to `server`.
+    pub(crate) fn has_server(&self, server: &opencode_kit::servers::ServerKey) -> bool {
+        self.map.keys().any(|k| same_server_str(k, server))
+            || matches!(
+                &self.reader,
+                Reader::Near { server: s, .. } | Reader::Landed { server: s, .. } if same_server_str(s, server)
+            )
+    }
+
+    /// Drops every cached context window for `server` and resets `reader` when it pointed there.
+    pub(crate) fn forget_server(&mut self, server: &opencode_kit::servers::ServerKey) {
+        self.map.retain(|k, _| !same_server_str(k, server));
+        if self.map.is_empty() && self.map.capacity() > 0 {
+            self.map.shrink_to_fit();
+        } else if self.map.capacity() > self.map.len().saturating_mul(2).max(8) {
+            self.map.shrink_to(self.map.len());
+        }
+        if matches!(
+            &self.reader,
+            Reader::Near { server: s, .. } | Reader::Landed { server: s, .. } if same_server_str(s, server)
+        ) {
+            self.reader = Reader::Away;
+            self.last_near_top_ver.set(None);
+        }
+    }
+
     /// Approximate owned heap bytes retained across per-session Desktop context windows.
     #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
@@ -441,6 +467,12 @@ impl App {
             .and_then(|m| m.get(id))
             .is_none_or(|w| w.holds(message))
     }
+}
+
+fn same_server_str(raw: &str, server: &opencode_kit::servers::ServerKey) -> bool {
+    raw == server.as_str()
+        || (cfg!(target_arch = "wasm32")
+            && crate::servers::runtime::same_peer_key(&opencode_kit::servers::ServerKey::new(raw), server))
 }
 
 fn server_str(app: &App) -> &str {

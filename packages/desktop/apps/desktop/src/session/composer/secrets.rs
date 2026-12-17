@@ -100,6 +100,47 @@ impl ComposerSecrets {
             self.attach(scope_key.clone(), secret);
         }
     }
+
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        self.entries.keys().any(|k| scope_matches_server(k, server))
+    }
+
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        self.entries.retain(|k, entry| {
+            if !scope_matches_server(k, server) {
+                return true;
+            }
+            if let Some(mut bar) = entry.draft.take() {
+                bar.clear_secret();
+            }
+            entry.attached.clear();
+            false
+        });
+        if self.entries.is_empty() || self.entries.capacity() > self.entries.len().saturating_mul(2).max(8) {
+            self.entries.shrink_to_fit();
+        }
+    }
+}
+
+fn scope_matches_server(scope_key: &str, server: &ServerKey) -> bool {
+    let Some(rest) = scope_key
+        .strip_prefix("session:")
+        .or_else(|| scope_key.strip_prefix("draft:"))
+        .or_else(|| scope_key.strip_prefix("dir:"))
+    else {
+        return false;
+    };
+    let Some((raw, _)) = rest.split_once('\0') else { return false };
+    raw == server.as_str()
+        || (cfg!(target_arch = "wasm32")
+            && crate::servers::runtime::same_peer_key(&ServerKey::new(raw), server))
+}
+
+/// Drops open secret drafts (clearing their secret values) and attached secret chips for `server`.
+pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
+    if app.kernel.slots.try_untracked(&COMPOSER_SECRETS).is_some_and(|s| s.has_server(server)) {
+        app.kernel.slots.get_mut(&COMPOSER_SECRETS).forget_server(server);
+    }
 }
 
 pub(crate) fn session_scope_key(server: &ServerKey, session_id: &str) -> String {
@@ -288,7 +329,7 @@ fn save(s: &mut App, tx: &mut Tx) {
                     let store = s.kernel.slots.get_mut(&COMPOSER_SECRETS);
                     store.attach(scope_for_reply.clone(), attached);
                     store.close(&scope_for_reply);
-                    if scope_key(s) == scope_for_reply && *crate::servers::runtime::active(s) == expected_server {
+                    if scope_key(s) == scope_for_reply && crate::servers::runtime::same_peer_key(crate::servers::runtime::active(s), &expected_server) {
                         restore_composer_focus(s, tx);
                     }
                 }

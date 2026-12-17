@@ -431,6 +431,38 @@ impl TurnDiffs {
         self.retain(&|s| s != session);
     }
 
+    /// True when any cached diff state or queued fetch belongs to `server` (or an aliased peer).
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        let same = crate::servers::runtime::same_peer_key;
+        self.states.keys().any(|k| same(&k.0, server))
+            || self.wanted.borrow().iter().any(|k| same(&k.0, server))
+    }
+
+    /// Drops cached diff states and queued fetches for `server`, retiring evicted slices off the UI
+    /// thread when they reach [`OFF_THREAD_DROP_BYTES`].
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        let same = crate::servers::runtime::same_peer_key;
+        let wanted = self.wanted.get_mut();
+        wanted.retain(|k| !same(&k.0, server));
+        if wanted.is_empty() && wanted.capacity() > 0 {
+            wanted.shrink_to_fit();
+        }
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0usize;
+        self.states.retain(|k, state| {
+            if !same(&k.0, server) {
+                return true;
+            }
+            if let State::Ready { diffs, bytes, .. } = state {
+                evicted_bytes = evicted_bytes.saturating_add(*bytes);
+                evicted.push(std::mem::take(diffs));
+            }
+            false
+        });
+        maybe_shrink_states(&mut self.states);
+        retire_diffs(evicted, evicted_bytes);
+    }
+
     /// Fast read-only pre-check for [`Self::trim_cold`] so clean windows never bump `Tracked`.
     pub fn has_trimmable(&self, active_sid: Option<&str>, full_rest: bool) -> bool {
         if self.states.is_empty() {
