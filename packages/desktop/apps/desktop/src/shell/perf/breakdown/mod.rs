@@ -61,7 +61,7 @@ use opencode_kit::model::{
 };
 use rune::Tracked;
 use rune::time::Instant;
-use rune_psychoscript::{Data, Script};
+use rune_psychoscript::Data;
 
 pub(super) use self::tool_outputs::{AllocatorDiagnostics, ExportDiagnostics};
 use self::tool_outputs::TranscriptAccumulator;
@@ -384,12 +384,13 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     let mut live_app_vms: Vec<u64> = Vec::new();
     let mut host_tables = 0usize;
 
-    let mut script_bytes = |script: &Script, is_window: bool| {
+    let eng = crate::plugin_host::runtime::engine::ready(app);
+    let mut script_bytes = |script: &dyn crate::plugin_host::LiveVm, is_window: bool| {
         let vm_id = script.vm_id();
         if let Some(id) = vm_id {
             if is_window { live_win_vms.push(id); } else { live_app_vms.push(id); }
         }
-        let alloc = script.allocated_bytes_dedup(&mut seen_vm_shared);
+        let (alloc, host_ret, comp) = eng.map_or_else(Default::default, |e| (e.breakdown_vm_bytes)(script, &mut seen_vm_shared));
         let live = alloc.total();
         let vm = if live > 0 {
             if let Some(id) = vm_id {
@@ -418,9 +419,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         } else {
             0
         };
-        let comp = script.completion_usage().bytes;
-        host_tables = host_tables
-            .saturating_add(script.host_retained_bytes_dedup(&mut seen_vm_shared).saturating_sub(comp));
+        host_tables = host_tables.saturating_add(host_ret.saturating_sub(comp));
         completions = completions.saturating_add(comp);
         vm
     };
@@ -433,7 +432,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
 
     let mut vm_app = 0usize;
     let _ = crate::plugin_host::runtime::app_half::each(|half| {
-        vm_app = vm_app.saturating_add(script_bytes(&half.script, false));
+        vm_app = vm_app.saturating_add(script_bytes(&*half.script, false));
         add_half(&half.half);
         None::<()>
     });
@@ -461,8 +460,8 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         shrink_vm_cache(&mut map);
     });
 
-    let boot_image = rune_psychoscript::boot_image_retained_bytes_dedup(&mut seen_vm_shared);
-    let compiled_chunks = opencode_plugin_runtime::chunk::estimated_bytes_dedup(&mut seen_vm_shared);
+    let boot_image = eng.map_or(0, |e| (e.boot_image_bytes)(&mut seen_vm_shared));
+    let compiled_chunks = eng.map_or(0, |e| (e.compiled_chunks_bytes)(&mut seen_vm_shared));
 
     if let Ok(listed) = plugins.panel_listed.try_borrow() {
         host_caches = host_caches.saturating_add(table_bytes::<ListedKey, Listed>(listed.capacity()));
@@ -536,7 +535,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         ("app.plugins.vm_app", vm_app),
         ("app.plugins.host_tables", host_tables),
         ("app.plugins.boot_image", boot_image),
-        ("app.plugins.key_pool", rune_psychoscript::key_pool_retained_bytes()),
+        ("app.plugins.key_pool", eng.map_or(0, |e| (e.key_pool_bytes)())),
         ("app.plugins.resources", resources),
         ("app.plugins.host_caches", host_caches),
         ("app.plugins.images", plugin_images),

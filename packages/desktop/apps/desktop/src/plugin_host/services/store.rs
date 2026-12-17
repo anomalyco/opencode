@@ -450,7 +450,7 @@ pub fn owns_contract_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
 fn invoke_contract_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String> {
     let in_window = cx::with_app(|app| {
         app.plugins.list.iter().find_map(|p| {
-            let script = p.script()?;
+            let script = p.script().and_then(crate::plugin_host::runtime::engine::as_script)?;
             (script.vm_id() == Some(vm_id)).then(|| script.eval_fn(f, args).map_err(|e| e.message))
         })
     });
@@ -458,7 +458,8 @@ fn invoke_contract_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, St
         .flatten()
         .or_else(|| {
             let found = crate::plugin_host::runtime::app_half::each(|a| {
-                (a.script.vm_id() == Some(vm_id)).then(|| a.script.eval_fn(f, args).map_err(|e| e.message))
+                let script = crate::plugin_host::runtime::engine::as_script(&*a.script)?;
+                (script.vm_id() == Some(vm_id)).then(|| script.eval_fn(f, args).map_err(|e| e.message))
             });
             found.into_iter().next()
         })

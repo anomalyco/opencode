@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 use rune::{El, Tx, col, row, text, el};
-use rune_psychoscript::{Data, JsFn, Script};
+use rune_psychoscript::{Data, JsFn};
 
 use super::{CachedView, hash_of};
 use crate::App;
@@ -12,7 +12,7 @@ use crate::palette::Pal;
 use crate::plugin_host::services::map;
 use crate::plugin_host::ui::surfaces::stamp_surface_deps;
 use crate::plugin_host::ui::{dep_stamps, titlebar_pill};
-use crate::plugin_host::{Half, Overlay, Plugin, SurfaceScope, commands, cx, dormant, requests, scope_epoch};
+use crate::plugin_host::{Half, LiveVm, Overlay, Plugin, SurfaceScope, commands, cx, dormant, requests, runtime::engine, scope_epoch};
 
 /// Hashes every listed plugin's adopted VM and `$items` keys into `plugins.$vms`; when that moves,
 /// drops `$answers` entries whose VM or key went away. Evaluates to whether any plugin has `$items`.
@@ -45,7 +45,7 @@ macro_rules! sync_answer_vms {
 }
 
 #[track_caller]
-fn view_stamp(app: &App, half: &Half, script: &Script, scope_ep: u64, extra: u64, deps: &[cx::Dep]) -> u64 {
+fn view_stamp(app: &App, half: &Half, script: &dyn LiveVm, scope_ep: u64, extra: u64, deps: &[cx::Dep]) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
     hash_of(&(half.surface_version(Some(script)), scope_ep, extra, stamp_surface_deps(app, plugins, deps)))
 }
@@ -135,7 +135,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                 None => {
                     let show = pl.half.contribs.borrow().titlebar_items.get(idx).and_then(|t| t.f("show").cloned());
                     let Some(show) = show else { continue };
-                    let (raw, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(&show, &[]).ok()));
+                    let (raw, deps) = cx::recording(|| cx::enter(app, || engine::ready(app).and_then(|e| (e.eval_fn)(script, &show, &[]))));
                     let value: Option<opencode_plugin_spec::TitlebarItemView> = raw.and_then(|d| opencode_plugin_runtime::js::decode_data(&d).ok());
                     let reads_popover = deps.iter().any(|d| matches!(d, cx::Dep::Popover(..)));
                     let entry = CachedView { vm, version: view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Titlebar), 0, &deps), deps, value: value.clone() };
@@ -196,7 +196,7 @@ pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
 pub(in crate::plugin_host::ui) fn cached_composer_pill(
     app: &App,
     pl: &Plugin,
-    script: &Script,
+    script: &dyn LiveVm,
     key: &'static str,
     session: &str,
     directory: &str,
@@ -217,7 +217,7 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     }
     let show = get_show()?;
     let props = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
-    let (raw, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(&show, std::slice::from_ref(&props)).ok()));
+    let (raw, deps) = cx::recording(|| cx::enter(app, || engine::ready(app).and_then(|e| (e.eval_fn)(script, &show, std::slice::from_ref(&props)))));
     let value: Option<opencode_plugin_spec::ComposerPillView> = raw.and_then(|d| opencode_plugin_runtime::js::decode_data(&d).ok());
     let ver = view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &deps);
     let entry = CachedView { vm, version: ver, deps, value: value.clone() };
