@@ -20,7 +20,7 @@ pub(crate) fn session_has_draft(s: &App, server: &ServerKey, session_id: &str, a
 }
 
 pub(crate) fn draft_mark(p: &Pal) -> El {
-    icon(&crate::view::tab_strip::DRAFT_PENCIL, 12.0).key("unsent-draft").color(p.icon_faint).help(t!("rune.sidebar.unsentDraft"))
+    icon(&crate::view::tab_strip::DRAFT_PENCIL, 12.0).key("unsent-draft").color(p.icon_muted).help(t!("rune.sidebar.unsentDraft"))
 }
 
 /// Narrow untracked draft-indicator stamp for titlebar and tab-strip cache gates: reads
