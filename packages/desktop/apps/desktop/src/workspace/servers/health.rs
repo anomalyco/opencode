@@ -673,7 +673,7 @@ fn managed_sidecar_candidate(
     if sidecar_gen > 0
         && let Some(published) = super::sidecar::current()
     {
-        return Some(published);
+        return (!skip_unreachable || published.reachable()).then_some(published);
     }
     let candidate = super::sidecar::registration_file_cached().map_or_else(
         || Some(opencode_kit::local_service::discover_local_server(default)),
@@ -735,7 +735,8 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
             let (fallback, up) = opencode_kit::local_service::discover_local_reach(&server, None);
             if up != Some(false)
                 && (!accepted || fallback.base != server.base || fallback.auth_header() != server.auth_header())
-                && super::sidecar::head_start_matches(&fallback)
+                && super::sidecar::published_version() == sidecar_gen
+                && !super::sidecar::is_starting()
             {
                 (result, pid) = probe_http(&fallback, &conn);
                 server = fallback;
