@@ -394,6 +394,10 @@ impl SettingsHost for App {
         self.active_session_id().and_then(|id| self.session(id).map(|i| i.directory.clone()))
     }
 
+    fn eligible_server_count(&self) -> usize {
+        crate::shell::navigation::source::eligible_server_count(self)
+    }
+
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         let contributed = crate::plugin_host::contributed_servers(self);
         let saved = crate::servers::list();
@@ -554,8 +558,8 @@ impl SettingsHost for App {
         on_toggle_settings_opened_app(self, tx);
     }
 
-    fn open_navigation_layout_editor(&mut self, tx: &mut Tx) {
-        crate::shell::navigation::layout_editor::open(self, tx);
+    fn open_navigation_layout_editor(&mut self, trigger: &'static str, tx: &mut Tx) {
+        crate::shell::navigation::layout_editor::open(self, trigger, tx);
     }
 
     fn on_settings_changed(&mut self) {

@@ -453,6 +453,7 @@
   "rune.session.untitled": "Untitled session",
   "rune.settings.developer.rewind.title": "Rewind",
   "rune.settings.developer.title": "Developer",
+  "rune.settings.experimental.row.newNavigation.description": "Customize how sessions are grouped and displayed in the sidebar.",
   "rune.settings.experimental.row.sidebarSections.description": "Select multiple side tabs with ⌘/⇧-click, run batch actions, and group them under minimal collapsible headers.",
   "rune.settings.experimental.row.sidebarSections.title": "Sidebar sections",
   "rune.settings.experimental.row.readability.description": "Narrower prose measure, calmer inline code, and tuned typography and table spacing.",

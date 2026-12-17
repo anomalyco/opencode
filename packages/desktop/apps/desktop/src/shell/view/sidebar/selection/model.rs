@@ -152,7 +152,7 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
         NavSurface::Sessions => {
             use crate::shell::navigation::model::{Row, SectionKind};
             let (_, view) = crate::shell::navigation::cached_view(s);
-            let running_at_bottom = s.settings.new_navigation.running_at_bottom;
+            let running_at_bottom = s.settings.new_navigation.effective_running_at_bottom();
             let (mut order_sections, mut shelf_sections) = (Vec::with_capacity(view.sections.len()), Vec::new());
             for (i, sec) in view.sections.iter().enumerate() {
                 if sec.kind == SectionKind::Working && running_at_bottom { shelf_sections.push(i); } else { order_sections.push(i); }

@@ -1,18 +1,26 @@
-//! Settings › Experimental (`settings/experimental/experimental.tsx`): Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
+//! Settings › Experimental (`settings/experimental/experimental.tsx`): New navigation opt-in, then
+//! Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
 
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
-use rune::{El, col};
+use rune::{El, Tx, col};
 
 use super::{header, page};
 use crate::host::SettingsHost;
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
-use crate::{Settings, list};
+use crate::{Settings, change_settings, list};
 
 /// The one list is a way to show the preset menu, so its switch shows with Model favorites on.
 fn model_presets_list_visible(st: &Settings, _: &dyn SettingsHost) -> bool {
     st.model_presets()
+}
+
+/// Flips the explicit opt-in, swapping active and dormant preferences for legacy-off profiles;
+/// legacy `enabled` is not reinterpreted.
+fn set_new_navigation(s: &mut dyn SettingsHost, enable: bool, tx: &mut Tx) {
+    change_settings(s, |x| x.new_navigation.set_enabled(enable));
+    s.sync_tab_layout(tx);
 }
 
 const fn exp_switch(
@@ -29,6 +37,15 @@ const fn exp_switch(
 
 /// Static descriptors shared between the Experimental page and Settings search (`search::index`).
 pub const PREFERENCES: &[PreferenceRow] = &[
+    PreferenceRow::switch_host_tx(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-new-navigation", "new-navigation-switch"),
+        key!("navigation.experiment.title"),
+        key!("rune.settings.experimental.row.newNavigation.description"),
+        |s| s.new_navigation.enabled,
+        set_new_navigation,
+    )
+    .keywords("new navigation sidebar tabs sessions experiment"),
     exp_switch("settings-new-code-mode-timeline", "new-code-mode-timeline-switch", key!("settings.experimental.row.newCodeModeTimeline.title"), key!("settings.experimental.row.newCodeModeTimeline.description"), Settings::new_code_mode_timeline, |x, on| x.new_code_mode_timeline = Some(on), "new code mode timeline flatten execute scripts tools"),
     exp_switch("settings-transcript-media", "transcript-media-switch", key!("settings.experimental.row.transcriptMedia.title"), key!("settings.experimental.row.transcriptMedia.description"), Settings::transcript_media, |x, on| x.transcript_media = Some(on), "media images video audio gallery screenshots timeline transcript"),
     exp_switch("settings-model-presets", "model-presets-switch", key!("settings.experimental.row.modelPresets.title"), key!("settings.experimental.row.modelPresets.description"), Settings::model_presets, |x, on| x.model_presets = Some(on), "model picker selector presets effort variant speed fast provider loadout"),

@@ -30,7 +30,7 @@ mod view;
 pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
-pub use state::{dismiss, open, open_drawn, open_searchable, open_with_field, poll, set_highlight};
+pub use state::{dismiss, open, open_drawn, open_multi, open_searchable, open_with_field, poll, set_highlight};
 pub use trigger::{MenuButton, menu_button};
 pub use view::{surface, view};
 
@@ -148,7 +148,9 @@ pub trait PopupHost: Sized {
     }
 }
 
-pub(super) type Pick<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
+/// Final action of a drawn menu, called after dismissal.
+pub type Pick<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
+type MultiPick<S> = fn(&mut S, &str, &mut Tx) -> Option<(Menu, Pick<S>)>;
 pub(super) type SearchRows<S> = Rc<dyn Fn(&S, &str) -> Menu>;
 
 /// A search field over a drawn menu's rows, which `rows` rebuilds from what's typed.
@@ -195,6 +197,7 @@ pub(super) struct Shown<S> {
     /// Optional callback run when a root-level item becomes highlighted by pointer or keys.
     pub(super) highlight: Option<Rc<dyn Fn(&mut S, &str)>>,
     pub(super) pick: Pick<S>,
+    pub(super) update: Option<MultiPick<S>>,
 }
 
 impl<S> Shown<S> {

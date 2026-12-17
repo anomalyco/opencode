@@ -216,7 +216,9 @@ impl App {
             return Some(TabStatus::Busy);
         }
         let here = crate::servers::runtime::active(self);
-        if matches!(&*self.route, Route::Session { server, id: open } if server == here && open == id)
+        let enabled = self.settings.new_navigation.enabled;
+        if matches!(&*self.route, Route::Session { server, id: open } if server == here
+            && (open == id || (enabled && !marks.attention && !self.settings.new_navigation.effective_subagents() && self.root_of(open) == id)))
             && !crate::session_menu::unread::manual(self, here, id)
         {
             return None;
@@ -225,6 +227,10 @@ impl App {
             return Some(TabStatus::Attention);
         }
         let info = self.session_untracked(id).filter(|_| marks.unread)?;
+        // The server reports views for roots; an archived tab or a child has no independent dot.
+        if enabled && (info.parent.is_some() || info.is_archived()) {
+            return None;
+        }
         // As in the inbox, an unread run that failed gets the danger dot.
         Some(if info.outcome_str() == Some("failed") { TabStatus::Failed } else { TabStatus::Unread })
     }
@@ -522,8 +528,7 @@ impl App {
         if indices.is_empty() { return; }
         let (first_idx, current) = (indices[0], self.current_tab());
         let shown = current.as_deref().is_some_and(|c| indices.iter().any(|&i| self.tabs[i].uid() == c));
-        let remaining_uids: Vec<String> = self.tabs.iter().filter(|t| !removed.contains(t.uid().as_str())).map(Tab::uid).collect();
-        let next = (!remaining_uids.is_empty()).then(|| remaining_uids[first_idx.min(remaining_uids.len() - 1)].clone());
+        let next = shown.then(|| self.next_tab_after_bulk_close(&removed, first_idx)).flatten();
 
         if !shown && self.animate_sidebar_tabs() { tx.animated(); }
         let mut closed_sessions = Vec::new();
@@ -535,6 +540,36 @@ impl App {
             }
         }
         self.finish_close_tabs(shown, next, closed_sessions, tx);
+    }
+
+    /// Successor for a bulk close: the survivor at the first removed place in the displayed tab
+    /// order when New navigation Tabs mode is active; otherwise the raw tab-list order.
+    fn next_tab_after_bulk_close(
+        &self,
+        removed: &std::collections::HashSet<&str>,
+        first_idx: usize,
+    ) -> Option<String> {
+        if crate::shell::navigation::tabs::displayed_order_applies(self) {
+            let order = crate::shell::navigation::tabs::displayed_open_uids(self);
+            let current = self.current_tab();
+            let in_order = current.as_deref().is_some_and(|uid| order.iter().any(|u| u == uid));
+            if in_order
+                && let Some(at) = order.iter().position(|uid| removed.contains(uid.as_str()))
+            {
+                let remaining: Vec<&String> = order.iter().filter(|uid| !removed.contains(uid.as_str())).collect();
+                if remaining.is_empty() {
+                    return None;
+                }
+                return Some(remaining[at.min(remaining.len() - 1)].as_str().to_owned());
+            }
+        }
+        let remaining_uids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !removed.contains(t.uid().as_str()))
+            .map(Tab::uid)
+            .collect();
+        (!remaining_uids.is_empty()).then(|| remaining_uids[first_idx.min(remaining_uids.len() - 1)].clone())
     }
 
     /// ⇧⌘T: cancels a pending interactive close first, else reopens the newest closed tab.
@@ -653,7 +688,7 @@ impl App {
             return self.current_tab();
         }
         let target = match surface {
-            NavSurface::Sessions if self.settings.new_navigation.subagents && !self.session(id).is_some_and(|i| crate::view::is_automation(&i.title)) => id.as_str(),
+            NavSurface::Sessions if self.settings.new_navigation.effective_subagents() && !self.session(id).is_some_and(|i| crate::view::is_automation(&i.title)) => id.as_str(),
             _ => self.root_of(id),
         };
         Some(tabs::session_uid(server, target))

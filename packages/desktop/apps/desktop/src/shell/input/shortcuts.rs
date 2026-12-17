@@ -94,6 +94,7 @@ const TABLE: &[Entry] = &[
     cmd(Bind::SessionNext, Phase::AfterPlugins, true),
     cmd(Bind::UnseenPrev, Phase::AfterPlugins, true),
     cmd(Bind::UnseenNext, Phase::AfterPlugins, true),
+    cmd(Bind::NextAttention, Phase::AfterPlugins, true),
     direct(Bind::TabPrev, Phase::AfterPlugins, true, |s, tx| {
         s.select_adjacent(-1, tx);
         true
@@ -240,11 +241,12 @@ pub fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     dispatch(s, entry, tx)
 }
 
-pub(crate) fn is_navigation(ev: &KeyEvent, tx: &Tx) -> bool {
+pub(crate) fn is_navigation(s: &App, ev: &KeyEvent, tx: &Tx) -> bool {
     [Bind::SessionPrev, Bind::SessionNext, Bind::UnseenPrev, Bind::UnseenNext,
         Bind::TabPrev, Bind::TabNext, Bind::Tab1, Bind::Tab2, Bind::Tab3, Bind::Tab4,
         Bind::Tab5, Bind::Tab6, Bind::Tab7, Bind::Tab8, Bind::Tab9]
         .iter().any(|bind| bind.matches_tx(ev, tx))
+        || (s.settings.new_navigation.enabled && Bind::NextAttention.matches_tx(ev, tx))
 }
 
 /// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`, `Bind::Knobs`), trying each matching entry

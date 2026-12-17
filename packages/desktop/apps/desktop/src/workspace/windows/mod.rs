@@ -1,7 +1,5 @@
-//! The app's windows, all in this process as Desktop's are in its main process
-//! (`packages/desktop/src/main/windows`): each has its own tabs, page and layout, and they share
-//! the server connection's event stream (`opencode_kit::client::EventHub`) and one copy of the
-//! session data it brings (`peer`), and the plugins' app halves (`plugin_host`).
+//! Native windows share the server event stream, session data (`peer`) and plugin host.
+//! Each window has its own tabs, page and layout.
 //!
 //! New Window (Ctrl+Shift+N, the ≡ menu) opens one with Rune's `open_window`; Close Window
 //! (Ctrl+Shift+W) closes the one in front (`close`). Each keeps its tabs, closed tabs, panes, page and
@@ -17,6 +15,8 @@ use rune::{AppHandle, WindowHandle};
 
 use crate::App;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod archive_safety;
 pub mod close;
 #[cfg(target_arch = "wasm32")]
 mod legacy_web;
@@ -38,6 +38,8 @@ pub mod tear;
 mod tray;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod web_archive;
 
 pub use open::{new_window, open_settings_window};
 pub use persistence::quit_saved;

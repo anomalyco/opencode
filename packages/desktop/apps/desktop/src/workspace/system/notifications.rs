@@ -284,7 +284,7 @@ impl NotificationsHost for App {
         crate::servers::runtime::switch(self, server);
         self.open(session_id, tx);
         if self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions {
-            let target = if self.settings.new_navigation.subagents
+            let target = if self.settings.new_navigation.effective_subagents()
                 && !self.session(session_id).is_some_and(|i| crate::view::is_automation(&i.title))
             {
                 session_id
@@ -395,7 +395,7 @@ impl App {
         let is_new_nav_sessions = self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions;
         if info.parent.is_some() {
             if !is_new_nav_sessions
-                || !self.settings.new_navigation.subagents
+                || !self.settings.new_navigation.effective_subagents()
                 || crate::view::is_automation(&info.title)
                 || crate::servers::registry::is_hidden(self, server)
                 || crate::session_menu::preferences::silenced(self, server, &info.id)
@@ -421,7 +421,7 @@ impl App {
                 .or_else(|| self.inbox_archived().iter().find(|a| a.id == root_id))?;
             if root_info.parent.is_some()
                 || crate::view::is_automation(&root_info.title)
-                || ((info.is_archived() || root_info.is_archived()) && !self.settings.new_navigation.archived)
+                || ((info.is_archived() || root_info.is_archived()) && !self.settings.new_navigation.effective_archived())
             {
                 return None;
             }
@@ -439,7 +439,7 @@ impl App {
         if hidden || crate::view::is_automation(&info.title) {
             return None;
         }
-        if info.is_archived() && !(is_new_nav_sessions && self.settings.new_navigation.archived) {
+        if info.is_archived() && !(is_new_nav_sessions && self.settings.new_navigation.effective_archived()) {
             let (permission, form) = self.family_requests(&info.id);
             if permission.is_none() && form.is_none() {
                 return None;
