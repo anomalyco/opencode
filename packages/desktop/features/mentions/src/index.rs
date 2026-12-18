@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::lower_query;
 use opencode_search::file_rank::file_tab_path;
 
 use crate::fuzzysort::{self, Target, rank_session_title};
@@ -456,7 +457,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
                     .map(|(id, label, detail)| attachment_item(id, label, detail))
                     .collect();
                 if !space_attachments.is_empty() {
-                    let needle = key.query.to_lowercase();
+                    let needle = lower_query(&key.query);
                     let targets: Vec<[Target; 1]> = space_attachments.iter().map(|i| [Target::new(&i.label)]).collect();
                     let objects: Vec<&[Target]> = targets.iter().map(|t| &t[..]).collect();
                     let found = fuzzysort::go(&needle, &objects);
@@ -579,7 +580,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>, p
         .into_iter()
         .filter(|p| !key.recent.contains(p))
         .map(|p| file_item(&p, false));
-    let needle = key.query.to_lowercase();
+    let needle = lower_query(&key.query);
     let mut items: Vec<Item> = if needle.is_empty() {
         prepared.iter().map(|(item, _)| item.clone()).chain(sessions).chain(searched).collect()
     } else {

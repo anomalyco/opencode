@@ -145,7 +145,7 @@ pub fn rank_file_query_top_k_with(
         return Vec::new();
     }
     let (clean, _) = parse_path_and_line(query);
-    let needle = clean.trim().to_lowercase();
+    let needle = crate::case_fold::lower_query(clean.trim());
     if needle.is_empty() {
         return paths[..paths.len().min(limit)].to_vec();
     }
@@ -176,11 +176,11 @@ fn cmp_scored(
         .then_with(|| a.1.cmp(&b.1))
 }
 
-fn contains_ascii_lower(hay: &[u8], needle_lower: &[u8]) -> bool {
-    let Some((&first, tail)) = needle_lower.split_first() else {
+fn contains_ascii_lower(hay: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, tail)) = needle.split_first() else {
         return true;
     };
-    if needle_lower.len() > hay.len() {
+    if needle.len() > hay.len() {
         return false;
     }
     let lower = first.to_ascii_lowercase();
@@ -266,10 +266,12 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim();
     if q.is_empty() {
         return paths.into_iter().map(|p| p.as_ref().to_owned()).collect();
     }
+    // `contains_ascii_lower` folds `first` and checks `tail` with `eq_ignore_ascii_case`,
+    // matching `to_ascii_lowercase` (including exact bytes for non-ASCII) without allocating.
     let qb = q.as_bytes();
     paths
         .into_iter()
