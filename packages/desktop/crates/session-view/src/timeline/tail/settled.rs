@@ -28,7 +28,8 @@ pub(super) fn footer<S: TimelineHost>(
     let mut items = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().frame_motion(INSTANT);
     if let Some(i) = reply {
         let chip = sources.filter(|_| shown || leaving).map(|c| crate::sources_chip::chip(s, p, c));
-        let button = copy_button(s, p, &t.session, t.messages[i].id(), shown);
+        let turn = s.assistive().then(|| super::super::turn_of::message_turn(t, i));
+        let button = copy_button(s, p, &t.session, t.messages[i].id(), shown, turn);
         let margin = if chip.is_some() { 4.0 } else if label { 0.0 } else { COPY_AT.0 };
         let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin));
         if shown || leaving {
@@ -95,12 +96,12 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
 
 /// The 20 pt Copy icon button: wired for press when `enabled`, inert placeholder while hidden so
 /// its fade stays bound on the active lane.
-pub(super) fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, enabled: bool) -> El {
+pub(super) fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, enabled: bool, turn: Option<usize>) -> El {
     let copy_key = format!("copy-{id}");
     let button = row().key("copy").role("button").label_static(opencode_i18n::t!("ui.message.copyResponse"))
         .size(COPY, COPY).center().radius(4.0)
         .child(crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted));
-    if enabled { copy_press(s, p, button, session, id, copy_key) } else { button.inert().a11y_hidden() }
+    if enabled { copy_press(s, p, button, session, id, copy_key, turn) } else { button.inert().a11y_hidden() }
 }
 
 /// The footer's "Model · 1s", faint, with optional sent-time tooltip on duration (`opencode#67995`).
@@ -122,11 +123,15 @@ pub(super) fn meta_row(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> E
 
 /// Match packages/session-ui/src/timeline-next/row.tsx: only copy landed reply text.
 /// Input can be dispatched against the previous frame as a late delta arrives.
-fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &str, copy_key: String) -> El {
+fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &str, copy_key: String, turn: Option<usize>) -> El {
     let done = crate::copied::is_copied(s, &copy_key);
     let label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.message.copyResponse") };
     let (session, id) = (session.to_owned(), id.to_owned());
-    button.label_static(label).help(label).help_above().help_open(done)
+    let button = match turn {
+        Some(n) => button.label(format!("{label} ({n})")),
+        None => button.label_static(label),
+    };
+    button.help(label).help_above().help_open(done)
         .focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if s.line_hold().is_draining(&session, &id) || s.working_state().waiting_for_reply(&session, &id) { return; }

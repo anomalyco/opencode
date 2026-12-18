@@ -233,3 +233,8 @@ pub(crate) fn turn_of_cache_bytes() -> usize {
 pub fn turn_of(t: &Transcript, message: usize) -> (usize, usize) {
     TURN_OF.with(|c| c.borrow_mut().with_prompts(t, |ps| (ps.partition_point(|&i| i < message) + 1, ps.len())))
 }
+
+/// 1-based turn number owning `message` (prompt or subsequent assistant reply).
+pub(crate) fn message_turn(t: &Transcript, message: usize) -> usize {
+    TURN_OF.with(|c| c.borrow_mut().with_prompts(t, |ps| ps.partition_point(|&i| i <= message).max(1)))
+}
