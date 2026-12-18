@@ -277,6 +277,16 @@ mod native {
             {
                 total = total.saturating_add(cached.estimated_bytes());
             }
+            let mut seen_rc: FxHashSet<usize> = FxHashSet::default();
+            let mut account_payload =
+                |total: &mut usize, call: &Rc<McpAppCall>, input: &Rc<Value>| {
+                    if seen_rc.insert(Rc::as_ptr(call).addr()) {
+                        *total = total.saturating_add(call.estimated_bytes());
+                    }
+                    if seen_rc.insert(Rc::as_ptr(input).addr()) {
+                        *total = total.saturating_add(opencode_kit::json::value_heap_bytes(input));
+                    }
+                };
             if let Ok(cache) = self.extracted_cache.try_borrow() {
                 total = total.saturating_add(cache.capacity() * size_of::<CachedViews>());
                 for entry in cache.iter() {
@@ -284,21 +294,24 @@ mod native {
                         .saturating_add(entry.call_id.len())
                         .saturating_add(entry.views.len() * size_of::<ExtractedView>());
                     for v in entry.views.iter() {
-                        if Rc::strong_count(&v.call) == 1 {
-                            total = total.saturating_add(v.call.estimated_bytes());
-                        }
-                        if Rc::strong_count(&v.input) == 1 {
-                            total = total
-                                .saturating_add(opencode_kit::json::value_heap_bytes(&v.input));
-                        }
+                        account_payload(&mut total, &v.call, &v.input);
                     }
+                }
+            }
+            if let Ok(pending) = self.pending_ensure.try_borrow() {
+                total = total.saturating_add(pending.capacity() * size_of::<PendingEnsure>());
+                for item in pending.iter() {
+                    total = total
+                        .saturating_add(item.key.session.capacity())
+                        .saturating_add(item.key.tab_id.capacity());
+                    account_payload(&mut total, &item.call, &item.input);
                 }
             }
             for (k, e) in &self.entries {
                 total = total
                     .saturating_add(k.session.capacity())
-                    .saturating_add(k.tab_id.capacity())
-                    .saturating_add(e.call.estimated_bytes());
+                    .saturating_add(k.tab_id.capacity());
+                account_payload(&mut total, &e.call, &e.input);
                 match &e.phase {
                     ViewPhase::Loading { .. } => {}
                     ViewPhase::Failed { message, .. } => {
@@ -563,6 +576,9 @@ mod native {
     }
 
     pub fn forget_session_on(app: &mut App, server: &ServerKey, sid: &str) {
+        if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
+            state.extracted_cache.borrow_mut().clear();
+        }
         if is_empty(app) {
             return;
         }
@@ -577,13 +593,13 @@ mod native {
             .collect();
         if !keys.is_empty() {
             remove_keys(app, &keys, None);
-            if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
-                state.extracted_cache.borrow_mut().clear();
-            }
         }
     }
 
     pub fn on_flag_disabled(app: &mut App, server: &ServerKey, tx: &mut Tx) {
+        if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
+            state.extracted_cache.borrow_mut().clear();
+        }
         if is_empty(app) {
             return;
         }
@@ -598,9 +614,6 @@ mod native {
             .collect();
         if !keys.is_empty() {
             remove_keys(app, &keys, Some(tx));
-            if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
-                state.extracted_cache.borrow_mut().clear();
-            }
         }
     }
 
