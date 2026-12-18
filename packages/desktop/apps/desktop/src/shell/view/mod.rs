@@ -775,20 +775,14 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     }
     if let Route::Session { server, id } = &*s.route {
         let root = s.root_of(id);
-        if crate::tabs::pins::visible_refs(s)
-            .iter()
-            .any(|r| r.server == *server && r.session_id == root)
-        {
+        if crate::tabs::pins::is_visible_pin(s, server, root) {
             let prefix = if side { "pin-" } else { "pin-h-" };
             return Some(format!("{prefix}{}\0{root}", server.as_str()));
         }
     }
     let uid = s.current_tab_str()?;
     if side {
-        crate::tabs::sections::laid(s)
-            .visible()
-            .any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))
-            .then(|| format!("sec-tab-{uid}"))
+        crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
     } else {
         Some(format!("t-{uid}"))
     }

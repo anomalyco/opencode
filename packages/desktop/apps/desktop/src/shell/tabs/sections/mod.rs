@@ -331,6 +331,66 @@ pub fn shown(s: &App) -> Vec<(usize, String)> {
     s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pinned.holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
 }
 
+/// Zero-allocation check matching
+/// `laid(s).visible().any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))`.
+///
+/// Preserves tracked subscriptions on `s.tabs`, `STRIP_MOTION`, `pins::PINS`, `SECTIONS` (`doc`
+/// and `folded`), and `s.settings` alongside server/owner visibility checks. Only the fallback
+/// single-tab project lookup runs under `Paused` so unrelated `s.projects` or worktree metadata
+/// refreshes do not invalidate root `shell()`.
+pub fn is_tab_visible(s: &App, uid: &str) -> bool {
+    let Some(tab) = s.tabs.iter().find(|t| t.uid_eq(uid)) else {
+        return false;
+    };
+    if !s.tab_in_strip(tab) || pins::holds(s, tab) {
+        return false;
+    }
+    let st = state(s);
+    let grouped = on(s)
+        && s.settings.new_navigation.manual_group_by
+            == crate::settings::new_navigation::ManualGroupBy::Project;
+    if let Some(sec) = st.doc.section_of(uid)
+        && (!grouped || !model::is_group(&sec.id))
+    {
+        return !sec.collapsed;
+    }
+    if !grouped || st.folded.is_empty() {
+        return true;
+    }
+    let server = tab.server.as_str();
+    let matches_folded = |project_id: Option<&str>| {
+        st.folded.iter().any(|f| {
+            let Some(rest) = f.strip_prefix(model::GROUP) else {
+                return false;
+            };
+            match project_id {
+                Some(pid) => {
+                    rest.strip_prefix(server)
+                        .and_then(|tail| tail.strip_prefix('\0'))
+                        == Some(pid)
+                }
+                None => rest.is_empty(),
+            }
+        })
+    };
+    if tab.is_draft() {
+        return !matches_folded(None);
+    }
+    let maybe_folded = st.folded.iter().any(|f| {
+        f.strip_prefix(model::GROUP).is_some_and(|rest| {
+            rest.is_empty() || rest.strip_prefix(server).is_some_and(|tail| tail.starts_with('\0'))
+        })
+    });
+    if !maybe_folded {
+        return true;
+    }
+    let project_id = {
+        let _paused = rune::tracked::Paused::new();
+        crate::view::tab_strip::project_of(s, tab).map(|p| p.id.as_str())
+    };
+    !matches_folded(project_id)
+}
+
 pub fn laid(s: &App) -> Laid {
     lay_in(s, &shown(s))
 }
@@ -355,7 +415,7 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
     }
     let mut g = model::Grouping { folded: state(s).folded.clone(), ..model::Grouping::default() };
     for t in s.tabs.iter() {
-        let (id, name) = match crate::view::tab_strip::face(s, t).project {
+        let (id, name) = match crate::view::tab_strip::project_of(s, t) {
             Some(pr) => (format!("{}{}\0{}", model::GROUP, t.server.as_str(), pr.id), pr.name.clone()),
             None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
         };
