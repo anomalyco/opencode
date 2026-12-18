@@ -16,12 +16,8 @@ import { McpTool } from "../tool/mcp.js"
 import { type Invocation, matchesAuthor } from "./author.js"
 import type { AutomationEvent } from "./event.js"
 
-export const TIMEOUT_MS = 30_000
 const MAX_OUTPUT_BYTES = 32 * 1024
-const CODE_LIMITS: CodeMode.ExecutionLimits = {
-  timeoutMs: TIMEOUT_MS,
-  maxOutputBytes: MAX_OUTPUT_BYTES,
-}
+const CODE_LIMITS: CodeMode.ExecutionLimits = { maxOutputBytes: MAX_OUTPUT_BYTES }
 const VALUE_TRUNCATED = `exceeds the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value]`
 
 export function boundedOutput(text: string) {
@@ -38,6 +34,7 @@ export function handoffOutput(delivery: string, logs?: string) {
 /** Tools that must not receive an unattended grant from an automation. */
 const FORBIDDEN_TOOLS = new Set([
   "automation.create",
+  "automation.update",
   "automation.pause",
   "automation.resume",
   "automation.delete",
@@ -50,6 +47,8 @@ export interface RunInput {
   readonly state: Schema.Json
   readonly now: number
   readonly runs: number
+  /** The automation's `timeout`, a duration. No limit when unset. */
+  readonly timeout?: string
   readonly event?: ReturnType<typeof AutomationEvent.input>
 }
 
@@ -106,7 +105,7 @@ export const authorize = Effect.fnUntraced(function* (
   const agents = yield* Agent.Service
   const agent = yield* agents.select(session.agent)
   if (invocation && !matchesAuthor(session, agent.info, invocation))
-    return yield* Effect.fail("Create the automation with the session's current agent")
+    return yield* Effect.fail("Use the session's current agent for the automation")
   const actions = (yield* resolveCapabilities(scanned).pipe(
     Effect.mapError(({ path }) => `Unknown Code Mode tool: ${path}`),
   )).actions
@@ -190,88 +189,94 @@ function extensionActions(scanned: Result.Result.Success<ReturnType<typeof CodeM
   return actions
 }
 
-/** Runs the program once under the permissions authorized at creation. Plugin activation counts toward the time cap. */
-export const run = Effect.fnUntraced(
-  function* (session: SessionSchema.Info, action: Automation.CodeAction, input: RunInput) {
-    yield* Plugin.awaitActivation
-    const permission = yield* Permission.Service
-    const agents = yield* Agent.Service
-    const agent = yield* agents.select(session.agent)
-    if (!agent.info) return { ok: false as const, error: `Agent not found: ${agent.id}` }
+/**
+ * Runs the program once under the permissions authorized at creation. A timeout, if set, covers the program only, not plugin
+ * activation or connecting MCP servers.
+ */
+export const run = Effect.fnUntraced(function* (
+  session: SessionSchema.Info,
+  action: Automation.CodeAction,
+  input: RunInput,
+) {
+  yield* Plugin.awaitActivation
+  const permission = yield* Permission.Service
+  const agents = yield* Agent.Service
+  const agent = yield* agents.select(session.agent)
+  if (!agent.info) return { ok: false as const, error: `Agent not found: ${agent.id}` }
 
-    const scanned = scan(action.code)
-    if (Result.isFailure(scanned)) return { ok: false as const, error: scanned.failure }
+  const scanned = scan(action.code)
+  if (Result.isFailure(scanned)) return { ok: false as const, error: scanned.failure }
 
-    const resolved = yield* Effect.result(resolveCapabilities(scanned.success))
-    if (Result.isFailure(resolved))
-      return { ok: false as const, error: `${resolved.failure.path} unavailable`, unavailable: true }
+  const resolved = yield* Effect.result(resolveCapabilities(scanned.success))
+  if (Result.isFailure(resolved))
+    return { ok: false as const, error: `${resolved.failure.path} unavailable`, unavailable: true }
 
-    const actions = ["execute", ...resolved.success.actions]
-    const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-    // Unattended rules come after the configured ones and the last match wins, so restate every scoped rule after the
-    // grant: the approval stands in for the catch-all `*` only, and a scoped `ask` still needs a person.
-    const unattended: Permission.Ruleset = actions.flatMap((item) => [
-      { action: item, resource: "*", effect: "allow" as const },
-      ...Permission.Policy.scopedRules(policy, item),
-    ])
+  const actions = ["execute", ...resolved.success.actions]
+  const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
+  // Unattended rules come after the configured ones and the last match wins, so restate every scoped rule after the
+  // grant: the approval stands in for the catch-all `*` only, and a scoped `ask` still needs a person.
+  const unattended: Permission.Ruleset = actions.flatMap((item) => [
+    { action: item, resource: "*", effect: "allow" as const },
+    ...Permission.Policy.scopedRules(policy, item),
+  ])
 
-    // A deny added to config after creation still wins.
-    const notDenied = yield* Effect.forEach(
-      actions,
-      (item) => permission.assertNotDenied({ action: item, resources: ["*"], sessionID: session.id, agent: agent.id }),
-      { discard: true },
-    ).pipe(Effect.provideService(Permission.Unattended, unattended), Effect.result)
-    if (Result.isFailure(notDenied)) return { ok: false as const, error: notDenied.failure.message }
+  // A deny added to config after creation still wins.
+  const notDenied = yield* Effect.forEach(
+    actions,
+    (item) => permission.assertNotDenied({ action: item, resources: ["*"], sessionID: session.id, agent: agent.id }),
+    { discard: true },
+  ).pipe(Effect.provideService(Permission.Unattended, unattended), Effect.result)
+  if (Result.isFailure(notDenied)) return { ok: false as const, error: notDenied.failure.message }
 
-    const bindings = {
-      state: input.state,
-      now: input.now,
-      runs: input.runs,
-      args: action.args ?? null,
-      ...(input.event && { event: input.event }),
+  const bindings = {
+    state: input.state,
+    now: input.now,
+    runs: input.runs,
+    args: action.args ?? null,
+    ...(input.event && { event: input.event }),
+  }
+  const timeout = input.timeout
+  const limit = timeout === undefined ? Option.none() : Automation.durationMillis(timeout)
+  const executed = yield* resolved.success.tools
+    .check({
+      code: action.code,
+      mode: { full: yield* Flag.enabled("full_codemode"), agents: false },
+      tools: scanned.success.tools,
+      bindings: { ...bindings, input: bindings },
+      policy,
+      limits: CODE_LIMITS,
+      services: yield* CodeModeTool.services,
+      context: {
+        sessionID: session.id,
+        agent: agent.id,
+        messageID: input.messageID,
+        progress: () => Effect.void,
+        automation: { id: input.automationID },
+      },
+    })
+    .pipe(Effect.provideService(Permission.Unattended, unattended), (program) =>
+      Option.isSome(limit) ? Effect.timeoutOption(program, limit.value) : Effect.asSome(program),
+    )
+  if (Option.isNone(executed)) return { ok: false as const, error: `Timed out after ${timeout}` }
+  const result = executed.value
+
+  const output = result.logs?.length ? boundedOutput(result.logs.join("\n")) : undefined
+  if (!result.ok) return { ok: false as const, error: result.error.message, output }
+  // Logs can be cut too, so only a value replaced by Code Mode's truncation notice means the result was lost.
+  if (result.truncated && typeof result.value === "string" && result.value.endsWith(VALUE_TRUNCATED)) {
+    return {
+      ok: false as const,
+      error: `The automation's return value exceeded the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value`,
+      output,
     }
-    const result = yield* resolved.success.tools
-      .check({
-        code: action.code,
-        mode: { full: yield* Flag.enabled("full_codemode"), agents: false },
-        tools: scanned.success.tools,
-        bindings: { ...bindings, input: bindings },
-        policy,
-        limits: CODE_LIMITS,
-        services: yield* CodeModeTool.services,
-        context: {
-          sessionID: session.id,
-          agent: agent.id,
-          messageID: input.messageID,
-          progress: () => Effect.void,
-          automation: { id: input.automationID },
-        },
-      })
-      .pipe(Effect.provideService(Permission.Unattended, unattended))
-
-    const output = result.logs?.length ? boundedOutput(result.logs.join("\n")) : undefined
-    if (!result.ok) return { ok: false as const, error: result.error.message, output }
-    // Logs can be cut too, so only a value replaced by Code Mode's truncation notice means the result was lost.
-    if (result.truncated && typeof result.value === "string" && result.value.endsWith(VALUE_TRUNCATED)) {
-      return {
-        ok: false as const,
-        error: `The automation's return value exceeded the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value`,
-        output,
-      }
+  }
+  const decoded = Automation.decodeCodeResult(result.value)
+  if (Result.isFailure(decoded)) {
+    return {
+      ok: false as const,
+      error: `An automation must return nothing or { state?, done?, send? }: ${decoded.failure}`,
+      output,
     }
-    const decoded = Automation.decodeCodeResult(result.value)
-    if (Result.isFailure(decoded)) {
-      return {
-        ok: false as const,
-        error: `An automation must return nothing or { state?, done?, send? }: ${decoded.failure}`,
-        output,
-      }
-    }
-    return { ok: true as const, ...decoded.success, output }
-  },
-  Effect.timeoutOption(TIMEOUT_MS),
-  Effect.map(
-    (result): Outcome =>
-      Option.isSome(result) ? result.value : { ok: false, error: `Timed out after ${TIMEOUT_MS}ms` },
-  ),
-)
+  }
+  return { ok: true as const, ...decoded.success, output }
+})

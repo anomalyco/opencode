@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel } from "../../src/effect.js"
+import { ai } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Meta } from "../../src/providers/meta.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
@@ -15,6 +15,7 @@ import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { session, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
 it.effect("Meta composes baseline protocols with provider-owned endpoints and defaults", () =>
   Effect.gen(function* () {
@@ -134,7 +135,7 @@ it.effect("Meta resolves environment credentials and accepts explicit auth overr
         {
           model: () => {
             const model = build()
-            return LanguageModel.update(model, { api: model.api.with({ auth: Auth.none }) })
+            return languageModel({ ...model, auth: undefined, api: model.api.with({ auth: Auth.none }) })
           },
           authorization: undefined,
         },

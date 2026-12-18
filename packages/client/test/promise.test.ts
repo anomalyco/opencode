@@ -71,12 +71,14 @@ test("exposes every standard HTTP API group", () => {
     "machine",
     "push",
     "space",
+    "location",
     "migration",
     "usage",
     "flag",
     "config",
   ])
   expect(Object.keys(client.experimental.job)).toEqual(["list", "cancel"])
+  expect(Object.keys(client.experimental.location)).toEqual(["scratch"])
   expect(Object.keys(client.experimental.machine)).toEqual(["list", "add", "remove", "update", "file"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
@@ -86,6 +88,7 @@ test("exposes every standard HTTP API group", () => {
     "wait",
     "contextUsage",
     "contextRaw",
+    "asset",
     "instructions",
     "log",
   ])
@@ -96,7 +99,16 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
   expect(Object.keys(client.experimental.browser)).toEqual(["tunnel"])
-  expect(Object.keys(client.experimental.automation)).toEqual(["create", "list", "get", "pause", "resume", "run", "delete"])
+  expect(Object.keys(client.experimental.automation)).toEqual([
+    "create",
+    "list",
+    "get",
+    "update",
+    "pause",
+    "resume",
+    "run",
+    "delete",
+  ])
   expect(client.experimental.persistentPty.read).toBeFunction()
 })
 

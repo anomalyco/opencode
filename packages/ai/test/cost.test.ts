@@ -52,6 +52,33 @@ const cases: ReadonlyArray<readonly [name: string, cost: Cost, usage: Usage, usd
     new Usage({ image: { output: { images: 2 } }, audio: { input: { seconds: 30 } } }),
     2 * 0.04 + 30 * 0.001,
   ],
+  [
+    "clamps negative fresh input, visible output, and media-subtracted tokens to zero",
+    {
+      text: { input: { price: 10, cache: { read: 1 } }, output: { price: 30, reasoning: 5 } },
+      image: { input: { price: 2 } },
+    },
+    new Usage({
+      inputTokens: 100,
+      cacheReadInputTokens: 200,
+      outputTokens: 10,
+      reasoningTokens: 50,
+      image: { input: { tokens: 20 } },
+    }),
+    (200 * 1 + 50 * 5 + 20 * 2) / 1_000_000,
+  ],
+  [
+    "clamps fresh input to zero when media input tokens exceed text input tokens",
+    {
+      text: { input: { price: 10 } },
+      image: { input: { price: 2 } },
+    },
+    new Usage({
+      inputTokens: 100,
+      image: { input: { tokens: 200 } },
+    }),
+    (200 * 2) / 1_000_000,
+  ],
 ]
 
 describe("estimateCost", () => {
@@ -60,4 +87,48 @@ describe("estimateCost", () => {
       estimateCost(cost, usage, { context: usage.inputTokens, serviceTier: "priority", batch: false }),
     ).toBeCloseTo(usd, 12)
   })
+})
+
+import { Effect } from "effect"
+import { ai } from "../src/effect.js"
+import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
+import { Auth } from "../src/route/auth.js"
+import { it } from "./lib/effect.js"
+import { fixedResponse } from "./lib/http.js"
+import { languageModel } from "./lib/model.js"
+import { sseEvents } from "./lib/sse.js"
+
+describe("estimateCost cache write lifetime", () => {
+  it.effect("prices cache writes of a 1h-cache request at the 1h write price", () =>
+    Effect.gen(function* () {
+      const model = languageModel({
+        id: "claude-sonnet-4-5",
+        provider: "anthropic",
+        api: AnthropicMessages.api.with({
+          baseURL: "https://api.anthropic.test/v1/",
+          auth: Auth.header("x-api-key", "test"),
+          metadataKey: "anthropic",
+        }),
+        capabilities: { cache: { explicit: true } },
+        cost: {
+          text: {
+            input: { price: 3, cache: { read: 0.3, write: { "5m": 3.75, "1h": 6 } } },
+            output: { price: 15 },
+          },
+        },
+      })
+      const body = sseEvents(
+        { type: "message_start", message: { usage: { input_tokens: 0, cache_creation_input_tokens: 1_000_000 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 0 } },
+        { type: "message_stop" },
+      )
+      const response = yield* ai
+        .generate({ model, system: "Be brief.", prompt: "Say hi.", cache: { ttl: "1h" } })
+        .pipe(Effect.provide(fixedResponse(body)))
+      expect(response.usage?.cost?.usd).toBeCloseTo(6, 9)
+    }),
+  )
 })

@@ -8,7 +8,6 @@ import {
   EffortPart,
   HttpContext,
   StreamEvent,
-  LanguageModel,
   ModelID,
   ProviderID,
   ReasoningPart,
@@ -20,8 +19,9 @@ import {
 import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: ModelID.make("fake-model"),
   provider: ProviderID.make("fake-provider"),
   api: OpenAIChat.api,
@@ -73,6 +73,24 @@ describe("llm schema", () => {
     })
     expect(EffortPart.make()).toEqual({ type: "effort" })
   })
+
+  test("text part makers accept the part without its type", () => {
+    expect(TextPart.make({ text: "hi", providerMetadata: { openai: { id: "x" } } })).toEqual({
+      type: "text",
+      text: "hi",
+      native: { openai: { id: "x" } },
+    })
+    expect(SystemPart.make({ text: "rules", metadata: { source: "agent" } })).toEqual({
+      type: "text",
+      text: "rules",
+      metadata: { source: "agent" },
+    })
+    expect(ReasoningPart.make({ text: "think", encrypted: "abc" })).toEqual({
+      type: "reasoning",
+      text: "think",
+      encrypted: "abc",
+    })
+  })
 })
 
 describe("ToolResultValue", () => {
@@ -102,6 +120,14 @@ describe("ToolResultValue", () => {
         metadata: { source: "tool" },
       }),
     ).toBe(true)
+  })
+
+  test("defaults strings to text and non-strings to json unless overridden", () => {
+    expect(ToolResultValue.make("22°C and clear")).toEqual({ type: "text", value: "22°C and clear" })
+    expect(ToolResultValue.make({ temperature: 22 })).toEqual({ type: "json", value: { temperature: 22 } })
+    expect(ToolResultValue.make(42)).toEqual({ type: "json", value: 42 })
+    expect(ToolResultValue.make(null)).toEqual({ type: "json", value: null })
+    expect(ToolResultValue.make("22°C and clear", "json")).toEqual({ type: "json", value: "22°C and clear" })
   })
 })
 

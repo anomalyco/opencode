@@ -1,3 +1,6 @@
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
 pub use crate::tool_info::titlecase;
 
 /// `Locale.duration`: `850ms`, `12.4s`, `3m 5s`, `2h 10m`, `1d 4h`.
@@ -16,6 +19,37 @@ pub fn duration(input: f64) -> String {
         return format!("{}h {}m", input / 3_600_000, input % 3_600_000 / 60_000);
     }
     format!("{}d {}h", input / 86_400_000, input % 86_400_000 / 3_600_000)
+}
+
+/// `stringWidth`: the cells `text` takes, grapheme by grapheme, so it agrees with [`truncate_width`]'s cuts. (A whole
+/// string can measure less: `unicode-width` draws lam-alef, `لا`, as one cell; Bun and the terminal take two.)
+pub fn string_width(text: &str) -> usize {
+    text.graphemes(true).map(UnicodeWidthStr::width).sum()
+}
+
+/// `Locale.truncateWidth`: `text` in `width` cells, cut between graphemes and ending in `…` when cut.
+pub fn truncate_width(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if string_width(text) <= width {
+        return text.to_owned();
+    }
+    if width == 1 {
+        return "…".to_owned();
+    }
+    let mut used = 0;
+    let mut out = String::new();
+    for grapheme in text.graphemes(true) {
+        let next = grapheme.width();
+        if used + next > width - 1 {
+            break;
+        }
+        used += next;
+        out.push_str(grapheme);
+    }
+    out.push('…');
+    out
 }
 
 /// `value.toFixed(1)`: like `{:.1}`, except that an exact tie rounds up, not to even.

@@ -94,8 +94,8 @@ pub fn fenced(diagram: &Diagram) -> Fenced {
 mod tests {
     use super::*;
     use opencode_plugin::node::{Fences, Reader};
-    use opencode_ui::markdown::CodeBlockRenderers;
-    use opencode_ui::theme::{Catalog, ThemeMode};
+    use opencode_tui_ui::markdown::CodeBlockRenderers;
+    use opencode_tui_ui::theme::{Catalog, ThemeMode};
     use opentui::prelude::*;
     use opentui::testing::TestApp;
 
@@ -125,8 +125,8 @@ mod tests {
                 fences.render(block, &reader_theme, move |fence| render(&Reader::new(&theme, ThemeMode::Dark), fence))
             }),
         );
-        let syntax = opencode_ui::code::syntax_theme(&theme);
-        let view = opencode_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
+        let syntax = opencode_tui_ui::code::syntax_theme(&theme);
+        let view = opencode_tui_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
         app.root().add(&view);
         let diagrams =
             (0..5).map(|at| format!("```mermaid\nflowchart LR\n  A{at} --> B{at}\n```\n")).collect::<String>();

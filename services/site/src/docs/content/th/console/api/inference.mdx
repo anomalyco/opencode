@@ -4,7 +4,9 @@ description: "เรียกใช้โมเดลที่เข้ากั
 ---
 
 บริการประมวลผลโมเดลของ Console มี API ที่เข้ากันได้กับ OpenAI, Anthropic และ Gemini ที่ `https://opencode.ai/inference`
-ให้ส่งคำขอ `POST` แบบ JSON ไปยังเอนด์พอยต์ของกลุ่ม API ที่โมเดลใช้
+สำหรับโมเดลข้อความ ให้ส่งคำขอ `POST` แบบ JSON ไปยังเอนด์พอยต์ของกลุ่ม API ที่โมเดลใช้ หรือใช้ผู้ให้บริการ
+[AI SDK](/console/api/ai-sdk) สำหรับการเชื่อมต่อแบบต่อเนื่อง ให้ใช้ [Responses WebSocket](/console/api/responses-websocket)
+และสำหรับสื่อ ให้ใช้ API [รูปภาพ](/console/api/images) และ [วิดีโอ](/console/api/videos)
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,17 +30,20 @@ Authorization: Bearer <token>
 
 ## เอนด์พอยต์
 
-| API                     | พาธ                                                      |
+| API                     | เอนด์พอยต์                                                 |
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (decisions)  | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [รูปภาพ](/console/api/images) | API แบบเนทีฟของผู้ให้บริการแต่ละราย                             |
+| [วิดีโอ](/console/api/videos) | API แบบเนทีฟของผู้ให้บริการแต่ละราย                             |
 
-แต่ละโมเดลให้บริการผ่าน API หนึ่งกลุ่ม ดูตาราง[เอนด์พอยต์ของโมเดล](/console/models#endpoints) หรือดึงรายการล่าสุด
+โมเดลข้อความแต่ละโมเดลให้บริการผ่าน API หนึ่งกลุ่ม ส่วนรูปภาพและวิดีโอใช้ API แบบเนทีฟของผู้ให้บริการแต่ละราย ดูตาราง[เอนด์พอยต์ของโมเดล](/console/models#endpoints) หรือดึงรายการล่าสุด
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -74,6 +79,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+หากต้องการเปิดการเชื่อมต่อเดียวค้างไว้ข้ามเทิร์น ให้ใช้ [Responses WebSocket](/console/api/responses-websocket)
 
 ### Anthropic Messages
 
@@ -140,6 +147,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 [Go](/console/go#endpoints) ให้บริการโมเดลตัดสินใจและ embedding ที่รวมอยู่ที่พาธเดียวกันภายใต้
 `/inference/go`
 
+หากต้องการส่งคำขอ Messages, Chat Completions, Responses, Embeddings หรือการสร้างภาพจำนวนมากในราคาลดและอ่านผลลัพธ์ภายหลัง ให้ใช้ [Batch API](/console/api/batches)
+
 ## ค่าใช้จ่าย
 
 ทุกการตอบกลับรายงานค่าใช้จ่ายของคำขอ ควบคู่กับข้อมูลการใช้งานที่ API คืนอยู่แล้ว: ใน `usage` สำหรับ OpenAI และ
@@ -169,6 +178,6 @@ Anthropic และใน `usageMetadata` สำหรับ Gemini สตรี
 | `opencode.allowance`      | เฉพาะ Go: จำนวนที่คำขอนับเข้า[ขีดจำกัดการใช้งาน](/console/go#usage-limits) เป็นดอลลาร์ของขีดจำกัดรายเดือนของแพ็กเกจ |
 | `opencode.tokens`         | จำนวนโทเคนที่นำมาคิดค่าบริการ `input` ไม่รวมการอ่านและเขียนแคช ส่วน `output` รวม `reasoning` |
 
-การสร้างภาพรายงานฟิลด์เดียวกันในการตอบกลับ และในแต่ละภาพที่เสร็จของสตรีมพร้อมค่าใช้จ่ายสะสม
+[API รูปภาพ](/console/api/images) รายงานฟิลด์เดียวกันในการตอบกลับ และในแต่ละภาพที่เสร็จของสตรีมพร้อมค่าใช้จ่ายสะสม
 ระบบทราบค่าใช้จ่ายเมื่อการตอบกลับสิ้นสุด ก่อนที่ยอดคงเหลือหรือการใช้งาน Go ของคุณจะอัปเดต หากยอดคงเหลือหรือขีดจำกัด Go
 หมดระหว่างคำขอ คุณอาจถูกเรียกเก็บน้อยกว่าที่รายงาน ไม่มีทางมากกว่า

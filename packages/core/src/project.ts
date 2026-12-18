@@ -13,9 +13,10 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Git } from "./git.js"
 import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
-import { ProjectTable, upsertProject } from "./project/sql.js"
+import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
@@ -65,6 +66,14 @@ export const root = Effect.fn("Project.root")(
   },
   Effect.orElseSucceed(() => undefined),
 )
+
+// An independent Project key keeps each scratch folder's permissions and working root separate.
+const uuid = Schema.is(Schema.String.check(Schema.isUUID(4)))
+export const scratch = Effect.fn("Project.scratch")(function* (fs: FSUtil.Interface, global: Global.Interface) {
+  const directory = path.join(global.data, "scratch", crypto.randomUUID())
+  yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
+  return { directory: AbsolutePath.make(yield* fs.resolve(directory)) }
+})
 
 export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
@@ -143,6 +152,8 @@ const layer = Layer.effect(
     const scope = yield* Scope.Scope
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
+    const global = yield* Global.Service
+    const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
@@ -268,7 +279,7 @@ const layer = Layer.effect(
       const rows = yield* db
         .select()
         .from(ProjectTable)
-        .where(input?.archived ? undefined : isNull(ProjectTable.time_archived))
+        .where(and(visibleProject, input?.archived ? undefined : isNull(ProjectTable.time_archived)))
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
@@ -291,7 +302,7 @@ const layer = Layer.effect(
                 : null,
           time_updated: Date.now(),
         })
-        .where(eq(ProjectTable.id, input.projectID))
+        .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
         .returning()
         .get()
         .pipe(Effect.orDie)
@@ -315,6 +326,7 @@ const layer = Layer.effect(
     })
     const activate = (projectID: ID, options?: ActivateOptions): Effect.Effect<void> =>
       Effect.suspend(() => {
+        if (projectID.startsWith("scratch-")) return Effect.void
         const timestamp = now()
         const last = activated.get(projectID)
         if (last !== undefined && timestamp - last < ACTIVATE_INTERVAL) return Effect.void
@@ -453,6 +465,12 @@ const layer = Layer.effect(
         })
       }
       const directory = AbsolutePath.make(yield* fs.resolve(input))
+      // Previously created sessions must still resolve when no_project is off.
+      if (path.dirname(directory) === scratchRoot && uuid(path.basename(directory))) {
+        const project = { id: ID.make(`scratch-${path.basename(directory)}`), directory, canonical: directory }
+        if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
+        return project
+      }
       const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
         Effect.map((matches) => matches[0]),
         Effect.orElseSucceed(() => undefined),
@@ -498,7 +516,7 @@ const layer = Layer.effect(
       const projects = yield* db
         .select({ id: ProjectTable.id, canonical: ProjectTable.worktree })
         .from(ProjectTable)
-        .where(and(idle, ne(ProjectTable.id, ID.global)))
+        .where(and(visibleProject, idle, ne(ProjectTable.id, ID.global)))
         .all()
         .pipe(Effect.orDie)
       const worktrees = yield* db.select().from(WorktreeTable).all().pipe(Effect.orDie)
@@ -540,7 +558,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Git.node, AppProcess.node],
+    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
   })
 }
 

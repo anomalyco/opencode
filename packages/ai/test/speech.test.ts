@@ -275,4 +275,53 @@ describe("Speech", () => {
       expect(yield* ai.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )
+
+  it.effect("rejects non-positive or non-finite speech speeds before sending", () =>
+    Effect.gen(function* () {
+      for (const speed of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const generated = yield* Speech.generate({ model: openai, text: "Hi", speed }).pipe(Effect.flip)
+        const streamed = yield* Speech.stream({ model: openai, text: "Hi", speed }).pipe(Stream.runDrain, Effect.flip)
+        expect(generated.reason._tag).toBe("InvalidRequest")
+        expect(streamed.reason._tag).toBe("InvalidRequest")
+      }
+    }).pipe(Effect.provide(layer(() => Effect.die("an invalid speech request reached the network")))),
+  )
+
+  it.effect("ignores empty, whitespace, non-numeric, and negative speech usage headers", () =>
+    Effect.gen(function* () {
+      const audio = new Uint8Array([0xff, 0xfb, 0x90, 0x00])
+      for (const header of ["", "   ", "-5", "NaN", "Infinity"]) {
+        const dg = yield* Speech.generate({ model: deepgram, text: "Hi" }).pipe(
+          Effect.provide(
+            layer((input) =>
+              Effect.succeed(
+                input.respond(audio, { headers: { "content-type": "audio/mpeg", "dg-char-count": header } }),
+              ),
+            ),
+          ),
+        )
+        expect(dg.usage).toBeUndefined()
+
+        const el = yield* Speech.generate({ model: elevenlabs, text: "Hi", voice: "voice-1" }).pipe(
+          Effect.provide(
+            layer((input) =>
+              Effect.succeed(
+                input.respond(audio, { headers: { "content-type": "audio/mpeg", "character-cost": header } }),
+              ),
+            ),
+          ),
+        )
+        expect(el.usage).toBeUndefined()
+      }
+
+      const valid = yield* Speech.generate({ model: deepgram, text: "Hi" }).pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.succeed(input.respond(audio, { headers: { "content-type": "audio/mpeg", "dg-char-count": " 12 " } })),
+          ),
+        ),
+      )
+      expect(valid.usage?.experimental?.inputCharacters).toBe(12)
+    }),
+  )
 })

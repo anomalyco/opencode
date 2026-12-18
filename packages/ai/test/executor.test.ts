@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import { AI, ai, AIError, HttpContext, LanguageModel } from "../src/effect.js"
+import { AI, ai, AIError, HttpContext } from "../src/effect.js"
 import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
 import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
@@ -13,6 +13,7 @@ import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
 import { generateResponse } from "./lib/response.js"
 import { session, through } from "./lib/websocket.js"
+import { languageModel } from "./lib/model.js"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
   HttpClientRequest.setHeaders(Headers.fromInput({ authorization: "Bearer secret", "x-safe": "visible" })),
@@ -75,6 +76,30 @@ describe("RequestExecutor", () => {
           responseHeaders: { "Retry-After": "1e20" },
         }).reason,
       ).toMatchObject({ _tag: "RateLimit", retryAfterMs: Number.MAX_SAFE_INTEGER })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Empty retry-after-ms",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "", "retry-after": "5" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 5000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Whitespace retry-after-ms",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "   ", "retry-after": " 3 " },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 3000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Whitespace retry-after",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after": "   " },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
     }),
   )
 
@@ -800,7 +825,7 @@ describe("RequestExecutor", () => {
   it.effect("does not re-execute after a successful response reaches stream parsing", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      const model = LanguageModel.make({
+      const model = languageModel({
         id: "gpt-4o-mini",
         provider: "openai",
         api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1", metadataKey: "openai" }),

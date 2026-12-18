@@ -4,7 +4,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   AIError,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -26,12 +26,13 @@ import { dynamicResponse, fixedResponse, systemError, truncatedStream } from "..
 import { deltaChunk, usageChunk } from "../lib/openai-chunks.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse, responseOf } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const TargetJson = Schema.fromJsonString(Schema.Unknown)
 const encodeJson = Schema.encodeSync(TargetJson)
 const decodeJson = Schema.decodeUnknownSync(TargetJson)
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({
@@ -102,7 +103,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { streamUsage: false } }),
+          model: languageModel({ ...model, capabilities: { streamUsage: false } }),
           prompt: "Hello",
         }),
       )
@@ -126,9 +127,7 @@ describe("OpenAI Chat route", () => {
       )
       const optedIn = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(compatible.model("compatible-model"), {
-            capabilities: { store: true },
-          }),
+          model: languageModel({ ...compatible.model("compatible-model"), capabilities: { store: true } }),
           prompt: "Hello",
         }),
       )
@@ -242,7 +241,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { reasoningField: "vendor_reasoning" } }),
+          model: languageModel({ ...model, compatibility: { reasoningField: "vendor_reasoning" } }),
           messages: [
             Message.assistant([
               {
@@ -268,7 +267,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { requireReasoning: true } }),
+          model: languageModel({ ...model, compatibility: { requireReasoning: true } }),
           messages: [
             Message.assistant([
               {
@@ -294,7 +293,8 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, {
+          model: languageModel({
+            ...model,
             compatibility: { reasoningField: "reasoning_text", requireReasoning: false },
           }),
           messages: [
@@ -318,7 +318,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { reasoningField: "content" } }),
+          model: languageModel({ ...model, compatibility: { reasoningField: "content" } }),
           messages: [Message.assistant([{ type: "reasoning", text: "thinking" }])],
         }),
       ).pipe(Effect.flip)
@@ -421,7 +421,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "compatible-model",
             provider: "openai",
             api: OpenAIChat.api.with({ baseURL: "https://api.compatible.test/v1", auth: Auth.bearer("test") }),
@@ -531,9 +531,7 @@ describe("OpenAI Chat route", () => {
     ai
       .generate({
         ...request,
-        model: LanguageModel.update(model, {
-          api: model.api.with({ query: { "api-version": "v1" } }),
-        }),
+        model: languageModel({ ...model, api: model.api.with({ query: { "api-version": "v1" } }) }),
       })
       .pipe(
         Effect.provide(
@@ -581,7 +579,9 @@ describe("OpenAI Chat route", () => {
     ai
       .generate({
         ...request,
-        model: LanguageModel.update(model, {
+        model: languageModel({
+          ...model,
+          auth: undefined,
           api: model.api.with({ auth: Auth.bearer("fresh-key") }),
           options: { http: { headers: { authorization: "Bearer stale" } } },
         }),
@@ -779,7 +779,10 @@ describe("OpenAI Chat route", () => {
         { role: "tool", tool_call_id: "call_image", content: "Image read successfully" },
         {
           role: "user",
-          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } }],
+          content: [
+            { type: "text", text: "pixel.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } },
+          ],
         },
       ])
       expect(JSON.stringify(prepared.body.messages)).not.toContain('"content":"AAECAw=="')
@@ -790,7 +793,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { requireAssistantAfterTool: true } }),
+          model: languageModel({ ...model, compatibility: { requireAssistantAfterTool: true } }),
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_image", name: "read", input: {} })]),
             Message.tool({
@@ -854,6 +857,121 @@ describe("OpenAI Chat route", () => {
           content: [
             { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
             { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+          ],
+        },
+      ])
+    }),
+  )
+
+  it.effect("labels named hoisted tool media while skipping unnamed, empty-named, and PDF attachments", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.assistant([
+              ToolCallPart.make({ id: "call_1", name: "read", input: { path: "first.png" } }),
+              ToolCallPart.make({ id: "call_2", name: "read", input: { path: "second.jpg" } }),
+              ToolCallPart.make({ id: "call_3", name: "read", input: { path: "clip.mp3" } }),
+              ToolCallPart.make({ id: "call_4", name: "read", input: { path: "clip.mp4" } }),
+              ToolCallPart.make({ id: "call_5", name: "read", input: { path: "report.pdf" } }),
+            ]),
+            Message.make({
+              role: "tool",
+              content: [
+                {
+                  type: "tool-result",
+                  id: "call_1",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: first.png [image/png]" },
+                      { type: "file", uri: "data:image/png;base64,AAEC", mime: "image/png", name: "first.png" },
+                      { type: "file", uri: "data:image/png;base64,AQID", mime: "image/png", name: "" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_2",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: second.jpg [image/jpeg]" },
+                      { type: "file", uri: "data:image/jpeg;base64,/9j/", mime: "image/jpeg", name: "second.jpg" },
+                      { type: "file", uri: "data:image/webp;base64,UklG", mime: "image/webp" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_3",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [{ type: "file", uri: "data:audio/mpeg;base64,SUQz", mime: "audio/mpeg", name: "clip.mp3" }],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_4",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "https://example.com/clip.mp4",
+                        mime: "video/mp4",
+                        name: "clip.mp4",
+                      },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_5",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "data:application/pdf;base64,JVBERi0=",
+                        mime: "application/pdf",
+                        name: "report.pdf",
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.slice(1)).toEqual([
+        { role: "tool", tool_call_id: "call_1", content: "Image read successfully: first.png [image/png]" },
+        { role: "tool", tool_call_id: "call_2", content: "Image read successfully: second.jpg [image/jpeg]" },
+        { role: "tool", tool_call_id: "call_3", content: "" },
+        { role: "tool", tool_call_id: "call_4", content: "" },
+        { role: "tool", tool_call_id: "call_5", content: "" },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "first.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+            { type: "text", text: "second.jpg" },
+            { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+            { type: "image_url", image_url: { url: "data:image/webp;base64,UklG" } },
+            { type: "text", text: "clip.mp3" },
+            { type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } },
+            { type: "text", text: "clip.mp4" },
+            { type: "video_url", video_url: { url: "https://example.com/clip.mp4" } },
+            { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0=" } },
           ],
         },
       ])
@@ -999,15 +1117,46 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("rejects non-image media that cannot be lowered", () =>
+  it.effect("sends inline user and tool audio as raw base64 with Chat format names", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user(MediaPart.make(Media.bytes(new Uint8Array([82, 73, 70, 70]), "audio/x-wav"))),
+            Message.assistant(ToolCallPart.make({ id: "call_audio", name: "read", input: {} })),
+            Message.tool({
+              id: "call_audio",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "clip.mp3" },
+                { type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" },
+              ],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0]).toEqual({
+        role: "user",
+        content: [{ type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } }],
+      })
+      expect(prepared.body.messages.slice(-2)).toEqual([
+        { role: "tool", tool_call_id: "call_audio", content: "clip.mp3" },
+        { role: "user", content: [{ type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } }] },
+      ])
+    }),
+  )
+
+  it.effect("rejects unsupported documents", () =>
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
           model,
-          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "audio/mpeg") })],
+          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "application/zip") })],
         }),
       ).pipe(Effect.flip)
-      expect(error.message).toContain("OpenAI Chat does not support media type audio/mpeg")
+      expect(error.message).toContain("OpenAI Chat does not support media type application/zip")
     }),
   )
 
@@ -1077,20 +1226,15 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("requires inline data for PDF files", () =>
+  it.effect("requires inline data for PDF and audio files", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
-        ai.request({
-          model,
-          messages: [
-            Message.user({
-              type: "media",
-              media: Media.url("https://example.com/report.pdf", { mediaType: "application/pdf" }),
-            }),
-          ],
-        }),
-      ).pipe(Effect.flip)
-      expect(error.message).toContain("OpenAI Chat requires inline media")
+      for (const mediaType of ["application/pdf", "audio/wav"]) {
+        const media = Media.url("https://example.com/file", { mediaType })
+        const error = yield* compileRequest(
+          ai.request({ model, messages: [Message.user(MediaPart.make(media))] }),
+        ).pipe(Effect.flip)
+        expect(error.message).toContain("OpenAI Chat requires inline media")
+      }
     }),
   )
 
@@ -1365,7 +1509,7 @@ describe("OpenAI Chat route", () => {
       ]
       const replay = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { reasoningField: "reasoning_content" } }),
+          model: languageModel({ ...model, compatibility: { reasoningField: "reasoning_content" } }),
           messages: [
             Message.assistant([
               {
@@ -1390,7 +1534,7 @@ describe("OpenAI Chat route", () => {
       ]
       const replay = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { reasoningField: "reasoning_details" } }),
+          model: languageModel({ ...model, compatibility: { reasoningField: "reasoning_details" } }),
           messages: [
             Message.assistant([
               {
@@ -1439,7 +1583,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const priced = {
         ...request,
-        model: LanguageModel.update(model, { cost: { text: { input: { price: 1 }, output: { price: 2 } } } }),
+        model: languageModel({ ...model, cost: { text: { input: { price: 1 }, output: { price: 2 } } } }),
       }
       const cost = (billed: object) =>
         ai.generate(priced).pipe(
@@ -1520,9 +1664,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("uses the configured provider metadata namespace for reasoning and usage", () =>
     Effect.gen(function* () {
-      const selected = LanguageModel.update(model, {
-        api: model.api.with({ metadataKey: "vendor" }),
-      })
+      const selected = languageModel({ ...model, api: model.api.with({ metadataKey: "vendor" }) })
       const details = [{ type: "reasoning.text", text: "thinking", signature: "signed" }]
       const response = yield* generateResponse({ ...request, model: selected }).pipe(
         Effect.provide(
@@ -1553,7 +1695,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("falls back to the selected provider for the metadata namespace", () =>
     Effect.gen(function* () {
-      const selected = LanguageModel.make({
+      const selected = languageModel({
         id: "deepseek-chat",
         provider: "deepseek",
         api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
@@ -1585,7 +1727,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("parses and replays a configured custom reasoning field", () =>
     Effect.gen(function* () {
-      const custom = LanguageModel.update(model, { compatibility: { reasoningField: "vendor_reasoning" } })
+      const custom = languageModel({ ...model, compatibility: { reasoningField: "vendor_reasoning" } })
       const response = yield* generateResponse({ ...request, model: custom }).pipe(
         Effect.provide(
           fixedResponse(
@@ -2453,7 +2595,7 @@ describe("OpenAI Chat route", () => {
       )
       const input = {
         ...request,
-        model: LanguageModel.update(model, { compatibility: { requireFinishReason: false } }),
+        model: languageModel({ ...model, compatibility: { requireFinishReason: false } }),
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }
       const response = yield* generateResponse(input).pipe(Effect.provide(fixedResponse(body)))
@@ -2553,6 +2695,15 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("sends no default reasoning_effort to a bundled model whose catalog marks reasoning unsupported", () =>
+    Effect.gen(function* () {
+      const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5-search-api")
+      expect(model.capabilities?.reasoning?.supported).toBe(false)
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Latest news?" }))
+      expect(prepared.body).not.toHaveProperty("reasoning_effort")
+    }),
+  )
+
   it.effect("short-circuits the upstream stream when the consumer takes a prefix", () =>
     Effect.gen(function* () {
       // The body has more chunks than we'll consume. If `Stream.take(1)` did
@@ -2568,6 +2719,57 @@ describe("OpenAI Chat route", () => {
         yield* ai.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
       expect(events.map((event) => event.type)).toEqual(["text-start"])
+    }),
+  )
+
+  it.effect("emits standalone system messages when capabilities.systemUpdates is true to preserve prompt-cache prefix", () =>
+    Effect.gen(function* () {
+      const deepseekModel = {
+        ...model,
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const step1 = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [Message.user("Before.")],
+        }),
+      )
+      const step2 = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [Message.user("Before."), Message.system("New instructions."), Message.assistant("After.")],
+        }),
+      )
+
+      // Message 0 stays byte-for-byte identical across steps instead of merging the update backwards into it.
+      expect(step2.body.messages[0]).toEqual(step1.body.messages[0])
+      expect(step2.body.messages).toEqual([
+        { role: "user", content: "Before." },
+        { role: "system", content: "New instructions." },
+        { role: "assistant", content: "After." },
+      ])
+    }),
+  )
+
+  it.effect("defers mid-conversation system updates across pending tool calls", () =>
+    Effect.gen(function* () {
+      const deepseekModel: LanguageModel = {
+        ...model,
+        id: "deepseek-v4.1-flash",
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const toolSeq = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [
+            Message.user("Check file"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: { path: "a.ts" } })]),
+            Message.system("Background reminder."),
+            Message.tool([{ id: "call_1", name: "read", result: { type: "text", value: "ok" } }]),
+          ],
+        }),
+      )
+      expect(toolSeq.body.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "system"])
     }),
   )
 })

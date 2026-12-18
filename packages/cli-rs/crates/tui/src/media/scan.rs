@@ -10,7 +10,7 @@ use opencode_api::client::Client;
 use opencode_api::error::Error;
 use opencode_api::generated::LocationRef;
 use opencode_store::State;
-use opencode_ui::prompt_input::attach::data_uri;
+use opencode_tui_ui::prompt_input::attach::data_uri;
 use opentui::app::TaskHandle;
 
 use super::model::{self, MediaItem};

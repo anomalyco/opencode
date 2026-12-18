@@ -10,8 +10,8 @@ const API_INTERNAL = Symbol("opencode.ai.api")
 type Shown = { readonly [API_INTERNAL]: Api.Any }
 
 /**
- * The API as a model shows it: its name and kind, the base URL and the metadata key, and `with`, which changes the
- * record behind it. Plain to print and spread. A base URL built from settings or the environment is read here, when
+ * The API as a model shows it: its name and kind, the base URL, the metadata key, a language API's typed `native` keys
+ * and `with`, which changes the record behind it. Plain to print and spread. A base URL built from settings or the environment is read here, when
  * the model is made, and a setting that names no valid host throws an `AIError` with a `ProviderConfiguration` reason.
  */
 export const view = <View extends Api.AnyApi>(api: Api.Any, modelID: string): View & Api.Host => {
@@ -24,6 +24,7 @@ export const view = <View extends Api.AnyApi>(api: Api.Any, modelID: string): Vi
     kind: api.kind,
     baseURL,
     metadataKey: api.metadataKey,
+    ...(api.kind === "language" && !isCustom(api) ? { nativeKeys: api.protocol.nativeKeys } : {}),
     with: (patch: never) => view(record.with(patch), modelID),
     [API_INTERNAL]: record,
   }

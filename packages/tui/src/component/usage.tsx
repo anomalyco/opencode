@@ -330,6 +330,10 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
  * that a limit or empty balance names who can take the step.
  */
 function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: string, fromConsole: boolean) {
+  // Console's free limit says the workspace has Go while this client is still on a free model: the fix is to pick a
+  // Go model, not a step in Console's metadata.
+  if (error.type === "provider.go-active")
+    return { title: "OpenCode Go is active", body: "Switch to an OpenCode Go model with" }
   // Any provider can answer 402 with a body, so only OpenCode Console's own gets Go's wording.
   const funding = error.status === 402 && fromConsole
   if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return

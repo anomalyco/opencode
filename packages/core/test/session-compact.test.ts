@@ -1,7 +1,7 @@
 import { TestAI } from "@opencode/ai/testing"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
-import { StreamEvent, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
+import { StreamEvent, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -25,9 +25,10 @@ import { SessionStore } from "@opencode/core/session/store"
 import { Effect, Layer, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
+import { languageModel } from "../../ai/test/lib/model"
 
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
-const model = LanguageModel.make({
+const model = languageModel({
   id: "summary-model",
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

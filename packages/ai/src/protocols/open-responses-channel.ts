@@ -2,6 +2,7 @@ import { Effect, Schema, Stream } from "effect"
 import { Headers } from "effect/http"
 import { Framing } from "../route/framing.js"
 import type { AIError, HttpContext } from "../schema/index.js"
+import { Send } from "../route/send.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type {
   ChannelCreate,
@@ -123,7 +124,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
     id: http.id,
     prepare: (input) =>
       Effect.gen(function* () {
-        const parts = yield* HttpTransport.jsonRequestParts(input)
+        const parts = yield* Send.jsonParts(input)
         const headers = Headers.remove(options.headers?.(parts.headers) ?? parts.headers, "content-length")
         const channel =
           input.webSocket && (options.enabled?.(parts.url) ?? true)

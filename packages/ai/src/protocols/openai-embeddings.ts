@@ -70,8 +70,16 @@ export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
           typeof item.embedding !== "string"
             ? Effect.succeed(item.embedding)
             : Effect.fromResult(Base64.decode(item.embedding)).pipe(
-                Effect.map((bytes) => Array.from(new Float32Array(bytes.slice().buffer))),
                 Effect.mapError((cause) => output.invalid(`${NAME} returned an invalid base64 embedding`, cause)),
+                Effect.flatMap((bytes) =>
+                  bytes.byteLength % 4 === 0
+                    ? Effect.succeed(Array.from(new Float32Array(bytes.slice().buffer)))
+                    : Effect.fail(
+                        output.invalid(
+                          `${NAME} returned an invalid base64 embedding: byte length ${bytes.byteLength} is not a multiple of 4`,
+                        ),
+                      ),
+                ),
               ),
       )
       const usage = output.value.usage

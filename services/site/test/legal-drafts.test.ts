@@ -3,15 +3,16 @@ import path from "node:path"
 import { Glob } from "bun"
 
 /*
- * The legal drafts pending review (where your code goes, subprocessors, the DPA, acceptable use,
- * cookies, security) live outside the repository until legal approves them. This fails if one comes
+ * The legal drafts pending review (where your code goes, subprocessors, acceptable use, cookies,
+ * security) live outside the repository until legal approves them. This fails if one comes
  * back: their routes, titles, or a fingerprint of a distinctive sentence from each, anywhere in the
  * app's files or its build output. The fingerprints are hashes, so the draft text is not in the
  * repository either. To bring a draft back, remove it from these lists.
  */
 
 const app = path.join(import.meta.dir, "..")
-const routes = ["cookies", "dpa", "subprocessors", "acceptable-use", "where-your-code-goes", "security"].map(
+// The DPA is published: /legal/dpa redirects to the Console's DPA PDF (src/routes/legal/dpa.ts).
+const routes = ["cookies", "subprocessors", "acceptable-use", "where-your-code-goes", "security"].map(
   (slug) => `/legal/${slug}`,
 )
 const titles = ["Where your code and prompts go", "Data Processing Addendum", "Acceptable Use Policy", "Cookie Policy"]

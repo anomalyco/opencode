@@ -92,7 +92,16 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         return false;
     };
     let uses_model = prompt.session.is_none() || mode != Mode::Shell;
-    if uses_model && !catalog.available(&model) {
+    // A provider that uses an identity has no models while signed out; the server's answer asks for the sign-in.
+    let identity = catalog.providers.iter().any(|provider| {
+        provider.id.0 == model.provider_id
+            && provider
+                .experimental
+                .as_ref()
+                .and_then(|value| value.identity.as_deref())
+                .is_some_and(|identity| !identity.is_empty())
+    });
+    if uses_model && !identity && !catalog.available(&model) {
         tui.toasts.show(
             ToastOptions::new(
                 Variant::Warning,

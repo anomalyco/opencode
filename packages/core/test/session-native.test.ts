@@ -23,6 +23,7 @@ import { SessionSchema } from "@opencode/core/session/schema"
 import { InstructionStateTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Credential } from "@opencode/schema/credential"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { asc, eq, sql } from "drizzle-orm"
@@ -40,7 +41,7 @@ const model = SessionRunnerModel.resolved(openai().model("deployment"), {
   cost: [],
   limit: { context: 128_000, output: 4096 },
 })
-const target = model.ref
+const target = { ref: model.ref }
 const replacement = [
   Message.user("retained request"),
   Message.assistant(
@@ -134,11 +135,12 @@ const setup = Effect.gen(function* () {
     yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
     return id
   })
-  const compact = (window?: SessionMessage.Native, ref = model.ref) =>
+  const compact = (window?: SessionMessage.Native, ref = model.ref, credentialID?: Credential.ID) =>
     bus.publish(SessionEvent.Compaction.Ended, {
       sessionID,
       reason: "manual",
       model: ref,
+      credentialID,
       text: window ? "" : "local summary",
       native: window,
     })
@@ -255,8 +257,8 @@ it.effect(
         ])
         for (const incompatible of [
           "local" as const,
-          { ...model.ref, id: Model.ID.make("other") },
-          { ...model.ref, providerID: Provider.ID.make("other") },
+          { ref: { ...model.ref, id: Model.ID.make("other") } },
+          { ref: { ...model.ref, providerID: Provider.ID.make("other") } },
         ]) {
           const expanded = yield* s.load(incompatible)
           expect(Instructions.join(expanded.initial)).toBe("changed instructions")
@@ -336,6 +338,29 @@ it.effect("falls back to an earlier compatible native or local checkpoint", () =
     expect(Instructions.join(local.initial)).toBe("new native baseline")
     expect(local.entries.map((entry) => entry.message.type)).toEqual(["compaction", "user", "user", "system"])
     expect(local.entries[0]?.message).toMatchObject({ summary: "local summary" })
+  }),
+)
+
+it.effect("replays a native window only to the credential that recorded it", () =>
+  Effect.gen(function* () {
+    const s = yield* setup
+    const recorded = Credential.ID.make("cred_recorded")
+    const other = Credential.ID.make("cred_other")
+    const replays = (credentialID?: Credential.ID) =>
+      SessionHistory.load(s.db, sessionID, { ref: model.ref, credentialID }).pipe(
+        Effect.map((history) => history.some(SessionHistory.isNativeCompaction)),
+      )
+    yield* s.prompt("before")
+    yield* s.compact(native, model.ref, recorded)
+    yield* s.prompt("after")
+    expect(yield* replays(recorded)).toBe(true)
+    // A request served by an environment key.
+    expect(yield* replays()).toBe(true)
+    expect(yield* replays(other)).toBe(false)
+
+    // A window recorded before credentials were.
+    yield* s.compact(native)
+    expect(yield* replays(other)).toBe(true)
   }),
 )
 

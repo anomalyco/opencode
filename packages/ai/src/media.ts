@@ -202,15 +202,15 @@ export const AssetSchema = AssetEncoded.pipe(
  * An image, or a URL or provider file reference whose type it doesn't state, which the provider checks itself. Build one with
  * `Media.image`; an asset known to be a video, audio or document is rejected.
  */
-export const ImageAssetSchema = AssetInstance.check(
+export type ImageAsset = Asset & { readonly "~brand": "Media.ImageAsset" }
+export const ImageAssetSchema: Schema.Codec<ImageAsset, Asset> = AssetInstance.check(
   Schema.makeFilter(
     (asset) =>
       asset.kind === "image" ||
       ((asset.source.type === "url" || asset.source.type === "ref") && asset.source.mediaType === undefined) ||
       `expected an image, got ${asset.mediaType}`,
   ),
-).pipe(Schema.brand("Media.ImageAsset"))
-export type ImageAsset = typeof ImageAssetSchema.Type
+) as unknown as Schema.Codec<ImageAsset, Asset>
 
 // ---------------------------------------------------------------------------
 // Constructors

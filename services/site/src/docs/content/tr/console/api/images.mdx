@@ -1,0 +1,470 @@
+---
+title: "Görseller API'si"
+description: "OpenAI, Google, xAI ve OpenRouter modelleriyle Console'un inference hizmeti üzerinden görsel oluşturun ve düzenleyin."
+---
+
+Console görsel modellerini her sağlayıcının yerel görsel API'sinde sunar. Görsel oluşturma bir job değildir. Varsayılan olarak bir görsel isteği base64 görsel baytları içeren tek bir JSON yanıtı döndürür. OpenAI `stream: true` ile, Google ise `:streamGenerateContent` ile akış yapabilir; ikisi de aynı yanıt içinde tamamlanır. Video oluşturma ise bir job'dur; çıktı video olduğunda [Videos API'si](/console/api/videos) ile başlayın.
+
+```bash
+curl https://opencode.ai/inference/openai/v1/images/generations \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A red lighthouse on a rock at sunrise",
+    "size": "1024x1024"
+  }'
+```
+
+## Kimlik doğrulama
+
+Kişisel bir [API anahtarını](/console/api#personal-api-keys) veya bir [hizmet hesabı anahtarını](/console/api#service-accounts) bearer token olarak gönderin. Görsel modelleri, ücretli OpenCode Models kapsamında olup çalışma alanı bakiyesinden ücretlendirilir. Bir Go aboneliği veya Free katman bu modelleri kapsamaz.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google alternatif olarak kendi `x-goog-api-key` başlığını kabul eder. Bu sayfadaki örnekler tüm sağlayıcılar için Bearer başlığını kullanır.
+
+## Modeller ve endpoint'ler
+
+[Model kataloğu](/console/models#image-models) güncel görsel modellerini ve fiyatlarını listeler. Her model tek bir yerel API ailesine hizmet eder.
+
+| Aile          | Modeller                                         | Endpoint                                                       |
+| ------------- | ------------------------------------------------ | -------------------------------------------------------------- |
+| OpenAI Images | `gpt-image-2.5-sunburst`                         | `POST /inference/openai/v1/images/generations` ve `/edits`     |
+| Google Gemini | `gemini-nano-banana-2.1`, `gemini-nano-banana-3` | `POST /inference/google/v1beta/models/<model>:generateContent` |
+| xAI Images    | `grok-imagine-image-2.0`                         | `POST /inference/xai/v1/images/generations` ve `/edits`        |
+| OpenRouter    | `seedream-5.5`                                   | `POST /inference/openrouter/api/v1/images`                     |
+
+Tüm yollar `https://opencode.ai` ile başlar. [Canlı model listesini](/console/api/models#inference-model-lists) alın.
+
+## Yanıt akışı
+
+OpenAI ve Google bir görsel yanıtını Server-Sent Events olarak akışa verebilir. Son görsel yine bir kez ücretlendirilir ve OpenAI'nin kısmi önizlemeleri ücretlendirilmez.
+
+OpenAI için `stream: true` değerini ve isteğe bağlı olarak 0 ile 3 arasında bir `partial_images` değerini ayarlayın. Her olay base64 baytları taşır, tamamlanan olay ise kullanım bilgisini taşır.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A paper plane over a blue field",
+    "stream": true,
+    "partial_images": 1
+  }'
+```
+
+```text
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"..."}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"...","output_format":"png","usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30,"cost":1.00046,"opencode":{"billing_source":"balance","list_cost":1.00046,"tokens":{"input":20,"output":10,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+Bir düzenleme bunun yerine `image_edit.partial_image` ve `image_edit.completed` akışı verir.
+
+Google için model yolunda `:streamGenerateContent` çağırın. Console, SSE `data:` satırlarına yerel candidate parçalarıyla yanıt verir. Satır içi veriyi ve son `usageMetadata` bilgisini okuyun.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:streamGenerateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": { "responseModalities": ["IMAGE"] }
+  }'
+```
+
+```text
+data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1667,"totalTokenCount":1674,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1667}],"cost":0.0500205,"opencode":{"billing_source":"balance","list_cost":0.0500205,"tokens":{"input":7,"output":1667,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+Tamamlanan olay veya son Google parçası, [Faturalandırma](#billing) bölümünde açıklanan faturalandırma alanlarını da taşır. Görsel parçasının `inlineData.mimeType` değeri çıktı biçimidir.
+
+## OpenAI Images
+
+OpenAI görsel modelleri `b64_json` baytları döndürür. Console hiçbir zaman bir görsel URL'si döndürmez; `data[].b64_json` alanını okuyun ve görselin bildirdiği biçimle çözün.
+
+### OpenAI görseli oluşturma
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A flat illustration of a paper plane over a blue field",
+    "size": "1024x1024",
+    "quality": "medium",
+    "output_format": "png"
+  }'
+```
+
+| Alan                 | Gerekli | Değer                                                                               |
+| -------------------- | ------- | ----------------------------------------------------------------------------------- |
+| `model`              | Evet    | Katalogdaki bir OpenAI görsel modeli, örneğin `gpt-image-2.5-sunburst`.             |
+| `prompt`             | Evet    | Görselin boş olmayan bir açıklaması.                                                |
+| `n`                  | Hayır   | Pozitif bir tam sayı. OpenAI modelleri genellikle istek başına bir görsel döndürür. |
+| `size`               | Hayır   | `auto` veya `1024x1024` gibi tam bir `WIDTHxHEIGHT` değeri.                         |
+| `quality`            | Hayır   | `auto`, `low`, `medium` veya `high`.                                                |
+| `background`         | Hayır   | `auto`, `opaque` veya `transparent`.                                                |
+| `output_format`      | Hayır   | `png`, `jpeg` veya `webp`.                                                          |
+| `output_compression` | Hayır   | Seçilen çıktı biçimi için sıkıştırma düzeyi.                                        |
+| `moderation`         | Hayır   | `auto` veya `low`.                                                                  |
+
+`response_format` isteğe bağlıdır ve yalnızca `"b64_json"` kabul eder. `"url"` isteği reddedilir.
+
+```json
+{
+  "created": 1796921949,
+  "size": "1024x1024",
+  "output_format": "png",
+  "data": [{ "b64_json": "iVBORw0KGgo..." }],
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 4160,
+    "total_tokens": 4172,
+    "cost": 1.124896,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 1.124896,
+      "tokens": {
+        "input": 12,
+        "output": 4160,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Yanıt, işlenen boyutu ve biçimi bildirir; `auto` bir varsayılan sağladığında bu, istekten farklı olabilir.
+
+### OpenAI görselini düzenleme
+
+Düzenlemeler kaynak görselleri multipart form verisi olarak yükler. `image[]` içinde 1 ile 16 arası referans gönderin; `mask` içinde en fazla bir isteğe bağlı PNG maske bulunabilir.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-image-2.5-sunburst \
+  -F "image[]=@living-room.png" \
+  -F "mask=@window-mask.png" \
+  -F prompt="Replace the window with a view of the sea" \
+  -F size=1024x1024
+```
+
+Her referans PNG, JPEG veya WebP olmalıdır. Ek yük dahil multipart isteğin tamamı en fazla 20 MiB olmalıdır. Maske 4 MiB altında bir PNG olmalı ve en az bir referans görsel gerektirir. Yanıt, oluşturmayla aynı JSON gövdesidir.
+
+## Google Gemini
+
+Google görsel modelleri Gemini'nin yerel `generateContent` isteğini ve yanıtını kullanır. Console yerel gövdeyi Google'a gönderir ve satır içi base64 görsel parçalarıyla yerel candidate'ları döndürür.
+
+### Gemini görseli oluşturma
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": {
+      "responseModalities": ["IMAGE"],
+      "imageConfig": { "aspectRatio": "16:9", "imageSize": "2K" }
+    }
+  }'
+```
+
+| Alan                                            | Gerekli | Değer                                                       |
+| ----------------------------------------------- | ------- | ----------------------------------------------------------- |
+| `contents`                                      | Evet    | Boş olmayan bir Gemini içerik nesnesi dizisi.               |
+| `contents[].parts[].text`                       | Evet    | Prompt metni.                                               |
+| `generationConfig.responseModalities`           | Hayır   | Modelin görsel döndürmesi için `"IMAGE"` ekleyin.           |
+| `generationConfig.imageConfig.aspectRatio`      | Hayır   | `"1:1"`, `"16:9"` veya `"9:16"` gibi bir oran.              |
+| `generationConfig.imageConfig.imageSize`        | Hayır   | `"1K"` veya `"2K"` gibi bir boyut kademesi.                 |
+| `generationConfig.seed`                         | Hayır   | Tekrarlanabilir sonuç için bir seed.                        |
+| `generationConfig.thinkingConfig.thinkingLevel` | Hayır   | Model destekliyorsa `MINIMAL`, `LOW`, `MEDIUM` veya `HIGH`. |
+
+Gemini görsel modelleri normalde istek başına bir görsel döndürür, ancak Console döndürülen her görseli ücretlendirir; bu nedenle her candidate'ı ve thought olarak işaretlenmemiş her satır içi parçayı okuyun. `n` bir Gemini alanı değildir; başka bir görsel için yeni bir istek gönderin.
+
+```json
+{
+  "candidates": [
+    {
+      "finishReason": "STOP",
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgo..."
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 7,
+    "candidatesTokenCount": 1667,
+    "totalTokenCount": 1674,
+    "candidatesTokensDetails": [{ "modality": "IMAGE", "tokenCount": 1667 }],
+    "cost": 0.0500205,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.0500205,
+      "tokens": {
+        "input": 7,
+        "output": 1667,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Son görsel parçalarının tümünü `candidates[].content.parts[].inlineData` içinden okuyun. `thought: true` olarak işaretlenen parça bir önizleme taslağıdır, son görsel değildir. `STOP` dışındaki bir bitiş nedeni görsel yerine bir metin açıklaması taşıyabilir.
+
+### Gemini görselini düzenleme
+
+Kaynak görseli promptun yanına bir `inlineData` parçası olarak ekleyin. Veri base64 biçimindedir, data URL değildir. Bu JSON'u `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent` adresine POST ile ve aynı Bearer başlığıyla gönderin.
+
+```json
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        { "text": "Replace the sky with a sunset" },
+        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo..." } }
+      ]
+    }
+  ],
+  "generationConfig": { "responseModalities": ["IMAGE"] }
+}
+```
+
+Yanıt, oluşturmayla aynı yerel candidate biçimindedir.
+
+## xAI Images
+
+xAI modelleri, istenen çıktı biçiminden bağımsız olarak base64 satırlarıyla JSON yanıtı verir. Console `response_format` değerini `b64_json` olarak sabitler, bu nedenle URL yanıtı kullanılamaz.
+
+### xAI görseli oluşturma
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "A red paper lantern above a snowy street",
+    "aspect_ratio": "16:9",
+    "resolution": "2k",
+    "quality": "medium"
+  }'
+```
+
+| Alan           | Gerekli | Değer                                                                  |
+| -------------- | ------- | ---------------------------------------------------------------------- |
+| `model`        | Evet    | Katalogdaki bir xAI görsel modeli.                                     |
+| `prompt`       | Evet    | Görselin boş olmayan bir açıklaması.                                   |
+| `n`            | Hayır   | 1 ile 10 arası görsel.                                                 |
+| `aspect_ratio` | Hayır   | `"1:1"`, `"16:9"`, `"9:16"`, `"3:2"` veya `"auto"` gibi bir xAI oranı. |
+| `resolution`   | Hayır   | `1k`, `1.5k` veya `2k`.                                                |
+| `quality`      | Hayır   | `low`, `medium` veya `auto`.                                           |
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "mime_type": "image/png",
+      "respect_moderation": true
+    }
+  ],
+  "usage": {
+    "cost_in_usd_ticks": 800000000,
+    "cost": 0.08,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.08,
+      "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0 }
+    }
+  }
+}
+```
+
+xAI, moderasyon nedeniyle bir görseli geri tutabilir. Geri tutulan satırda `respect_moderation: false` bulunur ve bayt yoktur. Yalnızca teslim edilen satırlar ücretlendirilir. `cost_in_usd_ticks`, xAI'nin kendi bildirdiği ücret meta verisidir; Console'un ücretlendirdiği tutar değildir; `cost` ve `opencode` alanları Console faturalandırma alanlarıdır.
+
+### xAI görselini düzenleme
+
+xAI düzenlemeleri JSON gövdesi kullanır. `image` içinde bir veya `images` içinde birkaç referans gönderin. Referans, herkese açık bir HTTPS URL'si veya base64 data URL'sidir.
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "Make the room brighter and remove the chair",
+    "image": { "url": "https://cdn.example.com/room.png" },
+    "resolution": "2k"
+  }'
+```
+
+Bir düzenleme 1 ile 5 referans görsel alır. `file_id` referansı reddedilir; bunun yerine bir URL veya data URL gönderin. Yanıt oluşturmayla eşleşir.
+
+## OpenRouter Images
+
+OpenRouter görsel API'si Seedream görselleri oluşturur ve base64 satırları satır içinde döndürür. Yerel yol, OpenRouter base URL'si altındaki `/images` yoludur. Console aynı gövdeyle OpenAI uyumlu `/images/generations` yolunu da sunar.
+
+### Seedream görseli oluşturma
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/images" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "seedream-5.5",
+    "prompt": "A paper-cut mountain range at dusk",
+    "resolution": "2K",
+    "aspect_ratio": "16:9",
+    "output_format": "png"
+  }'
+```
+
+| Alan               | Gerekli | Değer                                                                          |
+| ------------------ | ------- | ------------------------------------------------------------------------------ |
+| `model`            | Evet    | `seedream-5.5`.                                                                |
+| `prompt`           | Hayır   | Bir prompt veya en az bir `input_references` öğesi.                            |
+| `input_references` | Hayır   | En fazla 10 `{ "type": "image_url", "image_url": { "url": "..." } }` öğesi.    |
+| `resolution`       | Hayır   | `1K`, `1.5K` veya `2K`.                                                        |
+| `aspect_ratio`     | Hayır   | `"1:1"`, `"16:9"`, `"9:16"` veya `"auto"` gibi bir OpenRouter veya Seed oranı. |
+| `output_format`    | Hayır   | `png` veya `jpeg`.                                                             |
+| `background`       | Hayır   | `auto`, `transparent` veya `opaque`.                                           |
+| `n`                | Hayır   | `1` olmalıdır.                                                                 |
+
+```json
+{
+  "created": 1796921949,
+  "data": [{ "b64_json": "iVBORw0KGgo...", "media_type": "image/png" }],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 4096,
+    "total_tokens": 4108,
+    "cost": 0.02,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.02,
+      "tokens": {
+        "input": 12,
+        "output": 4096,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Referans görsel bir düzenlemedir; bu nedenle aynı endpoint'e `input_references` olarak gönderin. Bu JSON'u `https://opencode.ai/inference/openrouter/api/v1/images` adresine POST ile ve aynı Bearer başlığıyla gönderin.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Put the same chair in a brighter room",
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/chair.png" } }]
+}
+```
+
+### Seedream görselini katmanlara ayırma
+
+Seedream katmanlara ayrıştırma döndürebilir. Katman ayrıştırması tam olarak bir girdi referansı, `n` değerinin 1 olması veya atlanması ve 2 ile 16 arasında zorunlu bir `max_images` sayısı gerektirir. `background` alanını atlayın; katman ayrıştırması bunu kabul etmez. Bu JSON'u `https://opencode.ai/inference/openrouter/api/v1/images` adresine POST ile ve aynı Bearer başlığıyla gönderin.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Split the character into reusable layers",
+  "n": 1,
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/character.png" } }],
+  "provider": {
+    "options": {
+      "seed": {
+        "layer_decomposition": true,
+        "layer_decomposition_options": { "max_images": 4 }
+      }
+    }
+  }
+}
+```
+
+Döndürülen her satırda `b64_json`, `media_type` ve `z_index`, `name` ve `background` alanlarını içeren bir `layer` nesnesi bulunur. `z_index` 0 temel görseldir, sonraki dizinler ön plan katmanlarıdır. Katman, sağlayıcı döndürdüğünde `bounding_box`, `description` ve `text_recognition` alanlarını da taşıyabilir.
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "media_type": "image/png",
+      "layer": { "z_index": 0, "name": "background", "background": "opaque" }
+    }
+  ]
+}
+```
+
+Döndürülen her katman bir görsel olarak ücretlendirilir.
+
+## Faturalandırma
+
+Görsel modelleri tamamlanan görsel veya görsel token'ı başına ücretlendirir. Faturalandırma alanları OpenAI, xAI ve OpenRouter için `usage` içinde, Gemini için `usageMetadata` içinde bulunur. `opencode.tokens`, aynı yanıttaki token sayılarını yansıtır. OpenAI görsel başına ücretini girdi ve çıktı token ücretlerine ekler; xAI örneği token sayısı bildirmez, bu nedenle sayaçları sıfırdır. Token sayıları ve tutarlar örnektir. [Maliyet](/console/api/inference#cost) bölümüne bakın.
+
+## Hatalar
+
+Eksik kimlik bilgisi `401` döndürür. OpenAI, xAI ve OpenRouter OpenAI tarzı bir hata zarfı kullanır.
+
+```json
+{ "error": { "type": "authentication_error", "message": "A credential is required" } }
+```
+
+Google kendi zarfını kullanır.
+
+```json
+{ "error": { "code": 401, "status": "UNAUTHENTICATED", "message": "A credential is required" } }
+```
+
+| Durum | Anlamı                                                                            |
+| ----- | --------------------------------------------------------------------------------- |
+| `400` | Gövde veya bir seçenek geçersiz ya da model isteği desteklemiyor.                 |
+| `401` | API anahtarı eksik, geçersiz veya süresi dolmuş.                                  |
+| `402` | Çalışma alanı bakiyesi isteği karşılayamıyor.                                     |
+| `403` | Anahtar veya çalışma alanı modeli kullanamıyor ya da içerik politikası engelledi. |
+| `410` | Model kullanımdan kaldırıldı.                                                     |
+| `413` | İstek gövdesi veya düzenleme yüklemesi çok büyük.                                 |
+| `429` | İstek bir hız veya kullanım limitini aştı.                                        |
+| `502` | Sağlayıcı başarısız oldu veya kullanılabilir bir görsel döndürmedi.               |
+| `503` | Görsel oluşturma geçici olarak kullanılamıyor.                                    |
+| `504` | Bir upstream görsel isteği zaman aşımına uğradı.                                  |
+
+Başarısız bir görsel hiçbir zaman ücretlendirilmez. Console oluşturulan görselleri saklamaz; yanıttaki base64 baytlarını saklayın.
+
+## İlgili
+
+- [Batch API](/console/api/batches#generate-images) batch destekli görsel modellerinde promptlardan batch fiyatıyla görsel oluşturur.
+- [`generate_image`](/tools#image-generate) bir OpenCode oturumundaki görsel modelini kullanır.
+- [Videos API'si](/console/api/videos) asenkron video job'ları oluşturur.

@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect"
 import * as v from "valibot"
 import { z } from "zod"
 import { PromiseAPI } from "./lib/promise-api.js"
-import { compiled, tool } from "../src/tool.js"
+import { compiled, toDefinitions, tool } from "../src/tool.js"
 import { ToolRuntime } from "../src/tool-runtime.js"
 
 const call = (name: string, input: unknown) => ({ type: "tool-call" as const, id: "call_1", name, input })
@@ -173,5 +173,42 @@ describe("Standard Schema tools", () => {
         output: z.string().transform((value) => new Date(value)),
       }),
     ).toThrow("Tool `clock`'s zod output schema can't be converted to JSON Schema: ")
+  })
+})
+
+describe("tool (dynamic JSON Schema)", () => {
+  test("forwards JSON Schema and description through toDefinitions", () => {
+    const jsonSchema = {
+      type: "object" as const,
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    }
+    const lookup = tool({
+      name: "lookup",
+      description: "Look up something",
+      input: jsonSchema,
+      execute: () => Effect.succeed({ ok: true }),
+    })
+    const [definition] = toDefinitions([lookup])
+    expect(definition?.name).toBe("lookup")
+    expect(definition?.description).toBe("Look up something")
+    expect(definition?.inputSchema).toEqual(jsonSchema)
+  })
+
+  test("execute receives the raw input untouched", async () => {
+    const seen: unknown[] = []
+    const echo = tool({
+      name: "echo",
+      description: "echo",
+      input: { type: "object" },
+      execute: (params) =>
+        Effect.sync(() => {
+          seen.push(params)
+          return { ok: true }
+        }),
+    })
+    const result = await Effect.runPromise(echo.execute({ hello: "world" }))
+    expect(seen).toEqual([{ hello: "world" }])
+    expect(result).toEqual({ ok: true })
   })
 })

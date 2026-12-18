@@ -6,7 +6,6 @@ import {
   CompactionCheckpointResponse,
   CompactionPart,
   CompactionResponse,
-  LanguageModel,
   StreamEvent,
   type LLMRequest,
   Message,
@@ -18,9 +17,10 @@ import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { TestAI, TestLLM } from "../src/testing.js"
 import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"
 import { testEffect } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
 const request = ai.request({
-  model: LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api }),
+  model: languageModel({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api }),
   prompt: "Say hello",
 })
 const it = testEffect(TestLLM.layer())
@@ -379,7 +379,6 @@ describe("TestAI", () => {
     Effect.gen(function* () {
       const events = yield* ai.stream(request).pipe(Stream.runCollect)
       expect(events.map((event) => event.type)).toContain("text-delta")
-      expect(defect(yield* Effect.exit(ai.generate(request)))).toContain("AI.generate is not implemented in this test")
       expect(
         defect(
           yield* Effect.exit(
@@ -393,5 +392,20 @@ describe("TestAI", () => {
         ),
       ).toContain("AI.video.status is not implemented in this test")
     }).pipe(Effect.provide(TestAI.layer({ stream: () => Stream.fromIterable(TestLLM.text("mocked", "text-1")) }))),
+  )
+
+  it.effect("serves every text verb from a stubbed stream", () =>
+    Effect.gen(function* () {
+      const input = { model: request.model, prompt: "Say hello" }
+      expect(yield* ai.text(input)).toBe("mocked")
+      expect(Message.text((yield* ai.generate(input)).message)).toBe("mocked")
+      expect(Message.text((yield* ai.collect(ai.loop({ ...input, tools: [] }))).message)).toBe("mocked")
+    }).pipe(
+      Effect.provide(
+        TestAI.layer({
+          stream: () => Stream.fromIterable(TestLLM.text("mocked", "text-1")),
+        }),
+      ),
+    ),
   )
 })

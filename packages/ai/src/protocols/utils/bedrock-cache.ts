@@ -1,5 +1,5 @@
 import type { CacheTTL, CacheHint, LLMRequest } from "../../schema/index.js"
-import { newBreakpoints, take } from "./cache.js"
+import { MAX_BREAKPOINTS, newBreakpoints, take } from "./cache.js"
 
 // Bedrock cache markers are positional: emit a `cachePoint` block immediately
 // after the content the caller wants treated as a cacheable prefix. Bedrock
@@ -19,7 +19,7 @@ const CLAUDE_5M = [
 ]
 
 // Callers share the four-breakpoint budget across system, messages, and tools.
-export const BEDROCK_BREAKPOINT_CAP = 4
+export const BEDROCK_BREAKPOINT_CAP = MAX_BREAKPOINTS
 
 export const breakpoints = (model: LLMRequest["model"]) => {
   // Substring matching also handles regional prefixes and model-bearing ARNs.
@@ -40,8 +40,7 @@ export const breakpoints = (model: LLMRequest["model"]) => {
 export type Breakpoints = ReturnType<typeof breakpoints>
 
 export const block = (breakpoints: Breakpoints, cache: CacheHint | undefined): CachePointBlock | undefined => {
-  if (!breakpoints.supported) return undefined
-  if (cache?.type !== "ephemeral" && cache?.type !== "persistent") return undefined
+  if (!breakpoints.supported || cache === undefined) return undefined
   if (!take(breakpoints)) return undefined
   // Older Claude releases cache for five minutes only, so a one-hour request falls back to the default.
   const ttl = cache.ttl === "1h" && !breakpoints.ttl1h ? undefined : cache.ttl

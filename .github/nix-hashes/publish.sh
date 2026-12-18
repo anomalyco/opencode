@@ -8,7 +8,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 new=$(realpath "$1")
 branch=bot/nix-hashes
 file=nix/hashes.json
-title="chore: update nix node_modules hashes"
+title="chore: update nix hashes"
 : "${GH_REPO:?}" "${GITHUB_SHA:?}"
 git=(git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com')
 
@@ -17,8 +17,22 @@ bash "$here/validate.sh" "$new"
 "${git[@]}" fetch --no-tags --depth=1 origin "+refs/heads/dev:refs/remotes/origin/dev" "$GITHUB_SHA"
 
 # A newer push that changed the inputs has its own run, which publishes hashes for it. Mirrors on.push.paths.
-if ! git diff --quiet "$GITHUB_SHA" origin/dev -- bun.lock package.json ':(glob)packages/*/package.json' \
-  ':(glob)services/*/package.json' flake.lock nix/node_modules.nix nix/scripts patches; then
+if ! git diff --quiet "$GITHUB_SHA" origin/dev -- \
+  bun.lock \
+  package.json \
+  ':(glob)packages/*/package.json' \
+  ':(glob)services/*/package.json' \
+  flake.nix \
+  flake.lock \
+  nix/node_modules.nix \
+  nix/desktop.nix \
+  nix/scripts \
+  patches \
+  packages/desktop/Cargo.lock \
+  packages/desktop/crates/terminal/build.rs \
+  packages/desktop/crates/terminal/build_support.rs \
+  .github/nix-hashes \
+  .github/workflows/bot-nix-hashes.yml; then
   echo "::notice::dev changed the hash inputs since $GITHUB_SHA; leaving it to the newer run"
   exit 0
 fi
@@ -51,7 +65,7 @@ bash "$here/validate.sh" "$file"
 
 if [ -z "$pr" ]; then
   gh pr create --repo "$GH_REPO" --base dev --head "$branch" --title "$title" \
-    --body "Updates \`$file\` to the node_modules hashes computed for $GITHUB_SHA by bot-nix-hashes. check-bot-scope keeps this branch to that file."
+    --body "Updates \`$file\` to the Nix fixed-output hashes computed for $GITHUB_SHA by bot-nix-hashes. check-bot-scope keeps this branch to that file."
   pr=$(find_pr)
 fi
 

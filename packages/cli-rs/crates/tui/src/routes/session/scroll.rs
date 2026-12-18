@@ -102,14 +102,11 @@ impl Controls {
         let Some(session) = inner.transcript.session() else { return };
         // A window short of the tail is away from the bottom without a move of the reader's.
         let detached = tui.data.read(|state| state.has_newer_messages(&session));
-        if inner.restored.replace(true) || inner.is_away() && !detached {
-            return;
-        }
-        let Some(anchor) =
-            tui.tabs.scroll_anchor(tui, &session.0).filter(|anchor| inner.transcript.mount_around(tui, anchor))
-        else {
-            return;
-        };
+        let anchor = (!inner.is_away() || detached)
+            .then(|| tui.tabs.scroll_anchor(tui, &session.0))
+            .flatten()
+            .filter(|anchor| inner.transcript.mount_around(tui, anchor));
+        let Some(anchor) = anchor else { return inner.restored.set(true) };
         inner.transcript.scroll().sticky(false);
         inner.restore_step(tui, anchor);
     }
@@ -162,15 +159,31 @@ impl Inner {
             inner.latest_hover.set(hovered);
             inner.paint();
         }));
-        // The wheel and the content's growth move the view; the label follows after they settle.
+        // The wheel and the content's growth move the view; the label follows after they settle. The wheel ends message
+        // navigation and drops its slack, as the keys do.
         let weak = self.this.clone();
         self.transcript.scroll().on_mouse(move |cx, event| {
             if !matches!(event.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
                 return;
             }
             let Some(inner) = weak.upgrade() else { return };
-            if inner.first_jump.get() {
-                inner.clear_navigation();
+            // Clearing the slack follows the bottom it laid out, which a step up then leaves: following waits for the
+            // layout without the slack, and returns with the tail if the view is at the bottom then.
+            let from_slack = event.kind == MouseEventKind::ScrollUp && inner.slack_height.get() > 0.0;
+            inner.clear_navigation();
+            if from_slack {
+                inner.transcript.scroll().sticky(false);
+                after_layout(
+                    cx.app(),
+                    bind!(weak, |inner| {
+                        if let Some(tui) = inner.tui.upgrade()
+                            && !inner.is_away()
+                        {
+                            inner.transcript.follow(&tui, true);
+                        }
+                        inner.update_away();
+                    }),
+                );
             }
             cx.set_timeout(Duration::ZERO, bind!(weak, |inner, _| inner.update_away()));
         });
@@ -179,6 +192,7 @@ impl Inner {
                 inner.update_away();
             }
         }));
+        self.transcript.on_placed(bind!(self.this, |inner| inner.update_away()));
         // A resize ends message navigation and drops its slack; the hint follows once the new size is laid out.
         self.resize.set(Some(tui.app.on_resize(bind!(self.this, |inner, cx, _, _| {
             inner.clear_navigation();
@@ -197,9 +211,9 @@ impl Inner {
     }
 
     /// A plugin's verb on the published transcript (`Viewport::Transcript`), along the wheel's path in the direction
-    /// it asks for, also at an edge: `session.first`'s jump ends, the window reveals rows or follows, the hint and the
-    /// tab's anchor follow, and the plugins told about the transcript hear of the move. `Edge::Bottom` is the tail, as
-    /// "Jump to latest" goes.
+    /// it asks for, also at an edge: `session.first`'s jump and message navigation end, the window reveals rows or
+    /// follows, the hint and the tab's anchor follow, and the plugins told about the transcript hear of the move.
+    /// `Edge::Bottom` is the tail, as "Jump to latest" goes.
     fn plugin_scroll(&self, verb: &opencode_plugin::abi::v2::Scroll) {
         use opencode_plugin::abi::v2::{Edge, Scroll};
         let Some(tui) = self.tui.upgrade() else { return };
@@ -226,9 +240,7 @@ impl Inner {
             }
             _ => return,
         };
-        if self.first_jump.get() {
-            self.clear_navigation();
-        }
+        self.clear_navigation();
         if !(up && self.transcript.reveal_older(&tui) || !up && self.transcript.reveal_newer(&tui)) {
             self.transcript.follow(&tui, !up);
         }
@@ -251,10 +263,8 @@ impl Inner {
         let scroll = self.transcript.scroll();
         scroll.scrollbars(scrollbar);
         self.paint();
-        let padding = u16::from(scrollbar);
-        scroll.content_view().padding_edge(Edge::Right, padding);
-        scroll.wrapper_view().padding_edge(Edge::Right, padding);
-        opencode_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
+        self.transcript.pad_for_scrollbar(u16::from(scrollbar));
+        opencode_tui_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
     }
 
     /// Register scroll commands with their focus and mode restrictions.
@@ -301,7 +311,7 @@ impl Inner {
             ),
             command(
                 "session.verbosity.cycle",
-                &format!("Verbosity: {}", opencode_ui::locale::titlecase(verbosity.as_str())),
+                &format!("Verbosity: {}", opencode_tui_ui::locale::titlecase(verbosity.as_str())),
                 |_, tui| {
                     let current =
                         tui.settings.info().session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
@@ -322,6 +332,15 @@ impl Inner {
                     let this = self.this.clone();
                     Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))
                 }),
+            // Without a key. Listed while a compaction with a summary is on screen.
+            command("session.compaction.toggle", "Toggle compaction summary", |inner, tui| {
+                inner.transcript.toggle_compaction(tui)
+            })
+            .palette()
+            .enabled({
+                let this = self.this.clone();
+                Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.shows_compaction()))
+            }),
             command("session.messages_last_user", "Jump to last user message", Inner::last_user),
             command("session.message.next", "Next message", |inner, tui| inner.to_message(tui, true, false)),
             command("session.message.previous", "Previous message", |inner, tui| inner.to_message(tui, false, false)),
@@ -330,16 +349,6 @@ impl Inner {
                 inner.to_message(tui, false, true)
             }),
         ];
-        let unfocused = {
-            let app = tui.app.clone();
-            let textarea = tui.textarea.clone();
-            Condition::when(move || {
-                textarea
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|textarea| app.focused().is_none_or(|widget| widget.id() != textarea.id()))
-            })
-        };
         let layers = [
             KeymapLayer::global(commands),
             // Not while the media viewer covers the transcript.
@@ -353,11 +362,6 @@ impl Inner {
                     "session.half.page.up",
                     "session.half.page.down",
                 ]),
-            // In composer mode (a subagent session's open composer has no prompt), so Home and End still jump.
-            KeymapLayer::default()
-                .mode(crate::composer::MODE)
-                .enabled(unfocused)
-                .bindings(["session.first", "session.last"]),
             KeymapLayer::default().bindings([
                 "session.first",
                 "session.last",
@@ -558,27 +562,36 @@ impl Inner {
     }
 
     /// One step of `restoreScrollPosition` after a layout: puts the anchor's row back at its distance
-    /// from the top, mounting newer rows or adding slack below them while the target is past the end.
+    /// from the top, mounting newer rows or adding back the anchor's slack while the target is past the end. Rows
+    /// that shrank or a view that grew since can leave the target past the end still: the view then returns to the
+    /// bottom rather than show blank rows below the last one.
     fn restore_step(&self, tui: &Tui, anchor: ScrollAnchor) {
         after_layout(
             &tui.app,
             bind!(self.this, |inner| {
                 let Some(tui) = inner.tui.upgrade() else { return };
-                let Some(y) = inner.transcript.row_y(&tui, &anchor) else {
-                    inner.to_bottom(&tui);
-                    return;
+                let Some(target) = inner.transcript.anchor_top(&tui, &anchor) else {
+                    inner.restored.set(true);
+                    return inner.to_bottom(&tui);
                 };
-                let target = y - anchor.screen_y;
                 let content = f64::from(inner.transcript.scroll().content_view().rect().height);
                 let viewport = inner.height();
-                if target > (content - viewport).max(0.0) {
-                    if !inner.transcript.mount_newer(&tui) {
-                        inner.set_slack(super::navigation::slack(target, viewport, inner.rows_height()));
+                let max = (content - viewport).max(0.0);
+                if target > max {
+                    if inner.transcript.mount_newer(&tui) {
+                        return inner.restore_step(&tui, anchor);
                     }
-                    inner.restore_step(&tui, anchor);
-                    return;
+                    let slack = super::navigation::slack(target, viewport, inner.rows_height());
+                    if slack <= anchor.slack && slack > inner.slack_height.get() {
+                        inner.set_slack(slack);
+                        return inner.restore_step(&tui, anchor);
+                    }
                 }
-                inner.transcript.scroll().scroll_to(0.0, target);
+                inner.restored.set(true);
+                if target > max && inner.transcript.at_end() {
+                    return inner.to_bottom(&tui);
+                }
+                inner.transcript.scroll().scroll_to(0.0, target.min(max));
                 inner.update_away();
             }),
         );
@@ -590,7 +603,7 @@ impl Inner {
             return;
         }
         let Some(session) = self.transcript.session() else { return };
-        let anchor = away.then(|| self.transcript.anchor(tui)).flatten();
+        let anchor = away.then(|| self.transcript.anchor(tui, self.slack_height.get())).flatten();
         tui.tabs.set_scroll_anchor(tui, &session.0, anchor);
     }
 
@@ -613,7 +626,7 @@ impl Inner {
         self.slack_height.set(height);
         self.slack.height(height.max(0.0) as u16);
         let navigating = self.navigation.borrow().is_some() || height > 0.0;
-        self.transcript.navigating(navigating);
+        self.transcript.navigating(navigating, height);
         self.transcript.scroll().sticky(!navigating && self.transcript.at_end() && !self.transcript.resizing());
     }
 

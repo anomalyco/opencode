@@ -2,7 +2,7 @@ import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LanguageModel, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
 import { Mistral } from "../../src/providers/mistral.js"
 import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -10,6 +10,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
 const request = ai.request({ model, prompt: "Hello" })
@@ -199,7 +200,7 @@ describe("Mistral Chat", () => {
 
       const unsupported = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
+          model: languageModel({ ...model, capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "common-key",
           native: { promptCacheKey: "native-key" },
@@ -255,10 +256,10 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           messages: [
-            Message.user({
-              type: "media",
-              media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }),
-            }),
+            Message.user([
+              { type: "media", media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }) },
+              { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+            ]),
             Message.tool({
               id: "Ab12Cd34E",
               name: "inspect",
@@ -267,6 +268,7 @@ describe("Mistral Chat", () => {
                 { type: "text", text: "Result" },
                 { type: "file", mime: "image/jpeg", uri: "https://assets.example.test/output.jpg" },
                 { type: "file", mime: "application/pdf", uri: "cGRm" },
+                { type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" },
               ],
             }),
           ],
@@ -275,7 +277,10 @@ describe("Mistral Chat", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "user",
-          content: [{ type: "image_url", image_url: "https://assets.example.test/input.png" }],
+          content: [
+            { type: "image_url", image_url: "https://assets.example.test/input.png" },
+            { type: "input_audio", input_audio: "UklGRg==" },
+          ],
         },
         {
           role: "tool",
@@ -285,6 +290,7 @@ describe("Mistral Chat", () => {
             { type: "text", text: "Result" },
             { type: "image_url", image_url: "https://assets.example.test/output.jpg" },
             { type: "document_url", document_url: "data:application/pdf;base64,cGRm" },
+            { type: "input_audio", input_audio: "SUQz" },
           ],
         },
       ])

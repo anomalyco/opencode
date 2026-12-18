@@ -26,7 +26,14 @@ export type { Snapshot, SnapshotHeader }
 /** A program parsed and compiled by `compile`, which `execute` and `program` run as they would its source. */
 export type Script = Language.Script
 
-const compiler = Language.make()
+// Models write TypeScript out of habit, so type-only syntax is erased instead of failing the run.
+const compiler = Language.make({ typescript: true })
+
+/**
+ * Warms the interpreter up once per process, so programs a long-lived process runs later stay fast. It takes about
+ * 35 ms, touches no runtime or session, and never fails. Run it at startup, off the request path.
+ */
+export const warmup: Effect.Effect<void> = Language.warmup
 
 /** Compiles a program without running it, or gives the `Diagnostic` a run of it would fail with first. */
 export const compile = (
@@ -247,7 +254,11 @@ export type Runtime<R = never> = {
    * it can't be resumed here.
    */
   readonly resume: (state: Snapshot | Uint8Array, options?: RunOptions) => Program<R, SnapshotError>
-  /** Experimental APIs that may change without compatibility guarantees. */
+  /**
+   * Experimental APIs that may change without compatibility guarantees. A session has a real `globalThis`, saved with
+   * it, whose properties bare names reach, so an extension global of that name can't start one; a one-shot program has
+   * none.
+   */
   readonly experimental: {
     readonly session: (bindings?: Readonly<Record<string, DataValue>>, options?: SessionOptions) => Session<R>
     readonly restore: (
@@ -322,7 +333,7 @@ export function make<
   const runtimes = new Map<string, Language.Runtime<R>>()
   // Captures the Run handle passed synchronously into Language.make's globals(run) during session creation/restore/resume.
   let createdRun: Run | undefined
-  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions) => {
+  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions, globalObject = false) => {
     for (const extension of selected) {
       if (!extensions.includes(extension)) {
         throw new TypeError(`Extension "${extension.name}" isn't one this runtime was made with.`)
@@ -330,7 +341,7 @@ export function make<
     }
     // In the runtime's order, so the same extensions picked in any order give the same globals, and resume alike.
     const picked = extensions.filter((extension) => selected.includes(extension))
-    const key = picked.map((extension) => extensions.indexOf(extension)).join(",")
+    const key = `${globalObject ? "global:" : ""}${picked.map((extension) => extensions.indexOf(extension)).join(",")}`
     const known = runtimes.get(key)
     if (known !== undefined) return known
     // The tools' and extensions' environment, which the language runtime can't infer through them.
@@ -353,8 +364,11 @@ export function make<
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
       // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
       limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
-      // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
-      translate: { functions: "drop", promises: "await" },
+      // Tool arguments are checked separately for JSON compatibility.
+      translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
+      // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
+      globalObject: globalObject ? { name: "globalThis" } : undefined,
+      typescript: true,
     }) as unknown as Language.Runtime<R>
     runtimes.set(key, made)
     return made
@@ -381,7 +395,7 @@ export function make<
     experimental: {
       session: (bindings, sessionOptions) => {
         createdRun = undefined
-        const session = runtimeFor(sessionOptions?.extensions).experimental.session({
+        const session = runtimeFor(sessionOptions?.extensions, true).experimental.session({
           bindings,
           runId: sessionOptions?.runId,
           store: sessionOptions?.store,
@@ -394,7 +408,7 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            runtimeFor(restoreOptions?.extensions).experimental.restore(state, { store: restoreOptions?.store }),
+            runtimeFor(restoreOptions?.extensions, true).experimental.restore(state, { store: restoreOptions?.store }),
             (session) => {
               const sessionRun = createdRun
               createdRun = undefined
@@ -407,7 +421,7 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            runtimeFor(restoreOptions?.extensions).experimental.resume(state, { store: restoreOptions?.store }),
+            runtimeFor(restoreOptions?.extensions, true).experimental.resume(state, { store: restoreOptions?.store }),
             (resumed) => {
               const sessionRun = createdRun
               createdRun = undefined

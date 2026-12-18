@@ -850,11 +850,16 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
  * The Gemini protocol — request body construction and the
  * streaming-event state machine shared by Google AI Studio and Vertex Gemini.
  */
+export const nativeKeys = Object.keys(Options.fields)
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
     from: fromRequest,
   },
+  nativeKeys,
+  // Gemini's top-level fields are a closed set this API already types; new knobs are generation settings.
+  nativeField: "generationConfig",
   // Gemini's schema rules are this API's default, including for tuned endpoints whose IDs do not name Gemini.
   sanitizer: "gemini",
   stream: {

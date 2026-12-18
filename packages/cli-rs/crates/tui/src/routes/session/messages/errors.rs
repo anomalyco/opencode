@@ -59,7 +59,7 @@ pub struct StepError {
 enum Notice {
     None,
     Plain(String),
-    FreeLimit(Option<String>),
+    FreeLimit,
     Limit(LimitNotice),
 }
 
@@ -94,12 +94,9 @@ impl StepError {
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         let notice = match &message.error {
             Some(error) if !interrupted && message.retry.is_none() => {
+                // OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is not a reset time to show.
                 if error.r#type == "provider.free-limit" {
-                    Notice::FreeLimit(free_limit_reset(
-                        error.retry_after_ms.map(|delay| delay as f64),
-                        message.time.completed.unwrap_or(message.time.created),
-                        now(),
-                    ))
+                    Notice::FreeLimit
                 } else if let Some(limit) = limit_notice(cx, message, error) {
                     Notice::Limit(limit)
                 } else {
@@ -125,13 +122,8 @@ impl StepError {
                         .child(&Text::new(app, text.as_str()).fg(theme.text.feedback.error.base)),
                 );
             }
-            Notice::FreeLimit(reset) => {
-                let first = match reset {
-                    Some(reset) => {
-                        format!("You've used today's free messages. They reset at {reset}.")
-                    }
-                    None => "You've used today's free messages.".to_owned(),
-                };
+            Notice::FreeLimit => {
+                let first = "You've used today's free messages.";
                 let second = vec![
                     Span::styled("Upgrade to OpenCode Go → ", Style::new().fg(muted)),
                     Span::styled("/connect", Style::new().fg(base)),
@@ -333,6 +325,16 @@ fn limit_notice(
 /// `goNotice`: a Go refusal's own title and next steps from the metadata OpenCode Console sends. None when Console
 /// offers no step a plain member or service key can take, so the usage notice or error line before it stays.
 fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -> Option<LimitNotice> {
+    // Console's free limit says the workspace has Go while this client is still on a free model: the fix is to pick a
+    // Go model, not a step in Console's metadata.
+    if error.r#type == "provider.go-active" {
+        return Some(LimitNotice {
+            title: "OpenCode Go is active".to_owned(),
+            body: "Switch to an OpenCode Go model with".to_owned(),
+            key: None,
+            links: Vec::new(),
+        });
+    }
     let funding = error.status == Some(402) && from_console;
     if !funding && error.r#type != "provider.go-limit" && error.r#type != "provider.go-access" {
         return None;
@@ -509,18 +511,6 @@ fn valid_workspace(workspace: &str) -> bool {
     })
 }
 
-pub fn free_limit_reset(delay: Option<f64>, base: f64, now: f64) -> Option<String> {
-    let delay = delay.filter(|delay| delay.is_finite() && *delay >= 0.0 && *delay <= 7.0 * DAY_MS)?;
-    let at = base + delay;
-    let date = Zone::Local.at(at as i64)?;
-    let today = Zone::Local.at(now as i64)?;
-    let time = date.short_time();
-    if date.date == today.date && at - now < DAY_MS {
-        return Some(time);
-    }
-    Some(format!("{time} · {}", date.numeric_date()))
-}
-
 fn refusal_reset(body: &str) -> Option<f64> {
     let at = json_string(body, "resetsAt")?;
     time::parse_rfc3339(at).map(|at| at as f64)
@@ -566,8 +556,8 @@ pub struct LimitWatch {
 /// A limit stop to act on once the store is unlocked.
 pub struct Stop {
     recalled: Option<String>,
-    /// The free limit's reset time, for the Go offer; `None` for a Go limit, which only restores the prompt.
-    offer: Option<Option<String>>,
+    /// Whether to offer OpenCode Go: a free limit; a Go limit only restores the prompt.
+    offer: bool,
 }
 
 impl Stop {
@@ -604,18 +594,13 @@ impl LimitWatch {
                     SessionMessageInfo::User(user) if !pending(user.id.as_str()) => Some(user.text.clone()),
                     _ => None,
                 });
-            let reset = free_limit_reset(
-                error.retry_after_ms.map(|delay| delay as f64),
-                assistant.time.completed.unwrap_or(assistant.time.created),
-                now(),
-            );
-            stops.push(Stop { recalled, offer: free.then_some(reset) });
+            stops.push(Stop { recalled, offer: free });
         }
         stops
     }
 }
 
-fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
+fn stopped(tui: &Tui, recalled: Option<String>, offer: bool) {
     let Some(textarea) = tui.textarea.borrow().clone() else { return };
     if !textarea.text().trim().is_empty() {
         return;
@@ -623,8 +608,7 @@ fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
     if let Some(text) = &recalled {
         textarea.set_text(text);
     }
-    let Some(reset) = offer else { return };
-    if tui.dialogs.is_open() {
+    if !offer || tui.dialogs.is_open() {
         return;
     }
     let expected = textarea.text();
@@ -633,7 +617,6 @@ fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
     go_upsell::offer(
         &tui.local,
         go_upsell::Offer {
-            reset,
             can_continue: Rc::new(move || weak.upgrade().is_some() && check.text() == expected),
             on_subscribe: Rc::new(bind!(tui, |tui| {
                 tui.keymap.dispatch("prompt.submit", None);
@@ -647,17 +630,6 @@ fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
 mod tests {
     use super::*;
     use opencode_api::generated::SessionStructuredErrorResponse;
-
-    #[test]
-    fn free_limit_reset_drops_bad_delays() {
-        assert_eq!(free_limit_reset(None, 0.0, 0.0), None);
-        assert_eq!(free_limit_reset(Some(-1.0), 0.0, 0.0), None);
-        assert_eq!(free_limit_reset(Some(8.0 * DAY_MS), 0.0, 0.0), None);
-        let far = free_limit_reset(Some(2.0 * DAY_MS), 1_768_478_400_000.0, 1_768_478_400_000.0).unwrap();
-        assert!(far.contains(" · "), "{far}");
-        // `Locale.time` under Bun puts an ASCII space before AM/PM.
-        assert!(far.contains(" AM") || far.contains(" PM"), "{far:?}");
-    }
 
     fn refusal(r#type: &str, status: i64, body: &str) -> SessionStructuredError {
         SessionStructuredError {
@@ -693,6 +665,14 @@ mod tests {
         // A source this client does not know yet is no Go balance notice at all.
         let unknown = refusal("provider", 402, r#"{"metadata":{"source":"future","workspace":"wrk_1"}}"#);
         assert!(go_notice(&unknown, "", true).is_none());
+    }
+
+    #[test]
+    fn a_go_active_refusal_names_the_model_switch() {
+        let notice = go_notice(&refusal("provider.go-active", 429, ""), "", false).unwrap();
+        assert_eq!(notice.title, "OpenCode Go is active");
+        assert_eq!(notice.body, "Switch to an OpenCode Go model with");
+        assert!(notice.links.is_empty());
     }
 
     #[test]
@@ -763,12 +743,10 @@ mod tests {
         }
         let rows = [
             ("the session list, open and stash dialogs", crate::dialogs::session_list::now_ms as fn() -> f64),
-            ("the free-limit reset", now),
+            ("retry countdowns", now),
         ];
         for (screen, clock) in rows {
             assert!((clock() - FIXED).abs() < 60_000.0, "{screen}: {}", clock());
         }
-        let reset = free_limit_reset(Some(60_000.0), FIXED, now()).unwrap();
-        assert!(!reset.contains(" · "), "{reset}");
     }
 }

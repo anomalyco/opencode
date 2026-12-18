@@ -1,0 +1,54 @@
+[package]
+name = "opencode-plugin-runtime"
+version = "0.0.1"
+description = "Reusable App-independent PsychoScript (JS) plugin runtime primitives shared across OpenCode Rune hosts"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+default = []
+watch = ["rune-psychoscript/watch"]
+
+[dependencies]
+base64.workspace = true
+browser-policy = { path = "../browser-policy" }
+harness-log = { path = "../harness-log" }
+opencode-i18n = { path = "../opencode-i18n" }
+opencode-kit = { path = "../opencode-kit" }
+opencode-platform = { path = "../opencode-platform" }
+opencode-plugin-spec = { path = "../opencode-plugin-spec" }
+opencode-ui = { path = "../opencode-ui" }
+rune.workspace = true
+rune-kit.workspace = true
+# Precompiled-bytecode runtime only on wasm32 (drops all 15 oxc_* crates from app_bg.wasm);
+# native desktop re-enables `compiler` below for disk plugins, hot reload, and console eval.
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
+rune-sha.workspace = true
+rune-theme-opencode.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.4"
+net-trust = { path = "../net-trust" }
+notify = "8"
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
+rune-toml.workspace = true
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# WASAPI audio input (`rune::AudioInputStream` / `rune::list_audio_input_devices`).
+rune = { workspace = true, features = ["windows-media"] }
+# `Win32_Security` is required by `windows-sys` for `CreateJobObjectW` (`SECURITY_ATTRIBUTES`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[lints]
+workspace = true

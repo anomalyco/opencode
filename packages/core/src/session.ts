@@ -34,6 +34,7 @@ import {
   BusyError,
   ClosedError,
   CompactionConflictError,
+  FolderNotFoundError,
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
@@ -70,7 +71,8 @@ import type { EventLog } from "@opencode/schema/event-log"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Job } from "./job.js"
 import type { Command } from "./command.js"
-import type { Environment } from "./environment/index.js"
+import { Environment } from "./environment/index.js"
+import { Environments } from "./environments.js"
 import { SessionCwd } from "./session/cwd.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
@@ -116,6 +118,7 @@ export {
   BusyError,
   ClosedError,
   CompactionConflictError,
+  FolderNotFoundError,
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
@@ -141,7 +144,7 @@ export interface Interface {
     },
     InvalidListCursorError
   >
-  readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError | FolderNotFoundError>
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
@@ -288,6 +291,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const app = yield* App.Service
     const database = yield* Database.Service
+    const fs = yield* FSUtil.Service
     const db = database.db
     const bus = yield* Bus.Service
     const projects = yield* Project.Service
@@ -301,8 +305,17 @@ const layer = Layer.effect(
     const repl = yield* CodeModeRepl.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
+    const environmentLookup = yield* Environments.Service
     const sessions = yield* Session.make()
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
+    // An unreachable environment, such as an offline machine or a cold sandbox, doesn't count as missing.
+    const folderMissing = (location: Location.Ref) =>
+      Effect.gen(function* () {
+        const id = Environment.ID.make(location.workspaceID ?? Environment.localID)
+        if ((yield* environmentLookup.availability(id))._tag !== "Ready") return false
+        const environment = yield* environmentLookup.get(id)
+        return !(yield* Environment.exists(environment.files, location.directory))
+      }).pipe(Effect.orElseSucceed(() => false))
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
@@ -313,6 +326,8 @@ const layer = Layer.effect(
         if (recorded) return recorded
         const parent = input.parentID ? yield* store.get(input.parentID) : undefined
         if (input.parentID && parent === undefined) return yield* new NotFoundError({ sessionID: input.parentID })
+        if (parent && (yield* folderMissing(parent.location)))
+          return yield* new FolderNotFoundError({ directory: parent.location.directory })
         const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
@@ -520,6 +535,7 @@ const layer = Layer.effect(
         const session = yield* result.get(input.sessionID)
         const { sessionID: _, ...rest } = input
         return yield* SessionGenerate.generate({ ...rest, session }).pipe(
+          Effect.provideService(FSUtil.Service, fs),
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
           Effect.provideService(AI.Service, llm),
@@ -625,6 +641,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionMove.node,
     SessionProjector.node,
     LocationServiceMap.node,
+    Environments.node,
     FSUtil.node,
     App.node,
   ],

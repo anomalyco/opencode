@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
@@ -41,7 +42,7 @@ const ImageRequestSchema = Schema.Struct({
   model: ImageModelSchema,
   prompt: Schema.String,
   images: Schema.optional(Schema.Array(Media.AssetSchema)),
-  n: Schema.optional(Schema.Int),
+  n: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   aspect: Schema.optional(ImageAspectRatio),
   resolution: Schema.optional(Schema.String),
   native: Schema.optional(NativeOptions),
@@ -65,6 +66,7 @@ export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
 > & {
   /** Edit sources or style/subject references, in order: assets or plain data with a detectable type. */
   readonly images?: ReadonlyArray<Media.Input>
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
   readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
@@ -114,14 +116,7 @@ export type ImageEvent = Schema.Schema.Type<typeof ImageEvent>
 export const collectImageResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
   if (finish === undefined)
-    return Effect.fail(
-      new AIError({
-        reason: new AIError.Provider({
-          message: "The image stream completed without a finish event",
-          problem: "incomplete-stream",
-        }),
-      }),
-    )
+    return Effect.fail(incompleteStreamError("The image stream completed without a finish event"))
   return Effect.succeed(
     new ImageResponse({
       images: events.filter((event) => event.type === "image").map((event) => event.image),

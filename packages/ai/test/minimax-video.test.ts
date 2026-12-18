@@ -242,6 +242,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
 
   for (const terminal of [
     {
+      // Also how the OpenCode gateway stores a poll MiniMax refused with a 422: the status code in `code`.
       body: task({
         status: "failed",
         error: { code: "1026", message: "video description contains sensitive content" },

@@ -3,7 +3,7 @@ title: "推論 API"
 description: "1 つの認証ヘッダーで、OpenAI、Anthropic、Gemini 互換のモデルを Console の推論経由で呼び出します。"
 ---
 
-Console の推論は、`https://opencode.ai/inference` から OpenAI、Anthropic、Gemini 互換の API を提供します。モデルの API ファミリーに合ったエンドポイントに JSON の `POST` リクエストを送信します。
+Console の推論は、`https://opencode.ai/inference` から OpenAI、Anthropic、Gemini 互換の API を提供します。テキストモデルは、モデルの API ファミリーに合ったエンドポイントに JSON の `POST` リクエストを送信するか、[AI SDK](/console/api/ai-sdk) プロバイダーを使用します。永続的な接続には [Responses WebSocket](/console/api/responses-websocket) を、メディアには [画像 API](/console/api/images) と [動画 API](/console/api/videos) を使用します。
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -25,17 +25,20 @@ Authorization: Bearer <token>
 
 ## エンドポイント
 
-| API                     | パス                                                      |
+| API                     | エンドポイント                                            |
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket     | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One（決定処理） | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [画像 API](/console/api/images) | プロバイダー固有のネイティブ API                 |
+| [動画 API](/console/api/videos) | プロバイダー固有のネイティブ API                 |
 
-各モデルは 1 つの API ファミリーによって提供されます。[モデルのエンドポイント](/console/models#endpoints)の表を参照するか、最新の一覧を取得してください。
+各テキストモデルは 1 つの API ファミリーによって提供されます。画像と動画はプロバイダーのネイティブ API を使用します。[モデルのエンドポイント](/console/models#endpoints)の表を参照するか、最新の一覧を取得してください。
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -70,6 +73,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+ターンをまたいで 1 つの接続を開いたままにするには、[Responses WebSocket](/console/api/responses-websocket) を使用します。
 
 ### Anthropic Messages
 
@@ -132,6 +137,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 
 [Go](/console/go#endpoints) は、含まれる Decision モデルと埋め込みモデルを、`/inference/go` 以下の同じパスで提供します。
 
+Messages、Chat Completions、Responses、Embeddings、または画像生成のリクエストを割引価格でまとめて送信し、結果を後で確認するには、[Batch API](/console/api/batches) を使用します。
+
 ## コスト
 
 すべてのレスポンスは、API がすでに返す使用量に加えて、そのリクエストのコストを報告します。OpenAI と Anthropic では `usage`、Gemini では `usageMetadata` に含まれます。ストリームでは、最終的な使用量を含むイベントで報告されます。Chat Completions では `stream_options.include_usage` を指定した場合の最後の使用量チャンク、Responses では `response.completed`、Messages では `message_delta`、Gemini では最後のチャンクです。
@@ -158,4 +165,4 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 | `opencode.allowance`      | Go のみ。そのリクエストが[使用量の上限](/console/go#usage-limits)にどれだけ計上されたか（プランの月間上限のドル額）。     |
 | `opencode.tokens`         | 請求対象になったトークン。`input` はキャッシュの読み取りと書き込みを除き、`output` は `reasoning` を含みます。            |
 
-画像生成でもレスポンスに同じフィールドが含まれます。ストリーミング時は、画像が 1 枚完成するたびに、その時点までのコストが同じフィールドで返ります。コストはレスポンスの終了時点で分かり、その後に残高や Go の使用量が更新されます。リクエスト中に残高や Go の利用枠を使い切った場合、実際の請求額がレスポンスに示された金額を下回ることはありますが、上回ることはありません。
+[画像 API](/console/api/images) は、レスポンスと、ストリームで完成した各画像に、その時点までのコストとともに同じフィールドを報告します。コストはレスポンスの終了時点で分かり、その後に残高や Go の使用量が更新されます。リクエスト中に残高や Go の利用枠を使い切った場合、実際の請求額がレスポンスに示された金額を下回ることはありますが、上回ることはありません。

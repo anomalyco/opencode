@@ -61,7 +61,7 @@ export const definition = (tool: Tool.Info<any, any>, codemode = false): ToolDef
 
 /** The input a tool call receives, checked against its direct or Code Mode input schema. */
 export const decode = (tool: Tool.Info<any, any>, input: unknown, codemode = false) =>
-  decodeInput(tool, codemodeOverrides(tool, codemode)?.input ?? tool.input, input)
+  decodeInput(tool, codemodeOverrides(tool, codemode)?.input ?? tool.input, input, codemode)
 
 /** A tool's result checked against its direct or Code Mode output schema, with its content normalized. */
 export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode = false) =>
@@ -128,13 +128,34 @@ const settlementMessage = (error: Permission.Error) => {
   }
 }
 
-const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.ValueSchema<any>, value: unknown) =>
+const decodeInput = (
+  tool: Pick<Tool.Info, "name" | "options">,
+  schema: Tool.ValueSchema<any>,
+  value: unknown,
+  codemode: boolean,
+) =>
   Effect.gen(function* () {
     const result = yield* validateInput(schema, value)
-    if (result.issues)
-      return yield* new Tool.Error({ message: formatInputIssues(effectiveName(tool), result.issues, value) })
-    return result.value
+    if (!result.issues) return result.value
+    return yield* new Tool.Error({
+      message: codemode
+        ? yield* formatCodeModeIssues(tool, schema, result.issues, value)
+        : formatInputIssues(effectiveName(tool), result.issues, value),
+    })
   })
+
+// A program sees only the error, so it also names the input the program should have sent.
+const formatCodeModeIssues = (
+  tool: Pick<Tool.Info, "name" | "options">,
+  schema: Tool.ValueSchema<any>,
+  issues: ReadonlyArray<StandardSchemaV1.Issue>,
+  value: unknown,
+) =>
+  Effect.promise(() => import("@opencode/codemode")).pipe(
+    Effect.map((codemode) =>
+      formatInputIssues(effectiveName(tool), issues, value, codemode.jsonSchemaToTypeScript(inputJsonSchema(schema))),
+    ),
+  )
 
 const validateInput = (
   schema: Tool.ValueSchema<any>,
@@ -153,7 +174,12 @@ const validateInput = (
   })
 }
 
-const formatInputIssues = (tool: string, issues: ReadonlyArray<StandardSchemaV1.Issue>, value: unknown) => {
+const formatInputIssues = (
+  tool: string,
+  issues: ReadonlyArray<StandardSchemaV1.Issue>,
+  value: unknown,
+  signature?: string,
+) => {
   const details = issues.slice(0, 5).map((issue) => {
     const path =
       issue.path?.reduce<string>((path, segment) => {
@@ -164,7 +190,7 @@ const formatInputIssues = (tool: string, issues: ReadonlyArray<StandardSchemaV1.
     return `- ${path}: ${issue.message}`
   })
   if (issues.length > 5) details.push(`- ...and ${issues.length - 5} more ${issues.length === 6 ? "issue" : "issues"}`)
-  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}\n\nArguments provided:\n${JSON.stringify(value, null, 2)}\n\nUpdate the arguments and call the tool again.`
+  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}${signature === undefined ? "" : `\n\nExpected input: ${signature}`}\n\nArguments provided:\n${JSON.stringify(value, null, 2)}\n\nUpdate the arguments and call the tool again.`
 }
 
 const jsonSchema = (schema: JsonSchema.JsonSchema) => {

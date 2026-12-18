@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID } from "../src/schema/index.js"
+import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID, withContext } from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -333,16 +333,35 @@ describe("provider error classification", () => {
     ).toEqual(["ContentFilter", "ContentFilter"])
   })
 
-  test("classifies Alibaba Model Studio data inspection failures", () => {
+  test("classifies Alibaba Model Studio data inspection failures and xAI Imagine and MiniMax video moderation", () => {
     const alibaba = {
       request_id: "1537ecc9-6873-93f7-9865-6fe4eb1d7851",
       code: "DataInspectionFailed",
       message: "Green net check failed for text (input): Input data may contain inappropriate content.",
     }
+    // What xAI answers a poll of a video job its moderation rejected.
+    const xai = {
+      code: "imagine:content-moderated",
+      error: "Generated video rejected by content moderation.",
+      usage: { cost_in_usd_ticks: 400000000 },
+    }
+    // What MiniMax's V2 video API answers a refused prompt with: an HTTP 422 naming the code only in the message.
+    const minimax = {
+      type: "error",
+      error: {
+        type: "unprocessable_entity_error",
+        message: "video description contains sensitive content (1026)",
+        http_code: "422",
+      },
+    }
 
     expect(
-      classifyProviderFailure({ message: alibaba.message, status: 400, rawBody: JSON.stringify(alibaba) })._tag,
-    ).toBe("ContentFilter")
+      [
+        classifyProviderFailure({ message: alibaba.message, status: 400, rawBody: JSON.stringify(alibaba) }),
+        classifyProviderFailure({ message: xai.error, status: 400, rawBody: JSON.stringify(xai) }),
+        classifyProviderFailure({ message: minimax.error.message, status: 422, rawBody: JSON.stringify(minimax) }),
+      ].map((failure) => failure._tag),
+    ).toEqual(["ContentFilter", "ContentFilter", "ContentFilter"])
   })
 
   test("classifies NewAPI word-filter rejections reported as HTTP 500", () => {
@@ -864,15 +883,73 @@ describe("provider error messages", () => {
     )
   })
 
-  test("ignores blank, non-string, and non-JSON messages", () => {
+  test("unwraps array-wrapped Google/Vertex error envelopes for message and code", () => {
+    const quotaMessage = "Quota exceeded for aiplatform.googleapis.com/global_online_prediction_requests_per_base_model"
+    const quotaBody = JSON.stringify([
+      {
+        error: {
+          code: 429,
+          message: quotaMessage,
+          status: "RESOURCE_EXHAUSTED",
+        },
+      },
+    ])
+
+    const extracted = providerErrorMessage(quotaBody)
+    expect(extracted).toBe(quotaMessage)
+
+    const quotaError = new AIError({
+      reason: classifyProviderFailure({
+        message: extracted ?? "",
+        status: 429,
+        rawBody: quotaBody,
+      }),
+    })
+    expect(quotaError.reason._tag).toBe("QuotaExceeded")
+    expect(quotaError.message).toBe(quotaMessage)
+    expect(quotaError.code).toBe("RESOURCE_EXHAUSTED")
+
+    const authBody = JSON.stringify([
+      {
+        error: {
+          code: 400,
+          message: "API key not valid.",
+          status: "INVALID_ARGUMENT",
+          details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_INVALID" }],
+        },
+      },
+    ])
+    const authError = new AIError({
+      reason: classifyProviderFailure({
+        message: providerErrorMessage(authBody) ?? "",
+        status: 400,
+        rawBody: authBody,
+      }),
+    })
+    expect(authError.reason._tag).toBe("Authentication")
+    expect(authError.message).toBe("API key not valid.")
+    expect(authError.code).toBe("INVALID_ARGUMENT")
+  })
+
+  test("ignores blank, non-string, non-JSON, and non-singleton-error array messages", () => {
+    const nonSingletonArrays = [
+      "[]",
+      '[{"message":"outer"}]',
+      '[{"error":"plain"}]',
+      '[{"error":{"message":"a"}},{"error":{"message":"b"}}]',
+    ]
     expect(
       [
         '{"error":{"message":"  "}}',
         '{"message":{"detail":[{"msg":"too high"}]}}',
         '{"errors":[]}',
         "invalid parameter",
+        ...nonSingletonArrays,
       ].map(providerErrorMessage),
-    ).toEqual([undefined, undefined, undefined, undefined])
+    ).toEqual(Array(8).fill(undefined))
+    for (const rawBody of nonSingletonArrays) {
+      expect(new AIError({ reason: classifyProviderFailure({ message: "failed", rawBody }) }).code).toBeUndefined()
+    }
   })
 })
 
@@ -954,6 +1031,29 @@ describe("AIError reason", () => {
     expect([rateLimit.isRetryable, invalidRequest.isRetryable, transport.isRetryable]).toEqual([true, false, true])
   })
 
+  test("a Go-active free-limit refusal stays a non-retryable quota even with a retry hint", () => {
+    const body = JSON.stringify({
+      type: "error",
+      error: { type: "FreeLimitGoActiveError", message: "Free usage limit reached." },
+      metadata: { workspace: "wrk_go", reason: "go_active" },
+    })
+    const failure = classifyProviderFailure({ message: "Free usage limit reached.", status: 429, rawBody: body })
+    expect(failure._tag).toBe("QuotaExceeded")
+    expect(
+      new AIError({
+        reason: new AIError.QuotaExceeded({
+          message: "Free usage limit reached.",
+          body,
+          http: new HttpContext({
+            url: "https://opencode.ai/inference/openai/v1/chat/completions",
+            status: 429,
+            headers: { "x-should-retry": "true" },
+          }),
+        }),
+      }).isRetryable,
+    ).toBe(false)
+  })
+
   test("x-should-retry applies to failed responses, not streams that drop after a successful one", () => {
     const failure = (status: number, hint: string) =>
       new AIError({
@@ -976,5 +1076,31 @@ describe("AIError reason", () => {
       undefined,
       undefined,
     ])
+  })
+
+  test("withContext extracts provider codes when code was omitted and ignores non-provider reasons", () => {
+    const body = JSON.stringify({ error: { code: "model_not_found", message: "bad" } })
+    const fromBody = withContext(new AIError.InvalidRequest({ message: "bad" }), { body })
+    expect(fromBody._tag === "InvalidRequest" && fromBody.code).toBe("model_not_found")
+
+    const http = new HttpContext({
+      url: "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/converse-stream",
+      status: 429,
+      headers: { "x-amzn-errortype": "ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/" },
+    })
+    const fromHeader = withContext(new AIError.RateLimit({ message: "throttled" }), { http })
+    expect(fromHeader._tag === "RateLimit" && fromHeader.code).toBe("ThrottlingException")
+
+    const preserved = withContext(new AIError.InvalidRequest({ message: "bad", code: "already_set" }), { body })
+    expect(preserved._tag === "InvalidRequest" && preserved.code).toBe("already_set")
+
+    const network = withContext(
+      new AIError.Network({ message: "reset", transport: "http", operation: "read" }),
+      { body, http },
+    )
+    expect(network._tag === "Network" && network.code).toBeUndefined()
+
+    const timeout = withContext(new AIError.Timeout({ message: "timed out" }), { body, http })
+    expect("code" in timeout).toBe(false)
   })
 })

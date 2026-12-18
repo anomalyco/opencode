@@ -1,0 +1,78 @@
+[package]
+name = "opencode-office-engine"
+version = "0.5.1"
+description = "Standalone lazy-downloaded sidecar for Word, Excel and PowerPoint previews (BetterOffice + Vello)"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "opencode-office-engine"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+anyhow = "1"
+office-preview = { path = "../../crates/office-preview" }
+office-protocol = { path = "../../crates/office-protocol" }
+pollster = "0.4"
+vello = { version = "0.11", default-features = false, features = ["wgpu", "wgpu_default"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.3", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "IOSurfaceRef",
+    "objc2",
+    "objc2-core-foundation",
+] }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "MTLAllocation",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+    "objc2-io-surface",
+] }
+
+# BetterOffice's Word engine builds against its own yrs fork, as its workspace patches it.
+[patch.crates-io]
+yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "e785c00611ebce79ece115defa25295982cac165" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+incremental = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_types = "deny"
+expect_used = "warn"
+todo = "warn"
+unwrap_used = "warn"
+let_underscore_must_use = "warn"

@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { ai, LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { ai, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -12,6 +12,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import type { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionStep } from "@opencode/core/session/runner/step"
@@ -20,12 +21,14 @@ import { SessionHistory } from "@opencode/core/session/history"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Tool } from "@opencode/core/tool"
 import { Permission } from "@opencode/core/permission"
+import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(
   Layer.merge(
@@ -37,11 +40,11 @@ const it = testEffect(
 )
 
 for (const fixture of [
-  { finish: "stop", toolChoice: undefined },
-  { finish: "content-filter", toolChoice: undefined },
-  { finish: "stop", toolChoice: "none" },
+  { finish: "stop", lastStep: false },
+  { finish: "content-filter", lastStep: false },
+  { finish: "stop", lastStep: true },
 ] as const) {
-  it.effect(`settles ${fixture.finish} with tool choice ${fixture.toolChoice ?? "default"}`, () =>
+  it.effect(`settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step`, () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const llm = yield* TestLLM.Test
@@ -72,7 +75,7 @@ for (const fixture of [
         .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
         .run()
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({
+        languageModel({
           id: "test-model",
           provider: "test",
           api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -114,7 +117,7 @@ for (const fixture of [
           model,
           prepared: {
             retry: () => Effect.void,
-            request: ai.request({ model: model.model, prompt: "Run one tool", toolChoice: fixture.toolChoice }),
+            request: ai.request({ model: model.model, prompt: "Run one tool" }),
             options: {},
             executeTool: () =>
               Effect.sync(() => {
@@ -122,6 +125,7 @@ for (const fixture of [
                 return { content: [{ type: "text", text: "Completed tool" }] }
               }),
           },
+          lastStep: fixture.lastStep,
           retry: (_cause, _error, retry) =>
             Effect.succeed(retry ? { retry: true, attempt: 2, delay: 0 } : { retry: false }),
           recoverContinuation: true,
@@ -130,10 +134,10 @@ for (const fixture of [
         })
         .pipe(Effect.exit)
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
-      expect(executions).toBe(fixture.toolChoice === "none" ? 0 : 1)
+      expect(executions).toBe(fixture.lastStep ? 0 : 1)
       if (Exit.isSuccess(result))
         expect(result.value).toEqual(
-          SessionStep.Outcome.Completed({ needsContinuation: fixture.toolChoice !== "none" }),
+          SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep, cache: { started: 0, ttl: undefined } }),
         )
       expect(yield* llm.requests()).toHaveLength(1)
       expect(captures).toBe(2)
@@ -145,7 +149,7 @@ for (const fixture of [
         finish: fixture.finish,
         tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } },
         snapshot: { start, end, files },
-        content: [{ type: "tool", state: { status: fixture.toolChoice === "none" ? "error" : "completed" } }],
+        content: [{ type: "tool", state: { status: fixture.lastStep ? "error" : "completed" } }],
       })
       expect(message?.data).toHaveProperty("cost", expect.closeTo(0.0000233, 10))
       const events = yield* db
@@ -159,9 +163,9 @@ for (const fixture of [
       expect(types.filter((type) => type === "session.step.streamed.1")).toHaveLength(1)
       expect(types.filter((type) => type === terminal)).toHaveLength(1)
       expect(types.indexOf("session.step.streamed.1")).toBeLessThan(types.indexOf(terminal))
-      expect(
-        types.indexOf(fixture.toolChoice === "none" ? "session.tool.failed.2" : "session.tool.success.2"),
-      ).toBeLessThan(types.indexOf(terminal))
+      expect(types.indexOf(fixture.lastStep ? "session.tool.failed.2" : "session.tool.success.2")).toBeLessThan(
+        types.indexOf(terminal),
+      )
     }),
   )
 }
@@ -189,7 +193,7 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
         api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -272,7 +276,7 @@ const stopTwoTools = (how: {
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
         api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -433,7 +437,7 @@ it.live("stops a running sibling tool when another tool's permission is declined
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
         api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -535,7 +539,7 @@ const interruptOneOfTwoTools = (how: { handoff: boolean }) =>
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
         api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -638,8 +642,7 @@ for (const reason of ["shutdown", undefined] as const)
       }),
   )
 
-// A decline the step raises on its own, with nothing interrupting it, must settle as the user's stop rather than teardown.
-const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedError | Tool.Error }) =>
+const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.ExecuteError[]) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -663,7 +666,7 @@ const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedE
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
         api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -677,13 +680,14 @@ const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedE
     yield* llm.push(
       TestLLM.complete(
         { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
-        StreamEvent.toolCall({ id: "call-declined", name: "test", input: {} }),
+        ...errors.map((_, index) => StreamEvent.toolCall({ id: String(index), name: "test", input: {} })),
       ),
     )
     const stops: string[] = []
+    const ready = yield* Deferred.make<void>()
     const exit = yield* steps
       .attempt({
-        isLocationClosed: () => how.locationClosed,
+        isLocationClosed: () => locationClosed,
         interruption: () => undefined,
         stopReason: (reason) => Effect.sync(() => void stops.push(reason)),
         sessionID,
@@ -694,7 +698,15 @@ const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedE
           retry: () => Effect.void,
           request: ai.request({ model: model.model, prompt: "Run a tool" }),
           options: {},
-          executeTool: () => Effect.fail(how.error),
+          // Both decisions have been made by the time either tool can interrupt its sibling.
+          executeTool: ({ call }) =>
+            Effect.uninterruptible(
+              Effect.gen(function* () {
+                const index = Number(call.id)
+                yield* index === errors.length - 1 ? Deferred.succeed(ready, undefined) : Deferred.await(ready)
+                return yield* Effect.fail(errors[index])
+              }),
+            ),
         },
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
@@ -702,28 +714,28 @@ const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedE
         recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
-    return { exit, stops, assistantMessageID }
-  })
-
-it.live("cuts a failed tool's message to the tool output limits", () =>
-  Effect.gen(function* () {
-    const db = (yield* Database.Service).db
-    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
-    const { assistantMessageID } = yield* failOneTool({
-      locationClosed: false,
-      error: new Tool.Error({ message: lines.join("\n") }),
-    })
     const [message] = yield* SessionHistory.withParts(
       db,
       yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
     )
-    expect(message?.data).toMatchObject({
+    return { exit, stops, data: message?.data }
+  })
+
+it.live("cuts a failed tool's message to the tool output limits", () =>
+  Effect.gen(function* () {
+    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
+    const { data } = yield* failTools(false, new Tool.Error({ message: lines.join("\n") }))
+    expect(data).toMatchObject({
       content: [
         {
           type: "tool",
           state: {
             status: "error",
-            error: { message: expect.stringContaining("\nline 2000\n[showing lines 1-2000 of 2400;") },
+            error: {
+              message: expect.stringMatching(
+                /\nline 1000\n\n\[lines 1001-1400 of 2400 cut \(.+\); full output saved to .+\]\n\nline 1401\n[\s\S]+\nline 2400$/,
+              ),
+            },
           },
         },
       ],
@@ -731,19 +743,53 @@ it.live("cuts a failed tool's message to the tool output limits", () =>
   }),
 )
 
-it.live("records a decline as the user's stop before interrupting the step", () =>
+for (const closed of [false, true]) {
+  it.live(`records a permission decline as a user stop (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops, data } = yield* failTools(closed, new Permission.DeclinedError())
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+      expect(stops).toEqual(["user"])
+      expect(data).toMatchObject({ content: [{ state: { error: { message: "The user declined this tool call" } } }] })
+    }),
+  )
+
+  it.live(`continues a cancelled permission only after reload (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops } = yield* failTools(closed, new Permission.CancelledError())
+      expect(stops).toEqual([])
+      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Completed", needsContinuation: true } })
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+    }),
+  )
+
+  it.live(`distinguishes question dismissal from reload (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops, data } = yield* failTools(closed, new QuestionTool.CancelledError())
+      expect(stops).toEqual(closed ? [] : ["user"])
+      expect(Exit.hasInterrupts(exit)).toBe(!closed)
+      const message = closed
+        ? "Interaction cancelled because the location shut down"
+        : "The user dismissed this question"
+      expect(data).toMatchObject({ content: [{ state: { error: { message } } }] })
+    }),
+  )
+}
+
+it.live("a user rejection takes precedence over a sibling cancelled by reload", () =>
   Effect.gen(function* () {
-    const { exit, stops } = yield* failOneTool({ locationClosed: false, error: new Permission.DeclinedError() })
+    const { exit, stops, data } = yield* failTools(
+      true,
+      new Permission.CancelledError(),
+      new Permission.DeclinedError(),
+    )
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(stops).toEqual(["user"])
-  }),
-)
-
-it.live("does not record a user stop for a decline caused by a Location shutting down", () =>
-  Effect.gen(function* () {
-    const { exit, stops } = yield* failOneTool({ locationClosed: true, error: new Permission.DeclinedError() })
-    expect(Exit.isSuccess(exit)).toBe(true)
-    expect(stops).toEqual([])
+    expect(data).toMatchObject({
+      content: [
+        { state: { error: { message: expect.stringContaining("location shut down") } } },
+        { state: { error: { message: "The user declined this tool call" } } },
+      ],
+    })
   }),
 )
 
@@ -799,7 +845,7 @@ for (const finish of ["stop", "content-filter"] as const) {
           })
           .run()
         const model = SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "test-model",
             provider: "test",
             api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

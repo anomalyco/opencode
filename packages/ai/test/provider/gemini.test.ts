@@ -11,7 +11,6 @@ import {
   ToolDefinition,
   Usage,
   MediaPart,
-  LanguageModel,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -21,6 +20,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const geminiApi = Gemini.api.with({
   baseURL: "https://generativelanguage.test/v1beta/",
@@ -28,7 +28,7 @@ const geminiApi = Gemini.api.with({
   metadataKey: "google",
 })
 
-const geminiModel = (id: string) => LanguageModel.make({ id, provider: "google", api: geminiApi })
+const geminiModel = (id: string) => languageModel({ id, provider: "google", api: geminiApi })
 
 const model = geminiModel("gemini-2.5-flash")
 

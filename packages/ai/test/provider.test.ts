@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Api } from "../src/api.js"
-import { AI, ai, AIError, LanguageModel } from "../src/effect.js"
+import { AI, ai, AIError } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIImages } from "../src/protocols/openai-images.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -10,7 +10,10 @@ import { SystemOne } from "../src/protocols/system-one.js"
 import { XAIResponses } from "../src/protocols/xai-responses.js"
 import { Provider } from "../src/provider.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
 import { Google } from "../src/providers/google.js"
+import { Secret } from "../src/secret.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
@@ -74,6 +77,36 @@ describe("Provider.make", () => {
       expect(responses.api.metadataKey).toBe("open")
       expect(provider.image("m", { api: "openai-images" }).kind).toBe("image")
       expect(provider.decision("m", { api: "system-one" }).kind).toBe("decision")
+    }),
+  )
+
+  it.effect("rejects duplicate API names eagerly when defining a provider", () =>
+    Effect.sync(() => {
+      const sameKind = thrown(() =>
+        Provider.make({ id: "dup", apis: { language: [OpenAIChat.api, OpenAIChat.api] } }),
+      )
+      expect(sameKind).toBeInstanceOf(AIError)
+      expect((sameKind as AIError).reason).toBeInstanceOf(AIError.ProviderConfiguration)
+      expect((sameKind as AIError).message).toBe('dup defines duplicate API name "chat-completions"')
+
+      const crossKind = thrown(() =>
+        Provider.make({
+          id: "dup",
+          apis: {
+            language: Api.make({
+              name: "shared",
+              kind: "language",
+              stream: () => Stream.make({ type: "finish", reason: "stop" } as const),
+            }),
+            image: OpenAIImages.api,
+            // Force a same-name second API of another kind to prove uniqueness holds across kinds too.
+            decision: { ...SystemOne.api, name: "shared" },
+          },
+        }),
+      )
+      expect(crossKind).toBeInstanceOf(AIError)
+      expect((crossKind as AIError).reason).toBeInstanceOf(AIError.ProviderConfiguration)
+      expect((crossKind as AIError).message).toBe('dup defines duplicate API name "shared"')
     }),
   )
 
@@ -231,6 +264,36 @@ describe("cloud providers", () => {
         "endpoints/42",
       )
       expect(tuned.api.baseURL).toBe("https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global")
+    }),
+  )
+
+  it.effect("accepts Secret for Bedrock apiKey, Anthropic authToken, and Vertex accessToken", () =>
+    Effect.gen(function* () {
+      const bedrock = AmazonBedrock.amazonBedrock({ apiKey: Secret.make("bedrock-key"), region: "us-east-1" }).model(
+        "anthropic.claude-sonnet-4-6",
+      )
+      const anthropic = Anthropic.anthropic({ authToken: Secret.make("anthropic-token") }).model("claude-sonnet-4-6")
+      const anthropicCompat = AnthropicCompatible.anthropicCompatible({
+        baseURL: "https://anthropic.test/v1",
+        authToken: Secret.make("compat-token"),
+      }).model("claude-sonnet-4-6")
+      const vertex = GoogleVertex.googleVertex({
+        accessToken: Secret.make("vertex-token"),
+        project: "p",
+        location: "us-central1",
+      }).model("gemini-2.5-flash")
+
+      const [bedrockCalls, anthropicCalls, compatCalls, vertexCalls] = yield* Effect.all([
+        sent(ai.generate(ai.request({ model: bedrock, prompt: "hi" }))),
+        sent(ai.generate(ai.request({ model: anthropic, prompt: "hi" }))),
+        sent(ai.generate(ai.request({ model: anthropicCompat, prompt: "hi" }))),
+        sent(ai.generate(ai.request({ model: vertex, prompt: "hi" }))),
+      ])
+
+      expect(bedrockCalls[0]?.headers.get("authorization")).toBe("Bearer bedrock-key")
+      expect(anthropicCalls[0]?.headers.get("authorization")).toBe("Bearer anthropic-token")
+      expect(compatCalls[0]?.headers.get("authorization")).toBe("Bearer compat-token")
+      expect(vertexCalls[0]?.headers.get("authorization")).toBe("Bearer vertex-token")
     }),
   )
 })

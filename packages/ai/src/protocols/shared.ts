@@ -557,7 +557,7 @@ export const jsonPostEffect = (input: JsonPostInput) =>
 const fastGzipThreshold = 2 * 1024 * 1024
 const gzipOptions = (text: string) => (text.length > fastGzipThreshold ? { level: 1 } : {})
 
-function compressBodyAsync(
+export function compressBodyAsync(
   text: string,
   encoding: RequestEncoding | undefined,
 ): Effect.Effect<{ readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined> {

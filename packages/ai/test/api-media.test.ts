@@ -127,6 +127,18 @@ describe("media models", () => {
     }),
   )
 
+  it.effect("merges query params and ignores explicit undefined fields across chained with calls", () =>
+    Effect.gen(function* () {
+      const api = OpenAIEmbeddings.api
+        .with({ baseURL, auth, query: { "api-version": "2025-01-01" } })
+        .with({ query: { trace: "1" } })
+        .with({ baseURL: undefined, headers: { "x-extra": "1" } })
+      const calls = yield* sent(bind(api, "openai", { id: "test-model" }))
+      expect(calls[0]?.url).toBe(`${baseURL}/embeddings?api-version=2025-01-01&trace=1`)
+      expect(calls[0]?.headers).toMatchObject({ "x-extra": "1" })
+    }),
+  )
+
   it.effect("reads an effect base URL when the request is sent", () =>
     Effect.gen(function* () {
       const api = OpenAIEmbeddings.api.with({ baseURL: Effect.succeed(baseURL), auth })

@@ -79,7 +79,7 @@ function RankFooter(props: {
 export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLabs: readonly string[] }) {
   const language = useLanguage()
   const i18n = useI18n()
-  const [selectedId, setSelectedId] = createSignal<BenchmarkId>(props.series[0]?.id ?? "swe-bench-pro")
+  const [selectedId, setSelectedId] = createSignal<BenchmarkId>()
   const [weight, setWeight] = createSignal<WeightFilter>("all")
   const [expanded, setExpanded] = createSignal(false)
   const [activeIndex, setActiveIndex] = createSignal(0)

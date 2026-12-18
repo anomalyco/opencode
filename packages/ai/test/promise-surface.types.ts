@@ -1,4 +1,4 @@
-import { Schema, type Context, type Duration, type Effect, type Layer, type Scope, type Stream } from "effect"
+import { Effect, Schema, type Context, type Duration, type Layer, type Scope, type Stream } from "effect"
 import type { Headers, HttpClientRequest } from "effect/http"
 import type {
   AI,
@@ -9,12 +9,14 @@ import type {
   ExecutableTool,
   GenerationAwaitOptions,
   Media,
-  Provider,
   RunOptions,
   ToolOptions,
   WebSocket,
 } from "../src/index.js"
-import { tool } from "../src/index.js"
+import { Provider, tool } from "../src/index.js"
+import { ChatCompletions } from "../src/apis.js"
+// @ts-expect-error `Provider` is not exported from `@opencode/ai/providers` (import from `@opencode/ai` or `@opencode/ai/effect`).
+import type { Provider as MissingProvider } from "../src/providers.js"
 import type { HttpMiddleware } from "../src/route/executor-service.js"
 import type { AIError, Tool } from "../src/effect.js"
 
@@ -98,3 +100,14 @@ const weather = tool({
   output: Output,
   execute: async ({ city }) => ({ forecast: city }),
 })
+
+// Promise `Provider.make` and `ChatCompletions.with` reject Effect `baseURL`.
+void Provider.make({
+  id: "local",
+  // @ts-expect-error Promise `Provider.make` takes only a string `baseURL`.
+  baseURL: Effect.succeed("https://example.test"),
+  apis: { language: ChatCompletions },
+})
+// @ts-expect-error Promise-visible `with({ baseURL })` rejects an Effect.
+void ChatCompletions.with({ baseURL: Effect.succeed("https://example.test") })
+export type UnusedMissingProvider = MissingProvider

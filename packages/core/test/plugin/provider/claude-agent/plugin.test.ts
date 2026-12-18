@@ -10,6 +10,8 @@ import { RequestKind } from "@opencode/core/plugin/provider/claude-agent/languag
 import { ClaudeSystemPrompt } from "@opencode/core/plugin/provider/claude-agent/language-model/system-prompt"
 import { ClaudeIntegration } from "@opencode/core/plugin/provider/claude-agent/integration"
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
+import { ClaudeContextCapsPlugin } from "@opencode/core/plugin/provider/claude-context-caps"
+import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
@@ -26,7 +28,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import os from "node:os"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
@@ -216,6 +218,72 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("names a model the way other providers do, and leaves raw IDs and custom names alone", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      const bedrock = "us.anthropic.claude-opus-4-6-v1"
+      yield* store.set("models", {
+        models: [
+          { id: "opus", name: "Opus 5.5", efforts: [] },
+          { id: "fable", name: "Fable", efforts: [] },
+          { id: "sonnet[1m]", name: "Sonnet 4.6 (1M context)", efforts: [] },
+          { id: bedrock, name: bedrock, efforts: [] },
+          { id: "work", name: "Work model", efforts: [] },
+        ],
+      })
+      yield* connect
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const models = yield* claudeModels
+      expect(find(models, "opus").name).toBe("Claude Opus 5.5")
+      expect(find(models, "fable").name).toBe("Claude Fable")
+      expect(find(models, "sonnet[1m]").name).toBe("Claude Sonnet 4.6 (1M context)")
+      expect(find(models, bedrock).family).toBe(Model.Family.make("claude-opus"))
+      expect(find(models, bedrock).name).toBe(bedrock)
+      expect(find(models, "work").name).toBe("Work model")
+    }),
+  )
+
+  it.live("applies Claude context caps to subscription aliases and resolved IDs without prices", () =>
+    Effect.gen(function* () {
+      const plugin = yield* Plugin.Service
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, ClaudeContextCapsPlugin.id))
+      const store = yield* storage
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) => {
+        editor.models.update(Provider.ID.anthropic, Model.ID.make("claude-next-1"), (model) => {
+          model.family = Model.Family.make("claude-next")
+          model.cost = price
+        })
+      })
+      const large = { efforts: [], contextWindow: 1_000_000 }
+      yield* store.set("models", {
+        models: [
+          { ...large, id: "opus", name: "Opus" },
+          { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
+          { ...large, id: "work", name: "Work", resolvedModel: "claude-fable-5-1" },
+          { id: "custom", name: "Opus", efforts: [] },
+          { ...large, id: "preview", name: "Preview", resolvedModel: "claude-next-1" },
+          { id: "haiku", name: "Custom", efforts: [], resolvedModel: "my-gateway-model" },
+          { id: "us.anthropic.claude-3-5-haiku-20241022", name: "Legacy", efforts: [] },
+        ],
+      })
+      yield* connect
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const models = yield* claudeModels
+      expect(find(models, "opus").family).toBe(Model.Family.make("claude-opus"))
+      expect(find(models, "sonnet[1m]").family).toBe(Model.Family.make("claude-sonnet"))
+      expect(find(models, "work").family).toBe(Model.Family.make("claude-fable"))
+      expect(find(models, "haiku").family).toBe(Model.Family.make("claude-haiku"))
+      expect(find(models, "us.anthropic.claude-3-5-haiku-20241022").family).toBe(Model.Family.make("claude-haiku"))
+      expect(find(models, "preview").family).toBe(Model.Family.make("claude-next"))
+      expect(find(models, "preview").cost).toEqual([])
+      expect(find(models, "preview").limit.context).toBe(432_000)
+      expect(find(models, "work").limit.context).toBe(432_000)
+      expect(find(models, "haiku").limit.context).toBe(432_000)
+      expect(find(models, "custom").limit.context).toBe(1_000_000)
+    }),
+  )
+
   it.live("shows no cost for a subscription", () =>
     Effect.gen(function* () {
       yield* listPrice(Provider.ID.anthropic, "claude-sonnet-5-5")
@@ -258,6 +326,73 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("refreshes stale context windows on chat start and model switch without another process", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      const fable = { name: "Fable", efforts: [], resolvedModel: "claude-fable-5-1", contextWindow: 200_000 }
+      const sonnet = { id: "sonnet", name: "Sonnet", efforts: [], contextWindow: 200_000 }
+      const models = [{ ...fable, id: fable.resolvedModel }, { ...fable, id: "fable", hidden: true }, sonnet]
+      yield* store.set("models", { models })
+      yield* connect
+      const startup = FakeClaude.expectStartup()
+      startup.reply.models = startup.reply.models.filter((model) => model.value === "fable" || model.value === "sonnet")
+      const change = FakeClaude.replay("controls").find(
+        (step) => step.type === "exchange" && step.input.request?.subtype === "set_model",
+      )
+      if (!change) throw new Error("Missing model switch")
+      const summary = FakeClaude.replay("startup").find(
+        (step) => step.type === "exchange" && step.replies[0]?.response?.response?.model === "claude-sonnet-5-5",
+      )
+      if (!summary) throw new Error("Missing context summary")
+      const followup = FakeClaude.expectTurn({ index: 1 })
+      const claude = FakeClaude.make([
+        startup,
+        FakeClaude.expectTurn(),
+        change,
+        // The prompt must reach Claude before we release the context summary.
+        { ...summary, hold: followup.started.promise },
+        followup,
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000" } }))
+      const aisdk = yield* AISDK.Service
+      const sdk = yield* aisdk.runSDK({
+        model: find(yield* claudeModels, "fable"),
+        package: ClaudeProvider.PACKAGE,
+        options: {},
+      })
+      const headers = { [RequestKind.SESSION_HEADER]: "session-a", [RequestKind.HEADER]: "primary" }
+      const send = Effect.fn(function* (id: string, prompt: LanguageModelV3Prompt) {
+        const model: LanguageModelV3 = sdk.sdk.languageModel(id)
+        const result = yield* Effect.promise(() => model.doStream({ prompt, headers }))
+        yield* Effect.promise(() => TestSessions.collect(result.stream))
+      })
+      yield* send("fable", TestSessions.prompt("Remember the marker COPPER-OTTER. Reply only with that marker."))
+      const started = yield* eventually(claudeModels, (all) => find(all, "fable").limit.context === 1_000_000)
+
+      // Another project refreshed the saved list while this process was running.
+      yield* store.set("models", {
+        models: models.map((model) =>
+          model.id === "sonnet" ? { ...model, name: "Sonnet updated" } : { ...model, contextWindow: 1_000_000 },
+        ),
+      })
+      yield* send("sonnet", TestSessions.followup())
+      yield* registry.close()
+      claude.check()
+      expect(find(started, fable.resolvedModel).limit.context).toBe(1_000_000)
+      yield* eventually(claudeModels, (all) => find(all, "sonnet").limit.context === 1_000_000)
+      expect(yield* store.get("models")).toMatchObject({
+        models: [
+          { contextWindow: 1_000_000 },
+          { contextWindow: 1_000_000 },
+          { name: "Sonnet updated", contextWindow: 1_000_000 },
+        ],
+      })
+      expect(claude.runs).toHaveLength(1)
+      expect(claude.runs[0]!.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
+    }),
+  )
+
   it.live("binds chats to plugin storage, and checks context sizes for models a chat reports without one", () =>
     Effect.gen(function* () {
       const store = yield* storage
@@ -290,7 +425,7 @@ describe("ClaudeAgentPlugin models", () => {
       expect(yield* store.get("sessions/session-a")).toMatchObject({ claudeSessionID: expect.any(String) })
 
       yield* eventually(claudeModels, (models) =>
-        models.some((model) => model.id === "sonnet" && model.limit.context === 1_000_000),
+        models.some((model) => model.id === "claude-sonnet-4-6" && model.limit.context === 200_000),
       )
       yield* registry.close()
       claude.check()
@@ -512,9 +647,26 @@ describe("ClaudeAgentPlugin session hooks", () => {
         undefined,
       ])
 
-      // Compaction keeps OpenCode's summary budget.
       const compaction = yield* hooks.trigger("session", "compaction", hookEvent(session.id))
-      expect(compaction.options.maxTokens).toBe(32_000)
+      expect(compaction.options.maxTokens).toBeUndefined()
+    }),
+  )
+
+  it.live("keeps the configured output budget for chat and compaction even when it matches the fallback", () =>
+    Effect.gen(function* () {
+      const config = yield* Config.Test
+      const document = Config.parseInline(
+        '{"providers":{"claude-agent":{"models":{"haiku":{"limit":{"output":32000}}}}}}',
+      )
+      yield* config.setEntries([Option.getOrThrow(document)])
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      const session = yield* newSession
+      for (const kind of ["context", "compaction"] as const) {
+        const event = yield* hooks.trigger("session", kind, hookEvent(session.id))
+        expect(event.options.maxTokens).toBe(32_000)
+      }
     }),
   )
 
@@ -549,6 +701,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
                 { key: "core/skill-guidance", text: "SKILLS" },
                 { key: "core/date", text: "DATE" },
                 { key: "core/environment", text: "ENVIRONMENT" },
+                { key: "core/temp-dir", text: "TEMPORARY" },
                 { key: "api/deploy-target", text: "ENTRY" },
               ],
             },
@@ -557,7 +710,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
         SystemPart.make("PLUGIN-PART"),
       ]
       const context = yield* hooks.trigger("session", "context", event)
-      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nENTRY\n\nPLUGIN-PART")
+      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
     }),
   )
 
@@ -638,6 +791,7 @@ describe("ClaudeAgentPlugin provider config", () => {
       expect(chat.ANTHROPIC_AUTH_TOKEN).toBe("config-token")
       expect(chat.ANTHROPIC_CUSTOM_HEADERS).toBe("X-Team: core\nX-Model: haiku")
       expect(chat.CLAUDE_CODE_EXTRA_BODY).toBe(JSON.stringify({ metadata: { user_id: "dan" } }))
+      expect(chat.CLAUDE_CODE_DISABLE_ARTIFACT).toBe("1")
       yield* registry.close()
       claude.check()
     }),

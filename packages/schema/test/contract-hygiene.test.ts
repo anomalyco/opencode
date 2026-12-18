@@ -14,6 +14,7 @@ import { SkillAttachment } from "../src/prompt.js"
 import { Provider } from "../src/provider.js"
 import { Pty } from "../src/pty.js"
 import { Session } from "../src/session.js"
+import { SessionAsset } from "../src/session-asset.js"
 import { SessionMessage } from "../src/session-message.js"
 import { SessionInbox } from "../src/session-inbox.js"
 import { FileDiff } from "../src/file-diff.js"
@@ -193,6 +194,8 @@ describe("contract hygiene", () => {
       Model.Ref,
       Model.Capabilities,
       Model.Cost,
+      Model.RealtimeAuth,
+      Model.Realtime,
       Model.Settings,
       Model.Variant,
       Project.Current,
@@ -207,6 +210,13 @@ describe("contract hygiene", () => {
       Session.ListCursor,
       Session.ListFilter,
       Session.Revert,
+      SessionAsset.Type,
+      SessionAsset.Source,
+      SessionAsset.Info.fields.time,
+      SessionAsset.Info,
+      SessionAsset.Order,
+      SessionAsset.Counts,
+      SessionAsset.ListCursor,
       SessionInbox.Delivery,
       SessionInbox.UserPayload,
       SessionInbox.SyntheticPayload,
@@ -220,7 +230,7 @@ describe("contract hygiene", () => {
       SessionInbox.Info,
       Vcs.Branch,
       Vcs.Info,
-    ].map((schema) => schema.ast.annotations?.identifier)
+    ].map((schema) => Schema.resolveAnnotations(schema)?.identifier)
 
     expect(identifiers.every((identifier) => typeof identifier === "string")).toBe(true)
     expect(new Set(identifiers).size).toBe(identifiers.length)
