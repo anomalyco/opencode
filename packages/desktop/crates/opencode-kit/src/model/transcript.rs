@@ -304,7 +304,7 @@ impl Transcript {
         }
         self.index.get_mut().ensure_synced(&self.messages, self.structural_rev);
         let mut changed = if unpacked { 0 } else { usize::MAX };
-        let (mut cursor, mut pos, mut batch) = (None, 0usize, DeferredMerge::default());
+        let (mut cursor, mut pos, mut batch) = (None::<usize>, 0usize, DeferredMerge::default());
         let mut iter = fresh.into_iter();
         while let Some(mut m) = iter.next() {
             let cached_hit = batch.take_anchor(pos);
