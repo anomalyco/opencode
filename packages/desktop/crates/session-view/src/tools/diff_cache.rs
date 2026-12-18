@@ -382,14 +382,9 @@ struct CachedPlan {
 
 impl CachedPlan {
     fn heap_bytes(&self) -> usize {
-        self.entries
-            .len()
-            .saturating_mul(std::mem::size_of::<DiffEntry>())
-            .saturating_add(
-                self.expanded
-                    .len()
-                    .saturating_mul(std::mem::size_of::<usize>()),
-            )
+        let (ent, exp) = (self.entries.len(), self.expanded.len());
+        ent.saturating_mul(std::mem::size_of::<DiffEntry>())
+            .saturating_add(exp.saturating_mul(std::mem::size_of::<usize>()))
             .saturating_add(self.weights.heap_bytes())
     }
 }
@@ -525,20 +520,27 @@ fn promote_hit(cache: &mut VecDeque<CacheEntry>, pos: usize) -> Arc<PreparedDiff
 }
 
 fn trim_to_budget(cache: &mut VecDeque<CacheEntry>, cap: usize, max_bytes: usize) {
-    // Drop derived band plans first when an entry exceeds `max_bytes` so a large plan never
-    // evicts the underlying [`PreparedDiff`] and its cached highlight chunks.
+    // Drop derived band plans first (per oversized entry, then oldest-first when the cache total
+    // exceeds `max_bytes`) so a plan never evicts a [`PreparedDiff`] and its cached chunks.
     for entry in cache.iter_mut() {
         if entry.retained_bytes() > max_bytes {
             entry.plans = None;
         }
         entry.prune_dead_owners();
     }
-    // Unlink any entry that exceeds `max_bytes` on its own first so an oversized entry never
-    // evicts smaller healthy entries before being evicted itself.
+    // Unlink any entry that exceeds `max_bytes` on its own before evicting smaller ones.
     cache.retain(|entry| entry.retained_bytes() <= max_bytes);
     let mut total = cache.iter().fold(0usize, |acc, entry| {
         acc.saturating_add(entry.retained_bytes())
     });
+    for entry in cache.iter_mut() {
+        if total <= max_bytes {
+            break;
+        }
+        if let Some(plans) = entry.plans.take() {
+            total = total.saturating_sub(plans.retained_bytes());
+        }
+    }
     while cache.len() > cap || total > max_bytes {
         let Some(evicted) = cache.pop_front() else {
             break;
