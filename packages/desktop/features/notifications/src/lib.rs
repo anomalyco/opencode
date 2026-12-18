@@ -780,7 +780,7 @@ pub fn settle_identity(product: &win_install::Product, headless: bool) {
 /// activation (a few ms after the class is up) and starts as the app does, its first window
 /// answering the click. The app's own server ended with it, so its requests did too; a request
 /// the window no longer finds opens its session instead.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "windows")]
 pub fn take_activation(args: &[String], product: &win_install::Product) {
     if !args.iter().any(|a| a == "--toast-activated" || a.eq_ignore_ascii_case("-Embedding")) {
         return;
@@ -788,4 +788,9 @@ pub fn take_activation(args: &[String], product: &win_install::Product) {
     if let Some(click) = rune_notify::wait_activation(&product.toast_activator(), std::time::Duration::from_secs(5)) {
         Notifier::click(click);
     }
+}
+
+#[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
+pub fn take_activation(args: &[String], product: &win_install::Product) {
+    let _ = (args, product);
 }
