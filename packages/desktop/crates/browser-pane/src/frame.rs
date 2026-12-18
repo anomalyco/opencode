@@ -285,6 +285,19 @@ impl fmt::Debug for TabSurface {
 /// (Rune `Pixels::set`) in place in one pass.
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
 pub(crate) fn bgra_premul_to_straight_rgba_in_place(buf: &mut [u8]) {
+    // Q16 reciprocal table: `((c * RECIP[a] + (1 << 15)) >> 16).min(255)` is bit-exact with
+    // `((c * 255 + (a >> 1)) / a).min(255)` for all `c` in `0..=255`, `a` in `1..=255`.
+    // Peak intermediate is `255 * (255 << 16) + (1 << 15) = 4_261_511_168 <= u32::MAX`.
+    const RECIP: [u32; 256] = {
+        let mut table = [0u32; 256];
+        let mut a = 1u32;
+        while a < 256 {
+            table[a as usize] = (255u32 << 16).div_ceil(a);
+            a += 1;
+        }
+        table
+    };
+
     for px in buf.chunks_exact_mut(4) {
         let a = px[3];
         if a == 255 {
@@ -297,11 +310,10 @@ pub(crate) fn bgra_premul_to_straight_rgba_in_place(buf: &mut [u8]) {
             let b = px[0];
             let g = px[1];
             let r = px[2];
-            let alpha = u32::from(a);
-            let half = alpha >> 1;
-            px[0] = ((u32::from(r) * 255 + half) / alpha).min(255) as u8;
-            px[1] = ((u32::from(g) * 255 + half) / alpha).min(255) as u8;
-            px[2] = ((u32::from(b) * 255 + half) / alpha).min(255) as u8;
+            let recip = RECIP[usize::from(a)];
+            px[0] = ((u32::from(r) * recip + (1 << 15)) >> 16).min(255) as u8;
+            px[1] = ((u32::from(g) * recip + (1 << 15)) >> 16).min(255) as u8;
+            px[2] = ((u32::from(b) * recip + (1 << 15)) >> 16).min(255) as u8;
         }
     }
 }
