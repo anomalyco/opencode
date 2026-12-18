@@ -140,9 +140,14 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .ml(margin.0)
         .mr(margin.1);
     if !search::active(s) {
-        page = page
-            .role("tabpanel")
-            .labelled_by(format!("settings-nav-{}", s.settings_pages().page.id()));
+        let resolved = pages::resolved_page(s);
+        let has_tab = matches!(resolved, Page::Project(..))
+            || groups(s).iter().any(|group| group.contains(&resolved));
+        if has_tab {
+            page = page
+                .role("tabpanel")
+                .labelled_by(format!("settings-nav-{}", resolved.id()));
+        }
     }
     let page = page.child(content);
     col()
@@ -361,7 +366,7 @@ fn drag_nav_item(host: &mut dyn SettingsHost, to: &Page, d: &Drag, tx: &mut Tx) 
 }
 
 fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
-    let on = &s.settings_pages().page == page;
+    let on = &pages::resolved_page(s) == page;
     let ink = if on { p.text } else { p.muted };
     let label = label(s, page);
     let to = page.clone();

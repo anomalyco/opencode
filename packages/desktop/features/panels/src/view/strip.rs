@@ -495,8 +495,10 @@ fn compact_grip_face(
     let mut grip = el()
         .key(format!("side-compact-tab-{}", safe_id(&entry.key)))
         .role("tab")
+        .focusable(true)
         .focus_selected(active)
-        .a11y_selected(active);
+        .a11y_selected(active)
+        .focus_inset(p);
     if active {
         grip = grip.controls(format!("pane-panel-{slug}")).landmark_entry();
     }
