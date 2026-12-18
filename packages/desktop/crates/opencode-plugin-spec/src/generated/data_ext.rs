@@ -11,6 +11,21 @@ use serde_json::Value;
 use super::*;
 use crate::{ColorSpec, impl_record};
 
+/// Where an image stands, from `Images.State`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageState {
+    /// Loading, loaded or failed.
+    pub status: ImageStatus,
+    /// Its width in pixels, once loaded.
+    pub width: Option<f64>,
+    /// Its height in pixels, once loaded.
+    pub height: Option<f64>,
+    /// Why it failed.
+    pub error: Option<String>,
+}
+impl_record!(ImageState, ["status", "width", "height", "error"], [], []);
+
 /// Initial playback options for `Video.Open`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -334,8 +349,10 @@ impl_record!(ServerResourceOptions, ["server"], [], []);
 pub struct ServerEventOptions {
     /// Filter events to this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). When omitted, only events from the window's active server fire.
     pub server: Option<String>,
+    /// When true (and `server` is omitted), deliver events from all connected servers (`server: "*"`).
+    pub all_servers: Option<bool>,
 }
-impl_record!(ServerEventOptions, ["server"], [], []);
+impl_record!(ServerEventOptions, ["server", "allServers"], [], []);
 
 /// Options for `Sessions.List`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

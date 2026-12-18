@@ -106,6 +106,7 @@ pub enum Request {
     CopyText(String),
     /// Reads an image from the OS/browser clipboard into the plugin's `Images` store (`Audio:ClipboardImageAsync`).
     ReadClipboardImage { done: rune_psychoscript::Completer },
+    ReadClipboardText { done: rune_psychoscript::Completer },
     /// Actionable deduplicated OS notification (`Notifications:Notify`).
     Notify(crate::plugin_host::services::notifications::NotifyRequest),
     Menu { anchor: crate::popup::PopupAnchor, menu: crate::popup::Menu, done: rune_psychoscript::Completer },
@@ -206,7 +207,7 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
                 match req {
                     Request::PromptDialog(dialog_req) => dialog_req.cancel(),
                     Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
-                    Request::ReadClipboardImage { done }
+                    Request::ReadClipboardImage { done } | Request::ReadClipboardText { done }
                     | Request::Menu { done, .. }
                     | Request::PickFile { done, .. }
                     | Request::PickDirectory { done, .. } => done.complete(rune_psychoscript::Data::Nil),

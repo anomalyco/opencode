@@ -13,6 +13,39 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `TurnSummary` (zero dynamic key interning).
+pub mod turn_summary {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_ID: Key = Key::new("id");
+    pub const KEY_MESSAGE_ID: Key = Key::new("messageId");
+    pub const KEY_ROLE: Key = Key::new("role");
+    pub const KEY_TEXT: Key = Key::new("text");
+    pub const KEY_TIMESTAMP: Key = Key::new("timestamp");
+    pub const KEY_STEPS: Key = Key::new("steps");
+    pub const KEY_COMPLETED: Key = Key::new("completed");
+}
+
+impl EncodeVal for spec::TurnSummary {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_id = self.id.encode_val(ctx);
+        let v_message_id = self.message_id.encode_val(ctx);
+        let v_role = self.role.encode_val(ctx);
+        let v_text = self.text.encode_val(ctx);
+        let v_timestamp = self.timestamp.encode_val(ctx);
+        let v_steps = self.steps.encode_val(ctx);
+        let v_completed = self.completed.encode_val(ctx);
+        record(ctx, 7, |out| {
+            out.key_val(turn_summary::KEY_ID, v_id);
+            out.key_val(turn_summary::KEY_MESSAGE_ID, v_message_id);
+            out.key_val(turn_summary::KEY_ROLE, v_role);
+            out.key_val(turn_summary::KEY_TEXT, v_text);
+            out.key_val(turn_summary::KEY_TIMESTAMP, v_timestamp);
+            out.key_val(turn_summary::KEY_STEPS, v_steps);
+            out.key_val(turn_summary::KEY_COMPLETED, v_completed);
+        })
+    }
+}
+
 /// Static property keys for `UpdaterState` (zero dynamic key interning).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updater_state {
@@ -138,6 +171,35 @@ impl EncodeVal for spec::VideoState {
             out.key_val(video_state::KEY_WIDTH, v_width);
             out.key_val(video_state::KEY_HEIGHT, v_height);
             if let Some(v) = v_error { out.key_val(video_state::KEY_ERROR, v); }
+        })
+    }
+}
+
+/// Static property keys for `WindowBounds` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod window_bounds {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_X: Key = Key::new("x");
+    pub const KEY_Y: Key = Key::new("y");
+    pub const KEY_WIDTH: Key = Key::new("width");
+    pub const KEY_HEIGHT: Key = Key::new("height");
+    pub const KEY_SCALE: Key = Key::new("scale");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EncodeVal for spec::WindowBounds {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_x = self.x.encode_val(ctx);
+        let v_y = self.y.encode_val(ctx);
+        let v_width = self.width.encode_val(ctx);
+        let v_height = self.height.encode_val(ctx);
+        let v_scale = self.scale.encode_val(ctx);
+        record(ctx, 5, |out| {
+            out.key_val(window_bounds::KEY_X, v_x);
+            out.key_val(window_bounds::KEY_Y, v_y);
+            out.key_val(window_bounds::KEY_WIDTH, v_width);
+            out.key_val(window_bounds::KEY_HEIGHT, v_height);
+            out.key_val(window_bounds::KEY_SCALE, v_scale);
         })
     }
 }

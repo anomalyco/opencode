@@ -425,7 +425,15 @@ pub(crate) fn session_text(plugin: &str, ns: &str, name: &str, session: &str, ke
 
 /// The generation of contract `id` (0 when nothing provides it).
 pub fn contract_generation(id: &str) -> u64 {
-    opencode_plugin_runtime::contracts::generation(id)
+    if let Some(reg) = id.strip_prefix("registry:") {
+        opencode_plugin_runtime::contracts::registry_generation(reg)
+    } else {
+        opencode_plugin_runtime::contracts::generation(id)
+    }
+}
+
+pub fn registry_generation(id: &str) -> u64 {
+    opencode_plugin_runtime::contracts::registry_generation(id)
 }
 
 /// Forgets what plugin `owner`'s `kind` half provided from any VM but `keep`.

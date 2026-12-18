@@ -502,6 +502,8 @@ string_enum! {
         Utf8 = "utf8",
         /// UTF-16 little-endian, such as `wsl.exe` on Windows.
         Utf16le = "utf16le",
+        /// Raw binary stream without UTF-8 decoding (`OutputBytes` / `stdoutBytes` / `stderrBytes`).
+        Bytes = "bytes",
     }
 }
 

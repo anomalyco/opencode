@@ -634,7 +634,10 @@ impl server_binding::Service for ServerHost {
         prefix: String,
         options: Option<spec::ServerEventOptions>,
     ) -> JsResult<HostHandle<spec::Signal>> {
-        let server_filter = options.and_then(|o| o.server).filter(|s| !s.is_empty());
+        let server_filter = match options {
+            Some(o) => o.server.filter(|s| !s.is_empty()).or_else(|| (o.all_servers == Some(true)).then(|| "*".to_owned())),
+            None => None,
+        };
         let sig_fn = self.vmx.script_signal.val(ctx);
         let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
         let pin = JsVal::pin(ctx, s).ok_or_else(|| JsError::runtime("Server.OnEvent: failed to pin signal"))?;

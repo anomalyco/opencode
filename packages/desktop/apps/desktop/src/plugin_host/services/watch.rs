@@ -350,6 +350,8 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
                 Some(super::super::native::custom_diff::version(app, id))
             } else if let Some(session) = n.strip_prefix("Diff.").and_then(|s| s.strip_suffix(".Changed")) {
                 Some(hash(super::super::native::diff::version(app, session)))
+            } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
+                Some(super::store::registry_generation(reg))
             } else {
                 n.strip_prefix("Contracts.").and_then(|s| s.strip_suffix(".Changed")).map(contract_generation)
             }
@@ -402,6 +404,8 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
                 let payload = super::store::memory_value(plugin, store).unwrap_or(Data::Nil);
                 Data::List(vec![payload])
+            } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
+                Data::String(reg.to_owned())
             } else {
                 Data::Nil
             }

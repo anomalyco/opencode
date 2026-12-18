@@ -398,6 +398,22 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                 done.complete(result);
             });
         }
+        Request::ReadClipboardText { done } => {
+            let done = RefCell::new(Some(done));
+            let plugin = plugin.clone();
+            tx.read_clipboard(move |app: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx| {
+                let Some(done) = done.borrow_mut().take() else { return };
+                const MAX_CLIPBOARD_TEXT_BYTES: usize = 4 << 20;
+                let still_running = app.plugins.find(&plugin).is_some_and(|i| app.plugins.list[i].running());
+                let text = still_running.then(|| content.text()).filter(|s| !s.is_empty());
+                let result = match text {
+                    Some(s) if s.len() <= MAX_CLIPBOARD_TEXT_BYTES => Data::String(s.to_owned()),
+                    Some(s) => Data::String(s[..s.floor_char_boundary(MAX_CLIPBOARD_TEXT_BYTES)].to_owned()),
+                    None => Data::Nil,
+                };
+                done.complete(result);
+            });
+        }
         Request::Notify(req) => crate::plugin_host::services::notifications::deliver(app, plugin, req),
         Request::Menu { anchor, mut menu, done } => {
             // `ServerRowItems` (`packages/app/src/servers/registry/row-items.tsx:24-33`, `opencode#67520`):

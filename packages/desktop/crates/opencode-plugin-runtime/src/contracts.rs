@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+mod registries;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -18,7 +20,7 @@ use crate::bindings::{
     records::{contribution as contrib_keys, live as live_keys},
     services::contracts as binding,
 };
-use crate::js::{call_fn_val, method};
+use crate::js::{call_fn_val, data_to_val, method};
 
 /// Host callbacks used by [`build`] to record contract reads, bump surface epochs, trace calls,
 /// and invoke a pinned [`JsFn`] inside another plugin VM.
@@ -54,29 +56,37 @@ pub fn generation(id: &str) -> u64 {
     CONTRACTS.with_borrow(|c| c.get(id).map_or(0, |p| p.generation))
 }
 
+/// The generation of open registry `registry_id` (0 when untouched).
+pub fn registry_generation(registry_id: &str) -> u64 {
+    registries::generation(registry_id)
+}
+
 /// Forgets what plugin `owner`'s `kind` half provided from any VM but `keep`. Returns `true`
 /// when at least one contract was removed.
 pub fn withdraw_owner(owner: &str, kind: Kind, keep: Option<u64>) -> bool {
-    CONTRACTS.with_borrow_mut(|c| {
+    let c_changed = CONTRACTS.with_borrow_mut(|c| {
         let before = c.len();
         c.retain(|_, p| &*p.owner != owner || p.kind != kind || Some(p.vm) == keep);
         before != c.len()
-    })
+    });
+    c_changed | registries::withdraw_owner(owner, kind, keep)
 }
 
 /// Forgets what plugin `owner`'s `kind` half provided specifically from `vm`, leaving sibling
 /// windows' contracts untouched. Returns `true` when at least one contract was removed.
 pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) -> bool {
-    CONTRACTS.with_borrow_mut(|c| {
+    let c_changed = CONTRACTS.with_borrow_mut(|c| {
         let before = c.len();
         c.retain(|_, p| !(&*p.owner == owner && p.kind == kind && p.vm == vm));
         before != c.len()
-    })
+    });
+    c_changed | registries::withdraw_vm(owner, kind, vm)
 }
 
 /// Whether plugin `owner`'s `kind` half currently provides any contract from `vm`.
 pub fn owns_any_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
     CONTRACTS.with_borrow(|c| c.values().any(|p| &*p.owner == owner && p.kind == kind && p.vm == vm))
+        || registries::owns_any_from_vm(owner, kind, vm)
 }
 
 struct ContractsHost<M> {
@@ -144,6 +154,40 @@ impl<M: Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static> binding::Service
         });
         Ok(Encoded::Value(out))
     }
+
+    fn register(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        registry_id: String,
+        item: Val,
+    ) -> JsResult<HostHandle<spec::Contribution>> {
+        let snapshot = Data::from_val(ctx, item);
+        let vm = (self.get_vm)();
+        let entry_id = registries::register(&registry_id, self.owner.clone(), self.kind, vm, snapshot)
+            .map_err(JsError::runtime)?;
+        (self.hooks.on_change)();
+        let handle = ctx.new_object(2);
+        let gone = registry_id;
+        let owner = self.owner.clone();
+        let kind = self.kind;
+        let on_change = self.hooks.on_change;
+        method(ctx, handle, contrib_keys::KEY_WITHDRAW.as_str(), move |_, _| {
+            if registries::unregister(&gone, &owner, kind, entry_id) {
+                on_change();
+            }
+            Ok(Val::UNDEFINED)
+        });
+        method(ctx, handle, contrib_keys::KEY_REFRESH.as_str(), |_, _| Ok(Val::UNDEFINED));
+        Ok(HostHandle::new(handle))
+    }
+
+    fn registry_changed(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        registry_id: String,
+    ) -> JsResult<HostHandle<spec::Signal>> {
+        (self.make_signal)(ctx, &format!("Contracts.Registry.{registry_id}.Changed")).map(HostHandle::new)
+    }
 }
 
 /// Populates the `Contracts` service object (`Provide`, `Use`, `Summary`).
@@ -166,7 +210,14 @@ pub fn build(
         obj,
         half,
         Rc::new(ContractsHost { owner, kind, get_vm, make_signal, hooks }),
-    )
+    )?;
+    method(ctx, obj, binding::KEY_LIST.as_str(), move |ctx, args| {
+        let id = crate::js::arg_str(ctx, args, 0)?;
+        (hooks.on_read)(&format!("registry:{id}"));
+        let vals: Vec<Val> = registries::list(&id).iter().map(|d| data_to_val(ctx, d)).collect();
+        Ok(ctx.new_array_from(&vals))
+    });
+    Ok(())
 }
 
 /// Splits a provided value into plain data and its functions by path.

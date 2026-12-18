@@ -13,6 +13,27 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `ServerEndpointInfo` (zero dynamic key interning).
+pub mod server_endpoint_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_KEY: Key = Key::new("key");
+    pub const KEY_URL: Key = Key::new("url");
+    pub const KEY_SAME_MACHINE: Key = Key::new("sameMachine");
+}
+
+impl EncodeVal for spec::ServerEndpointInfo {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_key = self.key.encode_val(ctx);
+        let v_url = self.url.encode_val(ctx);
+        let v_same_machine = self.same_machine.encode_val(ctx);
+        record(ctx, 3, |out| {
+            out.key_val(server_endpoint_info::KEY_KEY, v_key);
+            out.key_val(server_endpoint_info::KEY_URL, v_url);
+            out.key_val(server_endpoint_info::KEY_SAME_MACHINE, v_same_machine);
+        })
+    }
+}
+
 /// Static property keys for `ServerHealth` (zero dynamic key interning).
 pub mod server_health {
     use rune_psychoscript::bridge::Key;
@@ -392,37 +413,4 @@ pub mod toast_spec {
     pub const KEY_DURATION: Key = Key::new("duration");
     pub const KEY_PERSISTENT: Key = Key::new("persistent");
     pub const KEY_ACTIONS: Key = Key::new("actions");
-}
-
-/// Static property keys for `TurnSummary` (zero dynamic key interning).
-pub mod turn_summary {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_ID: Key = Key::new("id");
-    pub const KEY_MESSAGE_ID: Key = Key::new("messageId");
-    pub const KEY_ROLE: Key = Key::new("role");
-    pub const KEY_TEXT: Key = Key::new("text");
-    pub const KEY_TIMESTAMP: Key = Key::new("timestamp");
-    pub const KEY_STEPS: Key = Key::new("steps");
-    pub const KEY_COMPLETED: Key = Key::new("completed");
-}
-
-impl EncodeVal for spec::TurnSummary {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_message_id = self.message_id.encode_val(ctx);
-        let v_role = self.role.encode_val(ctx);
-        let v_text = self.text.encode_val(ctx);
-        let v_timestamp = self.timestamp.encode_val(ctx);
-        let v_steps = self.steps.encode_val(ctx);
-        let v_completed = self.completed.encode_val(ctx);
-        record(ctx, 7, |out| {
-            out.key_val(turn_summary::KEY_ID, v_id);
-            out.key_val(turn_summary::KEY_MESSAGE_ID, v_message_id);
-            out.key_val(turn_summary::KEY_ROLE, v_role);
-            out.key_val(turn_summary::KEY_TEXT, v_text);
-            out.key_val(turn_summary::KEY_TIMESTAMP, v_timestamp);
-            out.key_val(turn_summary::KEY_STEPS, v_steps);
-            out.key_val(turn_summary::KEY_COMPLETED, v_completed);
-        })
-    }
 }

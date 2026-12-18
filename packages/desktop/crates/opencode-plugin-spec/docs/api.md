@@ -232,6 +232,9 @@ Typed values plugins share. A plugin may provide only ids under its own id. Halv
 | `.Provide` | `(id: string, value: any) => Contribution` | Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. |
 | `.Use` | `(id: string) => Live<any>` | Follows a contract another plugin provides. Keep working while it is not active. |
 | `.Summary` | `() => Record<string, LiveState>` | Every contract id this half sees, with its state. |
+| `.Register` | `(registryId: string, item: any) => Contribution` | Appends a deep-frozen data snapshot into open N-to-1 registry `registryId`, automatically withdrawn on `Withdraw()`, hot-reload, or VM reap. Since 1.22. |
+| `.List` | `(registryId: string) => any[]` | Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders. Since 1.22. |
+| `.RegistryChanged` | `(registryId: string) => Signal<[string]>` | Signal fired with `registryId` whenever an entry is added to or withdrawn from that registry. Since 1.22. |
 
 ### Console
 
@@ -388,6 +391,11 @@ The running app. Halves: window, app.
 | `.PluginOptions` | `() => Record<string, any>` | This plugin's user-configured options object from `opencode.json`, or an empty object when unset. Since 1.15. |
 | `.PluginDataDir` | `() => string` | Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin. Since 1.15. |
 | `.TempDir` | `() => string` | Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit. Since 1.15. |
+| `.ReadDataFileAsync` | `(relPath: string, options?: DataFileOptions) => Promise<string \| null>` | Reads a UTF-8 file confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async (`Promise`). Since 1.22. Desktop only. |
+| `.ReadDataBytesAsync` | `(relPath: string, options?: DataFileOptions) => Promise<Uint8Array \| null>` | Reads raw bytes confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async (`Promise`). Since 1.22. Desktop only. |
+| `.WriteDataFileAsync` | `(relPath: string, content: string \| Uint8Array, options?: DataFileOptions) => Promise<WriteFileResult>` | Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), subject to a 64 MiB per-plugin quota. Async (`Promise`). Since 1.22. Desktop only. |
+| `.ListDataDirAsync` | `(relPath?: string, options?: DataFileOptions) => Promise<DirEntry[] \| null>` | Lists entries confined inside this plugin's `PluginDataDir` (or `TempDir`). Async (`Promise`). Since 1.22. Desktop only. |
+| `.DeleteDataFileAsync` | `(relPath: string, options?: DataFileOptions) => Promise<boolean>` | Deletes a file or empty directory confined inside this plugin's `PluginDataDir` (or `TempDir`). Async (`Promise`). Since 1.22. Desktop only. |
 | `.SetBadge` | `(count?: number) => void` | Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null \| undefined` or <= 0. Safe no-op on unsupported platforms. Since 1.15. |
 | `.BeforeQuit` | `Signal<[]>` | Fires in the app half during application shutdown before exit for synchronous cleanup and detached `Process.Spawn({ detached: true })` launches (long async work may not complete before exit). Since 1.15. |
 | `.HostWindowClosed` | `Signal<[number]>` | Fires with the remaining open host window count when a main host window closes. Since 1.15. |
@@ -401,6 +409,7 @@ The clipboard, the system browser and file manager, and the clock. Halves: windo
 |---|---|---|
 | `.CopyText` | `(text: string) => void` | Puts text on the clipboard. |
 | `.ClipboardImageAsync` | `() => Promise<ClipboardImageResult \| null>` | Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null \| undefined` when the clipboard has no image. Window half only. Async (`Promise`). Since 1.14. Requires capability: `"clipboard-read"`. |
+| `.ClipboardTextAsync` | `() => Promise<string \| null>` | Reads plain text from the system clipboard (capped at 4 MiB), or `null \| undefined` when empty. Window half only. Async (`Promise`). Since 1.22. Requires capability: `"clipboard-read"`. |
 | `.OpenExternal` | `(url: string) => void` | Opens a URL in the system's browser. |
 | `.Reveal` | `(path: string) => void` | Shows a path in the system's file manager. |
 | `.Now` | `() => number` | The wall clock in milliseconds since the Unix epoch. |
@@ -608,6 +617,8 @@ Images for `ui.image`: loaded from a source or handed over, decoded off the UI t
 | `.FromRgba` | `(pixels: Uint8Array \| string, width: number, height: number) => ImageId \| null` | Straight-alpha RGBA8 pixels. |
 | `.CreateSurface` | `(width: number, height: number) => ImageId \| null` | Allocates an updatable RGBA8 GPU frame surface for live streaming (`Images.UpdateRgba`). `null \| undefined` when refused. Since 1.14. |
 | `.UpdateRgba` | `(image: ImageId, pixels: Uint8Array \| string, width: number, height: number) => boolean` | Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success. Since 1.14. |
+| `.UpdateRgbaRect` | `(image: ImageId, x: number, y: number, width: number, height: number, bytes: Uint8Array \| string) => boolean` | Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface without allocating a new ID. Since 1.22. |
+| `.UpdateEncodedAsync` | `(image: ImageId, bytes: Uint8Array \| string) => Promise<boolean>` | Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`. Async (`Promise`). Since 1.22. |
 | `.Release` | `(image: ImageId) => void` | Frees an image once nothing draws it. |
 
 ### Video
@@ -641,6 +652,7 @@ Bidirectional audio: clip and in-memory buffer playback, cross-platform system T
 | `.Pause` | `() => void` | Pauses active audio clip playback started by this plugin. Since 1.15. |
 | `.Resume` | `() => void` | Resumes paused audio clip playback started by this plugin. Since 1.15. |
 | `.Stop` | `() => void` | Immediately stops any active audio clip playback started by this plugin. Since 1.14. |
+| `.SetVolume` | `(volume: number) => void` | Sets playback gain (`0.0`..`1.0`, clamped) on the active audio clip owned by this plugin (no-op on platforms whose clip backend lacks live gain control). Since 1.22. |
 | `.ListInputDevicesAsync` | `() => Promise<AudioInputDevice[]>` | Lists available microphone input devices (empty on web builds). Async (`Promise`). Since 1.15. |
 | `.StartCaptureAsync` | `(opts?: AudioCaptureOptions) => Promise<AudioCaptureHandle \| null>` | Starts supervised microphone capture and returns a capture handle, or `null \| undefined` when unavailable. Async (`Promise`). Since 1.15. Requires capability: `"microphone"`. |
 
@@ -715,6 +727,8 @@ Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddW
 | `.SetAlwaysOnTop` | `(id: string, alwaysOnTop: boolean) => void` | Updates whether this plugin's auxiliary window `id` stays above normal windows. |
 | `.Focus` | `(id: string) => void` | Brings this plugin's open auxiliary window `id` to the front. |
 | `.List` | `() => WindowInfo[]` | Every window contributed by this plugin, with its current title, open state and focus state. |
+| `.Displays` | `() => DisplayInfo[]` | Returns geometry, work area, and scale factor for every connected OS display. Since 1.22. |
+| `.ParentBounds` | `() => WindowBounds \| null` | Returns the owning parent window's current outer position and content size, or `null \| undefined` when unavailable. Since 1.22. |
 | `.Changed` | `Signal<[string]>` | Fires with a window's id when its open, title, always-on-top or focus state changes. |
 
 ### Timeline
@@ -1289,6 +1303,7 @@ How a process encodes its output.
 |---|---|
 | `"utf8"` | UTF-8. The default. |
 | `"utf16le"` | UTF-16 little-endian, such as `wsl.exe` on Windows. |
+| `"bytes"` | Raw binary stream without UTF-8 decoding (`OutputBytes` / `stdoutBytes` / `stderrBytes`). Since 1.22. |
 
 ### DiffMode
 
@@ -3153,7 +3168,74 @@ One event from the server's event stream.
 | `type` | `string` | The event type, such as `"session.updated"`. |
 | `data` | `any` | The event's payload. |
 | `serverId` | `string` | The key of the server that sent it: a `ServerInfo.key`, `local` for the app's own server. |
+| `server` | `string \| undefined` | Alias for `serverId`, populated on multi-server `Server.OnEvent` subscriptions. Since 1.22. |
 | `directory` | `string \| undefined` | The workspace folder it concerns. |
+
+### ExperimentalBrowserTab
+
+Opaque, revocable per-consumer handle (`btab_<uuid>`) returned by `BrowserContract.experimental.open`.
+
+`type ExperimentalBrowserTab = string`
+
+### BrowserContractExperimental
+
+Per-consumer experimental browser tab lifecycle on `BrowserContract`.
+
+| Member | Type | Description |
+|---|---|---|
+| `.open` | `(session: string, url: string) => Promise<ExperimentalBrowserTab>` | Opens a URL in a new consumer-owned browser tab. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.close` | `(tab: ExperimentalBrowserTab) => Promise<boolean>` | Closes a previously opened consumer-owned browser tab. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+
+### BrowserContract
+
+Host-provided narrow contract returned by `Contracts.Use("browser")`. Requires capability `"embeds"` on desktop.
+
+| Member | Type | Description |
+|---|---|---|
+| `.attached` | `(session: string) => boolean` | Whether the session currently has an attached browser tab. Since 1.22. Desktop only. |
+| `.canOpen` | `(session: string, path?: string) => boolean` | Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing). Since 1.22. Desktop only. |
+| `.open` | `(session: string, url: string) => void` | Opens `url` in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.openFile` | `(session: string, path: string) => void` | Opens a workspace file in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.experimental` | `BrowserContractExperimental` | Experimental consumer-owned browser tab controls. Since 1.22. |
+
+### DataFileOptions
+
+Options for `App.*Data*Async` confined plugin storage calls.
+
+| Field | Type | Description |
+|---|---|---|
+| `temp` | `boolean \| undefined` | When true, scope to `App.TempDir()` instead of `App.PluginDataDir()`. Since 1.22. |
+| `createDirs` | `boolean \| undefined` | When true (default for writes), create missing parent folders inside the plugin's directory. Since 1.22. |
+
+### DisplayInfo
+
+Geometry and scale of one connected OS display.
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string \| undefined` | Human-readable monitor name, when reported by the OS. Since 1.22. |
+| `x` | `number` | Display origin X coordinate. Since 1.22. |
+| `y` | `number` | Display origin Y coordinate. Since 1.22. |
+| `width` | `number` | Display width. Since 1.22. |
+| `height` | `number` | Display height. Since 1.22. |
+| `workX` | `number` | Usable work-area origin X (excluding taskbar/dock/menu bar). Since 1.22. |
+| `workY` | `number` | Usable work-area origin Y. Since 1.22. |
+| `workWidth` | `number` | Usable work-area width. Since 1.22. |
+| `workHeight` | `number` | Usable work-area height. Since 1.22. |
+| `scale` | `number` | DPI scale factor (physical pixels per logical point). Since 1.22. |
+| `primary` | `boolean` | True for the primary OS display. Since 1.22. |
+
+### WindowBounds
+
+Position and content size of the owning parent window.
+
+| Field | Type | Description |
+|---|---|---|
+| `x` | `number` | Outer frame X coordinate. Since 1.22. |
+| `y` | `number` | Outer frame Y coordinate. Since 1.22. |
+| `width` | `number` | Content width. Since 1.22. |
+| `height` | `number` | Content height. Since 1.22. |
+| `scale` | `number` | DPI scale factor. Since 1.22. |
 
 ### ServerInfo
 
@@ -3282,6 +3364,8 @@ A finished process and all its output.
 | `stderr` | `string` | Everything it wrote to stderr. |
 | `error` | `string \| undefined` | Why it could not start. |
 | `timedOut` | `boolean` | Its timeout killed it. |
+| `stdoutBytes` | `Uint8Array \| undefined` | Raw stdout bytes when `encoding` is `"bytes"`. Since 1.22. |
+| `stderrBytes` | `Uint8Array \| undefined` | Raw stderr bytes when `encoding` is `"bytes"`. Since 1.22. |
 
 ### ProcessHandle
 
@@ -3292,9 +3376,11 @@ A process the host supervises. The host kills it when the plugin half that start
 | `.Id` | `number` | The host's id for it. |
 | `.Running` | `() => boolean` | It has not exited. |
 | `.Write` | `(text: string, close?: boolean) => boolean` | Writes to its stdin, then closes stdin when `close` is true. False when stdin is closed. |
+| `.WriteBytes` | `(bytes: Uint8Array, close?: boolean) => boolean` | Writes raw bytes to its stdin, then closes stdin when `close` is true. False when stdin is closed. Since 1.22. |
 | `.Kill` | `() => void` | Kills it. `Exited` follows. |
 | `.WaitAsync` | `() => Promise<ProcessExit>` | Resolves when the process exits. Async (`Promise`). |
 | `.Output` | `Signal<[ProcessStream, string]>` | Fires with each chunk of output, line-buffered. |
+| `.OutputBytes` | `Signal<[ProcessStream, Uint8Array]>` | Fires with each raw output chunk when `encoding` is `"bytes"`. Since 1.22. |
 | `.Exited` | `Signal<[ProcessExit]>` | Fires once as it exits. |
 
 ### StoreValue
@@ -4619,6 +4705,7 @@ Options for `Server.OnEvent`.
 | Field | Type | Description |
 |---|---|---|
 | `server` | `string \| undefined` | Filter events to this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). When omitted, only events from the window's active server fire. Since 1.14. |
+| `allServers` | `boolean \| undefined` | When true (and `server` is omitted), deliver events from all connected servers (`server: "*"`). Since 1.22. |
 
 ### SessionListOptions
 

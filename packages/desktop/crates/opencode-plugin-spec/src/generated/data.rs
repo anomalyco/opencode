@@ -412,10 +412,69 @@ pub struct ServerEvent {
     pub data: Value,
     /// The key of the server that sent it: a `ServerInfo.key`, `local` for the app's own server.
     pub server_id: String,
+    /// Alias for `serverId`, populated on multi-server `Server.OnEvent` subscriptions.
+    pub server: Option<String>,
     /// The workspace folder it concerns.
     pub directory: Option<String>,
 }
-impl_record!(ServerEvent, ["type", "data", "serverId", "directory"], [], []);
+impl_record!(ServerEvent, ["type", "data", "serverId", "server", "directory"], [], []);
+
+/// Options for `App.*Data*Async` confined plugin storage calls.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataFileOptions {
+    /// When true, scope to `App.TempDir()` instead of `App.PluginDataDir()`.
+    pub temp: Option<bool>,
+    /// When true (default for writes), create missing parent folders inside the plugin's directory.
+    pub create_dirs: Option<bool>,
+}
+impl_record!(DataFileOptions, ["temp", "createDirs"], [], []);
+
+/// Geometry and scale of one connected OS display.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    /// Human-readable monitor name, when reported by the OS.
+    pub name: Option<String>,
+    /// Display origin X coordinate.
+    pub x: f64,
+    /// Display origin Y coordinate.
+    pub y: f64,
+    /// Display width.
+    pub width: f64,
+    /// Display height.
+    pub height: f64,
+    /// Usable work-area origin X (excluding taskbar/dock/menu bar).
+    pub work_x: f64,
+    /// Usable work-area origin Y.
+    pub work_y: f64,
+    /// Usable work-area width.
+    pub work_width: f64,
+    /// Usable work-area height.
+    pub work_height: f64,
+    /// DPI scale factor (physical pixels per logical point).
+    pub scale: f64,
+    /// True for the primary OS display.
+    pub primary: bool,
+}
+impl_record!(DisplayInfo, ["name", "x", "y", "width", "height", "workX", "workY", "workWidth", "workHeight", "scale", "primary"], [], []);
+
+/// Position and content size of the owning parent window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    /// Outer frame X coordinate.
+    pub x: f64,
+    /// Outer frame Y coordinate.
+    pub y: f64,
+    /// Content width.
+    pub width: f64,
+    /// Content height.
+    pub height: f64,
+    /// DPI scale factor.
+    pub scale: f64,
+}
+impl_record!(WindowBounds, ["x", "y", "width", "height", "scale"], [], []);
 
 /// A server the app lists.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -598,7 +657,7 @@ pub struct ProcessOutput {
     /// Its timeout killed it.
     pub timed_out: bool,
 }
-impl_record!(ProcessOutput, ["ok", "code", "stdout", "stderr", "error", "timedOut"], [], []);
+impl_record!(ProcessOutput, ["ok", "code", "stdout", "stderr", "error", "timedOut"], [], ["stdoutBytes", "stderrBytes"]);
 
 /// A button on a toast.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1072,18 +1131,3 @@ pub struct QrCode {
     pub icon: String,
 }
 impl_record!(QrCode, ["size", "modules", "icon"], [], []);
-
-/// Where an image stands, from `Images.State`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageState {
-    /// Loading, loaded or failed.
-    pub status: ImageStatus,
-    /// Its width in pixels, once loaded.
-    pub width: Option<f64>,
-    /// Its height in pixels, once loaded.
-    pub height: Option<f64>,
-    /// Why it failed.
-    pub error: Option<String>,
-}
-impl_record!(ImageState, ["status", "width", "height", "error"], [], []);

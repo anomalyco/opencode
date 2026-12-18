@@ -34,7 +34,7 @@ pub trait Service: 'static {
     /// Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error.
     fn spawn(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec) -> JsResult<HostHandle<spec::ProcessHandle>>;
     /// Starts a process and resolves when it exits, with all its output.
-    fn run_async(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec, done: TypedCompleter<spec::ProcessOutput>) -> JsResult<()>;
+    fn run_async(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec, done: TypedCompleter<Data>) -> JsResult<()>;
 }
 
 /// Registers all `Process` methods on `obj` using static keys after checking `half`.

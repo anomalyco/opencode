@@ -94,6 +94,7 @@ pub struct Spec {
 pub enum Encoding {
     Utf8,
     Utf16Le,
+    Bytes,
 }
 
 /// Why a process that ended was stopped, when it was.
@@ -224,6 +225,7 @@ impl Control {
 /// What a process sends its sink.
 pub enum Event {
     Output { stream: u8, text: String },
+    OutputBytes { stream: u8, bytes: Vec<u8> },
     Exit { code: Option<i64>, error: String },
 }
 

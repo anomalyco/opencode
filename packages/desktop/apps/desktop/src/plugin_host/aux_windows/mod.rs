@@ -191,6 +191,42 @@ mod native {
                 Ok(items.into())
             })
         }
+        fn displays(&self, _ctx: &mut HostCtx<'_>) -> JsResult<opencode_plugin_runtime::bindings::Encoded<Vec<spec::DisplayInfo>>> {
+            let items: Vec<spec::DisplayInfo> = rune::displays()
+                .into_iter()
+                .map(|d| {
+                    let ((wx, wy), (ww, wh)) = d.work_area();
+                    spec::DisplayInfo {
+                        name: d.name,
+                        x: f64::from(d.position.0),
+                        y: f64::from(d.position.1),
+                        width: f64::from(d.size.0),
+                        height: f64::from(d.size.1),
+                        work_x: f64::from(wx),
+                        work_y: f64::from(wy),
+                        work_width: f64::from(ww),
+                        work_height: f64::from(wh),
+                        scale: d.scale,
+                        primary: d.primary,
+                    }
+                })
+                .collect();
+            Ok(items.into())
+        }
+        fn parent_bounds(&self, _ctx: &mut HostCtx<'_>) -> JsResult<opencode_plugin_runtime::bindings::Encoded<Option<spec::WindowBounds>>> {
+            with_app("Windows.ParentBounds", |app| {
+                let bounds = crate::windows::handle(&app.window.id)
+                    .and_then(|h| h.placement())
+                    .map(|p| spec::WindowBounds {
+                        x: f64::from(p.position.0),
+                        y: f64::from(p.position.1),
+                        width: f64::from(p.content_size.0),
+                        height: f64::from(p.content_size.1),
+                        scale: p.scale,
+                    });
+                Ok(bounds.into())
+            })
+        }
     }
 
     /// Builds the `Windows` JS service object for VM `vmx`.

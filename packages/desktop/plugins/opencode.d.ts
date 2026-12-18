@@ -166,7 +166,7 @@ type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
 type ProcessStream = "stdout" | "stderr";
 
 /** How a process encodes its output. */
-type TextEncoding = "utf8" | "utf16le";
+type TextEncoding = "utf8" | "utf16le" | "bytes";
 
 /** How a diff lays out its changes. */
 type DiffMode = "split" | "unified";
@@ -6451,8 +6451,171 @@ interface ServerEvent<T = any> {
     data: T;
     /** The key of the server that sent it: a `ServerInfo.key`, `local` for the app's own server. */
     serverId: string;
+    /**
+     * Alias for `serverId`, populated on multi-server `Server.OnEvent` subscriptions.
+     * @since 1.22
+     */
+    server?: string;
     /** The workspace folder it concerns. */
     directory?: string;
+}
+
+/** Opaque, revocable per-consumer handle (`btab_<uuid>`) returned by `BrowserContract.experimental.open`. */
+type ExperimentalBrowserTab = string;
+
+/** Per-consumer experimental browser tab lifecycle on `BrowserContract`. */
+interface BrowserContractExperimental {
+    /**
+     * Opens a URL in a new consumer-owned browser tab.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    open(session: string, url: string): Promise<ExperimentalBrowserTab>;
+    /**
+     * Closes a previously opened consumer-owned browser tab.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    close(tab: ExperimentalBrowserTab): Promise<boolean>;
+}
+
+/** Host-provided narrow contract returned by `Contracts.Use("browser")`. Requires capability `"embeds"` on desktop. */
+interface BrowserContract {
+    /**
+     * Whether the session currently has an attached browser tab.
+     * @platform desktop
+     * @since 1.22
+     */
+    attached(session: string): boolean;
+    /**
+     * Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing).
+     * @platform desktop
+     * @since 1.22
+     */
+    canOpen(session: string, path?: string): boolean;
+    /**
+     * Opens `url` in the session's browser pane.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    open(session: string, url: string): void;
+    /**
+     * Opens a workspace file in the session's browser pane.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    openFile(session: string, path: string): void;
+    /**
+     * Experimental consumer-owned browser tab controls.
+     * @since 1.22
+     */
+    readonly experimental: BrowserContractExperimental;
+}
+
+/** Options for `App.*Data*Async` confined plugin storage calls. */
+interface DataFileOptions {
+    /**
+     * When true, scope to `App.TempDir()` instead of `App.PluginDataDir()`.
+     * @since 1.22
+     */
+    temp?: boolean;
+    /**
+     * When true (default for writes), create missing parent folders inside the plugin's directory.
+     * @since 1.22
+     */
+    createDirs?: boolean;
+}
+
+/** Geometry and scale of one connected OS display. */
+interface DisplayInfo {
+    /**
+     * Human-readable monitor name, when reported by the OS.
+     * @since 1.22
+     */
+    name?: string;
+    /**
+     * Display origin X coordinate.
+     * @since 1.22
+     */
+    x: number;
+    /**
+     * Display origin Y coordinate.
+     * @since 1.22
+     */
+    y: number;
+    /**
+     * Display width.
+     * @since 1.22
+     */
+    width: number;
+    /**
+     * Display height.
+     * @since 1.22
+     */
+    height: number;
+    /**
+     * Usable work-area origin X (excluding taskbar/dock/menu bar).
+     * @since 1.22
+     */
+    workX: number;
+    /**
+     * Usable work-area origin Y.
+     * @since 1.22
+     */
+    workY: number;
+    /**
+     * Usable work-area width.
+     * @since 1.22
+     */
+    workWidth: number;
+    /**
+     * Usable work-area height.
+     * @since 1.22
+     */
+    workHeight: number;
+    /**
+     * DPI scale factor (physical pixels per logical point).
+     * @since 1.22
+     */
+    scale: number;
+    /**
+     * True for the primary OS display.
+     * @since 1.22
+     */
+    primary: boolean;
+}
+
+/** Position and content size of the owning parent window. */
+interface WindowBounds {
+    /**
+     * Outer frame X coordinate.
+     * @since 1.22
+     */
+    x: number;
+    /**
+     * Outer frame Y coordinate.
+     * @since 1.22
+     */
+    y: number;
+    /**
+     * Content width.
+     * @since 1.22
+     */
+    width: number;
+    /**
+     * Content height.
+     * @since 1.22
+     */
+    height: number;
+    /**
+     * DPI scale factor.
+     * @since 1.22
+     */
+    scale: number;
 }
 
 /** A server the app lists. */
@@ -6621,6 +6784,16 @@ interface ProcessOutput {
     error?: string;
     /** Its timeout killed it. */
     timedOut: boolean;
+    /**
+     * Raw stdout bytes when `encoding` is `"bytes"`.
+     * @since 1.22
+     */
+    stdoutBytes?: Uint8Array;
+    /**
+     * Raw stderr bytes when `encoding` is `"bytes"`.
+     * @since 1.22
+     */
+    stderrBytes?: Uint8Array;
 }
 
 /** A process the host supervises. The host kills it when the plugin half that started it goes away. */
@@ -6631,12 +6804,22 @@ interface ProcessHandle {
     Running(): boolean;
     /** Writes to its stdin, then closes stdin when `close` is true. False when stdin is closed. */
     Write(text: string, close?: boolean): boolean;
+    /**
+     * Writes raw bytes to its stdin, then closes stdin when `close` is true. False when stdin is closed.
+     * @since 1.22
+     */
+    WriteBytes(bytes: Uint8Array, close?: boolean): boolean;
     /** Kills it. `Exited` follows. */
     Kill(): void;
     /** Resolves when the process exits. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     WaitAsync(): Promise<ProcessExit>;
     /** Fires with each chunk of output, line-buffered. */
     readonly Output: Signal<[ProcessStream, string]>;
+    /**
+     * Fires with each raw output chunk when `encoding` is `"bytes"`.
+     * @since 1.22
+     */
+    readonly OutputBytes: Signal<[ProcessStream, Uint8Array]>;
     /** Fires once as it exits. */
     readonly Exited: Signal<[ProcessExit]>;
 }
@@ -8557,6 +8740,11 @@ interface ServerEventOptions {
      * @since 1.14
      */
     server?: string;
+    /**
+     * When true (and `server` is omitted), deliver events from all connected servers (`server: "*"`).
+     * @since 1.22
+     */
+    allServers?: boolean;
 }
 
 /** Options for `Sessions.List`. */
@@ -10220,9 +10408,25 @@ interface ContractsService {
     /** Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. */
     Provide<T = any>(id: string, value: T): Contribution;
     /** Follows a contract another plugin provides. Keep working while it is not active. */
+    Use(id: "browser"): Live<BrowserContract>;
     Use<T = any>(id: string): Live<T>;
     /** Every contract id this half sees, with its state. */
     Summary(): Record<string, LiveState>;
+    /**
+     * Appends a deep-frozen data snapshot into open N-to-1 registry `registryId`, automatically withdrawn on `Withdraw()`, hot-reload, or VM reap.
+     * @since 1.22
+     */
+    Register<T = any>(registryId: string, item: T): Contribution;
+    /**
+     * Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders.
+     * @since 1.22
+     */
+    List<T = any>(registryId: string): T[];
+    /**
+     * Signal fired with `registryId` whenever an entry is added to or withdrawn from that registry.
+     * @since 1.22
+     */
+    RegistryChanged(registryId: string): Signal<[string]>;
 }
 
 /** The plugin console. `console.log`, `console.info`, `console.debug`, `console.warn`, and `console.error` write here too. Both halves: `ctx.GetService("Console")`. */
@@ -10513,6 +10717,36 @@ interface AppService {
      */
     TempDir(): string;
     /**
+     * Reads a UTF-8 file confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    ReadDataFileAsync(relPath: string, options?: DataFileOptions): Promise<string | null>;
+    /**
+     * Reads raw bytes confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    ReadDataBytesAsync(relPath: string, options?: DataFileOptions): Promise<Uint8Array | null>;
+    /**
+     * Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), subject to a 64 MiB per-plugin quota. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    WriteDataFileAsync(relPath: string, content: string | Uint8Array, options?: DataFileOptions): Promise<WriteFileResult>;
+    /**
+     * Lists entries confined inside this plugin's `PluginDataDir` (or `TempDir`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    ListDataDirAsync(relPath?: string, options?: DataFileOptions): Promise<DirEntry[] | null>;
+    /**
+     * Deletes a file or empty directory confined inside this plugin's `PluginDataDir` (or `TempDir`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    DeleteDataFileAsync(relPath: string, options?: DataFileOptions): Promise<boolean>;
+    /**
      * Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null | undefined` or <= 0. Safe no-op on unsupported platforms.
      * @since 1.15
      */
@@ -10544,6 +10778,12 @@ interface SystemService {
      * @since 1.14
      */
     ClipboardImageAsync(): Promise<ClipboardImageResult | null>;
+    /**
+     * Reads plain text from the system clipboard (capped at 4 MiB), or `null | undefined` when empty. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability clipboard-read
+     * @since 1.22
+     */
+    ClipboardTextAsync(): Promise<string | null>;
     /** Opens a URL in the system's browser. */
     OpenExternal(url: string): void;
     /** Shows a path in the system's file manager. */
@@ -11023,6 +11263,16 @@ interface ImagesService {
      * @since 1.14
      */
     UpdateRgba(image: ImageId, pixels: Uint8Array | string, width: number, height: number): boolean;
+    /**
+     * Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface without allocating a new ID.
+     * @since 1.22
+     */
+    UpdateRgbaRect(image: ImageId, x: number, y: number, width: number, height: number, bytes: Uint8Array | string): boolean;
+    /**
+     * Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @since 1.22
+     */
+    UpdateEncodedAsync(image: ImageId, bytes: Uint8Array | string): Promise<boolean>;
     /** Frees an image once nothing draws it. */
     Release(image: ImageId): void;
 }
@@ -11123,6 +11373,11 @@ interface AudioService {
      * @since 1.14
      */
     Stop(): void;
+    /**
+     * Sets playback gain (`0.0`..`1.0`, clamped) on the active audio clip owned by this plugin (no-op on platforms whose clip backend lacks live gain control).
+     * @since 1.22
+     */
+    SetVolume(volume: number): void;
     /**
      * Lists available microphone input devices (empty on web builds). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.15
@@ -11268,6 +11523,16 @@ interface WindowsService {
     Focus(id: string): void;
     /** Every window contributed by this plugin, with its current title, open state and focus state. */
     List(): WindowInfo[];
+    /**
+     * Returns geometry, work area, and scale factor for every connected OS display.
+     * @since 1.22
+     */
+    Displays(): DisplayInfo[];
+    /**
+     * Returns the owning parent window's current outer position and content size, or `null | undefined` when unavailable.
+     * @since 1.22
+     */
+    ParentBounds(): WindowBounds | null;
     /** Fires with a window's id when its open, title, always-on-top or focus state changes. */
     readonly Changed: Signal<[string]>;
 }

@@ -256,6 +256,15 @@ impl Drop for StderrFile {
 /// Reads one pipe to its end, sending decoded chunks.
 fn read(mut pipe: Box<dyn Read + Send>, stream: u8, job: &Job) {
     let mut buf = vec![0u8; 8192];
+    if job.spec.encoding == Some(Encoding::Bytes) {
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => job.send(Event::OutputBytes { stream, bytes: buf[..n].to_vec() }),
+            }
+        }
+        return;
+    }
     let mut decoder = Decoder::new(job.spec.encoding);
     loop {
         match pipe.read(&mut buf) {

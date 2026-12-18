@@ -13,6 +13,45 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `HttpRequest` (zero dynamic key interning).
+pub mod http_request {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_URL: Key = Key::new("url");
+    pub const KEY_METHOD: Key = Key::new("method");
+    pub const KEY_HEADERS: Key = Key::new("headers");
+    pub const KEY_BODY: Key = Key::new("body");
+    pub const KEY_JSON: Key = Key::new("json");
+    pub const KEY_BASIC_AUTH: Key = Key::new("basicAuth");
+    pub const KEY_TIMEOUT: Key = Key::new("timeout");
+    pub const KEY_BYTES: Key = Key::new("bytes");
+    pub const KEY_RESPONSE_TYPE: Key = Key::new("responseType");
+}
+
+/// Static property keys for `HttpResponse` (zero dynamic key interning).
+pub mod http_response {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_OK: Key = Key::new("ok");
+    pub const KEY_STATUS: Key = Key::new("status");
+    pub const KEY_HEADERS: Key = Key::new("headers");
+    pub const KEY_TEXT: Key = Key::new("text");
+    pub const KEY_JSON: Key = Key::new("json");
+    pub const KEY_ERROR: Key = Key::new("error");
+    pub const KEY_BYTES: Key = Key::new("bytes");
+}
+
+impl EncodeData for spec::HttpResponse {
+    fn encode_data(self) -> Data {
+        let mut out = BTreeMap::new();
+        out.insert(http_response::KEY_OK.as_str().to_owned(), self.ok.encode_data());
+        out.insert(http_response::KEY_STATUS.as_str().to_owned(), self.status.encode_data());
+        out.insert(http_response::KEY_HEADERS.as_str().to_owned(), self.headers.encode_data());
+        out.insert(http_response::KEY_TEXT.as_str().to_owned(), self.text.encode_data());
+        if let Some(v) = self.json { out.insert(http_response::KEY_JSON.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.error { out.insert(http_response::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
+        Data::Map(out)
+    }
+}
+
 /// Static property keys for `ImageLoadOptions` (zero dynamic key interning).
 pub mod image_load_options {
     use opencode_plugin_spec as spec;
@@ -315,6 +354,8 @@ pub mod process_output {
     pub const KEY_STDERR: Key = Key::new("stderr");
     pub const KEY_ERROR: Key = Key::new("error");
     pub const KEY_TIMED_OUT: Key = Key::new("timedOut");
+    pub const KEY_STDOUT_BYTES: Key = Key::new("stdoutBytes");
+    pub const KEY_STDERR_BYTES: Key = Key::new("stderrBytes");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -400,26 +441,5 @@ impl EncodeData for spec::SaveResult {
         if let Some(v) = self.path { out.insert(save_result::KEY_PATH.as_str().to_owned(), v.encode_data()); }
         if let Some(v) = self.error { out.insert(save_result::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
         Data::Map(out)
-    }
-}
-
-/// Static property keys for `ServerEndpointInfo` (zero dynamic key interning).
-pub mod server_endpoint_info {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_KEY: Key = Key::new("key");
-    pub const KEY_URL: Key = Key::new("url");
-    pub const KEY_SAME_MACHINE: Key = Key::new("sameMachine");
-}
-
-impl EncodeVal for spec::ServerEndpointInfo {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_key = self.key.encode_val(ctx);
-        let v_url = self.url.encode_val(ctx);
-        let v_same_machine = self.same_machine.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(server_endpoint_info::KEY_KEY, v_key);
-            out.key_val(server_endpoint_info::KEY_URL, v_url);
-            out.key_val(server_endpoint_info::KEY_SAME_MACHINE, v_same_machine);
-        })
     }
 }

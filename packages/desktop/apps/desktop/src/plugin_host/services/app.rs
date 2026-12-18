@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{
-    Encoded, TypedCompleter,
+    Bytes, Encoded, TypedCompleter,
     services::{app as app_binding, system as sys_binding},
 };
 use opencode_plugin_spec as spec;
@@ -49,6 +49,19 @@ impl sys_binding::Service for SystemHost {
             return Err(JsError::runtime("System.ClipboardImageAsync needs a window"));
         }
         cx::ask(&self.half.id, Request::ReadClipboardImage { done: done.into_raw() });
+        Ok(())
+    }
+
+    fn clipboard_text_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        done: TypedCompleter<Option<String>>,
+    ) -> JsResult<()> {
+        self.half.require(spec::Capability::ClipboardRead, "System.ClipboardTextAsync")?;
+        if cx::with_app(|_| ()).is_none() {
+            return Err(JsError::runtime("System.ClipboardTextAsync needs a window"));
+        }
+        cx::ask(&self.half.id, Request::ReadClipboardText { done: done.into_raw() });
         Ok(())
     }
 
@@ -158,6 +171,31 @@ impl app_binding::Service for AppHost {
 
     fn temp_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
         Ok(app_meta::plugin_temp_dir(&self.vmx.half.id).unwrap_or_default().into())
+    }
+
+    fn read_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()> {
+        super::app_data_fs::read_text(&self.vmx.half.id, rel_path, options, done);
+        Ok(())
+    }
+
+    fn read_data_bytes_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Bytes>>) -> JsResult<()> {
+        super::app_data_fs::read_bytes(&self.vmx.half.id, rel_path, options, done);
+        Ok(())
+    }
+
+    fn write_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, content: Vec<u8>, options: Option<spec::DataFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
+        super::app_data_fs::write_file(&self.vmx.half.id, rel_path, content, options, done);
+        Ok(())
+    }
+
+    fn list_data_dir_async(&self, _ctx: &mut HostCtx<'_>, rel_path: Option<String>, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Vec<spec::DirEntry>>>) -> JsResult<()> {
+        super::app_data_fs::list_dir(&self.vmx.half.id, rel_path, options, done);
+        Ok(())
+    }
+
+    fn delete_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<bool>) -> JsResult<()> {
+        super::app_data_fs::delete_file(&self.vmx.half.id, rel_path, options, done);
+        Ok(())
     }
 
     fn set_badge(&self, _ctx: &mut HostCtx<'_>, count: Option<i64>) -> JsResult<()> {
