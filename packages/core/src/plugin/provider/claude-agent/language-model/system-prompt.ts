@@ -5,6 +5,7 @@ import type { LanguageModelV3Prompt } from "@ai-sdk/provider"
 
 export const AGENT_OPTION = "claudeCodeAgent"
 export const INSTRUCTIONS_OPTION = "claudeCodeInstructions"
+export const STANDALONE_OPTION = "claudeCodeStandalone"
 
 const primary = {
   type: "preset",
@@ -22,7 +23,10 @@ export function make(role?: string, instructions?: string) {
   return { ...primary, append: blocks.join("\n\n") }
 }
 
-export function utility(prompt: LanguageModelV3Prompt) {
+export function utility(
+  prompt: LanguageModelV3Prompt,
+  fallback = "You are a text generation helper. Return only the requested output.",
+) {
   const blocks = prompt.filter((message) => message.role === "system").map((message) => message.content)
-  return blocks.join("\n\n") || "You are a text generation helper. Return only the requested output."
+  return blocks.join("\n\n") || fallback
 }

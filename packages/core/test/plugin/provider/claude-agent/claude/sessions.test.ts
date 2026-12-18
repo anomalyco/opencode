@@ -419,6 +419,39 @@ describe("Claude sessions", () => {
     }),
   )
 
+  it.effect("standalone generation uses only the caller's prompt and optional output tool", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      const prompt = TestSessions.prompt("Save crashes.")
+      const settings = { "claude-agent": { [ClaudeSystemPrompt.STANDALONE_OPTION]: true } }
+      yield* TestTools.step(test.model, prompt, TestTools.tools, "generate", settings)
+      yield* TestTools.step(test.model, prompt.slice(1), [], "generate", settings)
+
+      const [structured, plain] = claude.runs.map((run) => {
+        expect(run.args).toContain("--no-session-persistence")
+        expect(run.received.find((message) => message.type === "user").message.content).toEqual([
+          { type: "text", text: "Save crashes." },
+        ])
+        return run.received.find((message) => message.request?.subtype === "initialize").request
+      })
+      expect(structured.systemPrompt).toEqual(["You are a concise test assistant."])
+      expect(structured.appendSystemPrompt).toBeUndefined()
+      expect(structured.sdkMcpServers).toEqual(["opencode"])
+      expect(plain.systemPrompt).toEqual([""])
+      expect(plain.sdkMcpServers).toBeUndefined()
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
   // Claude's prompt cache only matches when tools and system prompt are identical, so branches must not drop them.
   it.effect("conversation branches send the chat's tools and system prompt, and a tool call ends the branch", () =>
     Effect.gen(function* () {
