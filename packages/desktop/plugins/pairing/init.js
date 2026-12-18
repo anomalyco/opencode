@@ -392,6 +392,10 @@ module.exports = plugin.defineWindow((ctx) => {
         return { healthy, checking, sig: `${healthy}|${checking}|${url}` };
     }
 
+    function needsWatch(status) {
+        return status !== "closed" && status !== "failed" && status !== "code-error" && status !== "unavailable";
+    }
+
     function ensureWatch() {
         if (connectedSub != null && serversSub != null) {
             return;
@@ -641,7 +645,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (draining) {
             return;
         }
-        const wasOpen = state.dialog.status !== "closed";
+        const wasWatching = needsWatch(state.dialog.status);
         const wasReady = state.dialog.status === "ready";
         draining = true;
         try {
@@ -656,11 +660,14 @@ module.exports = plugin.defineWindow((ctx) => {
         if (wasReady && state.dialog.status !== "ready" && copyState.status !== "idle") {
             dispatchCopy({ type: "reset" });
         }
-        if (state.dialog.status !== "closed") {
+        const status = state.dialog.status;
+        if (needsWatch(status)) {
             ensureWatch();
         } else {
-            dialogSeenOpen = false;
-            if (wasOpen) {
+            if (status === "closed") {
+                dialogSeenOpen = false;
+            }
+            if (wasWatching) {
                 checkGen += 1;
             }
             stopWatch();
@@ -749,6 +756,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 variant: "neutral",
                 disabled,
                 onPress: () => {
+                    if (state && state.dialog.status !== "closed") {
+                        closeIfDismissed();
+                    }
                     dispatch({ type: "dialog.opened" });
                 },
             })
@@ -869,6 +879,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function saveAddress() {
+        if (closeIfDismissed()) {
+            return;
+        }
         const parsed = parseAddress(addressEditor.Text());
         if (!parsed) {
             invalid = true;
@@ -906,6 +919,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 variant: "ghost",
                 disabled,
                 onPress: () => {
+                    if (closeIfDismissed()) {
+                        return;
+                    }
                     dispatchCopy({ type: "reset" });
                     dispatch({ type: "code.refresh" });
                 },
@@ -1057,6 +1073,9 @@ module.exports = plugin.defineWindow((ctx) => {
                             text: I18n.T("retry"),
                             variant: "neutral",
                             onPress: () => {
+                                if (closeIfDismissed()) {
+                                    return;
+                                }
                                 dispatch({ type: "retry" });
                             },
                         }),
@@ -1162,6 +1181,9 @@ module.exports = plugin.defineWindow((ctx) => {
         group: I18n.T("command.category.server"),
         slash: { name: "pair" },
         run: () => {
+            if (state && state.dialog.status !== "closed") {
+                closeIfDismissed();
+            }
             Layout.OpenSettings("pairing");
         },
     });

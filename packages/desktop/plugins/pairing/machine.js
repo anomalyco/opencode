@@ -242,6 +242,7 @@ function invalidateDialog(s, out, delayed, staleRetries, nextPid) {
     }
     const stale = staleRetries ?? 0;
     if (stale >= machine.STALE_CODE_RETRIES) {
+        s.recheckRemote = false;
         return toDialog(s, out, { status: "code-error", address: s.address ?? addressOf(s) });
     }
     if (s.address != null) {
@@ -623,7 +624,11 @@ machine.step = function (s, e) {
             return [];
         }
         const nextPid = e.pid ?? null;
-        return invalidateDialog(s, [], nextPid == null, (d.staleRetries ?? 0) + 1, nextPid);
+        const stale = (d.staleRetries ?? 0) + 1;
+        if (s.address == null && !isServiceChanging(s) && stale < machine.STALE_CODE_RETRIES) {
+            s.recheckRemote = true;
+        }
+        return invalidateDialog(s, [], nextPid == null, stale, nextPid);
     } else if (t === "code.loaded" || t === "code.failed") {
         if (!currentCode(s, e.attempt)) {
             return [];
