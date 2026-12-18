@@ -162,7 +162,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
         .items_center()
         .gap(8.0)
         .mb(16.0)
-        .child(text(t!("server.connect.title")).font(TextStyle::new(20.0, 530.0).lh(28.0)).color(p.text).align(Align::Center).wrap())
+        .child(text(t!("server.connect.title")).role("heading").level(1).font(TextStyle::new(20.0, 530.0).lh(28.0)).color(p.text).align(Align::Center).wrap())
         .child(text(desc).font(TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).align(Align::Center).wrap());
 
     let mut content = col()
@@ -177,12 +177,12 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
         content = content.child(scanner_section(p, k, scan, &open.scanner_view, danger));
     } else {
         let label = |words: &str| text(words.to_owned()).font(TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
-        let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
+        let field = |key: &str, edit: &TextEdit, name: &str, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
             TextInput::new(edit)
                 .large()
                 .width(None)
                 .placeholder(placeholder.to_owned())
-                .label(placeholder.to_owned())
+                .label(name.to_owned())
                 .selection_style(p.field_selection)
                 .invalid(invalid)
                 .disabled(v.disabled)
@@ -204,7 +204,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                 .child(
                     col().w_full().gap(8.0)
                         .child(label(t!("dialog.server.add.url")))
-                        .child(field("server-connect-url", &c.url, t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).url, Field::Url)),
+                        .child(field("server-connect-url", &c.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).url, Field::Url)),
                 )
                 .child(
                     col().w_full().gap(8.0)
@@ -214,6 +214,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                                 k,
                                 p.field_selection,
                                 &c.password,
+                                t!("dialog.server.add.password"),
                                 t!("dialog.server.add.passwordPlaceholder"),
                                 v.disabled,
                                 "server-connect-password",
@@ -229,7 +230,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
             form = form.child(
                 col().w_full().gap(8.0)
                     .child(label(t!("server.connect.link")))
-                    .child(field("server-connect-link", &c.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).link, Field::Link)),
+                    .child(field("server-connect-link", &c.link, t!("server.connect.link"), t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).link, Field::Link)),
             );
         }
         if let Some(err) = v.error.as_ref() {
