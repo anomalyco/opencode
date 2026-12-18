@@ -392,9 +392,6 @@ pub fn is_tab_visible(s: &App, uid: &str) -> bool {
             }
         })
     };
-    if tab.is_draft() {
-        return !matches_folded(None);
-    }
     let maybe_folded = st.folded.iter().any(|f| {
         f.strip_prefix(model::GROUP).is_some_and(|rest| {
             rest.is_empty() || rest.strip_prefix(server).is_some_and(|tail| tail.starts_with('\0'))

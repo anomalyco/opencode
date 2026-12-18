@@ -668,9 +668,18 @@ fn active_project<'a>(
     info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir))
 }
 
+/// A draft has no session yet, so its project is its folder's. `projects` lists the active
+/// server's only, so a draft on another server has none.
+fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
+    if t.server != *s.checkout.active_untracked() {
+        return None;
+    }
+    s.project_at(&t.directory)
+}
+
 fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     if t.is_draft() {
-        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: None };
+        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: draft_project(s, t) };
     }
     if t.server != *s.checkout.active_untracked() {
         let known = s.checkout.known(&t.server, &t.id);
@@ -696,7 +705,7 @@ fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
 /// allocating its title (or calling `checkout.known` on parked servers).
 pub(crate) fn project_of<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
     if t.is_draft() {
-        return None;
+        return draft_project(s, t);
     }
     if t.server != *s.checkout.active_untracked() {
         return s.checkout.project(&t.server, &t.id);
