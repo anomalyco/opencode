@@ -11494,6 +11494,7 @@
                     "session.inbox.enqueued",
                     "session.inbox.cancelled",
                     "session.inbox.delivery.changed",
+                    "session.inbox.quick_reply.updated",
                     "session.execution.started",
                     "session.execution.succeeded",
                     "session.execution.failed",
@@ -11612,6 +11613,7 @@
                           "session.inbox.enqueued",
                           "session.inbox.cancelled",
                           "session.inbox.delivery.changed",
+                          "session.inbox.quick_reply.updated",
                           "session.execution.started",
                           "session.execution.succeeded",
                           "session.execution.failed",
@@ -21974,6 +21976,9 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
+              "quick_reply": {
+                "type": "boolean"
+              },
               "env_secrets": {
                 "type": "boolean"
               },
@@ -29140,6 +29145,9 @@
             "$ref": "#/components/schemas/session.inbox.delivery.changed"
           },
           {
+            "$ref": "#/components/schemas/session.inbox.quick_reply.updated"
+          },
+          {
             "$ref": "#/components/schemas/session.execution.started"
           },
           {
@@ -29472,6 +29480,20 @@
         "required": ["location", "projectID"],
         "additionalProperties": false
       },
+      "Session.Inbox.QuickReply": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["pending", "answered"]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["status"],
+        "additionalProperties": false
+      },
       "Session.Inbox.Synthetic": {
         "type": "object",
         "properties": {
@@ -29549,6 +29571,9 @@
           },
           "delivery": {
             "$ref": "#/components/schemas/Session.Inbox.Delivery"
+          },
+          "quickReply": {
+            "$ref": "#/components/schemas/Session.Inbox.QuickReply"
           }
         },
         "required": ["id", "sessionID", "time", "type", "payload", "delivery"],
@@ -32516,6 +32541,9 @@
           },
           {
             "$ref": "#/components/schemas/session.inbox.delivery.changed"
+          },
+          {
+            "$ref": "#/components/schemas/session.inbox.quick_reply.updated"
           },
           {
             "$ref": "#/components/schemas/session.execution.started"
@@ -35749,6 +35777,68 @@
               }
             },
             "required": ["sessionID", "inboxID", "item"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.inbox.quick_reply.updated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.inbox.quick_reply.updated"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "inboxID": {
+                "$ref": "#/components/schemas/Session.Message.ID"
+              },
+              "quickReply": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Session.Inbox.QuickReply"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["sessionID", "inboxID", "quickReply"],
             "additionalProperties": false
           }
         },
