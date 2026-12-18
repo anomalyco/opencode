@@ -485,12 +485,24 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
 }
 
 #[inline(never)]
-fn compact_grip_face(p: &Pal, entry: &ResolvedEntry, active: bool, focused: bool) -> El {
+fn compact_grip_face(
+    p: &Pal,
+    slug: &'static str,
+    entry: &ResolvedEntry,
+    active: bool,
+    focused: bool,
+) -> El {
     let mut grip = el()
         .key(format!("side-compact-tab-{}", safe_id(&entry.key)))
         .role("tab")
+        .focusable(true)
         .focus_selected(active)
         .a11y_selected(active)
+        .focus_inset(p);
+    if active {
+        grip = grip.controls(format!("pane-panel-{slug}")).landmark_entry();
+    }
+    let mut grip = grip
         .label(entry.tab.title.clone())
         .help(entry.tab.file.as_ref().unwrap_or(&entry.tab.title).clone())
         .size(22.0, 22.0)
@@ -571,7 +583,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
         entry.key.clone(),
     );
     let draggable = !entry.tab.pinned && entry.tab.draggable;
-    let grip = compact_grip_face(p, entry, active, focused)
+    let grip = compact_grip_face(p, slug, entry, active, focused)
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
             on_open_tab_menu(s, &menu_key, ev, tx)
         })

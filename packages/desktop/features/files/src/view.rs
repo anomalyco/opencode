@@ -248,6 +248,7 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
         // One Tab stop; Up and Down move through the rows, Right and Left open and close a folder
         // or step into and out of it, as a native tree does.
         .focus_group()
+        .landmark_entry()
         .on_key({
             let sid = session_id.to_owned();
             move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| tree_key(s, &sid, ev, tx)

@@ -210,14 +210,42 @@ fn retry_plugins(s: &mut dyn SettingsHost, _tx: &mut Tx) {
 }
 
 #[inline(never)]
-fn extensions_page_frame(p: &Pal, switcher: Option<El>, tabs_el: El, link: El, content: Vec<El>, extra: Option<El>) -> El {
-    let heading = row().w_full().min_h(24.0).gap(8.0).center_y().wrap()
-        .child(text(t!("settings.extensions.availableAll")).font(LINE).color(p.text).grow(1.0).shrink().min_w(0.0))
+fn extensions_page_frame(
+    p: &Pal,
+    switcher: Option<El>,
+    tabs_el: El,
+    tab_id: &'static str,
+    link: El,
+    content: Vec<El>,
+    extra: Option<El>,
+) -> El {
+    let heading = row()
+        .w_full()
+        .min_h(24.0)
+        .gap(8.0)
+        .center_y()
+        .wrap()
+        .child(
+            text(t!("settings.extensions.availableAll"))
+                .font(LINE)
+                .color(p.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
         .child(link);
-    let body = col().key("settings-extensions").w_full()
-        .child(tabs_el)
+    let panel = col()
+        .key("settings-extensions-panel")
+        .role("tabpanel")
+        .labelled_by(format!("settings-extensions-tab-{tab_id}"))
+        .w_full()
         .child(col().w_full().pt(24.0).gap(16.0).child(heading).children(content))
         .children(extra.map(|e| e.mt(32.0)));
+    let body = col()
+        .key("settings-extensions")
+        .w_full()
+        .child(tabs_el)
+        .child(panel);
     page(p, "settings-extensions-page", header_with(p, t!("settings.tab.extensions"), t!("settings.extensions.description"), switcher), body)
 }
 
@@ -229,19 +257,68 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         ExtensionsTab::Skills => (skills_link::<H>(p, LINE), skills_body::<H>(s, p)),
     };
     let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
-    extensions_page_frame(p, super::servers::switcher(s, p), tabs::<H>(p, tab), link, content, extra)
+    let tab_id = match tab {
+        ExtensionsTab::Mcps => "mcps",
+        ExtensionsTab::Plugins => "plugins",
+        ExtensionsTab::Skills => "skills",
+    };
+    extensions_page_frame(
+        p,
+        super::servers::switcher(s, p),
+        tabs::<H>(p, tab),
+        tab_id,
+        link,
+        content,
+        extra,
+    )
 }
 
 #[inline(never)]
 fn tab_pill_face(p: &Pal, id: &'static str, label: &'static str, picked: bool) -> El {
-    let edge = if picked { p.border_muted } else { rune::Color::TRANSPARENT };
-    let label_el = text(label).font(TAB).color(if picked { p.text } else { p.muted });
-    let label_el = if picked { label_el } else { label_el.group_color(p.text) };
-    let pill = row().key(format!("settings-extensions-tab-{id}")).role("tab").label(label)
-        .focusable(true).focus_selected(picked).focus_default(p).hover_group_focus()
-        .h(24.0).center().radius(6.0).border(0.5, edge).border_layout()
-        .child(row().px(8.0).border(0.5, rune::Color::TRANSPARENT).border_layout().center().child(label_el));
-    if picked { pill.fill(p.layer3) } else { pill.hover(p.layer3) }
+    let edge = if picked {
+        p.border_muted
+    } else {
+        rune::Color::TRANSPARENT
+    };
+    let label_el = text(label)
+        .font(TAB)
+        .color(if picked { p.text } else { p.muted });
+    let label_el = if picked {
+        label_el
+    } else {
+        label_el.group_color(p.text)
+    };
+    let pill = row()
+        .key(format!("settings-extensions-tab-{id}"))
+        .role("tab")
+        .label(label)
+        .focusable(true)
+        .focus_selected(picked)
+        .controls(if picked {
+            "settings-extensions-panel"
+        } else {
+            ""
+        })
+        .focus_default(p)
+        .hover_group_focus()
+        .h(24.0)
+        .center()
+        .radius(6.0)
+        .border(0.5, edge)
+        .border_layout()
+        .child(
+            row()
+                .px(8.0)
+                .border(0.5, rune::Color::TRANSPARENT)
+                .border_layout()
+                .center()
+                .child(label_el),
+        );
+    if picked {
+        pill.fill(p.layer3)
+    } else {
+        pill.hover(p.layer3)
+    }
 }
 
 #[inline(never)]

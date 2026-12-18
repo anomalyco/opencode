@@ -487,6 +487,9 @@ fn build_tab_row(
         .label(m.face.title.clone())
         .focus_selected(m.active)
         .focus_inset(p);
+    if m.active {
+        r = r.controls("panel-body");
+    }
     if m.raw_mark.is_some() || m.muted || show_draft {
         r = r.description(super::super::pins::row_description(m.raw_mark, m.muted, show_draft));
     }

@@ -207,7 +207,25 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
         .w_full()
         .gap(16.0)
         .children(s.settings_pages().project.missing.then(|| super::project::folder_missing(p, &x.directory)))
-        .child(col().w_full().child(tabs::<H>(p, st.tab)).child(col().w_full().pt(24.0).child(body)));
+        .child(
+            col().w_full().child(tabs::<H>(p, st.tab)).child(
+                col()
+                    .key("settings-project-extensions-panel")
+                    .role("tabpanel")
+                    .labelled_by(format!(
+                        "settings-project-extensions-tab-{}",
+                        match st.tab {
+                            Tab::Mcps => "mcps",
+                            Tab::Plugins => "plugins",
+                            Tab::Skills => "skills",
+                            Tab::Lsps => "lsps",
+                        }
+                    ))
+                    .w_full()
+                    .pt(24.0)
+                    .child(body),
+            ),
+        );
     page(
         p,
         "settings-project-extensions-page",
@@ -266,6 +284,11 @@ fn tabs<H: SettingsHost + 'static>(p: &Pal, on: Tab) -> El {
             .role("tab")
             .label(label)
             .focus_selected(picked)
+            .controls(if picked {
+                "settings-project-extensions-panel"
+            } else {
+                ""
+            })
             .focus_default(p)
             .h(24.0)
             .px(8.0)

@@ -411,6 +411,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .role("list")
         .label_static(t!("navigation.section.recent"))
         .focus_group()
+        .landmark_entry()
         .w_full()
         .grow(1.0)
         .shrink()
