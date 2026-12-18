@@ -69,6 +69,16 @@ static ON_CHANGED: RwLock<Option<fn()>> = RwLock::new(None);
 /// `Bind::keycaps()` / `Bind::label()` can track shortcut changes.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
+/// Returns the legacy saved keybind id for canonical command `id`, if it was renamed.
+pub fn legacy_id_for(id: &str) -> Option<&'static str> {
+    RENAMES.iter().find(|(_, now)| *now == id).map(|(old, _)| *old)
+}
+
+/// Whether Settings installed any parsed shortcut override (table row, extra command, or chord).
+pub fn has_any() -> bool {
+    FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS | HAS_CHORDS) != 0
+}
+
 /// Whether Settings overrode any row in the static [`Bind`] table.
 pub(super) fn has_table() -> bool {
     FLAGS.load(Ordering::Acquire) & HAS_TABLE != 0
@@ -235,7 +245,7 @@ pub fn commands() -> Vec<(String, Arc<Keybind>)> {
 
 /// Full ordered [`KeyBindings`] Settings gave command `id` (table row or extra command), if any.
 pub fn bindings(id: &str) -> Option<KeyBindings> {
-    if FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS) == 0 {
+    if FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS | HAS_CHORDS) == 0 {
         return None;
     }
     let state = STATE.read().unwrap_or_else(|e| e.into_inner());

@@ -625,6 +625,7 @@ pub fn palette_settings(s: &dyn SettingsHost, query: &str) -> Vec<Entry> {
 pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if Bind::SettingsSearch.matches_tx(ev, tx) {
         tx.instant();
+        crate::pages::shortcuts::cancel_on_input_focus(s, tx);
         let pages = s.settings_pages_mut();
         pages.search.focused = false;
         pages.shortcuts.filter.focused = false;

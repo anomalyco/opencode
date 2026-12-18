@@ -19,6 +19,11 @@ impl App {
         self.kernel.slots.get(&SETTINGS_SCREEN).is_open()
     }
 
+    pub fn settings_is_capturing(&self) -> bool {
+        self.settings_open()
+            && self.kernel.slots.untracked(&SETTINGS_PAGES).shortcuts.capture.is_capturing()
+    }
+
     pub fn set_settings_open(&mut self, open: bool) {
         self.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(open);
         if open {
