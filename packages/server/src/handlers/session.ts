@@ -3,6 +3,7 @@ import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
 import { SessionAsset } from "@opencode/core/session/asset"
 import { Flag } from "@opencode/core/flag"
+import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Global } from "@opencode/util/global"
@@ -25,6 +26,7 @@ import {
   CommandNotFoundError,
   FormAlreadySettledError,
   FormInvalidAnswerError,
+  ForbiddenError,
   FormNotFoundError,
   InvalidRequestError,
   InvalidCursorError,
@@ -288,6 +290,36 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         Effect.fnUntraced(function* (ctx) {
           yield* session
             .switchModel({ sessionID: ctx.params.sessionID, model: ctx.payload.model })
+            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.switchCredential",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          // Integrations and the flag are Location-scoped, so both are read where this session's model calls resolve.
+          yield* Effect.gen(function* () {
+            const flags = yield* Flag.Service
+            if (!(yield* flags.enabled("session_credential")))
+              return yield* new ForbiddenError({
+                message: "Per-session credentials are disabled; enable experimental.session_credential.",
+              })
+            if (ctx.payload.credentialID === null) return
+            const integrations = yield* Integration.Service
+            if (yield* integrations.connection.pinned(ctx.payload.integrationID, ctx.payload.credentialID)) return
+            return yield* new InvalidRequestError({
+              message: `Credential ${ctx.payload.credentialID} is not an account of ${ctx.payload.integrationID}`,
+              kind: "credential_not_found",
+              field: "credentialID",
+            })
+          }).pipe(Effect.provide(locations.get(info.location)), locationErrors)
+          yield* session
+            .switchCredential({
+              sessionID: ctx.params.sessionID,
+              integrationID: ctx.payload.integrationID,
+              credentialID: ctx.payload.credentialID,
+            })
             .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
           return HttpApiSchema.NoContent.make()
         }),

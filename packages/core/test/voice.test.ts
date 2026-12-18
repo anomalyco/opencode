@@ -108,6 +108,7 @@ const mockIntegration = (
     get: (id) => Effect.succeed({ id, name: id, methods: [], connections: connections(id) }),
     connection: {
       active: unused,
+      pinned: unused,
       resolve,
       key: unused,
       external: unused,

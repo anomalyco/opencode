@@ -111,6 +111,7 @@ export const integration = (
     transform,
     connection: {
       active: unused,
+      pinned: unused,
       resolve: unused,
       key: unused,
       external: unused,

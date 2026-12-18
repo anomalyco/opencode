@@ -396,6 +396,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`permission\` text,
           \`agent\` text,
           \`model\` text,
+          \`credentials\` text,
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL,
           \`time_busy\` integer,

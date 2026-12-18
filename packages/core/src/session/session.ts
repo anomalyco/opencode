@@ -2,6 +2,8 @@ export * as Session from "./session.js"
 
 import { DateTime, Effect, Fiber, Scope } from "effect"
 import type { Agent } from "@opencode/schema/agent"
+import type { Credential } from "@opencode/schema/credential"
+import type { IntegrationID } from "@opencode/schema/integration-id"
 import type { Model } from "@opencode/schema/model"
 import type { Permission } from "@opencode/schema/permission"
 import { Event } from "@opencode/schema/event"
@@ -130,6 +132,22 @@ export const make = Effect.fn("Session.make")(function* () {
     )
       return
     yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model: input.model, previous: session.model })
+  })
+  /**
+   * A null `credentialID` clears the pin. The caller checks that the credential belongs to the integration: the
+   * Session runs globally, while an integration's connections are Location-scoped.
+   */
+  const switchCredential = Effect.fn("Session.switchCredential")(function* (
+    sessionID: SessionSchema.ID,
+    input: { integrationID: IntegrationID; credentialID: Credential.ID | null },
+  ) {
+    const session = yield* get(sessionID)
+    if ((session.experimental?.credentials?.[input.integrationID] ?? null) === input.credentialID) return
+    yield* bus.publish(SessionEvent.CredentialSelected, {
+      sessionID,
+      integrationID: input.integrationID,
+      credentialID: input.credentialID,
+    })
   })
   const mutatePending = (
     sessionID: SessionSchema.ID,
@@ -364,6 +382,7 @@ export const make = Effect.fn("Session.make")(function* () {
     setPermissions,
     switchAgent,
     switchModel,
+    switchCredential,
     inbox,
     prompt,
     synthetic,
@@ -390,6 +409,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const setPermissions = operations.setPermissions.bind(undefined, sessionID)
     const switchAgent = operations.switchAgent.bind(undefined, sessionID)
     const switchModel = operations.switchModel.bind(undefined, sessionID)
+    const switchCredential = operations.switchCredential.bind(undefined, sessionID)
     const inbox = operations.inbox.bind(undefined, sessionID)
     const prompt = operations.prompt.bind(undefined, sessionID)
     const synthetic = operations.synthetic.bind(undefined, sessionID)
@@ -419,6 +439,7 @@ export const make = Effect.fn("Session.make")(function* () {
       setPermissions,
       switchAgent,
       switchModel,
+      switchCredential,
       inbox,
       prompt,
       synthetic,

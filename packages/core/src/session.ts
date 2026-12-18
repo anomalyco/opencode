@@ -6,6 +6,8 @@ import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
 import { Project } from "./project.js"
+import type { Credential } from "@opencode/schema/credential"
+import type { IntegrationID } from "@opencode/schema/integration-id"
 import { Model } from "@opencode/schema/model"
 import { Location } from "./location.js"
 import type { FileSystem } from "./filesystem.js"
@@ -209,6 +211,15 @@ export interface Interface {
   }) => Stream.Stream<SessionEvent.DurableEvent | EventLog.Synced, NotFoundError>
   readonly switchAgent: (input: { sessionID: SessionSchema.ID; agent: Agent.ID }) => Effect.Effect<void, NotFoundError>
   readonly switchModel: (input: { sessionID: SessionSchema.ID; model: Model.Ref }) => Effect.Effect<void, NotFoundError>
+  /**
+   * Experimental: run this Session on one of an integration's saved accounts instead of its active one. A null
+   * `credentialID` clears the pin. The caller checks that the credential belongs to the integration.
+   */
+  readonly switchCredential: (input: {
+    sessionID: SessionSchema.ID
+    integrationID: IntegrationID
+    credentialID: Credential.ID | null
+  }) => Effect.Effect<void, NotFoundError>
   readonly rename: (input: { sessionID: SessionSchema.ID; title: string }) => Effect.Effect<void, NotFoundError>
   readonly archive: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly unarchive: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
@@ -552,6 +563,7 @@ const layer = Layer.effect(
       skill: (input) => sessions.operations.skill(input.sessionID, input),
       switchAgent: (input) => sessions.operations.switchAgent(input.sessionID, input),
       switchModel: (input) => sessions.operations.switchModel(input.sessionID, input),
+      switchCredential: (input) => sessions.operations.switchCredential(input.sessionID, input),
       rename: (input) => sessions.operations.rename(input.sessionID, input),
       archive: sessions.operations.archive,
       unarchive: sessions.operations.unarchive,

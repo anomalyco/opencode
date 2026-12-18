@@ -17,6 +17,8 @@ import { SessionError } from "./session-error.js"
 import { Instruction } from "./instruction.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { Agent } from "./agent.js"
+import { Credential } from "./credential.js"
+import { IntegrationID } from "./integration-id.js"
 import { Skill as SkillSchema } from "./skill.js"
 import { Money } from "./money.js"
 import { Snapshot } from "./snapshot.js"
@@ -78,6 +80,18 @@ export const ModelSelected = Event.durable({
   },
 })
 export type ModelSelected = typeof ModelSelected.Type
+
+/** A null `credentialID` clears the pin, putting the integration back on its active account. */
+export const CredentialSelected = Event.durable({
+  type: "session.credential.selected",
+  ...options,
+  schema: {
+    ...Base,
+    integrationID: IntegrationID,
+    credentialID: Schema.NullOr(Credential.ID),
+  },
+})
+export type CredentialSelected = typeof CredentialSelected.Type
 
 export const Moved = Event.durable({
   type: "session.moved",
@@ -682,6 +696,7 @@ export const Definitions = Event.inventory(
   Created,
   AgentSelected,
   ModelSelected,
+  CredentialSelected,
   Moved,
   Renamed,
   MetadataUpdated,
