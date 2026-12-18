@@ -139,6 +139,7 @@ const PROXY_REAUTH_KEY = 'opencode-rune.proxy-reauth-at';
 const PROXY_REAUTH_COOLDOWN_MS = 15000;
 const PROXY_REAUTH_WINDOW_MS = 60000;
 const PROXY_REAUTH_MAX_ATTEMPTS = 2;
+const PROXY_REAUTH_STARTUP_MS = 30000;
 const PROXY_REAUTH_SW_ACK_MS = 100;
 const WARM_CRASH_KEY = 'opencode-rune.warm-pending';
 const LEGACY_SW_CACHE_RE = /^rune-v2-[0-9a-f]{12}$/;
@@ -603,6 +604,7 @@ async function redeemPairingCode(base, code) {
 
 // ── Same-origin reverse-proxy re-auth reload (bounded time-only cooldown + sliding window) ───
 let reauthTriggered = false;
+let startupReauthDisarmed = false;
 let pageServerKey = '';
 const OPENCODE_WWW_AUTHENTICATE = 'basic realm="secure area"';
 const MAX_AUTH_BODY_BYTES = 16384;
@@ -700,7 +702,9 @@ function reloadBypassingSwNav() {
   }
 }
 function triggerSameOriginReauth(base) {
-  if (isPlayground || reauthTriggered || !navigator.onLine || !isSameOriginPageServer(base)) return false;
+  if (isPlayground || reauthTriggered || startupReauthDisarmed || !navigator.onLine || !isSameOriginPageServer(base)) return false;
+  const elapsed = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+  if (elapsed > PROXY_REAUTH_STARTUP_MS) return false;
   const now = Date.now();
   const raw = readJson('sessionStorage', PROXY_REAUTH_KEY, null);
   const stored = Array.isArray(raw) ? raw : (typeof raw === 'number' ? [raw] : []);
@@ -749,7 +753,9 @@ function startFirstReads(base, token) {
     entry.promise = fetch(url, { headers, credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: controller.signal }).then(async r => {
       const isRedirect = r.type === 'opaqueredirect' || r.redirected || (r.status >= 300 && r.status < 400);
       const ct = (r.headers.get('content-type') ?? '').toLowerCase();
-      const isHtmlWall = ct.includes('text/html');
+      const media = ct.split(';')[0].trim();
+      const isHtml = media === 'text/html' || media === 'application/xhtml+xml';
+      const isHtmlWall = isHtml && (r.ok || r.status === 401 || r.status === 403);
       const isJson = isJsonContentType(ct);
       if ((isRedirect || isHtmlWall || r.status === 401 || r.status === 403) && window.opencodeStarted === map) {
         map.delete(url);
@@ -1493,7 +1499,13 @@ if (!needsSlash) {
 
   if (!isPlayground && target.kind === 'ok') {
     window.opencodeSetPageToken = (base, token) => dispatchAuth({ type: 'setVerified', server: base, token });
-    window.opencodeAuthConfirmed = (base, confirmedAuth) => dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
+    const disarmStartupReauth = () => { startupReauthDisarmed = true; };
+    window.addEventListener('pointerdown', disarmStartupReauth, { once: true, capture: true, passive: true });
+    window.addEventListener('keydown', disarmStartupReauth, { once: true, capture: true, passive: true });
+    window.opencodeAuthConfirmed = (base, confirmedAuth) => {
+      if (isSameOriginPageServer(base)) startupReauthDisarmed = true;
+      dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
+    };
     window.opencodeAuthRejected = (rejectedBase, rejectedAuth) => dispatchAuth({ type: 'rejected', server: rejectedBase, authHeader: rejectedAuth });
     window.opencodeAuthIntercepted = interceptedBase => triggerSameOriginReauth(interceptedBase);
     window.opencodeReauthPage = () => {

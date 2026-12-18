@@ -14,7 +14,16 @@ use serde_json::Value;
 /// Maximum number of normalized server base URLs tracked for SSO/proxy interception hints.
 const MAX_INTERCEPTED_TRACKED: usize = 64;
 
-static INTERCEPTED_URLS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+#[derive(Default)]
+struct InterceptState {
+    intercepted: HashSet<String>,
+    /// Normalized server bases where OpenCode itself answered at least once in this process.
+    /// Once reached, later interceptions happen mid-session and must not trigger an automatic
+    /// reload that skips terminal/storage flushing; the UI surfaces Sign in / Reload instead.
+    reached: HashSet<String>,
+}
+
+static INTERCEPTED_URLS: OnceLock<Mutex<InterceptState>> = OnceLock::new();
 static INTERCEPTED_VERSION: AtomicU64 = AtomicU64::new(0);
 
 fn normalized_base(url: &str) -> &str {
@@ -26,8 +35,9 @@ pub fn intercepted_version() -> u64 {
     INTERCEPTED_VERSION.load(Ordering::Relaxed)
 }
 
-/// Notifies the hosting web page (`window.opencodeAuthIntercepted(base)`) on a newly recorded
-/// SSO/proxy redirect or HTML login wall so it can perform a guarded network-navigation reload.
+/// Notifies the hosting web page (`window.opencodeAuthIntercepted(base)`) during startup (before
+/// OpenCode has answered for `base`) on a newly recorded SSO/proxy redirect, HTML login wall, or
+/// proxy `401`/`403` so it can perform a guarded network-navigation reload.
 #[cfg(target_arch = "wasm32")]
 fn notify_page_auth_intercepted(base: &str) {
     use wasm_bindgen::{JsCast, JsValue};
@@ -50,30 +60,39 @@ pub fn note_intercepted(url: &str) {
     if key.is_empty() {
         return;
     }
-    let inserted = {
-        let set = INTERCEPTED_URLS.get_or_init(|| Mutex::new(HashSet::new()));
-        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_INTERCEPTED_TRACKED && !guard.contains(key) {
-            guard.clear();
+    let (inserted, should_notify) = {
+        let state = INTERCEPTED_URLS.get_or_init(|| Mutex::new(InterceptState::default()));
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.intercepted.len() >= MAX_INTERCEPTED_TRACKED && !guard.intercepted.contains(key) {
+            guard.intercepted.clear();
         }
-        guard.insert(key.to_owned())
+        let inserted = guard.intercepted.insert(key.to_owned());
+        (inserted, inserted && !guard.reached.contains(key))
     };
     if inserted {
         INTERCEPTED_VERSION.fetch_add(1, Ordering::Relaxed);
-        #[cfg(target_arch = "wasm32")]
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = should_notify;
+    #[cfg(target_arch = "wasm32")]
+    if should_notify {
         notify_page_auth_intercepted(key);
     }
 }
 
-/// Clears any recorded SSO/proxy interception hint for `url` once OpenCode itself answers.
+/// Clears any recorded SSO/proxy interception hint for `url` once OpenCode itself answers and
+/// marks `url` as reached so subsequent mid-session interceptions do not trigger automatic reloads.
 pub fn clear_intercepted(url: &str) {
     let key = normalized_base(url);
     if key.is_empty() {
         return;
     }
-    if let Some(set) = INTERCEPTED_URLS.get()
-        && set.lock().unwrap_or_else(|e| e.into_inner()).remove(key)
-    {
+    let state = INTERCEPTED_URLS.get_or_init(|| Mutex::new(InterceptState::default()));
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.reached.len() < MAX_INTERCEPTED_TRACKED && !guard.reached.contains(key) {
+        guard.reached.insert(key.to_owned());
+    }
+    if guard.intercepted.remove(key) {
         INTERCEPTED_VERSION.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -84,9 +103,13 @@ pub fn is_intercepted(url: &str) -> bool {
     if key.is_empty() {
         return false;
     }
-    INTERCEPTED_URLS
-        .get()
-        .is_some_and(|set| set.lock().unwrap_or_else(|e| e.into_inner()).contains(key))
+    INTERCEPTED_URLS.get().is_some_and(|state| {
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .intercepted
+            .contains(key)
+    })
 }
 
 /// Masks userinfo in an authority, including scheme-less addresses and older double-prefixed URLs.
