@@ -394,3 +394,73 @@ pub(super) fn finish_markdown_el(
     md.build_str(&crate::palette::kit(p), md_src)
         .selection_group(false)
 }
+
+/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest ATX or
+/// Setext heading in `src` to `h3` (under the session `h1` and turn `h2`), avoiding `h2 -> h4` skips
+/// when a reply starts at `##`. Skips fenced (```` ``` ```` / `~~~`) and indented code blocks;
+/// returns `0` when `src` contains no headings or already starts at `h3` or deeper.
+pub(super) fn reply_heading_offset(src: &str) -> u8 {
+    if !src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-')) {
+        return 0;
+    }
+    let mut min_level = u8::MAX;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut prev_para = false;
+    for raw in src.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let indent = line.bytes().take(3).take_while(|&b| b == b' ').count();
+        let rest = &line[indent..];
+        let Some(&first) = rest.as_bytes().first() else {
+            prev_para = false;
+            continue;
+        };
+        if matches!(first, b' ' | b'\t') {
+            prev_para = false;
+            continue;
+        }
+        if let Some((ch, len)) = fence {
+            if first == ch {
+                let run = rest.bytes().take_while(|&b| b == ch).count();
+                if run >= len && rest[run..].bytes().all(|b| matches!(b, b' ' | b'\t')) {
+                    fence = None;
+                }
+            }
+            prev_para = false;
+            continue;
+        }
+        if matches!(first, b'`' | b'~') {
+            let run = rest.bytes().take_while(|&b| b == first).count();
+            if run >= 3 && (first != b'`' || !rest[run..].contains('`')) {
+                fence = Some((first, run));
+                prev_para = false;
+                continue;
+            }
+        }
+        if first == b'#' {
+            let run = rest.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&run)
+                && rest.as_bytes().get(run).is_none_or(|&b| matches!(b, b' ' | b'\t'))
+            {
+                min_level = min_level.min(run as u8);
+                if min_level == 1 {
+                    return 2;
+                }
+                prev_para = false;
+                continue;
+            }
+        }
+        if prev_para
+            && matches!(first, b'=' | b'-')
+            && rest.trim_end_matches([' ', '\t']).bytes().all(|b| b == first)
+        {
+            min_level = min_level.min(if first == b'=' { 1 } else { 2 });
+            if min_level == 1 {
+                return 2;
+            }
+            prev_para = false;
+            continue;
+        }
+        prev_para = !matches!(first, b'>' | b'-' | b'+' | b'*' | b'<');
+    }
+    if min_level == u8::MAX { 0 } else { 3u8.saturating_sub(min_level) }
+}

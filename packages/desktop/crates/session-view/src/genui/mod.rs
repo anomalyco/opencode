@@ -185,6 +185,7 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
     let fade = fade();
     let width = width_for(s, Some(session));
     let animate = crate::style::streaming_motion(s);
+    let heading_offset = crate::style::reply_heading_offset(src);
     let ordinal = |i: usize| hit_ordinals.and_then(|o| o.get(i).copied()).unwrap_or(i);
     let mut root: Option<El> = None;
     let mut below = 0.0f32;
@@ -201,7 +202,7 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
                     p, &src[r.clone()], seg_fade, seg_live, animate, markdown_style(p, p.text, width), &marks,
                     crate::copied::shared(s), || None, || Some(crate::images::md_media(s, session)), chips, None,
                     links.clone(), crate::style::CodeWrap::of(s, &seg_scope), None, None,
-                    crate::style::REPLY_HEADING_OFFSET,
+                    heading_offset,
                 );
                 // The first run is the root and keeps its blocks' keys from before any fence.
                 let el = if i == 0 { el } else { el.key(format!("md-{}", r.start)) };

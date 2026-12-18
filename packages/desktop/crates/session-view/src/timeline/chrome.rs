@@ -95,7 +95,7 @@ pub(super) fn timeline_stack_base(
     if assistive {
         // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
         // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
-        // and `landmark_entry()` lets F6 / Shift+F6 land here from the labelled `region` shell
+        // and `landmark_entry()` lets F6 / Shift+F6 land here from the enclosing `main` landmark
         // when `scope_memory` has no prior remembered focus in the region.
         // On `wasm32` keep `tab_index(-1)` so Tab skips it for pointer users while F6 and browse
         // mode still reach it; `focus_inset` paints only under keyboard focus modality.
@@ -265,8 +265,6 @@ pub(super) fn timeline_viewport_shell(
         // opencode#65758), with no ring: the rows inside show focus (opencode#65690).
         .focusable(true)
         .tab_index(-1)
-        .role("region")
-        .label_static(opencode_i18n::t!("session.tab.session"))
         .no_focus_ring()
         // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
         // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).

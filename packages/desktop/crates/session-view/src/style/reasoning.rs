@@ -6,7 +6,8 @@ use std::rc::Rc;
 use rune::{El, TextStyle, col, row, text};
 
 use super::{
-    CodeWrap, MarkdownHints, NESTED_GAP, REPLY_HEADING_OFFSET, SplitMarkdownOpts, UI, content_w, hover_none,
+    CodeWrap, MarkdownHints, NESTED_GAP, SplitMarkdownOpts, UI, content_w, hover_none,
+    reply_heading_offset,
     markdown_styled_wrap_scanned, markdown_styled_wrap_split, nested_collapsible, outline,
     sticky_top, streaming_motion,
 };
@@ -374,7 +375,7 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
             CodeWrap::scoped(&part_scope),
             meta.hints,
             meta.stream_key,
-            REPLY_HEADING_OFFSET,
+            reply_heading_offset(body_str),
         )
     };
     // One thought is its words; several stand a paragraph apart, an empty one left out unless
@@ -433,6 +434,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
 
     let settled = &src[..info.split];
     let tail = &src[info.split..];
+    let heading_offset = reply_heading_offset(src);
     let table_doc_key = stream_key.map_or_else(
         || {
             let mut h = DefaultHasher::new();
@@ -465,7 +467,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
             (hover_none(), animate),
             content_w().to_bits(),
             style,
-            (part_scope, link_help_ver),
+            (part_scope, link_help_ver, heading_offset),
         )
             .hash(&mut h);
         match stream_key {
@@ -512,7 +514,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
                     crate::table_fmt::StreamRole::Prefix,
                 )),
                 code_index_offset: 0,
-                heading_level_offset: REPLY_HEADING_OFFSET,
+                heading_level_offset: heading_offset,
             },
         )
         .key(prefix_key.to_owned())
@@ -547,7 +549,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
                 crate::table_fmt::StreamRole::Tail,
             )),
             code_index_offset: info.settled_source_fences,
-            heading_level_offset: REPLY_HEADING_OFFSET,
+            heading_level_offset: heading_offset,
         },
     )
     .key("md-tail");

@@ -445,8 +445,7 @@ pub fn markdown_styled_wrap<S: TimelineHost>(
     )
 }
 
-/// Accessibility heading-level shift placing transcript reply headings under session `h1` + turn `h2`.
-pub(crate) const REPLY_HEADING_OFFSET: u8 = 2;
+pub(crate) use self::outline::reply_heading_offset;
 
 /// Split-render options threaded from `timeline::stream_prefix` into [`markdown_styled_wrap_split`].
 #[derive(Clone, Copy)]

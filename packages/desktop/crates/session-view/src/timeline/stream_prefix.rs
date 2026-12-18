@@ -29,7 +29,7 @@ use syntax::{
 use super::row_height::{FLAG_MATH, TextScan};
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{CodeWrap, MarkdownHints, REPLY_HEADING_OFFSET, SplitMarkdownOpts};
+use crate::style::{CodeWrap, MarkdownHints, SplitMarkdownOpts, reply_heading_offset};
 use crate::table_fmt::{StreamRole, TableCacheKey};
 
 /// Minimum settled prefix byte length before splitting pays for a dedicated memo boundary.
@@ -586,6 +586,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let copied = crate::copied::shared(s);
     let settled = &src[..info.split];
     let tail = &src[info.split..];
+    let heading_offset = reply_heading_offset(src);
     let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key_for(s, Some(session))).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
@@ -601,7 +602,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
             opencode_i18n::locale().id(), crate::scroller::device_scale().to_bits(),
             (crate::style::hover_none(), animate),
             (row_max_w.to_bits(), row_pl.to_bits(), bool_code_ov, crate::style::content_w().to_bits(), overflow_frame.as_deref()),
-            (prompt, message, session, row_key, tips, S::reply_link_help_version()),
+            (prompt, message, session, row_key, tips, S::reply_link_help_version(), heading_offset),
         ).hash(&mut h);
         match stream_key {
             Some(k) if k.len == src.len() => (1u8, k.source_id, k.epoch, info.split).hash(&mut h),
@@ -623,7 +624,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
         crate::style::markdown_styled_wrap_split::<S>(
             p, settled, 0.0, false, animate, style.clone(), &[], Rc::clone(&copied), get_msg_rc,
             make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
-            SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: REPLY_HEADING_OFFSET },
+            SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset },
         ).key(prefix_key)
     });
 
@@ -637,7 +638,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let tail_el = crate::style::markdown_styled_wrap_split::<S>(
         p, tail, fade, true, animate, style.clone(), &[], copied, get_msg_rc, make_media, tips,
         info.tail_dir.or(prompt), None, tail_wrap, Some(info.tail_hints), tail_stream_key,
-        SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, heading_level_offset: REPLY_HEADING_OFFSET },
+        SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, heading_level_offset: heading_offset },
     ).key("md-tail");
     let tail_el = if info.seam_mt > 0.0 { tail_el.mt(info.seam_mt) } else { tail_el };
     Some(col().w_full().child(prefix_el).child(tail_el))
