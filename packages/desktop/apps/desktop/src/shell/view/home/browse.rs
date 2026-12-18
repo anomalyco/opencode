@@ -147,6 +147,10 @@ impl<'a> Query<'a> {
         if needle.is_empty() {
             return true;
         }
+        // Delegate long queries on long text to `str::contains` (Two-Way) to avoid quadratic scans.
+        if needle.len() > 32 && hay.len() > 128 {
+            return hay.to_lowercase().contains(needle);
+        }
         if self.ascii && (self.ascii_safe || hay.is_ascii()) {
             let nb = needle.as_bytes();
             return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
