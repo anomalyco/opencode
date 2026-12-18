@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod cache_budget;
+mod search;
 mod sweep;
 pub mod code_paths;
 pub mod content;
@@ -40,6 +41,7 @@ use rune_kit::{FileNode, TreeModel};
 
 use data::build_workspace_tree;
 
+pub use search::Search;
 pub use sweep::{FilesSweepMode, hibernate_sessions, sweep_files};
 pub use code_paths::{
     CodePaths, PathCheck, check_code_paths, open_code_path, open_file_picker, reply_code_links,
@@ -136,53 +138,6 @@ pub struct SessionFiles {
     pub docs_rev: u64,
     /// What the narrow window's Files view shows (`narrow`).
     pub narrow: narrow::NarrowFiles,
-}
-
-/// The server's search for the files a filter names, as Desktop's
-/// `gui-plugins/src/file/search-machine.ts` (`FileSearchState`): idle, searching a query (the
-/// last results stay listed meanwhile, as its `previous`), or that query's results.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Search {
-    #[default]
-    Idle,
-    Searching { query: String, previous: Vec<String> },
-    Ready { query: String, files: Vec<String> },
-}
-
-impl Search {
-    /// The query asked last, answered or not.
-    pub fn asked(&self) -> Option<&str> {
-        match self {
-            Search::Idle => None,
-            Search::Searching { query, .. } | Search::Ready { query, .. } => Some(query),
-        }
-    }
-
-    /// The files found: the last answer, while the next query loads too.
-    pub fn found(&self) -> &[String] {
-        match self {
-            Search::Idle => &[],
-            Search::Searching { previous, .. } => previous,
-            Search::Ready { files, .. } => files,
-        }
-    }
-
-    fn phase(&self) -> u8 { match self { Search::Idle => 0, Search::Searching { .. } => 1, Search::Ready { .. } => 2 } }
-
-    /// Asks for query; false when it was asked already.
-    fn ask(&mut self, query: &str) -> bool {
-        if self.asked() == Some(query) { return false; }
-        let previous = std::mem::take(self).found().to_vec();
-        *self = Search::Searching { query: query.to_owned(), previous };
-        true
-    }
-
-    /// The answer to query; an answer to an earlier query is stale. True when it landed.
-    pub(crate) fn answered(&mut self, query: &str, files: Vec<String>) -> bool {
-        if !matches!(self, Search::Searching { query: q, .. } if q == query) { return false; }
-        *self = Search::Ready { query: query.to_owned(), files };
-        true
-    }
 }
 
 type VisibleTreeCache = (u64, usize, std::rc::Rc<[usize]>, u64);
@@ -550,6 +505,8 @@ pub struct FilesPane {
     pub empty_doc: CodeDocState,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
+    /// How wide rendered Markdown and HTML run, the same for every file.
+    pub read_width: markdown::ReadWidth,
     /// Each file's reads (`content`), and each spawned read attempt's originating server base URL.
     pub reads: content::Reads,
     pub(crate) read_servers: HashMap<u64, String>,
@@ -628,6 +585,7 @@ impl Default for FilesPane {
             empty_doc: CodeDocState::default(),
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
+            read_width: markdown::ReadWidth::default(),
             reads: Default::default(),
             read_servers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]

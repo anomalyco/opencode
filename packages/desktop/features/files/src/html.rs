@@ -23,8 +23,8 @@ use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextHighlight, TextStyle, Tx
 use rune_kit::ScrollBar;
 
 use super::label_find::LabelDoc;
+use crate::markdown::ReadWidth;
 
-const READ_MAX_W: f32 = 820.0;
 const MIN_VIRTUAL_ITEMS: usize = 24;
 const ITEM_EST_H: f32 = 36.0;
 
@@ -571,16 +571,18 @@ pub(crate) fn view<H: 'static>(
     path: &str,
     p: &Pal,
     doc: &Arc<Page>,
+    width: ReadWidth,
     pose_layer: Option<RetainedLayerId>,
     marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
 ) -> El {
     let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
-    let mut doc_el = col()
-        .key("html-document")
-        .role("document")
-        .label(path.to_owned())
-        .w_full()
-        .max_w(READ_MAX_W);
+    let mut doc_el = width.cap(
+        col()
+            .key("html-document")
+            .role("document")
+            .label(path.to_owned())
+            .w_full(),
+    );
     if opencode_ui::style::a11y_active() {
         doc_el = doc_el.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring();
     }

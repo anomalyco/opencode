@@ -253,7 +253,7 @@ pub(super) fn build() -> WorkspaceCodeModule {
         observe_window_full_screen: |s, fs| if let Some(f) = s.kernel.slots.try_untracked(&FILES) { f.observe_window_full_screen(fs); },
         link_tip_prepare: |s| files_feat::link_tip::prepare(s),
         enter_reply_fullscreen: |s, name, clip, tx| files_feat::video::enter_reply_fullscreen(s, name, clip, tx),
-        reload_wrap_prefs: |s| { let wrap = files_feat::markdown::WrapPrefs::load(s); s.kernel.slots.get_mut(&FILES).wrap = wrap; },
+        reload_wrap_prefs: |s| { let wrap = files_feat::markdown::WrapPrefs::load(s); let width = files_feat::markdown::ReadWidth::load(s); let pane = s.kernel.slots.get_mut(&FILES); pane.wrap = wrap; pane.read_width = width; },
         local_workspace_files: |s, sid, q, lim| s.kernel.slots.get(&FILES).sessions.get(sid).map(|w| w.local_files(q, lim)).unwrap_or_default(),
         markdown_quote_visible: crate::quote::markdown_quote_visible_impl,
         selected_lines: selected_lines_impl,
@@ -413,7 +413,10 @@ fn init_state_impl(
         s.kernel.slots.get_mut(&REVIEW).set_waker(w);
     }
     let wrap = files_feat::markdown::WrapPrefs::load(s);
-    s.kernel.slots.get_mut(&FILES).wrap = wrap;
+    let width = files_feat::markdown::ReadWidth::load(s);
+    let pane = s.kernel.slots.get_mut(&FILES);
+    pane.wrap = wrap;
+    pane.read_width = width;
     if let Some(mode) = diff_mode { s.kernel.slots.get_mut(&REVIEW).diff_mode = mode; }
     if let Some(expand) = expand_mode { s.kernel.slots.get_mut(&REVIEW).expand_mode = expand; }
     for item in pending_custom {
