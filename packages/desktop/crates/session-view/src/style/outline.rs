@@ -395,6 +395,28 @@ pub(super) fn finish_markdown_el(
         .selection_group(false)
 }
 
+fn skip_yaml_frontmatter(src: &str) -> &str {
+    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let Some((first_raw, rest)) = body.split_once('\n') else {
+        return body;
+    };
+    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
+    if first != "---" {
+        return body;
+    }
+    let mut cursor = rest;
+    while !cursor.is_empty() {
+        let (raw, after) = cursor.split_once('\n').unwrap_or((cursor, ""));
+        let trimmed = raw.strip_suffix('\r').unwrap_or(raw).trim_end_matches([' ', '\t']);
+        if trimmed == "---" || trimmed == "..." {
+            return after;
+        }
+        cursor = after;
+    }
+    // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
+    body
+}
+
 fn has_heading_hint(src: &str) -> bool {
     src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-'))
 }
@@ -450,10 +472,11 @@ fn min_heading_level_uncached(src: &str) -> u8 {
 /// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
 /// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
 pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
+    let body = skip_yaml_frontmatter(src);
     let min_level = if streaming {
-        min_heading_level_uncached(src)
+        min_heading_level_uncached(body)
     } else {
-        min_heading_level_cached(src)
+        min_heading_level_cached(body)
     };
     offset_for_min_level(min_level)
 }
@@ -462,7 +485,7 @@ pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
 /// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
 /// trailing block uncached (skipping `tail` when `settled` already contains an `h1`).
 pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
-    let settled_min = min_heading_level_cached(settled);
+    let settled_min = min_heading_level_cached(skip_yaml_frontmatter(settled));
     if settled_min == 1 {
         return 2;
     }
