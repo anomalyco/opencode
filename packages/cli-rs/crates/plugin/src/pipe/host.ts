@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url"
 import { isBuiltin } from "node:module"
 import { plugin as runtime } from "bun"
 import { context as compat, inside, modules, real, reported } from "./compat.js"
+import { resolveEntry } from "./entry"
 
 const MAGIC = "opencode-js-host"
 const VERSION = 1
@@ -785,30 +786,6 @@ function manifestOf(plugin: Plugin) {
     })),
     ...(plugin.claims.length ? { claims: plugin.claims.map((claim) => ({ target: claim.target })) } : {}),
   }
-}
-
-function resolveEntry(dir: string): { entry: string } | { error: string } | { missing: string } {
-  let name: string | undefined
-  const file = path.join(dir, "package.json")
-  if (existsSync(file)) {
-    try {
-      const json = JSON.parse(readFileSync(file, "utf8"))
-      if (typeof json?.name === "string" && json.exports !== undefined) name = json.name
-    } catch {}
-  }
-  const specifier = name ? `${name}/tui` : path.resolve(dir, "tui")
-  const entry = (() => {
-    try {
-      return Bun.resolveSync(specifier, dir)
-    } catch (error) {
-      // A confined plugin's resolution the hook refused is its failure; one that finds nothing has no TUI module.
-      if (message(error).includes(OUTSIDE)) return { error: message(error) }
-      return { missing: message(error) }
-    }
-  })()
-  if (typeof entry !== "string") return entry
-  const own = existsSync(entry) && inside(real(dir), real(entry)) && path.relative(real(dir), real(entry)) !== ""
-  return own ? { entry } : { error: `its TUI module ${entry} is outside the plugin's directory` }
 }
 
 // The package a plugin imports that its directory does not hold, said so (js-no-install): Bun runs with auto-install off
