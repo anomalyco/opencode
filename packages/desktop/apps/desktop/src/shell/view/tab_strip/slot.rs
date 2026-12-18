@@ -14,6 +14,7 @@ use super::{DRAFT_PENCIL, StripCtx, TabMeta, active_flight};
 use crate::App;
 use crate::palette::Pal;
 use crate::session_menu::Target;
+use crate::shell::navigation::row::{stack_key, stack_key_parts};
 use super::super::{GLIDE, UI_MED, sidebar};
 
 /// Break elements standing between tabs (`TabStrip::breaks`), paired with their
@@ -151,7 +152,8 @@ fn attach_tab_label(
     let marks_pad = sidebar::pins::slot_marks_pad(muted, has_draft);
     let end: f32 = marks_pad + if touch && has_status { 40.0 } else { 24.0 };
     let hidden = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
-    let wrap_key = format!("tab-lbl-{strip_key}-{id}");
+    let (mut wrap_buf, mut wrap_ov) = ([0u8; 256], String::new());
+    let wrap_key = stack_key_parts(&mut wrap_buf, &mut wrap_ov, &["tab-lbl-", strip_key, "-", id]);
     let wrap_ver = {
         let mut h = DefaultHasher::new();
         (
@@ -165,7 +167,7 @@ fn attach_tab_label(
             .hash(&mut h);
         h.finish()
     };
-    let wrap = rune::memo(wrap_key.as_str(), wrap_ver, || {
+    let wrap = rune::memo(wrap_key, wrap_ver, || {
         let overlay = if active_pill {
             Some(p.pressed)
         } else if marked {
@@ -206,7 +208,7 @@ fn attach_tab_label(
                 .dir(rune::Direction::Auto),
         );
         row()
-            .key(wrap_key.clone())
+            .key(wrap_key)
             .pin(None, Some(0.0), Some(end), Some(0.0))
             .center_y()
             .a11y_hidden()
@@ -455,7 +457,12 @@ pub(super) fn item<'a>(
             .hash(&mut h);
         h.finish()
     });
-    let av_key_opt = (!draft || (show_hints && shortcut.is_some())).then(|| format!("tab-av-{strip_key}-{uid}"));
+    let (mut av_buf, mut av_ov) = ([0u8; 256], String::new());
+    let av_key_opt = if !draft || (show_hints && shortcut.is_some()) {
+        Some(stack_key_parts(&mut av_buf, &mut av_ov, &["tab-av-", strip_key, "-", uid.as_str()]))
+    } else {
+        None
+    };
     let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
     let close_title = face.title.trim();
     if !close_title.is_empty() {
@@ -474,7 +481,7 @@ pub(super) fn item<'a>(
             fallback_name,
             heard,
         );
-        let av = rune::memo(av_key.as_str(), av_ver, || {
+        let av = rune::memo(av_key, av_ver, || {
             let built = match (draft, hide_avatar) {
                 (true, _) if show_hints => crate::icons::shortcut_badge(p, shortcut.unwrap_or(1)),
                 (true, _) => icon(&DRAFT_PENCIL, 16.0).color(if is_active { p.icon } else { p.icon_muted }),
@@ -489,8 +496,8 @@ pub(super) fn item<'a>(
             // While you hear one of its pages, the speaker takes the avatar's 16 pt place inside
             // the pill, where the strip already lays the title out around it.
             match heard {
-                Some(id) => sidebar::pins::speaker_mark(p, id).key(av_key.clone()),
-                None => built.key(av_key.clone()),
+                Some(id) => sidebar::pins::speaker_mark(p, id).key(av_key),
+                None => built.key(av_key),
             }
         });
         item.avatar(av)
@@ -503,11 +510,12 @@ pub(super) fn item<'a>(
     let (count, vertical, hover_none) = (ctx.count, ctx.vertical, ctx.hover_none);
     item.decorate(move |slot, density| {
         if let Some(ver) = slot_ver {
-            let slot_key = format!("t-{}", nav_ids[index]);
+            let (mut slot_buf, mut slot_ov) = ([0u8; 160], String::new());
+            let slot_key = stack_key(&mut slot_buf, &mut slot_ov, "t-", &nav_ids[index]);
             // Pre-apply `aria_tab` attributes inside the memo so `built.root` matches the
             // trailing `rune_headless::tab_strip::aria_tab` pass in `tab::build` and preserves
             // Rune's `same_root_el` flattened-node reuse across unchanged tabs.
-            rune::memo(slot_key.as_str(), (ver, density), move || {
+            rune::memo(slot_key, (ver, density), move || {
                 decorate_slot(
                     slot,
                     density,

@@ -9,6 +9,7 @@ use rune_kit::shell::TabItemStatus;
 use super::*;
 use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::session_menu::{Spot, Target, preferences};
+use crate::shell::navigation::row::stack_key;
 use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
 use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
@@ -515,9 +516,10 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let hidden = pins::hidden_mark(s, g);
     let hidden_draft = group_has_hidden_draft(s, g, open);
-    let menu_key = format!("pin-group-menu-{}", g.id);
-    let menu_open = s.popup.open_at(&menu_key);
-    let hdr_key = format!("pin-group-row-{}", g.id);
+    let (mut menu_buf, mut menu_ov, mut hdr_buf, mut hdr_ov) = ([0u8; 160], String::new(), [0u8; 160], String::new());
+    let menu_key = stack_key(&mut menu_buf, &mut menu_ov, "pin-group-menu-", &g.id);
+    let menu_open = s.popup.open_at(menu_key);
+    let hdr_key = stack_key(&mut hdr_buf, &mut hdr_ov, "pin-group-row-", &g.id);
     let hidden_tag = hidden.map(|m| match m {
         HiddenMark::Attention => 1u8,
         HiddenMark::Failed => 2,
@@ -529,11 +531,11 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
         (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, hidden_draft, menu_open),
     )
         .hash(&mut h);
-    let header_row = rune::memo(hdr_key.as_str(), h.finish(), || {
+    let header_row = rune::memo(hdr_key, h.finish(), || {
         let marker = group_marker(p, g.color, hidden, true, ctx.rtl);
         let label_el = super::section_head::fade(text(g.name.clone()).font(UI_MED).color(p.text).shrink().min_w(0.0), UI_MED).dir(rune::Direction::Auto);
         let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
-        let (trigger_key, ctx_key) = (menu_key.clone(), menu_key.clone());
+        let (trigger_key, ctx_key) = (menu_key.to_owned(), menu_key.to_owned());
         let toggle_key = format!("pin-group-trigger-{}", g.id);
         let mut trigger = row()
             .key(toggle_key.clone())
@@ -570,8 +572,8 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
         if hidden_draft {
             trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
         }
-        let dots = super::super::home::projects::icon_button(p, &menu_key, t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
-            .menu_button(menu_key.clone(), move |s: &mut App, tx: &mut Tx| {
+        let dots = super::super::home::projects::icon_button(p, menu_key, t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
+            .menu_button(menu_key, move |s: &mut App, tx: &mut Tx| {
                 open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
             });
         let dots = el().pin(None, Some(4.0), Some(4.0), None).child(if menu_open { dots } else { session_view::style::hover_reveal(dots) });

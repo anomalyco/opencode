@@ -16,6 +16,7 @@ pub(crate) use slot::TabBreaks;
 
 use super::*;
 use crate::session_menu::{Spot, Target};
+use crate::shell::navigation::row::stack_key;
 
 /// The matched-flight prefix every tab shares across layouts.
 pub(crate) const MATCHED: &str = "shell-tab";
@@ -208,7 +209,10 @@ fn compute_tab_meta<'a>(
     let draft = t.is_draft();
     let face = tab_face(s, t);
     let tgt = target(s, t);
-    let multi = ctx.sel_on && super::sidebar::selection::is_selected(s, &format!("tab:{uid}"));
+    let multi = ctx.sel_on && {
+        let (mut sel_buf, mut sel_ov) = ([0u8; 160], String::new());
+        super::sidebar::selection::is_selected(s, stack_key(&mut sel_buf, &mut sel_ov, "tab:", uid))
+    };
     let menu_open = ctx.menu_on == Some(&tgt);
     let marked = menu_open || multi;
     let mark = match marks_snap {
