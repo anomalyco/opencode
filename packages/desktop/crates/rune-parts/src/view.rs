@@ -120,19 +120,19 @@ struct Ctx<'a> {
 pub fn outline(nodes: &[Node], width: f32, t: &PartsTheme, r: &dyn PartsResolver) -> El {
     let cx = Ctx { t, r };
     let mut out = Vec::new();
-    let mut loose: Vec<&Node> = Vec::new();
-    for n in nodes {
+    let mut loose_start: Option<usize> = None;
+    for (i, n) in nodes.iter().enumerate() {
         if framed(n) {
-            if !loose.is_empty() {
-                out.push(cx.panel(&std::mem::take(&mut loose), width));
+            if let Some(start) = loose_start.take() {
+                out.push(cx.panel(&nodes[start..i], width));
             }
             out.push(cx.node(n, width));
         } else {
-            loose.push(n);
+            loose_start.get_or_insert(i);
         }
     }
-    if !loose.is_empty() {
-        out.push(cx.panel(&loose, width));
+    if let Some(start) = loose_start {
+        out.push(cx.panel(&nodes[start..], width));
     }
     col().key("ui").w_full().gap(12.0).children(out)
 }
@@ -202,7 +202,7 @@ impl Ctx<'_> {
         };
         match spec.name {
             "row" => self.row(n, width),
-            "col" => col().key(key).w_full().children(self.stack(&n.kids.iter().collect::<Vec<_>>(), width)),
+            "col" => col().key(key).w_full().children(self.stack(&n.kids, width)),
             "box" => self.frame(n, width, false, "box"),
             "screen" => self.frame(n, width, false, "screen"),
             "phone" => self.frame(n, width.min(PHONE), true, "phone"),
@@ -210,7 +210,7 @@ impl Ctx<'_> {
             "title" => self.r.inline(&p.text, TITLE, t.text).key(key),
             "text" => self.r.inline(&p.text, BODY, t.text).key(key),
             "item" => {
-                let words = self.with_detail(&key, &p.text, &p.detail, width - MARK - 8.0);
+                let words = self.with_detail(key, &p.text, &p.detail, width - MARK - 8.0);
                 row().key(key).w_full().gap(8.0).items_start()
                     .child(mark_at(tone_of(t, p.tone.as_deref()), BODY, t))
                     .child(words)
@@ -222,7 +222,7 @@ impl Ctx<'_> {
                 }
                 let label_w = if width < NARROW { 0.0 } else { (width * 0.22).clamp(64.0, 120.0) + 12.0 };
                 let mark_w = if p.tone.is_some() { MARK + 8.0 } else { 0.0 };
-                v = v.child(self.with_detail(&key, &p.text, &p.detail, width - label_w - mark_w));
+                v = v.child(self.with_detail(key, &p.text, &p.detail, width - label_w - mark_w));
                 let label = text(p.key.clone()).font(BODY).color(t.muted);
                 let r = row().key(key).w_full().py(2.0);
                 // Narrow, the label sits over its value rather than truncating beside it.
@@ -282,8 +282,8 @@ impl Ctx<'_> {
 
     /// Kids one under another, spaced by what they are: list lines close, kv rows ruled like
     /// facts, chat lines apart.
-    fn stack(&self, kids: &[&Node], width: f32) -> Vec<El> {
-        let mut out = Vec::new();
+    fn stack(&self, kids: &[Node], width: f32) -> Vec<El> {
+        let mut out = Vec::with_capacity(kids.len());
         let mut prev: Option<&str> = None;
         for k in kids {
             let name = k.part.name.as_str();
@@ -328,7 +328,7 @@ impl Ctx<'_> {
     }
 
     /// The quiet panel loose lines share at the top of an outline.
-    fn panel(&self, kids: &[&Node], width: f32) -> El {
+    fn panel(&self, kids: &[Node], width: f32) -> El {
         let key = kids.first().map_or_else(|| "panel".into(), |k| format!("panel{}", k.key()));
         col().key(key).w_full().px(FRAME_X).py(FRAME_Y + 2.0).radius(RADIUS).fill(self.t.text.alpha(FILL))
             .children(self.stack(kids, width - 2.0 * FRAME_X))
@@ -350,8 +350,7 @@ impl Ctx<'_> {
         } else if !title.is_empty() {
             c = c.child(text(title).key("title").font(LABEL).color(t.faint).pb(4.0).wrap());
         }
-        let kids: Vec<&Node> = n.kids.iter().collect();
-        c = c.children(self.stack(&kids, inner));
+        c = c.children(self.stack(&n.kids, inner));
         if phone { c.w(width.min(PHONE)).shrink() } else { c.w_full() }
     }
 
