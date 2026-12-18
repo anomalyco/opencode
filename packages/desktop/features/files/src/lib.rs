@@ -506,9 +506,12 @@ impl SessionFiles {
         self.tree_rev = self.tree_rev.wrapping_add(1);
     }
 
-    /// Toggles `dir_path` in place when `known_files`/`known_dirs` (and placeholders) are unchanged.
+    /// Toggles `dir_path` in place when `known_files`/`known_dirs` (and placeholders) are unchanged,
+    /// keeping a selected descendant selected across collapse (matching `rebuild_tree`).
     pub(crate) fn set_dir_expanded(&mut self, dir_path: &str, open: bool) {
+        let reselect = (!open).then(|| self.tree.cursor().filter(|&id| self.tree.is_selected(id) && std::iter::successors(self.tree.parent(id), |&p| self.tree.parent(p)).any(|p| p == dir_path))).flatten().map(str::to_owned);
         self.tree.set_expanded(dir_path, open);
+        if let Some(id) = reselect && !self.tree.is_selected(&id) { self.tree.select(&id); }
         *self.visible_tree_cache.get_mut() = None;
         self.tree_rev = self.tree_rev.wrapping_add(1);
     }
