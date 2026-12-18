@@ -71,7 +71,7 @@ pub use servers::{
     connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,
 };
 pub use sources::{Origin, Tier};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use surfaces::dialog_card;
 pub use surfaces::{
     WindowSlotRender, dialog_view_in, draft_composer_after_slots, file_viewer, has_live_settings_section, has_running_slot, has_slot,

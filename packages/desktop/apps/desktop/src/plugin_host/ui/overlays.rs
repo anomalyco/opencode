@@ -284,7 +284,7 @@ fn flyout_view(app: &App, p: &Pal, i: usize, flyout: &Flyout) -> Option<El> {
 
 /// The open plugin dialog's card sized for `win`, without its modal scrim or focus trap (for
 /// standalone story stages as well as [`dialog_view`]).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub fn dialog_card(app: &App, p: &Pal, win: [f32; 2]) -> Option<(&'static str, El)> {
     dialog_card_at(app, p, win).map(|(key, card, _)| (key, card))
 }
