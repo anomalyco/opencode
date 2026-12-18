@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use opencode_kit::model::{Message, ToolStatus};
+use opencode_kit::model::{Message, ToolStatus, Transcript};
 
 use super::blocks::{ScriptChangeItem, fill_script_changes, is_open_in, with_key};
 use super::plan::GroupPlan;
@@ -23,6 +23,116 @@ use crate::tools::{Call, Ctx};
 const CALL_H: f32 = 20.0;
 const PROSE_MAX_BYTES: usize = 2048;
 const PROSE_MAX_H: f32 = 320.0;
+
+mod ops {
+    use std::borrow::Cow;
+    use std::collections::{HashMap, HashSet};
+    use std::rc::Rc;
+
+    use opencode_kit::model::Transcript;
+
+    use super::{
+        Call, Ctx, Disclosures, GroupLocs, GroupPlan, Prepared, Projection, ScriptChangeItem, Step,
+        TimelineHost,
+    };
+    use crate::detail::Detail;
+    use crate::tools::script::ScriptOutputMeta;
+
+    pub(super) trait HeightsOps: 'static {
+        fn active_session_id(&self) -> Option<&str>;
+        fn timeline_detail(&self) -> Detail;
+        fn full_codemode(&self, session: &str) -> bool;
+        fn flatten_code_mode(&self) -> bool;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn timeline_rows(&self, t: &Transcript) -> Rc<Projection>;
+        fn session_revert(&self, session: &str) -> Option<&str>;
+        fn resolve_plan<'t>(
+            &self,
+            t: &'t Transcript,
+            key: &str,
+            start: usize,
+            group: &Rc<GroupLocs>,
+            flags: (bool, bool),
+        ) -> Option<Prepared<'t>>;
+        fn is_session_stopped(&self, session: &str) -> bool;
+        fn build_plan(
+            &self,
+            session: &str,
+            steps: &[Step<'_>],
+            at: Rc<GroupLocs>,
+            live: bool,
+            after: &HashSet<&str>,
+        ) -> GroupPlan;
+        fn mcp_apps_height(&self, session: &str, c: &Call<'_>) -> f32;
+        fn expanded(&self) -> &Disclosures;
+        fn estimate_changes_height(
+            &self,
+            session: &str,
+            list: &[ScriptChangeItem<'_>],
+            output_after: &HashMap<String, ScriptOutputMeta>,
+        ) -> f32;
+        fn estimate_file_calls_height(&self, session: &str, calls: &[Call<'_>]) -> f32;
+        fn shows_body_with(&self, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> bool;
+        fn current_output_len(&self, c: &Call<'_>) -> usize;
+        fn current_output<'a>(&'a self, c: &Call<'a>) -> Cow<'a, str>;
+        fn display_open(&self, cx: Ctx<'_>, c: &Call<'_>) -> bool;
+        fn shown_calls_limit(&self, id: &str) -> usize;
+        fn is_execute_output_open(&self, id: &str) -> bool;
+        fn estimate_flat_output_row(&self, id: &str, prefix: &str, raw_len: usize) -> f32;
+    }
+
+    const _: Option<&dyn HeightsOps> = None;
+
+    impl<S: TimelineHost> HeightsOps for S {
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
+        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
+        fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, session, f); }
+        fn timeline_rows(&self, t: &Transcript) -> Rc<Projection> { crate::timeline::rows(self, t) }
+        fn session_revert(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_revert(self, session) }
+        fn resolve_plan<'t>(&self, t: &'t Transcript, key: &str, start: usize, group: &Rc<GroupLocs>, (live, after): (bool, bool)) -> Option<Prepared<'t>> {
+            crate::timeline::group_hash::plan::resolve(self, t, key, start, group, live, after, true)
+        }
+        fn is_session_stopped(&self, session: &str) -> bool { <S as TimelineHost>::is_session_stopped(self, session) }
+        fn build_plan(&self, session: &str, steps: &[Step<'_>], at: Rc<GroupLocs>, live: bool, after: &HashSet<&str>) -> GroupPlan {
+            GroupPlan::new(self, session, steps, at, live, after, &[])
+        }
+        fn mcp_apps_height(&self, session: &str, c: &Call<'_>) -> f32 { <S as TimelineHost>::mcp_apps_height(self, session, c) }
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn estimate_changes_height(&self, session: &str, list: &[ScriptChangeItem<'_>], output_after: &HashMap<String, ScriptOutputMeta>) -> f32 {
+            crate::tools::script::estimate_changes_height(self, session, list, output_after)
+        }
+        fn estimate_file_calls_height(&self, session: &str, calls: &[Call<'_>]) -> f32 {
+            crate::tools::script::estimate_file_calls_height(self, session, calls)
+        }
+        fn shows_body_with(&self, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> bool { crate::tools::shows_body_with(self, cx, c, after_changes) }
+        fn current_output_len(&self, c: &Call<'_>) -> usize { crate::tools::current_output_len(self, c) }
+        fn current_output<'a>(&'a self, c: &Call<'a>) -> Cow<'a, str> { crate::tools::current_output(self, c) }
+        fn display_open(&self, cx: Ctx<'_>, c: &Call<'_>) -> bool { crate::tools::Display::of(self, cx, c, true).open() }
+        fn shown_calls_limit(&self, id: &str) -> usize { crate::tools::shown_calls(self, id).1 }
+        fn is_execute_output_open(&self, id: &str) -> bool { crate::tools::is_execute_output_open(self, id) }
+        fn estimate_flat_output_row(&self, id: &str, prefix: &str, raw_len: usize) -> f32 {
+            crate::tools::script::estimate_flat_output_row(self, id, prefix, raw_len)
+        }
+    }
+}
+
+#[inline]
+fn with_transcript<R>(
+    s: &dyn ops::HeightsOps,
+    session: &str,
+    f: impl FnOnce(&Transcript) -> R,
+) -> Option<R> {
+    let mut out = None;
+    let mut f = Some(f);
+    s.visit_transcript(session, &mut |t| {
+        if let Some(f) = f.take() {
+            out = Some(f(t));
+        }
+    });
+    out
+}
 
 struct PressGroupParams<'a> {
     session: &'a str,
@@ -126,65 +236,71 @@ fn press_group_tail_in<'t>(
     .map(|skip| (skip, rows))
 }
 
+#[inline(never)]
+fn measure_press_group_ops(
+    s: &dyn ops::HeightsOps,
+    session: &str,
+    group_key: &str,
+    vh: f32,
+) -> Option<(usize, usize)> {
+    if s.active_session_id() != Some(session) {
+        return None;
+    }
+    let detail = s.timeline_detail();
+    let script_diffs = s.full_codemode(session);
+    let flatten_cm = s.flatten_code_mode();
+    let params = PressGroupParams {
+        session,
+        group_key,
+        vh,
+        detail: &detail,
+        script_diffs,
+        flatten_cm,
+    };
+    with_transcript(s, session, |t| {
+        let proj = s.timeline_rows(t);
+        let visible = &t.messages[..t.visible_len(s.session_revert(session))];
+        press_group_tail_in(
+            &proj,
+            visible,
+            &params,
+            &PressGroupHooks {
+                resolve_plan: &|start, group, live, after| {
+                    s.resolve_plan(t, group_key, start, group, (live, after))
+                },
+                is_stopped: &|| s.is_session_stopped(session),
+                build_plan: &|steps, at, live, after| s.build_plan(session, steps, at, live, after),
+                measure: &|steps, live, plan| row_height(s, session, group_key, steps, live, plan),
+            },
+        )
+    })
+    .flatten()
+}
+
 /// Toggles tool group `group_key` in `session` as a press on its header trigger does, walking
 /// trailing row heights lazily from the cached [`crate::timeline::Projection`] only when opening
 /// at the pinned end.
+#[inline]
 pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str, group_key: &str) {
     crate::disclosure::press_group_lazy(s, tx, Some(session), group_key, 0.0, |s, vh| {
-        if s.active_session_id() != Some(session) {
-            return None;
-        }
-        let detail = s.timeline_detail();
-        let script_diffs = s.full_codemode(session);
-        let flatten_cm = s.flatten_code_mode();
-        let params = PressGroupParams {
-            session,
-            group_key,
-            vh,
-            detail: &detail,
-            script_diffs,
-            flatten_cm,
-        };
-        s.with_transcript(session, |t| {
-            let proj = crate::timeline::rows(s, t);
-            let visible = &t.messages[..t.visible_len(s.session_revert(session))];
-            press_group_tail_in(
-                &proj,
-                visible,
-                &params,
-                &PressGroupHooks {
-                    resolve_plan: &|start, group, live, after| {
-                        crate::timeline::group_hash::plan::resolve(
-                            s, t, group_key, start, group, live, after, true,
-                        )
-                    },
-                    is_stopped: &|| s.is_session_stopped(session),
-                    build_plan: &|steps, at, live, after| {
-                        GroupPlan::new(s, session, steps, at, live, after, &[])
-                    },
-                    measure: &|steps, live, plan| {
-                        row_height(s, session, group_key, steps, live, plan)
-                    },
-                },
-            )
-        })
-        .flatten()
+        measure_press_group_ops(s, session, group_key, vh)
     });
 }
 
 #[inline(never)]
-fn app_height_in(steps: &[Step], height: &dyn Fn(&Call<'_>) -> f32) -> f32 {
+fn app_height_in(s: &dyn ops::HeightsOps, session: &str, steps: &[Step]) -> f32 {
     steps
         .iter()
         .filter_map(call)
         .filter(|c| c.summary().has_mcp_app())
-        .map(|c| height(&c))
+        .map(|c| s.mcp_apps_height(session, &c))
         .sum()
 }
 
 /// Frames sit outside the collapsing list. Their height belongs to the outer row only.
+#[inline]
 pub(crate) fn app_height<S: TimelineHost>(s: &S, session: &str, steps: &[Step]) -> f32 {
-    app_height_in(steps, &|c| s.mcp_apps_height(session, c))
+    app_height_in(s, session, steps)
 }
 
 struct RowHeightHooks<'a> {
@@ -248,11 +364,12 @@ fn row_height_in(
 }
 
 /// Conservative lower bound on what one planned row of an open group draws.
-fn row_height<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn row_height(
+    s: &dyn ops::HeightsOps,
     session: &str,
     group: &str,
-    steps: &[Step],
+    steps: &[Step<'_>],
     live: bool,
     plan: &GroupPlan,
 ) -> f32 {
@@ -267,17 +384,15 @@ fn row_height<S: TimelineHost>(
                 s.timeline_detail()
                     .expanded(crate::detail::Category::Thinking)
             },
-            est_changes: &|list| {
-                crate::tools::script::estimate_changes_height(s, session, list, &plan.output)
-            },
-            est_calls: &|calls| crate::tools::script::estimate_file_calls_height(s, session, calls),
+            est_changes: &|list| s.estimate_changes_height(session, list, &plan.output),
+            est_calls: &|calls| s.estimate_file_calls_height(session, calls),
             tool_row: &|c, row_live, after_changes| {
                 let cx = Ctx {
                     session,
                     live: row_live,
                     sticky: 0.0,
                 };
-                if crate::tools::shows_body_with(s, cx, c, after_changes) {
+                if s.shows_body_with(cx, c, after_changes) {
                     ROW_MIN_H + tool_body_height(s, cx, c, after_changes)
                 } else {
                     ROW_MIN_H
@@ -441,14 +556,15 @@ fn custom_tool_body_height(c: &Call) -> f32 {
 }
 
 /// Conservative lower bound on what a tool row draws under its trigger when `shows_body_with` holds.
-fn tool_body_height<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bool) -> f32 {
+#[inline(never)]
+fn tool_body_height(s: &dyn ops::HeightsOps, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> f32 {
     if let Some(h) = error_body_height(c) {
         return h;
     }
     match c.name {
         "shell" | "bash" => {
-            let out_len = crate::tools::current_output_len(s, c);
-            let open = crate::tools::Display::of(s, cx, c, true).open();
+            let out_len = s.current_output_len(c);
+            let open = s.display_open(cx, c);
             if out_len > crate::tools::LOG_INLINE {
                 // `Excerpt::Ends` card: 80 pt total while shut (`32 + 48`), ~144 pt when expanded.
                 if open { 108.0 } else { 48.0 }
@@ -458,7 +574,7 @@ fn tool_body_height<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bo
             } else if out_len == 0 {
                 shell_open_body_height(c, "")
             } else {
-                let out = crate::tools::current_output(s, c);
+                let out = s.current_output(c);
                 shell_open_body_height(c, &out)
             }
         }
@@ -466,17 +582,14 @@ fn tool_body_height<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bo
             flat_execute_body_height(
                 c,
                 after_changes,
-                &|id| crate::tools::shown_calls(s, id).1,
-                &|id| crate::tools::is_execute_output_open(s, id),
-                &|id, prefix, raw_len| {
-                    crate::tools::script::estimate_flat_output_row(s, id, prefix, raw_len)
-                },
+                &|id| s.shown_calls_limit(id),
+                &|id| s.is_execute_output_open(id),
+                &|id, prefix, raw_len| s.estimate_flat_output_row(id, prefix, raw_len),
             )
         }
         "execute" if c.script_failed() => CALL_H,
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => {
-            (crate::tools::script::estimate_file_calls_height(s, cx.session, &[*c]) - ROW_MIN_H)
-                .max(0.0)
+            (s.estimate_file_calls_height(cx.session, &[*c]) - ROW_MIN_H).max(0.0)
         }
         "websearch" => websearch_body_height(c),
         name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
