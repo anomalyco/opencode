@@ -737,41 +737,25 @@ const _: () = {
     assert!(std::mem::size_of::<Open>() <= 32);
 };
 
+#[inline(never)]
+pub(super) fn project_with(host: &super::projection::ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, range: Range<usize>, last: bool) -> SpanOut {
+    let cache = turn_cache::TurnCacheHost {
+        source_id: host.source_id, version: host.version, revert: inp.revert,
+        stopped: host.stopped, tiles: inp.timeline_tiles(), changed_from: host.changed_from,
+    };
+    let inner = project_impl::ProjectHost {
+        cache, sources_enabled: host.sources_enabled,
+        has_host_waiting: last && host.has_host_waiting, inbox: host.inbox.filter(|_| last),
+    };
+    project_impl::project_inner(&inner, t, inp, range, last)
+}
+
 /// The rows of messages `range` of `t`, spaced among themselves. A span that isn't the `last`
 /// ends where the next starts ([`boundary`]): the turn before it ends there, and what follows the
 /// transcript's end (the run's tail, the waiting steers) is the last span's.
-pub(super) fn project<S: TimelineHost>(
-    s: &S,
-    t: &Transcript,
-    inp: &Inputs,
-    range: Range<usize>,
-    last: bool,
-) -> SpanOut {
+pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, range: Range<usize>, last: bool) -> SpanOut {
     let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
-    let has_host_waiting = last
-        && inp.actions.is_some()
-        && inp.pending.is_empty()
-        && inp.queued.is_none()
-        && !inp.executing()
-        && (s.session_waiting(&t.session).is_some()
-            || s.working_label_for(&t.session).is_some());
-    let inbox = (last && inp.revert.is_none())
-        .then(|| s.inbox_for(&t.session))
-        .flatten();
-    let host = project_impl::ProjectHost {
-        cache: turn_cache::TurnCacheHost {
-            source_id: s.transcript_source_id(),
-            version: s.transcript_version(&t.session),
-            revert: inp.revert,
-            stopped: s.is_session_stopped(&t.session),
-            tiles: inp.timeline_tiles(),
-            changed_from: &changed_from,
-        },
-        sources_enabled: s.sources_enabled(),
-        has_host_waiting,
-        inbox,
-    };
-    project_impl::project_inner(&host, t, inp, range, last)
+    project_with(&super::projection::ProjectHost::for_span(s, t, inp, last, &changed_from), t, inp, range, last)
 }
 
 /// Each shell command's turn takes the room Desktop's TurnGap gives it.

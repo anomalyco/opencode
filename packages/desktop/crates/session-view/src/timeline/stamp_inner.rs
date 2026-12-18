@@ -2,12 +2,14 @@
 //! outlined from [`super`].
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, Transcript};
 
 use super::super::group_hash::plan::Dependencies;
 use super::super::group_hash::{BaseStamp, LookStamp};
 use super::super::lru::{OwnedSessionKey, SessionKey, sync_opt_str};
+use super::super::{RowContent, RowSpec, TurnRowKind};
 use super::{
     CACHE, CacheHit, CacheWrite, CachedRow, RowDiscCheck, SessionRowCache, TAG_TURN_TAIL,
     TableKnobs, TimelineRowCtx, hash_content_ver,
@@ -318,6 +320,140 @@ pub(super) fn lookup_cached(
             collect_math: row.collect_math,
         })
     })
+}
+
+pub(super) struct StoreHost<'a> {
+    pub(super) source_id: u64,
+    pub(super) version: Option<u64>,
+    pub(super) expanded: &'a crate::disclosure::Disclosures,
+    pub(super) sig: &'a dyn Fn() -> Option<u64>,
+    pub(super) action_stamp: &'a dyn Fn(&[Box<str>]) -> u64,
+    pub(super) changed_from: &'a dyn Fn(u64) -> Option<usize>,
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_with_files(
+    host: &StoreHost<'_>,
+    t: &Transcript,
+    r: &RowSpec,
+    ctx_hash: u64,
+    write: CacheWrite,
+    ver_hash: u64,
+    dep_end: usize,
+    hold_math: bool,
+    collect_math: bool,
+    shell_ver: Option<u64>,
+    script_file_ver: Option<u64>,
+    action_ids: Box<[Box<str>]>,
+) {
+    let disc_check = if matches!(&r.content, RowContent::Turn { detail, .. } if matches!(detail.kind, TurnRowKind::Calls { .. }))
+    {
+        RowDiscCheck::Calls(super::super::group_hash::ids_disclosure_stamp(
+            host.expanded,
+            &t.session,
+            None,
+            &action_ids,
+            &[],
+        ))
+    } else {
+        RowDiscCheck::None
+    };
+    insert(
+        host,
+        t,
+        &r.key,
+        ctx_hash,
+        write,
+        ver_hash,
+        dep_end,
+        hold_math,
+        collect_math,
+        shell_ver,
+        script_file_ver,
+        action_ids,
+        disc_check,
+    );
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_group(
+    host: &StoreHost<'_>,
+    t: &Transcript,
+    row_key: &str,
+    ctx_hash: u64,
+    write: CacheWrite,
+    ver_hash: u64,
+    dep_end: usize,
+    body: Option<(Rc<Dependencies>, u64)>,
+) {
+    let math = body.as_ref().is_some_and(|(d, _)| d.math);
+    let check = body.map_or(RowDiscCheck::None, |(deps, stamp)| {
+        RowDiscCheck::Group(deps, stamp)
+    });
+    insert(
+        host,
+        t,
+        row_key,
+        ctx_hash,
+        write,
+        ver_hash,
+        dep_end,
+        math,
+        false,
+        None,
+        None,
+        Box::new([]),
+        check,
+    );
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    host: &StoreHost<'_>,
+    t: &Transcript,
+    row_key: &str,
+    ctx_hash: u64,
+    write: CacheWrite,
+    ver_hash: u64,
+    dep_end: usize,
+    hold_math: bool,
+    collect_math: bool,
+    shell_ver: Option<u64>,
+    script_file_ver: Option<u64>,
+    action_ids: Box<[Box<str>]>,
+    disc_check: RowDiscCheck,
+) {
+    let Some(version) = host.version else {
+        return;
+    };
+    let Some(sig) = (host.sig)() else {
+        return;
+    };
+    let action_stamp = (host.action_stamp)(&action_ids);
+    insert_cached(
+        t,
+        InsertParams {
+            source_id: host.source_id,
+            version,
+            ctx_hash,
+            row_key: row_key.to_owned(),
+            write,
+            ver_hash,
+            dep_end,
+            sig,
+            action_stamp,
+            hold_math,
+            collect_math,
+            shell_ver,
+            script_file_ver,
+            action_ids,
+            disc_check,
+        },
+        host.changed_from,
+    );
 }
 
 pub(super) struct InsertParams {
