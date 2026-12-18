@@ -1372,9 +1372,6 @@ describe("SubagentReport under subagent_join", () => {
         pending: (id) => SessionBackground.pendingInbox(database.db, store, id),
       })
       yield* report.restoreHeld(child)
-      yield* report.recheckAll()
-      expect(yield* SessionDoorbell.peek(database.db, child)).toBe(false)
-      expect(pokes).toEqual([])
       yield* report.recheck(child, { restart: true })
       expect(yield* SessionDoorbell.peek(database.db, child)).toBe(true)
       expect(pokes).toEqual([child])

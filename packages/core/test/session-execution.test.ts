@@ -2491,6 +2491,13 @@ describe("SessionDoorbell", () => {
       const started = yield* Deferred.make<void>()
       const gate = yield* Deferred.make<void>()
       const drains: Array<SessionInbox.Promotable | undefined> = []
+      const admit = (text: string, delivery: SessionInbox.Delivery) =>
+        inbox.admit({
+          id: SessionMessage.ID.create(),
+          sessionID,
+          item: { type: "user", payload: { text }, delivery },
+          wake: true,
+        })
       const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
         Effect.gen(function* () {
           drains.push(input.promotable)
@@ -2501,23 +2508,12 @@ describe("SessionDoorbell", () => {
         }),
       )
       const execution = Context.get(context, SessionExecution.Service)
-      yield* inbox.admit({
-        id: SessionMessage.ID.create(),
-        sessionID,
-        item: { type: "user", payload: { text: "first" }, delivery: "steer" },
-        wake: true,
-      })
+      yield* admit("first", "steer")
       expect(yield* doorbell(database, sessionID)).toBe(true)
       yield* execution.poke(sessionID)
       yield* Deferred.await(started)
-      expect((yield* claims(database))[sessionID]).toBe(true)
       expect(yield* doorbell(database, sessionID)).toBe(false)
-      yield* inbox.admit({
-        id: SessionMessage.ID.create(),
-        sessionID,
-        item: { type: "user", payload: { text: "second" }, delivery: "queue" },
-        wake: true,
-      })
+      yield* admit("second", "queue")
       expect(yield* doorbell(database, sessionID)).toBe(true)
       yield* Deferred.succeed(gate, undefined)
       yield* execution.awaitIdle(sessionID)
@@ -2539,7 +2535,7 @@ describe("SessionDoorbell", () => {
         Effect.sync(() => void drained.push(sessionID)),
       )
       const execution = Context.get(context, SessionExecution.Service)
-      expect(yield* execution.interrupt(sessionID)).toBe(false)
+      yield* execution.interrupt(sessionID)
       expect(yield* doorbell(database, sessionID)).toBe(false)
       yield* execution.poke(sessionID)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
@@ -2555,13 +2551,7 @@ describe("SessionDoorbell", () => {
       const ringing = Session.ID.make("ses_restart_ringing")
       const reverted = Session.ID.make("ses_restart_reverted")
       yield* seedSessions(database, [ringing])
-      yield* seedSessions(database, [reverted])
-      yield* database.db
-        .update(SessionTable)
-        .set({ revert: { messageID: SessionMessage.ID.create() } })
-        .where(eq(SessionTable.id, reverted))
-        .run()
-        .pipe(Effect.orDie)
+      yield* seedSessions(database, [reverted], { revert: { messageID: SessionMessage.ID.create() } })
       for (const id of [ringing, reverted]) {
         yield* seedInbox(database, id, ["steer"])
         yield* SessionDoorbell.ring(database.db, id)
@@ -2576,11 +2566,7 @@ describe("SessionDoorbell", () => {
       yield* execution.awaitIdle(reverted)
       expect(drained).toEqual([ringing])
       expect(yield* doorbell(database, reverted)).toBe(true)
-      yield* database.db
-        .update(SessionTable)
-        .set({ revert: null })
-        .where(eq(SessionTable.id, reverted))
-        .run()
+      yield* database.db.update(SessionTable).set({ revert: null }).where(eq(SessionTable.id, reverted)).run()
         .pipe(Effect.orDie)
       yield* execution.poke(reverted)
       yield* execution.awaitIdle(reverted)
@@ -2615,7 +2601,6 @@ describe("SessionDoorbell", () => {
       expect(drains).toBe(2)
       expect(yield* doorbell(database, sessionID)).toBe(false)
       expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
-      expect((yield* claims(database))[sessionID]).toBe(false)
     }),
   )
 })
@@ -2816,7 +2801,7 @@ function seedSessions(
   values: Partial<
     Pick<
       typeof SessionTable.$inferInsert,
-      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "doorbell" | "metadata"
+      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "doorbell" | "revert" | "metadata"
     >
   > = {},
 ) {

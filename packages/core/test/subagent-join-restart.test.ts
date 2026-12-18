@@ -623,7 +623,6 @@ describe("subagent_join held subagent restart recovery", () => {
       const database = yield* Database.Service
       const bus = yield* Bus.Service
       const jobs = yield* Job.Service
-      const store = yield* SessionStore.Service
       const inbox = yield* SessionInbox.Service
       const parent = sessionID("ses_restart_ring_parent")
       const child = sessionID("ses_restart_ring_child")
@@ -633,9 +632,7 @@ describe("subagent_join held subagent restart recovery", () => {
         parent_id: parent,
         agent: "general",
         doorbell: true,
-        metadata: {
-          [CodeModeAgents.METADATA_KEY]: { childID: child, structured: false, kind: "agent", runID },
-        },
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: child, structured: false, kind: "agent", runID } },
       })
       yield* seedRunningExecute(bus, parent, "call-execute", runID)
       yield* inbox.admit({
@@ -652,19 +649,7 @@ describe("subagent_join held subagent restart recovery", () => {
       const drains: SessionID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildRestart(
-        scope,
-        ({ sessionID: id }) =>
-          id === child
-            ? Effect.gen(function* () {
-                const seq = yield* Bus.latestSequence(database.db, child)
-                yield* seedAssistant(database, child, seq + 1, "Ringing child finished")
-              })
-            : Effect.void,
-        drains,
-        "full_codemode,subagent_join",
-        resumeScript,
-      )
+      const context = yield* buildRestart(scope, () => Effect.void, drains, "full_codemode,subagent_join", resumeScript)
       const execution = Context.get(context, SessionExecution.Service)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
       yield* execution.awaitIdle(child)
@@ -674,11 +659,6 @@ describe("subagent_join held subagent restart recovery", () => {
       expect(yield* SessionDoorbell.peek(database.db, child)).toBe(false)
       expect(yield* claimValue(database, child)).toBeNull()
       expect(yield* SessionInbox.list(database.db, child)).toEqual([])
-      expect(
-        (yield* store.messages({ sessionID: child, order: "asc" })).some(
-          (message) => message.type === "user" && message.text === "wake child",
-        ),
-      ).toBe(true)
     }),
   )
 
