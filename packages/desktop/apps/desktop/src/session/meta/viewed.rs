@@ -7,7 +7,7 @@
 //! seen. The routed session's root is reported whenever it has an idle mark it isn't viewed up
 //! to, so a run finishing while it stays open is reported too.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -200,6 +200,22 @@ thread_local! {
     /// Per server and root session, shared by every window (they all run on the UI thread), so a
     /// failed report retries whichever window is looking.
     static REPORTS: RefCell<FxHashMap<(ServerKey, String), Report>> = RefCell::new(FxHashMap::default());
+    /// Exact count of entries in `REPORTS` whose `Report::due()` is `Some(_)`.
+    static PENDING_RETRY_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+fn dec_pending_retry() {
+    let count = PENDING_RETRY_COUNT.get();
+    debug_assert!(count > 0);
+    PENDING_RETRY_COUNT.set(count.saturating_sub(1));
+}
+
+fn adjust_pending_retry(was_due: bool, is_due: bool) {
+    match (was_due, is_due) {
+        (false, true) => PENDING_RETRY_COUNT.set(PENDING_RETRY_COUNT.get() + 1),
+        (true, false) => dec_pending_retry(),
+        _ => {}
+    }
 }
 
 fn dispatch(s: &mut App, root: &str, event: Event) {
@@ -217,7 +233,10 @@ fn dispatch(s: &mut App, root: &str, event: Event) {
             }
             k
         };
-        let effect = reports.entry(key.clone()).or_insert(Report::Unreported { attempt: 0 }).step(event);
+        let entry = reports.entry(key.clone()).or_insert(Report::Unreported { attempt: 0 });
+        let was_due = entry.due().is_some();
+        let effect = entry.step(event);
+        adjust_pending_retry(was_due, entry.due().is_some());
         (key, effect)
     });
     match effect {
@@ -230,7 +249,11 @@ fn dispatch(s: &mut App, root: &str, event: Event) {
         // Desktop drops its copy (`data.session.forget`); the `session.deleted` that comes with it
         // takes the session out here, so only the report goes.
         Some(Effect::Forget) => {
-            REPORTS.with_borrow_mut(|reports| reports.remove(&key));
+            REPORTS.with_borrow_mut(|reports| {
+                if reports.remove(&key).is_some_and(|r| r.due().is_some()) {
+                    dec_pending_retry();
+                }
+            });
         }
         None => {}
     }
@@ -368,8 +391,12 @@ pub(crate) fn prune_settled(
     }
     REPORTS.with_borrow_mut(|reports| {
         reports.retain(|(srv, sid), report| {
-            matches!(report, Report::Reporting { .. })
-                || (keep_server(srv) && (matches!(report, Report::Failed { .. }) || keep_session(sid)))
+            let keep = matches!(report, Report::Reporting { .. })
+                || (keep_server(srv) && (matches!(report, Report::Failed { .. }) || keep_session(sid)));
+            if !keep && report.due().is_some() {
+                dec_pending_retry();
+            }
+            keep
         });
         if reports.is_empty() {
             if reports.capacity() > 0 {
@@ -413,7 +440,13 @@ pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
     }
     REPORTS.with_borrow_mut(|reports| {
         let before = reports.len();
-        reports.retain(|(k, _), _| !same_peer_key(k, server));
+        reports.retain(|(k, _), report| {
+            let keep = !same_peer_key(k, server);
+            if !keep && report.due().is_some() {
+                dec_pending_retry();
+            }
+            keep
+        });
         if reports.len() != before {
             if reports.is_empty() && reports.capacity() > 0 {
                 reports.shrink_to_fit();
@@ -454,6 +487,9 @@ pub(crate) fn parked_readiness(
     now_inst: rune::time::Instant,
 ) -> crate::tick::ParkedReadiness {
     use crate::tick::ParkedReadiness;
+    if PENDING_RETRY_COUNT.get() == 0 {
+        return ParkedReadiness::Idle;
+    }
     REPORTS.with_borrow(|reports| {
         let mut earliest: Option<i64> = None;
         for ((k, _), r) in reports {
@@ -470,6 +506,12 @@ pub(crate) fn parked_readiness(
 
 /// Each frame on a checked-out server: sends the reports whose retry is due.
 pub fn poll_retries(s: &mut App, tx: &mut Tx) {
+    if PENDING_RETRY_COUNT.get() == 0 {
+        if RETRY_WAKE.get() != RetryWake::Idle {
+            RETRY_WAKE.set(RetryWake::Idle);
+        }
+        return;
+    }
     let server = crate::servers::runtime::active(s);
     let now = *s.now_ms;
     let mut due_now: Vec<String> = Vec::new();
