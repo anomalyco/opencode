@@ -32,7 +32,7 @@ use session_view::palette::Pal;
 use session_view::style::UI;
 
 use crate::message_nav::jump::{
-    COMPACT_STRIDE, OwnedEnds, TranscriptStamp, compact_listbox_scroll, compact_window, ends_match, flush_compact_gap, transcript_stamp,
+    COMPACT_STRIDE, TranscriptStamp, compact_listbox_scroll, compact_window, flush_compact_gap, transcript_stamp,
 };
 use crate::rewind::{SavedDraft, draft_from_message_with};
 use machine::{Boundary, Effect, Event, Surface, Target};
@@ -88,11 +88,11 @@ pub struct ForkState {
     cache: RefCell<Option<ForkCache>>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ForkCacheKey { transcript: TranscriptStamp, shown: usize, locale_tag: &'static str, full_label: &'static str, sys_locale: usize }
 
 struct ForkCache {
-    key: ForkCacheKey, session: Box<str>, revert: Option<Box<str>>, ends: OwnedEnds,
+    key: ForkCacheKey, session: Box<str>, revert: Option<Box<str>>,
     options: Rc<[ForkableMessage]>, query: Box<str>, filtered: Rc<[ForkableMessage]>,
 }
 
@@ -185,6 +185,12 @@ pub trait ForkHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + ope
     fn upsert_session_front(&mut self, session: SessionInfo);
     /// Loaded transcript for `session`, if any.
     fn transcript(&self, session: &str) -> Option<&Transcript>;
+    /// Monotonic summary version of `session`'s transcript (invariant across pure assistant
+    /// text/reasoning streaming deltas, advancing on every message/user/tool/step/cold/unaccounted
+    /// write). `None` skips transcript-backed option caching on standalone hosts.
+    fn transcript_summary_version(&self, _session: &str) -> Option<u64> {
+        None
+    }
     /// Inserts a newly synthesized local transcript (used for fixture/storybook forks).
     fn insert_transcript(&mut self, session: String, transcript: Transcript);
 
@@ -498,12 +504,14 @@ fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage]>) {
     let Some(t) = host.transcript(session) else { return (false, Rc::from([])) };
     let (shown, locale_tag, full_label, sys_locale) =
         (t.visible_len(revert), opencode_i18n::locale().tag(), opencode_i18n::t!("dialog.fork.full"), opencode_i18n::system_locale());
-    let (transcript, ends) = transcript_stamp(t);
-    let key = ForkCacheKey { transcript, shown, locale_tag, full_label, sys_locale };
+    let key = host.transcript_summary_version(session).map(|sv| ForkCacheKey {
+        transcript: transcript_stamp(t, sv), shown, locale_tag, full_label, sys_locale,
+    });
     let mut reuse_options: Option<Rc<[ForkableMessage]>> = None;
-    if let Ok(guard) = fork.cache.try_borrow()
+    if let Some(key) = key
+        && let Ok(guard) = fork.cache.try_borrow()
         && let Some(c) = guard.as_ref()
-        && c.key == key && c.session.as_ref() == session && c.revert.as_deref() == revert && ends_match(&c.ends, &ends)
+        && c.key == key && c.session.as_ref() == session && c.revert.as_deref() == revert
     {
         if c.query.as_ref() == query {
             return (!c.options.is_empty(), Rc::clone(&c.filtered));
@@ -518,9 +526,11 @@ fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage]>) {
         Rc::from(options.iter().filter(|m| fold.contains(&m.text, query)).cloned().collect::<Vec<_>>())
     };
     let any = !options.is_empty();
-    if let Ok(mut guard) = fork.cache.try_borrow_mut() {
+    if let Some(key) = key
+        && let Ok(mut guard) = fork.cache.try_borrow_mut()
+    {
         *guard = Some(ForkCache {
-            key, session: session.into(), revert: revert.map(Into::into), ends: ends.map(|s| s.map(Into::into)),
+            key, session: session.into(), revert: revert.map(Into::into),
             options, query: query.into(), filtered: Rc::clone(&filtered),
         });
     }

@@ -41,6 +41,12 @@ pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays
 
     /// Loaded transcript for `session`, if any.
     fn transcript(&self, session: &str) -> Option<&Transcript>;
+    /// Monotonic summary version of `session`'s transcript (invariant across pure assistant
+    /// text/reasoning streaming deltas, advancing on every message/user/tool/step/cold/unaccounted
+    /// write). `None` skips transcript-backed row caching on standalone hosts.
+    fn transcript_summary_version(&self, _session: &str) -> Option<u64> {
+        None
+    }
     /// Projected timeline rows for `session` (`session_view::timeline::rows`).
     fn timeline_rows(&self, session: &str) -> Option<Rc<Projection>>;
     /// Staged revert boundary message ID for `session`, if any (`SessionInfo::revert`).

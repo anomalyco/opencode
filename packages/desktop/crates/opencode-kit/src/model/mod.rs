@@ -3,7 +3,7 @@
 //! kept current by the same events `/api/event` streams.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustc_hash::FxHashMap;
@@ -316,6 +316,13 @@ pub(crate) struct UserCreated {
 
 pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<FxHashMap<String, UserCreated>>> = OnceLock::new();
 static USER_CREATED_COUNT: AtomicUsize = AtomicUsize::new(0);
+static USER_CREATED_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Moves whenever a user message's stored send time (`model` or `mention`) is inserted,
+/// updated to a different value, restored, or evicted. Separate from [`prompt_extras_generation`].
+pub fn user_created_generation() -> u64 { USER_CREATED_GEN.load(Ordering::Acquire) }
+
+fn user_created_changed() { USER_CREATED_GEN.fetch_add(1, Ordering::AcqRel); }
 
 /// User messages' creation times, by message id, as [`user_files`] keeps their files.
 fn user_created_store() -> &'static Mutex<FxHashMap<String, UserCreated>> { USER_CREATED_STORE.get_or_init(Default::default) }
@@ -341,6 +348,7 @@ pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[At
     let mut dropped = !evicted.is_empty();
     if USER_CREATED_COUNT.load(Ordering::Acquire) > 0 {
         let mut created = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
+        let before = created.len();
         let mut dropped_model = false;
         created.retain(|id, entry| {
             let live = keep_live(id);
@@ -348,6 +356,7 @@ pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[At
             live
         });
         USER_CREATED_COUNT.store(created.len(), Ordering::Release);
+        if created.len() != before { user_created_changed(); }
         if created.capacity() > created.len().saturating_mul(2).saturating_add(64) { created.shrink_to_fit(); }
         dropped |= dropped_model;
     }
@@ -391,23 +400,36 @@ pub(crate) fn set_user_created_pair(id: &str, model: Option<i64>, mention: Optio
     if model.is_none() && mention.is_none() { return; }
     let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(slot) = store.get_mut(id) {
-        if let Some(at) = model { slot.model = Some(at); }
-        if let Some(at) = mention { slot.mention = at; }
+        let mut changed = false;
+        if let Some(at) = model && slot.model != Some(at) {
+            slot.model = Some(at);
+            changed = true;
+        }
+        if let Some(at) = mention && slot.mention != at {
+            slot.mention = at;
+            changed = true;
+        }
+        if changed { user_created_changed(); }
         return;
     }
     store.insert(id.to_owned(), UserCreated { model, mention: mention.unwrap_or(0) });
     USER_CREATED_COUNT.store(store.len(), Ordering::Release);
+    user_created_changed();
 }
 
 /// Seeds `id`'s send time (ms) from a preview without overwriting an existing entry.
 pub(crate) fn restore_user_created(id: &str, at: i64) {
     let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(slot) = store.get_mut(id) {
-        slot.model.get_or_insert(at);
+        if slot.model.is_none() {
+            slot.model = Some(at);
+            user_created_changed();
+        }
         return;
     }
     store.insert(id.to_owned(), UserCreated { model: Some(at), mention: 0 });
     USER_CREATED_COUNT.store(store.len(), Ordering::Release);
+    user_created_changed();
 }
 
 #[allow(clippy::large_enum_variant)]

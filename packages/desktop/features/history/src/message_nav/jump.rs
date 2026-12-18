@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::model::{ColdChunk, Message, Transcript, prompt_extras_generation};
+use opencode_kit::model::{ColdChunk, Message, Transcript, prompt_extras_generation, user_created_generation};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::{cycle, percent_encode};
 use opencode_ui::dialog as dlg;
@@ -113,29 +113,23 @@ struct Row {
     snippet: String,
 }
 
-pub(crate) const WINDOW_THRESHOLD: usize = 24;
+const WINDOW_THRESHOLD: usize = 24;
 pub(crate) const COMPACT_STRIDE: f32 = dlg::COMPACT_ROW_H + dlg::COMPACT_ROW_GAP;
-pub(crate) type TranscriptEnds<'a> = [Option<&'a str>; 3];
-pub(crate) type OwnedEnds = [Option<Box<str>>; 3];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TranscriptStamp {
-    rev: u64, len: usize, ptr: usize, cold_len: usize, cold_last: usize, mask: u8, text_lens: [usize; 3], extras_gen: u64,
+    rev: u64, len: usize, ptr: usize, cold_len: usize, cold_last: usize,
+    summary_version: u64, user_created_gen: u64, prompt_extras_gen: u64,
 }
 
-pub(crate) fn transcript_stamp(t: &Transcript) -> (TranscriptStamp, TranscriptEnds<'_>) {
-    let (m, cold) = (&t.messages, t.cold_chunks());
-    let pts = [m.first(), m.get(m.len() / 2), m.last()];
-    let mask = pts.iter().enumerate().fold(0u8, |a, (i, p)| a | (u8::from(matches!(p, Some(Message::User { .. }))) << i));
-    let text_lens = pts.map(|p| match p { Some(Message::User { text, .. }) => text.len(), _ => 0 });
-    let stamp = TranscriptStamp {
-        rev: t.structural_rev(), len: m.len(), ptr: m.as_ptr() as usize, cold_len: cold.len(),
-        cold_last: cold.last().map_or(0, ColdChunk::ptr_id), mask, text_lens, extras_gen: prompt_extras_generation(),
-    };
-    (stamp, pts.map(|p| p.map(Message::id)))
+pub(crate) fn transcript_stamp(t: &Transcript, summary_version: u64) -> TranscriptStamp {
+    let cold = t.cold_chunks();
+    TranscriptStamp {
+        rev: t.structural_rev(), len: t.messages.len(), ptr: t.messages.as_ptr() as usize,
+        cold_len: cold.len(), cold_last: cold.last().map_or(0, ColdChunk::ptr_id),
+        summary_version, user_created_gen: user_created_generation(), prompt_extras_gen: prompt_extras_generation(),
+    }
 }
-
-pub(crate) fn ends_match(cached: &OwnedEnds, cur: &TranscriptEnds<'_>) -> bool { cached.iter().zip(cur).all(|(a, b)| a.as_deref() == *b) }
 
 pub(crate) fn compact_window(scroll_key: &str, content_key: &str, count: usize, content_h: f32, scroll_h: f32) -> Option<ViewportWindow> {
     (count > WINDOW_THRESHOLD).then(|| ViewportWindow::read(scroll_key, content_key, scroll_h).clamped(content_h, scroll_h))
@@ -155,7 +149,7 @@ pub(crate) fn compact_listbox_scroll<H: 'static>(key: &'static str, label: &'sta
     scroller(key).bar(Bar::MenuScroll).build::<H>(p, viewport, list)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct RowCacheKey {
     has_history: bool, attempt: u32, history_len: usize, history_ptr: usize, shown_len: usize,
     transcript: Option<TranscriptStamp>, locale_tag: &'static str,
@@ -163,7 +157,8 @@ struct RowCacheKey {
 
 struct RowCache {
     key: RowCacheKey, server: ServerKey, session: Box<str>, revert: Option<Box<str>>, query: Box<str>,
-    history_ends: [Option<(Box<str>, usize, i64)>; 3], shown: Weak<[(String, String)]>, t_ends: OwnedEnds,
+    // Machine history is only replaced or moved whole, never mutated in place.
+    history_ends: [Option<(Box<str>, usize, i64)>; 3], shown: Weak<[(String, String)]>,
     any: bool, rows: Rc<[Row]>,
 }
 
@@ -365,18 +360,21 @@ fn cached_rows(host: &dyn MessageNavHost) -> (bool, Rc<[Row]>) {
     let (shown, transcript, revert) = (super::prompt_list(host, sid), host.transcript(sid), host.session_revert(sid));
     let history = jump.machine.history();
     let (has_history, attempt) = history_stamp(&jump.machine);
-    let (t_stamp, t_ends) = match transcript {
-        Some(t) => { let (s, e) = transcript_stamp(t); (Some(s), e) }
-        None => (None, [None; 3]),
+    let stamp_opt = match transcript {
+        Some(t) => host.transcript_summary_version(sid).map(|sv| Some(transcript_stamp(t, sv))),
+        None => Some(None),
     };
     let h_ends = [history.first(), history.get(history.len() / 2), history.last()]
         .map(|p| p.map(|p| (p.id.as_str(), p.text.len(), p.created)));
-    let key = RowCacheKey { has_history, attempt, history_len: history.len(), history_ptr: history.as_ptr() as usize, shown_len: shown.len(), transcript: t_stamp, locale_tag };
-    if let Ok(guard) = jump.rows_cache.try_borrow()
+    let key = stamp_opt.map(|t_stamp| RowCacheKey {
+        has_history, attempt, history_len: history.len(), history_ptr: history.as_ptr() as usize,
+        shown_len: shown.len(), transcript: t_stamp, locale_tag,
+    });
+    if let Some(key) = key
+        && let Ok(guard) = jump.rows_cache.try_borrow()
         && let Some(c) = guard.as_ref()
         && c.key == key && c.server == open.server && c.session.as_ref() == sid && c.revert.as_deref() == revert && c.query.as_ref() == query
         && (shown.is_empty() || (c.shown.strong_count() > 0 && std::ptr::eq(c.shown.as_ptr(), Rc::as_ptr(&shown))))
-        && ends_match(&c.t_ends, &t_ends)
         && c.history_ends.iter().zip(&h_ends).all(|(a, b)| a.as_ref().map(|(id, len, at)| (id.as_ref(), *len, *at)) == *b)
     {
         return (c.any, Rc::clone(&c.rows));
@@ -408,11 +406,13 @@ fn cached_rows(host: &dyn MessageNavHost) -> (bool, Rc<[Row]>) {
         })
         .collect();
     let rows: Rc<[Row]> = Rc::from(built);
-    if let Ok(mut guard) = jump.rows_cache.try_borrow_mut() {
+    if let Some(key) = key
+        && let Ok(mut guard) = jump.rows_cache.try_borrow_mut()
+    {
         *guard = Some(RowCache {
             key, server: open.server.clone(), session: sid.into(), revert: revert.map(Into::into), query: query.into(),
             history_ends: h_ends.map(|e| e.map(|(id, len, at)| (id.into(), len, at))),
-            shown: Rc::downgrade(&shown), t_ends: t_ends.map(|s| s.map(Into::into)), any, rows: Rc::clone(&rows),
+            shown: Rc::downgrade(&shown), any, rows: Rc::clone(&rows),
         });
     }
     (any, rows)
