@@ -41,6 +41,18 @@ describe("Config.Entry", () => {
     expect(Schema.encodeSync(Config.Info)(Schema.decodeUnknownSync(Config.Info)(input))).toEqual(input)
   })
 
+  test("accepts positive integer and unlimited goal round limits", () => {
+    const decode = Schema.decodeUnknownSync(Config.Info)
+    const config = <A>(max_rounds: A) => ({ experimental: { goal: { max_rounds } } })
+    for (const limit of [2, "unlimited"] as const) {
+      const input = config(limit)
+      expect(Schema.encodeSync(Config.Info)(decode(input))).toEqual(input)
+    }
+    for (const limit of [0, -1, 1.5, 2 ** 53, "50", false, "Infinity"]) {
+      expect(() => decode(config(limit))).toThrow()
+    }
+  })
+
   test("normalizes legacy prefixed integration.use statements into mcp.use, skill.use and plugin.use", () => {
     const decode = Schema.decodeUnknownSync(Schema.Array(ConfigPolicy.Info))
     expect(
