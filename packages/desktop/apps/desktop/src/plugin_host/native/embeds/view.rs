@@ -223,6 +223,7 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             tx.live_only();
         })
         .on_key(move |s: &mut App, ev: &rune::KeyEvent, tx| {
+            let pending = crate::key_sequence::is_pending(s);
             let claimed = crate::surfaces::browser::claims_app_shortcut_for(s, ev, tx);
             let outcome = browser_pane::BrowserHost::predict_embed_key(
                 ev,
@@ -231,6 +232,7 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
                 host_clipboard,
                 false,
                 claimed,
+                pending,
             );
             if outcome == browser_pane::EmbedKeyOutcome::Ignored {
                 return false;
@@ -262,6 +264,7 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             if releasing_f6 {
                 AUX_F6_FORWARDED.set(None);
             }
+            let pending = crate::key_sequence::is_pending(s);
             let claimed = crate::surfaces::browser::claims_app_shortcut_for(s, ev, tx);
             let outcome = browser_pane::BrowserHost::predict_embed_key(
                 ev,
@@ -270,6 +273,7 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
                 host_clipboard,
                 releasing_f6,
                 claimed,
+                pending,
             );
             let handled = outcome != browser_pane::EmbedKeyOutcome::Ignored;
             if handled || releasing_f6 {

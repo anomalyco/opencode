@@ -157,6 +157,7 @@ impl BrowserHost {
         host_clipboard: bool,
         f6_forwarded: bool,
         claimed_shortcut: bool,
+        sequence_pending: bool,
     ) -> crate::EmbedKeyOutcome {
         use crate::EmbedKeyOutcome;
         if has_blocking_modal {
@@ -165,6 +166,9 @@ impl BrowserHost {
         if ev.key == Key::Function(6) {
             if !down && f6_forwarded {
                 return EmbedKeyOutcome::Handled;
+            }
+            if sequence_pending {
+                return EmbedKeyOutcome::Ignored;
             }
             if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
                 return EmbedKeyOutcome::Ignored;
@@ -177,7 +181,7 @@ impl BrowserHost {
                 };
             }
         }
-        if claimed_shortcut {
+        if claimed_shortcut || (sequence_pending && !matches!(ev.key, Key::Modifier { .. })) {
             return EmbedKeyOutcome::Ignored;
         }
         if !is_page_edit_shortcut(ev) && page_zoom_dir(ev).is_some() {
@@ -272,6 +276,7 @@ impl BrowserHost {
         // F6 and Shift+F6 leave the browser surface for Rune's landmark cycle (matching
         // `terminal-surface`) so a page cannot trap keyboard focus; Ctrl+F6 forwards plain F6
         // (and Ctrl+Shift+F6 forwards Shift+F6) to the page.
+        let pending_seq = check_pending && self.sequence_pending.load(Ordering::Acquire);
         if ev.key == Key::Function(6) {
             if !down
                 && self
@@ -289,6 +294,9 @@ impl BrowserHost {
                     mods: pack_mods(mods),
                 });
                 return KeyForward::Forwarded;
+            }
+            if pending_seq {
+                return KeyForward::Ignored;
             }
             if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
                 return KeyForward::Ignored;
@@ -312,9 +320,7 @@ impl BrowserHost {
                 return KeyForward::Forwarded;
             }
         }
-        if (check_pending
-            && self.sequence_pending.load(Ordering::Acquire)
-            && !matches!(ev.key, Key::Modifier { .. }))
+        if (pending_seq && !matches!(ev.key, Key::Modifier { .. }))
             || self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx))
         {
             return KeyForward::Ignored;
