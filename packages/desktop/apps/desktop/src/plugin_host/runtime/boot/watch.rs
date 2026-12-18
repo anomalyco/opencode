@@ -146,7 +146,8 @@ fn refresh_root_watcher(host: &mut dyn PluginBootHost) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn finish_root_scan(host: &mut dyn PluginBootHost, found: Vec<Found>, tx: &mut Tx) {
     let rescan = host.root_watcher_mut().is_some_and(|slot| {
-        let dirty = slot.watcher.as_ref().is_some_and(DirResyncWatcher::take_dirty);
+        let dirty = !matches!(slot.state, ScanState::Scanning { rescan_pending: true })
+            && slot.watcher.as_ref().is_some_and(DirResyncWatcher::take_dirty);
         step_scan(&mut slot.state, ScanEvent::Finished { dirty }) == ScanEffect::StartScan
     });
     if adopt_rescanned(host, found) {
