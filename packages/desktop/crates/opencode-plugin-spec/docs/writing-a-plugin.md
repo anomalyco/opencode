@@ -30,7 +30,7 @@ plugins/session-stats/
 id = "session-stats"
 name = "Session stats"
 version = "1.0.0"
-contract = "1.15"
+contract = "1.22"
 description = "A session's tokens, spend and last 20 tool calls"
 
 [[stores]]
@@ -203,7 +203,7 @@ scripts/guardrails.sh
 
 ## 8. Run and install it
 
-A plugin is its folder and nothing else: `plugin.toml`, `*.js`, `locales/*.json` and `icons/*.svg`. The app reads no other file in it, and never loads native code from it.
+A plugin is its folder and nothing else: `plugin.toml`, `*.js`/`*.jsx`/`*.ts`/`*.tsx`, `*.json`, `*.html`, `*.css`, `*.wgsl`, and `icons/**/*.svg` (up to depth 3). The app reads no other file in it, and never loads native code from it.
 
 | Where | How it runs |
 |---|---|
@@ -216,6 +216,196 @@ A plugin is its folder and nothing else: `plugin.toml`, `*.js`, `locales/*.json`
 - **Trust & capabilities.** Third-party installed and package plugins are default-deny and only receive the privileged capabilities declared in `plugin.toml` (`capabilities = [...]`); built-in admin APIs (`Updater`, `Plugins.UpdateAsync`, `Plugins.CheckUpdatesAsync`) stay reserved for built-in plugins. Before an installed, package, or overriding plugin first runs, the app asks *Enable plugin "<name>"?* and lists its source provenance and exact requested capabilities. The answer holds for the plugin's files as they are: the app remembers their SHA-256, and a changed file asks again, also when you reload the plugin after editing it. The plugin runs once the answer is saved, so a crash can't run it under an OK the app then forgets. *Not now* asks again on the next launch. Turning the plugin off in Settings forgets the OK: turning it on asks again.
 - **Reload.** Saving a file reloads the plugin in place in a development build, or in any build started with `--plugin-hot`. Settings › Extensions › Plugins also has Reload, and a switch that turns the plugin off.
 - **Inspect.** `opencode-desktop --plugin-index` prints every plugin, where it runs from, its state and what it contributed.
+## 9. Zero-build TypeScript, JSX, and bundling
+
+OpenCode Desktop compiles `.ts`, `.jsx`, and `.tsx` entry files (`entry` / `app` in `plugin.toml`) and sibling modules directly on load using its embedded transformer, with no external build step required during development:
+
+- **Desktop (`.js`, `.jsx`, `.ts`, `.tsx`):** Plain `.js` files use CommonJS (`require` / `module.exports`). `.ts` and `.tsx` files may use ESM `import` / `export default` (transpiled to the host module loader) or CommonJS; `.tsx` lowers JSX via `__rune_jsx` / `__rune_frag`. Built-in repository plugins under `packages/desktop/plugins/` stay on CommonJS `.js` (enforced by `arch-check.mjs`).
+- **Web (`wasm32`):** The browser build ships the bytecode runtime only and executes precompiled built-in `.psbc` bundles (it does not embed the compiler or load third-party folders).
+- **Bundle checklist (when using `esbuild` for third-party npm packages):**
+  ```sh
+  esbuild src/gui.ts --bundle --format=cjs --target=es2021 \
+    --external:@opencode/* --external:@rune/* --outfile=gui/init.js
+  ```
+  - Keep every file under **2 MiB**.
+  - Target **ES2021** (do not emit `#private` class fields or `static {}` blocks).
+  - Do not pass circular objects across host boundaries or `Data` payloads.
+  - Avoid `Symbol()` keys, `Proxy`, and ES5-downleveled `new fn()` helper classes (use ES2015+ `class` syntax).
+  - Keep `@opencode/plugin`, `@opencode/ui`, and `@rune/ui` external.
+
+## 10. Dual Electron + Rune packaging (`./gui-rune`)
+
+A single npm package can support both legacy Electron hosts and OpenCode Desktop (Rune) without breaking older users by exposing `./gui-rune` alongside `./gui-experimental`:
+
+```json
+{
+  "name": "opencode-example-plugin",
+  "exports": {
+    ".": "./dist/server.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-rune": "./gui/plugin.toml"
+  },
+  "files": ["dist", "gui"]
+}
+```
+
+- If `./gui-experimental` already resolves to a `plugin.toml` manifest, OpenCode loads it.
+- Otherwise OpenCode probes `./gui-rune`; if it resolves to `plugin.toml`, OpenCode loads it with no legacy-GUI warning. (Pointing `./gui-rune` to a non-`plugin.toml` file reports a `guiError` without affecting `.` or `./tui`.)
+- Local directories without `exports` probe `plugin.toml`, `gui/plugin.toml`, `gui-experimental.cjs`, and `gui-experimental.js` in order.
+
+## 11. Contract 1.22 surfaces, services, and widgets
+
+### Slots (19 `SlotName` targets)
+
+`window.top`, `window.bottom`, `window.right`, `window.overlay`, `titlebar.end`, `sidebar.header`, `sidebar.section`, `sidebar.footer`, `home.main`, `new-session.composer.after`, `session.header`, `session.location.menu`, `session.panel.end`, `session.panel.new`, `session.panel.new.list`, `session.message.footer`, `session.message.menu`, `composer.before`, and `composer.toolbar`.
+
+Set `alwaysInTitlebar: true` on `TitlebarItemSpec` to keep a titlebar button in the top bar across both Top-Tabs and Side-Tabs layouts (otherwise it moves into the sidebar footer in Side-Tabs).
+
+### Menus (6 `MenuName` targets)
+
+`session.panel`, `session.row`, `session.message`, `composer.add`, `server.add`, and `server.row`.
+
+`Menu.OpenAsync` accepts `icon`, `shortcut` (keycap chips; alias taking precedence over `keys`), `keybind`, `detail`, `checked`, `danger`, `enabled`, and nested `children` submenus.
+
+### Capabilities (14 `Capability` flags)
+
+`process`, `network`, `workspace-write`, `terminal`, `server-write`, `server-rpc` (implied by `server-write`), `servers`, `secrets`, `embeds`, `windows`, `microphone`, `clipboard-read`, `power`, and `shaders` (high-impact: slow or infinite fragment loops can stall or reset the GPU driver).
+
+### Key 1.22 services and helpers
+
+- **`Store.Memory`:** In-memory reactive key-value values shared across the plugin's window half without writing to disk or declaring `[[stores]]`.
+- **`Contracts.Use("browser")` & open registries:** Consume the typed `BrowserContract` (`embeds` capability) on desktop, or register N-to-1 data snapshots via `Contracts.Register(registryId, item)`, `Contracts.List(registryId)`, and `Contracts.RegistryChanged(registryId)`.
+- **Confined plugin data & remote workspace reads:** `App.ReadDataFileAsync`, `ReadDataBytesAsync`, `WriteDataFileAsync`, `ListDataDirAsync`, and `DeleteDataFileAsync` operate strictly inside `PluginDataDir` (or `TempDir` with `{ temp: true }`, 64 MiB quota, no extra capability). On remote servers and `wasm32`, `Workspace` read APIs fall back to `/api/fs/*`.
+- **Binary processes & audio:** `Process` supports `{ encoding: "bytes" }`, `WriteBytes`, `OutputBytes`, and `stdoutBytes`/`stderrBytes`. `Audio.SetVolume(volume)` clamps gain to `0..1` on the plugin's active clip (no-op on backends without live gain control).
+- **Live surfaces & windows:** `Images.UpdateEncodedAsync` decodes PNG/JPEG/WebP off the UI thread; `Images.UpdateRgbaRect` uploads dirty RGBA sub-rectangles. `System.ClipboardTextAsync` reads plain clipboard text (`clipboard-read`). `Windows.Displays` and `Windows.ParentBounds` expose monitor and parent window geometry. `Server.OnEvent(type, { allServers: true })` receives events from every connected server with `event.server`.
+- **Theme, route, and session ownership:** `Theme.Scheme()` / `Theme.SetScheme("light" | "dark" | "system")`. `App.Route()` / `App.RouteChanged` report `{ kind, server?, sessionId?, directory?, settingsPage? }`. `Sessions.SetOwner(sessionId, { hideFromList?, icon?, badge? } | null)` hides owned sessions from sidebar/tab lists and appends `badge` to the row title (`icon` is stored for future sidebar icon support); entries reap automatically on stop or reload.
+- **Composer, UTF-16 editors, and mentions:** `Composer.IsEmpty`, `Directory`, `Agent`, `SetAgent`, `Selection`, `SetSelection`, `RevealCaret`, and the non-blocking `Composer.Submitted` signal. `Editor.SelectionUtf16` / `SetSelectionUtf16` complement the existing UTF-8 `Selection` / `SetSelection` methods. `ctx.AddMentionProvider` registers a synchronous `@` provider (up to 32 items, 500 ms TTL cache) that inserts plain text and attaches an optional `note`.
+
+### 2D vector canvas (`ui.canvas`)
+
+`ui.canvas` draws directly in Rune's GPU uber-quad pass with zero offscreen bitmap allocation on native desktop and `wasm32`. Caps: **2,048** shapes, **16,384** total vertices, **32 KiB** per SVG `d` string, and **32** dash or gradient-stop entries.
+
+```js
+ui.canvas({
+    w: 120,
+    h: 120,
+    viewBox: [100, 100],
+    shapes: [
+        { kind: "circle", center: [50, 50], radius: 40, stroke: "border-weak", strokeWidth: 8 },
+        { kind: "arc", center: [50, 50], radius: 40, startAngle: -1.57, endAngle: 2.1, stroke: "status-success", strokeWidth: 8, cap: "round" },
+        { kind: "path", d: "M 34 52 L 45 63 L 66 39", stroke: "text-strong", strokeWidth: 5, cap: "round" },
+    ],
+    onPointerDown: view.Handler((ev) => console.log(ev.nx, ev.ny)),
+}, [
+    ui.text("78%", { size: 18, weight: "semibold" }),
+]);
+```
+
+### Widgets and interaction upgrades
+
+- **7 new nodes:** `ui.progressBar` (determinate or 30 fps `indeterminate` sweep), `ui.tabs` (`pill` or `underline`, optional icon/badge/disabled), `ui.collapsible`, `ui.slider` (with optional `showValue`), `ui.table` (capped at 64 columns / 2,000 rows, optional opaque `stickyHeader`, `onSort`, `onRowPress`), `ui.tree` (depth 32 / 2,000 visible nodes, `onSelect`, `onToggle`), and `ui.chart` (`line`, single-series `bar` plotting `series[0]`, or `sparkline`, with `onHover`).
+- **Upgrades:** `ui.segmented` adds `showLabels` (with optional item `icon`); `ui.badge` supports `variant`, `icon`, `mono`, `standard`, and `highContrast`; `ui.icon` adds `spin` and `essential` (30 fps rotation respecting reduced motion); `ui.surface` adds `captureKeys` (forwarding all keys except OS quit `Cmd/Ctrl+Q` and `Alt+F4`); `ui.frame` adds `stickyTop` (with opaque `bg-base` fallback) and native `onFileDrop`; `ui.field` adds `onPaste` (`{ hasImage, text? }`); `Popover.Open` accepts `{ x, y, offset }` without `anchorKey`.
+
+## 12. Custom WGSL shaders and `ColorMatrix` filters
+
+`ColorMatrix` filters (`Shaders.SetWindowFilter` and `ui.shader({ filter })`) allocate no offscreen layer, need no capability, and run on both desktop and `wasm32`. Custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader({ shader })`) run on desktop only and require the high-impact `shaders` capability (`capabilities = ["shaders"]`). Active window shaders and filters survive dormant VM sleep (0 MB VM heap) and are removed on `Withdraw()`, `Release()`, reload, disable, or window close.
+
+```wgsl
+// crt.wgsl (Rune injects RuneShaderIn, u_rune, rune_sample_srgb, rune_from_srgb, rune_param, rune_tex0..3)
+@fragment
+fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let strength = rune_param(0u);
+    let centered = in.uv * 2.0 - vec2<f32>(1.0);
+    let warp = centered * (1.0 + dot(centered, centered) * 0.04 * strength);
+    let uv = warp * 0.5 + vec2<f32>(0.5);
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+        return vec4<f32>(0.02, 0.02, 0.02, 1.0);
+    }
+    let off = vec2<f32>(0.0018 * strength, 0.0);
+    let r = rune_sample_srgb(uv + off).r;
+    let g = rune_sample_srgb(uv).g;
+    let b = rune_sample_srgb(uv - off).b;
+    let scan = 1.0 - 0.12 * strength * (0.5 + 0.5 * sin(in.pos.y * 3.14159));
+    let vig = clamp(1.0 - dot(centered, centered) * 0.18 * strength, 0.0, 1.0);
+    return rune_from_srgb(vec4<f32>(vec3<f32>(r, g, b) * scan * vig, 1.0));
+}
+```
+
+```js
+const Shaders = ctx.GetService("Shaders");
+const crt = Shaders.Load("crt.wgsl");
+const uniforms = Shaders.Uniforms([0.8]); // live 64-float block
+const handle = crt ? Shaders.SetWindowShader("window", { shader: crt, uniformId: uniforms }) : null;
+// Update smoothly with zero view rebuilds:
+Shaders.SetUniforms(uniforms, [0.5]);
+```
+
+- **Prelude helpers:** `u_rune.{size, pixel_size, layer_offset, layer_size, scale, time, param_count, srgb_blend}`, `rune_sample(uv)`, `rune_sample_srgb(uv)`, `rune_to_srgb(c)`, `rune_from_srgb(c)`, `rune_param(index)` (`0..63`), `rune_tex0(uv)`..`rune_tex3(uv)`, `rune_tex0_srgb(uv)`..`rune_tex3_srgb(uv)`, and `rune_tex_size(index)`.
+- **Limits & caveats:** Max 64 KiB WGSL source, 16 live shaders per plugin, 64 live uniform blocks per plugin, 64 floats per block, and 4 auxiliary textures. Keep `clock: false` (default) for static shaders so the window stays idle. Full-window shaders allocate one offscreen render target (highest `order` wins per target: `window`, `content`, `sidebar`, `timeline`). Shaders warp pixels only; pointer hit-testing stays in layout coordinates. On `wasm32`, `ui.shader` renders children unshaded while still applying `filter`.
+
+## 13. Worked modal-dialog architecture
+
+For non-trivial dialogs (for example an async inspector or picker), keep state in a single explicit state machine with a monotonic `attempt` counter so stale async responses never overwrite newer state:
+
+```js
+const Dialog = ctx.GetService("Dialog");
+const Server = ctx.GetService("Server");
+const I18n = ctx.GetService("I18n");
+const changed = ctx.CreateSignal();
+
+let state = { tag: "idle", attempt: 0, items: [], error: "" };
+
+function load(query) {
+    const attempt = state.attempt + 1;
+    state = { tag: "loading", attempt, items: state.items, error: "" };
+    changed.Fire();
+    if (!Server.IsLive()) {
+        state = { tag: "error", attempt, items: [], error: "Server offline" };
+        changed.Fire();
+        return;
+    }
+    task.spawn(async () => {
+        const res = await Server.RequestAsync("GET", `/api/find?q=${encodeURIComponent(query)}`);
+        if (state.attempt !== attempt) return; // stale response
+        state = res.ok
+            ? { tag: "ready", attempt, items: res.json || [], error: "" }
+            : { tag: "error", attempt, items: [], error: res.error || "Request failed" };
+        changed.Fire();
+    });
+}
+```
+
+- **Overlay layers:** Register with `ctx.AddDialog({ id, render })` and open with `Dialog.Open("id")`. Use `ui.dialogHeader` with `focusReturn` on the root `ui.frame` so closing returns focus cleanly to the trigger.
+- **Locale updates:** Connect `I18n.Changed` and re-register or `.Refresh()` contributions whose cached `title` or `label` was computed outside a render callback.
+- **Borders & memoization:** Use `ui.frame` when borders must occupy layout space (use `ui.box` for inset rings). Hoist reactive service reads (such as `Server.IsLive()`) **above** `view.Memo` and pass their values into the memo version key so cache hits never miss invalidation.
+
+## 14. Porting from Electron (`@opencode/plugin/gui`) to Rune
+
+| Legacy Electron (`@opencode/plugin/gui`) | OpenCode Desktop (Rune, Contract 1.22) |
+| --- | --- |
+| `Plugin.define(...)` | `plugin.defineWindow((ctx) => ...)` in `init.js`/`init.ts` and `plugin.defineApp((ctx) => ...)` in `app.js` |
+| `Registry.define`, `ctx.add`, `ctx.list` | `Contracts.Register(id, item)`, `Contracts.List(id)`, `Contracts.RegistryChanged(id)` |
+| `Slot` | `ctx.AddSlot({ id, at, render })` (19 `SlotName` targets) |
+| `Panel` | `ctx.AddPanel({ id, title, icon, render })` |
+| `Command` | `ctx.AddCommand({ id, title, bind, slash, run })` |
+| `MenuItem` | `ctx.AddMenuItem({ id, menu, title, icon, when, enabled, run })` (6 `MenuName` targets) |
+| `MenubarItem` | `ctx.AddMenubarItem(...)` (app half) |
+| `TitlebarItem` | `ctx.AddTitlebarItem({ ..., alwaysInTitlebar? })` |
+| `ComposerPill` | `ctx.AddComposerPill(...)` |
+| `CodeBlock` | `ctx.AddCodeBlock(...)` / `ctx.AddCodeBlockAction(...)` |
+| `SettingsPage` | `ctx.AddSettingsPage(...)` / `ctx.AddSetting(...)` |
+| `LinkHandler` | `ctx.AddLinkHandler(...)` |
+| `Server` source | `ctx.AddServerSource(...)` (`servers` capability) |
+| `Theme` | `ctx.AddTheme(...)` |
+| `FileViewer` | `ctx.AddFileViewer(...)` |
+| `Style` (CSS injection) | Semantic tokens on `ui.*`, `ui.frame` / `ui.canvas`, `Shaders.SetWindowFilter` (`ColorMatrix`), `ui.shader` / `Shaders.SetWindowShader` (`shaders` capability) |
+| `Ipc.define` | `app.js` app half + `Contracts.Provide` / `Contracts.Use` |
+| `ctx.embeds` | `ctx.GetService("Embeds")` (`embeds` capability) |
+| `ctx.use(Browser)` | `Contracts.Use("browser")` (`BrowserContract`, `embeds` capability) |
+| `ctx.dialogs`, `ctx.toast`, `ctx.attention` | `Dialog`, `Toast`, `Notifications`, `App.SetBadge` |
+| `ctx.storage` | `Store.Value`, `Store.SessionValue` (`[[stores]]`), `Store.Memory`, `App.*DataFileAsync` |
+| `ctx.desktop`, `ctx.screen.*` | `App`, `System`, `Windows.{Displays,ParentBounds}`, `Theme.{Scheme,SetScheme}` |
+| `./gui-experimental` (`.cjs`) | Keep for Electron and add `"./gui-rune": "./gui/plugin.toml"` for dual-host npm packages |
 
 ## Change the contract
 

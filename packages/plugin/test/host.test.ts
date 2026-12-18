@@ -375,4 +375,79 @@ describe("Host.resolve", () => {
       gui: undefined,
     })
   })
+
+  it("prefers Psychoscript ./gui-rune when ./gui-experimental exports a legacy CommonJS bundle", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: {
+            ".": "./dist/server.js",
+            "./gui-experimental": "./dist/gui-experimental.cjs",
+            "./gui-rune": "./gui/plugin.toml",
+          },
+        }),
+        "dist/server.js": source,
+        "dist/gui-experimental.cjs": source,
+        "gui/plugin.toml": 'id = "dual-demo"\ncontract = "1.22"\n',
+      },
+      true,
+    )
+    const resolved = Host.resolve(plugin.target)
+    assert.equal(resolved.server, plugin.url("dist/server.js"))
+    assert.deepEqual(resolved.gui, { format: "psychoscript", manifest: plugin.url("gui/plugin.toml") })
+    assert.equal(resolved.guiError, undefined)
+  })
+
+  it("resolves a Rune-only package exposing ./gui-rune without ./gui-experimental", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: { "./gui-rune": "./gui/plugin.toml" },
+        }),
+        "gui/plugin.toml": 'id = "rune-only"\ncontract = "1.22"\n',
+      },
+      true,
+    )
+    assert.deepEqual(Host.resolve(plugin.target).gui, {
+      format: "psychoscript",
+      manifest: plugin.url("gui/plugin.toml"),
+    })
+  })
+
+  it("isolates invalid ./gui-rune targets without breaking server or TUI resolution", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: {
+            ".": "./dist/server.js",
+            "./tui": "./dist/tui.js",
+            "./gui-rune": "./dist/bundle.cjs",
+          },
+        }),
+        "dist/server.js": source,
+        "dist/tui.js": source,
+        "dist/bundle.cjs": source,
+      },
+      true,
+    )
+    const resolved = Host.resolve(plugin.target)
+    assert.equal(resolved.server, plugin.url("dist/server.js"))
+    assert.equal(resolved.tui, plugin.url("dist/tui.js"))
+    assert.equal(resolved.gui, undefined)
+    assert.match(resolved.guiError ?? "", /Unsupported \.\/gui-rune target/)
+  })
+
+  it("prefers gui/plugin.toml over gui-experimental.cjs in a local directory without exports", async () => {
+    await using plugin = await fixture({
+      "gui/plugin.toml": 'id = "local-dual"\ncontract = "1.22"\n',
+      "gui-experimental.cjs": source,
+    })
+    assert.deepEqual(Host.resolve(plugin.target).gui, {
+      format: "psychoscript",
+      manifest: plugin.url("gui/plugin.toml"),
+    })
+  })
 })

@@ -3,27 +3,29 @@ title: "GUI"
 description: "Build the GUI part of an OpenCode plugin for OpenCode Desktop with a plugin.toml manifest."
 ---
 
-A GUI plugin adds panels, commands, settings pages, and native integrations to OpenCode Desktop. It is the
-`./gui-experimental` part of a [plugin package](/build/plugins), alone or beside a
-[server part](/build/plugins/server) and a [TUI part](/build/plugins/cli).
+A GUI plugin adds panels, slots, menus, commands, settings pages, 2D vector graphics, shaders, and native integrations
+to OpenCode Desktop. It targets **Contract 1.22** and ships as the `./gui-experimental` or `./gui-rune` part of a
+[plugin package](/build/plugins), alone or beside a [server part](/build/plugins/server) and a
+[TUI part](/build/plugins/cli).
 
 <Callout type="note">
-  The GUI plugin API is experimental and may change between releases. The `-experimental` export name says so in your
-  package.
+  The GUI plugin API is experimental and may change between releases. Contract 1.x only adds fields, methods, and
+  nodes, so a 1.22 host runs any earlier 1.x plugin.
 </Callout>
 
-A GUI plugin is a folder with a `plugin.toml` manifest and CommonJS JavaScript source. There is nothing to compile:
-the app loads the source directly.
+A GUI plugin is a folder containing a `plugin.toml` manifest and `.js`, `.jsx`, `.ts`, or `.tsx` source. On desktop,
+there is nothing to compile: the app strips types, lowers JSX, and reloads changes in place.
 
 <Callout type="warning">
-  OpenCode Desktop no longer loads GUI plugins built with the earlier `@opencode/plugin/gui` SDK, where
-  `./gui-experimental` pointed to a prebuilt `.cjs` bundle. The server ignores that bundle and logs a warning. Rewrite
-  the GUI part as described on this page.
+  OpenCode Desktop no longer loads legacy Electron `.cjs` GUI bundles exported from `@opencode/plugin/gui`. To keep
+  supporting older Electron hosts in the same npm package, leave `./gui-experimental` pointing at your `.cjs` bundle
+  and add `"./gui-rune": "./gui/plugin.toml"`.
 </Callout>
 
 ## Package
 
-Point the `./gui-experimental` export at the folder's `plugin.toml`, and publish the folder through `files`.
+For a new Rune-only package, point `./gui-experimental` at your folder's `plugin.toml` and include the folder in
+`files`:
 
 ```json title="package.json"
 {
@@ -41,7 +43,25 @@ Point the `./gui-experimental` export at the folder's `plugin.toml`, and publish
 }
 ```
 
-Users install it like any other plugin; there is no separate GUI install step.
+For a **dual Electron + Rune** package, keep `./gui-experimental` on your legacy `.cjs` bundle and add `./gui-rune`:
+
+```json title="package.json"
+{
+  "exports": {
+    ".": "./dist/server.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-rune": "./gui/plugin.toml"
+  }
+}
+```
+
+- When `./gui-experimental` resolves to `plugin.toml`, OpenCode loads it directly.
+- Otherwise OpenCode probes `./gui-rune`; if it resolves to `plugin.toml`, OpenCode loads it with no legacy-GUI
+  warning. A `./gui-rune` export pointing anywhere else reports an error without breaking `.` or `./tui`.
+- A local directory without `exports` probes `plugin.toml`, `gui/plugin.toml`, `gui-experimental.cjs`, and
+  `gui-experimental.js` in order.
+
+Users install it like any other plugin with no separate GUI step:
 
 ```jsonc title="opencode.jsonc"
 {
@@ -49,21 +69,17 @@ Users install it like any other plugin; there is no separate GUI install step.
 }
 ```
 
-- The export must resolve to a file named `plugin.toml`. Any other target is ignored.
-- A local plugin directory without `exports` loads the `plugin.toml` at its root.
-- OpenCode Desktop loads GUI parts from the server it runs, so configure the plugin in your global
-  `opencode.json(c)` to use it in every window. See [Configure plugins](/plugins#desktop).
-
 ## Lay out the folder
 
 ```text
 gui/
 ├── plugin.toml
-├── init.js       Window half
-├── app.js        App half (optional)
-├── format.js     A local module
+├── init.ts         Window half (init.js, init.jsx, init.ts, or init.tsx)
+├── app.js          App half (optional)
+├── helpers.ts      Sibling module
+├── crt.wgsl        Optional WGSL fragment shader
 ├── locales/en.json
-└── icons/logo.svg
+└── icons/logo.svg  Optional nested SVG icons (up to depth 3)
 ```
 
 ```toml title="gui/plugin.toml"
@@ -71,7 +87,8 @@ gui/
 id = "acme"
 name = "Acme"
 version = "1.0.0"
-contract = "1.20"
+contract = "1.22"
+entry = "init.ts"
 description = "Search Acme from a session"
 capabilities = ["network"]
 
@@ -79,32 +96,21 @@ capabilities = ["network"]
 name = "show-spend"
 ```
 
-- `id` is lowercase letters, digits, and hyphens. It prefixes the plugin's commands, as `<id>.<command>`.
-- `contract` is the API contract version the plugin targets, as `MAJOR.MINOR`. A host runs any plugin with the same
-  major version, and a 1.x contract only adds.
-- `entry` is the window half's module. It defaults to `init.js`. Add `app = "app.js"` for an app half.
-- `capabilities` lists the privileged capabilities the plugin needs. See [Capabilities](#capabilities).
-- `os` limits the plugin to some platforms. Omit it to run on all of them.
-- `[[stores]]` names the stores the plugin keeps. See [Keep state](#keep-state).
-- The `#:schema` line gives TOML editors completion and validation.
-
-The app reads only `plugin.toml`, `*.js`, `locales/*.json`, and `icons/*.svg` from the folder, and never loads native
-code from it.
+The app reads only `plugin.toml`, `*.js`, `*.jsx`, `*.ts`, `*.tsx`, `*.json`, `*.html`, `*.css`, `*.wgsl`, and
+`icons/**/*.svg` (up to depth 3) from the folder, and never loads native code from it.
 
 ## Define a half
 
-A plugin has a window half, an app half, or both.
-
 | Half   | Defined with                     | Runs             | Use it for                                              |
 | ------ | -------------------------------- | ---------------- | ------------------------------------------------------- |
-| Window | `plugin.defineWindow` in `init.js` | Once per window  | UI: panels, pills, dialogs, commands                    |
-| App    | `plugin.defineApp` in `app.js`     | Once per process | Processes, server sources, menu bar items, shared state |
+| Window | `plugin.defineWindow` in `entry` | Once per window  | UI: panels, slots, pills, dialogs, commands, shaders    |
+| App    | `plugin.defineApp` in `app`      | Once per process | Processes, server sources, menu bar items, shared state |
 
-```js title="gui/init.js"
-const plugin = require("@opencode/plugin")
-const ui = require("@opencode/ui")
+```ts title="gui/init.ts"
+import plugin from "@opencode/plugin"
+import ui from "@opencode/ui"
 
-module.exports = plugin.defineWindow((ctx) => {
+export default plugin.defineWindow((ctx) => {
   const Layout = ctx.GetService("Layout")
 
   ctx.AddCommand({
@@ -112,166 +118,142 @@ module.exports = plugin.defineWindow((ctx) => {
     title: "Acme: Toggle panel",
     bind: "mod+shift+a",
     slash: { name: "acme" },
-    run: () => {
-      Layout.TogglePanel("main")
-    },
+    run: () => Layout.TogglePanel("main"),
   })
 
   ctx.AddPanel({
     id: "main",
     title: "Acme",
-    render: (view, props) => {
-      return ui.text(`Session ${props.sessionId}`, { color: "text-weak" })
-    },
+    render: (view, props) => ui.text(`Session ${props.sessionId}`, { color: "text-weak" }),
   })
 })
 ```
 
-- Use CommonJS only: `require("./format")` and `module.exports = ...`. ES module `import` and `export` do not load.
-- `ctx.GetService("Name")` returns a host service, such as `Layout`, `Server`, `Workspace`, or `Terminal`.
-- Each `ctx.Add*` call adds a contribution. The host withdraws it when the half goes away.
-- `ctx.options` is a read-only object with the `options` from the plugin's `opencode.json(c)` entry, or `{}`.
-- The halves share values through the `Contracts` service: `Contracts.Provide("acme", api)` in one, and
-  `Contracts.Use("acme")` in the other.
+- Plain `.js` files use CommonJS (`require` / `module.exports`). On desktop, `.ts` and `.tsx` files also support
+  zero-build ESM `import` / `export default` and JSX.
+- The browser (`wasm32`) build executes precompiled built-in `.psbc` bundles only and does not compile third-party
+  folders at runtime.
+- `ctx.GetService("Name")` returns a typed host service. `ctx.options` holds the frozen `options` object from
+  `opencode.json(c)`.
+- Share state between halves with `Contracts.Provide` / `Contracts.Use`, or register N-to-1 collections across plugins
+  with `Contracts.Register`, `Contracts.List`, and `Contracts.RegistryChanged`.
 
 ### Contributions
 
-| Method                                  | Half        | Adds                                        |
-| --------------------------------------- | ----------- | ------------------------------------------- |
-| `AddCommand`                            | Window      | A command, with an optional keybind and slash command |
-| `AddPanel`                              | Window      | Tabs in a session's side region             |
-| `AddSetting`, `AddSettingsPage`         | Window      | A setting, or a page in Settings            |
-| `AddMenuItem`                           | Window      | An item in an in-app menu                   |
-| `AddMenubarItem`                        | App         | An item in the native menu bar              |
-| `AddTitlebarItem`                       | Window      | A title bar button                          |
-| `AddComposerPill`                       | Window      | A pill in the composer                      |
-| `AddSlot`                               | Window      | Content in a named place in the window      |
-| `AddDialog`, `AddPopover`, `AddWindow`  | Window      | A dialog, a popover, or an auxiliary window |
-| `AddCodeBlock`, `AddCodeBlockAction`    | Window      | A code block renderer, or an action on one  |
-| `AddFileViewer`                         | Window      | A viewer for a kind of file                 |
-| `AddLinkHandler`                        | Window      | A handler for links                         |
-| `AddTheme`                              | Window      | A theme                                     |
-| `AddServerSource`                       | Window, app | A source of OpenCode servers                |
-| `AddMcpTool`                            | Window, app | An MCP tool                                 |
+`AddCommand`, `AddPanel`, `AddSetting`, `AddSettingsPage`, `AddMenuItem`, `AddMenubarItem` (app half),
+`AddTitlebarItem` (supports `alwaysInTitlebar: true` across Top-Tabs and Side-Tabs), `AddComposerPill`, `AddSlot`,
+`AddDialog`, `AddPopover`, `AddWindow`, `AddCodeBlock`, `AddCodeBlockAction`, `AddFileViewer`, `AddLinkHandler`,
+`AddTheme`, `AddMentionProvider` (synchronous `@` mentions, up to 32 items, 500 ms TTL cache), `AddServerSource`, and
+`AddMcpTool`.
+
+### Slots and menus
+
+- **19 slots (`SlotName`):** `window.top`, `window.bottom`, `window.right`, `window.overlay`, `titlebar.end`,
+  `sidebar.header`, `sidebar.section`, `sidebar.footer`, `home.main`, `new-session.composer.after`, `session.header`,
+  `session.location.menu`, `session.panel.end`, `session.panel.new`, `session.panel.new.list`,
+  `session.message.footer`, `session.message.menu`, `composer.before`, and `composer.toolbar`.
+- **6 menus (`MenuName`):** `session.panel`, `session.row`, `session.message`, `composer.add`, `server.add`, and
+  `server.row`.
 
 ## Build UI
 
-Build UI from `ui.*` nodes. Nodes are declarative: build the tree you want, return it, and never mutate it.
+Nodes are declarative. Wrap renders in `view.Memo` with a version key covering every state value read inside it, and
+hoist reactive host service reads above `view.Memo` so cache hits keep invalidating.
 
-```js
-render: (view, props) => {
-  return view.Memo("panel", `${props.sessionId}:${changed.Version()}`, () =>
-    ui.col({ w: "full", pad: 16, gap: 12, fill: "bg-base" }, [
-      ui.text("Context tokens", { size: 12, color: "text-weak" }),
-      ui.button({
-        text: "Compact",
-        size: "small",
-        onPress: view.Handler(() => {
-          Commands.Run("session.compact")
-        }),
-      }),
-    ]),
-  )
+- **Layout & borders:** `ui.box`, `ui.row`, and `ui.col` draw borders inset over their fill. Use `ui.frame` when
+  borders must take layout space (device-pixel snapped). `ui.frame` also supports `stickyTop` (with opaque `bg-base`
+  fallback) and native `onFileDrop`.
+- **Widgets:** `ui.progressBar`, `ui.tabs`, `ui.collapsible`, `ui.slider`, `ui.table` (sticky header, sorting, row
+  selection), `ui.tree`, `ui.chart` (`line`, single-series `bar` plotting `series[0]`, `sparkline`), plus `ui.segmented`
+  (`showLabels`), `ui.badge` (semantic variants/icons), `ui.icon` (`spin` / `essential` at 30 fps), `ui.surface`
+  (`captureKeys`), `ui.field` (multiline auto-grow, `onPaste`), `ui.virtualList`, and `ui.markdown`.
+- **Native views:** `ui.terminalSurface`, `ui.browserSurface`, `ui.codeView`, `ui.diffView`, `ui.fileTree`, and
+  `ui.genUi`.
+- **2D vector graphics (`ui.canvas`):** GPU-rendered lines, polylines, polygons, rounded rects, circles/arcs, and SVG
+  paths with gradients, dashes, pointer/scroll callbacks, and overlay children (capped at 2,048 shapes, 16,384
+  vertices, 32 KiB per SVG `d` string).
+- **Overlays:** `Popover.Open` accepts `{ x, y, offset }` without `anchorKey`. `Menu.OpenAsync` renders `icon`,
+  `shortcut` (or `keys`), `keybind`, `detail`, `checked`, `danger`, and nested submenus.
+
+## WGSL shaders and `ColorMatrix` filters
+
+`Shaders.SetWindowFilter` and `ui.shader({ filter })` apply composable sRGB `ColorMatrix` adjustments (`grayscale`,
+`sepia`, `saturate`, `contrast`, `brightness`, `invert`, `hueRotate` in degrees, `opacity`, or a 20-float `matrix`)
+with zero offscreen layers and no capability on both desktop and `wasm32`.
+
+For full custom effects (such as a CRT filter), request `capabilities = ["shaders"]` (desktop only, high-impact):
+
+```wgsl title="gui/crt.wgsl"
+@fragment
+fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+  let k = rune_param(0u);
+  let c = rune_sample_srgb(in.uv);
+  let scan = 1.0 - 0.14 * k * (0.5 + 0.5 * sin(in.pos.y * 3.14159));
+  return rune_from_srgb(vec4<f32>(c.rgb * scan, c.a));
 }
 ```
 
-- Wrap each render in `view.Memo` with a version that changes only when the output should. An unchanged frame then
-  runs no JavaScript.
-- Colors are semantic tokens, such as `"surface-1"` or `"status-danger"`, and follow the theme. Use
-  `ui.hex("#RRGGBB")` only for a literal color.
-- Put long lists in `ui.virtualList`, which builds only the rows on screen.
-- Heavy views are native nodes: `ui.terminalSurface`, `ui.browserSurface`, `ui.codeView`, `ui.diffView`,
-  `ui.fileTree`, and `ui.markdown`. Get their handles from a service, such as `Terminal.Create`.
-
-## React to events and do async work
-
-The host cannot see writes to your local variables. After changing a value that a render reads, fire a signal created
-with `ctx.CreateSignal()`, and include its `.Version()` in any `view.Memo` that reads the value.
-
-```js
-const Server = ctx.GetService("Server")
-const changed = ctx.CreateSignal()
-
-Server.OnEvent("session.updated").Connect((event) => {
-  changed.Fire()
-})
-
-function refresh(sessionId) {
-  task.spawn(async () => {
-    const res = await Server.RequestAsync("GET", `/api/session/${sessionId}`)
-    if (res.ok) changed.Fire()
-  })
-}
+```ts
+const Shaders = ctx.GetService("Shaders")
+const crt = Shaders.Load("crt.wgsl")
+const u = Shaders.Uniforms([0.8])
+const handle = crt ? Shaders.SetWindowShader("window", { shader: crt, uniformId: u }) : null
+Shaders.SetUniforms(u, [0.4]) // updates the GPU with zero view rebuilds
 ```
 
-- Every event source is a signal with `.Connect`, `.Once`, and `.Wait`. Connections end with the half.
-- Methods named `…Async` return a `Promise`. Call them with `await` from an `async` handler, a signal callback, or a
-  `task` function.
-- Render callbacks (`render`, `label`, `show`, `match`) must be synchronous. Read cached data there.
+- **Prelude helpers:** `u_rune.{size, pixel_size, layer_offset, layer_size, scale, time, param_count, srgb_blend}`,
+  `rune_sample`, `rune_sample_srgb`, `rune_to_srgb`, `rune_from_srgb`, `rune_param(0..63)`, `rune_tex0..3`,
+  `rune_tex0_srgb..3`, and `rune_tex_size`.
+- **Caps & caveats:** Max 64 KiB source, 16 shaders and 64 uniform blocks per plugin, 64 floats per block, and 4
+  auxiliary textures. Leave `clock: false` for static shaders so the window goes idle. Highest `order` wins per target
+  (`window`, `content`, `sidebar`, `timeline`). Active window shaders survive dormant VM sleep and reap on `Withdraw()`,
+  `Release()`, reload, disable, or window close. Hit-testing remains in unwarped layout coordinates. On `wasm32`,
+  `ui.shader` renders children unshaded while still applying `filter`.
 
-### Call your server part
+## Services highlights (1.22)
 
-`Server.RpcAsync(rpcId, method, input)` calls a method of your server part's [RPC](/build/plugins/rpc). It needs the
-`server-write` capability.
+- **Server & RPC:** `Server.RpcAsync(rpcId, method, input)` needs `server-rpc` (implied by `server-write`).
+  `Server.OnEvent(type, { allServers: true })` receives events across all servers with `event.server`.
+- **State & storage:** `Store.Value`, `Store.SessionValue` (`[[stores]]`), `Store.Memory` (in-memory reactive),
+  `ctx.BindHotState`, `ctx.CreateEditor` (UTF-8 `Selection` + UTF-16 `SelectionUtf16`/`SetSelectionUtf16`), and confined
+  `App.*DataFileAsync` (64 MiB quota, no extra capability). `Workspace` reads fall back to `/api/fs/*` on remote
+  servers and `wasm32`.
+- **System & media:** `Process` binary mode (`encoding: "bytes"`, `WriteBytes`, `OutputBytes`),
+  `Images.UpdateEncodedAsync`, `Images.UpdateRgbaRect`, `Audio.SetVolume`, `System.ClipboardTextAsync`,
+  `Windows.{Displays,ParentBounds}`, `Contracts.Use("browser")`, `Theme.{Scheme,SetScheme}`, `App.{Route,RouteChanged}`,
+  `Sessions.SetOwner` (`hideFromList` and `badge` render; `icon` is stored for future sidebar icon support), and
+  `Composer.{IsEmpty,Directory,Agent,SetAgent,Selection,SetSelection,RevealCaret,Submitted}`.
 
-```js
-const res = await Server.RpcAsync("acme", "search", { query: "todo" })
-if (res.ok) console.log(res.json)
-```
+## Modal dialog pattern
 
-## Keep state
+Use an explicit state machine with a monotonic `attempt` counter so stale async responses are ignored, check
+`Server.IsLive()` before requesting, reconnect `I18n.Changed` for cached titles, and pass `focusReturn` on the dialog's
+root `ui.frame` so focus restores cleanly on close.
 
-| State                                      | Use                                                                              |
-| ------------------------------------------ | -------------------------------------------------------------------------------- |
-| Saved with the app, shared by every window | `Store.Value` and `Store.SessionValue`; declare the names under `[[stores]]`     |
-| Text the user types                        | `ctx.CreateEditor` with `ui.field`; text, caret, and undo survive a reload       |
-| Plain JavaScript objects                   | Locals in the setup function; `ctx.BindHotState` carries them across a hot reload |
+## Capabilities (14)
 
-## Translate
+Third-party installed and package plugins are default-deny and only receive capabilities declared in `plugin.toml`:
 
-Put one catalog per language in `locales/<lang>.json`: a flat object of message keys, with `{{name}}` placeholders and
-plural forms as `key.one` and `key.other`.
+| Capability        | Allows                                                                                   |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| `process`         | Spawning local processes (high-impact)                                                   |
+| `network`         | Outbound HTTP and WebSocket connections (high-impact)                                    |
+| `workspace-write` | Writing, renaming, and deleting workspace files (high-impact)                            |
+| `terminal`        | Creating and controlling workspace terminals (high-impact)                               |
+| `server-write`    | Mutating requests to OpenCode servers; implies `server-rpc` (high-impact)                |
+| `server-rpc`      | Calling server plugin RPC methods (`Server.RpcAsync`)                                    |
+| `servers`         | Registering server sources and switching servers                                         |
+| `secrets`         | Reading and writing credentials in the OS keychain (high-impact)                         |
+| `embeds`          | Embedded web views, browser tabs, and `Contracts.Use("browser")`                         |
+| `windows`         | Auxiliary plugin windows                                                                 |
+| `microphone`      | Capturing audio from the microphone                                                      |
+| `clipboard-read`  | Reading text or images from the clipboard                                                |
+| `power`           | Keeping the display or system awake                                                      |
+| `shaders`         | Compiling and running custom WGSL fragment shaders on desktop (high-impact)              |
 
-```json title="gui/locales/en.json"
-{ "title": "Acme", "calls.one": "{{count}} tool call", "calls.other": "{{count}} tool calls" }
-```
+## Editor types and bundling
 
-```js
-const I18n = ctx.GetService("I18n")
-
-ui.text(I18n.T("title"))
-ui.text(I18n.T("calls", { count: calls.length }))
-```
-
-`I18n.T` reads the catalog of the app's language and falls back to `locales/en.json`.
-
-## Capabilities
-
-A plugin gets only the privileged capabilities its `plugin.toml` declares. A call that needs an undeclared capability
-fails.
-
-| Capability        | Allows                                                             |
-| ----------------- | ------------------------------------------------------------------ |
-| `process`         | Spawning local processes                                           |
-| `network`         | Outbound HTTP and WebSocket connections                            |
-| `workspace-write` | Writing, renaming, and deleting workspace files                    |
-| `terminal`        | Creating and controlling workspace terminals                       |
-| `server-write`    | Mutating requests to OpenCode servers, including `Server.RpcAsync` |
-| `servers`         | Registering server sources and switching servers                   |
-| `secrets`         | Reading and writing credentials in the OS keychain                 |
-| `embeds`          | Embedded web views and browser tabs                                |
-| `windows`         | Auxiliary plugin windows                                           |
-| `microphone`      | Capturing audio from the microphone                                |
-| `clipboard-read`  | Reading the clipboard                                              |
-| `power`           | Keeping the display or system awake                                |
-
-Before a plugin first runs, the app asks the user to enable it and lists where it comes from and the capabilities it
-requests. The answer holds for the plugin's files as they are: a changed file asks again.
-
-## Editor types
-
-`@opencode/plugin` ships type declarations for the plugin API, so plain `.js` files get completion and type checking.
-Add a `tsconfig.json` to the GUI folder:
+Add a scoped `tsconfig.json` inside your GUI folder:
 
 ```json title="gui/tsconfig.json"
 {
@@ -279,18 +261,38 @@ Add a `tsconfig.json` to the GUI folder:
 }
 ```
 
-Add a JSDoc type, such as `/** @param {PanelProps} props */`, where you want stricter checking.
+When bundling third-party npm dependencies with `esbuild`:
 
-## Run and reload
+```sh
+esbuild src/gui.ts --bundle --format=cjs --target=es2021 \
+  --external:@opencode/* --external:@rune/* --outfile=gui/init.js
+```
 
-- Saving a file reloads the plugin in place when the app runs with `--plugin-hot`.
-- `opencode-desktop --plugin-dir <folder>` runs a plugin folder, or a folder of them, for one launch without asking.
-- [**Settings > Extensions > Plugins**](/plugins#desktop) lists the plugin with **Reload** and a switch that turns its
-  GUI off.
-- `opencode-desktop --plugin-index` prints every plugin, where it runs from, its state, and what it contributed.
+Keep each file under 2 MiB, target ES2021 (no `#private` fields or `static {}` blocks), and avoid circular data objects,
+`Symbol()` keys, `Proxy`, and ES5-downleveled `new fn()` classes.
 
-## Reference
+## Porting from Electron (`@opencode/plugin/gui`)
 
-The full API is in the
-[plugin API reference](https://github.com/anomalyco/opencode/blob/dev/packages/desktop/crates/opencode-plugin-spec/docs/api.md):
-every context method, contribution, service, UI node, semantic token, and `plugin.toml` key.
+| Legacy Electron                         | OpenCode Desktop (Rune, Contract 1.22)                                              |
+| --------------------------------------- | ----------------------------------------------------------------------------------- |
+| `Plugin.define`                         | `plugin.defineWindow` / `plugin.defineApp`                                          |
+| `Registry.define`, `ctx.add`, `ctx.list`| `Contracts.Register`, `Contracts.List`, `Contracts.RegistryChanged`                 |
+| `Slot` / `Panel` / `Command`            | `ctx.AddSlot` / `ctx.AddPanel` / `ctx.AddCommand`                                   |
+| `MenuItem` / `MenubarItem`              | `ctx.AddMenuItem` / `ctx.AddMenubarItem`                                            |
+| `TitlebarItem` / `ComposerPill`         | `ctx.AddTitlebarItem` (`alwaysInTitlebar`) / `ctx.AddComposerPill`                  |
+| `CodeBlock` / `SettingsPage`            | `ctx.AddCodeBlock` / `ctx.AddSettingsPage`                                          |
+| `LinkHandler` / `Server` / `Theme`      | `ctx.AddLinkHandler` / `ctx.AddServerSource` / `ctx.AddTheme`                       |
+| `FileViewer`                            | `ctx.AddFileViewer`                                                                 |
+| `Style` (CSS injection)                 | Semantic tokens, `ui.frame`, `ui.canvas`, `ColorMatrix` filters, WGSL `Shaders`     |
+| `Ipc.define`                            | `app` half + `Contracts.Provide` / `Contracts.Use`                                  |
+| `ctx.embeds` / `ctx.use(Browser)`       | `Embeds` / `Contracts.Use("browser")`                                               |
+| `ctx.dialogs` / `toast` / `attention`   | `Dialog` / `Toast` / `Notifications` / `App.SetBadge`                               |
+| `ctx.storage`                           | `Store.{Value,SessionValue,Memory}`, `App.*DataFileAsync`                           |
+| `ctx.desktop` / `screen.*`              | `App`, `System`, `Windows.{Displays,ParentBounds}`, `Theme.{Scheme,SetScheme}`      |
+
+## Run and reference
+
+- `opencode-desktop --plugin-dir <folder> --plugin-hot` loads a folder without a trust prompt and reloads on save.
+- `opencode-desktop --plugin-index` lists loaded plugins, their state, and their contributions.
+- Full API reference:
+  [api.md](https://github.com/anomalyco/opencode/blob/dev/packages/desktop/crates/opencode-plugin-spec/docs/api.md).
