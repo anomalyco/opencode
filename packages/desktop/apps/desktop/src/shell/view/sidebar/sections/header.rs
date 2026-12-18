@@ -5,6 +5,7 @@
 //! dragged over it lights it: an accent wash and ring, its label bright.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use super::*;
 use super::super::section_head;
@@ -278,7 +279,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
 /// among them. A press folds it, a double press or Rename section names it in place, the end slot
 /// removes it (its sessions go back to the list) and a right-click opens its menu.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn recent(s: &App, p: &Pal, key: String, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
+pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
     let editing = sec::state(s).naming.editing().filter(|(cur, _)| *cur == id).map(|(_, field)| field);
     if let Some(field) = editing {
         let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
@@ -289,13 +290,14 @@ pub(crate) fn recent(s: &App, p: &Pal, key: String, id: &str, name: &str, collap
     let mut h = DefaultHasher::new();
     1u8.hash(&mut h);
     hash_env(p, &mut h);
-    (key.as_str(), id, name, collapsed, collapsed.then_some(count), shown_status).hash(&mut h);
+    (key, id, name, collapsed, collapsed.then_some(count), shown_status).hash(&mut h);
     let ver = h.finish();
-    rune::memo(key.as_str(), ver, || {
-        let head = section_head::motion(row().key(key.as_str()).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
+    rune::memo(key, ver, || {
+        let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p));
         let slot = removable_end_slot(p, id, shown_status);
-        let (toggle_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned());
+        let id: Rc<str> = Rc::from(id);
+        let (toggle_id, rename_id, menu_id) = (Rc::clone(&id), Rc::clone(&id), id);
         let (head, pad_end) = section_head::end(
             s,
             p,

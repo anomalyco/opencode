@@ -404,16 +404,16 @@ fn collect_branch_work(s: &App) -> (bool, Option<String>, Vec<String>) {
             }
         }
     }
-    let mut nav_dirs = crate::shell::navigation::source::branch_dirs(s);
+    let branches = rune::Tracked::untracked(&s.sidebar_inbox.branches);
+    let (nav_candidate, nav_dirs) = crate::shell::navigation::source::branch_dirs(s, |server, dir| {
+        branches.needs_observe(server, dir)
+    });
+    has_candidate |= nav_candidate;
     if !nav_dirs.is_empty() {
-        has_candidate = true;
-        let server = crate::servers::runtime::active(s);
-        let branches = rune::Tracked::untracked(&s.sidebar_inbox.branches);
         if to_observe.is_empty() {
-            nav_dirs.retain(|dir| branches.needs_observe(server, dir));
             to_observe = nav_dirs;
         } else {
-            to_observe.extend(nav_dirs.into_iter().filter(|dir| branches.needs_observe(server, dir)));
+            to_observe.extend(nav_dirs);
         }
     }
     (has_candidate, draft_dir, to_observe)
