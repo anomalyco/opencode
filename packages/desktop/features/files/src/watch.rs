@@ -278,13 +278,26 @@ pub fn on_event(host: &mut dyn FilesHost, ty: &str, data: &serde_json::Value, ev
     if !host.is_live() {
         return;
     }
+    let ev_dir = data["eventLocation"]["directory"].as_str();
+    if matches!(ty, "session.execution.succeeded" | "session.revert.committed" | "vcs.branch.updated")
+        && let Some(dir) = event_directory(host, event_sid, ev_dir)
+    {
+        let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
+        let shown = host.active_session_id().map(str::to_owned);
+        let shown_changed = {
+            let pane = host.files_untracked();
+            pane.replies.clear_negative(live_base.as_deref(), Some(&dir), shown.as_deref())
+                | pane.media.clear_negative(live_base.as_deref(), Some(&dir), shown.as_deref())
+        };
+        notify_reply_links_cleared(host, shown_changed);
+    }
     let mutates = match ty {
         "session.step.ended" | "session.execution.succeeded" | "session.revert.committed" => true,
         "session.tool.success" => tool_may_mutate_files(data),
         _ => false,
     };
     if mutates {
-        notify_workspace_tree(host, event_sid, data["eventLocation"]["directory"].as_str());
+        notify_workspace_tree(host, event_sid, ev_dir);
     }
 }
 
@@ -313,10 +326,8 @@ fn same_directory(a: &str, b: &str) -> bool {
     opencode_kit::path::contains(a, b) && opencode_kit::path::contains(b, a)
 }
 
-/// Refreshes (if visible) or marks stale (if hidden) every ready workspace tree matching
-/// `event_sid` or `event_dir`.
-fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: Option<&str>) {
-    let target_dir = event_dir
+fn event_directory(host: &dyn FilesHost, event_sid: &str, event_dir: Option<&str>) -> Option<String> {
+    event_dir
         .filter(|d| !d.is_empty())
         .or_else(|| {
             (!event_sid.is_empty())
@@ -324,7 +335,13 @@ fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: O
                 .flatten()
                 .filter(|d| !d.is_empty())
         })
-        .map(str::to_owned);
+        .map(str::to_owned)
+}
+
+/// Refreshes (if visible) or marks stale (if hidden) every ready workspace tree matching
+/// `event_sid` or `event_dir`.
+fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: Option<&str>) {
+    let target_dir = event_directory(host, event_sid, event_dir);
     let matching: Vec<String> = host
         .files()
         .sessions
