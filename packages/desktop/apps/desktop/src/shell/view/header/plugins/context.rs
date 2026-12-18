@@ -191,6 +191,7 @@ pub(super) fn context_button(
             let mut btn = row()
                 .key(btn_key)
                 .role("button")
+                .expanded(open)
                 .h(28.0)
                 .px(6.0)
                 .gap(8.0)
