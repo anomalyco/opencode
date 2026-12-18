@@ -144,7 +144,7 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
     let blocked = tab.prompts.has_blocking_modal();
     let host_clipboard = app.workspace_panes.browser.host.uses_host_clipboard();
     let (p_layout, p_move, p_hover, p_drag) = (parent.clone(), parent.clone(), parent.clone(), parent.clone());
-    let p_focus = parent.clone();
+    let (p_focus, p_magnify) = (parent.clone(), parent.clone());
     let (p_sec, p_wheel, p_key_down, p_key_up) = (parent.clone(), parent.clone(), parent.clone(), parent);
     tab.surface
         .draw(
@@ -201,7 +201,12 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             tx.live_only();
         })
         .on_wheel(move |_: &mut App, w: rune::WheelEvent, tx| {
-            on_parent(&p_wheel, move |host| host.embed_wheel(tab_id, w.x, w.y, w.dx, w.dy, w.mods));
+            on_parent(&p_wheel, move |host| host.embed_wheel(tab_id, w));
+            tx.live_only();
+            true
+        })
+        .on_magnify(move |_: &mut App, m: rune::MagnifyEvent, tx| {
+            on_parent(&p_magnify, move |host| host.embed_magnify(tab_id, m));
             tx.live_only();
             true
         })
