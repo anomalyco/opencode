@@ -118,6 +118,7 @@ license = "MIT"
 rune = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
 rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
 rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
 rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
@@ -215,8 +216,7 @@ opt-level = 0
 
 # External proc-macro and build-script crates: Cargo applies `package."*"` after `build-override`,
 # so list them explicitly at -O0 (`debug = false` via `package."*"`/`build-override`; -O0 avoids
-# rustc 1.99.1's AArch64 -O1 bug). Host-only on macOS/Windows; on Linux `zvariant_utils` also links
-# `syn` v3/`quote`/`proc-macro2` for cold D-Bus signature helpers, and on wasm32 `wasm-bindgen`
+# rustc 1.99.1's AArch64 -O1 bug). Host-only on native targets; on wasm32 `wasm-bindgen`
 # links `wasm-bindgen-shared` (ABI metadata, not hot-path). `oxc_ast_macros` is strictly
 # `proc-macro = true`; runtime `psychoscript` and `oxc_*` stay at -O2.
 [profile.dev.package.syn]
@@ -258,22 +258,6 @@ opt-level = 0
 [profile.dev.package.windows-implement]
 opt-level = 0
 [profile.dev.package.windows-interface]
-opt-level = 0
-[profile.dev.package.zbus_macros]
-opt-level = 0
-[profile.dev.package.zvariant_derive]
-opt-level = 0
-[profile.dev.package.proc-macro-crate]
-opt-level = 0
-[profile.dev.package.async-trait]
-opt-level = 0
-[profile.dev.package.async-recursion]
-opt-level = 0
-[profile.dev.package.enumflags2_derive]
-opt-level = 0
-[profile.dev.package.serde_repr]
-opt-level = 0
-[profile.dev.package.tracing-attributes]
 opt-level = 0
 [profile.dev.package.wasm-bindgen-macro]
 opt-level = 0
