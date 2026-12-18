@@ -236,9 +236,53 @@ fn attach_tab_label(
     slot
 }
 
+fn label_close_button(slot: &mut El) {
+    let has_close = slot
+        .children
+        .iter()
+        .find(|c| c.key.as_deref() == Some("pill"))
+        .and_then(|p| {
+            p.children
+                .iter()
+                .find(|c| c.key.as_deref() == Some("status"))
+        })
+        .and_then(|s| {
+            s.children
+                .iter()
+                .find(|c| c.key.as_deref() == Some("close"))
+        })
+        .is_some_and(|c| !c.children.is_empty());
+    if !has_close {
+        return;
+    }
+    let Some(title) = slot
+        .label_ref()
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    if let Some(pill) = slot
+        .children
+        .iter_mut()
+        .find(|c| c.key.as_deref() == Some("pill"))
+        && let Some(status) = pill
+            .children
+            .iter_mut()
+            .find(|c| c.key.as_deref() == Some("status"))
+        && let Some(close) = status
+            .children
+            .iter_mut()
+            .find(|c| c.key.as_deref() == Some("close"))
+        && let Some(button) = close.children.first_mut()
+    {
+        button.set_label(format!("{} {title}", opencode_i18n::t!("common.closeTab")));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decorate_slot(
-    slot: El,
+    mut slot: El,
     density: TabDensity,
     vertical: bool,
     hover_none: bool,
@@ -259,6 +303,7 @@ fn decorate_slot(
     sel_key: String,
     target: Target,
 ) -> El {
+    label_close_button(&mut slot);
     let slot = if muted || has_draft {
         if !vertical {
             let s = if muted && density != TabDensity::IconOnly {

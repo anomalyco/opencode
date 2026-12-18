@@ -147,6 +147,31 @@ impl BrowserHost {
             }
             return KeyForward::Forwarded;
         }
+        // F6 and Shift+F6 leave the browser surface for Rune's landmark cycle (matching
+        // `terminal-surface`) so a page cannot trap keyboard focus; Ctrl+F6 forwards plain F6
+        // (and Ctrl+Shift+F6 forwards Shift+F6) to the page.
+        if ev.key == Key::Function(6) {
+            if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
+                return KeyForward::Ignored;
+            }
+            if ev.mods.ctrl
+                && !ev.mods.alt
+                && !ev.mods.logo
+                && (!cfg!(target_os = "macos") || !ev.mods.cmd)
+            {
+                let mut mods = ev.mods;
+                mods.ctrl = false;
+                mods.cmd = false;
+                self.send(HostMsg::Key {
+                    tab_id,
+                    down,
+                    text: None,
+                    named: Some("F6".to_owned()),
+                    mods: pack_mods(mods),
+                });
+                return KeyForward::Forwarded;
+            }
+        }
         if self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx)) {
             return KeyForward::Ignored;
         }

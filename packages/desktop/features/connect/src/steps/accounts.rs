@@ -406,10 +406,21 @@ fn view_inner(
             continue;
         }
         let is_active = active.as_deref() == Some(a.id.as_str());
+        let label = if a.status.is_some() {
+            format!(
+                "{}, {}",
+                a.label,
+                opencode_i18n::t!("dialog.provider.needsSignIn")
+            )
+        } else {
+            a.label.clone()
+        };
         let mut line = row()
             .key(format!("account-{}", a.id))
             .role("radio")
-            .label(a.label.clone())
+            .focus_selected(is_active)
+            .checked(is_active)
+            .label(label)
             .grow(1.0)
             .shrink()
             .min_h(28.0)
