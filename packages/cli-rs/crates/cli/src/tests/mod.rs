@@ -22,6 +22,28 @@ fn service_set_keeps_the_value_out_of_the_logged_arguments() {
     }
 }
 
+#[test]
+fn secret_flags_keep_their_values_out_of_the_logged_arguments() {
+    let cases: [(&[&str], &[&str]); 3] = [
+        (
+            &["auth", "login", "openai", "--answer", "key=sk-1", "--answer=org=org-2"],
+            &["auth", "login", "openai", "--answer", "<redacted>", "--answer=<redacted>"],
+        ),
+        (
+            &["mcp", "add", "s", "--url", "https://x", "--header", "Authorization=Bearer t", "--env=KEY=v"],
+            &["mcp", "add", "s", "--url", "https://x", "--header", "<redacted>", "--env=<redacted>"],
+        ),
+        (
+            &["api", "POST", "/session", "-H", "Authorization:Basic a", "-H=X:b", "-d", "{}", "--data={}"],
+            &["api", "POST", "/session", "-H", "<redacted>", "-H=<redacted>", "-d", "<redacted>", "--data=<redacted>"],
+        ),
+    ];
+    for (args, logged) in cases {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(crate::logged_args(&args), logged);
+    }
+}
+
 /// The first line where `expected` and `actual` differ, with its neighbors, for a readable failure.
 fn lines_diff(expected: &str, actual: &str) -> String {
     let expected: Vec<&str> = expected.split('\n').collect();

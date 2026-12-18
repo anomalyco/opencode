@@ -85,12 +85,21 @@ fn main() -> ExitCode {
 }
 
 /// `service set <key> <value>` and `service set env <name> <value>` carry secrets such as the password or a provider
-/// key; the logged arguments keep the values out. Flags and their values may come first, so the pair is found anywhere.
-fn logged_args(args: &[String]) -> Vec<&str> {
+/// key, and so do the values of `--answer`, `--header`, `--env` and `--data`; the logged arguments keep the values
+/// out. Flags and their values may come first, so the pair is found anywhere.
+fn logged_args(args: &[String]) -> Vec<String> {
+    const SECRET: &[&str] = &["--answer", "--header", "--env", "--data", "-H", "-d"];
     let set = args.windows(2).position(|pair| pair[0] == "service" && pair[1] == "set");
     let kept =
         set.map_or(args.len(), |set| set + if args.get(set + 2).is_some_and(|arg| arg == "env") { 4 } else { 3 });
-    args.iter().enumerate().map(|(index, arg)| if index < kept { arg.as_str() } else { "<redacted>" }).collect()
+    args.iter()
+        .enumerate()
+        .map(|(index, arg)| match arg.split_once('=') {
+            _ if index >= kept || index > 0 && SECRET.contains(&args[index - 1].as_str()) => "<redacted>".to_owned(),
+            Some((flag, _)) if SECRET.contains(&flag) => format!("{flag}=<redacted>"),
+            _ => arg.clone(),
+        })
+        .collect()
 }
 
 fn exit(result: error::Result<()>) -> ExitCode {
