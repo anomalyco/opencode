@@ -87,7 +87,14 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     }
     let placeholder = dialog_placeholder(host);
     // The highlighted row is the field's active descendant (`SearchList`'s `aria-activedescendant`).
-    let input = dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder).label(placeholder);
+    let input =
+        dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder)
+            .label(placeholder)
+            .role("combobox")
+            .has_popup(rune::HasPopup::Listbox)
+            .auto_complete(rune::AutoComplete::List)
+            .expanded(true)
+            .controls("switcher-scroll");
     let input = match lit_key.as_deref() {
         Some(k) => input.active_descendant(format!("sw-{k}")),
         None => input,

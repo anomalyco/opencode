@@ -253,7 +253,8 @@ fn diff_look(p: &Pal, k: &rune_kit::Kit) -> DiffLook {
 fn diff_label(label: DiffLabel<'_>) -> Option<String> {
     Some(match label {
         DiffLabel::List => opencode_i18n::t!("rune.diff.label").to_owned(),
-        DiffLabel::CommentLine => opencode_i18n::t!("ui.lineComment.submit").to_owned(),
+        // `DiffLabel::CommentLine` is a unit variant in `rune-kit-core` (no file/line payload).
+        DiffLabel::CommentLine => opencode_i18n::t!("ui.lineComment.add").to_owned(),
         DiffLabel::NoNewlineAtEndOfFile => opencode_i18n::t!("rune.diff.noNewline").to_owned(),
         DiffLabel::ShowHiddenLines(n) => opencode_i18n::t!("rune.diff.showHidden", count = n),
         DiffLabel::ShowMoreLinesAbove(n) => opencode_i18n::t!("rune.diff.showAbove", count = n),
@@ -477,9 +478,17 @@ fn build_narrow_line<S: 'static>(
     let mut line_el = row().w_full().min_h(LINE_H).items_start().fill(bg).child(num).child(code);
     if let (Some(nc), Some(ln)) = (&r.notes, line_no) && !nc.plus_quiet_on(s, path) {
         let (nc, po) = (nc.clone(), path.to_owned());
-        line_el = line_el.hover_group().child(crate::notes::plus_button(&r.pal, gutter, opencode_i18n::t!("ui.lineComment.submit"), move |s: &mut S, tx: &mut Tx| nc.plus(s, &po, Some(side), ln, tx)));
+        let comment_label = format!("{}: {path}:{ln}", opencode_i18n::t!("ui.lineComment.add"));
+        line_el = line_el.hover_group().child(crate::notes::plus_button(
+            &r.pal,
+            gutter,
+            &comment_label,
+            move |s: &mut S, tx: &mut Tx| nc.plus(s, &po, Some(side), ln, tx),
+        ));
     }
-    if !selected && kind == LineKind::Context { line_el = line_el.hover(l.hover).hover_motion(INSTANT, INSTANT); }
+    if !selected && kind == LineKind::Context {
+        line_el = line_el.hover(l.hover).hover_motion(INSTANT, INSTANT);
+    }
     let row_el = match &r.notes {
         Some(nc) => {
             let items: Vec<_> = meta.old_line.into_iter().flat_map(|n| nc.annotations(s, &r.pal, path, Side::Old, n)).chain(meta.new_line.into_iter().flat_map(|n| nc.annotations(s, &r.pal, path, Side::New, n))).collect();

@@ -131,6 +131,7 @@ pub(super) fn new_tab_trigger<H: PanelsHost + 'static>(
         .child(close_button::<H>(
             p,
             format!("side-new-close-{nid}"),
+            opencode_i18n::t!("session.tab.new"),
             active,
             move |s: &mut H, tx: &mut Tx| {
                 on_mouse_dismiss_new_tab(
@@ -353,6 +354,7 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
         pill = pill.child(close_button::<H>(
             p,
             format!("side-tab-close-{id}"),
+            &entry.tab.title,
             always_visible,
             move |s: &mut H, tx: &mut Tx| {
                 on_mouse_close_tab(
@@ -376,14 +378,18 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
 fn close_button<H: PanelsHost + 'static>(
     p: &Pal,
     key: String,
+    title: &str,
     shown: bool,
     close: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
-    el().key(key)
-        .ml(2.0)
-        .role("button")
-        .label_static(opencode_i18n::t!("common.closeTab"))
-        .size(20.0, 20.0)
+    let close_word = opencode_i18n::t!("common.closeTab");
+    let btn = el().key(key).ml(2.0).role("button");
+    let btn = if title.is_empty() {
+        btn.label_static(close_word)
+    } else {
+        btn.label(format!("{close_word} {title}"))
+    };
+    btn.size(20.0, 20.0)
         .radius(4.0)
         .center()
         .hover(p.hover)

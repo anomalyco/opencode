@@ -285,7 +285,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
     }
     let scroll = scroller("settings-about-notices").build::<H>(
         p,
-        col().key("settings-notices-scroll").w_full().grow(1.0).shrink().min_h(0.0),
+        col().key("settings-notices-scroll").w_full().grow(1.0).shrink().min_h(0.0).scroll_margin(16.0),
         list,
     );
     let title = t!("settings.about.notices.title");

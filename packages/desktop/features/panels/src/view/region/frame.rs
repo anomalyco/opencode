@@ -154,6 +154,7 @@ pub(super) fn prepare_side_frame(
 pub(super) fn side_region_outer_base() -> El {
     el().key("side-region")
         .role("complementary")
+        .label_static(opencode_i18n::t!("rune.settings.timeline.row.fileLinks.sidePanel"))
         .h_full()
         .motion(if opencode_ui::style::settled_software() {
             rune::Spring::NONE

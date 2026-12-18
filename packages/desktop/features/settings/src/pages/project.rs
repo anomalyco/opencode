@@ -246,7 +246,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
         server_link_face(p, super::servers::inventory::selected(s).name)
             .on_press(|s: &mut H, tx: &mut Tx| super::open_page(s, Page::Servers, tx))
     });
-    let name_input = rune_kit::TextInput::new(&st.name)
+    let mut name_builder = rune_kit::TextInput::new(&st.name)
         .placeholder(folder)
         .label(t!("project.settings.name.title"))
         // `.project-settings-name { width: min(280px, 100%); }` inside `width: auto`
@@ -257,9 +257,16 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
         .height(28.0)
         .selection_style(p.field_selection)
         .invalid(name_failed)
-        .on_edit(|s: &mut H| &mut s.settings_pages_mut().project.name)
+        .on_edit(|s: &mut H| &mut s.settings_pages_mut().project.name);
+    if name_failed {
+        name_builder = name_builder.description(t!("common.requestFailed"));
+    }
+    let mut name_input = name_builder
         .build(&kit(p))
         .key("settings-project-name-input");
+    if name_failed {
+        name_input = name_input.described_by("project-settings-save-failed");
+    }
     let name_field = col().items_end().gap(6.0).child(name_input).children(name_failed.then(|| save_failed::<H>(p, Field::Name)));
     build_project_page(
         s,

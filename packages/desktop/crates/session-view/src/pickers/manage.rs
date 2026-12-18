@@ -444,6 +444,7 @@ fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
             .set_manage_shown(vec![key.to_string()], !shown);
     };
     manage_row_shell(p, m.name.as_ref())
+        .checked(shown)
         .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
             if let Some(m) = s.pickers().manage.as_ref() {
                 m.paint.record_rect(&layout_key, rect);

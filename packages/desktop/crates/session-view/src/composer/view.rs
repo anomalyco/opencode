@@ -99,9 +99,9 @@ fn composer_box_shell(p: &Pal, spec: ComposerBoxSpec<'_>) -> El {
     };
     let box_el = col()
         .key(key)
-        // Unnamed, as official's `<form>`: a name would cost the view an allocation each run,
-        // and the prompt inside names it as F6 lands.
+        // Named via zero-alloc `label_static` so ARIA and Windows UIA expose this as a Form landmark.
         .role("form")
+        .label_static(opencode_i18n::t!("ui.promptInput.label"))
         .w_full()
         .max_w(crate::style::dock_w())
         .min_h(if spec.docked && spec.shell {
@@ -159,6 +159,7 @@ struct PromptFieldSpec<'a> {
     min_editor_h: f32,
     shell: bool,
     assistive: bool,
+    active_popup: Option<&'static str>,
     active_option: Option<String>,
     placeholder: (String, Color),
     spellcheck: bool,
@@ -169,9 +170,20 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
     let mut prompt =
         prompt_dir(crate::style::field(spec.edit, spec.prompt_font), spec.shell).key("prompt");
     if spec.assistive {
-        prompt = prompt
-            .label_static(opencode_i18n::t!("ui.promptInput.label"))
-            .active_descendant(spec.active_option.unwrap_or_default());
+        prompt = prompt.label_static(opencode_i18n::t!("ui.promptInput.label"));
+        if !spec.shell {
+            prompt = prompt
+                .role("combobox")
+                .has_popup(rune::HasPopup::Listbox)
+                .auto_complete(rune::AutoComplete::List)
+                .expanded(spec.active_popup.is_some());
+            if let Some(listbox) = spec.active_popup {
+                prompt = prompt.controls(listbox);
+            }
+        }
+        if let Some(active) = spec.active_option {
+            prompt = prompt.active_descendant(active);
+        }
     }
     prompt
         // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
@@ -378,6 +390,7 @@ pub fn request_dock<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     let box_el = col()
         .key("composer")
         .role("form")
+        .label_static(opencode_i18n::t!("ui.promptInput.label"))
         .w_full()
         .max_w(crate::style::dock_w())
         .corners([RADIUS; 4]);
@@ -422,6 +435,9 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         _ => (String::new(), p.faint),
     };
     let assistive = s.assistive();
+    let active_popup = (assistive && !shell)
+        .then(|| s.composer_active_popup())
+        .flatten();
     let active_option = assistive.then(|| s.composer_active_option()).flatten();
     let prompt = prompt_field_face(
         p,
@@ -431,6 +447,7 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             min_editor_h,
             shell,
             assistive,
+            active_popup,
             active_option,
             placeholder,
             spellcheck: s.composer_spellcheck() && !shell,

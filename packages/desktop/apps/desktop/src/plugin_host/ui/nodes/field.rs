@@ -235,12 +235,20 @@ pub(super) fn field(a: &mut NodeArgs) -> Result<El, String> {
         let pal = p(a);
         let read_only = a.flag("readOnly");
         let disabled = a.flag("disabled");
+        let invalid = a.flag("invalid");
+        let described_by = a
+            .string("describedBy")
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let mut input = rune_kit::TextInput::new(edit)
             .placeholder(a.string("placeholder").unwrap_or_default().to_owned())
             .selection_style(pal.field_selection)
-            .invalid(a.flag("invalid"))
+            .invalid(invalid)
             .disabled(disabled)
             .read_only(read_only);
+        if invalid && let Some(msg) = a.string("error").filter(|s| !s.is_empty()) {
+            input = input.description(msg);
+        }
         if !read_only && !disabled {
             let edit_plugin = plugin.clone();
             let edit_seed = seed.clone();
@@ -328,7 +336,11 @@ pub(super) fn field(a: &mut NodeArgs) -> Result<El, String> {
                 false
             });
         }
-        Ok(input.build(&kit(&pal)))
+        let mut built = input.build(&kit(&pal));
+        if let Some(target) = described_by {
+            built = built.described_by(target);
+        }
+        Ok(built)
     })
     .ok_or_else(|| "ui.field draws only in a render".to_owned())?
 }

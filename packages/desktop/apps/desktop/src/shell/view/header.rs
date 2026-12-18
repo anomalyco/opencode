@@ -736,7 +736,11 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // Only later renames get the blur crossfade. The initial title enters with its layer.
             let words = if launch { words.transition(rune::Transition::none()) } else { words };
             let b = b.child(crumb(row().key("title-ink").min_w(0.0).shrink().child(words), launch, beat));
-            let t = row().key("title").dir(rune::Direction::Auto).role("heading").level(1).label(title_of(info)).min_w(0.0).shrink().child(b);
+            // Keep the level-1 heading as a sibling of `title-button` inside an unlabelled `title`
+            // wrapper so screen readers do not announce the session title twice (ancestor heading +
+            // focused button) while keeping the `h1` landmark/heading in both native and Web trees.
+            let heading = el().key("title-heading").absolute(0.0, 0.0).w_full().h(1.0).role("heading").level(1).label(title_of(info));
+            let t = row().key("title").dir(rune::Direction::Auto).min_w(0.0).shrink().child(heading).child(b);
             crate::session_menu::on(t, target)
         }
     };

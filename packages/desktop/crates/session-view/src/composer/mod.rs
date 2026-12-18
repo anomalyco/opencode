@@ -390,7 +390,14 @@ pub trait ComposerHost: TimelineHost {
     /// The key of the suggestion row the composer's popover highlights (`@`, `/`), which the
     /// prompt names as its active descendant while focus stays in it.
     fn composer_active_option(&self) -> Option<String> { None }
-    fn composer_placeholder(&self) -> String { opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@") }
+    /// The key of the currently open composer suggestion listbox (`"mentions"`, `"directory"`, or
+    /// `"commands"`) while focus belongs to the prompt, even when the popup has zero matches.
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        None
+    }
+    fn composer_placeholder(&self) -> String {
+        opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+    }
     /// Optional inline plugin ghost text `(text, kind)` (`"suggestion" | "hint" | "status"`),
     /// hidden while IME composing and rendered without shifting composer layout height.
     fn composer_ghost_text(&self) -> Option<(&str, &str)> { None }

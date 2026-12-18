@@ -60,6 +60,7 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], sele
                     .px(16.0)
                     .center_y()
                     .role("heading")
+                    .level(2)
                     .label(label)
                     .gap(6.0)
                     .child(text(label).font(GROUP_LABEL).color(p.muted))

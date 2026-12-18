@@ -176,9 +176,10 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
     if let Mode::Scanning(scan) = open.mode {
         content = content.child(scanner_section(p, k, scan, &open.scanner_view, danger));
     } else {
+        let error_text = v.error.as_ref().map(error_words);
         let label = |words: &str| text(words.to_owned()).font(TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
         let field = |key: &str, edit: &TextEdit, name: &str, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-            TextInput::new(edit)
+            let mut input = TextInput::new(edit)
                 .large()
                 .width(None)
                 .placeholder(placeholder.to_owned())
@@ -191,10 +192,16 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                     let value = pick(s).text.clone();
                     dispatch_form(s, Event::FieldChanged(which, value), tx);
                 })
-                .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
-                .build(k)
-                .min_h(44.0)
-                .key(key.to_owned())
+                .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx));
+            if invalid && let Some(msg) = error_text.as_deref() {
+                input = input.description(msg);
+            }
+            let built = input.build(k).min_h(44.0).key(key.to_owned());
+            if invalid && error_text.is_some() {
+                built.described_by("server-connect-error")
+            } else {
+                built
+            }
         };
 
         let invalid = v.error.is_some();
