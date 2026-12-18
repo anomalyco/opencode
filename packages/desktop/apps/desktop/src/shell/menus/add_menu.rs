@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 
 use opencode_ui::focus::FocusExt;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rustc_hash::FxHashMap;
 
 use rune::{Color, El, Key, KeyEvent, Tx, col, el, icon, row, spacer, text};
@@ -382,9 +383,8 @@ impl App {
     }
 
     fn take_pending_exec(&mut self, id: &str) -> Option<PendingExec> {
-        let pending = &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec;
-        let pos = pending.iter().position(|(req_id, _)| req_id == id)?;
-        pending.remove(pos).map(|(_, entry)| entry)
+        let pos = self.kernel.slots.try_untracked(&ADD_MENU)?.pending_exec.iter().position(|(req_id, _)| req_id == id)?;
+        self.kernel.slots.get_mut(&ADD_MENU).pending_exec.remove(pos).map(|(_, entry)| entry)
     }
 
     /// Runs a `/command` prompt: in the open session (steered or queued while it works, by
@@ -727,7 +727,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
         }
         let active = active_plugin.is_none() && s.kernel.slots.get(&ADD_MENU).active() == Some(item);
         menu = menu.child(
-            row().key(format!("add-{}", item.key())).role("menuitem").label(item.label())
+            with_prefixed_key("add-", item.key(), |k| row().key(k)).role("menuitem").label(item.label())
                 .h(28.0).w_full().pl(12.0).pr(6.0).gap(8.0).center_y().radius(4.0)
                 .fill(if active { p.hover } else { Color::TRANSPARENT }).press(p.pressed)
                 .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
@@ -748,7 +748,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
         menu = menu.child(rune::hairline(p.border_muted).key("add-plugin-sep").my(4.0).mx(-2.0));
         for (pkey, title, enabled, glyph) in plugin_add {
             let p_active = active_plugin == Some(pkey.as_str());
-            let mut r = row().key(format!("add-plugin-{pkey}")).role("menuitem").label(title.clone()).disabled(!enabled)
+            let mut r = with_prefixed_key("add-plugin-", &pkey, |k| row().key(k)).role("menuitem").label(title.clone()).disabled(!enabled)
                 .h(28.0).w_full().pl(12.0).pr(6.0).gap(8.0).center_y().radius(4.0)
                 .fill(if p_active { p.hover } else { Color::TRANSPARENT });
             if enabled {
