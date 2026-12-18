@@ -13,7 +13,7 @@ use rune::{
 
 use crate::client::{BrowserHost, KeyForward};
 use crate::frame::{self, TabSurface};
-use crate::protocol::{HostMsg, PointerBtn, pack_mods};
+use crate::protocol::{HostMsg, MOD_CTRL, PointerBtn, pack_mods};
 
 /// Window points of pixel-precise `Ctrl/Cmd+wheel` scroll per zoom preset step (matches macOS
 /// `LINE_POINTS` and Rune's `PINCH_WHEEL * (1.2 - 1.0)`).
@@ -549,6 +549,7 @@ impl BrowserHost {
         let probe_drawn = read.is_none().then(|| self.shared_probe.clone());
         let probe_layout = probe_drawn.clone();
         let focus_key: Arc<str> = Arc::from(key_str.as_str());
+        let browser_page = key_str == "browser-surface";
         let unmount_key = Arc::clone(&focus_key);
         let ime_child = (self.is_surface_ime_focused(&key_str, tab_id)
             && !tab.prompts.has_blocking_modal())
@@ -614,15 +615,13 @@ impl BrowserHost {
             })
             // Ctrl + wheel (and off macOS a pinch, which arrives as one) steps the page's zoom
             // presets (`chromium.ts:289` `zoom-changed`), leaving the window's own pinch zoom alone.
-            // A macOS pinch gesture is no `zoom-changed` in Electron, so it goes on to the window.
+            // Native Mac pinches go to the page as Ctrl+wheel so canvases can zoom at the
+            // pointer. Passing the gesture up instead would zoom the entire desktop window.
             // Deltas accumulate per tab so smooth-scroll / trackpad pinch gestures step at most one
             // preset per notch threshold instead of blasting from 100% to 25% / 500%. Because
             // `apps/browser-engine` has no unhandled-wheel round-trip, `browser-pane` stays
             // authoritative for zoom so CEF, `SiteZoom`, `Ctrl+0`, and the zoom pill stay in sync.
             .on_magnify(move |s: &mut S, m: MagnifyEvent, tx| {
-                if cfg!(target_os = "macos") && !m.wheel {
-                    return false;
-                }
                 let step_dir = {
                     let host: &BrowserHost = match read {
                         Some(r) => r(s),
@@ -630,6 +629,16 @@ impl BrowserHost {
                     };
                     if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
                         return false;
+                    }
+                    if cfg!(target_os = "macos") && !m.wheel {
+                        if !browser_page {
+                            return false;
+                        }
+                        if let Some(dy) = host.pinch_pixels(tab_id, m) {
+                            host.send_wheel(tab_id, m.x * z, m.y * z, 0.0, dy, MOD_CTRL);
+                        }
+                        tx.live_only();
+                        return true;
                     }
                     if m.cancelled || m.phase == GesturePhase::Ended {
                         host.reset_zoom_wheel(tab_id);
