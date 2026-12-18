@@ -202,7 +202,8 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         };
     }
     let mut aside = dock::width(s, aside, w, open);
-    if away {
+    // Wait for closing dock flights and leaving peeks to settle before hiding the landmark.
+    if away && !peek_shown && !docked_flight(s) {
         aside = aside.a11y_hidden();
     }
     if open && dragging {

@@ -125,7 +125,7 @@ pub fn side_region<H: PanelsHost + 'static>(
         SlotPhase::Arming(_) | SlotPhase::Flying(_)
     );
     let shown = prep.col_open || sliding;
-    if !prep.col_open {
+    if !shown {
         outer = outer.a11y_hidden();
     }
     let card = prep.on_session.then(|| {
