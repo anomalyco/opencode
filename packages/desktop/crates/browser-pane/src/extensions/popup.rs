@@ -346,6 +346,10 @@ impl BrowserHost {
                     let height_pt = (h * z).max(POPUP_MIN_H as f32);
                     access(s).send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: scale.max(1.0) });
                     tx.live_only();
+                })
+                .on_magnify(|_: &mut S, _: rune::MagnifyEvent, tx: &mut rune::Tx| {
+                    tx.live_only();
+                    true
                 }),
         )
     }

@@ -278,6 +278,10 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
                 .fill(p.bg_base)
                 .children(bars)
                 .child(page_stack)
+                .on_magnify(|_: &mut App, _: rune::MagnifyEvent, tx: &mut Tx| {
+                    tx.live_only();
+                    true
+                })
         }
     })
 }
