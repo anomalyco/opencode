@@ -30,13 +30,25 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
                 let items = s.picker_items();
                 if !items.is_empty() {
                     if open == Kind::Model {
-                        let active = s.picker_active();
-                        let at = items.iter().position(|i| Some(&i.key) == active.as_ref());
-                        let key = items[cycle(items.len(), at, step)].key.clone();
-                        s.flyout_event(hover::machine::Event::Highlight { id: &key, option: None }, tx);
-                        s.pickers_mut().hover.navigated = true;
-                        tx.scroll_into_view_in("picker-scroll", format!("option-{key}"));
-                        s.pickers_mut().activate(key);
+                        let in_drawer = s.picker_uses_drawer(Kind::Model);
+                        let visible: Vec<&str> = {
+                            let pk = s.pickers();
+                            items
+                                .iter()
+                                .filter(|i| !in_drawer || super::drawer_item_visible(pk, i))
+                                .map(|i| i.key.as_str())
+                                .collect()
+                        };
+                        if !visible.is_empty() {
+                            let active = s.picker_active();
+                            let at = visible.iter().position(|k| Some(*k) == active.as_deref());
+                            let key = visible[cycle(visible.len(), at, step)].to_owned();
+                            s.flyout_event(hover::machine::Event::Highlight { id: &key, option: None }, tx);
+                            s.pickers_mut().hover.navigated = true;
+                            let scroller = if in_drawer { "picker-drawer-scroll" } else { "picker-scroll" };
+                            tx.scroll_into_view_in(scroller, format!("option-{key}"));
+                            s.pickers_mut().activate(key);
+                        }
                     } else {
                         let keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
                         let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Step { step, items: &keys });

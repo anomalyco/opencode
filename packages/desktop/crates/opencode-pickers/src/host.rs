@@ -45,6 +45,7 @@ mod ops {
         fn picker_fallback_model(&self) -> Option<ModelRef>;
         fn picker_changed(&mut self, scope: &str);
         fn commit_selection(&mut self, selected: Selection, kind: Kind);
+        fn picker_uses_drawer(&self, kind: Kind) -> bool;
         fn picker_uses_presets(&self) -> bool;
         fn picker_agent_enabled(&self) -> bool;
         fn has_effort(&self) -> bool;
@@ -81,6 +82,7 @@ mod ops {
         fn picker_fallback_model(&self) -> Option<ModelRef> { <S as PickerHost>::picker_fallback_model(self) }
         fn picker_changed(&mut self, scope: &str) { <S as PickerHost>::picker_changed(self, scope); }
         fn commit_selection(&mut self, selected: Selection, kind: Kind) { <S as PickerHost>::commit_selection(self, selected, kind); }
+        fn picker_uses_drawer(&self, kind: Kind) -> bool { <S as PickerHost>::picker_uses_drawer(self, kind) }
         fn picker_uses_presets(&self) -> bool { <S as PickerHost>::picker_uses_presets(self) }
         fn picker_agent_enabled(&self) -> bool { <S as PickerHost>::picker_agent_enabled(self) }
         fn has_effort(&self) -> bool { <S as PickerHost>::has_effort(self) }
@@ -114,12 +116,25 @@ fn picker_current_ops(s: &dyn ops::HostOps, kind: Kind) -> String {
     }
 }
 
+/// Whether a model item is currently shown inside the narrow/mobile model picker drawer
+/// (which omits Favorites/Recent and hides models under collapsed providers while not searching).
+pub(super) fn drawer_item_visible(pk: &Pickers, item: &Item) -> bool {
+    if item.group == crate::FAVORITES || item.group == crate::RECENT {
+        return false;
+    }
+    !pk.search.text.trim().is_empty() || !pk.collapsed_providers.contains(&item.group)
+}
+
 #[inline(never)]
 fn picker_active_ops(s: &dyn ops::HostOps) -> Option<String> {
     let items = s.picker_items();
     let pk = s.pickers();
     if pk.open() == Some(Kind::Model) {
-        pk.active.resolve(items.iter().map(|i| i.key.as_str()))
+        if s.picker_uses_drawer(Kind::Model) {
+            pk.active.resolve(items.iter().filter(|i| drawer_item_visible(pk, i)).map(|i| i.key.as_str()))
+        } else {
+            pk.active.resolve(items.iter().map(|i| i.key.as_str()))
+        }
     } else {
         pk.menu.menu_active().filter(|k| items.iter().any(|i| i.key == *k)).map(str::to_owned)
     }
@@ -477,6 +492,7 @@ pub trait PickerHost: Sized + 'static {
         pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
+        pk.collapsed_providers.clear();
         pk.hover = hover::Hover::fresh();
         pk.header_menu.close();
         if pk.open() == Some(Kind::Model) {
@@ -515,6 +531,7 @@ pub trait PickerHost: Sized + 'static {
         pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
+        pk.collapsed_providers.clear();
         pk.hover = hover::Hover::fresh();
         pk.header_menu.close();
         pk.active.clear();
@@ -531,6 +548,8 @@ pub trait PickerHost: Sized + 'static {
     fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) {
         let pk = self.pickers_mut();
         pk.provider_filter = None;
+        pk.collapsed_providers.clear();
+        pk.collapsed_providers.shrink_to(0);
         pk.clear_items_cache();
         let eff = menu::step(&mut pk.menu, menu::Event::Close(reason));
         pk.hover = hover::Hover::fresh();
