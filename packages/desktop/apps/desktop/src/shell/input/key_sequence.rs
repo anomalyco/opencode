@@ -9,6 +9,8 @@
 //! first ([`field_key`], from `App::shortcut`) and the window's key handler asks before anything
 //! else ([`window_key`]).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use opencode_i18n::t;
 use opencode_kernel::OverlayKind;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
@@ -36,7 +38,7 @@ enum Seen {
 #[derive(Default)]
 pub(crate) struct State {
     machine: ChordMachine,
-    pending_in_prompt: bool,
+    prompt_origin: Option<u64>,
     seen: Seen,
     leader_armed: bool,
     leader_stroke: Option<BufferedKey>,
@@ -76,7 +78,7 @@ fn set_machine(s: &mut App, machine: ChordMachine) {
     let pending = machine.is_pending();
     let slot = s.kernel.slots.get_mut(&SEQUENCE);
     if !pending {
-        slot.pending_in_prompt = false;
+        slot.prompt_origin = None;
     }
     slot.machine = machine;
     #[cfg(not(target_arch = "wasm32"))]
@@ -89,51 +91,107 @@ const ROW: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 /// Desktop's stricter text-field guard (`typesCharacter` in `shell/commands/keymap.ts`): suppresses
 /// `rune::types_character` strokes as well as bare/Shift-only editing & navigation keys while a
 /// text field has focus, allowing only strokes with a shortcut modifier, `Tab`, or (inside the
-/// composer prompt) `Enter` to start a chord.
+/// composer prompt) any `valid_prompt_first_stroke` (including `Enter` and `F1`–`F24`).
 fn suppress_in_text_field(chord: Chord, in_prompt: bool) -> bool {
+    if in_prompt {
+        return rune::types_character(chord)
+            || (!keymap::valid_prompt_first_stroke(chord) && chord.key() != ChordKey::Tab);
+    }
     let has_shortcut_mod = chord.has(ChordMod::Primary)
         || chord.has(ChordMod::Ctrl)
         || chord.has(ChordMod::Alt)
         || chord.has(ChordMod::Super)
         || chord.has(ChordMod::Hyper);
-    rune::types_character(chord)
-        || (!has_shortcut_mod
-            && chord.key() != ChordKey::Tab
-            && !(in_prompt && chord.key() == ChordKey::Enter))
+    rune::types_character(chord) || (!has_shortcut_mod && chord.key() != ChordKey::Tab)
 }
 
 fn prompt_focused(s: &App, tx: &Tx) -> bool {
     tx.focused() == Some("prompt") && rune::Tracked::untracked(&s.composer).focused
 }
 
+/// Untracked identity stamp of the active composer target (`Route`, checked-out server, and
+/// queued-message edit id when editing a queued prompt), or `None` when no composer route is open.
+fn prompt_target_stamp(s: &App) -> Option<u64> {
+    let checkout = s.checkout.active_untracked();
+    let mut h = DefaultHasher::new();
+    match rune::Tracked::untracked(&s.route) {
+        crate::Route::Session { server, id } => {
+            let editing = s
+                .kernel
+                .slots
+                .untracked(&crate::queue::QUEUE_OPS)
+                .for_server(checkout)
+                .get(id.as_str())
+                .and_then(|q| q.editing());
+            (1u8, checkout.as_str(), server.as_str(), id.as_str(), editing).hash(&mut h);
+        }
+        crate::Route::Draft(id) => {
+            (2u8, checkout.as_str(), id.as_str()).hash(&mut h);
+        }
+        crate::Route::Home | crate::Route::Automations => return None,
+    }
+    Some(h.finish())
+}
+
+/// Whether a dialog, shortcut capture, request dock, or blocking overlay/menu covers the prompt
+/// (excluding the composer suggestion popover so multi-stroke submit chords can still accept it).
+fn prompt_blocked(s: &App) -> bool {
+    is_blocked(s)
+        || s.dock_shown()
+        || s.diag.knobs.open
+        || s.kernel.overlays.entries().iter().any(|e| {
+            matches!(
+                e.kind,
+                OverlayKind::Dialog | OverlayKind::Sheet | OverlayKind::Menu | OverlayKind::Popover
+            )
+        })
+        || rune::Tracked::untracked(&s.popup).is_open()
+        || rune::Tracked::untracked(&s.plugins).overlay.is_open()
+        || s.kernel.slots.untracked(&crate::add_menu::ADD_MENU).open()
+        || s.composer_ext.pickers.open().is_some()
+        || (s.narrow() && {
+            let narrow = &rune::Tracked::untracked(&s.layout).narrow;
+            narrow.tabs.is_open() || narrow.more.is_open()
+        })
+}
+
 fn active_context(s: &App, in_prompt: bool) -> KeyContext {
     let mut ctx = KeyContext::new();
-    if in_prompt && !s.dock_shown() {
+    if in_prompt && !prompt_blocked(s) {
         ctx.insert_tag("prompt");
     }
     ctx
 }
 
-fn cancel_if_prompt_left(s: &mut App, prompt_active: bool, tx: &mut Tx) -> bool {
-    let should_cancel = {
+fn cancel_if_scope_left(s: &mut App, in_prompt: bool, tx: &mut Tx) -> bool {
+    let (pending, origin) = {
         let st = s.kernel.slots.untracked(&SEQUENCE);
-        st.pending_in_prompt && !prompt_active
+        (st.machine.is_pending(), st.prompt_origin)
     };
-    if !should_cancel {
+    if !pending {
+        return false;
+    }
+    let prompt_left = origin.is_some_and(|want| {
+        !in_prompt || prompt_blocked(s) || prompt_target_stamp(s) != Some(want)
+    });
+    if !is_blocked(s) && !prompt_left {
         return false;
     }
     let changed = cancel(s, tx);
-    s.kernel.slots.get_mut(&SEQUENCE).pending_in_prompt = false;
+    if !changed && s.kernel.slots.untracked(&SEQUENCE).prompt_origin.is_some() {
+        s.kernel.slots.get_mut(&SEQUENCE).prompt_origin = None;
+    }
     changed
 }
 
-/// Cancels a pending prompt-scoped chord when focus leaves the composer or a request dock covers
-/// it. Scheduled in `stage::REACT_STATUS` so cancellation stays deterministic without view writes.
+/// Cancels a pending chord when a dialog/capture blocks input or when a prompt-scoped chord leaves
+/// its focus, target tab/route, or is covered by a dock/overlay. Scheduled in `stage::REACT_STATUS`
+/// so cancellation stays deterministic without view writes.
 pub(crate) fn poll_focus_scope(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
-    if !s.kernel.slots.untracked(&SEQUENCE).pending_in_prompt {
+    if !s.kernel.slots.untracked(&SEQUENCE).machine.is_pending() {
         return false;
     }
-    cancel_if_prompt_left(s, prompt_focused(s, tx) && !s.dock_shown(), tx)
+    cancel_if_scope_left(s, prompt_focused(s, tx), tx)
 }
 
 /// `createAppKeymap`'s `blocked`: no shortcut or leader prefix runs while Settings records one or
@@ -170,7 +228,10 @@ pub(crate) fn field_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let in_prompt = prompt_focused(s, tx);
-    cancel_if_prompt_left(s, in_prompt && !s.dock_shown(), tx);
+    cancel_if_scope_left(s, in_prompt, tx);
+    if resting(s) {
+        return false;
+    }
     let took = key(s, ev, true, in_prompt, tx);
     s.kernel.slots.get_mut(&SEQUENCE).seen = if took { Seen::Nothing } else { Seen::Passed(ev.clone()) };
     took
@@ -196,7 +257,7 @@ pub(crate) fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.kernel.slots.get_mut(&SEQUENCE).seen = Seen::Nothing;
         return false;
     }
-    cancel_if_prompt_left(s, prompt_focused(s, tx) && !s.dock_shown(), tx);
+    cancel_if_scope_left(s, prompt_focused(s, tx), tx);
     if resting(s) {
         return false;
     }
@@ -339,7 +400,7 @@ fn try_leader_multi_stroke(s: &mut App, leader_buf: BufferedKey, ev: &KeyEvent, 
         drop(machine.step(ChordEvent::Cancel));
         drop(machine.step(buffer(leader_buf)));
         drop(machine.step(buffer(buffered(ev, tx, chord))));
-        s.kernel.slots.get_mut(&SEQUENCE).pending_in_prompt = false;
+        s.kernel.slots.get_mut(&SEQUENCE).prompt_origin = None;
         set_machine(s, machine);
         tx.instant();
         return true;
@@ -348,7 +409,7 @@ fn try_leader_multi_stroke(s: &mut App, leader_buf: BufferedKey, ev: &KeyEvent, 
 }
 
 fn terminal_chord_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    cancel_if_prompt_left(s, false, tx);
+    cancel_if_scope_left(s, false, tx);
     let pending = s.kernel.slots.untracked(&SEQUENCE).machine.is_pending();
     if !pending && !keymap::overrides::has_chords() {
         return false;
@@ -468,7 +529,7 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, in_prompt: bool, tx: &mut Tx) 
         }
     } else if let Some(chords) = keymap::overrides::chords_keymap() {
         let ctx = active_context(s, in_prompt);
-        let allow_enter = ctx.has_tag("prompt");
+        let prompt_ctx = ctx.has_tag("prompt");
         let pending = machine.pending_keys();
         let mut strokes: Vec<StrokeRef<'_>> = Vec::with_capacity(pending.len() + 1);
         strokes.extend(pending.iter().map(BufferedKey::as_stroke));
@@ -477,7 +538,7 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, in_prompt: bool, tx: &mut Tx) 
             &strokes,
             &ctx,
             &[&ctx],
-            |c| editing && suppress_in_text_field(c, allow_enter),
+            |c| editing && suppress_in_text_field(c, prompt_ctx),
         );
         if let Some(id) = matched.exact.into_iter().flatten().next() {
             let chord = exact_matched_chord(&id, &strokes, tx.key_platform()).or(matched.last_chord);
@@ -496,9 +557,13 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, in_prompt: bool, tx: &mut Tx) 
     if effects.into_iter().any(|e| matches!(e, ChordEffect::PendingChanged)) {
         tx.instant();
         let pending = machine.is_pending();
-        let prompt_ctx = pending && in_prompt && !s.dock_shown();
-        let slot = s.kernel.slots.get_mut(&SEQUENCE);
-        slot.pending_in_prompt = pending && (slot.pending_in_prompt || prompt_ctx);
+        let current_origin = (pending && in_prompt && !prompt_blocked(s))
+            .then(|| prompt_target_stamp(s))
+            .flatten();
+        if pending {
+            let slot = s.kernel.slots.get_mut(&SEQUENCE);
+            slot.prompt_origin = slot.prompt_origin.or(current_origin);
+        }
         set_machine(s, machine);
     }
     if let Some((id, chord)) = run_id {
@@ -528,11 +593,17 @@ fn run(s: &mut App, id: &str, chord: Option<Chord>, tx: &mut Tx) {
         s.run_command(id, tx);
         return;
     };
+    let stand_in = KeyEvent { key: Key::Modifier { modifier: Modifier::Fn, pressed: false }, mods: Mods::default() };
     if bind.is_prompt() {
-        s.dispatch_prompt_bind(bind, tx);
+        if !prompt_blocked(s) && !s.composer.is_composing() {
+            sequence::with_fired_chord(id, chord, || {
+                if bind == Bind::Newline || !s.suggest_key(&stand_in, tx) {
+                    s.dispatch_prompt_bind(bind, tx);
+                }
+            });
+        }
         return;
     }
-    let stand_in = KeyEvent { key: Key::Modifier { modifier: Modifier::Fn, pressed: false }, mods: Mods::default() };
     sequence::with_fired_chord(id, chord, || super::keys::on_key(s, &stand_in, tx));
 }
 
@@ -550,7 +621,7 @@ fn title(s: &App, id: &str) -> String {
 pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
     let state = s.kernel.slots.get(&SEQUENCE);
     if state.machine.is_pending() {
-        return Some(pending_chord_view(s, p, &state.machine, state.pending_in_prompt));
+        return Some(pending_chord_view(s, p, &state.machine, state.prompt_origin));
     }
     if state.leader_armed {
         return leader_view(s, p);
@@ -558,8 +629,9 @@ pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
     None
 }
 
-fn pending_chord_view(s: &App, p: &Pal, machine: &ChordMachine, in_prompt: bool) -> El {
+fn pending_chord_view(s: &App, p: &Pal, machine: &ChordMachine, prompt_origin: Option<u64>) -> El {
     let chords = keymap::overrides::chords_keymap();
+    let in_prompt = prompt_origin.is_some() && prompt_target_stamp(s) == prompt_origin;
     let ctx = active_context(s, in_prompt);
     let next = chords
         .as_deref()

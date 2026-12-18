@@ -865,5 +865,5 @@
   "rune.command.prompt.newline": "Insert newline",
   "rune.command.prompt.submit": "Send prompt",
   "rune.settings.followUp.unbound": "Choose whether to queue follow-ups or steer the current turn.",
-  "rune.settings.shortcuts.promptNeedsModifier": "Use a modifier key or Enter for prompt shortcuts."
+  "rune.settings.shortcuts.promptNeedsModifier": "Use a modifier key, Enter, or a function key for prompt shortcuts."
 }

@@ -464,14 +464,15 @@ pub fn modifier_label(m: rune::ChordMod) -> String {
 }
 
 /// Whether `chord` can start a prompt shortcut without hijacking typing, `Space`, `Tab`, or
-/// navigation keys in the composer: requires a shortcut modifier (not `Shift` alone) or `Enter`.
+/// navigation keys in the composer: requires a shortcut modifier (not `Shift` alone), `Enter`,
+/// or a function key (`F1`–`F24`).
 pub fn valid_prompt_first_stroke(chord: Chord) -> bool {
     chord.has(ChordMod::Primary)
         || chord.has(ChordMod::Ctrl)
         || chord.has(ChordMod::Alt)
         || chord.has(ChordMod::Super)
         || chord.has(ChordMod::Hyper)
-        || chord.key() == ChordKey::Enter
+        || matches!(chord.key(), ChordKey::Enter | ChordKey::Function(_))
 }
 
 /// The bindings `ev` is, here.

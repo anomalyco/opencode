@@ -98,12 +98,13 @@ pub fn version() -> u64 {
     VERSION.load(Ordering::Acquire)
 }
 
-fn single_keybind(kb: &KeyBindings) -> Keybind {
+fn single_keybind(kb: &KeyBindings, is_prompt: bool) -> Keybind {
     let singles: Vec<Chord> = kb
         .sequences()
         .iter()
         .filter(|seq| seq.len() == 1)
         .map(|seq| seq.chords()[0])
+        .filter(|&chord| !is_prompt || valid_prompt_first_stroke(chord))
         .collect();
     Keybind::from(singles.as_slice())
 }
@@ -170,8 +171,9 @@ pub fn apply(map: &BTreeMap<String, String>) {
         for b in rows {
             let parsed = saved(b.id).and_then(|spec| KeyBindings::parse_alternatives(spec).ok());
             if let Some(kb) = parsed {
-                table.push(Some(Arc::new(single_keybind(&kb))));
-                push_chords(&mut chords, b.id, &kb, b.bind.is_prompt());
+                let is_prompt = b.bind.is_prompt();
+                table.push(Some(Arc::new(single_keybind(&kb, is_prompt))));
+                push_chords(&mut chords, b.id, &kb, is_prompt);
                 bindings.push((b.id.to_owned(), kb));
             } else {
                 table.push(None);
@@ -194,7 +196,7 @@ pub fn apply(map: &BTreeMap<String, String>) {
             continue;
         };
         push_chords(&mut chords, &resolved, &kb, false);
-        commands.push((resolved.clone(), Arc::new(single_keybind(&kb))));
+        commands.push((resolved.clone(), Arc::new(single_keybind(&kb, false))));
         bindings.push((resolved, kb));
     }
     let has_table = table.iter().any(Option::is_some);

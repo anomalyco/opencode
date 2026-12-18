@@ -78,16 +78,30 @@ fn push_unique(out: &mut Vec<String>, title: String) {
     }
 }
 
-/// Single-stroke conflicts remain scope-aware; unscoped multi-stroke `ChordMachine` sequences
-/// intercept globally until a binding is explicitly `when`-scoped, so any clash involving a
-/// sequence of length >= 2 is checked across all scopes.
+fn is_prompt_bind(id: &str) -> bool {
+    Bind::by_id(id).is_some_and(Bind::is_prompt)
+}
+
+/// Whether `seq` is registered as an unscoped (global) multi-stroke entry in `ChordMachine`.
+/// Prompt bindings (`Bind::is_prompt`) carry `when_str("prompt")` and stay scope-aware.
+fn is_global_chord(seq: &KeySequence, is_prompt: bool) -> bool {
+    seq.len() >= 2 && !is_prompt
+}
+
+/// Single-stroke and `when`-scoped prompt multi-stroke conflicts remain scope-aware; unscoped
+/// multi-stroke `ChordMachine` sequences intercept globally, so any clash involving one is
+/// checked across all scopes.
 fn sequences_conflict(
     candidate: &KeySequence,
+    candidate_is_prompt: bool,
     existing: &KeySequence,
+    existing_is_prompt: bool,
     same_scope: bool,
     platform: KeyPlatform,
 ) -> bool {
-    (same_scope || candidate.len() >= 2 || existing.len() >= 2)
+    (same_scope
+        || is_global_chord(candidate, candidate_is_prompt)
+        || is_global_chord(existing, existing_is_prompt))
         && candidate.clashes_with(existing, platform)
 }
 
@@ -106,6 +120,7 @@ fn hidden_overlaps_scope(bind: Bind, target: KeyScope) -> bool {
 pub(super) fn check(entries: &[Entry], id: &str, candidate: &KeySequence) -> ConflictCheck {
     let platform = KeyPlatform::current();
     let target_scope = command_scope(id);
+    let candidate_is_prompt = is_prompt_bind(id);
     let mut has_blocked = false;
     let mut all_titles = Vec::new();
 
@@ -113,15 +128,17 @@ pub(super) fn check(entries: &[Entry], id: &str, candidate: &KeySequence) -> Con
         let same_scope = hidden_overlaps_scope(b.bind, target_scope);
         let kb = overrides::bindings(b.id)
             .unwrap_or_else(|| keybind_bindings(b.bind.default_keybind()));
-        if kb.sequences().iter().any(|seq| sequences_conflict(candidate, seq, same_scope, platform))
-        {
+        if kb.sequences().iter().any(|seq| {
+            sequences_conflict(candidate, candidate_is_prompt, seq, b.bind.is_prompt(), same_scope, platform)
+        }) {
             has_blocked = true;
             push_unique(&mut all_titles, b.title());
         }
     }
 
     if platform == KeyPlatform::Mac
-        && (candidate.len() >= 2 || scopes_overlap(target_scope, KeyScope::Global))
+        && (is_global_chord(candidate, candidate_is_prompt)
+            || scopes_overlap(target_scope, KeyScope::Global))
     {
         let reserved = [
             ("mod+shift+n", t!("desktop.menu.newWindow")),
@@ -142,12 +159,10 @@ pub(super) fn check(entries: &[Entry], id: &str, candidate: &KeySequence) -> Con
     let mut replaceable = Vec::new();
     for entry in entries.iter().filter(|e| e.id != id) {
         let same_scope = scopes_overlap(target_scope, command_scope(&entry.id));
-        if !entry
-            .bindings
-            .sequences()
-            .iter()
-            .any(|seq| sequences_conflict(candidate, seq, same_scope, platform))
-        {
+        let existing_is_prompt = is_prompt_bind(&entry.id);
+        if !entry.bindings.sequences().iter().any(|seq| {
+            sequences_conflict(candidate, candidate_is_prompt, seq, existing_is_prompt, same_scope, platform)
+        }) {
             continue;
         }
         push_unique(&mut all_titles, entry.title.clone());
@@ -155,7 +170,9 @@ pub(super) fn check(entries: &[Entry], id: &str, candidate: &KeySequence) -> Con
             .bindings
             .sequences()
             .iter()
-            .filter(|seq| !sequences_conflict(candidate, seq, same_scope, platform))
+            .filter(|seq| {
+                !sequences_conflict(candidate, candidate_is_prompt, seq, existing_is_prompt, same_scope, platform)
+            })
             .cloned()
             .collect();
         let replacement_spec = if remaining.is_empty() {

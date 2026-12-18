@@ -245,6 +245,9 @@ fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
     if m.shift {
         chord = chord.with(ChordMod::Shift);
     }
+    if tx.key_modifier_state().hyper() {
+        chord = chord.with(ChordMod::Hyper);
+    }
     Some(chord)
 }
 
@@ -301,7 +304,12 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     tx.instant();
-    let bare = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift || ev.mods.logo);
+    let bare = !(ev.mods.cmd
+        || ev.mods.ctrl
+        || ev.mods.alt
+        || ev.mods.shift
+        || ev.mods.logo
+        || tx.key_modifier_state().hyper());
     let event = match &ev.key {
         Key::Escape => Event::Escape,
         Key::Backspace | Key::Delete if bare => Event::Backspace,
