@@ -682,12 +682,8 @@ fn browser_cursor_tab_visible(
     tid: u64,
 ) -> bool {
     browser.host.visible_tabs().contains(&tid)
-        || (app.kernel.slots.try_untracked(&super::embeds::EMBEDS).is_some_and(|e| e.is_embed_tab(tid))
+        || (super::embeds::is_embed_tab(app, tid)
             && super::embeds::active_mounted_tab_ids(app).contains(&tid))
-        || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
-            && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
-        || (crate::surfaces::mcp_apps::is_mcp_app_tab(app, tid)
-            && crate::surfaces::mcp_apps::active_visible_tab_ids(app).contains(&tid))
 }
 
 /// Untracked check for whether the hovered browser, embed, or PDF cursor override must be updated
