@@ -28,16 +28,24 @@ thread_local! {
 }
 
 fn clear_on_rest() {
-    SORTED_MODELS.with_borrow_mut(|slot| *slot = None);
+    SORTED_MODELS
+        .try_with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        })
+        .ok();
 }
 
 #[inline]
 fn ensure_rest_hook() {
-    REST_REGISTERED.with(|registered| {
-        if !registered.replace(true) {
-            rune::register_thread_rest_hook(clear_on_rest);
-        }
-    });
+    REST_REGISTERED
+        .try_with(|registered| {
+            if !registered.replace(true) {
+                rune::register_thread_rest_hook(clear_on_rest);
+            }
+        })
+        .ok();
 }
 
 fn content_stamp(models: &[Model]) -> u64 {

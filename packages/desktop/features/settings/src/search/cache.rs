@@ -120,17 +120,31 @@ thread_local! {
 }
 
 fn clear_on_rest() {
-    INDEX_CACHE.with_borrow_mut(|slot| *slot = None);
-    SHOWN_CACHE.with_borrow_mut(|slot| *slot = None);
+    INDEX_CACHE
+        .try_with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        })
+        .ok();
+    SHOWN_CACHE
+        .try_with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        })
+        .ok();
 }
 
 #[inline]
 fn ensure_rest_hook() {
-    REST_REGISTERED.with(|registered| {
-        if !registered.replace(true) {
-            rune::register_thread_rest_hook(clear_on_rest);
-        }
-    });
+    REST_REGISTERED
+        .try_with(|registered| {
+            if !registered.replace(true) {
+                rune::register_thread_rest_hook(clear_on_rest);
+            }
+        })
+        .ok();
 }
 
 pub(super) struct IndexInputs<'a> {
