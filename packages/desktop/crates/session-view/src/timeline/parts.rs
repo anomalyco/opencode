@@ -522,10 +522,11 @@ pub fn latest_copy_message<S: TimelineHost>(s: &S, t: &Transcript) -> Option<usi
 
 pub(super) fn rest_trim() {
     ui::rest_trim();
+    super::rhythm::rest_trim();
 }
 
 pub(super) fn cache_bytes() -> usize {
-    ui::cache_bytes()
+    ui::cache_bytes().saturating_add(super::rhythm::cache_bytes())
 }
 
 /// Lightweight memo stamp for [`reply_meta`]: avoids formatting duration, tokens/sec, and
@@ -592,13 +593,12 @@ pub(super) fn footer_top(t: &Transcript, reply: Option<usize>, sources: bool) ->
     let Some((pi, text)) = last_reply_part(&t.messages[mi]) else {
         return gap;
     };
-    let epoch = t.text_append_proof(mi, pi).map(|p| p.epoch.get());
-    text.with_str(|body| {
-        let facts = super::row_height::reply_facts(body, epoch);
-        if facts.code {
-            gap.max(COPY_AT.1 + 16.0)
-        } else {
-            gap + facts.trim.round()
-        }
-    })
+    let (code, trim) = super::rhythm::reply_tail_prose(text, || {
+        t.text_append_proof(mi, pi).map(|p| p.epoch.get())
+    });
+    if code {
+        gap.max(COPY_AT.1 + 16.0)
+    } else {
+        gap + trim.round()
+    }
 }
