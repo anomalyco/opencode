@@ -712,14 +712,11 @@ fn resize_triangle<const C: usize>(src: &[u8], src_w: u32, src_h: u32, dst_w: u3
 }
 
 fn encode_screenshot_png(w: u32, h: u32, pixels: &[u8], has_alpha: bool) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, w, h);
-    enc.set_color(if has_alpha { png::ColorType::Rgba } else { png::ColorType::Rgb });
-    enc.set_depth(png::BitDepth::Eight);
-    let mut writer = enc.write_header().ok()?;
-    writer.write_image_data(pixels).ok()?;
-    writer.finish().ok()?;
-    Some(out)
+    if has_alpha {
+        rune_codecs::png::encode_rgba8(w, h, pixels).ok()
+    } else {
+        rune_codecs::png::encode_rgb8(w, h, pixels).ok()
+    }
 }
 
 /// Captures a clipped region (element box or full page) clamped to full-page pixel bounds.

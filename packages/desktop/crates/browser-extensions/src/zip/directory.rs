@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 
-use flate2::read::DeflateDecoder;
 use icu_normalizer::DecomposingNormalizer;
+use rune_deflate::{Decoder, Format};
 
 use super::{
     MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_SEEN_DIRS, MAX_TOTAL_BYTES, ZipEntry, entry_path,
@@ -270,7 +270,7 @@ fn parse_cd_entry(data: &[u8], at: usize, cd_start: usize) -> Option<(ZipEntry, 
     // Verify Deflate directory entries genuinely decompress to 0 bytes (zero hidden payload).
     if directory && method == 8 && compressed > 0 {
         let mut probe = Vec::new();
-        DeflateDecoder::new(&data[data_start..data_end])
+        Decoder::new(&data[data_start..data_end], Format::Raw)
             .take(1)
             .read_to_end(&mut probe)
             .ok()?;

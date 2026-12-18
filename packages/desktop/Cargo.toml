@@ -115,6 +115,7 @@ license = "MIT"
 # rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
 # without enabling `rune-image`'s native CPU `svg` rasterizer).
 rune = { git = "https://github.com/anomalyco/rune", rev = "8e7693e72a687b49be1b656619df70789d31025a", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "8e7693e72a687b49be1b656619df70789d31025a", default-features = false }
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "8e7693e72a687b49be1b656619df70789d31025a", default-features = false }
 rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "8e7693e72a687b49be1b656619df70789d31025a", default-features = false }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "8e7693e72a687b49be1b656619df70789d31025a" }
