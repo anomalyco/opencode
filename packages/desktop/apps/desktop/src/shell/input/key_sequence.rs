@@ -361,6 +361,11 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
     if matches!(ev.key, Key::Modifier { .. }) {
         return false;
     }
+    if !s.kernel.slots.untracked(&SEQUENCE).machine.is_pending()
+        && crate::keys::yields_to_layout_text(ev, tx)
+    {
+        return false;
+    }
     let bare = ev.mods == Mods::default();
     let blocked = is_blocked(s);
     let mut machine = s.kernel.slots.untracked(&SEQUENCE).machine.clone();

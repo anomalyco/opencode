@@ -98,7 +98,10 @@ pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: imp
     };
     let has_tabs = above.is_some() || below.is_some();
     let page = col().key("session").grow(1.0).w_full().min_h(0.0).children(above);
-    let page = if has_tabs {
+    // Keep `narrow-view-panel` mounted unconditionally so hiding the bottom switcher for the
+    // on-screen keyboard does not shift descendant key paths and drop focus or scroll state.
+    let mut panel = col().key("narrow-view-panel").w_full().grow(1.0).min_h(0.0);
+    if has_tabs {
         let has_more = all.iter().any(|v| v.kind != Kind::Tab) || s.has_more_views();
         let active_tab = if shown == CONVERSATION {
             Some("narrow-view-session".to_owned())
@@ -107,25 +110,18 @@ pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: imp
         } else {
             has_more.then(|| "narrow-view-more".to_owned())
         };
-        let mut panel = col().key("narrow-view-panel").role("tabpanel");
         if let Some(tab_key) = active_tab {
-            panel = panel.labelled_by(tab_key);
+            panel = panel.role("tabpanel").labelled_by(tab_key);
         }
-        let panel = panel.w_full().grow(1.0).min_h(0.0);
-        let panel = if shown == CONVERSATION {
-            panel
-                .child(location_bar_memo(s, p, id, chrome.hairline))
-                .child(conversation())
-        } else {
-            panel.child(view(s, p, id, shown, &all))
-        };
-        page.child(panel)
-    } else if shown == CONVERSATION {
-        page.child(location_bar_memo(s, p, id, chrome.hairline)).child(conversation())
+    }
+    let panel = if shown == CONVERSATION {
+        panel
+            .child(location_bar_memo(s, p, id, chrome.hairline))
+            .child(conversation())
     } else {
-        page.child(view(s, p, id, shown, &all))
+        panel.child(view(s, p, id, shown, &all))
     };
-    page.children(below)
+    page.child(panel).children(below)
 }
 
 fn tabs_memo<H: NarrowHost + 'static>(

@@ -493,6 +493,7 @@ fn markdown_view_inner<S: TimelineHost>(
                     wrap,
                     if whole { hints } else { None },
                     if whole { stream_key } else { None },
+                    crate::style::REPLY_HEADING_OFFSET,
                 )
             },
             video_reply: &|render_seg| {

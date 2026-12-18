@@ -242,18 +242,29 @@ pub fn compact_modal_layer(scrim_key: &'static str, p: &Pal, size: DialogSize, w
     }
     .fill(p.scrim)
     .transition(Transition::none());
+    let dialog_top = crate::style::dialog_top_inset();
+    let top_above_safe = (dialog_top - top).max(0.0);
     let kb = crate::style::keyboard_inset();
     let kb_above_safe = (kb - bottom).max(0.0);
-    // Callers using `dialog_window()` already subtract `bottom.max(kb)`, whereas raw
-    // `"window"`/`"zoomed"` callers do not; clamp against measured `"zoom"` so neither
-    // over-runs the keyboard and unmeasured frames never double-subtract `kb - bottom`.
-    let eff_h = if kb_above_safe > 0.0
-        && let Some([_, zoom_h]) = rune::memo::layout_size("zoom")
-    {
-        win_h.min((zoom_h - top - bottom.max(kb)).max(0.0))
+    let has_extra = top_above_safe > 0.0 || kb_above_safe > 0.0;
+    // Callers using `dialog_window()` already subtract `top.max(dialog_top)` and `bottom.max(kb)`,
+    // whereas raw `"window"`/`"zoomed"` callers do not; clamp against measured `"zoom"` so neither
+    // overlaps window controls/keyboard and unmeasured frames never double-subtract.
+    let eff_h = if has_extra && let Some([_, zoom_h]) = rune::memo::layout_size("zoom") {
+        win_h.min((zoom_h - top.max(dialog_top) - bottom.max(kb)).max(0.0))
     } else {
         win_h
     };
-    let dialog = if kb_above_safe > 0.0 { dialog.max_h(size.height(eff_h)) } else { dialog };
-    [scrim, dialog.absolute((win_w - size.width(win_w)) / 2.0, size.top(eff_h))]
+    let dialog = if has_extra {
+        dialog.max_h(size.height(eff_h))
+    } else {
+        dialog
+    };
+    [
+        scrim,
+        dialog.absolute(
+            (win_w - size.width(win_w)) / 2.0,
+            top_above_safe + size.top(eff_h),
+        ),
+    ]
 }
