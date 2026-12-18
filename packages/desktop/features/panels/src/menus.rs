@@ -564,11 +564,16 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 );
                 rows = rows.child(row);
             }
-            let menu = popover::surface::<H>(p, MENU, "side-add-menu", opencode_i18n::t!("session.tab.add"))
+            let mut menu = popover::surface::<H>(p, MENU, "side-add-menu", opencode_i18n::t!("session.tab.add"))
                 .min_w(220.0)
                 .focusable(true)
                 .tab_index(-1)
-                .no_focus_ring()
+                .no_focus_ring();
+            if let Some(idx) = active {
+                let (pl, desc, _) = &entries[idx];
+                menu = menu.active_descendant(format!("side-add-menu-{pl}-{}", desc.id));
+            }
+            let menu = menu
                 .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
                     s.side_untracked().drawn_rects.menu.set(Some(r));
                     tx.live_only();

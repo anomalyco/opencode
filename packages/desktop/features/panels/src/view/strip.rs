@@ -227,6 +227,7 @@ fn add_tab_button_face(p: &Pal, slug: &'static str, menu_open: bool) -> El {
         28.0,
         6.0,
     )
+    .has_popup(rune::HasPopup::Menu)
     .expanded(menu_open)
     .focus_inset(p)
     .fill(if menu_open {
