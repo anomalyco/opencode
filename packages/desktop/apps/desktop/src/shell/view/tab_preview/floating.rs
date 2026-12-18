@@ -415,6 +415,7 @@ mod imp {
                 srgb_blend: rune::theme::blends_srgb(),
                 zoom,
                 dir,
+                shadow_inset: 0.0,
             },
         };
         let mut guard = slot.bridge.inner.borrow_mut();

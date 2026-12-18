@@ -1,16 +1,28 @@
 //! Placement geometry and popup spec for the native floating card.
 
 use rune::popup::{
-    PopupAnchorEdge, PopupAnchorRect, PopupGrabPolicy, PopupGravity, PopupPlacement, PopupSpec,
+    MAX_POPUP_SHADOW_INSETS, PopupAnchorEdge, PopupAnchorRect, PopupGrabPolicy, PopupGravity,
+    PopupPlacement, PopupSpec,
 };
 use rune::Direction;
 
-use super::super::card::{ANCHOR_GAP, CardContent, GAP, INNER_W, PAD, PROJECT, SERVER, TITLE, W};
+use super::super::card::{
+    ANCHOR_GAP, CardContent, FLOATING_SHADOW_INSET, GAP, INNER_W, PAD, PROJECT, SERVER, TITLE, W,
+};
 
-pub(in super::super) fn build_spec(placement: PopupPlacement) -> PopupSpec {
+/// Symmetric shadow bleed (in window logical points) requested from `PopupHost` at `zoom`,
+/// rounded up to whole points for Wayland integer geometry and capped at `MAX_POPUP_SHADOW_INSETS`.
+pub(in super::super) fn requested_shadow_insets(zoom: f32) -> f32 {
+    let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+    (FLOATING_SHADOW_INSET * z).ceil().min(MAX_POPUP_SHADOW_INSETS)
+}
+
+pub(in super::super) fn build_spec(placement: PopupPlacement, zoom: f32) -> PopupSpec {
     PopupSpec::new(placement)
         .grab(PopupGrabPolicy::None)
         .passive(true)
+        .native_shadow(false)
+        .shadow_insets(requested_shadow_insets(zoom))
         .return_focus_on_dismiss(false)
         .dismiss_on_escape(false)
         .dismiss_on_outside_click(false)

@@ -7,13 +7,19 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::machine::{Effects, Seq};
-use rune::popup::{PopupDismissReason, PopupFallbackReason, PopupHost, PopupNotification, PopupOutcome};
+use rune::popup::{
+    PopupDismissReason, PopupFallbackReason, PopupHost, PopupId, PopupNotification, PopupOutcome,
+};
 use rune::{Waker, WindowHandle};
 
 use super::machine::{
     DeferredParentReaction, FloatingEffect, FloatingEvent, FloatingState, PopupCardState,
-    RetryWake, StagedState, build_spec, popup_card_view, step_floating,
+    RetryWake, StagedState, build_spec, popup_card_view, requested_shadow_insets, step_floating,
 };
+
+fn clean_shadow_inset(inset: f32) -> f32 {
+    if inset.is_finite() && inset > 0.0 { inset } else { 0.0 }
+}
 
 #[cfg(feature = "perf-monitor")]
 const LIVE_POPUP_RUNTIME_ESTIMATE_BYTES: usize = 16 * 1024;
@@ -41,6 +47,8 @@ pub(super) struct PopupInner {
     pub(super) staged: StagedState,
     pub(super) deferred_parent: DeferredParentReaction,
     pub(super) retry_wake: RetryWake,
+    pub(super) opened_shadow_insets: Option<(PopupId, u32)>,
+    pub(super) applied_shadow_insets: Option<(PopupId, u32)>,
 }
 
 #[derive(Default)]
@@ -126,6 +134,41 @@ impl PopupInner {
         }
     }
 
+    fn live_popup_id(&self) -> Option<PopupId> {
+        match &self.state {
+            FloatingState::Native(n) => Some(n.popup_id),
+            FloatingState::Closing { popup_id } => Some(*popup_id),
+            FloatingState::Closed | FloatingState::Opening(_) | FloatingState::Fallback(_) => None,
+        }
+    }
+
+    fn sync_shadow_inset(&mut self, id: PopupId) -> bool {
+        let Some(host) = self.host.as_mut() else {
+            return false;
+        };
+        let inset = clean_shadow_inset(host.effective_shadow_insets(id));
+        let bits = inset.to_bits();
+        if self.applied_shadow_insets == Some((id, bits)) {
+            return false;
+        }
+        let updated = host.update_popup_state::<PopupCardState>(id, move |st| {
+            st.shadow_inset = inset;
+        });
+        if updated {
+            self.applied_shadow_insets = Some((id, bits));
+        }
+        updated
+    }
+
+    fn clear_shadow_inset(&mut self, id: PopupId) {
+        if self.opened_shadow_insets.is_some_and(|(oid, _)| oid == id) {
+            self.opened_shadow_insets = None;
+        }
+        if self.applied_shadow_insets.is_some_and(|(oid, _)| oid == id) {
+            self.applied_shadow_insets = None;
+        }
+    }
+
     fn ensure_host(&mut self, window_id: &str) -> Option<&mut PopupHost> {
         let parent = self.ensure_parent(window_id)?;
         if self.host.is_none() {
@@ -145,7 +188,8 @@ impl PopupInner {
             idx += 1;
             match effect {
                 FloatingEffect::OpenPopup { attempt, placement, card } => {
-                    let spec = build_spec(placement);
+                    let spec = build_spec(placement, card.zoom);
+                    let requested_bits = spec.get_shadow_insets().to_bits();
                     let outcome = match self.ensure_host(window_id) {
                         Some(host) => {
                             host.set_system_dark(card.pal.dark);
@@ -154,23 +198,40 @@ impl PopupInner {
                         }
                         None => PopupOutcome::FallbackInWindow(PopupFallbackReason::ParentNotAvailable),
                     };
+                    if let PopupOutcome::Native(handle) = &outcome {
+                        let id = handle.id();
+                        self.opened_shadow_insets = Some((id, requested_bits));
+                        self.applied_shadow_insets = Some((id, 0.0_f32.to_bits()));
+                        let _ = self.sync_shadow_inset(id);
+                    }
                     queue.extend(self.step(match outcome {
                         PopupOutcome::Native(handle) => FloatingEvent::OpenAccepted { attempt, popup_id: handle.id() },
                         PopupOutcome::FallbackInWindow(reason) => FloatingEvent::OpenDeclined { attempt, reason },
                     }));
                 }
-                FloatingEffect::UpdateCard { popup_id, card } => {
-                    if let Some(host) = self.host.as_mut() {
+                FloatingEffect::UpdateCard { popup_id, mut card } => {
+                    let applied = if let Some(host) = self.host.as_mut() {
                         host.set_system_dark(card.pal.dark);
                         host.set_srgb_blend(card.srgb_blend);
-                        let _ = host.update_popup_state::<PopupCardState>(popup_id, move |st| {
+                        let inset = clean_shadow_inset(host.effective_shadow_insets(popup_id));
+                        card.shadow_inset = inset;
+                        host.update_popup_state::<PopupCardState>(popup_id, move |st| {
                             *st = card;
-                        });
+                        })
+                        .then(|| inset.to_bits())
+                    } else {
+                        None
+                    };
+                    if let Some(bits) = applied {
+                        self.applied_shadow_insets = Some((popup_id, bits));
                     }
                 }
                 FloatingEffect::Reposition { attempt, popup_id, placement } => {
                     match self.host.as_mut().map(|h| h.reposition(popup_id, placement)) {
-                        Some(Ok(_)) | None => {}
+                        Some(Ok(_)) => {
+                            let _ = self.sync_shadow_inset(popup_id);
+                        }
+                        None => {}
                         Some(Err(PopupFallbackReason::ParentPopupNotMapped)) => {
                             queue.extend(self.step(FloatingEvent::RepositionNotMapped { attempt, popup_id }));
                         }
@@ -180,6 +241,7 @@ impl PopupInner {
                     }
                 }
                 FloatingEffect::DismissPopup(popup_id) => {
+                    self.clear_shadow_inset(popup_id);
                     if let Some(host) = self.host.as_mut() {
                         host.dismiss(popup_id, PopupDismissReason::Programmatic);
                     }
@@ -213,6 +275,7 @@ impl PopupInner {
                     self.step(FloatingEvent::SurfaceFallback { popup_id: id, reason })
                 }
                 PopupNotification::Dismissed { id, reason } => {
+                    self.clear_shadow_inset(id);
                     self.step(FloatingEvent::HostDismissed { popup_id: id, reason })
                 }
                 _ => Effects::none(),
@@ -221,13 +284,19 @@ impl PopupInner {
                 out.merge(self.run_effects(window_id, effects));
             }
         }
+        if let Some(id) = self.live_popup_id()
+            && self.sync_shadow_inset(id)
+        {
+            self.nudge_wake();
+        }
         out
     }
 
     pub(super) fn flush_staged(&mut self, window_id: &str, defer_dismiss: bool) -> ExecOutcome {
+        let mut out = ExecOutcome::default();
         let effects = match std::mem::take(&mut self.staged) {
             StagedState::Idle if !defer_dismiss && self.state.is_closing() => self.flush_closing(),
-            StagedState::Idle => return ExecOutcome::default(),
+            StagedState::Idle => return out,
             StagedState::DirtyDismiss if defer_dismiss => self.begin_close(),
             StagedState::DirtyDismiss => self.dismiss_floating(),
             StagedState::Dirty(desired) => {
@@ -236,10 +305,21 @@ impl PopupInner {
                     host.set_system_dark(desired.card.pal.dark);
                     host.set_srgb_blend(desired.card.srgb_blend);
                 }
+                let want_bits = requested_shadow_insets(desired.card.zoom).to_bits();
+                if let Some(id) = self.live_popup_id() {
+                    if self.opened_shadow_insets.is_some_and(|(oid, bits)| oid == id && bits != want_bits) {
+                        let dismiss = self.dismiss_floating();
+                        if !dismiss.is_empty() {
+                            out.merge(self.run_effects(window_id, dismiss));
+                        }
+                    } else {
+                        let _ = self.sync_shadow_inset(id);
+                    }
+                }
                 self.step(FloatingEvent::SyncTarget(Some(&desired)))
             }
         };
-        let mut out = self.run_effects(window_id, effects);
+        out.merge(self.run_effects(window_id, effects));
         out.merge(self.drain_notifications(window_id));
         out
     }
@@ -248,6 +328,8 @@ impl PopupInner {
         self.parent_release.set(ParentRelease::Live);
         self.staged = StagedState::Idle;
         self.deferred_parent = DeferredParentReaction::None;
+        self.opened_shadow_insets = None;
+        self.applied_shadow_insets = None;
         let _ = self.dismiss_floating();
         if let Some(host) = self.host.as_mut() {
             host.handle_parent_closed();
