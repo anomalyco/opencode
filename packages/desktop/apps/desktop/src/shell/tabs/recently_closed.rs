@@ -80,15 +80,56 @@ fn open_inner(s: &mut App, at: PopupAnchor, tx: &mut Tx) {
     );
 }
 
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
+/// `hay.to_lowercase().contains(lower_needle)` for an already-lowercased `lower_needle`.
+///
+/// Streams case-folding without allocating except on contextual Greek final sigma (`Σ`) with a
+/// non-ASCII needle and on long inputs (`lower_needle.len() > 32 && hay.len() > 128`), where it
+/// delegates to `str::contains` (Two-Way) to stay linear-time.
+fn contains_fold(hay: &str, lower_needle: &str) -> bool {
+    if lower_needle.is_empty() {
         return true;
     }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let needle = needle_lower.as_bytes();
-        return hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
+    if lower_needle.len() > 32 && hay.len() > 128 {
+        return hay.to_lowercase().contains(lower_needle);
     }
-    hay.to_lowercase().contains(needle_lower)
+    if lower_needle.is_ascii() {
+        if (!lower_needle.contains('i') && !lower_needle.contains('k')) || hay.is_ascii() {
+            let needle = lower_needle.as_bytes();
+            return hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
+        }
+    } else if hay.is_ascii() {
+        return false;
+    } else if hay.contains('Σ') {
+        return hay.to_lowercase().contains(lower_needle);
+    }
+    let mut needle = lower_needle.chars();
+    let Some(first) = needle.next() else {
+        return true;
+    };
+    let mut hay_chars = hay.chars().flat_map(char::to_lowercase);
+    while let Some(c) = hay_chars.next() {
+        if c == first {
+            let mut h = hay_chars.clone();
+            if needle.clone().all(|nc| h.next() == Some(nc)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Borrowed counterpart to [`tab_title`], returning `Cow::Borrowed` unless embedded non-space
+/// whitespace must be collapsed.
+fn tab_title_cow<'a>(title: &'a str, fallback_title: &'a str) -> Cow<'a, str> {
+    let trimmed = title.trim();
+    let fallback = ["New session - ", "Child session - "]
+        .iter()
+        .any(|p| trimmed.strip_prefix(p).is_some_and(super::is_iso_stamp));
+    if trimmed.is_empty() || fallback {
+        Cow::Borrowed(fallback_title)
+    } else {
+        opencode_ui::style::single_line_title(trimmed, fallback_title)
+    }
 }
 
 /// The rows whose titles hold `query`, ignoring case.
@@ -103,7 +144,8 @@ fn menu(s: &App, query: &str) -> Menu {
     } else {
         Cow::Owned(trimmed.to_lowercase())
     };
-    let matches = |title: &str| query.is_empty() || contains_fold(&tab_title(title), &query);
+    let fallback_title = opencode_i18n::t!("session.tab.session");
+    let matches = |title: &str| query.is_empty() || contains_fold(&tab_title_cow(title, fallback_title), &query);
     let active = crate::servers::runtime::active(s);
     let sidecar_off = crate::servers::local_server_disabled();
     let server_hidden = |key: &opencode_kit::servers::ServerKey| {

@@ -3,6 +3,8 @@
 //! Add project; a search once there are more than seven or any others; each row with its avatar,
 //! name and ⋯ menu (Add project, Reveal in the file manager).
 
+use std::borrow::Cow;
+
 use opencode_i18n::t;
 use opencode_kit::model::Project;
 use opencode_kit::path;
@@ -29,14 +31,77 @@ pub struct State {
     pub others: bool,
 }
 
+fn folder_name_str(dir: &str) -> &str {
+    let base = path::basename(dir);
+    if base.is_empty() { dir } else { base }
+}
+
 /// The final path segment of `dir`, or `dir` itself when empty.
 pub fn folder_name(dir: &str) -> String {
-    Some(path::basename(dir)).filter(|n| !n.is_empty()).unwrap_or(dir).to_owned()
+    folder_name_str(dir).to_owned()
+}
+
+/// Borrowed counterpart to [`name`]: the project's name, else its folder's (`displayName`).
+fn name_str(p: &Project) -> &str {
+    if p.name.is_empty() { folder_name_str(&p.directory) } else { &p.name }
 }
 
 /// What a project goes by: its name, else its folder's (`displayName`).
 pub fn name(p: &Project) -> String {
-    if p.name.is_empty() { folder_name(&p.directory) } else { p.name.clone() }
+    name_str(p).to_owned()
+}
+
+/// Trims and lowercases a filter query, borrowing `raw` when the trimmed slice is already
+/// lowercase ASCII.
+pub(super) fn lower_query(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    if trimmed.is_ascii() {
+        if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(trimmed.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(trimmed)
+        }
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    }
+}
+
+/// `hay.to_lowercase().contains(lower_needle)` for an already-lowercased `lower_needle`.
+///
+/// Streams case-folding without allocating except on contextual Greek final sigma (`Σ`) with a
+/// non-ASCII needle and on long inputs (`lower_needle.len() > 32 && hay.len() > 128`), where it
+/// delegates to `str::contains` (Two-Way) to stay linear-time.
+pub(super) fn contains_fold(hay: &str, lower_needle: &str) -> bool {
+    if lower_needle.is_empty() {
+        return true;
+    }
+    if lower_needle.len() > 32 && hay.len() > 128 {
+        return hay.to_lowercase().contains(lower_needle);
+    }
+    if lower_needle.is_ascii() {
+        if (!lower_needle.contains('i') && !lower_needle.contains('k')) || hay.is_ascii() {
+            let needle = lower_needle.as_bytes();
+            return hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
+        }
+    } else if hay.is_ascii() {
+        return false;
+    } else if hay.contains('Σ') {
+        return hay.to_lowercase().contains(lower_needle);
+    }
+    let mut needle = lower_needle.chars();
+    let Some(first) = needle.next() else {
+        return true;
+    };
+    let mut hay_chars = hay.chars().flat_map(char::to_lowercase);
+    while let Some(c) = hay_chars.next() {
+        if c == first {
+            let mut h = hay_chars.clone();
+            if needle.clone().all(|nc| h.next() == Some(nc)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Opens the project folder chooser while keeping Settings open, then opens `Page::Project`
@@ -74,8 +139,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let used = s.used_projects();
     let others = s.other_projects();
     let searchable = used.len() + others.len() > 7 || !others.is_empty();
-    let query = if searchable { s.settings_pages().projects.filter.text.trim().to_lowercase() } else { String::new() };
-    let hit = |x: &&Project| query.is_empty() || name(x).to_lowercase().contains(&query) || x.directory.to_lowercase().contains(&query);
+    let query = if searchable { lower_query(&s.settings_pages().projects.filter.text) } else { Cow::Borrowed("") };
+    let hit = |x: &&Project| query.is_empty() || contains_fold(name_str(x), &query) || contains_fold(&x.directory, &query);
     let added: Vec<&Project> = used.iter().copied().filter(hit).collect();
     let rest: Vec<&Project> = others.iter().copied().filter(hit).collect();
     let add = (!(used.is_empty() && others.is_empty()))
