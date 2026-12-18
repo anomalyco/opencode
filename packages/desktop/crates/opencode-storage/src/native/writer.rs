@@ -266,7 +266,14 @@ impl Writer {
             }
             tx.commit()
         })();
-        self.wal_file.ensure_pragma(&self.conn, PragmaMode::Synced).ok();
+        // Like `with_unsynced`, always attempt to restore `Synced` without converting an
+        // already-committed transaction into `WriteFailed`; unlike `.ok()`, log any restore failure
+        // and surface it via `note` when the commit itself succeeded (`ensure_pragma` resets cached
+        // `PragmaMode` to `Unknown` so later durable, flush, `repage`, and checkpoint calls retry it).
+        let restore = self.wal_file.ensure_pragma(&self.conn, PragmaMode::Synced);
+        if let Err(e) = &restore {
+            writeln!(std::io::stderr(), "opencode-storage: failed to restore synced pragmas after commit: {e}").ok();
+        }
         let wrote = self.conn.total_changes() != changes_before;
         if result.is_ok() {
             stats::record_tx(wrote);
@@ -277,7 +284,7 @@ impl Writer {
                 self.wal_unsynced_inner(boot);
             }
         }
-        note(&result);
+        note(if result.is_err() { &result } else { &restore });
         let ok = result.is_ok();
         if ok { rows::clear_committed_dirty(&self.cache, &batches); self.sqlite_bytes.store(rows::query_sqlite_memory_estimate(&self.conn), Ordering::Relaxed); }
         let error = result.err().map(|e| e.to_string());
