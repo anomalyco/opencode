@@ -27,6 +27,8 @@ pub use branches::{List as BranchList, apply_answer as apply_branch_answer, open
 pub use servers::{Kind as ServerKind, Listed as ListedServer, poll};
 pub use view::view;
 
+pub(super) use opencode_kit::path::same_directory;
+
 use crate::entries::move_for;
 use crate::{PROJECT_OVERLAY_ID, search_fold, step_list_nav};
 
@@ -319,38 +321,6 @@ fn rows_slice(host: &dyn ProjectSwitcherHost) -> branches::CachedRows {
         rows.retain(|r| !matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, omit)));
     }
     branches::CachedRows::Owned(rows)
-}
-
-/// `sameDirectory` (`packages/util/src/path.ts:51-74`, matching `opencode_servers::home::same_directory_key`):
-/// zero-allocation for POSIX and ASCII Windows/UNC paths; preserves literal POSIX trailing `\`,
-/// appends `/` to bare ASCII drive roots, and folds case only on Windows drive (`^[a-z]:/`) and UNC (`//`).
-pub(super) fn same_directory(a: &str, b: &str) -> bool {
-    fn parse(path: &str) -> (&str, bool, bool, bool) {
-        let sep = path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\");
-        let trimmed = if sep { path.trim_end_matches(['/', '\\']) } else { path.trim_end_matches('/') };
-        let root = trimmed.is_empty() && (path.starts_with('/') || (sep && path.starts_with('\\')));
-        let tb = trimmed.as_bytes();
-        let (body, slash) = if root { ("/", false) } else { (trimmed, tb.len() == 2 && tb[0].is_ascii_alphabetic() && tb[1] == b':') };
-        let bb = body.as_bytes();
-        let is_sep = |c: u8| c == b'/' || (sep && c == b'\\');
-        let drive = bb.len() >= 2 && bb[0].is_ascii_alphabetic() && bb[1] == b':' && (slash || bb.get(2).copied().is_some_and(is_sep));
-        (body, slash, sep, drive || (bb.len() >= 2 && is_sep(bb[0]) && is_sep(bb[1])))
-    }
-    fn at(s: &[u8], i: usize, sep: bool, fold: bool) -> u8 {
-        let c = match s.get(i).copied().unwrap_or(b'/') { b'\\' if sep => b'/', other => other };
-        if fold { c.to_ascii_lowercase() } else { c }
-    }
-    fn norm(s: &str, slash: bool, sep: bool, fold: bool) -> String {
-        let mut out = if sep { s.replace('\\', "/") } else { s.to_owned() };
-        if slash { out.push('/'); }
-        if fold { out.to_lowercase() } else { out }
-    }
-    let ((ab, aslash, asep, afold), (bb, bslash, bsep, bfold)) = (parse(a), parse(b));
-    if (!afold || ab.is_ascii()) && (!bfold || bb.is_ascii()) {
-        let len = ab.len() + usize::from(aslash);
-        return len == bb.len() + usize::from(bslash) && (0..len).all(|i| at(ab.as_bytes(), i, asep, afold) == at(bb.as_bytes(), i, bsep, bfold));
-    }
-    norm(ab, aslash, asep, afold) == norm(bb, bslash, bsep, bfold)
 }
 
 fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<SwitcherRow> {
