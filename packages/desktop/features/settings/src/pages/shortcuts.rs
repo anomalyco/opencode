@@ -458,18 +458,6 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 dispatch(s, Event::Stroke { chord, taken: Vec::new() });
                 return true;
             }
-            // Ignore bare unmodified Space on the first stroke: `preview_key` intercepts Space
-            // ahead of button activation while recording, so a stray press can accidentally bind
-            // Space (for example onto the top `btw.ask` entry). Single-letter keys, modified Space
-            // chords, and later-stroke Space remain allowed.
-            if s.settings_pages().shortcuts.capture.prefix().is_empty()
-                && bare
-                && !tx.key_modifier_state().hyper()
-                && !tx.key_modifier_state().xkb_meta()
-                && chord.key() == ChordKey::Char(' ')
-            {
-                return true;
-            }
             // Exact duplicates and prefix clashes via `rune::Keymap` (`replace_action_bindings` +
             // `detect_conflicts`): one starts the other, so the shorter would run before the longer.
             let mut strokes = s.settings_pages().shortcuts.capture.prefix().to_vec();
