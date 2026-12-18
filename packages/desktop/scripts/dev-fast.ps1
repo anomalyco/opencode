@@ -7,7 +7,7 @@
   units, `rune` at `-O2`; note Windows MSVC still writes a PDB for std/CRT), skips optional stories
   and the office feature crate via `--no-default-features --features knobs`, externalizes
   non-English locales via `OPENCODE_RUNE_BUNDLE_I18N=1` (~8 MiB less `.rdata` per relink while
-  keeping all 63 locales available at runtime), and enables plugin hot reload (`--plugin-hot`).
+  keeping all locales available at runtime), and enables plugin hot reload (`--plugin-hot`).
 
   Pass `-Sccache` (or `OPENCODE_DEV_SCCACHE=1`) when using `sccache >= 0.21` across multiple
   git worktrees: remaps the worktree root to `/w` via a Cargo `--config` TOML array (preserving
