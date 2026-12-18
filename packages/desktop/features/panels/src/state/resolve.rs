@@ -153,13 +153,19 @@ pub(super) fn resolve_side_region_for(
             } else {
                 p.default_pane
             };
-            entries.push(ResolvedEntry { key, plugin: p.plugin, tab, provider: p, pane });
+            let frozen = !tab.pinned && stored.frozen.contains(&key);
+            entries.push(ResolvedEntry { key, plugin: p.plugin, tab, provider: p, pane, frozen });
         }
     }
     launchers.sort_by_key(|(_, d, _)| d.order);
 
-    // Strip order: pinned first, then stored `first` tabs, then regular stored tabs.
+    // User-frozen tabs sit outside the scrolling list. Provider pins keep their own rules.
     let mut strip: Vec<ResolvedEntry> = Vec::with_capacity(entries.len());
+    for key in &stored.frozen {
+        if let Some(entry) = entries.iter().find(|e| e.frozen && e.key == *key) {
+            strip.push(entry.clone());
+        }
+    }
     strip.extend(entries.iter().filter(|e| e.tab.pinned).cloned());
     let unpinned_index: Option<HashMap<&str, usize>> = (entries.len() > 16).then(|| {
         let mut map = HashMap::with_capacity(entries.len());
@@ -180,6 +186,7 @@ pub(super) fn resolve_side_region_for(
                 None => entries.iter().find(|e| e.key == *key && !e.tab.pinned),
             };
             if let Some(entry) = found
+                && !entry.frozen
                 && entry.tab.first == want_first
             {
                 strip.push(entry.clone());

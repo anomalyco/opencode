@@ -630,6 +630,8 @@
   "rune.subagent.background": "{{title}} (background)",
   "rune.subagent.starting": "Starting",
   "rune.subagent.steered": "Steered",
+  "rune.tabs.freeze": "Freeze tab",
+  "rune.tabs.unfreeze": "Unfreeze tab",
   "rune.tabs.reopen": "Reopen {{title}}",
   "rune.tabs.snooze": "Snooze",
   "rune.tabs.snooze.halfHour": "30 minutes",

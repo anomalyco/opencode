@@ -18,6 +18,7 @@ use crate::host::PanelsHost;
 #[derive(Default)]
 pub struct StripScroll {
     pub x: Cell<f32>,
+    pub frozen_x: Cell<f32>,
     pub laid: RefCell<Option<(String, f32, bool)>>,
 }
 

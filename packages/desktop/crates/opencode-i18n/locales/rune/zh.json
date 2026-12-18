@@ -475,6 +475,8 @@
   "rune.subagent.background": "{{title}}（后台）",
   "rune.subagent.starting": "正在开始",
   "rune.subagent.steered": "已引导",
+  "rune.tabs.freeze": "冻结标签页",
+  "rune.tabs.unfreeze": "取消冻结标签页",
   "rune.tabs.reopen": "重新打开 {{title}}",
   "rune.tabs.snooze": "延后",
   "rune.tabs.snooze.halfHour": "30 分钟",

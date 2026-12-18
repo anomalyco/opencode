@@ -678,6 +678,8 @@
   "rune.subagent.background": "{{title}} (em segundo plano)",
   "rune.subagent.starting": "Iniciando",
   "rune.subagent.steered": "Orientado",
+  "rune.tabs.freeze": "Congelar aba",
+  "rune.tabs.unfreeze": "Descongelar aba",
   "rune.tabs.reopen": "Reabrir {{title}}",
   "rune.tabs.snooze": "Adiar",
   "rune.tabs.snooze.halfHour": "30 minutos",

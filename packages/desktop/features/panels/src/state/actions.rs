@@ -135,6 +135,11 @@ pub fn adopt_child_strip(host: &mut dyn PanelsHost, child: &str) -> bool {
     let side = host.side_mut();
     let own = side.sessions.get_mut(child).map(|own| std::mem::take(&mut own.tab_state.tabs)).unwrap_or_default();
     let tabs = &mut side.sessions.entry(root).or_default().tab_state.tabs;
+    for key in own.frozen {
+        if !tabs.frozen.contains(&key) {
+            tabs.frozen.push(key);
+        }
+    }
     for key in own.all {
         if !tabs.all.contains(&key) {
             if let Some(pane) = own.panes.get(&key) {
@@ -493,6 +498,30 @@ pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     }
 }
 
+pub(crate) fn toggle_freeze(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
+    tx.instant();
+    release_strip_width_holds(host);
+    host.side_mut().menu.close_tab_menu();
+    let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
+    let state = &mut session_side_mut(host, &sid).tab_state;
+    state.toggle_freeze(key);
+    let pane = session_tab_pane(&state.tabs, key);
+    let scroll = &host.side().strips[pane as usize];
+    // Moving between lists changes the width without opening a tab at the end.
+    scroll.laid.take();
+    reveal_tab(host, &sid, pane, key, tx);
+}
+
+fn reveal_tab(host: &dyn PanelsHost, sid: &str, pane: SessionPane, key: &str, tx: &mut Tx) {
+    let frozen = host.side().sessions.get(sid)
+        .is_some_and(|st| st.tab_state.tabs.frozen.iter().any(|k| k == key));
+    let prefix = if frozen { "side-tab-frozen" } else { "side-tab-scroll" };
+    tx.scroll_into_view_in(
+        format!("{prefix}-{}", pane.name()),
+        format!("side-tab-{}", crate::view::safe_id(key)),
+    );
+}
+
 pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     if !host.side_tab_on_active_server(key) { return; }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
@@ -519,10 +548,7 @@ pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     };
     // A tab picked past the strip's edge, by a key or a click on its visible part, scrolls
     // into view, as Desktop's focused trigger does.
-    tx.scroll_into_view_in(
-        format!("side-tab-scroll-{}", pane.name()),
-        format!("side-tab-{}", crate::view::safe_id(key)),
-    );
+    reveal_tab(host, &sid, pane, key, tx);
 
     let view = view_session(host, &sid);
     focus_panel_tab(host, &view, key, false);
