@@ -431,11 +431,9 @@ describe("Claude sessions", () => {
       ])
       const test = yield* TestSessions.start(claude)
       const prompt = TestSessions.prompt("Save crashes.")
-      const headers = { [RequestKind.HEADER]: "generate" }
-      for (const input of [{ prompt, tools: TestTools.tools }, { prompt: prompt.slice(1) }]) {
-        const result = yield* Effect.promise(() => test.model.doStream({ ...input, headers }))
-        yield* Effect.tryPromise(() => TestSessions.collect(result.stream))
-      }
+      const settings = { "claude-agent": { [ClaudeSystemPrompt.STANDALONE_OPTION]: true } }
+      yield* TestTools.step(test.model, prompt, TestTools.tools, "generate", settings)
+      yield* TestTools.step(test.model, prompt.slice(1), [], "generate", settings)
 
       const [structured, plain] = claude.runs.map((run) => {
         expect(run.args).toContain("--no-session-persistence")

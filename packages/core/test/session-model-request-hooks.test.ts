@@ -108,6 +108,7 @@ describe("SessionModelRequest HTTP hooks", () => {
       for (const kind of KINDS) {
         const prepared = yield* requests[kind]({
           session,
+          history: true,
           agent: Agent.ID.make("build"),
           model,
           system: [],
@@ -285,6 +286,7 @@ describe("SessionModelRequest HTTP hooks", () => {
       for (const kind of KINDS) {
         const prepared = yield* requests[kind]({
           session,
+          history: true,
           agent: Agent.ID.make("build"),
           model,
           system: [],

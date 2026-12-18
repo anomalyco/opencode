@@ -5,6 +5,7 @@ import type { LanguageModelV3Prompt } from "@ai-sdk/provider"
 
 export const AGENT_OPTION = "claudeCodeAgent"
 export const INSTRUCTIONS_OPTION = "claudeCodeInstructions"
+export const STANDALONE_OPTION = "claudeCodeStandalone"
 
 const primary = {
   type: "preset",
