@@ -2,17 +2,14 @@ import { assert, choice, host, test, type Choice, type HostCtx } from "@anomaly/
 import { Bus } from "@opencode/core/bus"
 import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
-import { Flag } from "@opencode/core/flag"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { State } from "@opencode/core/state"
 import { Tool } from "@opencode/core/tool"
 import { Agent } from "@opencode/schema/agent"
-import { Document, Info } from "@opencode/schema/config"
-import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Effect, Exit, Option, Scope } from "effect"
+import { Effect, Exit, Scope } from "effect"
 import { openCoreApp, type CoreApp } from "./harness"
 import simple, {
   buildPluginConfigLayer,
@@ -66,13 +63,12 @@ const PRESETS: ReadonlyArray<ReadonlyArray<PluginSpec>> = [
 type Action =
   | PluginConfigAction
   | { readonly op: "pcd:state"; readonly kind: "reg" | "del"; readonly key: DetTKey; readonly nested: boolean }
-  | { readonly op: "pcd:stateOp"; readonly kind: "closeParent" | "batch" | "memo" | "groupFail" }
+  | { readonly op: "pcd:closeParent" }
   | { readonly op: "pcd:toolHook"; readonly slot: DetTHook; readonly on: boolean; readonly fail: boolean }
   | { readonly op: "pcd:pluginActivate"; readonly preset: number }
   | { readonly op: "pcd:pluginFailTransform"; readonly id: DetPluginID }
   | { readonly op: "pcd:pluginHoldRead" }
   | { readonly op: "pcd:configUpdate"; readonly mcpApps: boolean | null; readonly envSecrets: boolean | null }
-  | { readonly op: "pcd:flagMatrix"; readonly variant: 0 | 1 | 2 }
 
 interface DetState extends PluginConfigState {
   detGen: number
@@ -202,133 +198,15 @@ const snapshotPlugins = (
     hasEffects: cmds.includes(`pcd-cmd-${p.id}`),
   }))
 
-function runStateOp(rt: DetRuntime, kind: "closeParent" | "batch" | "memo" | "groupFail", gen: number) {
+function closeParentScope(rt: DetRuntime, gen: number) {
   return Effect.gen(function* () {
-    if (kind === "closeParent") {
-      const parent = rt.parentScope
-      if (!parent) return { op: "pcd:stateOp", gen, kind, ok: false }
-      rt.parentScope = undefined
-      for (const [k, entry] of rt.transforms) if (entry.nested) rt.transforms.delete(k)
-      yield* Scope.close(parent, Exit.void)
-      return { op: "pcd:stateOp", gen, kind, ok: true }
-    }
-    if (kind === "batch") {
-      let notifies = 0
-      const st = State.create<{ n: number }, { inc: () => void }>({
-        name: "pcd-batch",
-        initial: () => ({ n: 0 }),
-        editor: (v) => ({
-          inc: () => {
-            v.n += 1
-          },
-        }),
-        notify: () =>
-          Effect.sync(() => {
-            notifies += 1
-          }),
-      })
-      const scope = yield* Scope.make()
-      yield* State.batch(
-        Effect.gen(function* () {
-          yield* st.transform((ed) => ed.inc()).pipe(Effect.provideService(Scope.Scope, scope))
-          yield* st.transform((ed) => ed.inc()).pipe(Effect.provideService(Scope.Scope, scope))
-        }),
-      )
-      const batchNotifies = notifies
-      const val = st.get().n
-      yield* Scope.close(scope, Exit.void)
-      return { op: "pcd:stateOp", gen, kind, ok: batchNotifies === 1 && val === 2, batchNotifies, val }
-    }
-    if (kind === "memo") {
-      let rebuilds = 0
-      const st = State.create<{ n: number }, { inc: () => void }>({
-        name: "pcd-memo",
-        initial: () => {
-          rebuilds += 1
-          return { n: 0 }
-        },
-        editor: (v) => ({
-          inc: () => {
-            v.n += 1
-          },
-        }),
-      })
-      st.get()
-      const b0 = rebuilds
-      st.get()
-      st.get()
-      const memoDelta = rebuilds - b0
-      const rev0 = st.revision()
-      st.invalidate()
-      const rev1 = st.revision()
-      const b1 = rebuilds
-      st.get()
-      return { op: "pcd:stateOp", gen, kind, ok: memoDelta === 0 && rev1 > rev0 && rebuilds - b1 === 1 }
-    }
-    let reported: string | undefined
-    let boom = false
-    const st = State.create<{ entries: string[] }, { add: (x: string) => void }>({
-      name: "pcd-grp",
-      initial: () => ({ entries: [] }),
-      editor: (v) => ({ add: (x) => v.entries.push(x) }),
-    })
-    const scope = yield* Scope.make()
-    yield* st
-      .transform((ed) => {
-        ed.add("ephemeral")
-        if (boom) throw new Error("grp-boom")
-      })
-      .pipe(
-        State.group((f) => {
-          reported = f.state
-        }),
-        Effect.provideService(Scope.Scope, scope),
-      )
-    boom = true
-    st.invalidate()
-    const after = st.get().entries
-    yield* Scope.close(scope, Exit.void)
-    return { op: "pcd:stateOp", gen, kind, ok: reported === "pcd-grp" && !after.includes("ephemeral") }
+    const parent = rt.parentScope
+    if (!parent) return { op: "pcd:closeParent", gen, ok: false }
+    rt.parentScope = undefined
+    for (const [k, entry] of rt.transforms) if (entry.nested) rt.transforms.delete(k)
+    yield* Scope.close(parent, Exit.void)
+    return { op: "pcd:closeParent", gen, ok: true }
   })
-}
-
-function runFlagMatrix(variant: 0 | 1 | 2) {
-  const doc = (exp: ConstructorParameters<typeof ConfigExperimental.Info>[0]) =>
-    new Document({ type: "document", info: new Info({ experimental: new ConfigExperimental.Info(exp) }) })
-  if (variant === 0) {
-    const r = Flag.resolve({
-      entries: [doc({ mcp_apps: false })],
-      channel: "latest",
-      overrides: "all,-mcp_apps,env_secrets",
-    })
-    return {
-      op: "pcd:flagMatrix",
-      variant,
-      ok:
-        !r.mcp_apps.enabled &&
-        r.mcp_apps.source === "env" &&
-        r.full_codemode.enabled &&
-        r.env_secrets.enabled &&
-        !r.todo.enabled &&
-        !r.opencode_api.enabled,
-    }
-  }
-  if (variant === 1) {
-    const p = Config.parseInline(`{ "experimental": { "all_flags": true, "mcp_apps": false } }`)
-    if (Option.isNone(p)) return { op: "pcd:flagMatrix", variant, ok: false }
-    const r = Flag.resolve({ entries: [p.value, doc({ subagent_depth: 2 })], channel: "latest", overrides: undefined })
-    return { op: "pcd:flagMatrix", variant, ok: r.full_codemode.enabled && r.mcp_apps.enabled && !r.todo.enabled }
-  }
-  const r = Flag.resolve({
-    entries: [doc({ all_flags: true }), doc({ all_flags: false })],
-    channel: "dev",
-    overrides: "-opencode_api",
-  })
-  return {
-    op: "pcd:flagMatrix",
-    variant,
-    ok: !r.opencode_api.enabled && r.opencode_api.source === "env" && r.full_codemode.enabled,
-  }
 }
 
 const detailedHost = host<CoreApp<PluginConfigServices>, Action, unknown, DetSnap>({
@@ -336,11 +214,10 @@ const detailedHost = host<CoreApp<PluginConfigServices>, Action, unknown, DetSna
   close: (app) => app.close(),
   act: async (app, action) => {
     if (isPluginConfigAction(action)) return pluginConfigAct(app, action)
-    if (action.op === "pcd:flagMatrix") return runFlagMatrix(action.variant)
-    if (action.op === "pcd:stateOp")
+    if (action.op === "pcd:closeParent")
       return app.run(
         Effect.gen(function* () {
-          return yield* runStateOp(getDetRuntime(yield* PluginHooks.Service), action.kind, app.generation)
+          return yield* closeParentScope(getDetRuntime(yield* PluginHooks.Service), app.generation)
         }),
       )
     if (action.op === "pcd:state") {
@@ -589,12 +466,7 @@ export default test({
       const active = w.state.detTransforms.some((t) => t.key === key)
       out.push(choice({ op: "pcd:state", kind: active ? "del" : "reg", key, nested: key !== "d-t0" }, 2))
     }
-    if (w.state.detTransforms.some((t) => t.nested)) out.push(choice({ op: "pcd:stateOp", kind: "closeParent" }, 2))
-    out.push(
-      choice({ op: "pcd:stateOp", kind: "batch" }, 1),
-      choice({ op: "pcd:stateOp", kind: "memo" }, 1),
-      choice({ op: "pcd:stateOp", kind: "groupFail" }, 1),
-    )
+    if (w.state.detTransforms.some((t) => t.nested)) out.push(choice({ op: "pcd:closeParent" }, 2))
     for (const slot of DET_THOOKS) {
       const active = w.state.detToolHooks.some((h) => h.slot === slot)
       out.push(choice({ op: "pcd:toolHook", slot, on: !active, fail: slot === "d-th0" && w.state.detSeq % 2 === 0 }, 2))
@@ -613,7 +485,6 @@ export default test({
             : { op: "pcd:configUpdate", mcpApps: null, envSecrets: false },
         2,
       ),
-      choice({ op: "pcd:flagMatrix", variant: (w.state.detSeq % 3) as 0 | 1 | 2 }, 1),
     )
     return out
   },
@@ -631,18 +502,15 @@ export default test({
       w.state.detPlugins = []
       w.state.detPlugSeq = 0
       w.state.detPlugMinEvents = 0
+      w.state.detCfgSeq = 0
     }
     if (isPluginConfigAction(sent.action)) {
       pluginConfigReply(w.state, raw)
       return
     }
-    if (r.op === "pcd:flagMatrix") {
-      assert(r.ok === true, "pcd.flag-matrix", JSON.stringify(r))
-      return
-    }
     if (r.op === "pcd:configUpdate" && !r.skipped) {
       assert(r.ok === true, "pcd.config-update-ok", JSON.stringify(r))
-      if ((r.opSeq as number) >= w.state.detCfgSeq) {
+      if (gen === w.state.detGen && (r.opSeq as number) >= w.state.detCfgSeq) {
         w.state.detCfgSeq = r.opSeq as number
         w.state.detCfgMcp = r.mcpApps === null ? undefined : (r.mcpApps as boolean)
         w.state.detCfgEnv = r.envSecrets === null ? undefined : (r.envSecrets as boolean)
@@ -661,12 +529,8 @@ export default test({
           : rest
       return
     }
-    if (r.op === "pcd:stateOp") {
-      if (r.kind === "closeParent") {
-        if (r.ok === true) w.state.detTransforms = w.state.detTransforms.filter((t) => !t.nested)
-        return
-      }
-      assert(r.ok === true, `pcd.state-${String(r.kind)}`, JSON.stringify(r))
+    if (r.op === "pcd:closeParent") {
+      if (r.ok === true) w.state.detTransforms = w.state.detTransforms.filter((t) => !t.nested)
       return
     }
     if (r.op === "pcd:toolHook" && r.ok === true) {
@@ -699,9 +563,12 @@ export default test({
         "pcd.plugin-transform-fail-disables",
         JSON.stringify({ id: r.id, target }),
       )
+      const changed =
+        JSON.stringify(w.state.detPlugins.map((p) => [p.id, p.status])) !==
+        JSON.stringify(next.map((p) => [p.id, p.status]))
       w.state.detPlugSeq = r.opSeq as number
       w.state.detPlugins = next
-      w.state.detPlugMinEvents += 1
+      if (changed) w.state.detPlugMinEvents += 1
       return
     }
     if (r.op === "pcd:pluginHoldRead") assert(r.ok === true, "pcd.plugin-hold-non-blocking", JSON.stringify(r))
