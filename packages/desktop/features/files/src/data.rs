@@ -599,7 +599,21 @@ pub(crate) async fn fetch_live_dir_status(
     directory: &str,
     rel_dir: &str,
 ) -> FsFetch<Vec<(String, bool)>> {
-    match opencode_kit::servers::fs::list_entries(server, directory, rel_dir).await {
+    fetch_live_dir_status_inner(server, directory, rel_dir, false).await
+}
+
+async fn fetch_live_dir_status_inner(
+    server: &Server,
+    directory: &str,
+    rel_dir: &str,
+    fresh: bool,
+) -> FsFetch<Vec<(String, bool)>> {
+    let res = if fresh {
+        opencode_kit::servers::fs::list_entries_fresh(server, directory, rel_dir).await
+    } else {
+        opencode_kit::servers::fs::list_entries(server, directory, rel_dir).await
+    };
+    match res {
         Ok(Some(entries)) => FsFetch::Ok(
             entries
                 .into_iter()
@@ -618,7 +632,18 @@ pub(crate) async fn fetch_live_dir_status(
 /// Returns `None` when the server/network request fails or returns an invalid payload,
 /// distinguishing a failed ask from a legitimately empty directory (`Some(vec![])`).
 pub async fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
-    match fetch_live_dir_status(server, directory, rel_dir).await {
+    fetch_live_dir_with(server, directory, rel_dir, false).await
+}
+
+/// Like [`fetch_live_dir`], bypassing the shared negative-404 cache and in-flight coalescing when
+/// `fresh` is `true` while still updating the cache from the fresh response.
+pub(crate) async fn fetch_live_dir_with(
+    server: &Server,
+    directory: &str,
+    rel_dir: &str,
+    fresh: bool,
+) -> Option<Vec<(String, bool)>> {
+    match fetch_live_dir_status_inner(server, directory, rel_dir, fresh).await {
         FsFetch::Ok(entries) => Some(entries),
         FsFetch::MissingLocation | FsFetch::MissingPath | FsFetch::Failed => None,
     }

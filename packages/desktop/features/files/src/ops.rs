@@ -2,11 +2,11 @@
 //! directory listing, file loading, opening files in tabs, sidebar filtering, search, and job execution.
 
 use opencode_code_view::prepared::Prior;
-use opencode_kit::{async_task::spawn_async, client::Server};
+use opencode_kit::{async_task::spawn_async, client::Server, servers::fs};
 use rune::Tx;
 use rune::time::Instant;
 
-use crate::data::{fetch_live_dir, file_tab_key, load_fixture_workspace};
+use crate::data::{fetch_live_dir_with, file_tab_key, load_fixture_workspace};
 use crate::{
     DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect,
     TreeRefreshEvent, code_paths, delimited, html, narrow, path_index, video, watch,
@@ -80,7 +80,7 @@ pub(crate) fn spawn_dir_batch(
     drop(spawn_async("file-dir-list", async move {
         let mut results = Vec::with_capacity(dirs.len());
         for rel in dirs {
-            let entries = fetch_live_dir(&server, &directory, &rel).await;
+            let entries = fetch_live_dir_with(&server, &directory, &rel, is_refresh).await;
             results.push((rel, entries));
         }
         if let Some(batch) = guard.pending.as_mut() {
@@ -146,6 +146,7 @@ pub(crate) fn spawn_root_load(
         host.forget_pdf_session(sid);
     }
     let Some(batch_gen) = batch_gen else { return false };
+    if matches!(event, TreeLoadEvent::RetryNow) { fs::invalidate_dir(&srv.base, &directory, ""); }
     spawn_dir_batch(host, srv, sid.to_owned(), directory, vec![String::new()], false, batch_gen);
     true
 }
@@ -159,9 +160,7 @@ pub(crate) fn step_and_spawn_refresh(
 ) {
     let (dirs, batch_gen) = {
         let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
-        if ws.tree_refresh.step(event) != TreeRefreshEffect::Run {
-            return;
-        }
+        if ws.tree_refresh.step(event) != TreeRefreshEffect::Run { return; }
         ws.tree_refresh_gen = ws.tree_refresh_gen.wrapping_add(1).max(1);
         let mut dirs = Vec::with_capacity(1 + ws.expanded_dirs.len());
         dirs.push(String::new());
@@ -272,6 +271,7 @@ pub fn retry_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
 /// unless `force` is true), preserving expanded folders and tree selection.
 pub fn refresh_workspace_tree(host: &mut dyn FilesHost, session_id: &str, force: bool) {
     let Some((srv, directory)) = live_server_and_dir(host, session_id) else { return };
+    if force { fs::invalidate_dir(&srv.base, &directory, ""); }
     let ready = host.files().sessions.get(session_id)
         .is_some_and(|w| w.tree_load.is_ready() && w.matches_live_dir(&srv.base, &directory));
     if !ready {
