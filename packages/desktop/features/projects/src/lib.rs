@@ -282,22 +282,31 @@ pub fn same_project_entry(a: &Project, b: &Project) -> bool {
                 == opencode_servers::home::same_directory_cow(&b.directory))
 }
 
-/// Keeps each incoming project's `active` timestamp monotonic with `existing` so local
-/// [`touch_project`] bumps (not yet persisted when a cached session opens or throttled by the
-/// server's activation interval) and newer SSE updates do not snap backward on `/api/project`
-/// refreshes, `project.updated` metadata events, or boot replacement of saved projects.
+/// Matches `ACTIVATE_INTERVAL` (`60_000` ms) in `packages/core/src/project.ts`: the window in
+/// which the server throttles consecutive `Project.activate` writes.
+const ACTIVATE_INTERVAL_MS: i64 = 60_000;
+
+/// Keeps each incoming project's `active` timestamp monotonic with `existing` within
+/// [`ACTIVATE_INTERVAL_MS`] so throttled server `Project.activate` writes and stale metadata
+/// events do not snap a recently touched project backward, while larger drops (such as a client
+/// clock ahead of the server or a same-identity reset/recreation) reconcile to the server value.
 pub fn preserve_project_activity(existing: &[Project], incoming: &mut [Project]) {
     if existing.is_empty() || incoming.is_empty() {
         return;
     }
     for next in incoming {
+        if next.active <= 0 {
+            continue;
+        }
         if let Some(prev_active) = existing
             .iter()
             .filter(|old| same_project_entry(old, next))
             .map(|old| old.active)
             .max()
+            && prev_active > next.active
+            && prev_active.saturating_sub(next.active) <= ACTIVATE_INTERVAL_MS
         {
-            next.active = next.active.max(prev_active);
+            next.active = prev_active;
         }
     }
 }
