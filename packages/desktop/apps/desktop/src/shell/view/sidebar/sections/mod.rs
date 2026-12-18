@@ -249,7 +249,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                         if row_in_band || keep_tab(t, i) {
                             flush_rows(&mut rows_out, &mut row_run);
                             let uid = t.uid_str();
-                            let bare = section.id.starts_with(sec::model::GROUP);
+                            let bare = sec::model::is_group(&section.id);
                             rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, look::Place { bare, ..place(uid, created) }));
                         } else {
                             let (from, h) = row_run.unwrap_or((j, 0.0));

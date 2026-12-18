@@ -50,13 +50,14 @@ fn track_header_layout(node: El, id: &str) -> El {
 
 fn wire_header_actions(node: El, id: &str) -> El {
     let (toggle_id, drag_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
-    let node = node.on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx));
-    // A project's group only folds: its name and place come from the project.
+    let node = node
+        .on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx));
+    // A project's group folds and moves among the groups; its name comes from the project.
     if sec::model::is_group(id) {
         return node;
     }
-    node.on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
-        .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
+    node.on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx))
 }
 
@@ -92,10 +93,11 @@ fn remove_button(p: &Pal, id: &str) -> El {
 /// Visual-only header for the floating section drag preview in `preview.rs`.
 pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
     let collapsed = section.collapsed;
-    let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, false);
+    let group = sec::model::is_group(&section.id);
+    let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, group);
     let (draft_el, slot, _) = collapsed_tail(s, p, tabs, collapsed, false);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
-        .child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
+        .children(group.then(|| group_avatar(s, p, section, tabs))).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
         .child(row().key("tail").gap(3.0).center_y().children(draft_el).child(slot))
 }
 

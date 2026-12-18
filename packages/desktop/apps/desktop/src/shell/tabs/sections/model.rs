@@ -355,7 +355,7 @@ pub fn is_group(id: &str) -> bool {
 }
 
 /// Group by Project in side tabs: the tabs no section holds go under a header per project, in tab
-/// order, after the sections; the groups by name. Empty when off.
+/// order, after the sections; the groups where they were dragged to, else by name. Empty when off.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grouping {
     /// Each open tab's group (`Tab::uid` to group id).

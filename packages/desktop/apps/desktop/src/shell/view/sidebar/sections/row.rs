@@ -295,10 +295,11 @@ pub(super) fn preview_tab(
     show_hints: bool,
     lifted: bool,
     drag_count: Option<usize>,
+    bare: bool,
 ) -> El {
     let active = !s.settings_open() && s.current_tab_str() == Some(t.uid_str());
     let meta = tab_meta(s, t, nav_order, active, None, true);
-    let built = build_pill(s, p, &meta, 0.0, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, false);
+    let built = build_pill(s, p, &meta, 0.0, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
     let stacked = drag_count.map(|_| {
         el().key("stack")
             .pin(Some(3.0), Some(3.0), Some(3.0), None)

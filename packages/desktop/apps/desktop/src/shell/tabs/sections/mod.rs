@@ -43,6 +43,9 @@ pub struct SectionsState {
     pub(crate) history: crate::tabs::undo_history::UndoHistory<Doc>,
     /// Group by Project's folded groups (`model::GROUP` ids), saved beside the sections.
     pub folded: Vec<String>,
+    /// Group by Project's groups in the order they were dragged to (`model::GROUP` ids), saved
+    /// beside the folds; a group not in it goes after, by name.
+    pub group_order: Vec<String>,
     /// The tabs open when last looked (`Tab::uid`): one gone leaves its section.
     seen: Vec<String>,
     /// `Tracked::version(&s.tabs)` when `seen` was last synced (skips `Vec<String>` alloc on idle frames).
@@ -312,9 +315,14 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
         }
         g.of.insert(t.uid(), id);
     }
-    // No project goes last.
+    // Where they were dragged to, then by name; no project goes last.
+    let rank = |id: &str| state(s).group_order.iter().position(|o| o == id).unwrap_or(usize::MAX);
     g.groups.sort_by(|a, b| {
-        (a.0 == model::GROUP).cmp(&(b.0 == model::GROUP)).then_with(|| rune::text::compare_names(&a.1, &b.1)).then_with(|| a.0.cmp(&b.0))
+        rank(&a.0)
+            .cmp(&rank(&b.0))
+            .then_with(|| (a.0 == model::GROUP).cmp(&(b.0 == model::GROUP)))
+            .then_with(|| rune::text::compare_names(&a.1, &b.1))
+            .then_with(|| a.0.cmp(&b.0))
     });
     g
 }
@@ -369,11 +377,15 @@ pub fn restore(s: &mut App) {
         }
     }
     let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
-    let folded = own.as_ref().and_then(|v| v["folded"].as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let strings = |key: &str| -> Vec<String> {
+        own.as_ref().and_then(|v| v[key].as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+    };
+    let (folded, group_order) = (strings("folded"), strings("groups"));
     let tabs_ver = rune::Tracked::version(&s.tabs);
     let st = state_mut(s);
     st.doc = doc;
     st.folded = folded;
+    st.group_order = group_order;
     st.seen = uids;
     st.seen_tabs_ver.set(Some(tabs_ver));
 }
@@ -394,7 +406,7 @@ pub(crate) fn arrange_tabs(s: &mut App, order: &[String], save: bool) {
 fn save(s: &App) {
     if s.persists() {
         crate::storage::set_json(GLOBAL, ROW, &state(s).doc.to_json());
-        crate::windows::store::save(&s.window, ROW, &serde_json::json!({ "v": 2, "folded": state(s).folded }));
+        crate::windows::store::save(&s.window, ROW, &serde_json::json!({ "v": 2, "folded": state(s).folded, "groups": state(s).group_order }));
     }
     crate::windows::sync_sections(&s.window.id, &state(s).doc);
 }
