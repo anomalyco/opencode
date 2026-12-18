@@ -19,7 +19,7 @@ use crate::plugin_host::{FlyoutEvent, cx, flyout, native, requests, services};
 pub fn all() -> Vec<HostNode> {
     let mut all = ui_nodes::base_nodes::<App>(
         |id| cx::with_app(|app| crate::keymap::command_chord(app, id)).flatten(),
-        |command| cx::with_app(|app| app.catalog().into_iter().find(|c| c.id == command).and_then(|c| c.chord)).flatten(),
+        |command| cx::with_app(|app| catalog_command_chord(app, command)).flatten(),
     );
     all.extend([
         ui_nodes::node("image", services::images::node),
@@ -49,6 +49,52 @@ pub fn all() -> Vec<HostNode> {
     #[cfg(feature = "office")]
     all.extend(super::office_nodes::all());
     all
+}
+
+/// Resolves the default non-keymap chord of the first entry with id `command` in `App::catalog()`
+/// without building, interning, sorting, or evaluating flags for the full catalog; only the
+/// matched keybind string (or a lower-`order` override of the same id) is parsed, which allocates
+/// a short chord `Vec` inside Rune.
+fn catalog_command_chord(app: &App, command: &str) -> Option<rune::Chord> {
+    let mut best = app.kernel.commands.get(command).map(|entry| {
+        let chord = if entry.bind_id.and_then(crate::keymap::Bind::by_id).is_some() {
+            None
+        } else {
+            entry.chord()
+        };
+        (i64::from(entry.order), chord)
+    });
+    #[cfg(target_arch = "wasm32")]
+    let mut seen_plugin = false;
+    for (_, p) in app.plugins.listed() {
+        for c in &p.half.contribs.borrow().commands {
+            if c.key != command {
+                continue;
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                seen_plugin = true;
+            }
+            let order = c.spec.order.unwrap_or(i64::MAX);
+            if best.is_none_or(|(best_order, _)| order < best_order) {
+                let chord = c
+                    .spec
+                    .bind
+                    .as_deref()
+                    .and_then(|b| b.parse::<rune::Keybind>().ok())
+                    .and_then(|k| k.chords().first().copied());
+                best = Some((order, chord));
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if !seen_plugin
+        && let Some((order, chord)) = crate::plugin_host::runtime::psbc_web::loading_command_chord(app, command)
+        && best.is_none_or(|(best_order, _)| order < best_order)
+    {
+        best = Some((order, chord));
+    }
+    best.and_then(|(_, chord)| chord)
 }
 
 /// `ui.genUi`: a ```` ```ui ```` outline as parts (`rune_parts`). In a reply's code block it is

@@ -509,8 +509,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Shaders => shaders::version(app).hash(&mut h),
         Dep::Registry(id) => store::registry_generation(id).hash(&mut h),
         Dep::ComposerAgent => {
-            use crate::pickers::PickerHost as _;
-            app.selection().agent.hash(&mut h);
+            app.with_selection(|agent, _, _, _| agent.hash(&mut h));
         }
         Dep::ComposerSelection => app.composer.range().hash(&mut h),
         Dep::ComposerEmpty => app.composer_draft_is_empty().hash(&mut h),
@@ -617,27 +616,27 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::AuxWindow(plugin, id) => super::aux_windows::version(app, plugin, id).hash(&mut h),
         Dep::AuxWindows(plugin) => super::aux_windows::list_version(app, plugin).hash(&mut h),
         Dep::Composer => {
-            use crate::pickers::PickerHost as _;
-            let sel = app.selection();
             let sid = app.active_session_id();
             let revert = sid.and_then(|id| app.session(id).and_then(opencode_kit::model::SessionInfo::revert));
             let steering =
                 sid.is_some_and(|id| app.inbox_for(id).is_some_and(|i| i.steering().next().is_some()));
-            (
-                app.has_composer(),
-                app.settings_open(),
-                app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
-                app.settings.follow_up as u8,
-                (revert, steering),
-                app.composer_directory(),
-                sel.model.provider,
-                sel.model.id,
-                sel.model.variant,
-                app.composer_ext.pickers.catalog.models.len(),
-                app.composer_ext.pickers.open().map(crate::pickers::Kind::key),
-                crate::quote::QuoteHost::quote_session(app).is_some(),
-            )
-                .hash(&mut h);
+            app.with_selection(|_, provider, id, variant| {
+                (
+                    app.has_composer(),
+                    app.settings_open(),
+                    app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
+                    app.settings.follow_up as u8,
+                    (revert, steering),
+                    crate::mentions::composer_dir(app).unwrap_or_default(),
+                    provider,
+                    id,
+                    variant,
+                    app.composer_ext.pickers.catalog.models.len(),
+                    app.composer_ext.pickers.open().map(crate::pickers::Kind::key),
+                    crate::quote::QuoteHost::quote_session(app).is_some(),
+                )
+                    .hash(&mut h);
+            });
         }
         Dep::ComposerText => {
             app.composer.text.hash(&mut h);

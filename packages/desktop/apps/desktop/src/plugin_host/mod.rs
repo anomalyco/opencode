@@ -234,12 +234,14 @@ pub struct PluginHost {
     pub(crate) panel_listed: RefCell<HashMap<panels::ListedKey, panels::Listed>>,
     /// Per-window memo cache for `AddTitlebarItem` `show()` answers (`surfaces::titlebar_pills`).
     pub(crate) titlebar_answers: RefCell<surfaces::TitlebarAnswerCache>,
-    /// Fingerprint of listed titlebar-item plugins and VM ids, used to prune stale cache entries.
-    pub(crate) titlebar_vms: Cell<u64>,
+    /// `(contrib_epoch, plugins_ver, vms)` gate and fingerprint for listed titlebar-item plugins
+    /// and VM ids: skips rescanning while neither epoch moved and prunes stale entries when `vms` moves.
+    pub(crate) titlebar_vms: Cell<(u64, u64, u64)>,
     /// Per-window memo cache for `AddComposerPill` `show()` answers (`surfaces::pill_views`).
     pub(crate) pill_answers: RefCell<surfaces::PillAnswerCache>,
-    /// Fingerprint of listed composer-pill plugins and VM ids, used to prune stale cache entries.
-    pub(crate) pill_vms: Cell<u64>,
+    /// `(contrib_epoch, plugins_ver, vms)` gate and fingerprint for listed composer-pill plugins
+    /// and VM ids: skips rescanning while neither epoch moved and prunes stale entries when `vms` moves.
+    pub(crate) pill_vms: Cell<(u64, u64, u64)>,
     /// Per-window cache of each session's last step with token usage (`services::session`).
     pub(crate) last_usage: RefCell<HashMap<String, services::CachedUsage>>,
     /// Per-window bounded 8-server LRU `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.

@@ -273,6 +273,68 @@ impl PickerHost for App {
     }
 }
 
+impl App {
+    /// Resolves the active composer selection `(agent, provider, id, variant)` matching
+    /// [`PickerHost::selection`] and its `Tracked` reads without cloning owned selection `String`s
+    /// (zero-allocation for `"{provider}:{id}"` keys `<= 128` bytes; longer keys fall back to a
+    /// heap `String` inside `opencode_pickers`).
+    pub(crate) fn with_selection<R>(&self, f: impl FnOnce(&str, &str, &str, &str) -> R) -> R {
+        let pk = self.pickers();
+        let scope = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } | Route::Draft(id) => id.as_str(),
+            _ => DRAFT,
+        };
+        if let Some(pick) = pk.selections.get(scope) {
+            let variant = pk.resolve_variant_ref(
+                &pick.agent,
+                &pick.model.provider,
+                &pick.model.id,
+                &pick.model.variant,
+                pick.effort,
+                || self.picker_uses_presets(),
+            );
+            return f(&pick.agent, &pick.model.provider, &pick.model.id, variant);
+        }
+        let running = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } => self.session_untracked(id),
+            _ => None,
+        };
+        let running_agent = running.map_or("", |i| i.agent.as_str());
+        let agent = pk.effective_agent(running_agent, self.picker_agent_enabled());
+        if let Some(model) = running.and_then(|i| i.model.as_deref()).filter(|m| !m.id.is_empty()) {
+            let variant = pk.resolve_variant_ref(
+                agent,
+                &model.provider,
+                &model.id,
+                &model.variant,
+                Effort::Chosen,
+                || self.picker_uses_presets(),
+            );
+            return f(agent, &model.provider, &model.id, variant);
+        }
+        let (provider, id, raw_variant) = pk
+            .catalog
+            .agent_models
+            .get(agent)
+            .filter(|m| !pk.models_loaded() || pk.is_model_available(m))
+            .map(|m| {
+                let (p, i) = pk.remembered_speed_parts(&m.provider, &m.id);
+                (p, i, m.variant.as_str())
+            })
+            .or_else(|| pk.fallback_model_ref())
+            .unwrap_or(("", "", ""));
+        let variant = pk.resolve_variant_ref(
+            agent,
+            provider,
+            id,
+            raw_variant,
+            Effort::Inherited,
+            || self.picker_uses_presets(),
+        );
+        f(agent, provider, id, variant)
+    }
+}
+
 /// The picker edit each prompt went out with, by message id, until the server has it. This
 /// window's alone: another window's send carries an edit this one doesn't hold, and an edit is
 /// never replayed from disk.

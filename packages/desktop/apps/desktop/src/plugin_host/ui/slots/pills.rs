@@ -16,31 +16,45 @@ use crate::plugin_host::{Half, LiveVm, Overlay, Plugin, SurfaceScope, commands, 
 
 /// Hashes every listed plugin's adopted VM and `$items` keys into `plugins.$vms`; when that moves,
 /// drops `$answers` entries whose VM or key went away. Evaluates to whether any plugin has `$items`.
+/// Skips scanning while both `contrib::epoch()` and `Tracked::version(&app.plugins)` are unchanged
+/// (`CONTRIB_EPOCH` starts at 1, so the default `(0, 0, 0)` always runs an initial scan). All live
+/// mutations to `plugins.list`, `life`, `adopted_vm`, or `contribs` advance at least one gate;
+/// `dispose_window_vm_impl` -> `Half::clear_stopped_vm` clears `adopted_vm`/`contribs` without
+/// bumping either gate and is teardown-only (window disposal).
 macro_rules! sync_answer_vms {
     ($app:expr, $plugins:expr, $items:ident, $vms:ident, $answers:ident, $key:pat, $k:ident) => {{
+        let app = $app;
         let plugins = $plugins;
-        let (mut vm_h, mut has_any) = (std::hash::DefaultHasher::new(), false);
-        for (_, pl) in plugins.listed() {
-            let c = pl.half.contribs.borrow();
-            if !c.$items.is_empty() {
-                has_any = true;
-                (pl.half.id.as_ref(), pl.half.adopted_vm.get(), c.$items.len()).hash(&mut vm_h);
-                for item in &c.$items {
-                    item.key.hash(&mut vm_h);
+        let ep = crate::plugin_host::contrib::epoch();
+        let pver = rune::Tracked::version(&app.plugins);
+        let (cached_ep, cached_pver, prev_vms) = plugins.$vms.get();
+        if cached_ep == ep && cached_pver == pver {
+            prev_vms != 0
+        } else {
+            let (mut vm_h, mut has_any) = (std::hash::DefaultHasher::new(), false);
+            for (_, pl) in plugins.listed() {
+                let c = pl.half.contribs.borrow();
+                if !c.$items.is_empty() {
+                    has_any = true;
+                    (pl.half.id.as_ref(), pl.half.adopted_vm.get(), c.$items.len()).hash(&mut vm_h);
+                    for item in &c.$items {
+                        item.key.hash(&mut vm_h);
+                    }
                 }
             }
+            let vms = if has_any { vm_h.finish().max(1) } else { 0 };
+            plugins.$vms.set((ep, pver, vms));
+            if prev_vms != vms {
+                plugins.$answers.borrow_mut().retain(|($key, e)| {
+                    plugins.listed().any(|(_, pl)| {
+                        pl.half.adopted_vm.get() == e.vm && pl.half.contribs.borrow().$items.iter().any(|item| item.key == *$k)
+                    })
+                });
+                crate::plugin_host::services::timeline::invalidate_reader_cache();
+                crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
+            }
+            has_any
         }
-        let vms = if has_any { vm_h.finish().max(1) } else { 0 };
-        if plugins.$vms.replace(vms) != vms {
-            plugins.$answers.borrow_mut().retain(|($key, e)| {
-                plugins.listed().any(|(_, pl)| {
-                    pl.half.adopted_vm.get() == e.vm && pl.half.contribs.borrow().$items.iter().any(|item| item.key == *$k)
-                })
-            });
-            crate::plugin_host::services::timeline::invalidate_reader_cache();
-            crate::plugin_host::services::composer_state::refresh_composer_text_observers($app);
-        }
-        has_any
     }};
 }
 
@@ -213,11 +227,8 @@ pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
     (!items.is_empty()).then(|| col().key("vertical-tabs-footer").mt(8.0).w_full().items_start().children(items))
 }
 
-/// Returns `(version, view)` for composer pill `key` on `(active server, session, directory)`,
-/// running `show()` only when the plugin's `surface_version`, `epoch()`, active server,
-/// `directory`, or a recorded `cx::Dep` moved.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::plugin_host::ui) fn cached_composer_pill(
+fn with_cached_composer_pill<R>(
     app: &App,
     pl: &Plugin,
     script: &dyn LiveVm,
@@ -226,20 +237,23 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     directory: &str,
     capture_runs: bool,
     get_show: impl FnOnce() -> Option<JsFn>,
-) -> Option<(u64, super::CachedPillView)> {
+    map_val: impl FnOnce(u64, &super::CachedPillView) -> R,
+) -> Option<R> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let vm = script.vm_id();
     let dir_h = hash_of(&(app.checkout.active_untracked().as_str(), directory));
-    let hit = plugins
-        .pill_answers
-        .borrow()
-        .iter()
-        .find(|((k, sid), e)| *k == key && sid == session && e.vm == vm && e.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &e.deps))
-        .map(|(_, e)| (e.version, e.value.clone()));
-    dep_stamps::lookup(hit.is_some());
-    if let Some((ver, val)) = hit {
-        return val.map(|v| (ver, v));
+    {
+        let cache = plugins.pill_answers.borrow();
+        if let Some((_, e)) = cache.iter().find(|((k, sid), e)| {
+            *k == key && sid == session && e.vm == vm && e.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &e.deps)
+        }) {
+            let out = e.value.as_ref().map(|v| map_val(e.version, v));
+            drop(cache);
+            dep_stamps::lookup(true);
+            return out;
+        }
     }
+    dep_stamps::lookup(false);
     let show = get_show()?;
     let public_sid = if session.starts_with("draft:") { "" } else { session };
     let (raw, deps) = cx::recording(|| {
@@ -247,7 +261,8 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     });
     let value = raw.map(|(view, row_runs)| super::CachedPillView { view, row_runs });
     let ver = view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &deps);
-    let entry = CachedView { vm, version: ver, deps, value: value.clone() };
+    let out = value.as_ref().map(|v| map_val(ver, v));
+    let entry = CachedView { vm, version: ver, deps, value };
     crate::plugin_host::services::timeline::invalidate_reader_cache();
     let mut cache = plugins.pill_answers.borrow_mut();
     if let Some(slot) = cache.iter_mut().find(|((k, sid), _)| *k == key && sid == session) {
@@ -264,7 +279,43 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     }
     drop(cache);
     crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
-    value.map(|v| (ver, v))
+    out
+}
+
+/// Returns `(version, has_rows)` for composer pill `key` without cloning `CachedPillView`.
+#[allow(clippy::too_many_arguments)]
+fn cached_composer_pill_meta(
+    app: &App,
+    pl: &Plugin,
+    script: &dyn LiveVm,
+    key: &'static str,
+    session: &str,
+    directory: &str,
+    capture_runs: bool,
+    get_show: impl FnOnce() -> Option<JsFn>,
+) -> Option<(u64, bool)> {
+    with_cached_composer_pill(app, pl, script, key, session, directory, capture_runs, get_show, |ver, v| {
+        (ver, v.view.rows.as_deref().is_some_and(|r| !r.is_empty()))
+    })
+}
+
+/// Returns `(version, view)` for composer pill `key` on `(active server, session, directory)`,
+/// running `show()` only when the plugin's `surface_version`, `epoch()`, active server,
+/// `directory`, or a recorded `cx::Dep` moved.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::plugin_host::ui) fn cached_composer_pill(
+    app: &App,
+    pl: &Plugin,
+    script: &dyn LiveVm,
+    key: &'static str,
+    session: &str,
+    directory: &str,
+    capture_runs: bool,
+    get_show: impl FnOnce() -> Option<JsFn>,
+) -> Option<(u64, super::CachedPillView)> {
+    with_cached_composer_pill(app, pl, script, key, session, directory, capture_runs, get_show, |ver, v| {
+        (ver, v.clone())
+    })
 }
 
 /// Schedules the next plugin poll to clear a stale `Overlay::PillMenu` spotted during a view pass.
@@ -312,10 +363,10 @@ fn pill_menu_is_stale(app: &App) -> bool {
         return true;
     };
     let dir = app.composer_pill_directory(scope);
-    let Some((_, cached)) = cached_composer_pill(app, pl, script, key, scope, dir, !has_render_menu, || show) else {
+    let Some((_, has_rows)) = cached_composer_pill_meta(app, pl, script, key, scope, dir, !has_render_menu, || show) else {
         return true;
     };
-    !has_render_menu && cached.view.rows.as_deref().is_none_or(|r| r.is_empty())
+    !has_render_menu && !has_rows
 }
 
 /// Closes `Overlay::PillMenu` when its owning plugin stopped, its pill disappeared, `show()`
@@ -371,6 +422,31 @@ impl App {
     }
 }
 
+/// Formats `"plugin-pill-{session}-{key}"` on the stack without allocating when `<= 128` bytes,
+/// falling back to a single heap `String` for longer anchors.
+#[inline]
+fn with_pill_anchor<R>(session: &str, key: &str, f: impl FnOnce(&str) -> R) -> R {
+    const HEAD: &str = "plugin-pill-";
+    let len = HEAD.len() + session.len() + 1 + key.len();
+    if len <= 128 {
+        let mut buf = [0u8; 128];
+        buf[..HEAD.len()].copy_from_slice(HEAD.as_bytes());
+        let s_end = HEAD.len() + session.len();
+        buf[HEAD.len()..s_end].copy_from_slice(session.as_bytes());
+        buf[s_end] = b'-';
+        buf[s_end + 1..len].copy_from_slice(key.as_bytes());
+        if let Ok(anchor) = std::str::from_utf8(&buf[..len]) {
+            return f(anchor);
+        }
+    }
+    let mut owned = String::with_capacity(len);
+    owned.push_str(HEAD);
+    owned.push_str(session);
+    owned.push('-');
+    owned.push_str(key);
+    f(&owned)
+}
+
 /// The pills plugins put above the draft composer on `Route::Draft`.
 pub fn draft_pill_views(app: &App, p: &Pal, draft_id: &str) -> Vec<El> {
     let scope = format!("draft:{draft_id}");
@@ -409,59 +485,78 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
         drop(c);
         for idx in 0..count {
             let Some((key, render_menu)) = pl.half.contribs.borrow().composer_pills.get(idx).map(|cp| (cp.key, cp.f("renderMenu").is_some())) else { continue };
-            let Some((ver, cached)) = cached_composer_pill(app, pl, script, key, session, directory, !render_menu, || {
+            let Some((ver, has_rows)) = cached_composer_pill_meta(app, pl, script, key, session, directory, !render_menu, || {
                 pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned())
             }) else {
                 continue;
             };
-            let view = cached.view;
-            let (id, run) = {
+            let menu = render_menu || has_rows;
+            let built = with_pill_anchor(session, key, |anchor| {
                 let c = pl.half.contribs.borrow();
-                let Some(cp) = c.composer_pills.get(idx) else { continue };
-                (cp.spec.id.clone(), cp.f("run").cloned())
-            };
-            let menu = render_menu || view.rows.as_ref().is_some_and(|rows| !rows.is_empty());
-            let anchor = format!("plugin-pill-{session}-{key}");
-            let plugin = pl.half.id.clone();
-            let open = matches!(
-                &plugins.overlay,
-                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
-                    if *pl_id == plugin && pill_id == &id && a == &anchor
-            );
-            let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
-            out.push(rune::region_with(anchor.clone(), inputs, || {
-                let name = view.title.clone().unwrap_or_else(|| view.label.clone());
-                let ink = pill_tone_ink(p, view.tone);
-                let mut pill = crate::subagents::chip(app, p, &anchor, name, open).shrink().min_w(0.0);
-                // A leading icon sits 8 pt from the edge and 6 pt from its label, in a 16 pt box
-                // (`composer-lane.css:62-66`, `plugin-pills.tsx`'s `PillIcon`).
-                if let Some(icon) = &view.icon {
-                    let glyph = rune::icon(crate::plugin_host::icons::resolve(&plugin, icon), 14.0).color(ink);
-                    pill = pill.pl(8.0).gap(6.0).child(el().size(16.0, 16.0).center().child(glyph));
-                }
-                let sid = session.to_owned();
-                pill.child(text(view.label).font(crate::view::UI).color(p.text).truncate().max_w(260.0).shrink().min_w(0.0))
-                    .on_press(move |s: &mut App, tx: &mut Tx| {
-                        tx.instant();
-                        let dir = s.composer_pill_directory(&sid).to_owned();
-                        // Never leak an internal `draft:<id>` scope as a real `sessionId` in SDK callbacks.
-                        let public_sid = if sid.starts_with("draft:") { String::new() } else { sid.clone() };
-                        let props = map([("sessionId", Data::String(public_sid)), ("directory", Data::String(dir))]);
-                        if menu {
-                            if matches!(
-                                &s.plugins.overlay,
-                                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
-                                    if *pl_id == plugin && pill_id == &id && a == &anchor
-                            ) {
-                                return requests::close_popover(s, tx);
+                let Some(cp) = c.composer_pills.get(idx) else { return None };
+                let open = matches!(
+                    &plugins.overlay,
+                    Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
+                        if *pl_id == pl.half.id && pill_id == &cp.spec.id && a.as_str() == anchor
+                );
+                drop(c);
+                let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
+                Some(rune::region_with(anchor, inputs, || {
+                    let (label, title, icon, tone) = {
+                        let cache = plugins.pill_answers.borrow();
+                        let Some(view) = cache
+                            .iter()
+                            .find(|((k, sid), _)| *k == key && sid == session)
+                            .and_then(|(_, e)| e.value.as_ref())
+                            .map(|v| &v.view)
+                        else {
+                            return el();
+                        };
+                        (view.label.clone(), view.title.clone(), view.icon.clone(), view.tone)
+                    };
+                    let (id, run) = {
+                        let c = pl.half.contribs.borrow();
+                        let Some(cp) = c.composer_pills.get(idx) else { return el() };
+                        (cp.spec.id.clone(), cp.f("run").cloned())
+                    };
+                    let plugin = pl.half.id.clone();
+                    let anchor = anchor.to_owned();
+                    let name = title.unwrap_or_else(|| label.clone());
+                    let ink = pill_tone_ink(p, tone);
+                    let mut pill = crate::subagents::chip(app, p, &anchor, name, open).shrink().min_w(0.0);
+                    // A leading icon sits 8 pt from the edge and 6 pt from its label, in a 16 pt box
+                    // (`composer-lane.css:62-66`, `plugin-pills.tsx`'s `PillIcon`).
+                    if let Some(icon) = &icon {
+                        let glyph = rune::icon(crate::plugin_host::icons::resolve(&plugin, icon), 14.0).color(ink);
+                        pill = pill.pl(8.0).gap(6.0).child(el().size(16.0, 16.0).center().child(glyph));
+                    }
+                    let sid = session.to_owned();
+                    pill.child(text(label).font(crate::view::UI).color(p.text).truncate().max_w(260.0).shrink().min_w(0.0))
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
+                            tx.instant();
+                            let dir = s.composer_pill_directory(&sid).to_owned();
+                            // Never leak an internal `draft:<id>` scope as a real `sessionId` in SDK callbacks.
+                            let public_sid = if sid.starts_with("draft:") { String::new() } else { sid.clone() };
+                            let props = map([("sessionId", Data::String(public_sid)), ("directory", Data::String(dir))]);
+                            if menu {
+                                if matches!(
+                                    &s.plugins.overlay,
+                                    Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
+                                        if *pl_id == plugin && pill_id == &id && a == &anchor
+                                ) {
+                                    return requests::close_popover(s, tx);
+                                }
+                                s.plugins.overlay = Overlay::PillMenu { plugin: plugin.clone(), id: id.clone(), anchor: anchor.clone(), scope: sid.clone(), data: props };
+                                crate::popover::motion::opening(&s.diag.knobs, tx);
+                            } else if let Some(run) = &run {
+                                commands::spawn(s, i, run, std::slice::from_ref(&props), tx);
                             }
-                            s.plugins.overlay = Overlay::PillMenu { plugin: plugin.clone(), id: id.clone(), anchor: anchor.clone(), scope: sid.clone(), data: props };
-                            crate::popover::motion::opening(&s.diag.knobs, tx);
-                        } else if let Some(run) = &run {
-                            commands::spawn(s, i, run, std::slice::from_ref(&props), tx);
-                        }
-                    })
-            }));
+                        })
+                }))
+            });
+            if let Some(pill) = built {
+                out.push(pill);
+            }
         }
     }
     out

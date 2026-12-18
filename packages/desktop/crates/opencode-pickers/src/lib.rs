@@ -238,6 +238,35 @@ impl DerefMut for Pickers {
     }
 }
 
+/// Formats `"{provider}:{id}"` on the stack without allocating when `<= 128` bytes; falls back
+/// to a heap `String` for keys exceeding 128 bytes.
+#[inline]
+fn with_model_key<R>(provider: &str, id: &str, f: impl FnOnce(&str) -> R) -> R {
+    let len = provider.len() + 1 + id.len();
+    if len <= 128 {
+        let mut buf = [0u8; 128];
+        buf[..provider.len()].copy_from_slice(provider.as_bytes());
+        buf[provider.len()] = b':';
+        buf[provider.len() + 1..len].copy_from_slice(id.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+            return f(key);
+        }
+    }
+    let mut owned = String::with_capacity(len);
+    owned.push_str(provider);
+    owned.push(':');
+    owned.push_str(id);
+    f(&owned)
+}
+
+#[inline]
+pub(crate) fn model_key_eq(m: &ModelRef, key: &str) -> bool {
+    key.len() == m.provider.len() + 1 + m.id.len()
+        && key.as_bytes()[m.provider.len()] == b':'
+        && key.starts_with(m.provider.as_str())
+        && key.ends_with(m.id.as_str())
+}
+
 fn wall_ms() -> i64 {
     // opencode-pickers does not depend on opencode-platform; rune::time::SystemTime is wasm32-safe for model release age checks.
     #[allow(clippy::disallowed_methods)]
@@ -263,6 +292,32 @@ impl Pickers {
         if Tracked::untracked(&self.state).last_switched.contains_key(session) {
             self.last_switched.remove(session);
         }
+    }
+
+    /// Resolves the effective effort variant matching [`PickerHost::with_inherited`] as a borrowed
+    /// slice (zero-allocation when `"{provider}:{id}"` is `<= 128` bytes; falls back to a heap
+    /// `String` via `with_model_key` for longer keys).
+    pub fn resolve_variant_ref<'a>(
+        &'a self,
+        agent: &str,
+        provider: &str,
+        id: &str,
+        variant: &'a str,
+        effort: Effort,
+        uses_presets: impl FnOnce() -> bool,
+    ) -> &'a str {
+        let mut variant = if effort == Effort::Inherited {
+            with_model_key(provider, id, |key| self.inherited_effort_ref(agent, key))
+        } else {
+            variant
+        };
+        if opencode_kit::model::is_default_effort(variant)
+            && uses_presets()
+            && let Some(level) = self.catalog.models.find_ref(provider, id).and_then(|m| m.starting_effort())
+        {
+            variant = level;
+        }
+        variant
     }
 
     /// Resolves `pick` with its model's inherited effort when none was explicitly chosen.
@@ -409,19 +464,36 @@ impl Pickers {
     /// connected provider (preferring non-speed entries), each only while a connected provider
     /// lists it, with its remembered speed applied.
     pub fn fallback_model(&self) -> Option<ModelRef> {
+        self.fallback_model_ref().map(|(provider, id, variant)| ModelRef {
+            id: id.to_owned(),
+            provider: provider.to_owned(),
+            variant: variant.to_owned(),
+        })
+    }
+
+    /// Borrowed `(provider, id, variant)` form of [`Self::fallback_model`] (zero-allocation when
+    /// `"{provider}:{id}"` is `<= 128` bytes; falls back to a heap `String` via `with_model_key`
+    /// for longer keys).
+    pub fn fallback_model_ref(&self) -> Option<(&str, &str, &str)> {
+        fn pick(m: &Model) -> (&str, &str, &str) {
+            (m.provider(), m.id(), "")
+        }
         let cat = &*self.catalog;
         let connected = |provider: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == provider);
         let find = |provider: &str, id: &str| cat.models.iter().find(|m| m.provider() == provider && m.id() == id && connected(provider));
-        let pick = |m: &Model| ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() };
-        let configured = cat.configured.clone().filter(|c| find(&c.provider, &c.id).is_some());
+        let configured = cat
+            .configured
+            .as_ref()
+            .filter(|c| find(&c.provider, &c.id).is_some())
+            .map(|c| (c.provider.as_str(), c.id.as_str(), c.variant.as_str()));
         configured
             .or_else(|| {
                 self.prefs
                     .recent
                     .iter()
                     .find_map(|k| {
-                        let std_key = self.standard_key(k);
-                        cat.models.find_key(&std_key).filter(|m| connected(m.provider()))
+                        let std_key = self.standard_key_ref(k);
+                        cat.models.find_key(std_key).filter(|m| connected(m.provider()))
                     })
                     .map(pick)
             })
@@ -438,7 +510,10 @@ impl Pickers {
                     })
                     .map(pick),
             })
-            .map(|m| self.with_remembered_speed(m))
+            .map(|(provider, id, variant)| {
+                let (provider, id) = self.remembered_speed_parts(provider, id);
+                (provider, id, variant)
+            })
     }
 
     /// Lights the row `key` (Desktop's `list.setActive`).
@@ -498,15 +573,20 @@ impl Pickers {
         AttachmentInput { image, pdf, audio }
     }
 
-    /// The standard catalog key (`provider:base_id`) standing in for `key` when `key` is a speed variant.
-    pub fn standard_key(&self, key: &str) -> String {
+    /// Borrowed form of [`Self::standard_key`] with zero heap allocations.
+    pub(crate) fn standard_key_ref<'a>(&'a self, key: &'a str) -> &'a str {
         if let Some(sp) = self.catalog.models.speed(key)
             && let Some((prov, _)) = key.split_once(':')
             && let Some(base) = self.catalog.models.find_ref(prov, &sp.base)
         {
-            return base.key.to_string();
+            return &base.key;
         }
-        key.to_owned()
+        key
+    }
+
+    /// The standard catalog key (`provider:base_id`) standing in for `key` when `key` is a speed variant.
+    pub fn standard_key(&self, key: &str) -> String {
+        self.standard_key_ref(key).to_owned()
     }
 
     /// The speed ID `key` runs at, or `None` for its standard speed.
@@ -541,6 +621,35 @@ impl Pickers {
     pub fn remembered_speed_key(&self, key: &str) -> String {
         if self.speed_of(key).is_some() { return key.to_owned(); }
         self.prefs.speed(key).and_then(|sp| self.speed_model_key(key, Some(sp))).unwrap_or_else(|| key.to_owned())
+    }
+
+    /// Borrowed `(provider, id)` form of [`Self::with_remembered_speed`] (zero-allocation when
+    /// `"{provider}:{id}"` is `<= 128` bytes; falls back to a heap `String` via `with_model_key`
+    /// for longer keys).
+    pub fn remembered_speed_parts<'a>(&'a self, provider: &'a str, id: &'a str) -> (&'a str, &'a str) {
+        let model = with_model_key(provider, id, |key| {
+            if self.speed_of(key).is_some() {
+                return self.catalog.models.find_key(key);
+            }
+            if let Some(target) = self.prefs.speed(key) {
+                let base_key = self.standard_key_ref(key);
+                if let Some(found) = self
+                    .catalog
+                    .models
+                    .speed_indices_for_base(base_key)
+                    .iter()
+                    .filter_map(|&i| self.catalog.models.get(i as usize))
+                    .find(|item| self.catalog.models.speed(&item.key).is_some_and(|sp| sp.id == target))
+                {
+                    return self.catalog.models.find_key(&found.key);
+                }
+            }
+            self.catalog.models.find_key(key)
+        });
+        match model {
+            Some(m) => (m.provider(), m.id()),
+            None => (provider, id),
+        }
     }
 
     /// Applies the speed last remembered for `model` when `model` itself is not a speed variant,
