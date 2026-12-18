@@ -1078,7 +1078,12 @@ function projectSession(
         })
       })
     case SessionEvent.Permissions.type:
-      return setSession(db, event.data.sessionID, { permission: event.data.permissions, time_updated: event.created })
+      // Permission syncs (notably the browser plugin's attach/revoke grants) are not user
+      // activity: keep `time_updated` so restored clients do not reorder or resurface sessions.
+      return setSession(db, event.data.sessionID, {
+        permission: event.data.permissions,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
     case SessionEvent.Viewed.type: {
       const idle = event.data.idle
       return setSession(db, event.data.sessionID, {

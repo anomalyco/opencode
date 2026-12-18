@@ -547,8 +547,17 @@ describe("Session.create", () => {
       expect(forked.permissions).toEqual(permissions)
 
       const replaced = [{ action: "shell", resource: "*", effect: "ask" as const }]
+      const updatedBefore = 1_234_567
+      yield* db
+        .update(SessionTable)
+        .set({ time_updated: updatedBefore })
+        .where(eq(SessionTable.id, created.id))
+        .run()
       yield* session.setPermissions({ sessionID: created.id, permissions: replaced })
-      expect((yield* session.get(created.id)).permissions).toEqual(replaced)
+      const after = yield* session.get(created.id)
+      expect(after.permissions).toEqual(replaced)
+      // Permission syncs do not count as session activity.
+      expect(DateTime.toEpochMillis(after.time.updated!)).toBe(updatedBefore)
       expect(
         yield* session.setPermissions({ sessionID: Session.ID.create(), permissions: replaced }).pipe(Effect.flip),
       ).toBeInstanceOf(Session.NotFoundError)
