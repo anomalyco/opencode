@@ -11,29 +11,30 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                                     | نقاط النهاية                                      |
-| ------------------------------------------------------- | ------------------------------------------------- |
-| [النماذج](/console/api/models)                          | `https://opencode.ai/console/api/v1/models`       |
-| [الاستدلال](/console/api/inference)                     | `https://opencode.ai/inference/...`               |
+| API                                                     | نقاط النهاية                                                                                                                   |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [النماذج](/console/api/models)                          | `https://opencode.ai/console/api/v1/models`                                                                                    |
+| [الاستدلال](/console/api/inference)                     | `https://opencode.ai/inference/...`                                                                                            |
 | [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
-| [الصور](/console/api/images)                            | واجهات API الأصلية الخاصة بكل مزوّد               |
-| [الفيديو](/console/api/videos)                          | واجهات API الأصلية الخاصة بكل مزوّد               |
-| [الدفعات](/console/api/batches)                         | `https://opencode.ai/inference/v1/batches`        |
-| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                       |
-| [المزوّدون](/console/api/providers)                     | `https://opencode.ai/inference/custom/...`        |
-| [تصدير الاستخدام](/console/api/usage-export)            | `https://opencode.ai/console/api/v2/usage/export` |
-| [سياسات الميزانية](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
-| [الإدارة](/console/api/management)                      | `https://opencode.ai/console/api/v2/...`          |
+| [الصور](/console/api/images)                            | واجهات API الأصلية الخاصة بكل مزوّد                                                                                            |
+| [الفيديو](/console/api/videos)                          | واجهات API الأصلية الخاصة بكل مزوّد                                                                                            |
+| [الدفعات](/console/api/batches)                         | `https://opencode.ai/inference/v1/batches`                                                                                     |
+| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
+| [المزوّدون](/console/api/providers)                     | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [البحث على الويب](/console/websearch#http-api)          | `https://opencode.ai/console/api/websearch`                                                                                    |
+| [تصدير الاستخدام](/console/api/usage-export)            | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
+| [سياسات الميزانية](/console/api/budget-policies)        | `https://opencode.ai/console/api/v2/budget-policies`                                                                           |
+| [الإدارة](/console/api/management)                      | `https://opencode.ai/console/api/v2/...`                                                                                       |
 
 ## الاستكشاف
 
 تصف ثلاثة عناوين URL عامة واجهة API، ولا يحتاج أي منها إلى مفتاح:
 
-| URL                                               | ما يعيده                                                                                                                    |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `https://opencode.ai/console/api/v2`              | فهرس JSON لكل نقطة نهاية يمكن للمفتاح الوصول إليها، مع `access` و`conditional_access` الخاصين بها، و`links` الخاصة بالنشر.   |
-| `https://opencode.ai/console/api/v2/llms.txt`     | مرجع الوكيل بصيغة Markdown، ويُقدَّم أيضًا على `https://opencode.ai/console/llms.txt`.                                       |
-| `https://opencode.ai/console/api/v2/openapi.json` | مستند OpenAPI 3.1.                                                                                                          |
+| URL                                               | ما يعيده                                                                                                                   |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`              | فهرس JSON لكل نقطة نهاية يمكن للمفتاح الوصول إليها، مع `access` و`conditional_access` الخاصين بها، و`links` الخاصة بالنشر. |
+| `https://opencode.ai/console/api/v2/llms.txt`     | مرجع الوكيل بصيغة Markdown، ويُقدَّم أيضًا على `https://opencode.ai/console/llms.txt`.                                     |
+| `https://opencode.ai/console/api/v2/openapi.json` | مستند OpenAPI 3.1.                                                                                                         |
 
 ويبيّن الفهرس ومستند OpenAPI ما يجب أن يملكه المفتاح لكل عملية: `access` في الفهرس و`x-required-access` في المستند.
 والنطاق الذي تحتاجه العملية في بعض الطلبات فقط يحمل `conditional_access` في الفهرس و`x-conditional-access` في المستند،
@@ -52,27 +53,27 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
 Authorization: Bearer oc_sk_...
 ```
 
-|                  | مفتاح API شخصي                                        | مفتاح حساب خدمة                                                      |
-| ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------ |
-| يُنشئه            | أي عضو، لنفسه                                          | المالك والمسؤول                                                        |
-| يُنشأ في          | **Account › Personal API keys**                        | **Settings › Service accounts**                                          |
-| يعمل بصفة         | العضو الذي أنشأه                                       | حساب الخدمة                                                              |
-| يُحتسب استخدامه على | [ميزانية](/console/budgets#member-budgets) العضو      | [ميزانية](/console/budgets#service-account-budgets) حساب الخدمة           |
-| الأنسب لـ          | برامجك النصية و[أدوات harness](/console/harnesses)    | CI والأجهزة المشتركة والتكاملات                                          |
+|                     | مفتاح API شخصي                                     | مفتاح حساب خدمة                                                 |
+| ------------------- | -------------------------------------------------- | --------------------------------------------------------------- |
+| يُنشئه              | أي عضو، لنفسه                                      | المالك والمسؤول                                                 |
+| يُنشأ في            | **API keys** في قائمة الحساب                       | **API › Service accounts**                                      |
+| يعمل بصفة           | العضو الذي أنشأه                                   | حساب الخدمة                                                     |
+| يُحتسب استخدامه على | [ميزانية](/console/budgets#member-budgets) العضو   | [ميزانية](/console/budgets#service-account-budgets) حساب الخدمة |
+| الأنسب لـ           | برامجك النصية و[أدوات harness](/console/harnesses) | CI والأجهزة المشتركة والتكاملات                                 |
 
 - يعمل كل مفتاح في مساحة عمل واحدة، تُختار عند إنشائه. ولا حاجة إلى ترويسة مساحة عمل.
 - يُعرض المفتاح كاملًا مرة واحدة فقط، بعد إنشائه مباشرةً. وبعد ذلك لا تعرض Console إلا بادئته.
-- **Expiration** اختياري: **Never** أو **1 day** أو **7 days** أو **30 days** أو **Custom** (من 1 إلى 365 يومًا). ولا يمكن تجديد مفتاح
-  منتهٍ، فأنشئ مفتاحًا جديدًا.
+- ضمن **Expiration**، اختر **Never** أو 1 أو 7 أو 30 أو 90 يومًا، أو **Custom** (من 1 إلى 365 يومًا). ويمكن للمالك
+  والمسؤول تقييد هذه الخيارات للمفاتيح الجديدة في **Settings › Security › Maximum key lifetime**.
 
 ## مفاتيح API الشخصية
 
 يعمل المفتاح الشخصي نيابةً عنك، وتسري عليه صلاحيات دورك و[ميزانياتك](/console/budgets#member-budgets) وقواعد النماذج.
 
-1. افتح **Account** من قائمة الحساب وابحث عن **Personal API keys**.
-2. انقر **Add API key**.
-3. اختر **Workspace** و**Key name** و**Expiration** اختياريًا. ويختار المالك والمسؤول أيضًا
-   **Permissions**.
+1. اختر مساحة عملك في [Console](https://opencode.ai/console) ثم اختر **API keys** من قائمة الحساب.
+   ويمكن للمالك والمسؤول أيضًا فتح **API › API keys** من الشريط الجانبي.
+2. انقر **Create API key** وأدخل اسمًا. وإذا ظهر لك **For**، فأبقِ **Me** محدّدًا.
+3. انقر **Change** لتعديل مدة الصلاحية أو الأذونات عند الحاجة.
 4. انقر **Create** وانسخ المفتاح.
 
 ```text
@@ -88,28 +89,28 @@ oc_sk_1a2b3c4d5e6f_...
 حساب الخدمة عضو غير بشري في مساحة العمل، له مفاتيح API واستخدام و[ميزانية](/console/budgets#service-account-budgets)
 خاصة به. استخدمه للأتمتة، فلا يرتبط الاستخدام بشخص. ويديره المالك والمسؤول.
 
-1. افتح **Settings › Service accounts** وانقر **Add Service Account**، ثم سمّه، مثلًا `CI Pipeline`.
-2. افتح حساب الخدمة وانقر **Add API Key**.
-3. اختر **Key name** و**Expiration** اختياريًا و**Permissions**، ثم انقر **Create**.
+1. افتح **API › Service accounts** وانقر **New service account**.
+2. سمّه، مثلًا `CI Pipeline`، واختر **API key** طريقةً لتسجيل الدخول.
+3. راجع مدة الصلاحية و[الأذونات](#permissions)، ثم انقر **Create**.
 4. انسخ المفتاح.
 
 ```bash
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-ويمكن للمالك والمسؤول إعادة تسمية مفتاح حساب خدمة أو تغيير أذونه لاحقًا بـ **Edit…** في قائمة إجراءات
-المفتاح.
+ولإضافة مفتاح آخر، افتح حساب الخدمة وانقر **Add key** تحت **Sign-in**. ولإعادة تسمية مفتاح أو
+تغيير أذوناته، افتح قائمة إجراءات المفتاح واختر **Edit…**.
 
 ## الأذونات
 
 لكل مفتاح إعداد أذونات مسبق، يُختار تحت **Permissions** عند إنشائه.
 
-| الأذونات        | ما يتيح                                                                                                         |
-| --------------- | --------------------------------------------------------------------------------------------------------------- |
-| **Models only** | سرد النماذج واستدعاؤها، ولا شيء غير ذلك. ويبدأ كل مفتاح جديد هنا، شخصيًا كان أو مفتاح حساب خدمة.              |
-| **Read only**   | وصول للقراءة إلى كل الموارد. فيسرد المفتاح النماذج دون استدعائها.                                               |
-| **Full access** | كل ما يستطيعه العضو أو حساب الخدمة، باستثناء عمليات الكتابة المذكورة في [القيود](#limitations).                |
-| **Custom**      | الموارد التي تختارها وحدها.                                                                                     |
+| الأذونات        | ما يتيح                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| **Models only** | سرد النماذج واستدعاؤها، ولا شيء غير ذلك. ويبدأ كل مفتاح جديد هنا، شخصيًا كان أو مفتاح حساب خدمة. |
+| **Read only**   | وصول للقراءة إلى كل الموارد. فيسرد المفتاح النماذج دون استدعائها.                                |
+| **Full access** | كل ما يستطيعه العضو أو حساب الخدمة، باستثناء عمليات الكتابة المذكورة في [القيود](#limitations).  |
+| **Custom**      | الموارد التي تختارها وحدها.                                                                      |
 
 ولـ[API الإدارة](/console/api/management)، اختر **Custom**، لأن عمليات الكتابة الإدارية لا تأتي إلا معه. وتغطي
 **Read only** و**Full access** عمليات القراءة.
@@ -124,8 +125,8 @@ export SERVICE_API_KEY="oc_sk_..."
 
 **Models and runtime**
 
-| المورد     | المستويات            |
-| ---------- | -------------------- |
+| المورد     | المستويات             |
+| ---------- | --------------------- |
 | **Models** | **Read**, **Request** |
 
 **Workspace management**
@@ -133,10 +134,10 @@ export SERVICE_API_KEY="oc_sk_..."
 | المورد                      | المستويات           |
 | --------------------------- | ------------------- |
 | **Usage**                   | **Read**            |
-| **Budgets**                 | **Read**, **Write** |
+| **Spend limits**            | **Read**, **Write** |
 | **Email threads**           | **Write**           |
 | **Members and invitations** | **Read**, **Write** |
-| **Member tags**             | **Write**           |
+| **Member groups**           | **Write**           |
 | **Member roles**            | **Write**           |
 | **Providers**               | **Read**, **Write** |
 | **Billing**                 | **Read**, **Write** |
@@ -148,15 +149,15 @@ export SERVICE_API_KEY="oc_sk_..."
 ولا تظهر صفوف وقت التشغيل (**MCP servers** و**Skills and Instructions** و**Artifacts** و**Agents**) و**Email threads**
 (لمفاتيح حسابات الخدمة فقط) إلا عندما تُفعّل مساحة العمل تلك الميزات.
 
-و**Members and invitations** و**Member tags** و**Member roles** هي عمليات الكتابة الإدارية. ولا يملك مستوى الكتابة
-الخاص بها إلا مفتاح **Custom**: فـ**Full access** لا يتضمنه، ولا يستلزمه أي نطاق آخر. و**Member tags** و**Member
+و**Members and invitations** و**Member groups** و**Member roles** هي عمليات الكتابة الإدارية. ولا يملك مستوى الكتابة
+الخاص بها إلا مفتاح **Custom**: فـ**Full access** لا يتضمنه، ولا يستلزمه أي نطاق آخر. و**Member groups** و**Member
 roles** منفصلتان عن **Members and invitations**، لذا لا يستطيع مفتاح يمكنه وسم الأشخاص دعوتهم أو إزالتهم دون ذلك الصف
-أيضًا. ويمكن لـ**Member roles** منح **Member** أو **Admin**، لا **Owner** أبدًا. وفي واجهة People، تظهر وسوم الأعضاء
-كـ**groups**.
+أيضًا. ويمكن لـ**Member roles** منح **Member** أو **Admin**، لا **Owner** أبدًا. وفي Console، تظهر وسوم الأعضاء
+تحت **Team › Groups**.
 
 يسرد **Models › Read** النماذج، ويستدعيها **Models › Request** أيضًا عبر واجهتي
-[الاستدلال](/console/api/inference) و[المزوّدين](/console/api/providers). فمثلًا، يحتاج المفتاح الذي يستدعي النماذج فقط
-إلى:
+[الاستدلال](/console/api/inference) و[المزوّدين](/console/api/providers)، ويُجري [عمليات البحث على الويب](/console/websearch#http-api).
+فمثلًا، يحتاج المفتاح الذي يستدعي النماذج فقط إلى:
 
 ```text
 Permissions: Models only
@@ -192,11 +193,11 @@ Permissions: Models only
 
 ## الإلغاء
 
-| المفتاح             | من يلغيه                | المكان                                                                             |
-| ------------------- | ---------------------- | --------------------------------------------------------------------------------- |
-| مفتاح API شخصي      | العضو الذي يملكه       | **Account › Personal API keys**، ثم **Revoke**                                  |
-| مفتاح API شخصي      | المالك والمسؤول        | صفحة العضو في **Settings › Members**، تحت **API Keys**                   |
-| مفتاح حساب خدمة     | المالك والمسؤول        | صفحة حساب الخدمة في **Settings › Service accounts**، تحت **API Keys** |
+| المفتاح         | من يلغيه         | المكان                                                  |
+| --------------- | ---------------- | ------------------------------------------------------- |
+| مفتاح API شخصي  | العضو الذي يملكه | **Account › Personal API keys**، ثم **Revoke**          |
+| مفتاح API شخصي  | المالك والمسؤول  | **API › API keys**، أو صفحة العضو في **Team › Members** |
+| مفتاح حساب خدمة | المالك والمسؤول  | **API › API keys**، أو **Sign-in** في صفحة حساب الخدمة  |
 
 وتُلغى المفاتيح تلقائيًا أيضًا:
 

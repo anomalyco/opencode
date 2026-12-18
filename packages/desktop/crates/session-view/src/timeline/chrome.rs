@@ -64,7 +64,12 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
 }
 
 #[inline(never)]
-pub(super) fn timeline_stack_base(p: &Pal, fade_floor: f32, assistive: bool) -> El {
+pub(super) fn timeline_stack_base(
+    p: &Pal,
+    fade_floor: f32,
+    assistive: bool,
+    title: Option<&str>,
+) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
     let base = col()
@@ -90,9 +95,16 @@ pub(super) fn timeline_stack_base(p: &Pal, fade_floor: f32, assistive: bool) -> 
     if assistive {
         // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
         // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
-        // and `landmark_entry()` lets F6 / Shift+F6 land here from the labelled `region` shell.
+        // and `landmark_entry()` lets F6 / Shift+F6 land here from the labelled `region` shell
+        // when `scope_memory` has no prior remembered focus in the region.
         // On `wasm32` keep `tab_index(-1)` so Tab skips it for pointer users while F6 and browse
         // mode still reach it; `focus_inset` paints only under keyboard focus modality.
+        let fallback = opencode_i18n::t!("settings.timeline.title");
+        let untitled = opencode_i18n::t!("rune.session.untitled");
+        let base = match title.map(str::trim).filter(|t| !t.is_empty() && *t != untitled) {
+            Some(title) => base.label(format!("{title} \u{2014} {fallback}")),
+            None => base.label_static(fallback),
+        };
         base.caret_browsing(true)
             .role("document")
             .landmark_entry()
@@ -254,7 +266,7 @@ pub(super) fn timeline_viewport_shell(
         .focusable(true)
         .tab_index(-1)
         .role("region")
-        .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
+        .label_static(opencode_i18n::t!("session.tab.session"))
         .no_focus_ring()
         // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
         // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).

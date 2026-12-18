@@ -533,6 +533,11 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0);
+    let panel_body = if let Some(tab_key) = active_main_tab_key(s) {
+        panel_body.role("tabpanel").labelled_by(tab_key)
+    } else {
+        panel_body
+    };
     let panel_body = if panel_soft_clip {
         panel_body.clip_soft(0.0)
     } else {
@@ -746,4 +751,38 @@ pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> Str
         return opencode_i18n::t!("navigation.section.noProject").to_owned();
     }
     project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(dir).to_owned())
+}
+
+/// Key of the currently active visible main tab for `panel-body`'s `aria-labelledby`, or `None`
+/// when Settings covers the page, the window is narrow, or the active sidebar tablist is absent.
+fn active_main_tab_key(s: &App) -> Option<String> {
+    if s.settings_open() || s.narrow() {
+        return None;
+    }
+    let side = s.shows_sidebar();
+    if side
+        && ((!*s.sidebar_open && !s.peek_state().open())
+            || s.nav_surface() != crate::tabs::actions::NavSurface::Tabs)
+    {
+        return None;
+    }
+    if let Route::Session { server, id } = &*s.route {
+        let root = s.root_of(id);
+        if crate::tabs::pins::visible_refs(s)
+            .iter()
+            .any(|r| r.server == *server && r.session_id == root)
+        {
+            let prefix = if side { "pin-" } else { "pin-h-" };
+            return Some(format!("{prefix}{}\0{root}", server.as_str()));
+        }
+    }
+    let uid = s.current_tab_str()?;
+    if side {
+        crate::tabs::sections::laid(s)
+            .visible()
+            .any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))
+            .then(|| format!("sec-tab-{uid}"))
+    } else {
+        Some(format!("t-{uid}"))
+    }
 }

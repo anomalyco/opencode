@@ -296,7 +296,9 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     tx.instant();
     let scroll = format!("scroll-{sid}");
-    let focus_timeline = tx.assistive_technology();
+    // `tx.assistive_technology()` is always true on `wasm32`; keep focus/selection jump native-only
+    // so Web pointer jumps do not clear selection, steal focus from the composer, or paint a ring.
+    let focus_timeline = cfg!(not(target_arch = "wasm32")) && tx.assistive_technology();
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         tx.scroll_to_y(scroll, f32::MAX);

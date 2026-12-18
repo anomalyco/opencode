@@ -93,11 +93,17 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if text.is_empty() || text == " " || text.chars().any(char::is_control) {
         return false;
     }
-    // While assistive technology reads a document or caret-browsing surface, keep printable
+    // While native assistive technology reads a document or caret-browsing surface, keep printable
     // keys (such as NVDA quick-nav letters/digits) there instead of stealing focus to the
-    // composer, while preserving `/` for slash-command entry (including on Web, where Rune
-    // always reports assistive technology active).
-    if text != "/" && tx.assistive_technology() && reading_surface_focused(tx) {
+    // composer, while preserving `/` for slash-command entry. Gate off `wasm32`, where Rune
+    // always reports `assistive_technology() == true` (and browser screen readers intercept
+    // browse-mode quick-nav keys before they reach the page), so Web users can still type to
+    // compose after clicking a reply.
+    if cfg!(not(target_arch = "wasm32"))
+        && text != "/"
+        && tx.assistive_technology()
+        && reading_surface_focused(tx)
+    {
         return false;
     }
     s.focus_for_stray_key(tx);

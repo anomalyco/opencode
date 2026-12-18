@@ -26,7 +26,7 @@ pub enum LinkSource {
 /// How a web link was opened, which decides between the browser pane and the OS default browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkOpen {
-    /// A click: the default browser, or the browser pane with Shift held.
+    /// A click: where `Settings > Browser` (`Open links in`) picks, or the other one with Shift held.
     Click,
     /// A click whose Shift state the caller read itself, as the terminal does.
     Shift(bool),
@@ -87,22 +87,23 @@ impl App {
                 return;
             }
         }
-        // A user's click opens a web link in the OS default browser. Unlike official's `Open links
-        // in` setting (`packages/app/src/runtime/plugin/{render.tsx,web-href.ts}`), which defaulted
-        // to the browser pane, only Shift (or the link menu) opens it in the pane, and Shift skips
-        // the artifact handler so Shift-click falls through; Ctrl, Cmd, Alt or a middle-click
-        // always opens in the OS default browser. A plugin's or the agent's `Links:Open` keeps the pane.
-        let (pane, external) = match open {
+        // A user's click opens a web link where `Settings > Browser` (`Open links in`) picks: the OS
+        // default browser unless set to OpenCode. Shift opens it in the other one and skips the
+        // artifact handler so Shift-click falls through; Ctrl, Cmd, Alt or a middle-click always
+        // opens in the OS default browser. The link menu picks explicitly, and a plugin's or the
+        // agent's `Links:Open` keeps the pane.
+        let in_opencode = self.browser_links_in_opencode();
+        let (pane, external, alternate) = match open {
             LinkOpen::Click => {
                 let m = tx.mods();
-                (m.shift, m.ctrl || m.cmd || m.alt || m.logo)
+                (in_opencode != m.shift, m.ctrl || m.cmd || m.alt || m.logo, m.shift)
             }
-            LinkOpen::Shift(shift) => (shift, false),
-            LinkOpen::External => (false, true),
-            LinkOpen::Pane => (true, false),
+            LinkOpen::Shift(shift) => (in_opencode != shift, false, shift),
+            LinkOpen::External => (false, true, true),
+            LinkOpen::Pane => (true, false, true),
         };
         let middle = tx.button() == PointerButton::Middle;
-        if allow_artifacts && !external && !pane && !middle && let Some(sid) = sid {
+        if allow_artifacts && !external && !alternate && !middle && let Some(sid) = sid {
             let was = crate::panels::panes_shown(self);
             if self.try_open_artifact_link(sid, trimmed) {
                 crate::panels::state::finish_show_pane_tab(self, was, tx);

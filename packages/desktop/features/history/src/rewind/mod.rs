@@ -537,9 +537,13 @@ pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, i
     if session.is_empty() || !can_rewind_session(host, session) { return None; }
     let busy = host.rewind().busy_on(host.rewind_server(), session);
     let latest = is_latest_user(host, session, id);
+    let turn = opencode_ui::style::a11y_active()
+        .then(|| host.transcript(session).and_then(|t| t.hot_index_of(id).map(|i| session_view::timeline::turn_of(t, i).0)))
+        .flatten();
     let button = |key: &str, label: &'static str, glyph: &'static rune::Icon, item: &'static str| {
         let (sid, mid) = (session.to_owned(), id.to_owned());
-        let b = session_view::timeline::user_action_button(p, format!("{key}-{id}"), label)
+        let b = session_view::timeline::user_action_button(p, format!("{key}-{id}"), label);
+        let b = match turn { Some(n) => b.label(format!("{label} ({n})")), None => b }
             .child(icon(glyph, 14.0).color(p.icon_muted));
         if busy {
             b.inert().opacity(0.5)

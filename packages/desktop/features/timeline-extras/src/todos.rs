@@ -649,11 +649,6 @@ fn build_panel_frame<H: TodosHost + 'static>(
     .focusable(true)
     .tab_index(-1)
     .focus_return(pill_key)
-    .modal_tx(true, |s: &mut H, tx: &mut Tx| {
-        s.set_todo_open(false);
-        s.on_todo_toggled(false);
-        session_view::popover::motion::toggled(s.knobs(), tx, false);
-    })
     .transition(session_view::popover::motion::transition(
         knobs,
         rune::Side::Top,

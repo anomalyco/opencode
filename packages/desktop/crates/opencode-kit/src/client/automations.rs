@@ -1,7 +1,7 @@
 //! Experimental automation endpoints (`packages/app/src/automations/source.ts`,
 //! `packages/app/e2e/utils/mock-api.ts`):
 //! `GET /api/experimental/automation`, `POST /api/experimental/automation/:id/{pause,resume,run}`,
-//! `DELETE /api/experimental/automation/:id`, and `GET /api/command?location[directory]=…`.
+//! `PATCH` and `DELETE /api/experimental/automation/:id`, and `GET /api/command?location[directory]=…`.
 
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
@@ -9,7 +9,7 @@ use super::{Server, encode_component};
 use crate::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientStr, lenient_arms, strict_drain_map, strict_drain_seq,
 };
-use crate::model::{self, AutomationInfo};
+use crate::model::{self, AutomationInfo, AutomationUpdate};
 use crate::wire_error::{WireError, WireKind};
 
 /// Outcome of calling an experimental automation route that older servers may not implement.
@@ -51,6 +51,13 @@ impl Server {
     pub async fn run_automation(&self, id: &str) -> Result<Option<AutomationInfo>, WireError> {
         let path = format!("/api/experimental/automation/{}/run", encode_component(id));
         self.write("POST", &path, None).await.map(|v| model::parse_automation(&v))
+    }
+
+    /// `PATCH /api/experimental/automation/:id` (`experimental.automation.update`): changes an
+    /// automation in place, keeping its id, session and run count.
+    pub async fn update_automation(&self, id: &str, update: &AutomationUpdate) -> Result<Option<AutomationInfo>, WireError> {
+        let path = format!("/api/experimental/automation/{}", encode_component(id));
+        self.write("PATCH", &path, Some(update.to_json())).await.map(|v| model::parse_automation(&v))
     }
 
     /// `DELETE /api/experimental/automation/:id` (`experimental.automation.delete`, 204).
