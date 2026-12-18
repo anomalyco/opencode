@@ -227,9 +227,11 @@ fn is_at_most_one_char(s: &str) -> bool {
     }
 }
 
-fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> Option<(f32, f32)> {
-    let ink = rune::text::ink(upper, style)?;
+fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> ((f32, f32), bool) {
     let ratio = style.size / 11.0;
+    let Some(ink) = rune::text::ink(upper, style) else {
+        return (fallback_offset(upper, ratio), false);
+    };
     let (w, h) = rune::text::measure(upper, &[], style, None);
     let f = scale / 8.0;
     let optical_size = match style.optical_size {
@@ -243,8 +245,10 @@ fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> Option<
         optical_size,
         ..style
     };
-    let baseline =
-        rune::text::ink(upper, at_scale).map_or(0.0, |coarse| coarse.mass[1] / f - ink.mass[1]);
+    let (baseline, both_ink_present) = match rune::text::ink(upper, at_scale) {
+        Some(coarse) => (coarse.mass[1] / f - ink.mass[1], true),
+        None => (0.0, false),
+    };
     let [cx, cy] = ink.centre();
     let x = match upper {
         "↑" | "↓" => cx,
@@ -258,7 +262,7 @@ fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> Option<
         _ => raw_dy,
     };
     let snap = |v: f32| (v * scale).round() / scale;
-    Some((snap(dx), snap(dy)))
+    ((snap(dx), snap(dy)), both_ink_present)
 }
 
 /// Optical `(dx, dy)` shift in points so single-glyph keys (`\``, `⌃`, `~`, `-`, `⏎`, `⇧`, `,`,
@@ -268,16 +272,15 @@ fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> Option<
 /// lifts off the floor without reading as `'`, and `.` lifts without reading as `·`.
 ///
 /// Resolved shifts are cached per thread under [`rune::text::metrics_stamp`] (bypassed when no
-/// stable stamp is available, the stamp shifts mid-call, or `rune::text::ink` returns `None`) and
-/// released on thread rest.
+/// stable stamp is available, the stamp shifts mid-call, or either `rune::text::ink` call returns
+/// `None`) and released on thread rest.
 pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
     let Some(ch) = single_char(upper).filter(|c| !c.is_whitespace()) else {
         return (0.0, 0.0);
     };
     let scale = SCALE.get();
     let Some(stamp) = rune::text::metrics_stamp() else {
-        return measured_optical_offset(upper, style, scale)
-            .unwrap_or_else(|| fallback_offset(upper, style.size / 11.0));
+        return measured_optical_offset(upper, style, scale).0;
     };
     let key = OpticalKey {
         stamp,
@@ -292,10 +295,8 @@ pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
     }) {
         return hit;
     }
-    let Some(offset) = measured_optical_offset(upper, style, scale) else {
-        return fallback_offset(upper, style.size / 11.0);
-    };
-    if rune::text::metrics_stamp() != Some(stamp) {
+    let (offset, both_ink_present) = measured_optical_offset(upper, style, scale);
+    if !both_ink_present || rune::text::metrics_stamp() != Some(stamp) {
         return offset;
     }
     OPTICAL_REST_HOOK
