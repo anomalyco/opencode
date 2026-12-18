@@ -294,8 +294,8 @@ impl PreparedDiff {
 /// `PreparedDiff::id` already binds hunk/gap line text, `items`, `gaps`, `lang`,
 /// `highlighter_id`, `lexer_digest`, and `web_syntax_gen`. `max_cols` already folds in
 /// `rune::text::font_epoch()`, glyph metrics, gutter width, and the 16-pt floored card width.
-/// `item_count` prevents out-of-bounds entry reuse even if two non-empty gap sets ever collided
-/// on the 63-bit `expand_stamp`.
+/// `expand_stamp` is only a fast-path pre-filter (`FxHasher` is 32-bit on `wasm32`); each cached
+/// plan stores exact sorted expanded-gap indices and checks set equality on lookup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct PlanKey {
     pub(super) expand_stamp: u64,
@@ -376,6 +376,7 @@ impl CachedWeights {
 struct CachedPlan {
     key: PlanKey,
     weights: CachedWeights,
+    expanded: Box<[usize]>,
     entries: Rc<[DiffEntry]>,
 }
 
@@ -384,6 +385,11 @@ impl CachedPlan {
         self.entries
             .len()
             .saturating_mul(std::mem::size_of::<DiffEntry>())
+            .saturating_add(
+                self.expanded
+                    .len()
+                    .saturating_mul(std::mem::size_of::<usize>()),
+            )
             .saturating_add(self.weights.heap_bytes())
     }
 }
@@ -598,6 +604,8 @@ pub(super) fn lookup_plan(
     prepared_id: u64,
     key: &PlanKey,
     weights: PlanWeights<'_>,
+    open_count: usize,
+    is_open: &dyn Fn(usize) -> bool,
     gap_prefix: &str,
 ) -> (Option<Rc<[DiffEntry]>>, Option<Rc<str>>) {
     DIFF_PREP_CACHE.with(|cell| {
@@ -617,7 +625,12 @@ pub(super) fn lookup_plan(
         let entries = plans
             .entries
             .iter()
-            .rposition(|p| p.key == *key && p.weights.matches(weights))
+            .rposition(|p| {
+                p.key == *key
+                    && p.expanded.len() == open_count
+                    && p.weights.matches(weights)
+                    && p.expanded.iter().all(|&gi| is_open(gi))
+            })
             .and_then(|pos| {
                 promote_slice_mru(&mut plans.entries, pos);
                 plans.entries.last().map(|p| Rc::clone(&p.entries))
@@ -643,7 +656,7 @@ pub(super) fn lookup_plan(
 /// `DIFF_PREP_MAX_BYTES`, the plan is left uncached so it never evicts [`PreparedDiff`].
 pub(super) fn store_plan(
     prepared_id: u64,
-    new_plan: Option<(PlanKey, PlanWeights<'_>, Rc<[DiffEntry]>)>,
+    new_plan: Option<(PlanKey, PlanWeights<'_>, Box<[usize]>, Rc<[DiffEntry]>)>,
     new_prefix: Option<Rc<str>>,
 ) {
     if new_plan.is_none() && new_prefix.is_none() {
@@ -692,10 +705,11 @@ pub(super) fn store_plan(
                 }
             }
         }
-        if let Some((key, weights, entries)) = new_plan {
+        if let Some((key, weights, expanded, entries)) = new_plan {
             let plan_bytes = entries
                 .len()
                 .saturating_mul(std::mem::size_of::<DiffEntry>())
+                .saturating_add(expanded.len().saturating_mul(std::mem::size_of::<usize>()))
                 .saturating_add(weights.heap_bytes());
             let entries_heap = plans
                 .entries
@@ -706,9 +720,9 @@ pub(super) fn store_plan(
                 .saturating_add(plan_bytes)
                 <= DIFF_PREP_MAX_BYTES;
             if fits_alone {
-                plans
-                    .entries
-                    .retain(|p| p.key != key || !p.weights.matches(weights));
+                plans.entries.retain(|p| {
+                    p.key != key || p.expanded != expanded || !p.weights.matches(weights)
+                });
                 while plans.entries.len() >= DIFF_PLAN_CAP
                     || (!plans.entries.is_empty()
                         && base
@@ -724,6 +738,7 @@ pub(super) fn store_plan(
                 plans.entries.push(CachedPlan {
                     key,
                     weights: CachedWeights::from_borrowed(weights),
+                    expanded,
                     entries,
                 });
                 if base.saturating_add(plans.retained_bytes()) > DIFF_PREP_MAX_BYTES {
