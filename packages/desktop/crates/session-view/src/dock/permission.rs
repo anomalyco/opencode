@@ -341,6 +341,19 @@ pub fn asked<S: DockHost>(s: &S) -> Option<Pending> {
     active(s).map(|(p, _)| p)
 }
 
+fn matches_bound<S: DockHost>(s: &S, bound: &super::BoundRequest) -> bool {
+    bound.matches_context(s)
+        && super::shown(s).as_deref() == Some(bound.id.as_str())
+        && asked(s).is_some_and(|p| p.id() == bound.id && p.session() == bound.session)
+}
+
+/// Active permission id only when it is both the displayed dock face and the exact permission
+/// currently rendered in this window (matching server, active session, id, and request session).
+pub fn rendered_id<S: DockHost>(s: &S) -> Option<String> {
+    let bound = s.dock().rendered_for(super::DockKind::Permission)?;
+    matches_bound(s, &bound).then(|| bound.id.clone())
+}
+
 /// Display label identifying the subagent session that raised a permission request when it
 /// differs from the currently viewed session.
 pub fn origin<S: DockHost>(s: &S, request_session: &str) -> Option<String> {
@@ -632,11 +645,20 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         col().key(format!("permission-{id}")).w_full().transition(face_transition(s.knobs())).child(scroll)
     });
     let live = !s.dock_busy(&id);
+    let bound = super::BoundRequest::capture(s, &id, &session);
+    s.dock().set_rendered(Some(super::RenderedDock {
+        kind: super::DockKind::Permission,
+        bound: std::rc::Rc::clone(&bound),
+    }));
     let answer = |key: &str, label: &str, variant: Variant, decision: &'static str| {
-        let id = id.clone();
+        let bound = std::rc::Rc::clone(&bound);
         let b = button(p, key, label, variant, None, live);
         if live {
-            b.on_press(move |s: &mut S, tx: &mut Tx| decide(s, &id, decision, tx))
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
+                if matches_bound(s, &bound) {
+                    decide(s, &bound.id, decision, tx);
+                }
+            })
         } else {
             b
         }

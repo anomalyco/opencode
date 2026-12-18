@@ -204,6 +204,9 @@ impl session_view::dock::DockHost for App {
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut_without_dictation(ev, tx)
     }
+    fn dock_server(&self) -> Option<&str> {
+        Some(self.checkout.active_untracked().as_str())
+    }
 }
 
 

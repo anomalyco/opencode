@@ -240,8 +240,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             cx.time_scale(crate::knobs::time_scale(s));
             crate::stories::page(s, p, st)
         }
-        None if s.window.is_settings() => settings_window::shell(s, cx),
-        None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
+        None if s.window.is_settings() => { clear_rendered_dock(s); settings_window::shell(s, cx) }
+        None if crate::servers::connect_screen::should_show(s) => { clear_rendered_dock(s); crate::servers::connect_screen::view(s, p, cx) }
         None => shell(s, cx, zoom),
     };
     inner = inner
@@ -418,6 +418,10 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
     !s.loading_session(id) && s.displayed_session(id) == Some(id.as_str())
 }
 
+fn clear_rendered_dock(s: &App) {
+    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
+}
+
 fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     let p = &pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));
@@ -543,6 +547,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
     };
+    if s.settings_open() || !matches!(*s.route, Route::Session { .. }) {
+        clear_rendered_dock(s);
+    }
     let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
             Route::Home if home_needs_panel => home_region(

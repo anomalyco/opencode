@@ -3,14 +3,14 @@
 //! `spring-height.tsx`) on `docks.morph` (`dock::knobs`) and morphs back once answered or
 //! dismissed with the composer draft intact.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Field, FieldKind, Pending};
 use rune::{Key, KeyEvent, KeyPlatform, TextEdit, Tx};
 use serde_json::Value;
 
-use super::{DockHost, knobs, morph};
+use super::{BoundRequest, DockHost, DockKind, RenderedDock, knobs, morph};
 
 mod bytes;
 mod shared;
@@ -94,7 +94,9 @@ pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>
             form: &f.id,
             now: s.clock(),
         });
-    Some(composer::face(s, p, &f))
+    let bound = BoundRequest::capture(s, &f.id, &f.session);
+    s.dock().set_rendered(Some(RenderedDock { kind: DockKind::Question, bound: std::rc::Rc::clone(&bound) }));
+    Some(composer::face(s, p, &f, bound))
 }
 
 /// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, permission queue, and secret drafts.
@@ -109,6 +111,9 @@ pub struct Dock {
     pub permission: super::permission::QueueState,
     pub(super) permission_sync: RefCell<Option<super::permission::SettledSync>>,
     arrival_guard: RefCell<ArrivalGuard>,
+    rendered: RefCell<Option<RenderedDock>>,
+    rendered_region: Cell<Option<u64>>,
+    rendered_epoch: Cell<u64>,
     pub secret: super::secret::State,
 }
 
@@ -119,6 +124,47 @@ impl Dock {
 
     pub fn is_minimized(&self, form: &str) -> bool {
         self.state.for_form(form).is_some_and(|a| a.fold == FoldPhase::Minimized)
+    }
+
+    pub(crate) fn set_rendered(&self, next: Option<RenderedDock>) {
+        if self.rendered.borrow().as_ref() != next.as_ref() {
+            *self.rendered.borrow_mut() = next;
+        }
+    }
+
+    pub(crate) fn rendered_for(&self, kind: DockKind) -> Option<std::rc::Rc<BoundRequest>> {
+        self.rendered.borrow().as_ref().filter(|r| r.kind == kind).map(|r| std::rc::Rc::clone(&r.bound))
+    }
+
+    /// Clears the rendered dock record without mutating the enclosing slot's tracked version.
+    pub fn clear_rendered(&self) {
+        self.rendered_region.set(None);
+        if self.rendered.borrow().is_some() {
+            *self.rendered.borrow_mut() = None;
+        }
+    }
+
+    /// Forces a cached dock region to rebuild when this window's rendered dock no longer matches
+    /// `region` (e.g. after visiting Home/Draft/Settings or another tab's dock), and clears the
+    /// record immediately when no dock should be shown.
+    pub fn prepare_region(&self, region: Option<u64>) -> u64 {
+        match region {
+            Some(r) => {
+                if self.rendered_region.get() != Some(r) {
+                    self.rendered_epoch.set(self.rendered_epoch.get().wrapping_add(1));
+                }
+                self.rendered_epoch.get()
+            }
+            None => {
+                self.clear_rendered();
+                0
+            }
+        }
+    }
+
+    /// Records that the dock region closure for `region` just built its current face.
+    pub fn mark_region_built(&self, region: Option<u64>) {
+        self.rendered_region.set(region);
     }
 
     pub(super) fn note_interacted(&self, form: &str) {
@@ -136,6 +182,10 @@ impl Dock {
         self.custom.retain(|k| !k.starts_with(&prefix));
         step(&mut self.state, Event::Forget(form));
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
+        if self.rendered.get_mut().as_ref().is_some_and(|r| r.bound.id == form) {
+            *self.rendered.get_mut() = None;
+            *self.rendered_region.get_mut() = None;
+        }
         if matches!(&self.permission, super::permission::QueueState::Showing { request_id, .. } if request_id == form) {
             super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
             *self.permission_sync.get_mut() = None;
@@ -296,6 +346,7 @@ pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Proble
 
 pub struct Form {
     pub id: String,
+    pub session: String,
     pub fields: Vec<Field>,
 }
 
@@ -318,10 +369,17 @@ pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
         Pending::Form { id, session, fields, secret: None, .. }
             if !fields.is_empty() && (!is_child || super::permission::under(s, &session, active)) =>
         {
-            Some(Form { id, fields })
+            Some(Form { id, session, fields })
         }
         _ => None,
     })
+}
+
+pub(super) fn asking_for<S: DockHost>(s: &S, bound: &BoundRequest) -> Option<Form> {
+    if !bound.matches_context(s) {
+        return None;
+    }
+    asking(s).filter(|f| f.id == bound.id && f.session == bound.session)
 }
 
 pub fn id<S: DockHost>(s: &S) -> Option<String> {

@@ -51,11 +51,20 @@ pub(in crate::shell::view) fn stack_region_key<'a>(
 pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
     // A session its server can't give: what Desktop's route shows instead (`session_state`).
     if let Some(panel) = crate::session_state::panel(s, p, id) {
+        super::clear_rendered_dock(s);
         return col().key("session").grow(1.0).w_full().child(panel);
     }
     // A narrow window hides the header under its view switcher (`screen.tsx`'s `hideHeader`).
     if s.narrow() {
-        return crate::narrow::session::page(s, p, id, || session_body(s, p, id, "conversation", false));
+        let mut showed_conversation = false;
+        let page = crate::narrow::session::page(s, p, id, || {
+            showed_conversation = true;
+            session_body(s, p, id, "conversation", false)
+        });
+        if !showed_conversation {
+            super::clear_rendered_dock(s);
+        }
+        return page;
     }
     session_body(s, p, id, "session", true)
 }
