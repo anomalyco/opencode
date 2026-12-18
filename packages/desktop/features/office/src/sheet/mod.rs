@@ -67,8 +67,7 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
     if labels.name.is_empty() && snap.sheets.len() > 1 {
         let tabs = snap.sheets.iter().enumerate().map(|(idx, name)| {
             let selected = idx == snap.active_sheet;
-            let mut tab = row()
-                .key(format!("office-fallback-tab-{idx}"))
+            let mut tab = with_u64_key("office-fallback-tab-", idx as u64, |k| row().key(k))
                 .role("tab")
                 .label(name.clone())
                 .h(28.0)
@@ -340,7 +339,7 @@ fn links<'a>(frame: &'a SheetFrame, header_w: f32, sheet: &'a str) -> impl Itera
             Some(tip) if tip != target => format!("{tip}\n{target}"),
             _ => target,
         };
-        Some(el().key(format!("office-sheet-link-{i}")).absolute(ox + x, oy + y).size(w, h).cursor(Cursor::Pointer).help(title))
+        Some(with_u64_key("office-sheet-link-", i as u64, |k| el().key(k)).absolute(ox + x, oy + y).size(w, h).cursor(Cursor::Pointer).help(title))
     })
 }
 
