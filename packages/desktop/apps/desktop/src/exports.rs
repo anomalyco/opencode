@@ -88,4 +88,7 @@ pub(crate) use crate::session::timeline::{shell_fold, short_group};
 pub(crate) use crate::shell::{diag::viewer as diag_viewer, tabs::badges as tab_badges};
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
-pub(crate) use crate::stories::{demo_script, open as open_story};
+pub(crate) use crate::stories::demo_script;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+#[allow(unused_imports)]
+pub(crate) use crate::stories::open as open_story;

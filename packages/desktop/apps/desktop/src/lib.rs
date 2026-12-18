@@ -436,6 +436,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
         // and non-eligible Windows adapters).
         .resize_sync(rune::ResizeSync::On);
+    #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
     let app = if stories::playground_enabled() {
         app.playground(stories::playground())
     } else {
