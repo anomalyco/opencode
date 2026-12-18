@@ -28,7 +28,8 @@ use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
 pub(super) const ROW_GAP: f32 = 2.0;
 /// An unread session's title (`.unread .title` in the row designs).
-const UNREAD_TITLE: TextStyle = TextStyle::new(13.0, 595.0).lh(16.0).tracking(-0.04);
+/// Side tabs' title (`view/sidebar/sections/row.rs`): medium weight at normal tracking.
+const TITLE: TextStyle = UI_MED.tracking(0.0);
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
@@ -154,8 +155,8 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
             .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
             .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
             .child(
-                // Draft rows match session rows: medium weight, muted idle and text selected.
-                fade(text(title).font(UI_MED).color(if selected { p.text } else { p.muted }).grow(1.0).shrink().min_w(0.0), UI_MED)
+                // Draft rows match session rows: faint idle and text selected.
+                fade(text(title).font(TITLE).color(if selected { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0), TITLE)
                     .dir(rune::Direction::Auto),
             )
     })
@@ -315,17 +316,16 @@ fn render_session_row(
         let hover_actions = act_count > 0 && !always_show_actions;
         let inline = inline_actions(p, sr, actions, always_show_actions, design.lane_h());
         let highlighted = sr.selected || multi_selected;
-        // The title is in the text colour while current, a little brighter and heavier when unread,
-        // and muted otherwise.
+        // As side tabs: the text colour while current, faint otherwise; unread a step brighter.
         let unread = sr.status == Status::Unread;
         let title_color = match () {
             _ if sr.archived => p.faint,
             _ if highlighted => p.text,
-            _ if unread => p.icon,
-            _ => p.muted,
+            _ if unread => p.muted,
+            _ => p.faint,
         };
         let meta = if highlighted { p.muted } else { p.faint };
-        let title_font = if unread { UNREAD_TITLE } else { UI_MED };
+        let title_font = TITLE;
         let lane = |hovered: bool| {
             // The server tag gives way to the actions on hover but keeps its room.
             let tag = server_label.as_deref().filter(|_| design == Design::Server).map(|name| {
