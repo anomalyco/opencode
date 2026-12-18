@@ -99,19 +99,40 @@ pub fn local_roots(infos: &[ReferenceInfo]) -> Vec<LocalRoot> {
     roots
 }
 
-/// Panel-visible root names: each root's path basename (`Work/consul` → `consul`), falling back
-/// to the configured alias for roots whose basename is empty or repeats (the alias is unique).
-/// Pairs stay in `roots` order.
-pub fn display_names(roots: &[LocalRoot]) -> Vec<(String, &LocalRoot)> {
-    let base_of = |root: &LocalRoot| crate::path::basename(&root.path).to_owned();
-    roots
-        .iter()
-        .map(|root| {
-            let base = base_of(root);
-            let unique = !base.is_empty() && roots.iter().filter(|other| base_of(other) == base).count() == 1;
-            (if unique { base } else { root.name.clone() }, root)
-        })
-        .collect()
+/// The main root's display name: its directory's basename (`…/performance-dsp` →
+/// `performance-dsp`, `main` when empty). It never yields to a reference root (Asa, slice 3г).
+pub fn main_display(directory: &str) -> String {
+    let base = crate::path::basename(directory);
+    if base.is_empty() { "main".to_owned() } else { base.to_owned() }
+}
+
+/// Panel-visible reference root names, unique among themselves and against `reserved` (the
+/// main root's display name): each root's basename, else its configured alias, else the alias
+/// with a numeric suffix. Pairs stay in `roots` order; the chain is deterministic.
+pub fn display_names<'a>(roots: &'a [LocalRoot], reserved: &str) -> Vec<(String, &'a LocalRoot)> {
+    let mut chosen: Vec<String> = Vec::with_capacity(roots.len());
+    let mut out = Vec::with_capacity(roots.len());
+    for root in roots {
+        let base = crate::path::basename(&root.path).to_owned();
+        let free = |name: &str| !name.is_empty() && name != reserved && !chosen.iter().any(|c| c == name);
+        let name = if free(&base) {
+            base
+        } else if free(&root.name) {
+            root.name.clone()
+        } else {
+            let mut n = 2u32;
+            loop {
+                let candidate = format!("{}-{n}", root.name);
+                if free(&candidate) {
+                    break candidate;
+                }
+                n += 1;
+            }
+        };
+        chosen.push(name.clone());
+        out.push((name, root));
+    }
+    out
 }
 
 /// The canonical panel path of a file under reference `alias`: `@<alias>/<rel>` (an empty `rel`

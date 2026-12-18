@@ -215,9 +215,12 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
             .session_for(sid, live_base.as_deref())
             .is_some_and(|sr| sr.folders.get(path).is_some_and(Listing::is_unopened_or_dead))
         && live_base.is_some())
-    .then(|| host.session_project_root(sid))
-    .flatten()
-    .and_then(|root| join_untracked_subdir(&root, path));
+    .then(|| {
+        let directory = host.session_directory(sid)?;
+        let (root, rel) = crate::review_read_target(&host.review().refs, &directory, path)?;
+        join_untracked_subdir(&root, &rel)
+    })
+    .flatten();
     let request = {
         let Some(sr) = host.review_mut().session_for_mut(sid, live_base.as_deref()) else { return };
         sr.tree.set_expanded(path, open);
