@@ -372,7 +372,7 @@ fn review_refs(catalog: &opencode_kit::references::ReferenceCatalog, directory: 
     }
     let mut taken = vec![dir_key(directory)];
     let mut out = Vec::new();
-    for root in catalog.roots() {
+    for (name, root) in opencode_kit::references::display_names(catalog.roots()) {
         let key = dir_key(&root.path);
         let nested = taken.iter().any(|parent| {
             key == *parent || key.strip_prefix(parent.as_str()).is_some_and(|rest| rest.starts_with('/'))
@@ -381,7 +381,7 @@ fn review_refs(catalog: &opencode_kit::references::ReferenceCatalog, directory: 
             continue;
         }
         taken.push(key);
-        out.push((root.name.clone(), root.path.clone()));
+        out.push((name, root.path.clone()));
     }
     out
 }

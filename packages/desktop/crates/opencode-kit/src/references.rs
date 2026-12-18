@@ -99,6 +99,21 @@ pub fn local_roots(infos: &[ReferenceInfo]) -> Vec<LocalRoot> {
     roots
 }
 
+/// Panel-visible root names: each root's path basename (`Work/consul` → `consul`), falling back
+/// to the configured alias for roots whose basename is empty or repeats (the alias is unique).
+/// Pairs stay in `roots` order.
+pub fn display_names(roots: &[LocalRoot]) -> Vec<(String, &LocalRoot)> {
+    let base_of = |root: &LocalRoot| crate::path::basename(&root.path).to_owned();
+    roots
+        .iter()
+        .map(|root| {
+            let base = base_of(root);
+            let unique = !base.is_empty() && roots.iter().filter(|other| base_of(other) == base).count() == 1;
+            (if unique { base } else { root.name.clone() }, root)
+        })
+        .collect()
+}
+
 /// The canonical panel path of a file under reference `alias`: `@<alias>/<rel>` (an empty `rel`
 /// names the root itself). Server aliases never contain `/`, whitespace, a backtick, or a comma
 /// (`validAlias`, config/plugin/reference.ts:54), so the first `/` after `@` always ends the
