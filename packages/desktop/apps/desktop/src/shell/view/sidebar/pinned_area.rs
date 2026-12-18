@@ -9,7 +9,7 @@ use rune_kit::shell::TabItemStatus;
 use super::*;
 use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::session_menu::{Spot, Target, preferences};
-use crate::shell::navigation::row::stack_key;
+use opencode_ui::virtual_key::with_prefixed_key;
 use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
 use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
@@ -516,10 +516,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let hidden = pins::hidden_mark(s, g);
     let hidden_draft = group_has_hidden_draft(s, g, open);
-    let (mut menu_buf, mut menu_ov, mut hdr_buf, mut hdr_ov) = ([0u8; 160], String::new(), [0u8; 160], String::new());
-    let menu_key = stack_key(&mut menu_buf, &mut menu_ov, "pin-group-menu-", &g.id);
-    let menu_open = s.popup.open_at(menu_key);
-    let hdr_key = stack_key(&mut hdr_buf, &mut hdr_ov, "pin-group-row-", &g.id);
+    let menu_open = with_prefixed_key("pin-group-menu-", &g.id, |menu_key| s.popup.open_at(menu_key));
     let hidden_tag = hidden.map(|m| match m {
         HiddenMark::Attention => 1u8,
         HiddenMark::Failed => 2,
@@ -531,53 +528,56 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
         (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, hidden_draft, menu_open),
     )
         .hash(&mut h);
-    let header_row = rune::memo(hdr_key, h.finish(), || {
-        let marker = group_marker(p, g.color, hidden, true, ctx.rtl);
-        let label_el = super::section_head::fade(text(g.name.clone()).font(UI_MED).color(p.text).shrink().min_w(0.0), UI_MED).dir(rune::Direction::Auto);
-        let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
-        let (trigger_key, ctx_key) = (menu_key.to_owned(), menu_key.to_owned());
-        let toggle_key = format!("pin-group-trigger-{}", g.id);
-        let mut trigger = row()
-            .key(toggle_key.clone())
-            .role("button")
-            .label(g.name.clone())
-            .expanded(open)
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h(28.0)
-            .pl(8.0)
-            .pr(32.0)
-            .gap(8.0)
-            .center_y()
-            .radius(6.0)
-            .focus_inset(p)
-            // Commit without `tx.instant()` so the chevron rotates smoothly over 150 ms (`CHEVRON`,
-            // `packages/app/src/shell/titlebar/pinned-area.tsx:376`, `opencode#66265`).
-            .on_press(move |s: &mut App, _tx: &mut Tx| {
-                pins::update(s, |d| d.toggle_group(&toggle_id));
-            })
-            // A right-click opens the menu where the row's `⋯` does, as official's `Menu` (`bottom-end`).
-            .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| {
-                open_group_menu(s, &ctx_id, ctx_key.clone().into(), rune::Align::End, tx)
-            })
-            // The toggle's fill follows the ROW's hover, the pointer over the row's menu button
-            // too (`pinned-area.tsx:350`: `group-hover/row:bg-v2-overlay-simple-overlay-hover`), and
-            // not the keyboard's focus, which draws the ring alone.
-            .child(el().key("hover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(p.hover).group_opacity(0.0, 1.0).a11y_hidden())
-            .child(marker)
-            .child(label_el)
-            .children(hidden_draft.then(|| super::pins::draft_mark(p)))
-            .child(group_chevron(p, open, &toggle_key));
-        if hidden_draft {
-            trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
-        }
-        let dots = super::super::home::projects::icon_button(p, menu_key, t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
-            .menu_button(menu_key, move |s: &mut App, tx: &mut Tx| {
-                open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
-            });
-        let dots = el().pin(None, Some(4.0), Some(4.0), None).child(if menu_open { dots } else { session_view::style::hover_reveal(dots) });
-        row().w_full().hover_group_pointer().child(trigger).child(dots)
+    let header_row = with_prefixed_key("pin-group-row-", &g.id, |hdr_key| {
+        rune::memo(hdr_key, h.finish(), || {
+            let marker = group_marker(p, g.color, hidden, true, ctx.rtl);
+            let label_el = super::section_head::fade(text(g.name.clone()).font(UI_MED).color(p.text).shrink().min_w(0.0), UI_MED).dir(rune::Direction::Auto);
+            let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
+            let menu_key = format!("pin-group-menu-{}", g.id);
+            let (trigger_key, ctx_key) = (menu_key.clone(), menu_key.clone());
+            let toggle_key = format!("pin-group-trigger-{}", g.id);
+            let mut trigger = row()
+                .key(toggle_key.clone())
+                .role("button")
+                .label(g.name.clone())
+                .expanded(open)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .h(28.0)
+                .pl(8.0)
+                .pr(32.0)
+                .gap(8.0)
+                .center_y()
+                .radius(6.0)
+                .focus_inset(p)
+                // Commit without `tx.instant()` so the chevron rotates smoothly over 150 ms (`CHEVRON`,
+                // `packages/app/src/shell/titlebar/pinned-area.tsx:376`, `opencode#66265`).
+                .on_press(move |s: &mut App, _tx: &mut Tx| {
+                    pins::update(s, |d| d.toggle_group(&toggle_id));
+                })
+                // A right-click opens the menu where the row's `⋯` does, as official's `Menu` (`bottom-end`).
+                .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| {
+                    open_group_menu(s, &ctx_id, ctx_key.clone().into(), rune::Align::End, tx)
+                })
+                // The toggle's fill follows the ROW's hover, the pointer over the row's menu button
+                // too (`pinned-area.tsx:350`: `group-hover/row:bg-v2-overlay-simple-overlay-hover`), and
+                // not the keyboard's focus, which draws the ring alone.
+                .child(el().key("hover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(p.hover).group_opacity(0.0, 1.0).a11y_hidden())
+                .child(marker)
+                .child(label_el)
+                .children(hidden_draft.then(|| super::pins::draft_mark(p)))
+                .child(group_chevron(p, open, &toggle_key));
+            if hidden_draft {
+                trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
+            }
+            let dots = super::super::home::projects::icon_button(p, menu_key.as_str(), t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
+                .menu_button(menu_key.as_str(), move |s: &mut App, tx: &mut Tx| {
+                    open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
+                });
+            let dots = el().pin(None, Some(4.0), Some(4.0), None).child(if menu_open { dots } else { session_view::style::hover_reveal(dots) });
+            row().w_full().hover_group_pointer().child(trigger).child(dots)
+        })
     });
 
     let mut group_col = col().key(format!("pin-group-{}", g.id)).w_full().gap(3.0).child(header_row);

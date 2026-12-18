@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash};
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, col, el, icon, row, text};
 use rune_knobs::Knobs;
 use rune_theme_opencode::icons;
@@ -13,7 +14,6 @@ use crate::disclosure::{Disclosure, Disclosures};
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{INSTANT, TOOL_CODE, UI};
-use crate::timeline::stream_prefix::stack_suffixed_key;
 
 /// `--execute-line-trim`: `(var(--line-height-base) - var(--line-height-compact)) / 2`
 /// = `(20 - 16) / 2 = 2 pt` (`timeline-next.css:74-77`, `opencode#67434`).
@@ -178,9 +178,7 @@ pub(super) fn hash_call_identity(h: &mut DefaultHasher, c: &Call, action_version
 
 #[inline]
 pub(super) fn memo_tool(id: &str, version: u64, build: impl FnOnce() -> El) -> El {
-    let (mut buf, mut owned) = ([0u8; 160], String::new());
-    let key = stack_suffixed_key(&mut buf, &mut owned, "tm-", id);
-    rune::memo(key, version, || wrap_full_col(build()))
+    with_prefixed_key("tm-", id, |key| rune::memo(key, version, || wrap_full_col(build())))
 }
 
 #[inline(never)]
@@ -246,9 +244,7 @@ fn chevron(p: &Pal, open: bool) -> El {
 
 #[inline(never)]
 pub(super) fn execute_calls_list(id: &str) -> El {
-    let (mut buf, mut owned) = ([0u8; 160], String::new());
-    let key = stack_suffixed_key(&mut buf, &mut owned, "calls-", id);
-    col().key(key).w_full().gap(6.0).mb(-EXECUTE_LINE_TRIM)
+    with_prefixed_key("calls-", id, |key| col().key(key)).w_full().gap(6.0).mb(-EXECUTE_LINE_TRIM)
 }
 
 #[inline(never)]
@@ -353,14 +349,11 @@ pub(super) fn execute_call_item(n: usize, line: El, body: Option<El>) -> El {
 
 #[inline(never)]
 pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
-    let (mut buf, mut owned) = ([0u8; 160], String::new());
-    let key = if flat {
-        stack_suffixed_key(&mut buf, &mut owned, "output-row-", id)
+    let mut line = if flat {
+        with_prefixed_key("output-row-", id, |key| row().key(key))
     } else {
-        "output-row"
-    };
-    let mut line = row()
-        .key(key)
+        row().key("output-row")
+    }
         .w_full()
         .gap(6.0)
         .center_y()
@@ -393,9 +386,7 @@ pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, f
 #[inline(never)]
 pub(super) fn execute_output_item(id: &str, flat: bool, line: El) -> El {
     if flat {
-        let (mut buf, mut owned) = ([0u8; 160], String::new());
-        let key = stack_suffixed_key(&mut buf, &mut owned, "script-output-", id);
-        col().key(key).w_full().child(line)
+        with_prefixed_key("script-output-", id, |key| col().key(key)).w_full().child(line)
     } else {
         col().key("output-item").w_full().child(line)
     }

@@ -1,7 +1,8 @@
-//! Stack-buffered virtual-row key formatting helpers for Rune's `El::virtual_rows_key_with`.
+//! Stack-buffered key formatting helpers for Rune's `El::virtual_rows_key_with`, `rune::memo`,
+//! `rune::region_with`, and `.key(...)` calls.
 //!
-//! Virtualized lists call their key closure for every visible row on every frame; formatting into
-//! a small stack buffer eliminates per-row `String` heap allocations while preserving exact key
+//! Virtualized lists and retained views resolve per-item keys on every frame; formatting into a
+//! small stack buffer eliminates per-item `String` heap allocations while preserving exact key
 //! bytes.
 
 use std::borrow::Cow;
@@ -68,22 +69,49 @@ pub fn format_index_key<'a>(prefix: &[u8], mut n: usize, buf: &'a mut [u8; 32]) 
     Cow::Owned(owned)
 }
 
+/// Inline byte capacity for stack-buffered key concatenation helpers in this module.
+const STACK_KEY_CAP: usize = 256;
+
+/// Concatenates `parts` into a 256-byte stack buffer and passes the resulting `&str` to `f`,
+/// falling back to a single heap `String` only when the combined byte length exceeds 256 or
+/// overflows `usize`.
+#[inline]
+pub fn with_stack_key_parts<R>(parts: &[&str], f: impl FnOnce(&str) -> R) -> R {
+    let total = parts
+        .iter()
+        .try_fold(0usize, |acc, part| acc.checked_add(part.len()));
+    if let Some(len) = total
+        && len <= STACK_KEY_CAP
+    {
+        let mut buf = [0u8; STACK_KEY_CAP];
+        let dst = &mut buf[..len];
+        let mut at = 0;
+        for &part in parts {
+            let end = at + part.len();
+            dst[at..end].copy_from_slice(part.as_bytes());
+            at = end;
+        }
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return f(s);
+        }
+    }
+    let mut owned = total.map_or_else(String::new, String::with_capacity);
+    for &part in parts {
+        owned.push_str(part);
+    }
+    f(&owned)
+}
+
+/// Concatenates `prefix` and `suffix` via [`with_stack_key_parts`] (zero heap allocation up to
+/// 256 bytes) and passes the resulting `&str` to `f`.
+#[inline]
+pub fn with_prefixed_key<R>(prefix: &str, suffix: &str, f: impl FnOnce(&str) -> R) -> R {
+    with_stack_key_parts(&[prefix, suffix], f)
+}
+
 /// Emits `"{prefix}{body}"` using a 256-byte stack buffer for ordinary paths and keys, falling
 /// back to a single `String` only when `prefix.len() + body.len() > 256`.
 #[inline]
 pub fn emit_prefixed_key(prefix: &str, body: &str, emit: &mut dyn FnMut(&str)) {
-    let total = prefix.len().saturating_add(body.len());
-    if total <= 256 {
-        let mut buf = [0u8; 256];
-        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        buf[prefix.len()..total].copy_from_slice(body.as_bytes());
-        if let Ok(s) = std::str::from_utf8(&buf[..total]) {
-            emit(s);
-        }
-        return;
-    }
-    let mut owned = String::with_capacity(total);
-    owned.push_str(prefix);
-    owned.push_str(body);
-    emit(&owned);
+    with_prefixed_key(prefix, body, emit);
 }
