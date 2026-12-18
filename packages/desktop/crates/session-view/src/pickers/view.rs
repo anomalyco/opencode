@@ -383,7 +383,9 @@ fn wrap_button_face(
     button: El,
 ) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
-    let mut button = apply_trigger_label(button, kind.choose_label(), current).motion(Spring::NONE);
+    let mut button = apply_trigger_label(button, kind.choose_label(), current)
+        .has_popup(if kind == Kind::Model { rune::HasPopup::Dialog } else { rune::HasPopup::Menu })
+        .motion(Spring::NONE);
     if kind != Kind::Model {
         button = button.expanded(open_here);
     }
@@ -426,6 +428,7 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, current: &str, button: El) ->
 fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
     let choose = opencode_i18n::t!("ui.promptInput.chooseAgent");
     let b = apply_trigger_label(el().key(Kind::Agent.key()).role("button"), choose, name)
+        .has_popup(rune::HasPopup::Menu)
         .expanded(open_here)
         .size(28.0, 28.0)
         .radius(6.0)

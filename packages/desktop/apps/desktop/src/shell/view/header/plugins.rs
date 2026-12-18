@@ -284,6 +284,8 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
         let mut btn = row()
             .role("button")
             .label(title.as_ref())
+            .has_popup(rune::HasPopup::Dialog)
+            .expanded(open)
             .help(tooltip.into_owned())
             .size(28.0, 28.0)
             .center()
