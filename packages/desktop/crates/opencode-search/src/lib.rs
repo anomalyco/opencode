@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod arena;
+pub mod case_fold;
 pub mod file_rank;
 mod fold;
 pub mod fulltext;

@@ -1,9 +1,8 @@
 //! The project and session-history browser on desktop (`home/projects/browse-view.tsx`, e85035a36c).
-use std::borrow::Cow;
-
 use super::*;
 use crate::{servers::runtime, widgets};
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_ui::popover::ViewportWindow;
 use rune::{Key, KeyEvent, TextEdit};
 use rune_kit::TextInput;
@@ -121,58 +120,6 @@ pub(crate) fn history(s: &mut App, key: &ServerKey, project: &model::Project, tx
     tx.focus("browse-query", false);
 }
 
-/// Pre-folded query matching `hay.to_lowercase().contains(&raw.to_lowercase())` without per-row allocations.
-struct Query<'a> {
-    lower: Cow<'a, str>,
-    ascii: bool,
-    /// True when `lower` is ASCII without `'i'` or `'k'`: only `'İ'` (`"i\u{307}"`) and `'K'` (`"k"`)
-    /// lowercase from non-ASCII into ASCII, so UTF-8 byte scans match non-ASCII haystacks too.
-    ascii_safe: bool,
-}
-
-impl<'a> Query<'a> {
-    fn new(raw: &'a str) -> Self {
-        let lower = if raw.is_ascii() && !raw.as_bytes().iter().any(u8::is_ascii_uppercase) {
-            Cow::Borrowed(raw)
-        } else {
-            Cow::Owned(raw.to_lowercase())
-        };
-        let ascii = lower.is_ascii();
-        let ascii_safe = ascii && !lower.bytes().any(|b| matches!(b, b'i' | b'k'));
-        Self { lower, ascii, ascii_safe }
-    }
-
-    fn matches(&self, hay: &str) -> bool {
-        let needle: &str = &self.lower;
-        if needle.is_empty() {
-            return true;
-        }
-        // Delegate long queries on long text to `str::contains` (Two-Way) to avoid quadratic scans.
-        if needle.len() > 32 && hay.len() > 128 {
-            return hay.to_lowercase().contains(needle);
-        }
-        if self.ascii && (self.ascii_safe || hay.is_ascii()) {
-            let nb = needle.as_bytes();
-            return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
-        }
-        // Contextual final sigma (`'Σ'` -> `'ς'` vs `'σ'`) is the only case where
-        // `str::to_lowercase` differs from streaming `char::to_lowercase`.
-        if !self.ascii && hay.contains('Σ') {
-            return hay.to_lowercase().contains(needle);
-        }
-        let mut chars = hay.chars().flat_map(char::to_lowercase);
-        loop {
-            let mut probe = chars.clone();
-            if needle.chars().all(|nc| probe.next() == Some(nc)) {
-                return true;
-            }
-            if chars.next().is_none() {
-                return false;
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 enum BrowseRow<'a> {
     Project { server: &'a ServerKey, project: &'a model::Project },
@@ -230,7 +177,7 @@ fn selected_index(s: &App) -> Option<usize> {
 fn visit_projects<'a>(
     server: &'a ServerKey,
     projects: impl IntoIterator<Item = &'a model::Project>,
-    query: &Query<'_>,
+    query: &LowerQuery<'_>,
     visit: &mut impl FnMut(BrowseItem<'a>) -> bool,
 ) -> bool {
     for project in projects {
@@ -249,7 +196,7 @@ fn for_each_item<'a>(s: &'a App, mut visit: impl FnMut(BrowseItem<'a>) -> bool) 
     match &home.browser {
         Browser::Closed => {}
         Browser::Projects { search, .. } => {
-            let query = Query::new(&search.text);
+            let query = LowerQuery::new(&search.text);
             if home.servers.is_empty() {
                 visit_projects(runtime::active(s), s.used_projects(), &query, &mut visit);
             } else {
@@ -271,7 +218,7 @@ fn for_each_item<'a>(s: &'a App, mut visit: impl FnMut(BrowseItem<'a>) -> bool) 
             {
                 return;
             }
-            let query = Query::new(&search.text);
+            let query = LowerQuery::new(&search.text);
             let on_active = server == runtime::active(s);
             let archived_ids: Option<FxHashSet<&'a str>> = if on_active {
                 let archived = s.inbox_archived();

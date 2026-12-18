@@ -3,6 +3,7 @@
 //! `theme-picker.tsx`, `theme-picker.css`, `opencode#67752`).
 
 use opencode_i18n::t;
+use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover;
@@ -14,7 +15,6 @@ use rune::{
 };
 use rune_theme_opencode::icons as ic;
 
-use super::projects::{contains_fold, lower_query};
 use crate::host::SettingsHost;
 
 mod machine;
@@ -38,7 +38,7 @@ fn theme_matches(theme: &themes::Info, query_lower: &str) -> bool {
 }
 
 fn theme_matches_query(query: &str, id: &str) -> bool {
-    let trimmed = lower_query(query);
+    let trimmed = lower_query(query.trim());
     themes::all()
         .iter()
         .any(|t| t.id == id && theme_matches(t, &trimmed))
@@ -46,7 +46,7 @@ fn theme_matches_query(query: &str, id: &str) -> bool {
 
 /// Theme ids filtered by case-insensitive substring match on name or id.
 fn filtered_theme_ids(query: &str) -> Vec<String> {
-    let trimmed = lower_query(query);
+    let trimmed = lower_query(query.trim());
     let list = themes::all();
     if trimmed.is_empty() {
         return list.iter().map(|t| t.id.clone()).collect();
@@ -272,7 +272,7 @@ fn popover_portals_inner(
     let committed_id = themes_all
         .get(themes::index(&s.settings().theme))
         .map_or(themes::DEFAULT, |t| t.id.as_str());
-    let trimmed = lower_query(&query.text);
+    let trimmed = lower_query(query.text.trim());
     let filtered: Vec<_> = if trimmed.is_empty() {
         themes_all.iter().collect()
     } else {
