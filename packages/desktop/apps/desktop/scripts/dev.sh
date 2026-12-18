@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-command dev build and install of "OpenCode Dev.app" into ~/Applications.
-#   apps/desktop/scripts/dev.sh              build (dev profile), install, relaunch with --live
+#   apps/desktop/scripts/dev.sh              build (dev-fast profile), install, relaunch with --live
 #   apps/desktop/scripts/dev.sh --release    same with the release profile
 # Skips the relaunch when the binary is unchanged.
 set -uo pipefail
@@ -11,20 +11,27 @@ APP_NAME=${OPENCODE_RUNE_APP_NAME:-OpenCode Dev}
 APP="$HOME/Applications/$APP_NAME.app"
 INSTALLED="$APP/Contents/MacOS/opencode-desktop"
 STAMP="$HOME/.cache/opencode-rune-build-sha"
-PROFILE=debug; CARGO_FLAGS=()
+PROFILE=dev-fast; CARGO_FLAGS=(--profile dev-fast)
 for a in "$@"; do
   case "$a" in
     --release) PROFILE=release; CARGO_FLAGS=(--release) ;;
     *) echo "unknown argument: $a" >&2; exit 2 ;;
   esac
 done
-# Skip `embed-plugins` (host-side `.psbc` precompilation) in local debug builds unless an env
-# override forces embedding; `build.rs` emits `disk_builtins` and loads `plugins/` from disk.
-if [ "$PROFILE" = debug ] \
-  && [ "${OPENCODE_RUNE_EMBED_PLUGINS:-}" != 1 ] \
+if [ "$PROFILE" = dev-fast ] \
   && [ "${OPENCODE_RUNE_PACKAGED:-}" != 1 ] \
   && [ "${OPENCODE_RUNE_BUILD_CHANNEL:-local}" = local ]; then
-  CARGO_FLAGS=(--no-default-features --features knobs,office,perf-monitor,stories)
+  # Skip `embed-plugins` (host-side `.psbc` precompilation) in local `dev-fast` builds unless an
+  # env override forces embedding; `build.rs` emits `disk_builtins` and loads `plugins/` from disk.
+  if [ "${OPENCODE_RUNE_EMBED_PLUGINS:-}" != 1 ]; then
+    CARGO_FLAGS+=(--no-default-features --features knobs,office,perf-monitor,stories)
+  fi
+  # Keep English embedded and load the other locales on demand via `OPENCODE_I18N_DEV_DIR`
+  # (`OUT_DIR/i18n`, matching `scripts/dev-fast.sh`) without enabling `apps/desktop`'s macOS
+  # font-bundle `cfg(bundle_assets)` (~8 MiB less `.rodata` per relink; set `=0` to embed all).
+  if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-}" != 1 ]; then
+    export OPENCODE_RUNE_BUNDLE_I18N="${OPENCODE_RUNE_BUNDLE_I18N:-1}"
+  fi
 fi
 
 say() { echo "$(date '+%F %T') $*"; }
