@@ -12,17 +12,44 @@ const MAX_NAME: usize = 2_048;
 const MAX_TEXT: usize = 100_000;
 
 /// `name.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`, without
-/// the per-node `String` when `name` is ASCII (nearly every V8 heap-snapshot class name). An ASCII
-/// name lowercases to ASCII, so it can only hold an ASCII needle.
+/// heap allocation except for two narrow fallbacks (matching `snapshot/format.rs`): a `> 32 B`
+/// needle in a `> 128 B` haystack (linear Two-Way `str::contains`), or a non-ASCII needle searching
+/// a haystack containing contextual `Σ`.
 fn contains_lower(name: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if name.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return needle_lower.is_ascii() && name.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    if needle_lower.len() > 32 && name.len() > 128 {
+        return name.to_lowercase().contains(needle_lower);
     }
-    name.to_lowercase().contains(needle_lower)
+    if needle_lower.is_ascii() {
+        // Only U+0130 (`İ` -> `i\u{0307}`) and U+212A (`K` -> `k`) lowercase from non-ASCII to ASCII.
+        if name.is_ascii() || (!needle_lower.contains('i') && !needle_lower.contains('k')) {
+            let needle = needle_lower.as_bytes();
+            return name
+                .as_bytes()
+                .windows(needle.len())
+                .any(|w| w.eq_ignore_ascii_case(needle));
+        }
+    } else if name.is_ascii() {
+        return false;
+    } else if name.contains('Σ') {
+        return name.to_lowercase().contains(needle_lower);
+    }
+    let mut needle_chars = needle_lower.chars();
+    let Some(first) = needle_chars.next() else {
+        return true;
+    };
+    let mut folded = name.chars().flat_map(char::to_lowercase);
+    while let Some(ch) = folded.next() {
+        if ch == first {
+            let mut probe = folded.clone();
+            if needle_chars.clone().all(|want| probe.next() == Some(want)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Retains the top `keep` elements according to `cmp` in sorted order without allocating a
