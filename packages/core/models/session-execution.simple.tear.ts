@@ -430,20 +430,29 @@ export async function sessionExecutionAct(
     )
   if (action.op === "se:mode") {
     const req = { sessionID: seSessionId(action.slot), inboxID: SessionMessage.ID.make(action.inboxId) }
-    return app.run(
-      Session.Service.use((s) =>
-        Effect.result(action.delivery === "steer" ? s.steerInbox(req) : s.queueInbox(req)).pipe(
-          Effect.map((res) => ({
+    const run = () =>
+      app.run(
+        Effect.gen(function* () {
+          const s = yield* Session.Service
+          const res = yield* Effect.result(action.delivery === "steer" ? s.steerInbox(req) : s.queueInbox(req))
+          if (action.delivery === "steer" && res._tag === "Success")
+            yield* (yield* SessionExecution.Service).awaitIdle(req.sessionID)
+          return {
             op: action.op,
             slot: action.slot,
             inboxId: action.inboxId,
             delivery: action.delivery,
             ok: res._tag === "Success",
             errorTag: res._tag === "Failure" ? shErrorTag(res.failure) : null,
-          })),
-        ),
-      ),
-    )
+          }
+        }),
+      )
+    if (action.delivery === "steer")
+      return llm.withLock(async () => {
+        llm.setOutcome("ok")
+        return run()
+      })
+    return run()
   }
   if (action.op === "se:resume") {
     const sessionID = seSessionId(action.slot)
