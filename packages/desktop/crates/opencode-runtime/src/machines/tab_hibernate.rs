@@ -25,7 +25,7 @@ pub type SessionKey = (ServerKey, String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SweepPolicy {
     /// Normal foreground sweep: on native desktop, evicts only completed non-open-tab subagents
-    /// after [`SUBAGENT_IDLE_SECS`]; on `wasm32`, also preserves `WARM_BACKGROUND_TABS` MRU
+    /// after `SUBAGENT_IDLE_SECS`; on `wasm32`, also preserves `WARM_BACKGROUND_TABS` MRU
     /// background tabs and respects `TAB_IDLE_SECS` cooling grace.
     Timed { apply_evict: bool },
     /// Immediate `wasm32` hidden-tab reclaim: `0` warm background tabs and `0 s` idle grace,

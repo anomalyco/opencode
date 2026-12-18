@@ -40,7 +40,7 @@ enum BgPacer {
     Pause { until: f64 },
 }
 
-/// Owned composite key for [`RequestReads::sessions`] (`(session, directory)`), enabling
+/// Owned composite key for [`RequestReads`]'s session map (`(session, directory)`), enabling
 /// zero-allocation borrowed lookup via `(&str, Option<&str>)`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReadKey(pub String, pub Option<String>);
@@ -178,7 +178,7 @@ pub enum ReadEffect {
     SyncWake { now: f64, at: Option<f64> },
 }
 
-/// Which sessions' pending requests this connection has read (`sync.run`'s done keys), the
+/// Which sessions' pending requests this connection has read ([`RequestReads`]'s completed session keys), the
 /// tabs waiting out their response-gated stagger or retry backoff, and SSE arrival epochs.
 pub type StatusPollStamp = ([u64; 11], [u64; 9], u8, bool);
 
