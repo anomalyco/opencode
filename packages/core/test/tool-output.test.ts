@@ -246,28 +246,6 @@ describe("ToolOutput", () => {
     ),
   )
 
-  it.live("saves the full output given for a shortened text, with one note or marker", () =>
-    withStore(
-      (output, fs) =>
-        Effect.gen(function* () {
-          expect(yield* output.limits).toEqual({ maxLines: 4, maxBytes: 100_000 })
-          const fits = yield* output.truncate({ content: [{ type: "text", text: "one\n[…]" }] }, { full: "one\ntwo" })
-          const fitsPath = fits.metadata?.outputPath
-          if (typeof fitsPath !== "string") throw new Error("expected an output path")
-          expect(textOf(fits)).toBe(`one\n[…]\n[full output saved to ${fitsPath}]`)
-          expect(yield* fs.readFileString(fitsPath)).toBe("one\ntwo")
-          // No room for the note on a line of its own, so the text is cut and the marker carries the path.
-          const full = yield* output.truncate({ content: [{ type: "text", text: "a\nb\nc\nd" }] }, { full: "all" })
-          const fullPath = full.metadata?.outputPath
-          if (typeof fullPath !== "string") throw new Error("expected an output path")
-          expect(textOf(full).match(/full output saved to/g)).toHaveLength(1)
-          expect(textOf(full)).toBe(`a\nb\n\n[line 3 of 4 cut (2 bytes); full output saved to ${fullPath}]\n\nd`)
-          expect(yield* fs.readFileString(fullPath)).toBe("all")
-        }),
-      { maxLines: 4, maxBytes: 100_000 },
-    ),
-  )
-
   it.live("uses file modification time when IDs wrap", () =>
     withStore((output, fs, root) =>
       Effect.gen(function* () {

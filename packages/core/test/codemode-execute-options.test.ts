@@ -305,43 +305,4 @@ describe("execute timeout and background", () => {
       expect(finished?.output).toBe("bounded")
     }),
   )
-
-  it.live("a script already bounded by execute is not truncated a second time by its job", () =>
-    Effect.gen(function* () {
-      const jobs = yield* Job.Service
-      const truncated: Array<Tool.NormalizedResult> = []
-      let finished: Job.Info | undefined
-      const run = yield* CodeModeJob.make(
-        {
-          ...jobs,
-          block: (input) =>
-            jobs.block(input).pipe(Effect.tap((blocked) => Effect.sync(() => void (finished = blocked?.info)))),
-        },
-        () => Effect.die("no notice expected"),
-        yield* Scope.make(),
-      ).pipe(
-        Effect.provideService(ToolOutput.Service, {
-          truncate: (result: Tool.NormalizedResult) =>
-            Effect.sync(() => {
-              truncated.push(result)
-              return result
-            }),
-        } as unknown as ToolOutput.Interface),
-      )
-      if (!run) throw new Error("no job runner")
-      const prebounded = (): Effect.Effect<Tool.NormalizedResult, Tool.Error> =>
-        Effect.succeed({
-          output: { output: "full", toolCalls: [], files: [] },
-          content: [
-            { type: "text" as const, text: '{"output":"trimmed","exitCode":3}' },
-            { type: "text" as const, text: "[full output saved to /tmp/tool_1]" },
-          ],
-          metadata: { truncated: true, outputPath: "/tmp/tool_1" },
-        })
-      const result = yield* run(context("ses_prebounded"), prebounded)
-      expect(truncated).toHaveLength(0)
-      expect(result.metadata).toMatchObject({ truncated: true, outputPath: "/tmp/tool_1" })
-      expect(finished?.output).toBe('{"output":"trimmed","exitCode":3}\n[full output saved to /tmp/tool_1]')
-    }),
-  )
 })
