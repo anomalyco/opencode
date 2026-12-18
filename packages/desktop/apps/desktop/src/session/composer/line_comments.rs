@@ -152,6 +152,90 @@ impl LineCommentsHost for App {
             (m.lc_set_view_selection)(self, spot, range);
         }
     }
+    fn selection_resync_stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        use rune::Tracked;
+
+        #[inline]
+        fn tv<T>(t: &Tracked<T>) -> (u64, u64) {
+            (Tracked::id(t), Tracked::version(t))
+        }
+
+        if crate::files::split::ready_module(self).is_none() {
+            return 1;
+        }
+        let slots = &self.kernel.slots;
+        let d = crate::servers::runtime::desired_stamp(self);
+        let files_ver = slots.try_tracked(&crate::files::FILES).map(tv);
+        let review_ver = slots.try_tracked(&crate::review::REVIEW).map(tv);
+        let has_review = slots
+            .try_untracked(&LINE_COMMENTS)
+            .is_some_and(LineComments::has_review_mode);
+        let mut h = DefaultHasher::new();
+        [d.route, d.draft_tabs, d.home, d.settings_pages].hash(&mut h);
+        (d.settings_open, d.runtime_ver, files_ver, review_ver, has_review).hash(&mut h);
+        [
+            Tracked::id(self.checkout.tracked()),
+            self.checkout.version(),
+            crate::servers::runtime::swap_gen(),
+        ]
+        .hash(&mut h);
+        #[cfg(target_arch = "wasm32")]
+        [
+            crate::servers::runtime::version(),
+            Tracked::id(&self.store),
+            Tracked::version(&self.store),
+        ]
+        .hash(&mut h);
+        if has_review {
+            let stage = Tracked::untracked(&self.fixture_run.stage).is_some();
+            let narrow = Tracked::untracked(&self.layout).narrow.is_narrow() && !stage;
+            let on_session = matches!(Tracked::untracked(&self.route), crate::Route::Session { .. });
+            (stage, narrow, on_session).hash(&mut h);
+            if !narrow && on_session {
+                let pane_open = self.side_open() || self.bottom_open() || stage;
+                [
+                    crate::panels::structural_version(self),
+                    tv(&self.tabs),
+                    tv(&self.launch),
+                    crate::session_cost::sessions_structural_version(self),
+                ]
+                .hash(&mut h);
+                (Tracked::untracked(&self.settings).shared_side_panel, pane_open).hash(&mut h);
+                if pane_open {
+                    let plugins = Tracked::untracked(&self.plugins);
+                    [
+                        tv(&self.layout),
+                        tv(&self.settings),
+                        tv(&self.source),
+                        tv(&self.popup),
+                        tv(&self.plugins),
+                        tv(&self.workspace_panes.browser),
+                        tv(&self.workspace_panes.panel_sidebar),
+                        tv(&self.gestures.sidebar_drag),
+                    ]
+                    .hash(&mut h);
+                    [
+                        slots.untracked(&crate::panels::SIDE).resolved_gen(),
+                        crate::plugin_host::epoch(),
+                        crate::plugin_host::contrib::epoch(),
+                        plugins.renders.get(),
+                        crate::plugin_host::surfaces_version(self),
+                        crate::surfaces::mcp_apps::panel_version(self),
+                    ]
+                    .hash(&mut h);
+                    (
+                        plugins.mcp_calls.borrow().len(),
+                        rune_theme_opencode::file_icons::has_registered_pack(),
+                        rune_theme_opencode::provider_icons::has_registered_pack(),
+                    )
+                        .hash(&mut h);
+                }
+            }
+        }
+        h.finish().max(2)
+    }
     fn line_preview(&self, spot: &Spot, range: Range) -> Option<String> {
         self.spot_on_active_server(spot).then(|| crate::files::split::ready_module(self).and_then(|m| (m.lc_line_preview)(self, spot, range))).flatten()
     }
