@@ -298,7 +298,11 @@ pub fn view(s: &App, p: &Pal) -> El {
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
         // Pins are side tabs' pinned area, the same in both sorts.
         let pinned = crate::view::sidebar::pinned_area::vertical(s, p, false);
-        let mut y = 0.0_f32;
+        let mut y = if band.is_some() && pinned.is_some() {
+            rune::memo::layout_with("pinned-area", |r| r[3].max(0.0).round() as i32).unwrap_or(0) as f32
+        } else {
+            0.0_f32
+        };
         let mut first_block = pinned.is_none();
         let mut blocks = col().key("nav-sessions-body").w_full().pb(8.0).motion(crate::view::sidebar::row_motion::GLIDE).children(pinned);
         let mut i = 0;

@@ -36,7 +36,8 @@ pub enum Viewing {
     Nothing,
     /// Routed to `(server, session)`, but the window isn't focused or manual unread marks aren't loaded.
     Waiting { server: ServerKey, session: String },
-    Viewed { server: ServerKey, session: String },
+    /// Viewed; `pending_root` holds the root waiting for its post-open read once loads settle.
+    Viewed { server: ServerKey, session: String, pending_root: Option<String> },
 }
 
 impl Viewing {
@@ -44,11 +45,32 @@ impl Viewing {
         id == target.1 && same_peer_key(srv, target.0)
     }
 
+    fn has_pending(&self) -> bool {
+        matches!(self, Viewing::Viewed { pending_root: Some(_), .. })
+    }
+
+    fn is_pending(&self, server: &ServerKey, root: &str) -> bool {
+        matches!(self, Viewing::Viewed { server: sv, pending_root: Some(r), .. } if r == root && same_peer_key(sv, server))
+    }
+
+    fn set_pending(&mut self, root: String) {
+        if let Viewing::Viewed { pending_root, .. } = self {
+            *pending_root = Some(root);
+        }
+    }
+
+    fn take_pending(&mut self, server: &ServerKey, root: &str) -> bool {
+        if let Viewing::Viewed { server: sv, pending_root, .. } = self {
+            return pending_root.take().is_some_and(|r| r == root && same_peer_key(sv, server));
+        }
+        false
+    }
+
     /// Read-only check matching [`Self::step`]: `true` when `step` would leave `self` unchanged.
     fn matches(&self, target: Option<(&ServerKey, &str)>, focused: bool, ready: bool) -> bool {
         match (self, target) {
             (Viewing::Nothing, None) => true,
-            (Viewing::Viewed { server, session }, Some(t)) => Self::same(server, session, t),
+            (Viewing::Viewed { server, session, .. }, Some(t)) => Self::same(server, session, t),
             (Viewing::Waiting { server, session }, Some(t)) => Self::same(server, session, t) && !(focused && ready),
             _ => false,
         }
@@ -61,9 +83,9 @@ impl Viewing {
             return false;
         };
         match self {
-            Viewing::Viewed { server: sv, session: s } if Self::same(sv, s, (server, session)) => false,
+            Viewing::Viewed { server: sv, session: s, .. } if Self::same(sv, s, (server, session)) => false,
             _ if focused && ready => {
-                *self = Viewing::Viewed { server: server.clone(), session: session.to_owned() };
+                *self = Viewing::Viewed { server: server.clone(), session: session.to_owned(), pending_root: None };
                 true
             }
             Viewing::Waiting { server: sv, session: s } if Self::same(sv, s, (server, session)) => false,
@@ -466,11 +488,6 @@ pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     });
 }
 
-thread_local! {
-    /// The session just opened, read on the frame after its page switch.
-    static OPENED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
 /// Each frame in the window: marks the routed session viewed while the window is focused, and
 /// clears its manual unread mark once it's first seen (`MarkSessionViewed`).
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -492,12 +509,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         };
         (session.is_some(), needs_step, unread)
     };
-    let pending = OPENED.with_borrow(Option::is_some);
+    let pending = s.kernel.slots.untracked(&VIEWING).has_pending();
     if !needs_step && !unread && !pending {
         return false;
     }
     if !has_session {
-        return s.kernel.slots.get_mut(&VIEWING).step(None, focused, ready);
+        return (needs_step || pending) && s.kernel.slots.get_mut(&VIEWING).step(None, focused, ready);
     }
     let (server, id) = match &*s.route {
         Route::Session { server, id } => (server.clone(), id.clone()),
@@ -507,23 +524,25 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !focused {
         return opened;
     }
+    let root = s.root_of(&id).to_owned();
     if opened {
         // Opening switched the page this frame, and a page switch lands at once: read it next
         // frame, so its row leaves Unread on the list's springs as Mark read's does.
-        OPENED.with_borrow_mut(|c| *c = Some(s.root_of(&id).to_owned()));
+        s.kernel.slots.get_mut(&VIEWING).set_pending(root);
         tx.wake_after(Duration::ZERO);
         return true;
     }
-    let root = s.root_of(&id).to_owned();
     // Each load opening it brings (its page, a cold or gapped transcript, its first history, a
     // bridge) settles the whole window as it lands, which would cut the row's exit from Unread:
     // wait for them (each landing wakes this poll), and for a frame that doesn't settle or snap.
-    if OPENED.with_borrow(|c| c.as_deref() == Some(root.as_str())) {
-        let loading = s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_none())
-            || (s.live() && !rune::Tracked::untracked(&s.transcripts).contains_key(&id))
-            || s.launch.cold_transcripts.contains_key(&id)
-            || s.transcript_edits.has_unhealed_gap(&id)
-            || s.pages.awaiting_settle(&id);
+    if s.kernel.slots.untracked(&VIEWING).is_pending(&server, &root) {
+        let open_failed = s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_some());
+        let loading = !open_failed
+            && (s.opening.as_ref().is_some_and(|o| o.id == id)
+                || (s.live() && !rune::Tracked::untracked(&s.transcripts).contains_key(&id))
+                || s.launch.cold_transcripts.contains_key(&id)
+                || s.transcript_edits.has_unhealed_gap(&id)
+                || s.pages.awaiting_settle(&id));
         if loading {
             return false;
         }
@@ -532,15 +551,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             return false;
         }
     }
-    let pending = OPENED.with_borrow_mut(Option::take).filter(|r| *r == root);
-    if pending.is_some() {
+    let cleared_open = pending && s.kernel.slots.get_mut(&VIEWING).take_pending(&server, &root);
+    if cleared_open {
         crate::session_menu::unread::set(s, &current, &root, false);
     }
-    let unread = if pending.is_some() { s.session(&root).is_some_and(SessionInfo::unread) } else { unread };
+    let unread = if cleared_open { s.session(&root).is_some_and(SessionInfo::unread) } else { unread };
     if unread {
         mark(s, &id);
-    } else if pending.is_some() {
+    } else if cleared_open {
         crate::notifications::seen(s, &root);
     }
-    pending.is_some() || unread
+    cleared_open || unread
 }
