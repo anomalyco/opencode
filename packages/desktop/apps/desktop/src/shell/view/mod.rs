@@ -656,7 +656,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
-    let mut body = row().key("window-body").w_full().grow(1.0).min_h(0.0);
+    let mut body = sidebar::track_peek(s, row().key("window-body").w_full().grow(1.0).min_h(0.0));
     // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129); mouse
     // Back/Forward side buttons step it on button-down via `on_button` (Rune exposes no release
     // handler for extra buttons, and `on_button` avoids exposing a no-op `AXPress`/`Invoke`
