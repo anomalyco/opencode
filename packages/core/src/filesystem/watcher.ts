@@ -6,7 +6,7 @@ import type ParcelWatcher from "@parcel/watcher"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { isRecord } from "@opencode/util/record"
-import { Cause, Context, Effect, Exit, FiberSet, Layer, PubSub, RcMap, Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, PubSub, RcMap, Scope, Stream } from "effect"
 import { lazy } from "../util/lazy.js"
 import { realpathSync, statSync, watch } from "node:fs"
 import path from "path"
@@ -102,68 +102,224 @@ export const layer = (options?: Options) =>
       }
       const native = yield* Native
 
-      // Tracks the initial directory identity for pending and active RcMap entries using only public
-      // RcMap APIs, so re-subscribing after a root folder is replaced invalidates a stale entry.
-      const identities = new Map<string, { readonly identity: string; readonly token: symbol }>()
+      type DirectoryHandle = {
+        readonly id: string
+        readonly path: string
+        readonly seq: number
+        readonly identity: string | undefined
+        readonly closed: Deferred.Deferred<void>
+        retired: boolean
+        closing: boolean
+        subscription: Subscription | undefined
+        closePromise: Promise<void> | undefined
+        readonly retire: () => Effect.Effect<void>
+      }
+
+      // Tracks directory identities and active/closing handles using only public RcMap APIs, so a
+      // replaced or closing directory watch finishes unsubscribing before native.subscribe runs
+      // again on the same path (@parcel/watcher deduplicates onto an open handle and goes blind).
+      const identities = new Map<
+        string,
+        { readonly identity: string; readonly token: symbol; readonly handle: DirectoryHandle }
+      >()
+      const directoriesByPath = new Map<string, Set<DirectoryHandle>>()
+      let nextSeq = 0
       const targetId = (key: Target) => JSON.stringify(key)
-      const invalidateIfOwned = (key: Target, id: string, token: symbol) =>
-        identities.get(id)?.token === token
-          ? RcMap.invalidate(watchers, key).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  if (identities.get(id)?.token === token) identities.delete(id)
-                }),
-              ),
-            )
-          : Effect.void
+      const pathKey = (target: string) => (process.platform === "win32" ? target.toLowerCase() : target)
+
+      const addDirectoryHandle = (handle: DirectoryHandle) => {
+        let active = directoriesByPath.get(handle.path)
+        if (!active) {
+          active = new Set()
+          directoriesByPath.set(handle.path, active)
+        }
+        active.add(handle)
+      }
+
+      const removeDirectoryHandle = (handle: DirectoryHandle) => {
+        const active = directoriesByPath.get(handle.path)
+        if (!active) return
+        active.delete(handle)
+        if (active.size === 0) directoriesByPath.delete(handle.path)
+      }
+
+      const completeDirectoryHandle = (handle: DirectoryHandle) => {
+        handle.closing = true
+        removeDirectoryHandle(handle)
+        Deferred.doneUnsafe(handle.closed, Exit.void)
+      }
+
+      const startUnsubscribe = (subscription: Subscription, handle: DirectoryHandle): Promise<void> => {
+        handle.closing = true
+        if (!handle.closePromise) {
+          let pending: Promise<void>
+          try {
+            pending = Promise.resolve(subscription.unsubscribe())
+          } catch {
+            pending = Promise.resolve()
+          }
+          const done = () => completeDirectoryHandle(handle)
+          handle.closePromise = pending.then(done, done)
+        }
+        return handle.closePromise
+      }
+
+      const conflictsWith = (current: DirectoryHandle, other: DirectoryHandle) =>
+        other.id === current.id ||
+        (other.identity !== undefined && current.identity !== undefined && other.identity !== current.identity)
+
+      const blocksHandle = (current: DirectoryHandle, other: DirectoryHandle) =>
+        other !== current && (other.retired || other.closing || conflictsWith(current, other))
+
+      const waitAndRegister = Effect.fnUntraced(function* (current: DirectoryHandle) {
+        while (!current.retired) {
+          const active = directoriesByPath.get(current.path)
+          const blockers = active ? Array.from(active).filter((other) => blocksHandle(current, other)) : []
+          if (blockers.length === 0) {
+            addDirectoryHandle(current)
+            return
+          }
+          for (const blocker of blockers) {
+            if (current.retired) return
+            if (!blocker.retired && !blocker.closing && conflictsWith(current, blocker)) {
+              if (blocker.seq > current.seq) {
+                current.retired = true
+                return
+              }
+              yield* blocker.retire()
+            }
+            if (!current.retired) yield* Deferred.await(blocker.closed)
+          }
+        }
+      })
+
+      const invalidateIfOwned = (key: Target, id: string, token: symbol): Effect.Effect<void> =>
+        Effect.suspend(() => {
+          const owned = identities.get(id)
+          if (owned?.token !== token) return Effect.void
+          identities.delete(id)
+          owned.handle.retired = true
+          return RcMap.invalidate(watchers, key)
+        })
+
+      type WatchEntry = {
+        readonly pubsub: PubSub.PubSub<Update>
+        readonly stale: boolean
+        readonly token: symbol
+        readonly handle: DirectoryHandle | undefined
+      }
 
       // Keys compare structurally (effect Equal), so equivalent watches share one entry.
-      const watchers = yield* RcMap.make({
+      const watchers: RcMap.RcMap<Target, WatchEntry> = yield* RcMap.make({
         lookup: (key: Target) =>
           Effect.gen(function* () {
             const id = targetId(key)
             const token = Symbol()
             const identity = key.type === "directory" ? yield* directoryIdentity(key.target) : undefined
-            // Record identity before awaiting native.subscribe so concurrent callers also observe
-            // a root replacement while acquisition is in flight; always clean up on scope exit.
-            if (identity !== undefined) {
-              identities.set(id, { identity, token })
-              yield* Effect.addFinalizer(() =>
-                Effect.sync(() => {
-                  if (identities.get(id)?.token === token) identities.delete(id)
-                }),
-              )
-            }
             const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<Update>(), (pubsub) => PubSub.shutdown(pubsub))
+            const makeEntry = (stale: boolean, handle: DirectoryHandle | undefined): WatchEntry => ({
+              pubsub,
+              stale,
+              token,
+              handle,
+            })
+            let stopLogged = false
+            const logStopped = (): Effect.Effect<void> =>
+              Effect.suspend(() => {
+                if (stopLogged) return Effect.void
+                stopLogged = true
+                return Effect.logInfo("watcher stopped", { path: key.target, type: key.type })
+              })
+            let dirHandle: DirectoryHandle | undefined
+            if (key.type === "directory") {
+              const current: DirectoryHandle = {
+                id,
+                path: pathKey(key.target),
+                seq: ++nextSeq,
+                identity,
+                closed: Deferred.makeUnsafe<void>(),
+                retired: false,
+                closing: false,
+                subscription: undefined,
+                closePromise: undefined,
+                retire: () =>
+                  Effect.suspend(() => {
+                    current.retired = true
+                    return invalidateIfOwned(key, id, token).pipe(
+                      Effect.andThen(
+                        Effect.suspend(() => {
+                          const sub = current.subscription
+                          return sub
+                            ? Effect.promise(() => startUnsubscribe(sub, current)).pipe(Effect.andThen(logStopped()))
+                            : Effect.void
+                        }),
+                      ),
+                      Effect.andThen(PubSub.shutdown(pubsub)),
+                    )
+                  }),
+              }
+              dirHandle = current
+              // Record identity before awaiting prior closes or native.subscribe so concurrent
+              // callers observe a root replacement while acquisition is in flight.
+              if (identity !== undefined) {
+                identities.set(id, { identity, token, handle: current })
+                yield* Effect.addFinalizer(() =>
+                  Effect.sync(() => {
+                    if (identities.get(id)?.token === token) identities.delete(id)
+                  }),
+                )
+              }
+              yield* Effect.addFinalizer(() => Effect.sync(() => completeDirectoryHandle(current)))
+              yield* waitAndRegister(current)
+              if (current.retired) {
+                completeDirectoryHandle(current)
+                yield* PubSub.shutdown(pubsub)
+                return makeEntry(true, current)
+              }
+            }
+            const activeHandle = dirHandle
             const subscription = yield* Effect.acquireRelease(
               native.subscribe({
                 ...key,
                 publish: (update) => PubSub.publishUnsafe(pubsub, update),
               }),
-              (subscription) =>
-                subscription
-                  ? Effect.promise(() => subscription.unsubscribe()).pipe(
-                      Effect.ignoreCause,
-                      Effect.andThen(Effect.logInfo("watcher stopped", { path: key.target, type: key.type })),
+              (subscription) => {
+                if (!subscription) {
+                  if (activeHandle) completeDirectoryHandle(activeHandle)
+                  return Effect.void
+                }
+                return activeHandle
+                  ? Effect.promise(() => startUnsubscribe(subscription, activeHandle)).pipe(
+                      Effect.andThen(logStopped()),
                     )
-                  : Effect.void,
+                  : Effect.promise(() => subscription.unsubscribe()).pipe(
+                      Effect.ignoreCause,
+                      Effect.andThen(logStopped()),
+                    )
+              },
               // Native subscription may stay pending up to SUBSCRIBE_TIMEOUT_MS;
               // scope shutdown must not wait behind an uninterruptible acquisition.
               { interruptible: true },
             )
+            if (activeHandle) activeHandle.subscription = subscription
             if (!subscription) {
               if (identities.get(id)?.token === token) identities.delete(id)
+              if (activeHandle) completeDirectoryHandle(activeHandle)
               // Unsupported backend: end subscriber streams instead of hanging them.
               yield* PubSub.shutdown(pubsub)
-              return { pubsub, stale: false, token }
+              return makeEntry(false, activeHandle)
             }
             const after =
               key.type === "directory" && identity !== undefined ? yield* directoryIdentity(key.target) : undefined
-            if (key.type === "directory" && identity !== undefined && after !== identity) {
-              // Root changed while native.subscribe was pending: mark stale so the caller closes
-              // this subscription, invalidates the RcMap entry, and re-acquires once.
+            if (activeHandle && (activeHandle.retired || (identity !== undefined && after !== identity))) {
+              // Root changed or this entry was superseded while native.subscribe was pending:
+              // finish unsubscribing before returning so the retry never overlaps this handle.
+              activeHandle.retired = true
+              yield* Effect.promise(() => startUnsubscribe(subscription, activeHandle)).pipe(
+                Effect.andThen(logStopped()),
+              )
               yield* PubSub.shutdown(pubsub)
-              return { pubsub, stale: true, token }
+              return makeEntry(true, activeHandle)
             }
             yield* Effect.logInfo("watcher started", {
               path: key.target,
@@ -171,7 +327,7 @@ export const layer = (options?: Options) =>
               backend: subscription.backend,
               ignores: key.ignore.length,
             })
-            return { pubsub, stale: false, token }
+            return makeEntry(false, activeHandle)
           }),
       })
 
@@ -198,13 +354,13 @@ export const layer = (options?: Options) =>
                 if (previous !== undefined) {
                   const current = yield* directoryIdentity(target)
                   if (current !== undefined && current !== previous.identity) {
-                    yield* invalidateIfOwned(key, id, previous.token)
+                    yield* previous.handle.retire()
                   }
                 }
               }
               const child = yield* Scope.fork(parentScope)
               const entry = yield* RcMap.get(watchers, key).pipe(Scope.provide(child))
-              if (entry.stale) {
+              if (entry.stale || entry.handle?.retired) {
                 yield* invalidateIfOwned(key, id, entry.token)
                 yield* Scope.close(child, Exit.void)
                 if (attempt === 0) continue
@@ -213,6 +369,7 @@ export const layer = (options?: Options) =>
               const subscription = yield* PubSub.subscribe(entry.pubsub).pipe(Scope.provide(child))
               if (yield* PubSub.isShutdown(entry.pubsub)) {
                 yield* Scope.close(child, Exit.void)
+                if (entry.handle?.retired && attempt === 0) continue
                 return Stream.empty
               }
               yield* onReady
