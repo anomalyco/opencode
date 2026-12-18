@@ -3,8 +3,9 @@
 //! fallback and inline timeline `request_secret` cards (`crate::tools::secret`, `form.session != active_session`).
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
-use opencode_kit::model::{EnvSecretScope, Pending};
+use opencode_kit::model::{EnvSecretScope, Pending, SecretRequestMeta};
 use rune::{El, Key, TextEdit, TextStyle, Tx, col, icon, row, spacer, text};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons as ic;
@@ -107,43 +108,66 @@ impl State {
     }
 }
 
+fn with_asking<S: DockHost, R>(
+    s: &S,
+    f: impl FnOnce(&str, &str, Option<&str>, &SecretRequestMeta) -> R,
+) -> Option<R> {
+    let active = s.active_session_id()?;
+    let mut is_child = None;
+    let mut f = Some(f);
+    let mut out = None;
+    s.visit_dock_pending(active, &mut |p| {
+        if let Pending::Form { id, session, directory, secret: Some(m), .. } = p
+            && session.as_str() != active
+            && (!*is_child.get_or_insert_with(|| s.dock_parent(active).is_some())
+                || super::permission::under(s, session, active))
+        {
+            if let Some(f) = f.take() {
+                out = Some(f(id, session, directory.as_deref(), m));
+            }
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    out
+}
+
 /// The background subagent `env-secret` form waiting on the open session, if any.
 pub fn asking<S: DockHost>(s: &S) -> Option<PendingSecretForm> {
-    let active = s.active_session_id()?;
-    let is_child = s.dock_parent(active).is_some();
-    s.dock_pending(active).into_iter().find_map(|p| match p {
-        Pending::Form { id, session, directory, secret: Some(m), .. }
-            if session != active && (!is_child || super::permission::under(s, &session, active)) =>
-        {
-            Some(PendingSecretForm {
-                form_id: id,
-                session_id: session,
-                directory,
-                name: m.name,
-                reason: m.reason,
-                default_scope: m.default_scope,
-                project_id: m.project_id,
-                call_id: m.call_id,
-            })
-        }
-        _ => None,
+    with_asking(s, |id, session, directory, m| PendingSecretForm {
+        form_id: id.to_owned(),
+        session_id: session.to_owned(),
+        directory: directory.map(str::to_owned),
+        name: m.name.clone(),
+        reason: m.reason.clone(),
+        default_scope: m.default_scope,
+        project_id: m.project_id.clone(),
+        call_id: m.call_id.clone(),
     })
 }
 
 pub fn id<S: DockHost>(s: &S) -> Option<String> {
-    asking(s).map(|f| f.form_id)
+    with_asking(s, |id, _, _, _| id.to_owned())
+}
+
+pub(super) fn has_asking<S: DockHost>(s: &S) -> bool {
+    with_asking(s, |_, _, _, _| ()).is_some()
 }
 
 pub fn focus_on_morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
-    let Some(req) = asking(s) else { return };
-    s.dock_mut().secret.draft_mut(&req.form_id, req.default_scope).edit.focused = true;
-    tx.focus_when_shown(format!("secret-dock-input-{}", req.form_id), tx.focus_visible());
+    let Some((form_id, default_scope)) = with_asking(s, |id, _, _, m| (id.to_owned(), m.default_scope)) else {
+        return;
+    };
+    s.dock_mut().secret.draft_mut(&form_id, default_scope).edit.focused = true;
+    tx.focus_when_shown(format!("secret-dock-input-{form_id}"), tx.focus_visible());
 }
 
 fn is_active_dock<S: DockHost>(s: &S, bound: &super::BoundRequest) -> bool {
     bound.matches_context(s)
-        && super::question::id(s).is_none()
-        && asking(s).is_some_and(|r| r.form_id == bound.id && r.session_id == bound.session)
+        && !super::question::has_asking(s)
+        && with_asking(s, |id, session, _, _| id == bound.id && session == bound.session)
+            .unwrap_or(false)
 }
 
 fn is_rendered_dock<S: DockHost>(s: &S, form_id: &str) -> bool {
@@ -364,22 +388,7 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
         })
         .child(icon(if revealed { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE }, 14.0).color(p.icon_muted));
 
-    let ring = if has_err { p.danger } else if edit.focused { p.q.border_strong } else { p.border };
-    let input_box = row()
-        .key(format!("{prefix}-input-box"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .h(30.0)
-        .pl(8.0)
-        .pr(4.0)
-        .center_y()
-        .gap(4.0)
-        .radius(6.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_in(ring))
-        .child(input_el)
-        .child(eye);
+    let input_box = secret_input_box(p, prefix, has_err, edit.focused, input_el, eye);
 
     let mut dismiss_btn = button(p, &format!("{prefix}-dismiss"), lbl.dismiss, Variant::Ghost, None, !spec.busy);
     if !spec.busy {
@@ -436,21 +445,53 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             guard: Some(std::rc::Rc::new(move |s: &S| is_active_dock(s, &bound))),
         },
     );
+    let error = draft.and_then(|d| d.error.as_deref());
+    Some(vec![secret_dock_frame(p, &req.form_id, req.name, header, input_row, error, face_transition(s.knobs()))])
+}
+
+#[inline(never)]
+fn secret_input_box(p: &Pal, prefix: &'static str, has_err: bool, focused: bool, input_el: El, eye: El) -> El {
+    let ring = if has_err { p.danger } else if focused { p.q.border_strong } else { p.border };
+    row()
+        .key(format!("{prefix}-input-box"))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h(30.0)
+        .pl(8.0)
+        .pr(4.0)
+        .center_y()
+        .gap(4.0)
+        .radius(6.0)
+        .fill(p.bg_base)
+        .box_shadow(Pal::ring_in(ring))
+        .child(input_el)
+        .child(eye)
+}
+
+#[inline(never)]
+fn secret_dock_frame(
+    p: &Pal,
+    form_id: &str,
+    name: String,
+    header: El,
+    input_row: El,
+    error: Option<&str>,
+    fade: rune::Transition,
+) -> El {
     let mut body = col().key("secret-dock-body").w_full().px(14.0).py(12.0).gap(8.0).child(header).child(input_row);
-    if let Some(msg) = draft.and_then(|d| d.error.as_deref()) {
+    if let Some(msg) = error {
         body = body.child(text(msg.to_owned()).key("secret-dock-error").role("alert").font(ERROR).color(p.danger).wrap());
     }
-    Some(vec![
-        col()
-            .key(format!("secret-dock-{}", req.form_id))
-            .role("region")
-            .label(req.name.clone())
-            .w_full()
-            .radius(crate::composer::RADIUS)
-            .fill(crate::composer::composer_fill(p))
-            .box_shadow(Pal::ring_out(p.bg_base))
-            .elevate(p.raised)
-            .transition(face_transition(s.knobs()))
-            .child(body),
-    ])
+    col()
+        .key(format!("secret-dock-{form_id}"))
+        .role("region")
+        .label(name)
+        .w_full()
+        .radius(crate::composer::RADIUS)
+        .fill(crate::composer::composer_fill(p))
+        .box_shadow(Pal::ring_out(p.bg_base))
+        .elevate(p.raised)
+        .transition(fade)
+        .child(body)
 }
