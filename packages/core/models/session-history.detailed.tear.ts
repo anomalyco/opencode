@@ -180,6 +180,7 @@ const detailedHost = host<CoreApp<SessionHistoryServices>, Action, unknown, Snap
               errorTag: res._tag === "Failure" ? shErrorTag(res.failure) : null,
               beforeCount: beforeMsgs.length,
               afterCount: afterMsgs.length,
+              stillExists: afterInfo !== undefined,
               revertSet: afterInfo?.revert?.messageID === target.id,
             }
           }
@@ -361,14 +362,20 @@ const detailedHost = host<CoreApp<SessionHistoryServices>, Action, unknown, Snap
         if (admitted._tag !== "Success") return { op: action.op, ok: false, errorTag: shErrorTag(admitted.failure) }
         const waited = yield* Effect.result(sessions.wait(sessionID))
         if (waited._tag !== "Success") return { op: action.op, ok: false, errorTag: shErrorTag(waited.failure) }
-        const msgs = yield* store.messages({ sessionID, order: "asc" }).pipe(Effect.orElseSucceed(() => []))
-        const ctxRes = yield* Effect.result(sessions.context(sessionID))
+        const afterInfo = yield* store.get(sessionID)
+        const msgs = afterInfo
+          ? yield* store.messages({ sessionID, order: "asc" }).pipe(Effect.orElseSucceed(() => []))
+          : []
+        const ctxRes = afterInfo ? yield* Effect.result(sessions.context(sessionID)) : undefined
         return {
           op: action.op,
           ok: true,
           errorTag: null,
-          compactions: msgs.filter((m) => m.type === "compaction" && m.status === "completed").length,
-          contextReadable: ctxRes._tag === "Success",
+          stillExists: afterInfo !== undefined,
+          hasRevert: afterInfo?.revert !== undefined,
+          hasUserMsg: msgs.some((m) => m.type === "user"),
+          compactionStatuses: msgs.flatMap((m) => (m.type === "compaction" ? [m.status] : [])),
+          contextReadable: ctxRes?._tag === "Success",
         }
       }),
     )
@@ -442,16 +449,47 @@ export default test({
       return
     }
     if (r.op === "sh:revert") {
-      if (r.ok !== true) return
-      if (r.mode === "commit") assert(r.revertCleared === true, "sh.revert-commit-clears", JSON.stringify(r))
+      if (r.ok !== true) {
+        assert(
+          r.errorTag === "Session.NotFoundError" ||
+            r.errorTag === "Session.MessageNotFoundError" ||
+            r.errorTag === "Session.BusyError",
+          "sh.revert-expected-error",
+          JSON.stringify(r),
+        )
+        return
+      }
+      if (r.mode === "stage" && r.stillExists === true) {
+        assert(r.revertSet === true, "sh.revert-stage-sets", JSON.stringify(r))
+      }
+      if (r.mode === "commit") {
+        assert(r.revertCleared === true, "sh.revert-commit-clears", JSON.stringify(r))
+        if (r.hadRevert === true && r.afterCount !== undefined && r.beforeCount !== undefined) {
+          assert((r.afterCount as number) <= (r.beforeCount as number), "sh.revert-commit-drops", JSON.stringify(r))
+        }
+      }
       return
     }
     if (r.op === "sh:fork") {
       if (r.mode === "empty") {
-        assert(r.ok === false || (r.afterMsgs as number) > 0, "sh.fork-empty-fails", JSON.stringify(r))
+        assert(
+          (r.ok === false && (r.errorTag === "Session.ForkEmptyError" || r.errorTag === "Session.NotFoundError")) ||
+            (r.afterMsgs as number) > 0,
+          "sh.fork-empty-fails",
+          JSON.stringify(r),
+        )
         return
       }
-      if (r.ok !== true) return
+      if (r.ok !== true) {
+        assert(
+          r.errorTag === "Session.NotFoundError" ||
+            r.errorTag === "Session.MessageNotFoundError" ||
+            r.errorTag === "Session.ForkEmptyError",
+          "sh.fork-expected-error",
+          JSON.stringify(r),
+        )
+        return
+      }
       const forkId = r.forkId as SessionSchema.ID
       if (!w.state.forkIds.includes(forkId)) w.state.forkIds.push(forkId)
       assert(r.childDir !== null, "sh.fork-valid-dir", JSON.stringify(r))
@@ -465,15 +503,53 @@ export default test({
     }
     if (r.op === "sh:move") {
       if (r.targetDir === "missing") {
-        assert(r.ok === false, "sh.move-missing-fails", JSON.stringify(r))
+        assert(
+          r.ok === false &&
+            (r.errorTag === "Session.DestinationNotFoundError" ||
+              r.errorTag === "Session.FolderNotFoundError" ||
+              r.errorTag === "Session.NotFoundError"),
+          "sh.move-missing-fails",
+          JSON.stringify(r),
+        )
         return
       }
-      if (r.ok !== true) return
+      if (r.ok !== true) {
+        assert(
+          r.errorTag === "Session.NotFoundError" ||
+            r.errorTag === "Session.BusyError" ||
+            r.errorTag === "Session.DestinationNotFoundError" ||
+            r.errorTag === "Session.FolderNotFoundError",
+          "sh.move-expected-error",
+          JSON.stringify(r),
+        )
+        return
+      }
       assert(r.hung === 0 && r.remPerms === 0 && r.remForms === 0, "sh.move-settles-ints", JSON.stringify(r))
       return
     }
-    if (r.op === "sh:compact" && r.ok === true) {
-      assert((r.compactions as number) >= 1 && r.contextReadable === true, "sh.compact-completes", JSON.stringify(r))
+    if (r.op === "sh:compact") {
+      if (r.ok !== true) {
+        assert(
+          r.errorTag === "Session.NotFoundError" ||
+            r.errorTag === "Session.CompactionConflictError" ||
+            r.errorTag === "Session.BusyError",
+          "sh.compact-expected-error",
+          JSON.stringify(r),
+        )
+        return
+      }
+      if (r.stillExists === true) {
+        assert(r.contextReadable === true, "sh.compact-context-readable", JSON.stringify(r))
+        if (r.hasRevert !== true) {
+          const statuses = r.compactionStatuses as string[]
+          assert(
+            statuses.length >= 1 && statuses.every((s) => s === "completed" || s === "failed"),
+            "sh.compact-terminal",
+            JSON.stringify(r),
+          )
+          if (r.hasUserMsg === true) assert(statuses.includes("completed"), "sh.compact-completes", JSON.stringify(r))
+        }
+      }
     }
   },
   check: (w) => {

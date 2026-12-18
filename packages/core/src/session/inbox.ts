@@ -23,12 +23,13 @@ import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { SessionDoorbell } from "./doorbell.js"
+import { NotFoundError } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStored } from "./stored.js"
-import { SessionInboxTable, SessionMessageTable } from "./sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -208,12 +209,15 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
             ...request.item,
           }),
         ),
-        Effect.catchDefect((defect) =>
-          defect instanceof LifecycleConflict
-            ? find(db, request.id).pipe(
-                Effect.flatMap((stored) => (stored === undefined ? Effect.fail(defect) : Effect.succeed(stored))),
-              )
-            : Effect.die(defect),
+        Effect.catchDefect(
+          (defect): Effect.Effect<Info, LifecycleConflict | NotFoundError> =>
+            defect instanceof NotFoundError
+              ? Effect.fail(defect)
+              : defect instanceof LifecycleConflict
+                ? find(db, request.id).pipe(
+                    Effect.flatMap((stored) => (stored === undefined ? Effect.fail(defect) : Effect.succeed(stored))),
+                  )
+                : Effect.die(defect),
         ),
       )
     if (!matches(admitted, { ...request, type: request.item.type }))
@@ -292,14 +296,11 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   const queue = Effect.fn("SessionInbox.queue")((input: PendingRef) =>
     publishMutation(
       input,
-      bus.publish(
-        SessionEvent.InboxDeliveryChanged,
-        {
-          sessionID: input.sessionID,
-          inboxID: input.id,
-          delivery: "queue",
-        },
-      ),
+      bus.publish(SessionEvent.InboxDeliveryChanged, {
+        sessionID: input.sessionID,
+        inboxID: input.id,
+        delivery: "queue",
+      }),
     ),
   )
 
@@ -340,6 +341,15 @@ export const projectAdmitted = Effect.fn("SessionInbox.projectAdmitted")(functio
     readonly timeCreated: number
   },
 ) {
+  // Abort the publish transaction with NotFoundError (via defect channel, matching LifecycleConflict)
+  // if the Session was removed concurrently, instead of dying on the session_inbox foreign-key constraint.
+  const session = yield* db
+    .select({ id: SessionTable.id })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, request.sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (session === undefined) return yield* Effect.die(new NotFoundError({ sessionID: request.sessionID }))
   const message = yield* db
     .select({ id: SessionMessageTable.id })
     .from(SessionMessageTable)
@@ -476,10 +486,7 @@ export const listPromotable = Effect.fn("SessionInbox.listPromotable")(function*
     })
     .from(SessionInboxTable)
     .where(
-      and(
-        inArray(SessionInboxTable.session_id, sessionIDs),
-        inArray(SessionInboxTable.type, ["user", "synthetic"]),
-      ),
+      and(inArray(SessionInboxTable.session_id, sessionIDs), inArray(SessionInboxTable.type, ["user", "synthetic"])),
     )
     .orderBy(asc(SessionInboxTable.enqueued_seq))
     .all()
