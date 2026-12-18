@@ -629,7 +629,7 @@ fn trim_media_after_evict(s: &App, active_ids: &FxHashSet<String>) {
     if store.ref_bytes() == 0 {
         return;
     }
-    let mut active_refs = HashSet::new();
+    let mut active_refs = FxHashSet::default();
     let transcripts = Tracked::untracked(&s.transcripts);
     let inboxes = Tracked::untracked(&s.inboxes);
     let check_user_files = opencode_kit::model::has_user_files();

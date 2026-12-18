@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -203,8 +204,8 @@ impl StoreSlot {
     /// Quiet 5-minute maintenance: dehydrates cold decoded pixels down to rest pixel budgets and
     /// evicts off-tab encoded `ref_bytes` down to `REST_REF_BYTES_BUDGET` while pinning every
     /// visible tab's `active_ref_hashes`, open lightbox, composer queue, and offline fixtures.
-    pub(in crate::images) fn trim_maintenance(
-        &self, media: &cache::Media, viewing: ViewingPin<'_>, pinned: &[Attachment], active_ref_hashes: &HashSet<String>,
+    pub(in crate::images) fn trim_maintenance<S: BuildHasher>(
+        &self, media: &cache::Media, viewing: ViewingPin<'_>, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>,
     ) {
         let (px_budget, md_budget, ref_budget) = if self.is_parked() {
             (PARKED_PIXEL_BUDGET, MD_PARKED_PIXEL_BUDGET, PARKED_REF_BYTES_BUDGET)
@@ -264,12 +265,12 @@ impl StoreSlot {
     /// [`HIDDEN_REF_BYTES_BUDGET`] (`1 MiB`), and drops evicted buffers synchronously before
     /// iOS Safari suspends the page.
     #[cfg(target_arch = "wasm32")]
-    pub(in crate::images) fn rest_hidden(
+    pub(in crate::images) fn rest_hidden<S: BuildHasher>(
         &self,
         media: &cache::Media,
         viewing: ViewingPin<'_>,
         pinned: &[Attachment],
-        active_ref_hashes: &HashSet<String>,
+        active_ref_hashes: &HashSet<String, S>,
         keep_active_bytes: bool,
     ) {
         let mut vis = self.visibility.get();
@@ -451,7 +452,7 @@ impl MediaStore {
     pub fn exceeds_active_ref_ceiling(&self) -> bool { self.slot.can_refetch.get() && self.slot.ref_bytes() > self.slot.active_ref_ceiling() }
     /// Refs-only active-sweep trim: evicts unpinned refetchable off-tab `ref_bytes` down to
     /// `REST_REF_BYTES_BUDGET` (active) / `1 MiB` (parked) with `protect_frame = true`, preserving active decoded pixels & markdown.
-    pub fn trim_active_ref_bytes(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>) {
+    pub fn trim_active_ref_bytes<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>) {
         if !self.slot.can_refetch.get() { return; }
         let ref_pin = self.viewing_pin().with_attachments_and_refs(pinned, active_ref_hashes);
         let mut garbage = MediaGarbage::default();
@@ -463,7 +464,7 @@ impl MediaStore {
     /// Immediate post-close / post-evict trim: prunes orphaned inline entries and evicts unpinned
     /// refetchable `ref_bytes` down to `0` (preserving `viewing`, composer `pinned`, and
     /// `active_ref_hashes`) rather than waiting for the `24 MiB` active cap.
-    pub fn trim_unpinned_ref_bytes(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>, protect_frame: bool) {
+    pub fn trim_unpinned_ref_bytes<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>, protect_frame: bool) {
         let mut garbage = MediaGarbage::default();
         cache::prune_orphan_inline(&mut self.slot.images.borrow_mut(), &self.slot.refs.borrow(), &self.media.state, &mut garbage);
         if self.slot.can_refetch.get() {

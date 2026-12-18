@@ -3,8 +3,10 @@
 //! `memory_reclaim/keep.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 
 use opencode_kit::model::SessionInfo;
+use rustc_hash::FxHashSet;
 
 /// High-water retention ceiling for total `ServerData::sessions` rows after merging a fresh
 /// newest-500 page. Protected rows and the separate [`MAX_RETAINED_ROOTS`] active-root budget are
@@ -95,9 +97,9 @@ pub(super) enum ReclaimMode {
 /// Returns `true` if `cur` or any transitive `parent_of` ancestor belongs to `seeds` (including an
 /// unloaded seed parent ID whose own `SessionInfo` has not landed yet). Zero heap allocation for
 /// chains of depth `<= 16`.
-pub(crate) fn has_ancestor_in<'s, 'k>(
+pub(crate) fn has_ancestor_in<'s, 'k, S: BuildHasher>(
     mut cur: &'s str,
-    seeds: &HashSet<&'k str>,
+    seeds: &HashSet<&'k str, S>,
     mut parent_of: impl FnMut(&str) -> Option<&'s str>,
 ) -> bool {
     const INLINE_CAP: usize = 16;
@@ -117,7 +119,8 @@ pub(crate) fn has_ancestor_in<'s, 'k>(
         };
         cur = p;
     }
-    let mut seen: HashSet<&str> = HashSet::with_capacity(INLINE_CAP * 2);
+    let mut seen: FxHashSet<&str> =
+        FxHashSet::with_capacity_and_hasher(INLINE_CAP * 2, Default::default());
     seen.extend(inline);
     loop {
         if seeds.contains(cur) {

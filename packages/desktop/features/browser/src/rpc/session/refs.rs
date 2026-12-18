@@ -1,13 +1,15 @@
 //! Per-tab element refs for `experimental.browser` v4 (`eN <-> (backendDOMNodeId, cdp_session, frame)`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::hash::Hash;
+
+use rustc_hash::FxHashMap;
 
 const MAX_TAB_REFS: usize = 4_096;
 /// Drop empty `HashMap` bucket arrays back to zero when clearing maps that grew past this baseline.
 const SHRINK_CAP_THRESHOLD: usize = 256;
 
-fn clear_and_shrink<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
+fn clear_and_shrink<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
     map.clear();
     if map.capacity() > SHRINK_CAP_THRESHOLD {
         map.shrink_to(0);
@@ -17,14 +19,14 @@ fn clear_and_shrink<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
 /// Element ref mappings for one tab. Invalidated whenever the tab's document generation changes.
 #[derive(Default)]
 pub(in super::super) struct TabRefs {
-    pub ref_to_target: HashMap<String, (i64, Option<String>)>,
+    pub ref_to_target: FxHashMap<String, (i64, Option<String>)>,
     /// The frame each ref's snapshot was taken in, when it named one; the engine checks it.
-    pub ref_frames: HashMap<String, String>,
+    pub ref_frames: FxHashMap<String, String>,
     /// Reused ref lookup keyed by `(cdp_session, frame, backend_node_id)` (official `refs.ts:11`,
     /// `${sessionID}:${frameID}`): an OOPIF renderer's `backendNodeId`s never collide with the main
     /// frame's, and a main-frame snapshot never takes over a child frame's refs.
-    pub backend_to_ref: HashMap<(Option<String>, Option<String>, i64), String>,
-    pub picked: HashMap<i64, String>,
+    pub backend_to_ref: FxHashMap<(Option<String>, Option<String>, i64), String>,
+    pub picked: FxHashMap<i64, String>,
 }
 
 impl TabRefs {
@@ -35,7 +37,7 @@ impl TabRefs {
         clear_and_shrink(&mut self.picked);
     }
 
-    pub fn previous_for(&self, cdp_session: Option<&str>, frame: Option<&str>) -> HashMap<i64, String> {
+    pub fn previous_for(&self, cdp_session: Option<&str>, frame: Option<&str>) -> FxHashMap<i64, String> {
         self.backend_to_ref
             .iter()
             .filter_map(|((sid, fid, bid), r)| (sid.as_deref() == cdp_session && fid.as_deref() == frame).then_some((*bid, r.clone())))

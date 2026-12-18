@@ -1,9 +1,8 @@
 //! The snapshot executor's states: frames, the snapshot's own stage machine and its cancel teardown.
 
-use std::collections::HashMap;
-
 use browser_pane::tools::snapshot::{PreparedSnapshot, SnapshotOptions};
 use opencode_kit::browser_rpc::{Command, TargetMeta};
+use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 
 use super::super::send_rpc_cdp;
@@ -65,16 +64,16 @@ pub(in super::super) struct CheckFrameStage {
 pub(in super::super) struct ResolveFieldsStage {
     pub(super) prepared: PreparedSnapshot,
     pub(super) queue: Vec<(i64, String)>,
-    pub(super) readable: HashMap<i64, bool>,
-    pub(super) boxes: HashMap<i64, String>,
+    pub(super) readable: FxHashMap<i64, bool>,
+    pub(super) boxes: FxHashMap<i64, String>,
     pub(super) box_queue: Vec<i64>,
     pub(super) step: FieldResolveStep,
 }
 
 pub(in super::super) struct FetchBoxesStage {
     pub(super) prepared: PreparedSnapshot,
-    pub(super) readable: HashMap<i64, bool>,
-    pub(super) boxes: HashMap<i64, String>,
+    pub(super) readable: FxHashMap<i64, bool>,
+    pub(super) boxes: FxHashMap<i64, String>,
     pub(super) box_queue: Vec<i64>,
     pub(super) current_id: i64,
     pub(super) cdp_req: u64,
@@ -83,8 +82,8 @@ pub(in super::super) struct FetchBoxesStage {
 pub(in super::super) struct VerifyPostStage {
     pub(super) pending: Vec<(u64, Option<String>)>,
     pub(super) prepared: PreparedSnapshot,
-    pub(super) readable: HashMap<i64, bool>,
-    pub(super) boxes: HashMap<i64, String>,
+    pub(super) readable: FxHashMap<i64, bool>,
+    pub(super) boxes: FxHashMap<i64, String>,
 }
 
 pub(in super::super) enum SnapshotStage {
