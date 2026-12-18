@@ -309,7 +309,8 @@ pub fn quantize_drag_w(
 
 /// The width the routed session stores for its chat panel, and whether the user dragged it.
 fn stored_session_width(host: &dyn PanelsHost) -> (f32, bool) {
-    let stored = live_or_stored(host, host.side().chat_resize.dragging(), DragAxis::Chat, |st| st.session_width);
+    let stored = live_or_stored(host, host.side().chat_resize.dragging(), DragAxis::Chat, |st| st.session_width)
+        .or(host.side().default_session_width);
     (stored.unwrap_or(SESSION_DEFAULT_W), stored.is_some())
 }
 

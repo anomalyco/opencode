@@ -201,7 +201,7 @@ fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.kernel.slots.get(&crate::find::FIND).input.focused
         || s.search.focused
         || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
-        || crate::shell::navigation::groups::is_renaming(s)
+        || crate::tabs::sections::state(s).naming.editing().is_some()
         || s.kernel.slots.get(&crate::quote::QUOTE).comment.draft().is_some_and(|d| d.focused)
         || crate::files::split::ready_module(s).is_some_and(|m| (m.find_focused)(s))
         || s.focused_browser_pane(false).is_some()

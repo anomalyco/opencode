@@ -14,8 +14,10 @@ pub mod hints;
 pub(crate) mod navigation;
 pub mod pins;
 pub mod recently_closed;
+pub mod sections;
 pub mod snooze;
 pub mod strip_motion;
+pub(crate) mod undo_history;
 
 use std::sync::Arc;
 
@@ -313,6 +315,16 @@ pub fn draft_id() -> String {
 /// How many closed tabs Desktop keeps for reopening (`CLOSED_TAB_LIMIT`).
 pub const CLOSED_LIMIT: usize = 100;
 
+/// The side tab section a tab was in when closed, so ⇧⌘T puts it back in its section (even
+/// recreating a 1-tab section that dissolved when its last tab closed).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClosedGroup {
+    pub id: String,
+    pub name: String,
+    pub member_index: usize,
+    pub collapsed: bool,
+}
+
 /// A closed session tab and the place it had (`TabStorage.ClosedTab`). `prompted`: its session
 /// had a prompt, so "Recently closed" lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -320,6 +332,7 @@ pub struct ClosedTab {
     pub tab: Tab,
     pub index: usize,
     pub prompted: bool,
+    pub group: Option<ClosedGroup>,
 }
 
 /// Closed tabs, oldest first, as Desktop's `tabs.closed`: a session appears once, at its latest
@@ -377,7 +390,7 @@ impl Closed {
             if let Some(srv) = d["server"].as_str().filter(|s| !s.is_empty()) {
                 tab.set_server(ServerKey::new(srv));
             }
-            let entry = ClosedTab { tab, index: d["index"].as_u64().unwrap_or(0) as usize, prompted: false };
+            let entry = ClosedTab { tab, index: d["index"].as_u64().unwrap_or(0) as usize, prompted: false, group: None };
             self.push_draft(entry, at);
         }
         expired
@@ -464,7 +477,7 @@ impl Closed {
         let mut closed = Closed::default();
         for c in list {
             let tab = Tab::from_doc(&doc::Tab::Session(c.tab.clone()), c.info.as_ref());
-            closed.push(ClosedTab { tab, index: c.index as usize, prompted: c.info.as_ref().and_then(|i| i.prompted).unwrap_or(false) });
+            closed.push(ClosedTab { tab, index: c.index as usize, prompted: c.info.as_ref().and_then(|i| i.prompted).unwrap_or(false), group: None });
         }
         closed
     }

@@ -26,9 +26,8 @@ pub(super) struct BranchSyncMark {
 /// so `inbox_model::poll` still calls `sync_branches` to drain landed results and retries without
 /// re-cloning every row directory.
 pub(crate) fn branch_dirs(s: &App) -> Vec<String> {
-    use opencode_feature_settings::new_navigation::NavMode;
     use opencode_feature_settings::row_layout::RowItem;
-    if s.settings.new_navigation.mode != NavMode::Sessions {
+    if !s.settings.new_navigation.recent_list() {
         return Vec::new();
     }
     let shows_branch = s

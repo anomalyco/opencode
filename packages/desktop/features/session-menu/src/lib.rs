@@ -280,7 +280,6 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             let uid = tab.map(|x| x.uid.as_str()).unwrap_or_default();
             let shown = closable(host, t);
             let at = shown.iter().position(|x| x.uid == uid);
-            let subagent = known.is_some_and(|i| i.parent.is_some());
             let known = known.is_some() || known_elsewhere;
             let close = [
                 item("close", opencode_i18n::t!("common.closeTab"), true),
@@ -309,7 +308,6 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             let copy_sub = copy::submenu(host, &t.server, &t.id);
             [
                 item("rename", opencode_i18n::t!("common.rename"), known && !regenerating),
-                item("regenerate-title", opencode_i18n::t!("common.regenerateTitle"), known && !subagent && !regenerating),
             ]
             .into_iter()
             .chain(extra)
@@ -327,10 +325,8 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
         Spot::Row | Spot::Header if known.is_none_or(|i| i.parent.is_some() && t.spot == Spot::Header) => vec![],
         Spot::Header => {
             let regenerating = host.menus().generating(&t.server, &t.id);
-            let editing = host.menus().renaming().is_some();
             [
                 item("rename", opencode_i18n::t!("common.rename"), !regenerating),
-                item("regenerate-title", opencode_i18n::t!("common.regenerateTitle"), !editing && !regenerating),
                 item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
                 Line::Sep,
                 item("delete", asks(opencode_i18n::t!("common.delete")), true),
@@ -342,11 +338,9 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             // `home/sessions/view.tsx:924-942`, `project-session-row.tsx:214-230` (opencode#66576, opencode#67748):
             // Rename, Regenerate title, Mark read/unread, Mute/Unmute, ---, Copy >, Export..., ---, Delete...
             let regenerating = host.menus().generating(&t.server, &t.id);
-            let subagent = known.is_some_and(|i| i.parent.is_some());
             let copy_sub = copy::submenu(host, &t.server, &t.id);
             [
                 item("rename", opencode_i18n::t!("common.rename"), !regenerating),
-                item("regenerate-title", opencode_i18n::t!("common.regenerateTitle"), !subagent && !regenerating),
             ]
             .into_iter()
             .chain(read_item)
@@ -518,7 +512,6 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
             }
         }
         "export" => export::export_session_on(host, &t.server, &t.id),
-        "archive" => host.archive_session(&t.server, &t.id, tx),
         "unarchive" => host.unarchive_session(&t.server, &t.id),
         "duplicate" => host.duplicate_session(&t.server, &t.id, tx),
         "read" | "unread" => {

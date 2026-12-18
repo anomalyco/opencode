@@ -637,7 +637,7 @@ impl App {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::type_to_compose::is_paste_key(ev) {
+        if crate::type_to_compose::is_paste_key(ev, tx) {
             crate::type_to_compose::request_paste_focused(self, tx);
             return true;
         }
