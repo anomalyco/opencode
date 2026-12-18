@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::super::child_summary::SummaryImpact;
+use super::child_summary::SummaryImpact;
 
 const RING_CAP: usize = 16;
 pub(super) const LOCAL_BITS: u32 = 26;
