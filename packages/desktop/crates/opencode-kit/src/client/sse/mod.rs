@@ -25,7 +25,7 @@ mod dial;
 mod framing;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use dial::{ConnectedSse, dial_sse};
+pub(super) use dial::{ConnectedSse, ContentEncoding, dial_sse};
 use framing::{
     BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedPartLifecycle, BorrowedStepStreamed,
     BorrowedToolEvent, BorrowedToolProgress, BorrowedUsageUpdated, DeltaKind, ToolEventKind,
