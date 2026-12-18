@@ -655,6 +655,11 @@ pub fn key(host: &mut dyn SessionMenuHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     tx.instant();
     let server = host.active_server();
-    begin_rename(host, &Target::on(&server, &id, Spot::Header));
+    let target = Target::on(&server, &id, Spot::Header);
+    if host.is_narrow() {
+        rename_dialog::open(host, &target);
+    } else {
+        begin_rename(host, &target);
+    }
     true
 }

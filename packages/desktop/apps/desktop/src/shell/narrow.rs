@@ -327,7 +327,8 @@ impl NarrowHost for App {
         let Some(target) = self.tab(uid).map(|t| crate::view::tab_strip::target(self, t)) else {
             return;
         };
-        crate::session_menu::open(self, target, press, tx);
+        // The narrow tabs drawer has no inline rename field, so open the shared Rename dialog.
+        crate::session_menu::open_dialog(self, target, press, tx);
     }
 
     fn has_more_views(&self) -> bool {
@@ -407,7 +408,10 @@ impl Feature<App> for NarrowFeature {
                 // Visually at the bottom (SURFACE_POPOVER), kept in `key_band::POPUP` after
                 // `overlay.popup` and ahead of `key_band::MODAL` to preserve existing key
                 // precedence (flagged for review).
-                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| key(s, ev, tx))
+                // Yield Escape to modals (such as the Rename or Delete dialog) stacked above the drawer.
+                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| {
+                    !crate::popup::modal_open_below_popup(s) && key(s, ev, tx)
+                })
                 .after_key("overlay.popup"),
         );
         // Precaution: layout and narrow machines coordinate sidebar/tab layout transitions.
