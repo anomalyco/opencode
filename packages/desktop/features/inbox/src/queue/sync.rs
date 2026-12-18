@@ -78,6 +78,7 @@ pub(super) fn finish_inbox(host: &mut dyn QueueHost, sid: &str, change: InboxCha
         InboxChange::None => notices,
         InboxChange::Changed => true,
         InboxChange::Delivered(item) => {
+            model::set_user_quick_reply(&item.id, item.quick_reply.and_then(|q| q.text));
             if !item.files.is_empty() {
                 model::set_user_files(&item.id, item.files);
             }

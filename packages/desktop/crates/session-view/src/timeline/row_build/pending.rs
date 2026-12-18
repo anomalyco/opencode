@@ -150,6 +150,7 @@ impl RowSpec {
             return None;
         }
         let scan = crate::user_markdown::scan_prose(text);
+        let quick_reply = model::user_quick_reply(id);
         let (pf, needs_vp) = memo_prompt_fold_with(
             s,
             ctx,
@@ -173,6 +174,7 @@ impl RowSpec {
             [pf.fold.viewport.to_bits(), top.to_bits()],
             (s.user_status_version(id), md_aux, parts::footer_stamp(s, t, id)),
             (turn, more),
+            quick_reply.as_deref(),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
         if let Some(w) = cache && !ctx.assistive && !pf.flags[2] && !pf.flags[3] && !needs_vp {

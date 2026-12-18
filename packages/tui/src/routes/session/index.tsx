@@ -2821,7 +2821,9 @@ function UserMessage(props: { message: SessionMessageUser }) {
   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
   const quickReply = createMemo(() => {
     const item = data.session.pending.list(ctx.sessionID).find((entry) => entry.id === props.message.id)
-    return item?.type === "user" ? item.quickReply : undefined
+    if (item?.type === "user" && item.quickReply) return item.quickReply
+    const reply = props.message.metadata?.["$opencodeQuickReply"]
+    return typeof reply === "string" ? { text: reply } : undefined
   })
   const dialog = useDialog()
   const renderer = useRenderer()

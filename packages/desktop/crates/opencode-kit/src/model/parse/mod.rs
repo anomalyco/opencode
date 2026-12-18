@@ -126,6 +126,7 @@ pub fn parse_message(m: &Value) -> Option<Message> {
     Some(match m["type"].as_str()? {
         "user" => {
             inbox::forget_inbox_payload(&id);
+            super::set_user_quick_reply(&id, m["metadata"]["$opencodeQuickReply"].as_str().map(str::to_owned));
             super::attachment::record_user_files(&id, &m["files"]);
             let secrets = super::parse_attached_secrets(&m["metadata"]);
             if !secrets.is_empty() {

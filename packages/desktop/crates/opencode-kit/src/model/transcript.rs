@@ -438,6 +438,7 @@ impl Transcript {
             "session.prompted" | "session.user.message" => {
                 let id = s(&d["messageID"]);
                 if id.is_empty() || self.contains_id(&id) { return None; }
+                super::set_user_quick_reply(&id, d["metadata"]["$opencodeQuickReply"].as_str().map(str::to_owned));
                 super::attachment::record_user_files(&id, &d["files"]);
                 if super::user_files(&id).is_empty()
                     && let Some(payload) = super::inbox::inbox_payload(&id)

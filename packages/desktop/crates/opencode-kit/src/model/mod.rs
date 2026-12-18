@@ -305,6 +305,27 @@ pub(super) fn model_of(v: &Value) -> Option<Arc<ModelRef>> {
 
 pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 
+static USER_QUICK_REPLIES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn user_quick_replies() -> &'static Mutex<HashMap<String, String>> { USER_QUICK_REPLIES.get_or_init(Default::default) }
+
+/// A delivered prompt's quick reply, kept beside its message so the UI can show it after delivery.
+pub fn user_quick_reply(id: &str) -> Option<String> {
+    user_quick_replies().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned()
+}
+
+pub fn set_user_quick_reply(id: &str, text: Option<String>) {
+    let mut store = user_quick_replies().lock().unwrap_or_else(PoisonError::into_inner);
+    match text {
+        Some(text) => { store.insert(id.to_owned(), text); }
+        None => { store.remove(id); }
+    }
+}
+
+fn has_user_quick_replies() -> bool {
+    USER_QUICK_REPLIES.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+}
+
 /// User messages' creation times, by message id, as [`user_files`] keeps their files.
 fn user_created_store() -> &'static Mutex<HashMap<String, i64>> { USER_CREATED_STORE.get_or_init(Default::default) }
 
@@ -317,6 +338,7 @@ pub fn has_user_message_entries() -> bool {
         || USER_CREATED_STORE
             .get()
             .is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        || has_user_quick_replies()
         || crate::mention::has_entries()
         || crate::quote::has_entries()
         || secret::has_entries()
@@ -335,6 +357,12 @@ pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[At
         created.retain(|id, _| keep_live(id));
         if created.capacity() > created.len().saturating_mul(2).saturating_add(64) { created.shrink_to_fit(); }
         dropped |= created.len() != before;
+    }
+    {
+        let mut replies = user_quick_replies().lock().unwrap_or_else(PoisonError::into_inner);
+        let before = replies.len();
+        replies.retain(|id, _| keep_live(id));
+        dropped |= replies.len() != before;
     }
     crate::mention::retain_user_messages(&keep_live);
     crate::quote::retain_user_comments(&keep_live);

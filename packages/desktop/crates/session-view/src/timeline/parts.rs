@@ -320,19 +320,22 @@ pub fn user_bubble<S: TimelineHost>(
     } else {
         s.user_status(p, id)
     };
-    if pending {
-        let quick_reply = s
-            .inbox_for(session)
+    let quick_reply = if pending {
+        s.inbox_for(session)
             .and_then(|inbox| inbox.items.iter().find(|item| item.id == id))
             .and_then(|item| item.quick_reply.as_ref())
-            .map(|quick_reply| {
-                let body = quick_reply.text.as_deref().filter(|text| !text.trim().is_empty()).unwrap_or("…");
-                text(format!("Quick reply: {body}"))
-                    .key(format!("quick-reply-{id}"))
-                    .font(opencode_ui::style::UI_SMALL)
-                    .color(p.muted)
-                    .wrap_anywhere()
-            });
+            .map(|quick_reply| quick_reply.text.clone().filter(|text| !text.trim().is_empty()).unwrap_or_else(|| "…".to_owned()))
+    } else {
+        model::user_quick_reply(id).filter(|text| !text.trim().is_empty())
+    }
+    .map(|body| {
+        text(format!("Quick reply: {body}"))
+            .key(format!("quick-reply-{id}"))
+            .font(opencode_ui::style::UI_SMALL)
+            .color(p.muted)
+            .wrap_anywhere()
+    });
+    if pending {
         return ui::wrap_bubble_row(face, quick_reply, status, None, over, moving_fold);
     }
     // A run's bubbles share one footer, under its last one, shown while any of them is hovered.
@@ -346,7 +349,7 @@ pub fn user_bubble<S: TimelineHost>(
         let actions = s.user_actions(p, session, id);
         ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
-    ui::wrap_bubble_row(face, None, status, footer.flatten(), over, moving_fold)
+    ui::wrap_bubble_row(face, quick_reply, status, footer.flatten(), over, moving_fold)
 }
 
 /// The hover group a run of prompts shares with the footer under its last bubble (`end`), which
