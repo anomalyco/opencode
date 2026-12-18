@@ -26,7 +26,8 @@ use design::{project_label, server_tag, time_label};
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
-pub(super) const ROW_GAP: f32 = 2.0;
+/// Side tabs' rows sit 3 pt apart (`SLOT_H`, `sections/model.rs`); Recent's match.
+pub(super) const ROW_GAP: f32 = 3.0;
 /// An unread session's title (`.unread .title` in the row designs).
 /// Side tabs' title (`view/sidebar/sections/row.rs`): medium weight at normal tracking.
 const TITLE: TextStyle = UI_MED.tracking(0.0);
