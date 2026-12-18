@@ -551,6 +551,10 @@ impl ComposerHost for App {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        // A commit can arrive before the sequence's focus poll ever sees the preedit.
+        if tx.input_cause() == Some(rune::InputCause::ImeCommit) {
+            crate::key_sequence::cancel(self, tx);
+        }
         // Keep pinned timeline rows riding the composer edge on animated edits (typing line wraps,
         // `FallbackText::apply` paste, field-menu undo/redo/paste plain, touch Return, and `!`
         // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
