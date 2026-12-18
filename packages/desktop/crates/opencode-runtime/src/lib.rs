@@ -13,6 +13,7 @@ pub mod draft;
 pub mod idle;
 pub mod machines;
 pub mod pairing;
+pub mod sections;
 pub mod server_machine;
 pub mod types;
 pub mod window;
