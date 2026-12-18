@@ -3,15 +3,21 @@
 use opencode_ui::popover::{Nav, cycle, nav_tx};
 use rune::{Key, KeyEvent, Tx};
 
-use super::PickerHost;
-use crate::{ADD_PROJECT_KEY, EffortFlyout, Kind, ModelHover, hover, menu, presets, workspace};
+use super::{PickerHost, ops};
+use crate::{ADD_PROJECT_KEY, Kind, hover, menu};
 
+#[inline]
 pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    picker_keys_ops(s, ev, tx)
+}
+
+#[inline(never)]
+fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(open) = s.pickers().open() {
         if open == Kind::Model && s.picker_uses_presets() {
-            return presets::keys::handle(s, ev, tx);
+            return s.preset_key(ev, tx);
         }
-        if open == Kind::Model && workspace::header_menu_key(s, ev, tx) { return true; }
+        if open == Kind::Model && s.header_menu_key(ev, tx) { return true; }
         if open == Kind::Model && flyout_key(s, ev, tx) { return true; }
         let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && ev.mods == Default::default();
         match nav_tx(ev, tx) {
@@ -103,7 +109,8 @@ pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
     false
 }
 
-fn flyout_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
     let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };

@@ -3,10 +3,11 @@
 
 use std::collections::HashSet;
 
+use super::actions::ops;
 use super::state::{
     Entry, Row, RowKind, ValidPreset, by_provider, catalog_offers_speeds, catalog_row_with_prefix,
-    current_preset, group_rows, integration_of, listed_models, model_account_name,
-    model_account_str, model_row, number_rows,
+    group_rows, integration_of, listed_models, model_account_name, model_account_str, model_row,
+    number_rows,
 };
 use super::{Preset, provider_display_name, same_preset};
 use crate::{PickerHost, Pickers};
@@ -18,12 +19,11 @@ pub const CATALOG: &str = "all:";
 /// Recent rows: few enough that the first account's models show under them without scrolling.
 const RECENT_ROWS: usize = 3;
 
-/// The models Recent lists, as the menu opens: the model in use when no favorite is it, then the
-/// models used last that are not starred.
-pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
+#[inline(never)]
+fn recent_at_open_ops(s: &dyn ops::PresetOps) -> Vec<String> {
     let pk = s.pickers();
-    let favorites = super::state::valid_presets(s);
-    let now = current_preset(s);
+    let favorites = ops::valid_presets(s);
+    let now = ops::current_preset(s);
     let starred: HashSet<&str> = favorites.iter().map(|f| f.model.key.as_ref()).collect();
     let mut out: Vec<String> = Vec::with_capacity(RECENT_ROWS);
     if let Some(now) = &now
@@ -42,6 +42,13 @@ pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
         }
     }
     out
+}
+
+/// The models Recent lists, as the menu opens: the model in use when no favorite is it, then the
+/// models used last that are not starred.
+#[inline]
+pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
+    recent_at_open_ops(s)
 }
 
 /// The list with nothing typed: Favorites, Recent, then every model by account.
