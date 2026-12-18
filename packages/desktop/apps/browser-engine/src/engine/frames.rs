@@ -29,13 +29,14 @@ impl EngineManager {
         #[cfg(target_os = "linux")]
         let frames: crate::handlers::FrameRing = self.transport.frames().map(|f| Arc::new(Mutex::new(f)));
         #[cfg(target_os = "macos")]
-        let frames: crate::handlers::FrameRing = Arc::new(Mutex::new(crate::frame_crop::RepaintNeed::Idle));
+        let shared_texture = !self.software_mode.is_software();
+        #[cfg(target_os = "macos")]
+        let frames: crate::handlers::FrameRing =
+            Arc::new(Mutex::new(crate::mac_popup::TabFrames::new(shared_texture)));
         #[cfg(windows)]
         let shared_texture = frames.is_some() && !self.software_mode.is_software();
         #[cfg(target_os = "linux")]
         let shared_texture = self.transport.uses_shared_texture() && !self.software_mode.is_software();
-        #[cfg(target_os = "macos")]
-        let shared_texture = !self.software_mode.is_software();
         let cpu_shm = Arc::new(Mutex::new(crate::cpu_transport::TabCpuShm::new(
             tab_id,
             self.cpu_shm_enabled,
@@ -131,10 +132,7 @@ impl EngineManager {
             ring.lock().unwrap().on_resize();
         }
         #[cfg(target_os = "macos")]
-        crate::frame_crop::step_repaint(
-            &mut t.frames.lock().unwrap(),
-            crate::frame_crop::RepaintEvent::Resized,
-        );
+        t.frames.lock().unwrap().on_resize();
         if !t.render_mode.is_awake() {
             super::lifecycle::note_hidden_resize(&mut t.render_mode, scale_changed);
         } else {
@@ -213,11 +211,7 @@ impl EngineManager {
                 t.host.invalidate(PaintElementType::default());
             }
             #[cfg(target_os = "macos")]
-            if crate::frame_crop::step_repaint(
-                &mut t.frames.lock().unwrap(),
-                crate::frame_crop::RepaintEvent::Poll { now, has_free_slot: true },
-            ) == crate::frame_crop::RepaintEffect::Invalidate
-            {
+            if t.frames.lock().unwrap().poll_repaint(now) {
                 t.host.invalidate(PaintElementType::default());
             }
         }

@@ -1162,7 +1162,15 @@ fn auto_attach(on: bool) -> Value {
         "autoAttach": on,
         "waitForDebuggerOnStart": on,
         "flatten": true,
-        "filter": [{ "type": "iframe", "exclude": false }, { "type": "worker", "exclude": false }, { "exclude": true }],
+        // Include `worklet` alongside `worker` because Chromium's renderer-side auto-attacher
+        // pauses newly spawned worklets (e.g. `AudioWorklet`) under `waitForDebuggerOnStart`
+        // before evaluating the browser-side `filter`; `on_attached` resumes and detaches them.
+        "filter": [
+            { "type": "iframe", "exclude": false },
+            { "type": "worker", "exclude": false },
+            { "type": "worklet", "exclude": false },
+            { "exclude": true },
+        ],
     })
 }
 
