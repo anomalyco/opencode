@@ -109,29 +109,34 @@ fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn toml_to_json(mut value: rune_toml::Value) -> Result<serde_json::Value, String> {
+fn unsupported_toml_value() -> serde_json::Value {
+    // Private 1-key object (not `Null`, which `Option<T>` accepts as `None`) so Serde's
+    // `IgnoredAny` skips unknown fields while every known `Manifest` field rejects it.
+    // Safe only while `Manifest` and its nested structs lack `Value`/map or all-default structs.
+    let mut map = serde_json::Map::with_capacity(1);
+    map.insert("$__toml_unsupported".to_owned(), serde_json::Value::Null);
+    serde_json::Value::Object(map)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn toml_to_json(mut value: rune_toml::Value) -> serde_json::Value {
     // `rune_toml::Value` implements iterative `Drop`, so move payloads out via `&mut`.
     match &mut value {
-        rune_toml::Value::String(s) => Ok(serde_json::Value::String(std::mem::take(s))),
-        rune_toml::Value::Integer(n) => Ok(serde_json::Value::Number((*n).into())),
+        rune_toml::Value::String(s) => serde_json::Value::String(std::mem::take(s)),
+        rune_toml::Value::Integer(n) => serde_json::Value::Number((*n).into()),
         rune_toml::Value::Float(f) => serde_json::Number::from_f64(*f)
-            .map(serde_json::Value::Number)
-            .ok_or_else(|| "non-finite float in manifest".to_owned()),
-        rune_toml::Value::Bool(b) => Ok(serde_json::Value::Bool(*b)),
-        rune_toml::Value::Datetime(_) => Err("unexpected datetime in manifest".to_owned()),
+            .map_or_else(unsupported_toml_value, serde_json::Value::Number),
+        rune_toml::Value::Bool(b) => serde_json::Value::Bool(*b),
+        rune_toml::Value::Datetime(_) => unsupported_toml_value(),
         rune_toml::Value::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items.drain(..) {
-                out.push(toml_to_json(item)?);
-            }
-            Ok(serde_json::Value::Array(out))
+            serde_json::Value::Array(items.drain(..).map(toml_to_json).collect())
         }
         rune_toml::Value::Table(entries) => {
             let mut out = serde_json::Map::with_capacity(entries.len());
             for (key, val) in entries.drain(..) {
-                out.insert(key, toml_to_json(val)?);
+                out.insert(key, toml_to_json(val));
             }
-            Ok(serde_json::Value::Object(out))
+            serde_json::Value::Object(out)
         }
     }
 }
@@ -139,9 +144,10 @@ fn toml_to_json(mut value: rune_toml::Value) -> Result<serde_json::Value, String
 /// Reads and checks a TOML manifest against the contract this host implements.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse(src: &str) -> Result<Manifest, String> {
+    // `rune-toml` parses TOML 1.0, so TOML 1.1-only `\xHH` and `\e` escapes are not accepted.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
-    let json = toml_to_json(value)?;
-    let m: Manifest = serde_json::from_value(json).map_err(|e| e.to_string())?;
+    let m: Manifest = serde_json::from_value(toml_to_json(value)).map_err(|e| e.to_string())?;
     validate_manifest(m)
 }
 
