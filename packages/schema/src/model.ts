@@ -218,3 +218,16 @@ export const Info = Schema.Struct({
         }) satisfies Info,
     })),
   )
+
+/** Deduplicated chat model metadata from models.dev for client autocomplete. */
+export interface CatalogEntry extends Schema.Schema.Type<typeof CatalogEntry> {}
+export const CatalogEntry = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  provider: Schema.String,
+  context: Schema.Int,
+  output: Schema.Int,
+  tools: Schema.Boolean,
+  images: Schema.Boolean,
+  reasoning: Schema.Boolean,
+}).annotate({ identifier: "Model.CatalogEntry" })

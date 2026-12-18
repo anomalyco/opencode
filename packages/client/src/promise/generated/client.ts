@@ -115,6 +115,8 @@ import type {
   ModelListOutput,
   ModelDefaultInput,
   ModelDefaultOutput,
+  ExperimentalModelCatalogInput,
+  ExperimentalModelCatalogOutput,
   ExperimentalGenerateTextInput,
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
@@ -1307,6 +1309,20 @@ export function make(options: ClientOptions) {
             requestOptions,
           ),
       },
+      model: {
+        catalog: (input?: ExperimentalModelCatalogInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalModelCatalogOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/model/catalog`,
+              query: { q: input?.["q"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
       generate: {
         text: (input: ExperimentalGenerateTextInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalGenerateTextOutput }>(
@@ -1467,6 +1483,7 @@ export function make(options: ClientOptions) {
                   baseURL: input["baseURL"],
                   apiKey: input["apiKey"],
                   headers: input["headers"],
+                  discovery: input["discovery"],
                   models: input["models"],
                 },
                 successStatus: 204,

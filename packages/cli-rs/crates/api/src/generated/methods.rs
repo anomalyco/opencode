@@ -80,6 +80,7 @@ impl Client {
     endpoint!(" `GET /api/session/:sessionID/message` (`list`)", message_list, message_list_call, json, MessageListOutput, input: MessageListInput);
     endpoint!(" `GET /api/model` (`list`)", model_list, model_list_call, json, ModelListOutput, input: ModelListInput);
     endpoint!(" `GET /api/model/default` (`default`)", model_default, model_default_call, json, ModelDefaultOutput, input: ModelDefaultInput);
+    endpoint!(" `GET /api/experimental/model/catalog` (`catalog`)", experimental_model_catalog, experimental_model_catalog_call, json, ExperimentalModelCatalogOutput, input: ExperimentalModelCatalogInput);
     endpoint!(" `POST /api/experimental/generate/text` (`text`)", experimental_generate_text, experimental_generate_text_call, data, ExperimentalGenerateTextOutput, input: ExperimentalGenerateTextInput);
     endpoint!(" `POST /api/experimental/generate/image` (`image`)", experimental_generate_image, experimental_generate_image_call, data, ExperimentalGenerateImageOutput, input: ExperimentalGenerateImageInput);
     endpoint!(" `POST /api/experimental/generate/speech` (`speech`)", experimental_generate_speech, experimental_generate_speech_call, binary, bytes::Bytes, input: ExperimentalGenerateSpeechInput);

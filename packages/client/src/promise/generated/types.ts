@@ -267,6 +267,17 @@ export type ModelPromotion = { factor: number; until: string }
 
 export type MoneyUSDPerMillionTokens = number
 
+export type ModelCatalogEntry = {
+  id: string
+  name: string
+  provider: string
+  context: number
+  output: number
+  tools: boolean
+  images: boolean
+  reasoning: boolean
+}
+
 export type GenerateTextResponse = { data: { text: string } }
 
 export type GenerateUsage = { input?: number; output?: number }
@@ -4747,6 +4758,10 @@ export type ModelDefaultInput = { readonly location?: { readonly directory?: str
 
 export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo | null }
 
+export type ExperimentalModelCatalogInput = { readonly q?: string | undefined }
+
+export type ExperimentalModelCatalogOutput = Array<ModelCatalogEntry>
+
 export type ExperimentalGenerateTextInput = {
   readonly prompt: string
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
@@ -4870,7 +4885,18 @@ export type ExperimentalProviderCustomCreateInput = {
   readonly baseURL: string
   readonly apiKey?: string | undefined
   readonly headers?: { readonly [x: string]: string } | undefined
-  readonly models: ReadonlyArray<{ readonly id: string; readonly name?: string }>
+  readonly discovery?: { readonly format: "openai" | "openrouter" | "litellm"; readonly path?: string } | undefined
+  readonly models?:
+    | ReadonlyArray<{
+        readonly id: string
+        readonly name?: string
+        readonly context?: number
+        readonly output?: number
+        readonly tools?: boolean
+        readonly images?: boolean
+        readonly reasoning?: boolean
+      }>
+    | undefined
 }
 
 export type ExperimentalProviderCustomCreateOutput = void

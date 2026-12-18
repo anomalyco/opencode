@@ -1571,6 +1571,16 @@ export interface ModelApi<E = never> {
   readonly default: ModelDefaultOperation<E>
 }
 
+export type ExperimentalModelCatalogInput = { readonly q?: string | undefined }
+export type ExperimentalModelCatalogOutput = ReadonlyArray<Model.CatalogEntry>
+export type ExperimentalModelCatalogOperation<E = never> = (
+  input?: ExperimentalModelCatalogInput,
+) => Effect.Effect<ExperimentalModelCatalogOutput, E>
+
+export interface ExperimentalModelApi<E = never> {
+  readonly catalog: ExperimentalModelCatalogOperation<E>
+}
+
 export type ExperimentalGenerateTextInput = { readonly prompt: string; readonly model?: Model.Ref | undefined }
 export type ExperimentalGenerateTextOutput = { readonly text: string }
 export type ExperimentalGenerateTextOperation<E = never> = (
@@ -1719,7 +1729,8 @@ export type ExperimentalProviderCustomCreateInput = {
   readonly baseURL: string
   readonly apiKey?: string | undefined
   readonly headers?: { readonly [x: string]: string } | undefined
-  readonly models: ReadonlyArray<Provider.CustomModel>
+  readonly discovery?: Provider.CustomDiscovery | undefined
+  readonly models?: ReadonlyArray<Provider.CustomModel> | undefined
 }
 export type ExperimentalProviderCustomCreateOutput = void
 export type ExperimentalProviderCustomCreateOperation<E = never> = (
@@ -3648,6 +3659,7 @@ export interface AppApi<E = never> {
   readonly session: SessionApi<E>
   readonly experimental: ExperimentalApi<E> & {
     readonly session: ExperimentalSessionApi<E>
+    readonly model: ExperimentalModelApi<E>
     readonly generate: ExperimentalGenerateApi<E>
     readonly voice: ExperimentalVoiceApi<E>
     readonly provider: ExperimentalProviderApi<E>

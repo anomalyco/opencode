@@ -121,6 +121,8 @@ import type {
   ModelListOutput,
   ModelDefaultInput,
   ModelDefaultOutput,
+  ExperimentalModelCatalogInput,
+  ExperimentalModelCatalogOutput,
   ExperimentalGenerateTextInput,
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
@@ -1057,6 +1059,15 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
   default: EndpointModelDefault(raw),
 })
 
+const EndpointExperimentalModelCatalog = (raw: RawClient["server.model"]) => (input?: ExperimentalModelCatalogInput) =>
+  preserveEffect<ExperimentalModelCatalogOutput>()(
+    raw["model.catalog"]({ query: { q: input?.["q"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupExperimentalModel = (raw: RawClient["server.model"]) => ({
+  catalog: EndpointExperimentalModelCatalog(raw),
+})
+
 const EndpointExperimentalGenerateText =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTextInput) =>
     preserveEffect<ExperimentalGenerateTextOutput>()(
@@ -1220,6 +1231,7 @@ const EndpointExperimentalProviderCustomCreate =
           baseURL: input["baseURL"],
           apiKey: input["apiKey"],
           headers: input["headers"],
+          discovery: input["discovery"],
           models: input["models"],
         },
       }).pipe(Effect.mapError(mapClientError)),
@@ -2584,6 +2596,7 @@ const adaptClient = (raw: RawClient) => {
     experimental: {
       ...adaptGroupExperimental(raw["server.experimental"]),
       session: adaptGroupExperimentalSession(raw["server.session"]),
+      model: adaptGroupExperimentalModel(raw["server.model"]),
       generate: adaptGroupExperimentalGenerate(raw["server.generate"]),
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
       provider: adaptGroupExperimentalProvider(raw["server.provider"]),

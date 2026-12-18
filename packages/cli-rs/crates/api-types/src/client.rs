@@ -731,6 +731,15 @@ pub fn model_default(input: &ModelDefaultInput) -> Call<ModelDefaultOutput> {
     call
 }
 
+/// `GET /api/experimental/model/catalog` (`catalog`)
+pub fn experimental_model_catalog(input: &ExperimentalModelCatalogInput) -> Call<ExperimentalModelCatalogOutput> {
+    let mut call = Call::new("GET", "/api/experimental/model/catalog".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    if let Some(value) = &input.q {
+        call.query("q", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/generate/text` (`text`)
 pub fn experimental_generate_text(input: &ExperimentalGenerateTextInput) -> Call<ExperimentalGenerateTextOutput> {
     let mut call = Call::new(
@@ -954,7 +963,12 @@ pub fn experimental_provider_custom_create(input: &ExperimentalProviderCustomCre
     if let Some(value) = &input.headers {
         call.field("headers", value);
     }
-    call.field("models", &input.models);
+    if let Some(value) = &input.discovery {
+        call.field("discovery", value);
+    }
+    if let Some(value) = &input.models {
+        call.field("models", value);
+    }
     call
 }
 
@@ -3010,6 +3024,9 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "model.default" => {
             Some((|| Ok(model_default(&ModelDefaultInput { location: field(input, "location")? }).cast()))())
         }
+        "experimental.model.catalog" => {
+            Some((|| Ok(experimental_model_catalog(&ExperimentalModelCatalogInput { q: field(input, "q")? }).cast()))())
+        }
         "experimental.generate.text" => Some((|| {
             Ok(experimental_generate_text(&ExperimentalGenerateTextInput {
                 prompt: field(input, "prompt")?,
@@ -3104,6 +3121,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 base_url: field(input, "baseURL")?,
                 api_key: field(input, "apiKey")?,
                 headers: field(input, "headers")?,
+                discovery: field(input, "discovery")?,
                 models: field(input, "models")?,
             })
             .cast())

@@ -44,6 +44,23 @@ export const ModelGroup = HttpApiGroup.make("server.model")
         }),
       ),
   )
+  .add(
+    HttpApiEndpoint.get("model.catalog", "/api/experimental/model/catalog", {
+      query: Schema.Struct({
+        q: Schema.optional(Schema.String).annotate({
+          description: "Optional search query matched against model ID, display name, and provider name.",
+        }),
+      }),
+      success: Schema.Array(Model.CatalogEntry),
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.model.catalog",
+        summary: "Search model catalog",
+        description:
+          "Return deduplicated chat model definitions from the bundled/cached models.dev catalog for autocomplete. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
   .annotateMerge(
     OpenApi.annotations({
       title: "model",
