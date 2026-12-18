@@ -38,7 +38,7 @@ pub const INHERITED_PERMISSION_MSG: &str =
 fn is_inherited_permission(kind: PermissionKind) -> bool {
     matches!(
         kind,
-        PermissionKind::ClipboardRead | PermissionKind::Location | PermissionKind::Notifications
+        PermissionKind::ClipboardRead | PermissionKind::Location | PermissionKind::Notifications | PermissionKind::LoopbackNetwork
     )
 }
 
@@ -102,6 +102,7 @@ fn content_types(kind: PermissionKind) -> &'static [sys::cef_content_setting_typ
         PermissionKind::Location => &[C::CEF_CONTENT_SETTING_TYPE_GEOLOCATION],
         PermissionKind::Notifications => &[C::CEF_CONTENT_SETTING_TYPE_NOTIFICATIONS],
         PermissionKind::ClipboardRead => &[C::CEF_CONTENT_SETTING_TYPE_CLIPBOARD_READ_WRITE],
+        PermissionKind::LoopbackNetwork => &[C::CEF_CONTENT_SETTING_TYPE_LOOPBACK_NETWORK],
     }
 }
 
@@ -269,6 +270,7 @@ pub fn scrub_legacy_content_settings(ctx: &RequestContext) {
     let tables: &[(&str, PermissionKind)] = &[
         ("profile.content_settings.exceptions.notifications", PermissionKind::Notifications),
         ("profile.content_settings.exceptions.clipboard", PermissionKind::ClipboardRead),
+        ("profile.content_settings.exceptions.loopback_network", PermissionKind::LoopbackNetwork),
         ("profile.content_settings.exceptions.geolocation", PermissionKind::Location),
         ("profile.content_settings.exceptions.geolocation_with_options", PermissionKind::Location),
         ("profile.content_settings.exceptions.media_stream_camera", PermissionKind::Camera),
@@ -488,7 +490,7 @@ impl PermissionTracker {
     }
 
     /// Returns `true` if `url` is an `http(s):` origin holding a live `Default` `ALLOW` (persistent
-    /// or active one-time) for `clipboard-read`, `geolocation`, or `notifications`, OR if `url`
+    /// or active one-time) for `clipboard-read`, `geolocation`, `notifications`, or loopback access, OR if `url`
     /// fails to parse or tracker state is poisoned (fail-closed). Opaque origins (`about:blank`,
     /// `chrome-error://chromewebdata/`, `data:`, etc.) return `false`.
     pub fn has_inherited_default_grant(&self, url: &str) -> bool {

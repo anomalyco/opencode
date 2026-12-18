@@ -6,7 +6,7 @@
 //!   schemes, `file://`, and credentialed URLs emit `EngineMsg::Refused`; user-activated `http(s)` /
 //!   `about:blank` pop-ups emit `EngineMsg::PopupOpen`; non-user-gesture pop-ups emit
 //!   `EngineMsg::PopupBlocked`.
-//! - Permissions outside `{Camera, Microphone, Location, Notifications, ClipboardRead}`, or from
+//! - Permissions outside `{Camera, Microphone, Location, Notifications, ClipboardRead, LoopbackNetwork}`, or from
 //!   cross-origin frames or insecure origins, or when connected to an older app (`!enabled`), are
 //!   denied immediately (never left hanging on `"prompt"`).
 //! - HTTP auth only accepts same-origin/top-level `http(s)` challenges with Basic/Digest/NTLM/
@@ -1040,8 +1040,14 @@ wrap_permission_handler! {
             let geo = P::CEF_PERMISSION_TYPE_GEOLOCATION as u32;
             let notif = P::CEF_PERMISSION_TYPE_NOTIFICATIONS as u32;
             let clip = P::CEF_PERMISSION_TYPE_CLIPBOARD as u32;
-            let known_mask = cam | mic | geo | notif | clip;
+            let loopback = P::CEF_PERMISSION_TYPE_LOOPBACK_NETWORK as u32;
+            let known_mask = cam | mic | geo | notif | clip | loopback;
             if requested_permissions == 0 || (requested_permissions & !known_mask) != 0 {
+                return deny();
+            }
+            // The permission bar names one kind except for camera + microphone. Never hide a
+            // loopback request behind another kind's wording.
+            if requested_permissions & loopback != 0 && requested_permissions != loopback {
                 return deny();
             }
             let raw_origin = requesting_origin.map(CefString::to_string).unwrap_or_default();
@@ -1074,6 +1080,9 @@ wrap_permission_handler! {
             }
             if requested_permissions & clip != 0 {
                 kinds.push(PermissionKind::ClipboardRead);
+            }
+            if requested_permissions & loopback != 0 {
+                kinds.push(PermissionKind::LoopbackNetwork);
             }
             let id = self.shared.next_id();
             let prompt = PermissionPrompt {
