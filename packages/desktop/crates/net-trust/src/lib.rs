@@ -21,7 +21,10 @@
 #![forbid(unsafe_code)]
 
 mod body;
-pub use body::{BodyReadError, DEFAULT_BODY_LIMIT, read_body_bytes_limited, read_body_string_limited};
+pub use body::{
+    BodyReadError, DEFAULT_BODY_LIMIT, read_body_bytes_limited, read_body_string_limited,
+    read_body_string_lossy_limited,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;

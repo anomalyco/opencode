@@ -77,8 +77,19 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
     let agent = net_trust::build_agent(config.build());
     let method = r.method.map_or("GET", |m| m.as_str());
     let mut req = ureq::http::Request::builder().method(method).uri(r.url.as_str());
+    #[cfg(not(target_arch = "wasm32"))]
+    let (mut has_range, mut has_accept_encoding) = (false, false);
     for (k, v) in r.headers.iter().flatten() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            has_range |= k.as_str().eq_ignore_ascii_case("range");
+            has_accept_encoding |= k.as_str().eq_ignore_ascii_case("accept-encoding");
+        }
         req = req.header(k.as_str(), v.as_str());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if has_range && !has_accept_encoding {
+        req = req.header("Accept-Encoding", "identity");
     }
     if let Some(auth) = &r.basic_auth {
         use base64::Engine as _;

@@ -409,8 +409,19 @@ impl Server {
         if let Some(a) = &self.auth {
             req = req.header("Authorization", a);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mut has_range, mut has_accept_encoding) = (false, false);
         for (k, v) in headers {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                has_range |= k.eq_ignore_ascii_case("range");
+                has_accept_encoding |= k.eq_ignore_ascii_case("accept-encoding");
+            }
             req = req.header(*k, *v);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if has_range && !has_accept_encoding {
+            req = req.header("Accept-Encoding", "identity");
         }
         // Avoid allocating a request-level config when no timeout override is requested so
         // `RustlsConnector`'s agent-level `OnceLock` cache populates on the first HTTPS call.
