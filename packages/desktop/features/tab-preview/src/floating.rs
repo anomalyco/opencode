@@ -423,7 +423,7 @@ mod imp {
             inner.staged = StagedState::Idle;
             return true;
         }
-        inner.staged = StagedState::Dirty(desired);
+        inner.staged = StagedState::Dirty(Box::new(desired));
         inner.nudge_wake();
         true
     }

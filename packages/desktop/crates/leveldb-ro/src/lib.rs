@@ -335,15 +335,15 @@ fn open_source(source: &dyn Source, options: &Options<'_>) -> io::Result<Snapsho
                     tables.insert(num, name);
                 }
             }
-            Some((num, FileKind::Log)) => {
-                if num >= log_number || (prev_log_number != 0 && num == prev_log_number) {
-                    if logs.len() >= MAX_LOG_FILES {
-                        return Err(invalid_data("directory exceeds log file cap"));
-                    }
-                    logs.push((num, name));
+            Some((num, FileKind::Log))
+                if num >= log_number || (prev_log_number != 0 && num == prev_log_number) =>
+            {
+                if logs.len() >= MAX_LOG_FILES {
+                    return Err(invalid_data("directory exceeds log file cap"));
                 }
+                logs.push((num, name));
             }
-            None => {}
+            Some((_, FileKind::Log)) | None => {}
         }
     }
 
