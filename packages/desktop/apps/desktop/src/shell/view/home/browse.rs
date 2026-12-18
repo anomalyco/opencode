@@ -4,6 +4,7 @@ use crate::{servers::runtime, widgets};
 use opencode_kit::servers::ServerKey;
 use opencode_search::case_fold::LowerQuery;
 use opencode_ui::popover::ViewportWindow;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_stack_key_parts};
 use rune::{Key, KeyEvent, TextEdit};
 use rune_kit::TextInput;
 use rustc_hash::FxHashSet;
@@ -136,12 +137,14 @@ enum ActivatedRow {
 }
 
 impl BrowseRow<'_> {
-    fn key(self) -> String {
+    fn with_key<R>(self, f: impl FnOnce(&str) -> R) -> R {
         match self {
-            Self::Project { server, project } => format!("browse-{server}-{}", project.id),
-            Self::Back => "browse-back".into(),
-            Self::NewSession { .. } => "browse-new".into(),
-            Self::Session { id, .. } => format!("browse-{id}"),
+            Self::Project { server, project } => {
+                with_stack_key_parts(&["browse-", server.as_str(), "-", project.id.as_str()], f)
+            }
+            Self::Back => f("browse-back"),
+            Self::NewSession { .. } => f("browse-new"),
+            Self::Session { id, .. } => with_prefixed_key("browse-", id, f),
         }
     }
 
@@ -369,14 +372,16 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => None,
     };
     if let Some(forward) = step_dir {
-        let target = step_row(s, selected, forward).map(|(next, row)| (next, row.key()));
-        if let Some((next, row_key)) = target {
+        let next = step_row(s, selected, forward).map(|(next, row)| {
+            tx.instant();
+            row.with_key(|k| tx.scroll_into_view_in(SCROLL_KEY, k));
+            next
+        });
+        if let Some(next) = next {
             match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
                 Browser::Projects { selected, .. } | Browser::History { selected, .. } => *selected = next,
                 Browser::Closed => {}
             }
-            tx.instant();
-            tx.scroll_into_view_in(SCROLL_KEY, row_key);
         }
         return true;
     }
@@ -390,7 +395,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-fn option(p: &Pal, key: String, label: &str, active: bool) -> El {
+fn option(p: &Pal, key: &str, label: &str, active: bool) -> El {
     let mut r = row()
         .key(key)
         .role("option")
@@ -409,7 +414,7 @@ fn option(p: &Pal, key: String, label: &str, active: bool) -> El {
     r
 }
 
-fn row_el(p: &Pal, item: BrowseRow<'_>, key: String, active: bool) -> El {
+fn row_el(p: &Pal, item: BrowseRow<'_>, key: &str, active: bool) -> El {
     match item {
         BrowseRow::Project { server, project } => {
             let (server, owned_project) = (server.clone(), project.clone());
@@ -461,8 +466,9 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let flush_skipped = |list: El, skipped: &mut Option<(usize, usize)>| -> El {
         let Some((first, count)) = skipped.take() else { return list };
         let spacer_h = count as f32 * ROW_H + count.saturating_sub(1) as f32 * ROW_GAP;
+        let mut key_buf = [0u8; 32];
         list.child(
-            el().key(format!("browse-gap-{first}"))
+            el().key(format_index_key(b"browse-gap-", first, &mut key_buf))
                 .w_full()
                 .h(spacer_h)
                 .transition(rune::Transition::none()),
@@ -475,18 +481,21 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         match item {
             BrowseItem::Header(label) => {
                 list = flush_skipped(list, &mut skipped);
-                list = list.child(text(label).key(format!("browse-header-{item_idx}")).font(UI_SMALL).color(p.muted));
+                let mut key_buf = [0u8; 32];
+                list = list.child(text(label).key(format_index_key(b"browse-header-", item_idx, &mut key_buf)).font(UI_SMALL).color(p.muted));
                 y += HEADER_H;
             }
             BrowseItem::Row(row_item) => {
                 let is_active = active_index == Some(row_idx);
                 if is_active || window.is_none_or(|w| w.contains(y, ROW_H)) {
                     list = flush_skipped(list, &mut skipped);
-                    let row_key = row_item.key();
-                    if is_active {
-                        active_key = Some(row_key.clone());
-                    }
-                    list = list.child(row_el(p, row_item, row_key, is_active));
+                    let row_node = row_item.with_key(|row_key| {
+                        if is_active {
+                            active_key = Some(row_key.to_owned());
+                        }
+                        row_el(p, row_item, row_key, is_active)
+                    });
+                    list = list.child(row_node);
                 } else if let Some((_, count)) = &mut skipped {
                     *count += 1;
                 } else {

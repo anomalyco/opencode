@@ -1,5 +1,6 @@
 use super::*;
 use opencode_i18n::t;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune_kit::{ButtonVariant, ScrollBar, ScrollBarStyle};
 
 pub(crate) mod fold;
@@ -322,7 +323,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
         // `sticky h-7 ps-1.5 md:ps-3`, the label `text-muted [font-weight:440]`.
-        let mut head = row().key(format!("h-{title}")).w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
+        let mut head = with_prefixed_key("h-", title, |k| row().key(k)).w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
             .fill(p.bg_base).sticky_top(tier.header_top()).stuck_fade(16.0, 16.0).child(text(title).font(HOME).color(p.muted));
         if n == 0 {
             // Only the first header carries `.home-session-group-header::before` and `::after`
@@ -335,7 +336,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         }
         // `gap-px pt-2 md:pt-4`, `mb-6` but the last. Rows are the list's own children, so one
         // that changes day glides to its new group rather than leaving one and entering another.
-        list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
+        list = list.child(head).child(with_prefixed_key("pad-", title, |k| el().key(k)).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
             note_stop(row::StopRef::Row(ses.id.as_str()));
             list = list.child(row_of(ses, 1.0));
@@ -356,7 +357,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             list = list.child(fold::view(p, title, f, open, folded, tier).role("listitem").mb(1.0));
         }
         if n + 1 < count {
-            list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
+            list = list.child(with_prefixed_key("end-", title, |k| el().key(k)).w_full().h(23.0));
         }
     }
     if let (Some(first), Some(last)) = (first_stop, last_stop) {
@@ -485,10 +486,11 @@ fn unavailable(p: &Pal, title: &str, description: Option<String>, retry: bool) -
 fn placeholder_rows(p: &Pal, tier: Tier, show_project: bool) -> El {
     const WIDTHS: [f32; 6] = [56.0, 38.0, 66.0, 46.0, 30.0, 52.0];
     let mut rows = col().key("home-session-skeleton").w_full().pt(tier.pick(4.0, 12.0)).pr(12.0).child(el().h(28.0)).child(el().h(tier.pick(8.0, 16.0)));
+    let mut key_buf = [0u8; 32];
     for (i, width) in WIDTHS.iter().enumerate() {
         let bar = row().key("bar").grow(1.0).shrink().min_w(0.0).child(el().w_frac(width / 100.0).h(8.0).radius(4.0).fill(p.layer2));
         rows = rows.child(
-            row().key(format!("placeholder-{i}")).w_full().h(if tier == Tier::Narrow && show_project { 48.0 } else { 40.0 })
+            row().key(format_index_key(b"placeholder-", i, &mut key_buf)).w_full().h(if tier == Tier::Narrow && show_project { 48.0 } else { 40.0 })
                 .pl(tier.pick(6.0, 12.0)).pr(tier.pick(12.0, 40.0)).gap(tier.pick(8.0, 6.0)).mb(1.0).center_y()
                 .child(el().size(16.0, 16.0).radius(4.0).fill(p.layer2)).child(bar)
                 .children(show_project.then(|| el().w(64.0).h(8.0).radius(4.0).fill(p.layer1))),
