@@ -4,13 +4,13 @@ use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
-use rustc_hash::{FxHashMap, FxHashSet};
-
-use super::{
+use opencode_runtime::machines::tab_hibernate::{
     BUSY_RECHECK_SECS, CLICK_EVICT_DEFER_SECS, CLOCK_EPS, CoolKind, SessionKey, SweepPolicy,
     TabWarmth, WarmthInput, WarmthOutcome, step_warmth,
 };
+use rune::Tracked;
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use crate::{App, Route, Source, windows};
 
 fn warm_mru_tabs(

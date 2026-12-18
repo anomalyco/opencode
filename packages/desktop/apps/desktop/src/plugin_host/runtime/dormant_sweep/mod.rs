@@ -7,11 +7,15 @@
 
 mod activity;
 mod settings;
-mod warmth;
 
 use opencode_plugin_runtime::dormant::Record;
 #[cfg(feature = "perf-monitor")]
 use opencode_plugin_runtime::dormant::Wait;
+#[cfg(feature = "perf-monitor")]
+use opencode_runtime::machines::plugin_warmth::btree_key_bytes;
+use opencode_runtime::machines::plugin_warmth::{
+    self, SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, step_sweep, step_warmth,
+};
 use rune::Tx;
 
 use super::dormant::{code_block_languages, doze, launcher_needs, shows_launchers};
@@ -24,15 +28,38 @@ use activity::{app_half_busy, busy, evict_idle_app_half_compiled, reclaim_orphan
 pub(super) use activity::{route_on_non_ready_server_cover, source_active};
 pub use settings::wake_settings;
 pub(super) use settings::{has_shown_dormant_settings, record_matches_active_settings_page};
-pub(super) use warmth::ActiveSleep;
-#[cfg(feature = "perf-monitor")]
-use warmth::btree_key_bytes;
-use warmth::{
-    SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, step_sweep, step_warmth,
-};
 
 /// Maximum cold idle window-half VMs put to sleep per active sweep (keeps teardown jitter bounded).
 const MAX_SLEEP_PER_SWEEP: usize = 1;
+
+/// Desktop wrapper over [`plugin_warmth::ActiveSleep`] binding `goal` dormancy and badge-scope
+/// sizing.
+#[derive(Default)]
+pub(super) struct ActiveSleep(plugin_warmth::ActiveSleep<super::event_wakes::GoalDormancy>);
+
+impl std::ops::Deref for ActiveSleep {
+    type Target = plugin_warmth::ActiveSleep<super::event_wakes::GoalDormancy>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl ActiveSleep {
+    pub(super) fn forget(&self, id: &str) {
+        self.0.forget(id, |g| {
+            g.step(super::event_wakes::GoalEvent::Clear);
+        });
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    fn estimated_bytes(&self) -> usize {
+        self.0.estimated_bytes(
+            super::event_wakes::GoalDormancy::estimated_bytes,
+            super::event_wakes::badge_scopes_bytes,
+        )
+    }
+}
 
 #[cfg(feature = "perf-monitor")]
 impl super::dormant::Dormant {
