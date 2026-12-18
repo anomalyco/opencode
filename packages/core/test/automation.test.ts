@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Queue, Schedule, Schema, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { eq, sql } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
@@ -114,7 +114,8 @@ const toggled = Layer.succeed(
   }),
 )
 const virtualDirectories = new Set([enabledDirectory, disabledDirectory, toggleDirectory, missingDirectory])
-const folders = { missingNow: false, missingLookups: 0 }
+const remoteDisabledWorkspace = Workspace.ID.make("wrk_remote_disabled")
+const folders = { missingNow: false, missingLookups: 0, privateOnlyMissing: false, remoteLookups: 0 }
 const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, messageIDs: [] as SessionMessage.ID[] }
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
 let availableModels: Model.Info[] = []
@@ -228,11 +229,12 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* makeLocationServiceMap(
+      const map = yield* makeLocationServiceMap(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
-          if (ref.directory === missingDirectory && folders.missingNow) {
+          if (ref.workspaceID === remoteDisabledWorkspace) folders.remoteLookups++
+          if (ref.directory === missingDirectory && ref.workspaceID === undefined && folders.missingNow) {
             folders.missingLookups++
             return Layer.effectDiscard(
               Effect.fail(
@@ -261,11 +263,13 @@ const locations = makeGlobalNode({
                       App.node.replace(Layer.succeed(App.Service, app)),
                       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
                       Config.node.replace(
-                        ref.directory === enabledDirectory || ref.directory === missingDirectory
-                          ? enabled
-                          : ref.directory === toggleDirectory
-                            ? toggled
-                            : disabled,
+                        ref.workspaceID === remoteDisabledWorkspace
+                          ? disabled
+                          : ref.directory === enabledDirectory || ref.directory === missingDirectory
+                            ? enabled
+                            : ref.directory === toggleDirectory
+                              ? toggled
+                              : disabled,
                       ),
                       Environment.node.replace(
                         ref.workspaceID
@@ -305,6 +309,13 @@ const locations = makeGlobalNode({
           ).pipe(Layer.fresh) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
         },
       )
+      return {
+        ...map,
+        has: (ref) =>
+          folders.privateOnlyMissing && ref.directory === missingDirectory && ref.workspaceID === undefined
+            ? Effect.succeed(true)
+            : map.has(ref),
+      }
     }),
   ),
   deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
@@ -375,6 +386,8 @@ const setup = (directory = enabledDirectory) =>
     toggle.reads = 0
     folders.missingNow = false
     folders.missingLookups = 0
+    folders.privateOnlyMissing = false
+    folders.remoteLookups = 0
     slack.replies = 0
     slack.reads = 0
     slack.messageIDs = []
@@ -1904,6 +1917,49 @@ describe("Automation", () => {
 
       expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
       expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not boot the missing default location when only a private instance is cached", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) })
+      const map = yield* LocationServiceMap.Service
+      folders.missingNow = true
+      yield* map.invalidate(ref)
+      folders.privateOnlyMissing = true
+      folders.missingLookups = 0
+
+      expect(yield* map.has(ref)).toBe(true)
+      expect(Option.isNone(yield* Effect.scoped(map.contextEffectOption(ref)))).toBe(true)
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not skip visibility lookup for a remote workspace session whose path is absent on the host", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      folders.missingNow = true
+      const remote = yield* sessions.create({
+        location: {
+          directory: AbsolutePath.make(missingDirectory),
+          workspaceID: remoteDisabledWorkspace,
+        },
+      })
+      expect(yield* Effect.flip(automations.list({ sessionID: remote.id }))).toMatchObject({
+        _tag: "Automation.DisabledError",
+      })
+      expect(folders.remoteLookups).toBeGreaterThan(0)
       expect(folders.missingLookups).toBe(0)
     }),
   )

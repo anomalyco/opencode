@@ -395,12 +395,15 @@ const layer = Layer.effect(
 
     /** Runs `effect` in the Location of `directory`; fails with DirectoryNotFoundError when the folder is gone. */
     const inDirectory =
-      (directory: string) =>
+      (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.provide(effect, locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })))
+        Effect.provide(
+          effect,
+          locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory), workspaceID })),
+        )
 
     // Config is per location, so an automation follows the config of the directory it runs in.
-    const settings = (directory: string) =>
+    const settings = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       Effect.gen(function* () {
         const config = yield* Config.Service
         const entries = yield* config.entries()
@@ -408,15 +411,16 @@ const layer = Layer.effect(
           enabled: Config.latest(entries, "automations") ?? true,
           timezone: Config.latest(entries, "timezone"),
         }
-      }).pipe(inDirectory(directory))
+      }).pipe(inDirectory(directory, workspaceID))
 
     // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
-    // Skip booting a cold local Location when its directory is missing so periodic polls do not churn.
-    const visible = (directory: string) =>
+    // Skip booting a local Location when its directory is missing so periodic polls do not churn.
+    // Remote workspace placements do not live on the host filesystem, and `locations.has` includes
+    // private instances, so stat local directories directly instead of consulting `has`.
+    const visible = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       Effect.gen(function* () {
-        const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })
-        if (host.available && !(yield* locations.has(ref)) && !(yield* fs.isDir(directory))) return true
-        return yield* settings(directory).pipe(
+        if (workspaceID === undefined && host.available && !(yield* fs.isDir(directory))) return true
+        return yield* settings(directory, workspaceID).pipe(
           Effect.map((value) => value.enabled),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
         )
@@ -1634,7 +1638,8 @@ const layer = Layer.effect(
       list: Effect.fn("Automation.list")(function* (input) {
         if (input?.sessionID !== undefined) {
           const session = yield* sessions.get(input.sessionID)
-          if (!(yield* visible(session.location.directory))) return yield* new DisabledError()
+          if (!(yield* visible(session.location.directory, session.location.workspaceID)))
+            return yield* new DisabledError()
         }
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
