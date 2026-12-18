@@ -52,6 +52,11 @@ pub fn zig_dist_for_host(host: &str) -> Result<ZigDist, String> {
             sha256: "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
             folder: "zig-aarch64-linux-0.17.0",
         }),
+        "loongarch64-unknown-linux-gnu" | "loongarch64-unknown-linux-musl" => Ok(ZigDist {
+            url: "https://ziglang.org/download/0.17.0/zig-loongarch64-linux-0.17.0.tar.xz",
+            sha256: "5a6000b866201c3b3820b563fcfd29641185393e7d35039e50235db418d8367c",
+            folder: "zig-loongarch64-linux-0.17.0",
+        }),
         "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" | "x86_64-pc-windows-gnullvm" => {
             Ok(ZigDist {
                 url: "https://ziglang.org/download/0.17.0/zig-x86_64-windows-0.17.0.zip",
