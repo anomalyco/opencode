@@ -80,7 +80,6 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::collections::BTreeMap;
-    use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, PoisonError, mpsc};
@@ -596,7 +595,7 @@ mod native {
         let dir = active_project_dir_str(app);
         if matches!(
             app.kernel.slots.try_untracked(&CUSTOM_THEMES),
-            Some(ObservedDir::Dir(cur)) if cur.as_deref().map(Path::as_os_str) == dir.map(OsStr::new)
+            Some(ObservedDir::Dir(cur)) if cur.as_deref() == dir.map(Path::new)
         ) {
             return changed;
         }
