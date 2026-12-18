@@ -18,7 +18,7 @@ service.START_TIMEOUT = 60;
 const STOPPED = "Pairing stopped";
 
 service.create = function () {
-    return { status: "open", issued: 0, restartEpoch: 0, active: null, pending: [] };
+    return { status: "open", issued: 0, restartEpoch: 0, remote: null, active: null, pending: [] };
 };
 
 function exec(s, active, args, timeout, effects) {
@@ -99,6 +99,7 @@ service.step = function (state, e) {
     state.active = null;
     if (e.type === "failed") {
         if (active.step === "setting" || active.step === "starting") {
+            state.remote = null;
             state.restartEpoch += 1;
         }
         return advance(state, [{ type: "reject", call: active.call, message: e.message }]);
@@ -106,9 +107,13 @@ service.step = function (state, e) {
     const stdout = e.stdout;
     const request = active.request;
     if (active.step === "reading") {
-        return advance(state, [{ type: "resolve", call: active.call, value: stdout === "true" }]);
+        const enabled = stdout === "true";
+        state.remote = enabled;
+        return advance(state, [{ type: "resolve", call: active.call, value: enabled }]);
     } else if (active.step === "checking") {
-        if ((stdout === "true") === request.enabled) {
+        const enabled = stdout === "true";
+        state.remote = enabled;
+        if (enabled === request.enabled) {
             return advance(state, [{ type: "resolve", call: active.call }]);
         }
         const effects = [];
@@ -117,6 +122,7 @@ service.step = function (state, e) {
     } else if (active.step === "setting") {
         // Changing the setting stops the service; starting it brings it back, with the tunnel
         // when remote access is on.
+        state.remote = request.enabled;
         const effects = [];
         exec(
             state,
@@ -127,6 +133,7 @@ service.step = function (state, e) {
         );
         return effects;
     }
+    state.remote = request.enabled;
     state.restartEpoch += 1;
     return advance(state, [{ type: "resolve", call: active.call }]);
 };

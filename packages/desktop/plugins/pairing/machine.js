@@ -36,6 +36,7 @@ machine.create = function (server, address) {
         restarting: false,
         restartingEnabling: false,
         restartEpoch: 0,
+        recheckRemote: false,
         address: typeof address === "string" && address.length > 0 ? address : null,
         remote: { status: "pending" },
         screen: { status: "pending" },
@@ -134,6 +135,7 @@ function change(s, out, enabled, restart) {
         return out;
     }
     const attempt = nextAttempt(s);
+    s.recheckRemote = false;
     s.remote = { status: "changing", attempt, enabled, restart, previous };
     out.push({
         type: "set-remote",
@@ -312,20 +314,31 @@ function readDone(s, which, attempt, enabled) {
     const out = [{ type: "abort", attempt }];
     if (enabled != null) {
         s[which] = { status: "ready", enabled };
+        // A post-restart recheck finding remote access off stops tunnel polling instead of
+        // silently re-enabling what another window or CLI command just turned off.
+        if (which === "remote" && set.recheck && !enabled && s.address == null && s.dialog.status !== "closed") {
+            return toDialog(s, out, { status: "failed", tunnelFailed: false });
+        }
     } else if (set.failures >= machine.REMOTE_READ_RETRIES) {
         s[which] = { status: "failed" };
     } else {
         const a = nextAttempt(s);
-        s[which] = { status: "loading", attempt: a, waiting: true, failures: set.failures + 1 };
+        s[which] = {
+            status: "loading",
+            attempt: a,
+            waiting: true,
+            failures: set.failures + 1,
+            recheck: set.recheck === true,
+        };
         out.push({ type: "wait", kind: which, attempt: a, delay: machine.readDelay(set.failures) });
         return out;
     }
     return which === "remote" ? settle(s, out) : out;
 }
 
-function read(s, which, failures, out) {
+function read(s, which, failures, out, recheck) {
     const a = nextAttempt(s);
-    s[which] = { status: "loading", attempt: a, waiting: false, failures };
+    s[which] = { status: "loading", attempt: a, waiting: false, failures, recheck: recheck === true };
     out.push({
         type: which === "remote" ? "read-remote" : "read-screen",
         attempt: a,
@@ -350,25 +363,71 @@ machine.step = function (s, e) {
             s.screen = { status: e.pending ? "pending" : "inactive" };
             s.restarting = false;
             s.restartingEnabling = false;
+            s.recheckRemote = false;
         }
         return settle(s, out);
     } else if (t === "service.changed") {
         const restarting = e.restarting === true;
         const enabling = e.enabling === true;
         const epoch = typeof e.epoch === "number" ? e.epoch : s.restartEpoch;
+        const remote = typeof e.remote === "boolean" ? e.remote : null;
         const bumped = !e.initial && epoch !== s.restartEpoch;
-        if (s.restarting === restarting && s.restartingEnabling === enabling && s.restartEpoch === epoch) {
+        const canSyncRemote =
+            !restarting &&
+            remote != null &&
+            (s.remote.status === "ready" || (bumped && (s.remote.status === "failed" || s.remote.status === "loading")));
+        const remoteChanged = canSyncRemote && (s.remote.status !== "ready" || s.remote.enabled !== remote);
+        const needRecheck = bumped && !restarting && remote == null && s.remote.status === "ready";
+        if (
+            s.restarting === restarting &&
+            s.restartingEnabling === enabling &&
+            s.restartEpoch === epoch &&
+            !remoteChanged &&
+            !needRecheck
+        ) {
             return [];
         }
+        const out = [];
+        const wasEnabled = s.remote.status === "ready" ? s.remote.enabled : null;
         s.restarting = restarting;
         s.restartingEnabling = enabling;
         s.restartEpoch = epoch;
-        return bumped ? invalidateDialog(s, [], false, 0, null) : settle(s, []);
+        if (remoteChanged) {
+            abortSetting(s.remote, out);
+            s.remote = { status: "ready", enabled: remote };
+            s.recheckRemote = false;
+        } else if (needRecheck) {
+            s.recheckRemote = false;
+            read(s, "remote", 0, out, true);
+        } else if (bumped && !restarting && remote != null) {
+            s.recheckRemote = false;
+        }
+        const turnedOff =
+            !e.initial &&
+            !restarting &&
+            s.address == null &&
+            s.remote.status === "ready" &&
+            !s.remote.enabled &&
+            ((bumped && remote === false) || (remoteChanged && wasEnabled === true));
+        if (turnedOff && d.status !== "closed") {
+            return toDialog(s, out, { status: "failed", tunnelFailed: false });
+        }
+        return bumped ? invalidateDialog(s, out, false, 0, null) : settle(s, out);
     } else if (t === "service.restarted") {
         if (d.status === "code-error") {
             return [];
         }
-        return invalidateDialog(s, [], e.delayed === true, 0, e.pid ?? null);
+        const out = [];
+        const nextPid = e.pid ?? null;
+        if (!isServiceChanging(s)) {
+            if (nextPid != null && s.remote.status === "ready") {
+                s.recheckRemote = false;
+                read(s, "remote", 0, out, true);
+            } else if (nextPid == null && s.address == null) {
+                s.recheckRemote = true;
+            }
+        }
+        return invalidateDialog(s, out, e.delayed === true, 0, nextPid);
     } else if (t === "server.changed") {
         if (s.server === e.available) {
             return [];
@@ -384,7 +443,7 @@ machine.step = function (s, e) {
         if (set.status !== "loading" || !set.waiting || set.attempt !== e.attempt) {
             return [];
         }
-        return read(s, e.kind, set.failures, [{ type: "abort", attempt: e.attempt }]);
+        return read(s, e.kind, set.failures, [{ type: "abort", attempt: e.attempt }], set.recheck === true);
     } else if (t === "toggled") {
         const r = s.remote;
         // A change reads the setting before it writes, so the switch also works after a read
@@ -440,6 +499,7 @@ machine.step = function (s, e) {
         }
         return settle(s, out);
     } else if (t === "dialog.closed") {
+        s.recheckRemote = false;
         return toDialog(s, [], { status: "closed" });
     } else if (t === "address.saved") {
         if (d.status === "closed") {
@@ -472,14 +532,22 @@ machine.step = function (s, e) {
         if (d.status !== "tunnel" || d.waiting || d.attempt !== e.attempt) {
             return [];
         }
+        s.recheckRemote = false;
         return fetchCode(s, [], e.tunnel, e.pid ?? null, true, d.staleRetries ?? 0);
     } else if (t === "tunnel.missing") {
         if (d.status !== "tunnel" || d.waiting || d.attempt !== e.attempt) {
             return [];
         }
+        const out = [{ type: "abort", attempt: e.attempt }];
+        if (e.alive && s.recheckRemote) {
+            s.recheckRemote = false;
+            if (s.remote.status === "ready") {
+                read(s, "remote", 0, out, true);
+            }
+        }
         if (d.retries >= machine.TUNNEL_RETRIES) {
             s.dialog = { status: "failed", tunnelFailed: true };
-            return [{ type: "abort", attempt: e.attempt }];
+            return out;
         }
         const a = nextAttempt(s);
         s.dialog = {
@@ -489,10 +557,8 @@ machine.step = function (s, e) {
             retries: d.retries + 1,
             staleRetries: d.staleRetries ?? 0,
         };
-        return [
-            { type: "abort", attempt: e.attempt },
-            { type: "wait", kind: "tunnel", attempt: a, delay: machine.TUNNEL_RETRY_DELAY },
-        ];
+        out.push({ type: "wait", kind: "tunnel", attempt: a, delay: machine.TUNNEL_RETRY_DELAY });
+        return out;
     } else if (t === "server.ready") {
         if (d.status !== "waiting" || d.waiting || d.attempt !== e.attempt) {
             return [];

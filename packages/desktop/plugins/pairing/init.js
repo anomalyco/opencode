@@ -167,8 +167,12 @@ module.exports = plugin.defineWindow((ctx) => {
     let tickerGen = 0;
     let main = "";
     let syncedService = false;
-    let checkingServer = false;
-    let watching = false;
+    let lastRemote = null;
+    let checkGen = 1;
+    let checkInFlightGen = 0;
+    let connectedSub = null;
+    let serversSub = null;
+    let dialogSeenOpen = false;
     let lastLocalHealthy = null;
     let lastLocalSig = null;
 
@@ -207,6 +211,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const a = api();
         if (!a) {
             syncedService = false;
+            lastRemote = null;
             return;
         }
         const initial = !syncedService;
@@ -214,10 +219,17 @@ module.exports = plugin.defineWindow((ctx) => {
         const restarting = a.restarting === true;
         const enabling = a.enabling === true;
         const epoch = typeof a.restartEpoch === "number" ? a.restartEpoch : 0;
-        if (state.restarting === restarting && state.restartingEnabling === enabling && state.restartEpoch === epoch) {
+        const remote = typeof a.remote === "boolean" ? a.remote : null;
+        if (
+            state.restarting === restarting &&
+            state.restartingEnabling === enabling &&
+            state.restartEpoch === epoch &&
+            lastRemote === remote
+        ) {
             return;
         }
-        dispatch({ type: "service.changed", initial, restarting, enabling, epoch });
+        lastRemote = remote;
+        dispatch({ type: "service.changed", initial, restarting, enabling, epoch, remote });
     }
 
     // Asks the app half; `answer` turns its result into the machine's event. A missing app half
@@ -266,8 +278,59 @@ module.exports = plugin.defineWindow((ctx) => {
         return serverRequest("GET", "local:/api/info", { timeout: Math.max(1, Math.min(timeout, 10)) });
     }
 
+    function disconnect(handle) {
+        if (handle != null && typeof handle.Disconnect === "function") {
+            handle.Disconnect();
+        }
+    }
+
+    function stopWatch() {
+        const c = connectedSub;
+        const s = serversSub;
+        connectedSub = null;
+        serversSub = null;
+        lastLocalHealthy = null;
+        lastLocalSig = null;
+        disconnect(c);
+        disconnect(s);
+    }
+
+    // Reconciles local state when the host replaced or closed the dialog without firing `onDismiss`.
+    function closeIfDismissed() {
+        if (!state || state.dialog.status === "closed") {
+            stopWatch();
+            return true;
+        }
+        if (Dialog.IsOpen("pair")) {
+            dialogSeenOpen = true;
+            return false;
+        }
+        stopWatch();
+        editing = false;
+        invalid = false;
+        dispatch({ type: "dialog.closed" });
+        if (copyState.status !== "idle") {
+            dispatchCopy({ type: "reset" });
+        }
+        return true;
+    }
+
+    // Before the host drains the queued `Dialog.Open` request after `onPress`, `Dialog.IsOpen` can
+    // still report false for an immediate microtask rejection (e.g. `NO_LOCAL_SERVER`).
+    function closeIfDismissedAfterOpen() {
+        if (Dialog.IsOpen("pair")) {
+            dialogSeenOpen = true;
+            return false;
+        }
+        return dialogSeenOpen ? closeIfDismissed() : false;
+    }
+
     function checkServer() {
-        if (checkingServer || !state) {
+        if (!state) {
+            return;
+        }
+        const gen = checkGen;
+        if (checkInFlightGen === gen) {
             return;
         }
         const d = state.dialog;
@@ -278,15 +341,11 @@ module.exports = plugin.defineWindow((ctx) => {
         const attempt = d.status === "code" ? d.attempt : null;
         const expectedPid = d.pid ?? null;
         const expectedTunnel = state.address == null ? d.address : null;
-        checkingServer = true;
+        checkInFlightGen = gen;
         task.spawn(async () => {
             try {
                 const [info, noServer] = await serverInfo(3);
-                if (!state) {
-                    return;
-                }
-                if (noServer) {
-                    dispatch({ type: "server.changed", available: false });
+                if (gen !== checkGen || !state) {
                     return;
                 }
                 const cur = state.dialog;
@@ -295,6 +354,13 @@ module.exports = plugin.defineWindow((ctx) => {
                         ? cur.status !== "ready" || cur.code !== code
                         : cur.status !== "code" || cur.attempt !== attempt
                 ) {
+                    return;
+                }
+                if (closeIfDismissed()) {
+                    return;
+                }
+                if (noServer) {
+                    dispatch({ type: "server.changed", available: false });
                     return;
                 }
                 if (!info) {
@@ -310,7 +376,9 @@ module.exports = plugin.defineWindow((ctx) => {
                     dispatch({ type: "service.restarted", pid, delayed: false });
                 }
             } finally {
-                checkingServer = false;
+                if (checkInFlightGen === gen) {
+                    checkInFlightGen = 0;
+                }
             }
         });
     }
@@ -325,15 +393,15 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function ensureWatch() {
-        if (watching) {
+        if (connectedSub != null && serversSub != null) {
             return;
         }
-        watching = true;
+        stopWatch();
         const snap = snapshotLocal();
         lastLocalHealthy = snap.healthy;
         lastLocalSig = snap.sig;
-        Server.Connected.Connect((up) => {
-            if (!state || state.dialog.status === "closed" || Servers.Current() !== "local") {
+        connectedSub = Server.Connected.Connect((up) => {
+            if (closeIfDismissed() || Servers.Current() !== "local") {
                 return;
             }
             if (!up) {
@@ -342,13 +410,16 @@ module.exports = plugin.defineWindow((ctx) => {
                 checkServer();
             }
         });
-        Servers.Changed.Connect(() => {
+        serversSub = Servers.Changed.Connect(() => {
+            if (closeIfDismissed()) {
+                return;
+            }
             const next = snapshotLocal();
             const prevHealthy = lastLocalHealthy;
             const prevSig = lastLocalSig;
             lastLocalHealthy = next.healthy;
             lastLocalSig = next.sig;
-            if (next.sig === prevSig || !state || state.dialog.status === "closed") {
+            if (next.sig === prevSig) {
                 return;
             }
             if (prevHealthy === true && (next.healthy === false || next.checking)) {
@@ -369,11 +440,24 @@ module.exports = plugin.defineWindow((ctx) => {
             delete timers[attempt];
             delete calls[attempt];
         } else if (t === "open-dialog") {
+            dialogSeenOpen = false;
             Dialog.Open("pair");
         } else if (t === "store-address") {
             addressStore.Set({ url: effect.address ?? null });
         } else if (t === "wait") {
-            timer(attempt, effect.delay, { type: "wait.ended", kind: effect.kind, attempt });
+            const kind = effect.kind;
+            if (kind === "tunnel" || kind === "server") {
+                timers[attempt] = task.delay(effect.delay, () => {
+                    delete timers[attempt];
+                    delete calls[attempt];
+                    if (closeIfDismissed()) {
+                        return;
+                    }
+                    dispatch({ type: "wait.ended", kind, attempt });
+                });
+            } else {
+                timer(attempt, effect.delay, { type: "wait.ended", kind, attempt });
+            }
         } else if (t === "read-remote") {
             timer(attempt, effect.timeout, { type: "read.done", attempt });
             ask(attempt, "remote", null, (r) => ({
@@ -412,14 +496,17 @@ module.exports = plugin.defineWindow((ctx) => {
             task.spawn(async () => {
                 const [info, noServer] = await serverInfo(effect.timeout);
                 syncService();
+                if (!timers[attempt] || closeIfDismissedAfterOpen()) {
+                    return;
+                }
                 const tunnel = info ? remoteAddress(info.urls) : null;
-                if (timers[attempt] && noServer) {
+                if (noServer) {
                     dispatch({ type: "server.changed", available: false });
-                } else if (timers[attempt]) {
+                } else {
                     dispatch(
                         tunnel
                             ? { type: "tunnel.found", attempt, tunnel, pid: serverPid(info) }
-                            : { type: "tunnel.missing", attempt }
+                            : { type: "tunnel.missing", attempt, alive: info != null }
                     );
                 }
             });
@@ -428,9 +515,12 @@ module.exports = plugin.defineWindow((ctx) => {
             task.spawn(async () => {
                 const [info, noServer] = await serverInfo(effect.timeout);
                 syncService();
-                if (timers[attempt] && noServer) {
+                if (!timers[attempt] || closeIfDismissedAfterOpen()) {
+                    return;
+                }
+                if (noServer) {
                     dispatch({ type: "server.changed", available: false });
-                } else if (timers[attempt]) {
+                } else {
                     dispatch(
                         info
                             ? { type: "server.ready", attempt, pid: serverPid(info) }
@@ -448,7 +538,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (pidBefore == null) {
                     const [infoBefore, noServerBefore] = await serverInfo(probeTimeout);
                     syncService();
-                    if (!timers[attempt]) {
+                    if (!timers[attempt] || closeIfDismissedAfterOpen()) {
                         return;
                     }
                     if (noServerBefore) {
@@ -463,7 +553,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
                 const [pairing, noServer, status] = await serverRequest("POST", "local:/api/pair");
                 syncService();
-                if (!timers[attempt]) {
+                if (!timers[attempt] || closeIfDismissedAfterOpen()) {
                     return;
                 }
                 if (noServer) {
@@ -480,7 +570,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
                 const [infoAfter, noServerAfter] = await serverInfo(probeTimeout);
                 syncService();
-                if (!timers[attempt]) {
+                if (!timers[attempt] || closeIfDismissedAfterOpen()) {
                     return;
                 }
                 if (noServerAfter) {
@@ -519,7 +609,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ticker = task.spawn(async () => {
                 while (true) {
                     await task.wait(1);
-                    if (gen !== tickerGen) {
+                    if (gen !== tickerGen || closeIfDismissed()) {
                         return;
                     }
                     dispatch({ type: "tick", now: System.Now() });
@@ -551,6 +641,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (draining) {
             return;
         }
+        const wasOpen = state.dialog.status !== "closed";
         const wasReady = state.dialog.status === "ready";
         draining = true;
         try {
@@ -567,6 +658,12 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         if (state.dialog.status !== "closed") {
             ensureWatch();
+        } else {
+            dialogSeenOpen = false;
+            if (wasOpen) {
+                checkGen += 1;
+            }
+            stopWatch();
         }
         clock();
         rev.Fire();
@@ -617,6 +714,7 @@ module.exports = plugin.defineWindow((ctx) => {
         main = key;
         if (status !== "active") {
             syncedService = false;
+            lastRemote = null;
         }
         dispatch({ type: "main.changed", active: status === "active", pending: status === "pending" });
     }
@@ -789,6 +887,9 @@ module.exports = plugin.defineWindow((ctx) => {
             return null;
         }
         const d = s.dialog;
+        if (d.status !== "closed") {
+            dialogSeenOpen = true;
+        }
         const loading = d.status === "code" || d.status === "waiting" || d.status === "restarting";
         const setup = d.status === "turning-on" || d.status === "tunnel";
         const kind = loading ? "loading" : setup ? "setup" : d.status;
@@ -1063,5 +1164,15 @@ module.exports = plugin.defineWindow((ctx) => {
         run: () => {
             Layout.OpenSettings("pairing");
         },
+    });
+
+    ctx.Disposing.Connect(() => {
+        checkGen += 1;
+        stopWatch();
+        tickerGen += 1;
+        cancel(ticker);
+        ticker = null;
+        cancel(copyTimer);
+        copyTimer = null;
     });
 });
