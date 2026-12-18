@@ -141,7 +141,7 @@ rustc-hash = "2"
 # Objects keep their keys in the order they arrive, as JavaScript's do: a tool's arguments list as
 # Desktop lists them.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
-ureq = { version = "3.4", default-features = false, features = ["gzip"] }
+ureq = { version = "3.4", default-features = false }
 url = "2"
 
 [patch.crates-io]
@@ -193,10 +193,6 @@ opt-level = 3
 [profile.dev.package.rune-text]
 opt-level = 3
 [profile.dev.package.rune-image]
-opt-level = 3
-[profile.dev.package.flate2]
-opt-level = 3
-[profile.dev.package.crc32fast]
 opt-level = 3
 [profile.dev.package.opencode-search]
 opt-level = 3
