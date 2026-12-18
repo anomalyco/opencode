@@ -108,12 +108,11 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
         icon(&ic::CHEVRON_DOWN, 14.0).key("chevron").color(p.icon_muted),
         if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 },
     )
-    .mirror_in_rtl();
+    .mirror_in_rtl()
+    .a11y_hidden();
+    let button_label = (!searching).then(|| format!("{name} models"));
     let mut header = row()
         .key("header")
-        .role("button")
-        .expanded(open)
-        .label(format!("{name} models"))
         .w_full()
         .h(28.0)
         .py(4.0)
@@ -124,17 +123,21 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
         .radius(6.0)
         .child(row().size(20.0, 20.0).center().child(chevron))
         .child(row().gap(8.0).center_y().children(s.picker_provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
-    if !searching {
+    if let Some(label) = button_label {
         header = header
+            .role("button")
+            .expanded(open)
+            .label(label)
             .focus_default(p)
             .hover(p.hover)
             .press(p.pressed)
             .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
-                let collapsed = &mut s.pickers_mut().collapsed_providers;
-                if !collapsed.remove(&fold) {
-                    collapsed.insert(fold.clone());
+                let pk = s.pickers_mut();
+                if !pk.collapsed_providers.remove(&fold) {
+                    pk.collapsed_providers.insert(fold.clone());
+                    pk.hover = super::hover::Hover::fresh();
                 }
             });
     }
