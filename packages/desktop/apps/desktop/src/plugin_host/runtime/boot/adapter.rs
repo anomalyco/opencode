@@ -11,6 +11,20 @@ use std::sync::Arc;
 #[cfg(target_arch = "wasm32")]
 use std::time::Duration;
 
+use opencode_feature_plugin_boot::core;
+use opencode_feature_plugin_boot::deferred;
+use opencode_feature_plugin_boot::host::{
+    AdoptedPlugin, AppHalfStamp, BoolAction, BootAction, FirstScreenPlan, FolderScan, FoundQuery,
+    HostQuery, PluginBootHost, PluginEntry, PluginLifeKind, PluginVisit, ReadMode, StringListQuery,
+    TextQuery,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_plugin_boot::host::{CompileHooks, CompileJob};
+#[cfg(target_arch = "wasm32")]
+use opencode_feature_plugin_boot::page_later::{PageLaterEffect, PageLaterEvent};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_plugin_boot::watch_core;
+use opencode_feature_plugin_boot::watch_core::PluginRootWatcher;
 use opencode_plugin_runtime::boot::Boot;
 use opencode_plugin_runtime::capabilities::CapabilitySet;
 #[cfg(target_arch = "wasm32")]
@@ -29,20 +43,6 @@ use super::super::{
     app_half, dormant, dormant_sweep, engine, event_wakes, first_screen, hot, lifecycle, plugin,
     poll_state, sources,
 };
-use super::core;
-use super::deferred;
-use super::host::{
-    AdoptedPlugin, AppHalfStamp, BoolAction, BootAction, FirstScreenPlan, FolderScan, FoundQuery,
-    HostQuery, PluginBootHost, PluginEntry, PluginLifeKind, PluginVisit, ReadMode, StringListQuery,
-    TextQuery,
-};
-#[cfg(not(target_arch = "wasm32"))]
-use super::host::{CompileHooks, CompileJob};
-#[cfg(target_arch = "wasm32")]
-use super::page_later::{PageLaterEffect, PageLaterEvent};
-#[cfg(not(target_arch = "wasm32"))]
-use super::watch_core;
-use super::watch_core::PluginRootWatcher;
 use crate::App;
 #[cfg(target_arch = "wasm32")]
 use crate::plugin_host::ui::inspector::{InspectorState, PLUGIN_INSPECTOR};

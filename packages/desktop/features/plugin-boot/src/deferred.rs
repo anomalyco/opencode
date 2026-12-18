@@ -214,7 +214,7 @@ fn step_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx) -> StepOutcome {
 /// `wasm32` through [`page_later::PageLater`] so browser input, paint, scrolling, and transcript
 /// loads are never stalled behind back-to-back JS VM boots.
 #[cfg(target_arch = "wasm32")]
-pub(super) fn start_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx, token: u64) {
+pub fn start_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx, token: u64) {
     if host.query(HostQuery::EngineFailed) {
         let _ = host.step_page_later(page_later::PageLaterEvent::Drained);
         if !host.query(HostQuery::Headless) {
@@ -306,7 +306,7 @@ pub(super) fn run_later_slice(host: &mut dyn PluginBootHost, tx: &mut Tx) -> Tur
 /// turn. Marks `tx.live_only()` when every step stayed off-screen so silent turns skip redundant
 /// root commits and redraws (`jobs::drain_window_jobs`).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn start_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
+pub fn start_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
     match run_later_slice(host, tx) {
         TurnCommit::Visible => tx.instant(),
         TurnCommit::Quiet if !host.query(HostQuery::Headless) => tx.live_only(),
@@ -319,7 +319,7 @@ pub(super) fn spawn_read_folders(host: &dyn PluginBootHost) {
 }
 
 /// Applies the completed initial post-first-frame folder scan on the window thread.
-pub(super) fn finish_read_folders(host: &mut dyn PluginBootHost, found: Vec<Found>, tx: &mut Tx) {
+pub fn finish_read_folders(host: &mut dyn PluginBootHost, found: Vec<Found>, tx: &mut Tx) {
     let empty = found.is_empty();
     if !empty {
         adopt(host, found);

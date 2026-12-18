@@ -1,24 +1,19 @@
-//! Plugin discovery, staged startup (first screen before first frame, dormant records, and
-//! one-per-turn deferred loading), plugin folder scanning, and tier adoption.
+//! Desktop host facade for `opencode-feature-plugin-boot` (`features/plugin-boot`).
 //!
-//! All staged-boot policy, deferred-turn pacing, on-demand adoption, and watcher state transitions
-//! live behind [`host::PluginBootHost`] so the submodules are ready to move into a standalone
-//! crate; this facade and [`adapter`] keep `PLUGIN_ROOT_WATCHER` slot ownership, deferred
-//! window-thread delivery callbacks, and every external `plugin_host::runtime::boot::*` path and
-//! signature unchanged.
+//! Plugin discovery, staged startup (first screen before first frame, dormant records, and
+//! one-per-turn deferred loading), plugin folder scanning, on-demand adoption, and watcher state
+//! transitions live in `opencode-feature-plugin-boot` behind
+//! [`opencode_feature_plugin_boot::host::PluginBootHost`]; this facade and [`adapter`] keep
+//! `PLUGIN_ROOT_WATCHER` slot ownership, deferred window-thread delivery callbacks, and every
+//! external `plugin_host::runtime::boot::*` path and signature unchanged.
 
 #![forbid(unsafe_code)]
 
 mod adapter;
-mod core;
-mod deferred;
-mod host;
-mod later;
-#[cfg(target_arch = "wasm32")]
-mod page_later;
-#[path = "boot/watch.rs"]
-mod watch_core;
 
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_plugin_boot::watch_core;
+use opencode_feature_plugin_boot::{core, later};
 use opencode_plugin_runtime::dormant::{Record, Wait};
 use opencode_plugin_runtime::sources::Found;
 use rune::{KeyEvent, Tx, Waker};
@@ -27,9 +22,9 @@ pub(crate) use adapter::PLUGIN_ROOT_WATCHER;
 #[cfg(target_os = "macos")]
 pub(super) use adapter::start_deferred_app_half;
 pub(super) use adapter::{background, save_record};
-pub(crate) use opencode_plugin_runtime::boot::Boot;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use page_later::PageLater;
+pub(crate) use opencode_feature_plugin_boot::page_later::PageLater;
+pub(crate) use opencode_plugin_runtime::boot::Boot;
 
 use super::engine::ErasedCompiled;
 use crate::App;

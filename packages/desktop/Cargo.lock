@@ -1029,6 +1029,7 @@ dependencies = [
  "opencode-feature-office",
  "opencode-feature-open-in",
  "opencode-feature-panels",
+ "opencode-feature-plugin-boot",
  "opencode-feature-projects",
  "opencode-feature-restore",
  "opencode-feature-review",
@@ -1478,6 +1479,16 @@ dependencies = [
  "rune-knobs",
  "rune-theme-opencode",
  "serde_json",
+]
+
+[[package]]
+name = "opencode-feature-plugin-boot"
+version = "0.0.1"
+dependencies = [
+ "opencode-plugin-runtime",
+ "opencode-plugin-spec",
+ "rune",
+ "rune-psychoscript",
 ]
 
 [[package]]
