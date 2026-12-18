@@ -331,7 +331,7 @@ const layer = Layer.effect(
             else inflight.delete(id)
           }),
       )
-    const info = (record: Record) => toInfo(record, inflight.has(record.id))
+    const info = (record: Record, isRunning = inflight.has(record.id)) => toInfo(record, isRunning)
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
@@ -1650,6 +1650,9 @@ const layer = Layer.effect(
           directory === undefined
             ? undefined
             : (yield* projects.resolve(AbsolutePath.make(directory), { persist: false })).id
+        // Snapshot `inflight` before reading SQLite and awaiting `visible` (which may stat the host
+        // filesystem): `inflight` clears only after `settle` commits, preventing a torn snapshot.
+        const active = new Set(inflight.keys())
         const rows = yield* db
           .select()
           .from(AutomationTable)
@@ -1669,10 +1672,13 @@ const layer = Layer.effect(
         const shown = new Set(
           yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map(info)
+        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map((record) =>
+          info(record, active.has(record.id)),
+        )
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
-        return info(yield* findVisible(id, options?.projectID))
+        const isRunning = inflight.has(id)
+        return info(yield* findVisible(id, options?.projectID), isRunning)
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
         const record = yield* findVisible(id)

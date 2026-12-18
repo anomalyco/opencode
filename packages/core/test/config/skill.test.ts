@@ -622,20 +622,28 @@ describe("ConfigSkillPlugin.Plugin", () => {
             await write(second, "two", "v1")
             await write(claudeSkills, "compat", "v1")
           })
-          const pubsub = yield* PubSub.unbounded<{ readonly target: string; readonly update: Watcher.Update }>()
-          const emit = (target: string, update: Watcher.Update) => PubSub.publish(pubsub, { target, update })
+          const pubsub = yield* PubSub.unbounded<{
+            readonly generation: number
+            readonly target: string
+            readonly update: Watcher.Update
+          }>()
           const norm = (target: string) => path.resolve(target).toLowerCase()
           const subscribes: string[] = []
           const unsubscribes: string[] = []
+          const latestGen = new Map<string, number>()
+          const emit = (target: string, update: Watcher.Update, generation = latestGen.get(target) ?? 0) =>
+            PubSub.publish(pubsub, { generation, target, update })
           const eventsLayer = Layer.succeed(
             Watcher.Service,
             Watcher.Service.of({
               subscribe: (input) =>
                 Effect.sync(() => {
                   const key = norm(input.path)
+                  const generation = (latestGen.get(key) ?? 0) + 1
+                  latestGen.set(key, generation)
                   subscribes.push(key)
                   return Stream.fromPubSub(pubsub).pipe(
-                    Stream.filter((item) => item.target === key),
+                    Stream.filter((item) => item.target === key && item.generation === generation),
                     Stream.map((item) => item.update),
                     Stream.ensuring(Effect.sync(() => unsubscribes.push(key))),
                   )
@@ -690,6 +698,27 @@ describe("ConfigSkillPlugin.Plugin", () => {
             yield* drain
             expect(subscribes).toEqual(initialSubscribes)
             expect(unsubscribes).toEqual([secondKey])
+
+            // Deleting and recreating `first` replaces the stale watch so subsequent skill `three` is reported.
+            const oldGen = latestGen.get(firstKey)!
+            yield* Effect.promise(async () => {
+              await fs.rm(first, { recursive: true, force: true })
+              await fs.mkdir(path.join(first, "two"), { recursive: true })
+              await write(first, "two", "v1")
+            })
+            yield* emit(firstKey, { type: "create", path: path.join(first, "two", "SKILL.md") }, oldGen)
+            yield* advance(() => reloads === 4)
+            yield* drain
+            expect(latestGen.get(firstKey)).toBe(oldGen + 1)
+            expect(unsubscribes).toEqual([secondKey, firstKey])
+
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.join(first, "three"), { recursive: true })
+              await write(first, "three", "v1")
+            })
+            yield* emit(firstKey, { type: "create", path: path.join(first, "three", "SKILL.md") }, oldGen + 1)
+            yield* advance(() => reloads === 5)
+            expect((yield* service.list()).map((item) => item.id)).toContain(Skill.ID.make("three"))
           }).pipe(
             Effect.provide(eventsLayer),
             Effect.provide(Config.testLayer([], { claude: [AbsolutePath.make(claude)], agents: [] })),

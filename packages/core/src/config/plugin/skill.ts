@@ -27,13 +27,15 @@ const sourceWatches = Effect.fnUntraced(function* () {
   const watches = yield* FiberMap.make<string>()
   const changes = yield* PubSub.sliding<string>(1)
   const lock = Semaphore.makeUnsafe(1)
-  const key = (type: "file" | "directory", target: string) => `${type}:${path.resolve(target)}`
+  const key = (type: "file" | "directory", target: string, identity?: string) =>
+    identity ? `${type}\0${path.resolve(target)}\0${identity}` : `${type}\0${path.resolve(target)}`
 
   let kept: Set<string> | undefined
 
   const watch = Effect.fn("ConfigSkillPlugin.watch")(function* (target: string, type: "file" | "directory") {
     const resolved = path.resolve(target)
-    const id = key(type, resolved)
+    const identity = type === "directory" ? yield* Watcher.directoryIdentity(resolved) : undefined
+    const id = key(type, resolved, identity)
     kept?.add(id)
     yield* watcher
       .subscribe(type === "directory" ? { path: resolved, type, ignore: SkillScan.ignore } : { path: resolved, type })
@@ -48,9 +50,12 @@ const sourceWatches = Effect.fnUntraced(function* () {
     /** Drops a watch for a target that disappeared, so its re-creation is watched again. */
     forget: (type: "file" | "directory", target: string) =>
       Effect.suspend(() => {
-        const id = key(type, target)
-        kept?.delete(id)
-        return FiberMap.remove(watches, id)
+        const base = key(type, target)
+        const prefix = `${base}\0`
+        const matches = Array.from(watches, ([id]) => id).filter((id) => id === base || id.startsWith(prefix))
+        for (const id of matches) kept?.delete(id)
+        kept?.delete(base)
+        return Effect.forEach(matches, (id) => FiberMap.remove(watches, id), { discard: true })
       }),
     /** Retains watches recorded during `effect` and drops only stale entries once it completes. */
     sync: <A, E, R>(effect: Effect.Effect<A, E, R>) =>

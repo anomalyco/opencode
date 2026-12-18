@@ -3,7 +3,6 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Duration, Effect, Fiber, Layer, Logger, Option, References, Schedule, Stream } from "effect"
-import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -112,8 +111,6 @@ describe("Watcher lifecycle", () => {
           path: "/shared/opencode.json",
           type: "create",
         })
-        expect(counts).toEqual({ ready: 1, closed: 0 })
-        yield* TestClock.adjust("1 second")
         expect(counts).toEqual({ ready: 1, closed: 1 })
       }).pipe(
         withNative({
@@ -235,42 +232,49 @@ describe("Watcher lifecycle", () => {
 
       yield* Fiber.interrupt(second)
       expect(counts.subscribes).toBe(1)
-      expect(counts.unsubscribes).toBe(0)
-
-      yield* TestClock.adjust("500 millis")
-      expect(counts.unsubscribes).toBe(0)
-
-      yield* TestClock.adjust("500 millis")
       expect(counts.unsubscribes).toBe(1)
     }).pipe(withNative(native))
   })
 
-  it.effect("retains an active watch across brief release and reacquire within the idle TTL", () => {
-    const { native, counts } = countingNative()
-    return Effect.gen(function* () {
-      const watcher = yield* Watcher.Service
-      const consume = () =>
-        watcher
-          .subscribe({ path: "/reused", type: "directory" })
-          .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
-      const first = yield* consume()
-      yield* Effect.yieldNow
-      expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
+  it.live("invalidates a cached directory watch when the root directory is deleted and recreated", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const root = path.join(tmp.path, "skills")
+        const { native, counts } = countingNative()
+        return Effect.promise(() => fs.mkdir(root, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const watcher = yield* Watcher.Service
+              const consume = () =>
+                watcher
+                  .subscribe({ path: root, type: "directory" })
+                  .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
+              const first = yield* consume()
+              yield* Effect.yieldNow
+              expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
 
-      yield* Fiber.interrupt(first)
-      yield* TestClock.adjust("500 millis")
-      expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
+              // Replace the directory while the first consumer still holds the stale entry.
+              yield* Effect.promise(async () => {
+                await fs.rm(root, { recursive: true, force: true })
+                await fs.mkdir(root, { recursive: true })
+              })
+              const second = yield* consume()
+              yield* Effect.yieldNow
+              expect(counts).toEqual({ subscribes: 2, unsubscribes: 0 })
 
-      const second = yield* consume()
-      yield* Effect.yieldNow
-      yield* TestClock.adjust("1 second")
-      expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
+              // Dropping the first consumer unsubscribes only the detached stale handle.
+              yield* Fiber.interrupt(first)
+              expect(counts).toEqual({ subscribes: 2, unsubscribes: 1 })
 
-      yield* Fiber.interrupt(second)
-      yield* TestClock.adjust("1 second")
-      expect(counts).toEqual({ subscribes: 1, unsubscribes: 1 })
-    }).pipe(withNative(native))
-  })
+              // Dropping the replacement consumer unsubscribes the fresh handle.
+              yield* Fiber.interrupt(second)
+              expect(counts).toEqual({ subscribes: 2, unsubscribes: 2 })
+            }).pipe(withNative(native)),
+          ),
+        )
+      }),
+    ),
+  )
 
   it.effect("logs watcher subscribe at Debug while keeping started and stopped at Info", () => {
     const { native } = countingNative()
@@ -287,7 +291,6 @@ describe("Watcher lifecycle", () => {
         .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
       yield* Effect.yieldNow
       yield* Fiber.interrupt(fiber)
-      yield* TestClock.adjust("1 second")
       expect(entries.find((e) => text(e.message) === "watcher subscribe")?.level).toBe("Debug")
       expect(entries.find((e) => text(e.message) === "watcher started")?.level).toBe("Info")
       expect(entries.find((e) => text(e.message) === "watcher stopped")?.level).toBe("Info")
