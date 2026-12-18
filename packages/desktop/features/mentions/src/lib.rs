@@ -13,7 +13,6 @@ use std::collections::HashMap;
 
 use opencode_kit::client::{Request, Server};
 use opencode_kit::model::SessionInfo;
-use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::servers::ServerKey;
 use opencode_search::path_index::LivePaths;
 use rune::machine::{Attempt, Seq};
@@ -24,7 +23,7 @@ pub mod attachment;
 pub mod badge;
 mod bytes;
 pub mod directory;
-pub mod fuzzysort;
+mod fuzzysort;
 pub mod index;
 pub mod list;
 mod popover;
@@ -43,6 +42,7 @@ pub use search_runtime::{poll, sync_search};
 pub use wire::{Wire, context_input, mention_wire, whole_file_input, wire};
 
 use list::data_list;
+use search_runtime::FetchSlot;
 
 /// Session rows: Desktop shows at most 5 (`composer/model.ts:405`).
 pub(crate) const SESSIONS: usize = 5;
@@ -220,7 +220,7 @@ pub struct Mentions {
     /// Server-scoped catalogs and session search matches so identical directory paths never bleed
     /// across servers.
     by_server: HashMap<ServerKey, ServerMentions>,
-    catalog_fetch: AsyncLatest<Catalog>,
+    catalog_fetch: FetchSlot<Catalog>,
     /// Server targeted by the currently pending `catalog_fetch`, if any.
     catalog_server: Option<ServerKey>,
     /// The open list's file and session searches, scoped to `search_server` and `search_directory`.
@@ -228,8 +228,8 @@ pub struct Mentions {
     search_server: Option<ServerKey>,
     search_directory: Option<String>,
     pub seq: Seq,
-    files_fetch: AsyncLatest<FilesReply>,
-    sessions_fetch: AsyncLatest<SessionsReply>,
+    files_fetch: FetchSlot<FilesReply>,
+    sessions_fetch: FetchSlot<SessionsReply>,
     /// The `/cd` directory list's search, over a literal path.
     pub directory: directory::State,
     /// The fixture's files, searched locally.
