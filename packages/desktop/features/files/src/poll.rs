@@ -91,7 +91,12 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     while let Some(landed) = host.files().reads.take() {
-        let was_img = matches!(landed.body, content::Body::Image { .. } | content::Body::Svg { image: Some(_), .. });
+        let was_img = matches!(
+            landed.body,
+            content::Body::Image { .. }
+                | content::Body::Svg { image: Some(_), .. }
+                | content::Body::Stl { image: Some(_), .. }
+        );
         if land_read(host, landed, tx) {
             changed = true;
             should_trim_images |= was_img;

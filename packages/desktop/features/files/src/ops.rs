@@ -490,16 +490,17 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
             prior.mounted = (lo, hi);
         }
         let forced_source = ws.is_some_and(|w| w.is_forced_source(path));
-        let need_cache = crate::image::is_image(path) || (crate::image::is_svg(path) && !forced_source);
+        let need_cache = crate::image::is_image(path) || (crate::image::is_svg(path) && !forced_source) || crate::stl::is_stl(path);
         (find, prior, need_cache)
     };
     let Some(local_pdf) = crate::pdf::prepare_pdf_read(host, &server, sid, &directory, path) else { return };
+    let stage = host.files().stage_size.get();
     let pane = host.files_mut();
     let ws = pane.sessions.entry(sid.to_owned()).or_default();
     ws.docs_rev = ws.docs_rev.wrapping_add(1);
     let image_cache = need_image_cache.then(|| pane.image_cache());
     pane.reads
-        .start(&server, &directory, sid, path, attempt, find, prior, image_cache, local_pdf);
+        .start(&server, &directory, sid, path, attempt, find, prior, image_cache, local_pdf, stage);
     if pane.reads.running(sid, path) {
         pane.read_servers.insert(attempt, server.base);
     }

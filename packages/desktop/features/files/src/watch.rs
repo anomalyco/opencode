@@ -537,7 +537,7 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
     {
         return;
     }
-    if !is_shown && crate::image::is_image(path) {
+    if !is_shown && (crate::image::is_image(path) || crate::stl::is_stl(path)) {
         let pane_ro = host.files();
         if let Some(ws) = pane_ro.sessions.get(sid) {
             // Skip already-evicted hidden rasters unless a reload is already in flight (in which

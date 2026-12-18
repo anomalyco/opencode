@@ -272,6 +272,9 @@ impl FilesPane {
         for (_, img) in sess.images.drain() {
             img.drop_pixels_off_ui();
         }
+        for (_, view) in sess.stl_views.drain() {
+            opencode_code_view::drop_off_ui(view.mesh);
+        }
         for table in sess.tables.values() {
             sess.table_find.forget(table);
         }

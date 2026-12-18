@@ -21,5 +21,21 @@ rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
 
+# Standalone wgpu GPU pipeline for STL 3D previews (`src/stl/gpu.rs`), native-only; wasm32 keeps
+# the CPU rasterizer fallback in `src/stl.rs`. The workspace shares no wgpu with Rune, so each
+# platform declares its own GPU API backend below; when no backend is available `Gpu::Failed`
+# keeps the CPU rasterizer.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "gles"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["vulkan", "gles"] }
+
 [lints]
 workspace = true
