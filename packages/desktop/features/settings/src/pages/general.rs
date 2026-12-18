@@ -145,6 +145,16 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_switch("settings-spellcheck", "spellcheck-switch", key!("settings.general.row.spellcheck.title"), key!("settings.general.row.spellcheck.description"), |s| s.spellcheck, |x, on| x.spellcheck = on)
         .keywords("spelling spell check dictionary")
         .omit_search_description(),
+    gen_switch(
+        "settings-composer-line-numbers",
+        "composer-line-numbers-switch",
+        key!("rune.settings.general.row.composerLineNumbers.title"),
+        key!("rune.settings.general.row.composerLineNumbers.description"),
+        |s| s.composer_line_numbers,
+        |x, on| x.composer_line_numbers = on,
+    )
+    .keywords("composer prompt input gutter numbers code editor line numbers")
+    .omit_search_description(),
     // Official Settings > General (`settings/general/general.tsx:354-361`, opencode#66499).
     #[cfg(not(target_arch = "wasm32"))]
     gen_switch_host("settings-keep-service-running", "keep-service-running-switch", key!("settings.general.row.keepServiceRunning.title"), key!("settings.general.row.keepServiceRunning.description"), |s| s.keep_service_running, |s, on| s.set_keep_service_running(on))

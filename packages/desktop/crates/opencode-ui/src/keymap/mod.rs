@@ -131,6 +131,9 @@ pub enum Bind {
     SettingsSearch,
     PromptModeToggle,
     GroupTabs,
+    NextOccurrence,
+    AddCaretAbove,
+    AddCaretBelow,
 }
 
 /// Settings > Shortcuts' groups (Desktop's `CommandSection`).
@@ -333,6 +336,30 @@ fn table() -> Vec<Binding> {
         row(PromptModeToggle, "prompt.mode.toggle", key!("command.prompt.mode.toggle"), Prompt, on("mod+shift+x")),
         // Experimental › Sidebar sections: gather selected side tabs into a new section.
         hidden(GroupTabs, "sidebar.sections.new", key!("rune.sections.new"), Navigation, on("mod+g")),
+        // Code-editor multi-caret editing in the composer. `mod+shift+up/down` is the fallback
+        // where Ctrl/Cmd+Alt+arrows never reach the window (GPU-driver hotkeys, AltGr grabs,
+        // other apps' low-level hooks); on Windows Ctrl+Alt+Up/Down are commonly taken first.
+        scoped(
+            NextOccurrence,
+            "composer.nextOccurrence",
+            key!("rune.command.prompt.nextOccurrence"),
+            Prompt,
+            on("mod+d"),
+        ),
+        scoped(
+            AddCaretAbove,
+            "composer.caret.addAbove",
+            key!("rune.command.prompt.addCaretAbove"),
+            Prompt,
+            on("mod+alt+up, mod+shift+up"),
+        ),
+        scoped(
+            AddCaretBelow,
+            "composer.caret.addBelow",
+            key!("rune.command.prompt.addCaretBelow"),
+            Prompt,
+            on("mod+alt+down, mod+shift+down"),
+        ),
     ];
     assert!(rows.iter().enumerate().all(|(i, r)| r.bind as usize == i), "keymap rows follow `Bind`'s order");
     rows

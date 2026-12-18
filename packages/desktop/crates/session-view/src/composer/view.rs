@@ -222,8 +222,13 @@ fn prompt_with_gutter(
     edit: &TextEdit,
     prompt_font: TextStyle,
     min_editor_h: f32,
+    show_gutter: bool,
     prompt: El,
 ) -> El {
+    let row_el = row().key("prompt-row").w_full().items_start();
+    if !show_gutter {
+        return row_el.child(prompt);
+    }
     let text_w = rune::memo::layout_with("prompt", |r| r[2])
         .filter(|w| w.is_finite() && *w > 0.0)
         .map(|w| (w - PROMPT_PL - PROMPT_PR).max(0.0));
@@ -240,7 +245,7 @@ fn prompt_with_gutter(
         // (`PROMPT_PT`, `pb(8.0)`), so trim the gutter's bottom to keep the row the field's height.
         .min_h(min_editor_h)
         .pb(8.0);
-    row().key("prompt-row").w_full().items_start().child(gutter).child(prompt)
+    row_el.child(gutter).child(prompt)
 }
 
 #[inline(never)]
@@ -495,7 +500,7 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             s.composer_send(tx);
         }
     });
-    let prompt = prompt_with_gutter(p, edit, prompt_font, min_editor_h, prompt);
+    let prompt = prompt_with_gutter(p, edit, prompt_font, min_editor_h, s.composer_line_numbers(), prompt);
     prompt_pad_frame(p, prompt, fade, ghost, empty)
 }
 

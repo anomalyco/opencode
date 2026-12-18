@@ -440,6 +440,9 @@ impl ComposerHost for App {
     fn composer_spellcheck(&self) -> bool {
         self.settings.spellcheck
     }
+    fn composer_line_numbers(&self) -> bool {
+        self.settings.composer_line_numbers
+    }
     fn composer_dictating(&self) -> bool {
         crate::dictation::is_active(self)
     }
@@ -568,25 +571,17 @@ impl ComposerHost for App {
 }
 
 impl App {
-    /// Code-editor multi-caret keys: Ctrl/Cmd+D selects the next occurrence (seeding with the word
-    /// under the caret), Ctrl/Cmd+Alt+Up/Down adds a caret on the line above or below, and Escape
-    /// drops the extra carets before it closes a layer. Consumed keys return `true` even when the
-    /// caret set did not change.
+    /// Code-editor multi-caret keys, as bound in Settings › Shortcuts (Prompt): Next occurrence
+    /// selects the next match of the selection (or the word under the caret), Add caret above /
+    /// below adds a caret on the adjacent line, and Escape drops the extra carets before it closes
+    /// a layer. Consumed keys return `true` even when the caret set did not change.
     fn composer_multi_caret_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        use std::sync::LazyLock;
-        static NEXT_OCCURRENCE: LazyLock<rune::Keybind> = LazyLock::new(|| rune::Keybind::new("mod+d"));
-        // `mod+shift+up/down` is the fallback for systems where Ctrl+Alt+arrows never reach the
-        // window (GPU-driver hotkeys, AltGr grabs, other apps' low-level hooks); on Windows
-        // Ctrl+Alt+Up/Down are commonly taken before the app sees them.
-        static ADD_CARET_ABOVE: LazyLock<rune::Keybind> =
-            LazyLock::new(|| rune::Keybind::new("mod+alt+up, mod+shift+up"));
-        static ADD_CARET_BELOW: LazyLock<rune::Keybind> =
-            LazyLock::new(|| rune::Keybind::new("mod+alt+down, mod+shift+down"));
-        let changed = if NEXT_OCCURRENCE.matches_tx(ev, tx) {
+        use crate::keymap::Bind;
+        let changed = if Bind::NextOccurrence.matches_tx(ev, tx) {
             self.composer.add_next_occurrence()
-        } else if ADD_CARET_ABOVE.matches_tx(ev, tx) {
+        } else if Bind::AddCaretAbove.matches_tx(ev, tx) {
             self.composer.add_caret_above(None)
-        } else if ADD_CARET_BELOW.matches_tx(ev, tx) {
+        } else if Bind::AddCaretBelow.matches_tx(ev, tx) {
             self.composer.add_caret_below(None)
         } else if ev.key == Key::Escape && self.composer.has_extra_carets() {
             self.composer.clear_extra_carets()

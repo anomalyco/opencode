@@ -400,6 +400,9 @@ pub trait ComposerHost: TimelineHost {
     /// The app's spell checking setting (Desktop's `spellcheck`): the prompt marks misspelled
     /// words while it is on, outside shell mode (`editor.tsx:318`).
     fn composer_spellcheck(&self) -> bool { false }
+    /// Whether the prompt shows the line-number gutter (Settings › General → Composer line
+    /// numbers). On by default so hosts that don't override it keep the editor look.
+    fn composer_line_numbers(&self) -> bool { true }
     fn composer_dictating(&self) -> bool { false }
     /// The composer sits on docks above it (`data-dock-border-underlay`, a session's): a 0.5 pt
     /// ring of the page's colour under its elevation masks the tray edges it overlaps.
