@@ -726,7 +726,10 @@ pub fn picker<H: NewWorktreeHost + 'static>(s: &H, p: &Pal) -> Option<[El; 2]> {
         .role("dialog")
         .label_static(opencode_i18n::t!("rune.branch.choose"))
         .focus_return(TRIGGER)
-        .modal_tx(true, |s: &mut H, tx: &mut Tx| close_branch_picker(s, tx))
+        .on_escape(|s: &mut H, tx: &mut Tx| close_branch_picker(s, tx))
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| {
+            close_branch_picker_outside(s, tx)
+        })
         .w(243.0).radius(8.0).fill(p.layer1).elevate(p.floating).clip_soft(0.0)
         .transition(Transition::none()).motion(rune::Spring::NONE)
         .on_press(|_: &mut H| {})

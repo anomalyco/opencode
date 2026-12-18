@@ -126,6 +126,23 @@ fn on_parent(parent: &rune::AppHandle<App>, f: impl FnOnce(&mut browser_pane::Br
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Tab whose `Ctrl+F6` key-down was forwarded from a detached auxiliary window, so releasing
+    /// `Ctrl` before `F6` still forwards the matching key-up instead of letting `claims_app_shortcut`
+    /// swallow the release.
+    static AUX_F6_FORWARDED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_aux_ctrl_f6(ev: &rune::KeyEvent) -> bool {
+    ev.key == rune::Key::Function(6)
+        && ev.mods.ctrl
+        && !ev.mods.alt
+        && !ev.mods.logo
+        && (!cfg!(target_os = "macos") || !ev.mods.cmd)
+}
+
 /// Renders an embedded `NativeSurface` inside a plugin auxiliary window, forwarding layout,
 /// pointer, right-click, wheel, keyboard, clipboard paste, and IME focus back to the parent.
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,6 +151,7 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
         return el().key(["plugin-embed-aux-", embed_id].concat());
     };
     let (p_layout, p_move, p_hover, p_drag) = (parent.clone(), parent.clone(), parent.clone(), parent.clone());
+    let p_focus = parent.clone();
     let (p_sec, p_wheel, p_key_down, p_key_up) = (parent.clone(), parent.clone(), parent.clone(), parent);
     tab.surface
         .draw(
@@ -197,9 +215,22 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
         // Both key-down and key-up precheck `claims_app_shortcut` here because only this detached
         // key handler's `tx` carries the real `key_base`/`physical_key` for layout-aware shortcut
         // matching before forwarding; the parent `update_if` `Tx` lacks the original event context.
+        .on_focus_change(move |_: &mut App, focused: bool, tx| {
+            if !focused {
+                if AUX_F6_FORWARDED.get() == Some(tab_id) {
+                    AUX_F6_FORWARDED.set(None);
+                }
+                on_parent(&p_focus, |host| host.clear_suppressed_keys());
+            }
+            tx.live_only();
+        })
         .on_key(move |_: &mut App, ev: &rune::KeyEvent, tx| {
-            if crate::surfaces::browser::claims_app_shortcut(ev, tx) {
+            let ctrl_f6 = is_aux_ctrl_f6(ev);
+            if !ctrl_f6 && crate::surfaces::browser::claims_app_shortcut(ev, tx) {
                 return false;
+            }
+            if ctrl_f6 {
+                AUX_F6_FORWARDED.set(Some(tab_id));
             }
             if ev.key == rune::Key::Command('v') && !ev.mods.shift && !ev.mods.alt {
                 let p_paste = p_key_down.clone();
@@ -218,7 +249,11 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             true
         })
         .on_key_up(move |_: &mut App, ev: &rune::KeyEvent, tx| {
-            if crate::surfaces::browser::claims_app_shortcut(ev, tx) {
+            let releasing_f6 =
+                ev.key == rune::Key::Function(6) && AUX_F6_FORWARDED.get() == Some(tab_id);
+            if releasing_f6 {
+                AUX_F6_FORWARDED.set(None);
+            } else if crate::surfaces::browser::claims_app_shortcut(ev, tx) || is_aux_ctrl_f6(ev) {
                 return false;
             }
             let ev = ev.clone();
