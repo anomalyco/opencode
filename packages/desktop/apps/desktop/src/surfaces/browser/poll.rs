@@ -467,6 +467,7 @@ impl App {
         let side_closing = self.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some();
         let embeds_empty = self.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty()
             && crate::surfaces::files::pdf::is_empty(self)
+            && crate::surfaces::files::html_preview::is_empty(self)
             && crate::surfaces::mcp_apps::is_empty(self);
         let stamp = if embeds_empty && !side_closing {
             let vis = &rune::Tracked::untracked(&self.workspace_panes.browser).visibility;
