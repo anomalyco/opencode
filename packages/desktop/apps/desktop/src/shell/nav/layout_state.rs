@@ -23,6 +23,30 @@ pub(crate) struct PeekInput {
     pointer: Cell<PeekPointer>,
     dwell: Cell<f64>,
     pub(crate) queued: RefCell<Vec<PeekEvent>>,
+    last_edge: Cell<bool>,
+    last_corridor: Cell<bool>,
+}
+
+impl PeekInput {
+    pub(crate) fn replace_edge(&self, inside: bool) -> bool {
+        self.last_edge.replace(inside) != inside
+    }
+
+    pub(crate) fn replace_corridor(&self, inside: bool) -> bool {
+        self.last_corridor.replace(inside) != inside
+    }
+
+    fn note_event(&self, event: &PeekEvent) {
+        match *event {
+            PeekEvent::Edge { inside, .. } => self.last_edge.set(inside),
+            PeekEvent::Corridor { inside, .. } => self.last_corridor.set(inside),
+            PeekEvent::Disabled => {
+                self.last_edge.set(false);
+                self.last_corridor.set(false);
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(crate) static PEEK_INPUT: Slot<PeekInput> = Slot::new();
@@ -262,6 +286,11 @@ impl App {
         *self.kernel.slots.get(&PEEK)
     }
 
+    /// Reads the collapsed sidebar's hover-peek state without subscribing the caller to `PEEK`.
+    pub(crate) fn peek_state_untracked(&self) -> SidebarPeekState {
+        *self.kernel.slots.untracked(&PEEK)
+    }
+
     /// Sets the sidebar hover-peek state directly (used by scenes), touching the slot only on change.
     pub fn set_peek_state(&mut self, next: SidebarPeekState) {
         if *self.kernel.slots.untracked(&PEEK) != next {
@@ -273,6 +302,7 @@ impl App {
     /// sample and reach the machine as a `Pointer`, bumping `PEEK` only when its state changes.
     pub fn peek_event(&mut self, event: PeekEvent, now: f64) {
         let input = self.kernel.slots.untracked(&PEEK_INPUT);
+        input.note_event(&event);
         let mut pointer = input.pointer.get();
         let event = pointer.heard(event);
         input.pointer.set(pointer);
@@ -323,7 +353,9 @@ impl App {
         if !self.shows_sidebar() {
             return;
         }
-        self.kernel.slots.untracked(&PEEK_INPUT).queued.borrow_mut().push(event);
+        let input = self.kernel.slots.untracked(&PEEK_INPUT);
+        input.note_event(&event);
+        input.queued.borrow_mut().push(event);
         tx.wake_after(Duration::ZERO);
     }
 

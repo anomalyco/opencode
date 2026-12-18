@@ -587,7 +587,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
-    let root = row().key("window").role("window").w_full().h_full();
+    let root = sidebar::track_peek(s, row().key("window").role("window").w_full().h_full());
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer

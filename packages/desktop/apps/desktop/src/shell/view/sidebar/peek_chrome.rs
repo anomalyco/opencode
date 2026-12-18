@@ -8,7 +8,7 @@ use opencode_i18n::t;
 /// The peek's edge zone starts this far below the sidebar's top, clear of the traffic lights
 /// and the toggle (`sidebar-peek.ts`); the corridor reaches this far past the sidebar.
 const EDGE_TOP: f32 = 56.0;
-pub(super) const CORRIDOR: f32 = 15.0;
+const CORRIDOR: f32 = 15.0;
 
 /// How far in from the window's start the pointer must be for the sidebar to peek. Desktop's
 /// 24 (its 8pt gutter and 16 more) caught passes to the panel's first column.
@@ -22,12 +22,12 @@ pub const PEEK_OUT: f32 = 0.13;
 pub const PEEK_SHADOW: f32 = 1.8;
 pub const PEEK_SHADOW_BLUR: f32 = 28.0;
 
-/// The hover peek's two zones (`sidebar-peek.ts`): resting at the window's start edge slides
-/// the closed sidebar out over the panel (see `sidebar`), and straying past the corridor over
-/// it and the toggle sends it back. They only read where the pointer is, never taking a press,
-/// and stay mounted with the sidebar, open or closed, so neither misses an enter or a leave. The
-/// window draws them first, under the sidebar: on top, a right-click on a row found them, not
-/// the row, and opened no menu.
+/// The hover peek's start-edge trigger zone (`sidebar-peek.ts`): resting in the outer gutter
+/// (`PEEK_EDGE`, clear of `panel`'s 8 pt start inset) starts the dwell that slides the closed
+/// sidebar out over the panel. The corridor is tracked by [`track_peek`] on the enclosing `window`
+/// ancestor rather than as a later sibling here, because Rune's `on_hover_change` walks only
+/// `top_hover_hit` and its ancestors — a sibling `peek-corridor` covering `peek-edge` shadowed the
+/// edge zone completely, and `sidebar` / `main-content` shadowed `peek-corridor` once open.
 pub(crate) fn peek(s: &App) -> Vec<El> {
     if !s.shows_sidebar() {
         return vec![];
@@ -39,24 +39,73 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
         .w(PEEK_EDGE)
         .on_hover_change(|s: &mut App, inside, tx: &mut Tx| {
             tx.live_only();
-            let can_peek = !*s.sidebar_open && can_peek(s);
-            s.queue_peek(PeekEvent::Edge { inside, can_peek, held: held(s) }, tx);
+            on_edge_hover(s, inside, tx);
         });
-    let corridor_w = surface_width(s) + CORRIDOR;
-    let mut corridor = el()
-        .key("peek-corridor")
-        .pin(Some(0.0), Some(chrome.row_h), None, Some(0.0))
-        .w(corridor_w)
-        .on_hover_change(|s: &mut App, inside, tx: &mut Tx| {
-            tx.live_only();
-            s.queue_peek(PeekEvent::Corridor { inside, held: held(s) }, tx);
-        });
-    if *s.sidebar_open && matches!(*s.gestures.sidebar_drag, Resize::Dragging(_)) {
-        let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
-        lv.corridor_w.snap(corridor_w);
-        corridor = corridor.live_width(&lv.corridor_w);
+    vec![edge]
+}
+
+fn peek_tracking_active(state: SidebarPeekState) -> bool {
+    !matches!(state, SidebarPeekState::Idle | SidebarPeekState::Suppressed)
+}
+
+/// Attaches edge and corridor pointer tracking to the enclosing `window` element while a hover
+/// peek is active (`Dwelling`, `Peeking`, `Grace`, `Leaving`, or `HandingOff`). Because `host` is
+/// the ancestor of both the raised peeking sidebar and `main-content`, pointer moves and leaves
+/// remain observable over every descendant row and button without intercepting clicks or menus,
+/// and zero per-move work runs while the sidebar is idle at rest.
+pub(crate) fn track_peek(s: &App, host: El) -> El {
+    if !s.shows_sidebar() || !peek_tracking_active(s.peek_state()) {
+        return host;
     }
-    vec![edge, corridor]
+    host.on_pointer_move_local(|s: &mut App, ev: rune::PointerEvent, tx: &mut Tx| {
+        tx.live_only();
+        update_peek_pointer(s, ev, tx);
+    })
+    .on_hover_change(|s: &mut App, inside: bool, tx: &mut Tx| {
+        tx.live_only();
+        if !inside {
+            set_peek_zones(s, false, false, false, tx);
+        }
+    })
+}
+
+fn on_edge_hover(s: &mut App, inside: bool, tx: &mut Tx) {
+    if inside {
+        set_peek_zones(s, true, true, false, tx);
+    } else if !s.peek_state_untracked().shown() {
+        set_peek_zones(s, false, false, false, tx);
+    }
+}
+
+fn update_peek_pointer(s: &mut App, ev: rune::PointerEvent, tx: &mut Tx) {
+    let ch = chrome();
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let in_bounds = ev.x >= 0.0 && ev.x < ev.w && ev.y >= 0.0 && ev.y < ev.h;
+    let from_start = if rtl { ev.w - ev.x } else { ev.x };
+    let in_edge = in_bounds && from_start < PEEK_EDGE && ev.y >= ch.top() + EDGE_TOP;
+    let peek_gap = if s.peek_state_untracked().shown() { GAP_ROOM } else { 0.0 };
+    let corridor_w = effective_w_untracked(s) + peek_gap + CORRIDOR;
+    let in_corridor = in_bounds && from_start < corridor_w && ev.y >= ch.row_h;
+    set_peek_zones(s, in_edge, in_corridor, ev.pressing, tx);
+}
+
+fn set_peek_zones(s: &mut App, edge: bool, corridor: bool, pressing: bool, tx: &mut Tx) {
+    let input = s.kernel.slots.untracked(&crate::layout_state::PEEK_INPUT);
+    let edge_changed = input.replace_edge(edge);
+    let corridor_changed = input.replace_corridor(corridor);
+    if !edge_changed && !corridor_changed {
+        return;
+    }
+    let held = held(s);
+    // Queue corridor before edge so entering via `peek-edge` already sets `keep_open` before
+    // `Peeking` begins and `sidebar-inner` slides over `peek-edge`.
+    if corridor_changed {
+        s.queue_peek(PeekEvent::Corridor { inside: corridor, held }, tx);
+    }
+    if edge_changed {
+        let can_peek = !pressing && !*rune::Tracked::untracked(&s.sidebar_open) && can_peek(s);
+        s.queue_peek(PeekEvent::Edge { inside: edge, can_peek, held }, tx);
+    }
 }
 
 /// A menu or a rename holds an open peek.
