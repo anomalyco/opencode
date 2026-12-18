@@ -27,6 +27,68 @@ pub struct Query {
     prefix: Option<String>,
 }
 
+/// SQLite-side pre-filter extracted from a parsed [`Query`] that preserves [`match_quality`].
+pub(crate) enum ColdFilter<'a> {
+    AsciiLower(&'a str),
+    Exact(&'a str),
+    None,
+}
+
+impl Query {
+    /// Picks the longest SQLite-safe pre-filter needle of at least `min_len` scalar values:
+    /// prefers an ASCII word (for `instr(lower(...))`), then a contiguous run of caseless CJK
+    /// characters or ASCII digits (for exact UTF-8 `instr(...)`).
+    pub(crate) fn cold_filter(&self, min_len: usize) -> ColdFilter<'_> {
+        if let Some(needle) = self
+            .words
+            .iter()
+            .filter(|w| w.is_ascii())
+            .map(|w| w.trim_end_matches('/'))
+            .filter(|w| w.len() >= min_len)
+            .max_by_key(|w| w.len())
+        {
+            return ColdFilter::AsciiLower(needle);
+        }
+        if let Some(needle) = self
+            .words
+            .iter()
+            .flat_map(|w| w.split(|c: char| !is_caseless_cjk(c) && !c.is_ascii_digit()))
+            .filter_map(|run| {
+                let chars = run.chars().count();
+                (chars >= min_len).then_some((chars, run.len(), run))
+            })
+            .max_by_key(|&(chars, bytes, _)| (chars, bytes))
+            .map(|(_, _, run)| run)
+        {
+            return ColdFilter::Exact(needle);
+        }
+        ColdFilter::None
+    }
+}
+
+/// Returns `true` for CJK/Hangul/Kana/Bopomofo scalar values with no Unicode case mappings
+/// (neither mapping away under `to_lowercase()` nor produced by lowercasing any other scalar
+/// value), matching `push_marked_lower` which only applies `char::to_lowercase()` (no folding).
+fn is_caseless_cjk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1100}'..='\u{11FF}'
+            | '\u{3005}'..='\u{3007}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{309D}'..='\u{309F}'
+            | '\u{30A1}'..='\u{30FF}'
+            | '\u{3105}'..='\u{312F}'
+            | '\u{3131}'..='\u{318E}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7A3}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF66}'..='\u{FF9F}'
+            | '\u{20000}'..='\u{323AF}'
+    )
+}
+
 pub fn parse_query(text: &str) -> Option<Query> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -71,13 +133,19 @@ pub fn search_text(url: &str, title: &str) -> String {
 }
 
 fn search_text_from_bare(bare_url: &str, title: &str) -> String {
-    let mut out = String::with_capacity(bare_url.len() + title.len() + 17);
+    let mut out = String::new();
+    write_search_text_from_bare(bare_url, title, &mut out);
+    out
+}
+
+fn write_search_text_from_bare(bare_url: &str, title: &str, out: &mut String) {
+    out.clear();
+    out.reserve(bare_url.len().saturating_add(title.len()).saturating_add(17));
     let mut in_word = false;
-    push_marked_lower(bare_url, &mut out, &mut in_word);
+    push_marked_lower(bare_url, out, &mut in_word);
     out.push('\n');
     in_word = false;
-    push_marked_lower(title, &mut out, &mut in_word);
-    out
+    push_marked_lower(title, out, &mut in_word);
 }
 
 fn push_marked_lower(src: &str, out: &mut String, in_word: &mut bool) {
@@ -230,6 +298,16 @@ impl HostSum {
     }
 }
 
+/// Borrowed view of one cold SQLite row streamed into [`PageIndex::find_pages_with_cold`].
+pub(crate) struct ColdRow<'a> {
+    pub id: i64,
+    pub url: &'a str,
+    pub title: &'a str,
+    pub visits: i64,
+    pub typed: i64,
+    pub visited: i64,
+}
+
 /// Compact in-memory search index synchronized with `history.sqlite`.
 #[derive(Default)]
 pub struct PageIndex {
@@ -322,10 +400,21 @@ impl PageIndex {
     /// Evicts least-frecency / oldest entries from the in-memory index down to `keep` and shrinks
     /// excess capacity (does not affect `history.sqlite`).
     pub fn trim_to(&mut self, keep: usize, now_ms: i64) {
+        let _ = self.trim_to_returning_max(keep, now_ms);
+    }
+
+    /// Like [`Self::trim_to`], returning the maximum `(visited, id)` among evicted entries.
+    pub(crate) fn trim_to_returning_max(&mut self, keep: usize, now_ms: i64) -> Option<(i64, i64)> {
+        let mut max_evicted: Option<(i64, i64)> = None;
         for id in self.least(keep, now_ms) {
+            if let Some(&slot) = self.slots.get(&id) {
+                let key = (self.entries[slot].visited, id);
+                max_evicted = Some(max_evicted.map_or(key, |cur| cur.max(key)));
+            }
             self.remove(id);
         }
         self.shrink_to_fit();
+        max_evicted
     }
 
     pub fn set(&mut self, id: i64, page: &PageVisit) {
@@ -394,7 +483,7 @@ impl PageIndex {
         mut front: FFront,
     ) -> Vec<FoundPage>
     where
-        FCold: FnMut(&Query, &mut dyn FnMut(i64, &PageVisit)),
+        FCold: FnMut(&Query, &mut dyn FnMut(ColdRow<'_>)),
         FShown: FnMut(i64) -> Option<(String, String)>,
         FFront: FnMut(&str) -> Option<(String, String)>,
     {
@@ -419,11 +508,12 @@ impl PageIndex {
                 Cow::Borrowed(entry.host.as_str())
             });
         }
-        visit_cold(&query, &mut |id, page| {
-            if !self.slots.contains_key(&id) {
-                let bare_url = bare(&page.url);
-                let text = search_text_from_bare(bare_url, &page.title);
-                ctx.score(id, &text, frequency(page.visits, page.typed), page.visited, || {
+        let mut scratch = String::new();
+        visit_cold(&query, &mut |row| {
+            if !self.slots.contains_key(&row.id) {
+                let bare_url = bare(row.url);
+                write_search_text_from_bare(bare_url, row.title, &mut scratch);
+                ctx.score(row.id, &scratch, frequency(row.visits, row.typed), row.visited, || {
                     Cow::Owned(host_from_bare(bare_url))
                 });
             }
