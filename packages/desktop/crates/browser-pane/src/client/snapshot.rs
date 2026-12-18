@@ -53,6 +53,9 @@ impl BrowserHost {
             let is_site = site_of(&snap.url).is_some();
             let new_site = is_site && site_of(&t.url) != site_of(&snap.url);
             let first_confirm = !t.engine_confirmed;
+            let was_engine = t.has_engine_tab;
+            let preview_changed = snap.preview.is_some() && t.preview != snap.preview;
+            let agent_changed = !t.prompts.agent_driven && snap.agent_driven;
             let target_zoom = if is_site && !t.context.is_isolated() { want_zoom } else { t.zoom };
             let zoom_changed = (t.zoom - target_zoom).abs() > 0.001;
             let sync_engine_zoom = is_site
@@ -192,6 +195,9 @@ impl BrowserHost {
             self.sync_tab_mute(snap.tab_id);
             self.sync_has_tabs();
             self.note_tab_confirmed();
+            if changed || first_confirm || !was_engine || preview_changed || agent_changed {
+                self.bump_tabs_seq();
+            }
             return changed;
         }
         let surface = self
@@ -263,6 +269,7 @@ impl BrowserHost {
             engine_confirmed: true,
             residency,
         });
+        self.bump_tabs_seq();
         self.apply_agent_mute(tab_id);
         self.sync_tab_mute(tab_id);
         self.sync_has_tabs();

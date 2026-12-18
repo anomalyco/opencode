@@ -12,6 +12,8 @@ use opencode_kernel::Slot;
 use rune::Tx;
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::hash::{Hash, Hasher};
@@ -112,6 +114,16 @@ impl PdfPreviewEntry {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PdfPollStamp {
+    rev: u64,
+    status_seq: u64,
+    tabs_seq: u64,
+    mock: bool,
+    can_open: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct PdfPreviews {
     /// Indexed as `sid -> path -> entry` so lookups borrow `(&str, &str)` without allocating;
@@ -121,6 +133,8 @@ pub struct PdfPreviews {
     pub(super) focused_tab: Option<u64>,
     pub(super) rev: u64,
     pub(super) last_status_seq: u64,
+    /// Last settled idle `poll` input stamp; cleared whenever `poll` mutates state.
+    last_poll_stamp: Cell<Option<PdfPollStamp>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -529,17 +543,27 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         if is_empty(app) {
             return false;
         }
-        let status_seq = rune::Tracked::untracked(&app.workspace_panes.browser).host.status_seq();
-        let can_open = can_open_pdf_tab(app);
-        let mut need_open: Vec<(String, String, String)> = Vec::new();
-        let mut drifted: Vec<(String, u64, String, String)> = Vec::new();
-        let mut state_changed = false;
-        {
+        let mock = app.use_mock_browser();
+        let (status_seq, need_open, drifted) = {
             let pdfs = app.kernel.slots.untracked(&PDF_PREVIEWS);
-            if pdfs.last_status_seq != status_seq {
-                state_changed = true;
-            }
             let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+            let status_seq = host.status_seq();
+            let tabs_seq = host.tabs_seq();
+            // `can_open_pdf_tab` depends only on `mock` and `host.status()`, which only changes
+            // when `status_seq` advances, so reuse it on matching `(status_seq, mock)` without
+            // acquiring the shared engine mutex on idle polls.
+            let can_open = match pdfs.last_poll_stamp.get() {
+                Some(prev) if prev.status_seq == status_seq && prev.mock == mock => {
+                    if prev.rev == pdfs.rev && prev.tabs_seq == tabs_seq {
+                        return false;
+                    }
+                    prev.can_open
+                }
+                _ => can_open_pdf_tab(app),
+            };
+            let mut need_open: Vec<(String, String, String)> = Vec::new();
+            let mut drifted: Vec<(String, u64, String, String)> = Vec::new();
+            let mut state_changed = pdfs.last_status_seq != status_seq;
             for (sid, by_path) in &pdfs.entries {
                 for (path, entry) in by_path {
                     if entry.url.is_empty() {
@@ -566,10 +590,18 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     }
                 }
             }
-        }
-        if !state_changed && need_open.is_empty() && drifted.is_empty() {
-            return false;
-        }
+            if !state_changed && need_open.is_empty() && drifted.is_empty() {
+                pdfs.last_poll_stamp.set(Some(PdfPollStamp {
+                    rev: pdfs.rev,
+                    status_seq,
+                    tabs_seq,
+                    mock,
+                    can_open,
+                }));
+                return false;
+            }
+            (status_seq, need_open, drifted)
+        };
         for (sid, path, url) in need_open {
             let tid = open_pdf_tab(app, &url, &path);
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
@@ -608,6 +640,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }
             }
             pdfs.rev = pdfs.rev.wrapping_add(1);
+            pdfs.last_poll_stamp.set(None);
         }
         app.sync_visible_browser_tabs();
         crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
