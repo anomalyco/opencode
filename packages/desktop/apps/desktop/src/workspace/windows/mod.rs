@@ -39,6 +39,8 @@ mod tray;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use close::app_handle_of;
 pub use open::{new_window, open_settings_window};
 pub use persistence::quit_saved;
 pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_sections, sync_server_removed, sync_settings, sync_zoom};
