@@ -181,7 +181,7 @@ pub fn listed() -> Vec<Listed> { RUNTIME.with_borrow(|r| r.listed.clone()) }
 pub fn version() -> u64 { RUNTIME.with_borrow(|r| r.version) }
 /// Changes whenever the sidecar's endpoint or credentials do, even before `sync` runs.
 pub(crate) fn sidecar_stamp() -> u64 { RUNTIME.with_borrow(|r| r.sidecar_gen) }
-pub(super) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
+pub(crate) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
 
 /// True when a managed local sidecar published a newer endpoint version that
 /// `servers::runtime::poll` has not yet consumed (lock-free atomic + TLS read).
