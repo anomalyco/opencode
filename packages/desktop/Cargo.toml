@@ -7,6 +7,7 @@ members = [
     "apps/installer",
     "apps/web",
     "features/annotations",
+    "features/automations",
     "features/composer-input",
     "features/connect",
     "features/dictation",

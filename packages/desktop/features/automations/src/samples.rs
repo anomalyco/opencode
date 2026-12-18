@@ -12,9 +12,9 @@ const LUMEN: Place = ("6c756d656e000000", "/Users/demo/code/worktrees/lumen/reco
 const HARBOR: Place = ("686172626f720000", "/Users/demo/code/harbor");
 const OWNER: &str = "ses_fx0001aaaaaaaaaaaaaaaaaa";
 
-pub(super) const DIRS: [&str; 2] = [LUMEN.1, HARBOR.1];
+pub const DIRS: [&str; 2] = [LUMEN.1, HARBOR.1];
 /// The row with the long prompt.
-pub(super) const LONG_ID: &str = "aut_usage";
+pub const LONG_ID: &str = "aut_usage";
 
 const LONG_PROMPT: &str = "Check the review bot's usage for the last four hours and compare it with the same window over the past week.\n\
 \n\
@@ -70,7 +70,7 @@ fn prompt(text: &str, session: &str) -> AutomationAction {
     AutomationAction::Prompt { prompt: text.into(), to: AutomationTarget::Session(session.into()) }
 }
 
-pub(super) fn long_rows(now_ms: i64) -> Vec<AutomationInfo> {
+pub fn long_rows(now_ms: i64) -> Vec<AutomationInfo> {
     const HOUR: i64 = 3_600_000;
     vec![
         AutomationInfo {

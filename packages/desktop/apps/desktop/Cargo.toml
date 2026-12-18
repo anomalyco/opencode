@@ -28,7 +28,7 @@ office = ["dep:opencode-feature-office"]
 # Live GPU performance monitor panel and trace export (`rune-perf-monitor`).
 perf-monitor = ["dep:rune-perf-monitor"]
 # Standalone storybook modules under `stories/{composer,shell,timeline}/`.
-stories = []
+stories = ["opencode-feature-automations/stories"]
 # The embedded browser's engine. Enabled on macOS, Windows and Linux below.
 browser = ["browser-pane/engine"]
 # Harness builds: the browser engine install's injected faults (OPENCODE_BROWSER_FAULT_DISK_FULL).
@@ -51,6 +51,7 @@ browser-policy = { path = "../../crates/browser-policy" }
 harness-log = { path = "../../crates/harness-log" }
 opencode-code-view = { path = "../../crates/opencode-code-view" }
 opencode-feature-annotations = { path = "../../features/annotations" }
+opencode-feature-automations = { path = "../../features/automations" }
 opencode-feature-composer-input = { path = "../../features/composer-input" }
 opencode-feature-connect = { path = "../../features/connect" }
 opencode-feature-files = { path = "../../features/files" }

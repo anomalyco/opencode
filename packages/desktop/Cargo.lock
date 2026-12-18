@@ -1061,6 +1061,7 @@ dependencies = [
  "net-trust",
  "opencode-code-view",
  "opencode-feature-annotations",
+ "opencode-feature-automations",
  "opencode-feature-composer-input",
  "opencode-feature-connect",
  "opencode-feature-dictation",
@@ -1166,6 +1167,25 @@ dependencies = [
  "rune-theme-opencode",
  "serde_json",
  "session-view",
+]
+
+[[package]]
+name = "opencode-feature-automations"
+version = "0.0.1"
+dependencies = [
+ "js-sys",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-runtime",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "rustc-hash",
+ "serde_json",
+ "session-view",
+ "wasm-bindgen",
 ]
 
 [[package]]
