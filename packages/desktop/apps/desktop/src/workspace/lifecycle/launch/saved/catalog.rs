@@ -22,7 +22,8 @@
 use std::borrow::Cow;
 
 use opencode_kit::json::lenient::{KeyStr, LenientStr, LenientU64, drain_seq, lenient_arms, map_visitor, seq_visitor};
-use opencode_kit::model::ModelRef;
+use opencode_kit::model::{ModelRef, SessionInfo};
+use rustc_hash::FxHashMap;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json, value::RawValue};
 
@@ -247,11 +248,21 @@ pub(crate) fn save(s: &App) {
             }));
         }
     }
-    for tab in s.tabs.iter().filter(|t| !t.is_draft()) {
-        if let Some(info) = s.sessions.iter().find(|x| x.id == tab.id)
-            && let Some(m) = info.model.as_deref()
-        {
-            want(m.clone());
+    let tabs = &*s.tabs;
+    let sessions = &*s.sessions;
+    if !sessions.is_empty() && tabs.iter().any(|t| !t.is_draft()) {
+        let mut sessions_by_id: FxHashMap<&str, &SessionInfo> =
+            FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+        for info in sessions {
+            // Keep first-occurrence semantics matching `Iterator::find`.
+            sessions_by_id.entry(info.id.as_str()).or_insert(info);
+        }
+        for tab in tabs.iter().filter(|t| !t.is_draft()) {
+            if let Some(info) = sessions_by_id.get(tab.id.as_str())
+                && let Some(m) = info.model.as_deref()
+            {
+                want(m.clone());
+            }
         }
     }
     catalog.configured.iter().cloned().for_each(&mut want);
@@ -307,8 +318,9 @@ pub(crate) fn save(s: &App) {
         .collect();
     let (storage_key, server_id) = super::scope(&server.base, KEY);
     let value = json!({ "v": VERSION, "server": server_id.as_str(), "providers": providers, "config": config, "models": models, "agents": agents });
-    // An unchanged catalog writes nothing (`storage::set`).
-    crate::storage::set_json(GLOBAL, &storage_key, &value);
+    // Serialize off-UI (`storage::set_json_owned`); unchanged catalogs still write nothing, and
+    // `json_writer` drains synchronously on shutdown flushes (`Quit`/`SessionEnd`/`UpdateRestart`).
+    crate::storage::set_json_owned(GLOBAL, &storage_key, value);
 }
 
 /// Evicts the consumed `rune.launch.catalog` boot row from storage RAM once post-boot reads

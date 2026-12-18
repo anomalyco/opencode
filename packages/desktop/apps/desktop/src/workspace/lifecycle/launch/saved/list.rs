@@ -21,6 +21,8 @@
 //! Written when the first reads land and as a window hides, closes or quits: never per event.
 
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
+use std::hash::Hasher;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, PoisonError};
 
@@ -29,7 +31,7 @@ use opencode_kit::json::lenient::{
     strict_drain_seq,
 };
 use opencode_kit::model::{BrowserGrant, OptSharedStr, Project, ProjectIcon, SessionInfo};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json, value::RawValue};
 
@@ -135,6 +137,78 @@ fn decode_saved_list(server_base: &str) -> Option<(Vec<DecodedProject>, Vec<Sess
     Some((projects, sessions))
 }
 
+fn folded_path_hash(trimmed: &str) -> u64 {
+    let mut hash = FxHasher::default();
+    for byte in trimmed.bytes() {
+        hash.write_u8(if byte == b'\\' {
+            b'/'
+        } else {
+            byte.to_ascii_lowercase()
+        });
+    }
+    hash.finish()
+}
+
+/// Deduplicates `sandboxes` against `directory` and earlier entries while preserving exact
+/// `opencode_kit::path::same` semantics and first-occurrence order in expected `O(S)` time.
+///
+/// Buckets by separator- and ASCII-case-folded hash (matching `project_worktrees` and
+/// `opencode_kit::path::Directories`, without `Directories`'s extra whitespace `.trim()`) and
+/// confirms candidates with `path::same`, so POSIX case sensitivity, literal backslashes, and
+/// mixed-separator UNC edge cases (e.g. `//host` vs `/\host`) remain exact.
+fn dedup_sandboxes(mut sandboxes: Vec<String>, directory: &str) -> Vec<String> {
+    enum Bucket {
+        One(usize),
+        Many(Vec<usize>),
+    }
+    let dir_trimmed = opencode_kit::path::trim(directory);
+    if sandboxes.len() <= 1 {
+        sandboxes.retain(|s| !opencode_kit::path::same(opencode_kit::path::trim(s), dir_trimmed));
+        return sandboxes;
+    }
+    let mut deduped: Vec<String> = Vec::with_capacity(sandboxes.len());
+    let mut seen: FxHashMap<u64, Bucket> =
+        FxHashMap::with_capacity_and_hasher(sandboxes.len(), Default::default());
+    for s in sandboxes {
+        let st = opencode_kit::path::trim(&s);
+        if opencode_kit::path::same(st, dir_trimmed) {
+            continue;
+        }
+        match seen.entry(folded_path_hash(st)) {
+            Entry::Vacant(slot) => {
+                slot.insert(Bucket::One(deduped.len()));
+                deduped.push(s);
+            }
+            Entry::Occupied(mut slot) => {
+                let duplicate = match slot.get() {
+                    Bucket::One(i) => {
+                        opencode_kit::path::same(opencode_kit::path::trim(&deduped[*i]), st)
+                    }
+                    Bucket::Many(indices) => indices.iter().any(|&i| {
+                        opencode_kit::path::same(opencode_kit::path::trim(&deduped[i]), st)
+                    }),
+                };
+                if duplicate {
+                    continue;
+                }
+                let idx = deduped.len();
+                let promoted = match slot.get_mut() {
+                    Bucket::One(first) => Some(vec![*first, idx]),
+                    Bucket::Many(indices) => {
+                        indices.push(idx);
+                        None
+                    }
+                };
+                if let Some(indices) = promoted {
+                    *slot.get_mut() = Bucket::Many(indices);
+                }
+                deduped.push(s);
+            }
+        }
+    }
+    deduped
+}
+
 /// Applies decoded project entries into `opencode-kit`'s scoped VCS/git/meta/sandbox stores and
 /// builds [`Project`] values. Called only after [`restore`] passes every eligibility guard.
 fn materialize_projects(decoded: Vec<DecodedProject>) -> Vec<Project> {
@@ -180,18 +254,7 @@ fn materialize_projects(decoded: Vec<DecodedProject>) -> Vec<Project> {
             project
         };
         if !sandboxes.is_empty() {
-            let dir_trimmed = opencode_kit::path::trim(&project.directory);
-            let mut deduped: Vec<String> = Vec::with_capacity(sandboxes.len());
-            for s in sandboxes {
-                let st = opencode_kit::path::trim(&s);
-                if !opencode_kit::path::same(st, dir_trimmed)
-                    && !deduped
-                        .iter()
-                        .any(|x| opencode_kit::path::same(opencode_kit::path::trim(x), st))
-                {
-                    deduped.push(s);
-                }
-            }
+            let deduped = dedup_sandboxes(sandboxes, &project.directory);
             if !deduped.is_empty() {
                 opencode_kit::model::set_project_sandboxes(&project.id, deduped);
             }
@@ -569,8 +632,9 @@ pub(crate) fn save(s: &App) {
     let projects: Vec<Value> = s.projects.iter().map(project_json).collect();
     let (storage_key, server_id) = super::scope(&server.base, KEY);
     let value = json!({ "v": VERSION, "server": server_id.as_str(), "projects": projects, "sessions": sessions });
-    // An unchanged list writes nothing (`storage::set`).
-    crate::storage::set_json(GLOBAL, &storage_key, &value);
+    // Serialize off-UI (`storage::set_json_owned`); unchanged lists still write nothing, and
+    // `json_writer` drains synchronously on shutdown flushes (`Quit`/`SessionEnd`/`UpdateRestart`).
+    crate::storage::set_json_owned(GLOBAL, &storage_key, value);
 }
 
 /// Evicts the consumed `rune.launch.list` boot row from storage RAM once post-boot reads
