@@ -139,6 +139,23 @@ fn always_shows_many_saved_patterns_in_a_short_terminal() {
 }
 
 #[test]
+fn always_shows_a_wrapping_saved_pattern_whole_beside_the_sidebar() {
+    let save = [
+        "git commit -m \"first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth lastword\" *",
+    ];
+    let fixture =
+        Fixture { root: vec![request("per_1", "ses_root", "shell", &["git commit"], &save)], ..Fixture::default() };
+    let deps =
+        Deps { route: support::session_route("ses_root"), ..support::deps(Arc::new(fake(fixture, Arc::default()))) };
+    let harness = support::mount(130, 40, deps);
+    harness.wait_for("Always allow");
+    harness.app.press("right");
+    // The pattern wraps in the session column beside the docked sidebar; both of its rows stay visible.
+    let screen = harness.wait_for("This will always allow the following patterns");
+    assert!(screen.contains("lastword\" *"), "{screen}");
+}
+
+#[test]
 fn a_newer_root_permission_does_not_replace_the_shown_subagent_permission() {
     use opencode_api::memory::{Memory, Route as MemoryRoute};
     let root = session("ses_permission_root", None);

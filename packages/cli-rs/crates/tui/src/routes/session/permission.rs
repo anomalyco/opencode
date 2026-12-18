@@ -765,11 +765,9 @@ fn paint_hint(hint: &Text, theme: &Theme, key: &str, label: &str) {
 /// A plain column there shrinks its text rows to nothing and leaves only the gaps.
 fn always_body(tui: &Tui, theme: &Theme, lines: &[String]) -> View {
     let app = &tui.app;
-    // The rows the lines take at this width, so a short list keeps the prompt short; the cap shrinks the box past that.
-    let width = usize::from(app.size().0).saturating_sub(10).max(1);
-    let rows: usize = lines.iter().map(|line| line.chars().count().max(1).div_ceil(width)).sum::<usize>()
-        + lines.len().saturating_sub(1);
-    let scroll = ScrollBox::new(app).height(u32::try_from(rows).unwrap_or(u32::MAX)).shrink(1.0).min_height(0);
+    // Without a height the box is as tall as its laid-out (wrapped) content, so a short list keeps the prompt short;
+    // the cap shrinks the box past that.
+    let scroll = ScrollBox::new(app).shrink(1.0).min_height(0);
     opencode_tui_ui::scroll::apply(&scroll, crate::dialogs::scroll_config(&tui.settings.info()));
     let list = View::new(app).column().gap(1).padding_edge(Edge::Left, 1);
     for (index, line) in lines.iter().enumerate() {
