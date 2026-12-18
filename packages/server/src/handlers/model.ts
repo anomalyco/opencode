@@ -106,7 +106,6 @@ function compareCandidates(a: Candidate, b: Candidate, query: string) {
 
 export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers) =>
   Effect.gen(function* () {
-    const modelsDev = yield* ModelsDev.Service
     return handlers
       .handle(
         "model.list",
@@ -125,6 +124,7 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
       .handle(
         "model.catalog",
         Effect.fnUntraced(function* (ctx) {
+          const modelsDev = yield* ModelsDev.Service
           return searchCatalog(yield* modelsDev.get(), ctx.query.q)
         }),
       )

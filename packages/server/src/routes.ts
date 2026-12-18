@@ -110,7 +110,6 @@ const applicationServiceNodes = [
   BrowserTunnelGateway.node,
   Credential.node,
   EnvSecret.node,
-  ModelsDev.node,
   WellKnown.node,
   ServerPairing.node,
   SpaceStore.node,
