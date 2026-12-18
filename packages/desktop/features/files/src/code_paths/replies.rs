@@ -222,15 +222,20 @@ fn expand_tilde<'a>(norm: &'a str, home: &str) -> Option<Cow<'a, str>> {
     }
     let home_norm = normalize_slashes(home);
     let base = home_norm.trim_end_matches('/');
-    Some(if rest.is_empty() {
-        if base.is_empty() {
-            Cow::Borrowed("/")
-        } else {
-            Cow::Owned(base.to_owned())
-        }
+    let expanded = if rest.is_empty() {
+        base.to_owned()
     } else {
-        Cow::Owned(format!("{base}/{rest}"))
-    })
+        format!("{base}/{rest}")
+    };
+    if expanded.is_empty()
+        || expanded.starts_with('~')
+        || expanded.starts_with("//")
+        || browser_policy::is_raw_unc_href(&expanded)
+        || (!is_absolute_link(&expanded) && opencode_kit::path::is_absolute(&expanded))
+    {
+        return None;
+    }
+    Some(Cow::Owned(expanded))
 }
 
 fn code_may_match_created(code: &str, created: &CreatedPath<'_>, directory: &str, home: &str) -> bool {
