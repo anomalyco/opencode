@@ -701,6 +701,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
                 { key: "core/skill-guidance", text: "SKILLS" },
                 { key: "core/date", text: "DATE" },
                 { key: "core/environment", text: "ENVIRONMENT" },
+                { key: "core/temp-dir", text: "TEMPORARY" },
                 { key: "api/deploy-target", text: "ENTRY" },
               ],
             },
@@ -709,7 +710,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
         SystemPart.make("PLUGIN-PART"),
       ]
       const context = yield* hooks.trigger("session", "context", event)
-      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nENTRY\n\nPLUGIN-PART")
+      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
     }),
   )
 
@@ -790,6 +791,7 @@ describe("ClaudeAgentPlugin provider config", () => {
       expect(chat.ANTHROPIC_AUTH_TOKEN).toBe("config-token")
       expect(chat.ANTHROPIC_CUSTOM_HEADERS).toBe("X-Team: core\nX-Model: haiku")
       expect(chat.CLAUDE_CODE_EXTRA_BODY).toBe(JSON.stringify({ metadata: { user_id: "dan" } }))
+      expect(chat.CLAUDE_CODE_DISABLE_ARTIFACT).toBe("1")
       yield* registry.close()
       claude.check()
     }),

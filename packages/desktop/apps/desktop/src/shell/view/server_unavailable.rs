@@ -159,12 +159,18 @@ impl Recovery {
     fn for_server(server: &ServerKey) -> Self {
         let intercepted = is_server_intercepted(server);
         match saved_url(server) {
-            Some(url) => Self::EditSaved(url),
-            None if intercepted && can_reload_page() => Self::PageReload(server.clone()),
-            None if server.is_sidecar() && crate::page_sign_in::can_sign_out() => Self::PageSignIn,
-            None if server.is_sidecar() && is_managed_sidecar() => Self::ReconnectLocal,
-            None if !server.is_sidecar() && is_plugin_server(server) => Self::Plugin(server.clone()),
-            None => Self::OpenServerSettings(server.clone()),
+            Some(url)
+                if !(intercepted
+                    && can_reload_page()
+                    && crate::page_sign_in::is_page_server(&url)) =>
+            {
+                Self::EditSaved(url)
+            }
+            _ if intercepted && can_reload_page() => Self::PageReload(server.clone()),
+            _ if server.is_sidecar() && crate::page_sign_in::can_sign_out() => Self::PageSignIn,
+            _ if server.is_sidecar() && is_managed_sidecar() => Self::ReconnectLocal,
+            _ if !server.is_sidecar() && is_plugin_server(server) => Self::Plugin(server.clone()),
+            _ => Self::OpenServerSettings(server.clone()),
         }
     }
 
@@ -251,6 +257,14 @@ fn can_reload_page() -> bool {
 fn reload_page() -> bool {
     use wasm_bindgen::{JsCast, JsValue};
     let Some(window) = web_sys::window() else { return false };
+    crate::terminal::flush_persisted();
+    crate::storage::flush(opencode_storage::FlushReason::Close, false);
+    if let Ok(reauth) = js_sys::Reflect::get(&window, &JsValue::from_str("opencodeReauthPage"))
+        && let Ok(func) = reauth.dyn_into::<js_sys::Function>()
+        && func.call0(&window).is_ok()
+    {
+        return true;
+    }
     let Ok(loc) = js_sys::Reflect::get(&window, &JsValue::from_str("location")) else { return false };
     let Ok(reload) = js_sys::Reflect::get(&loc, &JsValue::from_str("reload")) else { return false };
     let Ok(func) = reload.dyn_into::<js_sys::Function>() else { return false };
@@ -291,11 +305,16 @@ fn is_plugin_server(key: &ServerKey) -> bool {
 /// `ServerSignedOutPanel`: the lock, signed out, and an actionable recovery button (Sign in again / Sign in / Reload for saved/plugin/page servers, Reconnect for the local sidecar or unlisted servers).
 pub fn signed_out(p: &Pal, server: &ServerKey) -> El {
     let name = runtime::label(server);
+    let description = if is_server_intercepted(server) {
+        t!("rune.session.interceptedCopy").to_owned()
+    } else {
+        t!("session.error.signedOut.description", server = name).to_owned()
+    };
     let action = Recovery::for_server(server);
     let button = crate::widgets::button(action.label(), ButtonVariant::Neutral);
     frame("session-signed-out", vec![
         icon(&ic::LOCK, 20.0).color(p.icon_muted),
-        heading(p, t!("session.error.signedOut").to_owned(), t!("session.error.signedOut.description", server = name).to_owned()),
+        heading(p, t!("session.error.signedOut").to_owned(), description),
         button.on_press(move |s: &mut App, tx: &mut Tx| action.run(s, tx)).build(&crate::palette::kit(p)).key("session-signed-out-sign-in"),
     ])
 }

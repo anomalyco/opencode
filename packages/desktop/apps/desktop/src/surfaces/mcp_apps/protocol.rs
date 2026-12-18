@@ -1,6 +1,8 @@
 //! MCP Apps (`io.modelcontextprotocol/ui`) wire decoding, CSP construction, and JSON-RPC 2.0
 //! helpers, matching the pre-migration `packages/session-ui/src/tools/mcp-app.ts` contract.
 
+use std::rc::Rc;
+
 use base64::Engine as _;
 use opencode_kit::model::{ToolPayload, ToolStatus};
 use serde_json::{Map, Value, json};
@@ -58,8 +60,8 @@ impl McpAppCall {
 #[derive(Clone, Debug)]
 pub struct ExtractedView {
     pub index: usize,
-    pub call: McpAppCall,
-    pub input: Value,
+    pub call: Rc<McpAppCall>,
+    pub input: Rc<Value>,
 }
 
 /// Declared and validated CSP allow-list lists from a resource's `_meta.ui.csp`.
@@ -138,18 +140,33 @@ pub struct RpcMessage {
     pub params: Option<Value>,
 }
 
-/// Parses a `metadata.mcpApp` object leniently (wrong-typed optional fields decode as `None`).
-pub fn decode_call(value: &Value) -> Option<McpAppCall> {
-    let obj = value.as_object()?;
-    let server = obj.get("server")?.as_str()?.to_owned();
-    let resource_uri = obj.get("resourceUri")?.as_str()?.to_owned();
-    let raw_content = obj.get("content")?.as_array()?;
+/// Parses a `metadata.mcpApp` object leniently (wrong-typed optional fields decode as `None`),
+/// moving strings, content maps, and metadata out of the owned JSON tree without cloning.
+pub fn decode_call(value: Value) -> Option<McpAppCall> {
+    let Value::Object(mut obj) = value else {
+        return None;
+    };
+    let Value::String(server) = obj.remove("server")? else {
+        return None;
+    };
+    let Value::String(resource_uri) = obj.remove("resourceUri")? else {
+        return None;
+    };
+    let Value::Array(raw_content) = obj.remove("content")? else {
+        return None;
+    };
     let mut content = Vec::with_capacity(raw_content.len());
     for item in raw_content {
-        content.push(item.as_object()?.clone());
+        let Value::Object(map) = item else {
+            return None;
+        };
+        content.push(map);
     }
-    let structured_content = obj.get("structuredContent").filter(|v| !v.is_null()).cloned();
-    let meta = obj.get("meta").and_then(Value::as_object).cloned();
+    let structured_content = obj.remove("structuredContent").filter(|v| !v.is_null());
+    let meta = match obj.remove("meta") {
+        Some(Value::Object(map)) => Some(map),
+        _ => None,
+    };
     Some(McpAppCall {
         server,
         resource_uri,
@@ -167,41 +184,58 @@ pub fn extract_views(name: &str, status: &ToolStatus, payload: &ToolPayload) -> 
     if !payload.summary().has_mcp_app() {
         return Vec::new();
     }
-    let meta = payload.metadata();
+    if name != "execute" && *status != ToolStatus::Completed {
+        return Vec::new();
+    }
+    // `raw_metadata()` matches `ToolPayload::metadata()` for `mcpApp` and `toolCalls` while
+    // skipping re-attachment of spliced-out `output` / `opencode-kit.*` fields.
+    let Ok(Value::Object(mut meta)) =
+        opencode_kit::json::from_str::<Value>(&payload.raw_metadata())
+    else {
+        return Vec::new();
+    };
     if name != "execute" {
-        if *status != ToolStatus::Completed {
-            return Vec::new();
-        }
-        let Some(call) = meta.get("mcpApp").and_then(decode_call) else {
+        let Some(call) = meta.remove("mcpApp").and_then(decode_call) else {
             return Vec::new();
         };
         let input = match payload.input() {
             Value::Object(map) => Value::Object(map),
             _ => Value::Object(Map::new()),
         };
-        return vec![ExtractedView { index: 0, call, input }];
+        return vec![ExtractedView {
+            index: 0,
+            call: Rc::new(call),
+            input: Rc::new(input),
+        }];
     }
-    let Some(rows) = meta.get("toolCalls").and_then(Value::as_array) else {
+    let Some(Value::Array(rows)) = meta.remove("toolCalls") else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        let Some(obj) = row.as_object() else { continue };
+    for (index, row) in rows.into_iter().enumerate() {
+        let Value::Object(mut obj) = row else {
+            continue;
+        };
         if obj.get("status").and_then(Value::as_str) != Some("completed") {
             continue;
         }
         let Some(call) = obj
-            .get("metadata")
-            .and_then(|m| m.get("mcpApp"))
+            .get_mut("metadata")
+            .and_then(Value::as_object_mut)
+            .and_then(|m| m.remove("mcpApp"))
             .and_then(decode_call)
         else {
             continue;
         };
-        let input = match obj.get("input") {
-            Some(Value::Object(map)) => Value::Object(map.clone()),
+        let input = match obj.remove("input") {
+            Some(Value::Object(map)) => Value::Object(map),
             _ => Value::Object(Map::new()),
         };
-        out.push(ExtractedView { index, call, input });
+        out.push(ExtractedView {
+            index,
+            call: Rc::new(call),
+            input: Rc::new(input),
+        });
     }
     out
 }

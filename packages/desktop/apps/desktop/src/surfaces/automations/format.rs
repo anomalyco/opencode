@@ -216,7 +216,7 @@ fn even_step(values: &[u32], cycle: u32) -> Option<u32> {
     even.then_some(step)
 }
 
-fn parse_cron_field(raw: &str, min: u32, max: u32, dow: bool) -> Option<Vec<u32>> {
+pub(super) fn parse_cron_field(raw: &str, min: u32, max: u32, dow: bool) -> Option<Vec<u32>> {
     if raw == "*" {
         return Some(Vec::new());
     }
@@ -295,7 +295,7 @@ fn parse_iso_wall_clock(s: &str) -> Option<Moment> {
     Some(Moment { year, month, day, hour, minute, offset: 0 })
 }
 
-fn parse_iso_instant(s: &str, tz: &str) -> Option<i64> {
+pub(super) fn parse_iso_instant(s: &str, tz: &str) -> Option<i64> {
     let (d, t) = s.split_once(['T', 't'])?;
     let (year, month, day) = parse_iso_date(d)?;
     let (time_part, offset_secs) = split_iso_time_and_offset(t)?;
@@ -394,6 +394,15 @@ fn parse_hhmm_offset(s: &str) -> Option<i32> {
 /// zone in the tooltip (`opencode-rune#2142`).
 pub fn format_date(at_ms: i64) -> String {
     date::format(Style::DateTime, opencode_ui::style::moment(rune::LocalTime::at(at_ms)))
+}
+
+/// Unix milliseconds as the server reads a time with an offset, in the system's local time:
+/// `2026-12-24T09:00+01:00`.
+pub fn instant_input(at_ms: i64) -> String {
+    let t = rune::LocalTime::at(at_ms);
+    let sign = if t.offset < 0 { '-' } else { '+' };
+    let offset = t.offset.unsigned_abs() / 60;
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}{sign}{:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute, offset / 60, offset % 60)
 }
 
 /// Tooltip rows for an instant rendered in the system's local time so the displayed text and
@@ -576,7 +585,18 @@ fn system_matches_fixed_offset(offset: i32, ref_ms: i64) -> bool {
     rune::LocalTime::at(jan_ms).offset == offset && rune::LocalTime::at(jul_ms).offset == offset
 }
 
-fn local_tz_name() -> Option<&'static str> {
+/// Snapshot of the OS time zone's UTC offsets (seconds east of UTC) at `now_ms`, Jan 1, and
+/// Jul 1 of that year so cached schedule labels and search text invalidate when the time zone
+/// changes (including zones sharing the current offset, matching [`system_matches_fixed_offset`]).
+pub(super) fn local_tz_offsets(now_ms: i64) -> (i32, i32, i32) {
+    let local = rune::LocalTime::at(now_ms);
+    let year = if (1970..=2100).contains(&local.year) { local.year } else { 2026 };
+    let jan_ms = date::days_from_civil(year, 1, 1) * 86_400_000;
+    let jul_ms = date::days_from_civil(year, 7, 1) * 86_400_000;
+    (local.offset, rune::LocalTime::at(jan_ms).offset, rune::LocalTime::at(jul_ms).offset)
+}
+
+pub(super) fn local_tz_name() -> Option<&'static str> {
     static LOCAL_TZ: OnceLock<Option<String>> = OnceLock::new();
     LOCAL_TZ.get_or_init(detect_local_tz_name).as_deref()
 }

@@ -6,7 +6,7 @@ use rune::{El, Tx, col};
 
 use super::pages::Page;
 use crate::App;
-use crate::settings::new_navigation::{NavMode, TabPosition};
+use crate::settings::new_navigation::{NavMode, SidebarSort};
 use crate::palette::Pal;
 use crate::stories::{Trigger, replay};
 
@@ -19,26 +19,25 @@ fn view(s: &App, p: &Pal) -> El {
     col().key("settings-story").w(1056.0).h(640.0).fill(p.bg_base).child(crate::settings::page(s, p, (1056.0, 640.0)))
 }
 
-/// Settings › Layout over the whole window, at rest in top tabs: S, T and L switch to side tabs,
-/// top tabs and the Sidebar, and each tab flies between the titlebar and the sidebar under the page.
+/// Settings › Layout over the whole window, at rest in top tabs: S, T and L switch to the Sidebar
+/// sorted by Manual (side tabs), top tabs and the Sidebar sorted by Recent, and each tab flies between the titlebar and the sidebar under the page.
 pub const LAYOUT_KEYS: &[Trigger] = &[
     replay(|s, _| {
         crate::open_scene(s);
         s.finish_stream();
         s.settings.new_navigation.mode = NavMode::Tabs;
-        s.settings.new_navigation.tab_position = TabPosition::Top;
         *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
         s.open_settings();
     }),
-    Trigger { key: 's', label: "Side tabs", run: |s, tx| pick_layout(s, NavMode::Tabs, TabPosition::Side, tx) },
-    Trigger { key: 't', label: "Top tabs", run: |s, tx| pick_layout(s, NavMode::Tabs, TabPosition::Top, tx) },
-    Trigger { key: 'l', label: "Sidebar", run: |s, tx| pick_layout(s, NavMode::Sessions, TabPosition::Side, tx) },
+    Trigger { key: 's', label: "Side tabs", run: |s, tx| pick_layout(s, NavMode::Sessions, SidebarSort::Manual, tx) },
+    Trigger { key: 't', label: "Top tabs", run: |s, tx| pick_layout(s, NavMode::Tabs, SidebarSort::Recent, tx) },
+    Trigger { key: 'l', label: "Sidebar", run: |s, tx| pick_layout(s, NavMode::Sessions, SidebarSort::Recent, tx) },
 ];
 
-fn pick_layout(s: &mut App, mode: NavMode, tab_position: TabPosition, tx: &mut Tx) {
+fn pick_layout(s: &mut App, mode: NavMode, sort: SidebarSort, tx: &mut Tx) {
     s.change_settings(|x| {
         x.new_navigation.mode = mode;
-        x.new_navigation.tab_position = tab_position;
+        x.new_navigation.sidebar_sort = sort;
     });
     s.sync_tab_layout(tx);
 }

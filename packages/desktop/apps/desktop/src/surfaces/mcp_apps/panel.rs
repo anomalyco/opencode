@@ -22,7 +22,7 @@ pub fn panel_key(tab_id: &str) -> String {
 }
 
 pub fn panel_registration() -> PanelRegistration {
-    PanelRegistration::new(PLUGIN, 42, SessionPane::Side, true)
+    PanelRegistration::new(PLUGIN, 42, SessionPane::Side, true).with_default_width(520.0)
 }
 
 pub fn panel_version(app: &App) -> u64 {

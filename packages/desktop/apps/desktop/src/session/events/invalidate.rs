@@ -26,6 +26,9 @@ impl App {
         ) {
             return false;
         }
+        if let Source::Live { server, .. } = rune::Tracked::untracked(&self.source) {
+            server.invalidate_inflight_gets();
+        }
         let mut changed = false;
         let loc = data["eventLocation"]["directory"].as_str();
         let server = crate::servers::runtime::active(self).clone();

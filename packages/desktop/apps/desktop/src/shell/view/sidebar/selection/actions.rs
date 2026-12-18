@@ -7,30 +7,10 @@ use rune::Tx;
 
 use crate::App;
 use crate::session_menu::preferences::{self, Kind};
-use crate::shell::navigation::hide;
 use crate::tabs::pins;
 
 use super::model::{HideAction, PinTarget};
 use super::{BULK_DELETE_OVERLAY_ID, SIDEBAR_SELECTION, clear, summary};
-
-pub(crate) fn archive_selected(s: &mut App, tx: &mut Tx) {
-    let targets = summary(s).archivable;
-    if targets.is_empty() {
-        return;
-    }
-    clear(s, tx);
-    for target in targets {
-        if let Some(nav_uid) = target.items.iter().find_map(|i| i.nav_uid.as_deref()) {
-            crate::shell::navigation::archive::select_next_if_current(s, nav_uid, tx);
-        }
-        if let Some(inbox_key) = target.items.iter().find_map(|i| i.inbox_key.as_deref()) {
-            s.on_inbox_row(inbox_key, |s, id| s.archive_session(id, tx));
-            continue;
-        }
-        let id = target.session_id;
-        crate::servers::runtime::with_server(s, &target.server, |s| s.archive_session(&id, tx));
-    }
-}
 
 pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     let targets = summary(s).unarchivable;
@@ -40,8 +20,7 @@ pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     clear(s, tx);
     for target in targets {
         if target.items.iter().any(|i| i.nav_uid.is_some()) {
-            crate::servers::runtime::with_server(s, &target.server, |s| s.restore_nav_session(&target.session_id, tx));
-            continue;
+            preferences::show_again(s, &target.server, &target.session_id);
         }
         if let Some(inbox_key) = target.items.iter().find_map(|i| i.inbox_key.as_deref()) {
             s.on_inbox_row(inbox_key, |s, id| s.unarchive_session(id));
@@ -78,7 +57,6 @@ pub(crate) fn mark_selected_read(s: &mut App, tx: &mut Tx) {
         return;
     }
     tx.instant();
-    announce_read(s, targets.len(), true, tx);
     for target in targets {
         let id = target.session_id;
         crate::servers::runtime::with_server(s, &target.server, |s| {
@@ -93,7 +71,6 @@ pub(crate) fn mark_selected_unread(s: &mut App, tx: &mut Tx) {
         return;
     }
     tx.instant();
-    announce_read(s, targets.len(), false, tx);
     for target in targets {
         let srv = target.server;
         let id = target.session_id;
@@ -102,18 +79,6 @@ pub(crate) fn mark_selected_unread(s: &mut App, tx: &mut Tx) {
             crate::session_menu::unread::set(s, &srv, &root, true);
         });
     }
-}
-
-fn announce_read(s: &App, count: usize, read: bool, tx: &mut Tx) {
-    if !s.settings.new_navigation.enabled {
-        return;
-    }
-    let message = if read {
-        opencode_i18n::plural!("navigation.announce.markedAllRead", count)
-    } else {
-        opencode_i18n::plural!("navigation.announce.markedAllUnread", count)
-    };
-    tx.announce(message, rune::LiveRegion::Polite);
 }
 
 pub(crate) fn toggle_pin_selected(s: &mut App, tx: &mut Tx) {
@@ -147,21 +112,22 @@ pub(crate) fn toggle_mute_selected(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub(crate) fn hide_selected(s: &mut App, tx: &mut Tx) {
-    let actions = summary(s).hide_items;
-    if actions.is_empty() {
+/// Hides every selected session not archived, `picked` a Hide menu choice (`hide:<choice>`).
+pub(crate) fn hide_selected(s: &mut App, picked: &str, tx: &mut Tx) {
+    let info = summary(s);
+    if info.hideable.is_empty() {
         return;
     }
     clear(s, tx);
-    for action in actions {
-        let HideAction::UntilReply { server, session_id, uid, activity } = action;
-        crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
-        let at = if s.settings.new_navigation.enabled {
-            hide::live_activity(s, &server, &session_id, activity)
-        } else {
-            activity
-        };
-        preferences::hide_until_reply(s, &server, &session_id, at);
+    for target in info.hideable {
+        let activity = info
+            .hide_items
+            .iter()
+            .find_map(|HideAction::UntilReply { server, session_id, activity, .. }| {
+                (*server == target.server && *session_id == target.session_id).then_some(*activity)
+            })
+            .unwrap_or(0);
+        crate::shell::navigation::apply_hide(s, &target.server, &target.session_id, activity, picked, tx);
     }
 }
 
@@ -201,10 +167,8 @@ pub(crate) fn execute_delete_selected(s: &mut App, tx: &mut Tx) {
     let Some(targets) = s.kernel.slots.get_mut(&SIDEBAR_SELECTION).confirm_delete.take() else {
         return;
     };
-    let order = s.nav_delete_order(tx);
     s.on_overlay_closed(BULK_DELETE_OVERLAY_ID);
     clear(s, tx);
     s.delete_sessions_bulk(targets, tx);
-    s.nav_focus_after_delete(order, tx);
     tx.animated();
 }

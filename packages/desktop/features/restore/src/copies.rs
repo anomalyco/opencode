@@ -54,8 +54,11 @@ const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_636f_7079)
 
 type CopyKey = (ServerKey, String);
 type PayloadSig = (usize, u64);
+#[cfg(not(target_arch = "wasm32"))]
 type ArrivedCopy = (ServerKey, String, Vec<Message>, Option<PayloadSig>);
-type EncodedCopy = (ServerKey, String, u64, Weak<()>, Vec<u8>);
+#[cfg(target_arch = "wasm32")]
+type ArrivedCopy = (ServerKey, String, Option<Vec<u8>>);
+type EncodedCopy = (ServerKey, String, u64, Weak<()>, Vec<u8>, PayloadSig);
 
 fn copy_key(host: &dyn RestoreHost, server: &ServerKey, id: &str) -> CopyKey {
     (host.normalize_peer_key(server), id.to_owned())
@@ -298,6 +301,14 @@ pub fn encode(messages: &[Message]) -> Vec<u8> {
     }
 }
 
+fn decode_copy(server: &ServerKey, bytes: Option<Vec<u8>>) -> (Vec<Message>, Option<PayloadSig>) {
+    let Some(b) = bytes else { return (Vec::new(), None) };
+    // Only seed `written_sig` for current-version rows so legacy v2..=v6
+    // copies upgrade to compressed v7 on their first settled rewrite.
+    let sig = (b.first() == Some(&preview::VERSION)).then(|| crate::preview::payload_sig(server.as_str(), &b));
+    (preview::decode(&b).unwrap_or_default(), sig)
+}
+
 /// The tab of `id` on `server` opens without its transcript in memory: its copy is asked for.
 pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
     if !host.persists() || host.has_transcript(id) {
@@ -325,25 +336,15 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
             &key(server.as_str(), &id),
             i64::from(preview::MIN_VERSION)..=i64::from(preview::VERSION),
             Box::new(move |bytes| {
-                let (messages, sig) = match bytes {
-                    Some(b) => {
-                        // Only seed `written_sig` for current-version rows so legacy v2..=v6
-                        // copies upgrade to compressed v7 on their first settled rewrite.
-                        let sig = (b.first() == Some(&preview::VERSION))
-                            .then(|| crate::preview::payload_sig(server.as_str(), &b));
-                        let msgs = preview::decode(&b).unwrap_or_default();
-                        (msgs, sig)
-                    }
-                    None => (Vec::new(), None),
-                };
-                arrived
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((server, id, messages, sig));
+                #[cfg(not(target_arch = "wasm32"))]
+                let item = { let (m, sig) = decode_copy(&server, bytes); (server, id, m, sig) };
+                // On `wasm32`, the IndexedDB callback already runs on the UI thread; defer
+                // decoding to `poll_copies` so stale copies arriving after the server are skipped.
+                #[cfg(target_arch = "wasm32")]
+                let item = (server, id, bytes);
+                arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(item);
                 has_arrived.store(true, Ordering::Release);
-                if let Some(w) = wake {
-                    w();
-                }
+                if let Some(w) = wake { w(); }
             }),
         );
     }));
@@ -406,7 +407,11 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
         &mut *host.restore().copies.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     let mut changed = false;
-    for (server, id, messages, sig) in arrived {
+    for item in arrived {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (server, id, messages, sig) = item;
+        #[cfg(target_arch = "wasm32")]
+        let (server, id, raw) = item;
         let entry = copy_key(host, &server, &id);
         {
             let mut reading = host.restore().copies.in_flight_reads.borrow_mut();
@@ -415,7 +420,12 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
                 reading.remove(&(server.clone(), id.clone()));
             }
         }
-        if messages.is_empty() || !host.same_peer_key(&server, &host.active_server()) || host.has_transcript(&id) {
+        if !host.same_peer_key(&server, &host.active_server()) || host.has_transcript(&id) {
+            continue;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let (messages, sig) = decode_copy(&server, raw);
+        if messages.is_empty() {
             continue;
         }
         rune::marks::mark("state.copy");
@@ -504,7 +514,7 @@ fn consolidate_aliases(host: &mut dyn RestoreHost, only_id: Option<&str>) {
     if dropped { r.preview_poll_stamp.set(None); }
 }
 
-/// Encodes `messages` on a background worker thread and queues the compressed `v7` bytes for
+/// Encodes `messages` and its payload signature on a background worker thread, queuing them for
 /// [`flush_encoded`].
 pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Vec<Message>) {
     consolidate_aliases(host, Some(&id));
@@ -520,11 +530,12 @@ pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: St
     host.run_background(Box::new(move || {
         rune::marks::mark("state.copy.encode");
         let bytes = encode(&messages);
+        let sig = crate::preview::payload_sig(server.as_str(), &bytes);
         rune::marks::mark("state.copy.encoded");
         encoded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((server, id, stamp, weak, bytes));
+            .push((server, id, stamp, weak, bytes, sig));
         has_encoded.store(true, Ordering::Release);
         if let Some(w) = wake { w(); }
     }));
@@ -538,12 +549,13 @@ pub(crate) fn flush_encoded(host: &mut dyn RestoreHost, force: bool) {
     let ready = std::mem::take(
         &mut *host.restore().copies.encoded.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
     );
-    for (server, id, stamp, weak, bytes) in ready {
+    for (server, id, stamp, weak, bytes, sig) in ready {
         let Some(tok) = weak.upgrade() else { continue };
         consolidate_aliases(host, Some(&id));
         let entry = copy_key(host, &server, &id);
         if host.restore().copies.slots.get(&entry).is_some_and(|st| st.matches_token(&tok)) {
-            store_or_defer(host, &entry.0, &id, stamp, bytes, force);
+            let sig = (entry.0 == server).then_some(sig);
+            store_or_defer_with_sig(host, &entry.0, &id, stamp, bytes, sig, force);
         }
     }
 }
@@ -601,10 +613,14 @@ pub(crate) fn flush_due_deferred(
 /// its [`COPY_COOLDOWN_SECS`] cooldown has elapsed. Otherwise buffers the compressed bytes in
 /// `slots`, preserving the existing cooldown deadline and enforcing memory caps.
 pub(crate) fn store_or_defer(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, bytes: Vec<u8>, force: bool) {
+    store_or_defer_with_sig(host, server, id, stamp, bytes, None, force);
+}
+
+fn store_or_defer_with_sig(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, bytes: Vec<u8>, sig: Option<PayloadSig>, force: bool) {
     consolidate_aliases(host, Some(id));
     let entry = copy_key(host, server, id);
     let norm = entry.0.clone();
-    let sig = crate::preview::payload_sig(norm.as_str(), &bytes);
+    let sig = sig.filter(|_| *server == norm).unwrap_or_else(|| crate::preview::payload_sig(norm.as_str(), &bytes));
     let clock = host.clock();
     let is_shown = host
         .restore()

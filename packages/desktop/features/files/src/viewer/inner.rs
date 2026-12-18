@@ -296,6 +296,7 @@ pub(super) fn code_area_inner(
             (session_id, root, path),
             [rendered, previewable, source, menu_open],
             &meta,
+            s.files().read_width,
         );
         out = out.child(rune::memo("files-artifact-toolbar", tb_hash, || {
             (hooks.artifact_toolbar)(root, rendered, previewable, source, menu_open, meta)
@@ -406,6 +407,7 @@ fn artifact_toolbar_hash(
     ids: (&str, &str, &str),
     flags: [bool; 4],
     meta: &Option<Vec<String>>,
+    width: crate::markdown::ReadWidth,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
@@ -415,6 +417,7 @@ fn artifact_toolbar_hash(
         ids,
         flags,
         meta,
+        width,
     )
         .hash(&mut h);
     h.finish()

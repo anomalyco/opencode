@@ -4,8 +4,8 @@
 //! live-region changes and speak each one whole, so every token as it streams would bury the
 //! user; nothing at all would leave them guessing whether the agent heard. For the session on
 //! screen the reader hears that work started, each tool as it starts (at most one every
-//! [`TOOL_GAP`] seconds, never the same twice running), and the end with the reply's first
-//! sentence; the reply itself is read at the user's pace in the timeline. A request that waits on
+//! [`TOOL_GAP`] seconds, never the same twice running), and the end with the reply's summary;
+//! the reply itself is read at the user's pace in the timeline. A request that waits on
 //! the user (a permission, a question) interrupts and, when focus was in the prompt it replaces,
 //! takes focus; a failure interrupts; another tab's session finishing or asking is said too.
 //!
@@ -21,8 +21,10 @@ use opencode_kit::model::{Message, Part, Pending};
 
 /// The least time between two tools said for one run, in seconds.
 const TOOL_GAP: f64 = 4.0;
-/// A reply's first sentence is cut here, in characters.
-const SENTENCE_MAX: usize = 160;
+/// A finished reply's summary is cut here, in characters (trimmed to a word boundary).
+const REPLY_MAX: usize = 1000;
+/// How long late text deltas must pause after `session.execution.succeeded` before announcing once.
+const REPLY_QUIET: f64 = 0.25;
 
 
 /// The open session's run, as speech follows it.
@@ -146,6 +148,14 @@ struct Listening {
     terminal: Output,
     /// Last `TerminalSession::generation()` observed for the focused terminal.
     terminal_gen: Cell<Option<u64>>,
+    /// A finished open run whose reply text had not landed yet; announces once after text settles.
+    awaiting_reply: Option<PendingReply>,
+}
+
+#[derive(Debug)]
+struct PendingReply {
+    session: String,
+    saw_delta_at: Option<f64>,
 }
 
 /// A focused terminal's new output: detached while unfocused; attached once focused (output before
@@ -381,9 +391,39 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
     if crate::flag("--log-speech") && (ty.starts_with("session.") || ty.ends_with(".asked") || ty.starts_with("form.")) {
         eprintln!("speech: {ty} session {sid:?} open {:?}", open_root(app));
     }
+    if matches!(ty, "session.text.started" | "session.text.delta" | "session.text.ended" | "session.step.streamed")
+        && matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid))
+    {
+        if ty == "session.text.ended" {
+            let reply = reply_summary(app, sid);
+            if let Some(reply) = reply && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
+                let done = opencode_i18n::t!("rune.a11y.done");
+                l.queued.retain(|s| s.words != done);
+                l.queued.push(Say { words: opencode_i18n::t!("rune.a11y.replied", reply = reply), how: LiveRegion::Polite });
+                l.awaiting_reply = None;
+            }
+        } else {
+            let now = *app.clock;
+            if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode && let Some(p) = &mut l.awaiting_reply && p.session == sid {
+                p.saw_delta_at = Some(now);
+            }
+        }
+        return;
+    }
     let Some(heard) = hear(app, ty, data, sid) else { return };
+    let clear_pending = matches!(ty, "session.execution.started" | "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted");
+    let awaiting = match &heard {
+        Heard::Succeeded { session, reply: None } => Some(session.clone()),
+        _ => None,
+    };
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
+        if clear_pending && l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid) {
+            l.awaiting_reply = None;
+        }
         let (turn, say) = step(std::mem::take(&mut l.turn), heard);
+        if say.is_some() && let Some(session) = awaiting {
+            l.awaiting_reply = Some(PendingReply { session, saw_delta_at: None });
+        }
         l.turn = turn;
         l.queued.extend(say);
     }
@@ -426,7 +466,15 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
         return;
     }
     if !listening_untracked(app) {
-        app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(true));
+        let busy_root = open_root(app).filter(|r| app.busy(r));
+        let speech = app.kernel.slots.get_mut(&SPEECH);
+        speech.mode.step(ModeEvent::Assistive(true));
+        if let Some(session) = busy_root
+            && let Mode::Listening(l) = &mut speech.mode
+        {
+            // Seed mid-run state silently so completion announces without a bogus "started" cue.
+            l.turn = Turn::Working { session, said: None, tools: Vec::new() };
+        }
     }
     let dock_stamp = current_dock_stamp(app);
     let check_dock = matches!(
@@ -457,6 +505,7 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
         }
     }
     terminal_output(app, tx);
+    pending_reply(app, tx);
     let has_queued = matches!(
         &app.kernel.slots.untracked(&SPEECH).mode,
         Mode::Listening(l) if !l.queued.is_empty()
@@ -650,7 +699,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
             let name = data["name"].as_str().or_else(|| app.kernel.slots.untracked(&SPEECH).tool_name(sid, id))?;
             Heard::Tool { session, step: crate::agent_rows::step_of(name, &data["input"]), now: *app.clock }
         }
-        "session.execution.succeeded" if open => Heard::Succeeded { session, reply: first_sentence(app, sid) },
+        "session.execution.succeeded" if open => Heard::Succeeded { session, reply: reply_summary(app, sid) },
         "session.execution.failed" if open => Heard::Failed { session, error: data["error"]["message"].as_str().or(data["error"].as_str()).map(str::to_owned) },
         "session.execution.interrupted" if open => Heard::Interrupted { session },
         "session.execution.succeeded" | "session.execution.failed" if eligible() => {
@@ -679,18 +728,68 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
     })
 }
 
-/// The first sentence of the session's last reply, cut to [`SENTENCE_MAX`], without Markdown's
-/// emphasis marks.
-fn first_sentence(app: &App, sid: &str) -> Option<String> {
-    let text = app.transcripts.get(sid)?.messages.iter().rev().find_map(|m| match m {
-        Message::Assistant(a) => a.parts.iter().find_map(|p| match p {
-            Part::Text { text } if !text.is_blank() => Some(text.as_cow()),
-            _ => None,
-        }),
+fn pending_reply(app: &mut App, tx: &mut Tx) {
+    let state = match &app.kernel.slots.untracked(&SPEECH).mode {
+        Mode::Listening(l) => l.awaiting_reply.as_ref().map(|p| (p.session.clone(), p.saw_delta_at)),
+        Mode::Silent => None,
+    };
+    let Some((session, saw_delta_at)) = state else { return };
+    if open_root(app).as_deref() != Some(session.as_str()) {
+        if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode { l.awaiting_reply = None; }
+        return;
+    }
+    let Some(at) = saw_delta_at else { return };
+    if *app.clock - at < REPLY_QUIET {
+        tx.wake_at(at + REPLY_QUIET);
+        return;
+    }
+    let reply = reply_summary(app, &session);
+    if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
+        if let Some(reply) = reply {
+            let done = opencode_i18n::t!("rune.a11y.done");
+            l.queued.retain(|s| s.words != done);
+            l.queued.push(Say { words: opencode_i18n::t!("rune.a11y.replied", reply = reply), how: LiveRegion::Polite });
+            l.awaiting_reply = None;
+        } else if let Some(p) = &mut l.awaiting_reply && p.session == session {
+            p.saw_delta_at = None;
+        }
+    }
+}
+
+/// Summary of the current turn's last assistant reply: joins its non-blank text parts without
+/// Markdown emphasis marks and trims to a word boundary at [`REPLY_MAX`] characters.
+fn reply_summary(app: &App, sid: &str) -> Option<String> {
+    let assistant = app.transcripts.get(sid)?.messages.iter().rev().take_while(|m| !matches!(m, Message::User { .. })).find_map(|m| match m {
+        Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.is_blank())) => Some(a),
         _ => None,
     })?;
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?.trim_start_matches(['#', '*', '-', '>', ' ']);
-    let end = line.char_indices().find(|&(i, c)| matches!(c, '.' | '!' | '?') && line[i + c.len_utf8()..].starts_with(' ')).map_or(line.len(), |(i, c)| i + c.len_utf8());
-    let sentence: String = line[..end].chars().filter(|c| !matches!(c, '*' | '`' | '_')).take(SENTENCE_MAX).collect();
-    (!sentence.is_empty()).then_some(sentence)
+    let (mut out, mut chars, mut truncated) = (String::new(), 0usize, false);
+    'parts: for part in assistant.parts.iter() {
+        let Part::Text { text } = part else { continue };
+        if text.is_blank() { continue; }
+        let (raw, mut in_fence) = (text.as_cow(), false);
+        for line in raw.lines().map(str::trim) {
+            if line.starts_with("```") || line.starts_with("~~~") { in_fence = !in_fence; continue; }
+            let cleaned = if in_fence { line } else { line.trim_start_matches(['#', '*', '-', '>', ' ']) };
+            let mut wrote = false;
+            for c in cleaned.chars() {
+                if !in_fence && matches!(c, '*' | '`' | '_') { continue; }
+                let need = usize::from(!wrote && !out.is_empty()) + 1;
+                if chars + need > REPLY_MAX { truncated = true; break 'parts; }
+                if !wrote && !out.is_empty() { out.push(' '); }
+                out.push(c);
+                chars += need;
+                wrote = true;
+            }
+        }
+    }
+    if truncated {
+        if let Some(cut) = out.rfind(char::is_whitespace) && out[..cut].chars().count() >= REPLY_MAX / 2 {
+            out.truncate(cut);
+        }
+        let end = out.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':')).len();
+        out.truncate(end);
+        out.push('\u{2026}');
+    }
+    (!out.is_empty()).then_some(out)
 }

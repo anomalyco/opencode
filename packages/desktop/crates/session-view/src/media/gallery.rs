@@ -14,7 +14,7 @@ use super::parse::{
     MediaTag, reply_groups, has_visible_markdown, inline_media_tag, reference_definitions,
     split_ranges,
 };
-use super::turn::TurnMediaFiles;
+use super::turn::{Origin, TurnMediaFiles};
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::images::markdown::MdStore;
@@ -70,7 +70,7 @@ pub(crate) fn resolve_media_image(
     MediaImageState::Missing
 }
 
-const MORE_FONT: TextStyle = TextStyle::new(24.0, 500.0).lh(28.0);
+const MORE_FONT: TextStyle = TextStyle::new(16.0, 500.0).lh(20.0);
 const TILE_RADIUS: f32 = 4.0;
 const GALLERY_GAP: f32 = 12.0;
 
@@ -282,12 +282,16 @@ fn video_tile_wrap(i: usize, frame: &Frame, tile: El) -> El {
 #[inline(never)]
 fn more_badge_face(p: &Pal, last: &Frame, hidden_count: usize) -> El {
     let more_label = opencode_i18n::t!("ui.markdownMedia.more", count = hidden_count);
+    // Leave the last preview clickable, including its center play button for video.
+    let width = (44.0 + 10.0 * hidden_count.ilog10() as f32).min(last.width);
+    let height = 32.0_f32.min(last.height);
+    let inset = 8.0_f32.min(last.width - width).min(last.height - height);
     el().key("more")
-        .absolute(last.x, last.y)
-        .size(last.width, last.height)
-        .radius(TILE_RADIUS)
-        .fill(Color::BLACK.alpha(0.60))
-        .hover(Color::BLACK.alpha(0.50))
+        .absolute(last.x + last.width - width - inset, last.y + last.height - height - inset)
+        .size(width, height)
+        .radius(height / 2.0)
+        .fill(Color::BLACK.alpha(0.76))
+        .hover(Color::BLACK.alpha(0.90))
         .hover_motion(INSTANT, INSTANT)
         .center()
         .role("button")
@@ -311,7 +315,7 @@ fn compute_bento(
     let shown_count = if expanded {
         visuals.len()
     } else {
-        cfg.limit.map_or(visuals.len(), |l| visuals.len().min(l))
+        visuals.len().min(cfg.limit)
     };
     let hidden_count = visuals.len().saturating_sub(shown_count);
     let ratios: Vec<f32> = visuals[..shown_count]
@@ -491,7 +495,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
     cfg: &Config,
     width: f32,
     show_toggle: bool,
-    message: Option<&str>,
+    origin: Origin<&str>,
 ) -> Option<El> {
     if paths.is_empty() || !(width > 0.0) {
         return None;
@@ -536,6 +540,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
             directory: dir.clone(),
             src: resolved_src.clone(),
         };
+        let message = if let Origin::Reply(id) = origin { id } else { None };
         let tile = menu::on_image::<S>(draggable::<S>(tile, dragged.clone()), dragged, message);
         let open_id = id.clone();
         tile.matched(id)
@@ -570,7 +575,15 @@ pub(crate) fn render_gallery<S: TimelineHost>(
             )
         };
     let wire_more = |btn: El, fk: String| {
+        let session = session.to_owned();
+        let origin = origin.owned();
         btn.on_press(move |s: &mut S, tx: &mut Tx| {
+            if s.reply_index(&session).is_some()
+                && let Some(ids) = s.with_transcript(&session, |t| origin.messages(t)).flatten()
+                && s.open_turn_media(&session, &ids, tx)
+            {
+                return;
+            }
             s.media_store_mut().media_ui.expand(&fk);
             if s.smooth_timeline() && !s.reduced_motion() {
                 tx.animated();
@@ -717,7 +730,7 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
     let render_gal =
         |gkey: &str, paths: &[String], mentioned: &[String], folders: &HashMap<String, String>| {
             render_gallery(
-                s, p, session, gkey, row_key, paths, mentioned, folders, cfg, width, true, message,
+                s, p, session, gkey, row_key, paths, mentioned, folders, cfg, width, true, Origin::Reply(message),
             )
         };
     reply_markdown_inner(row_key, src, cfg, skip, indexed, &render_gal, &render_slice)
@@ -748,7 +761,7 @@ pub(crate) fn turn_gallery<S: TimelineHost>(
         cfg,
         width,
         false,
-        None,
+        Origin::Turn(&media.id),
     )
     .map(|el| el.mt(4.0).mb(12.0))
 }

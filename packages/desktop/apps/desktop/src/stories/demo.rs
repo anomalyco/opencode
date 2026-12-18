@@ -115,6 +115,16 @@ pub fn apply(s: &mut App, ty: &str, data: &Value, tx: &mut Tx) {
                 ..Default::default()
             });
         }
+        // The agent replied in a session: it moved, at `updated` (ms), or now.
+        "demo.reply" => {
+            let at = data["updated"].as_i64().unwrap_or(*s.now_ms);
+            if let Some(idx) = s.session_index(data["sessionID"].as_str().unwrap_or("")) {
+                s.write_session_meta_at(idx, |info| {
+                    info.updated = at;
+                    info.idle = opencode_kit::model::OptTimestamp::some(at);
+                });
+            }
+        }
         "demo.pick" => {
             let key = KeyEvent { key: Key::Text(data["key"].as_str().unwrap_or("1").into()), mods: Mods::default() };
             s.question_key(&key, tx);

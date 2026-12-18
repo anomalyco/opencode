@@ -182,7 +182,13 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     session_view::style::set_safe_area(safe);
     opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
     opencode_ui::style::set_keyboard_resizes_viewport(kb_resizes);
-    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
+    let reserve_row = crate::plugin_host::ui::slots::pills::has_persistent_titlebar_items(s);
+    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0, reserve_row);
+    if crate::plugin_host::has_running_slot(s, opencode_plugin_spec::SlotName::WindowTop)
+        && let Some([_, h]) = cx.layout_size("plugin-window-top")
+    {
+        chrome::set_top_slot_h(h.round().max(0.0));
+    }
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.
     session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
@@ -279,7 +285,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let plugin_before = crate::plugin_host::epoch();
             let was_blurred = rune::Tracked::untracked(&s.plugins).window_blurred.replace(!focused);
             let mut changed = false;
-            if !focused {
+            if focused {
+                crate::rune_mcp::on_active(s);
+            } else {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_leader(s, tx) | crate::panels::disarm_close_guard(s);
@@ -300,6 +308,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 s.clear_hover_prefetch(tx);
                 crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
+                crate::tabs::sections::window_left(s, tx);
                 if s.kernel.slots.untracked(&crate::panels::SIDE).width_holds.iter().any(|h| !matches!(h, crate::panels::state::StripWidthHold::Released)) {
                     crate::panels::release_strip_width_holds(s);
                 }
@@ -464,7 +473,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     let mac_rtl_lights =
         cfg!(target_os = "macos") && rtl && chrome().sidebar_header() && chrome().lights_end > 0.0;
     let win_bottom_caption = chrome().bottom && chrome().caption_w > 0.0 && !rtl;
-    let right_top = if mac_rtl_lights { TITLEBAR_H } else if win_bottom_caption { chrome().row_h + 1.0 } else { chrome().top() };
+    let right_top = if mac_rtl_lights { TITLEBAR_H + chrome().top_slot_h } else if win_bottom_caption { chrome().row_h + 1.0 + chrome().top_slot_h } else { chrome().top() };
     let (bottom, right) = resolve_window_slots(s, p, cx, true, right_top, chrome().foot(), 0.0);
     // On a phone the shell's surfaces run under the side and bottom insets to the screen's edge
     // and keep their content clear of them, as the window's colour does under the status bar.
@@ -495,11 +504,15 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `session/screen.tsx`'s frame: bg-base, 10 pt corners, `--v2-elevation-raised`. Its edge rides
     // the side region's flight by layout in Desktop too, on whole device pixels. Under a phone's
     // side insets the frame reaches the screen's edge and the page (`panel`) sits inside them.
+    let sw = opencode_ui::style::settled_software();
     let surface = |frame: El| {
         let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(sb.panel_inset_x).mb(sb.panel_mb)
             .fill(p.bg_base).elevate(p.raised);
         let frame = if sb.narrow_bleed_x { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
-        if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
+        if sw {
+            let frame = frame.motion(Spring::NONE).motion_snaps();
+            if switching { frame.raise() } else { frame }
+        } else if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
     let top_r = if !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { 10.0 };
     let bottom_switcher_shown = chrome().bottom && kb <= 0.0 && !kb_resizes;
@@ -520,6 +533,11 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0);
+    let panel_body = if let Some(tab_key) = active_main_tab_key(s) {
+        panel_body.role("tabpanel").labelled_by(tab_key)
+    } else {
+        panel_body
+    };
     let panel_body = if panel_soft_clip {
         panel_body.clip_soft(0.0)
     } else {
@@ -569,20 +587,6 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         // rather than on them, and its menu opens.
         .children(sidebar::peek(s))
         .child(sidebar_region(s, p))
-        // Toggle review comes next, before the page (`screen.tsx`: its `z-30` row ahead of the
-        // chat panel), and paints over the page and the panels after it.
-        // It is drawn at the window's level over the session header's slot, and Desktop's is inside the
-        // header (`message-timeline.tsx:644`), inside the timeline's scroll bar hover target: the
-        // pointer on it shows the timeline's thumb, as the pointer on the header does.
-        .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
-            let toggle = match s.active_session_id() {
-                Some(id) if !crate::panels::view::toggle_in_strip(s) => {
-                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
-                }
-                _ => toggle,
-            };
-            toggle.paint_order(1).paint_contained(main)
-        }))
         // `paint_contained` establishes its children's pixel grid. The painted frame is
         // itself inside <main> (shell.tsx:304), not the element establishing containment.
         // Keep its ring, shadow and clip on the same grid as the content they surround.
@@ -595,12 +599,33 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             }
             col().key("main-content").grow(1.0).min_w(0.0).h_full().paint_contained(main).child(panel).child(bottom_spacer)
         })
+        // Toggle review is pinned at the header's trailing edge and painted via `paint_order(1)`;
+        // placing it after `main-content` keeps it out of Tab order ahead of left-side header
+        // controls while leaving layout, stacking, and scroll-bar hover targeting unchanged.
+        .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
+            let toggle = match s.active_session_id() {
+                Some(id) if !crate::panels::view::toggle_in_strip(s) => {
+                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
+                }
+                _ => toggle,
+            };
+            toggle.paint_order(1).paint_contained(main)
+        }))
         .child(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx));
     let live_main_w = open && sidebar_dragging && measured_w > 0.0;
     if let Some(dock) = dock {
         // Keep pin/motion/paint_contained on a thin wrapper so `bottom-dock`'s `region_with`
         // placeholder stays unmodified for Rune's `same_root_el` flattened-node reuse.
-        let wrap = col().key("bottom-dock-wrap").motion(crate::panels::view::SIDE_SPRING).paint_contained(main).child(dock);
+        let wrap_spring = if sw {
+            Spring::NONE
+        } else {
+            crate::panels::view::SIDE_SPRING
+        };
+        let wrap = col()
+            .key("bottom-dock-wrap")
+            .motion(wrap_spring)
+            .paint_contained(main)
+            .child(dock);
         root = root.child(pin_to_main(s, wrap, live_main_w, measured_w, w, None, 0.0));
     }
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
@@ -625,17 +650,17 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
     let mut body = row().key("window-body").w_full().grow(1.0).min_h(0.0);
-    // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129), so mouse
-    // Back/Forward side buttons step it on release; wasm32 lets the host browser traverse its own.
+    // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129); mouse
+    // Back/Forward side buttons step it on button-down via `on_button` (Rune exposes no release
+    // handler for extra buttons, and `on_button` avoids exposing a no-op `AXPress`/`Invoke`
+    // action). wasm32 lets the host browser traverse its own.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        body = body
-            .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
-            .on_background_press(|s: &mut App, tx: &mut Tx| match tx.button() {
-                rune::PointerButton::Back => { s.navigate(false, tx); }
-                rune::PointerButton::Forward => { s.navigate(true, tx); }
-                _ => {}
-            });
+        body = body.on_button(|s: &mut App, button, tx| match button {
+            rune::PointerButton::Back => s.navigate(false, tx),
+            rune::PointerButton::Forward => s.navigate(true, tx),
+            _ => false,
+        });
     }
     body = body
         .children(band_below)
@@ -644,12 +669,35 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         // edges so LTR right-edge and RTL mirrored left-edge controls are never overlapped.
         .child({
             let (left, right) = chrome().physical_chrome_insets();
-            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().top()).window_drag().unmirrored()
+            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().chrome_top()).window_drag().unmirrored()
         })
         // The titlebar row before the page, as in Desktop's DOM, so Tab reaches it first.
         .children(band)
-        .child(el().key("window-main").grow(1.0).shrink().min_w(0.0).h_full().child(root))
+        .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Content, el().key("window-main").grow(1.0).shrink().min_w(0.0).h_full().child(root)))
         .children(right.elements);
+    let top_slot = window_slots::resolve_window_top(s, p, cx, true);
+    if !top_slot.elements.is_empty() {
+        let ch = chrome();
+        let at_window_top = ch.bottom || ch.row_h <= 0.0;
+        let top_y = if at_window_top { 0.0 } else { ch.row_h };
+        let (mut left_excl, mut right_excl) = if at_window_top { ch.physical_chrome_insets() } else { (0.0, 0.0) };
+        if at_window_top && ch.sidebar_header() && !ch.bottom {
+            let toggle_w = 36.0;
+            if ui_direction() == rune::Direction::Rtl {
+                right_excl += toggle_w;
+            } else {
+                left_excl += toggle_w;
+            }
+        }
+        body = body.child(
+            col()
+                .key("plugin-window-top-pin")
+                .pin(Some(left_excl), Some(top_y), Some(right_excl), None)
+                .unmirrored()
+                .no_window_drag()
+                .children(top_slot.elements),
+        );
+    }
     // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
     // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
     let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
@@ -657,6 +705,8 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.
     let window = crate::dropzone::screen(window, covered);
     let window = if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window };
+    crate::plugin_host::services::shaders::sync_statuses(s, cx);
+    let window = crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Window, window);
     // The web app's `#root` is `p-px` (`packages/app/index.html`; Desktop's renderer isn't): the
     // whole shell sits 1 pt in from the page's edges, and the panels' shadows end there, as `<main>`'s
     // overflow clips them. Sheets and menus, fixed to the page, don't.
@@ -701,4 +751,38 @@ pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> Str
         return opencode_i18n::t!("navigation.section.noProject").to_owned();
     }
     project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(dir).to_owned())
+}
+
+/// Key of the currently active visible main tab for `panel-body`'s `aria-labelledby`, or `None`
+/// when Settings covers the page, the window is narrow, or the active sidebar tablist is absent.
+fn active_main_tab_key(s: &App) -> Option<String> {
+    if s.settings_open() || s.narrow() {
+        return None;
+    }
+    let side = s.shows_sidebar();
+    if side
+        && ((!*s.sidebar_open && !s.peek_state().open())
+            || s.nav_surface() != crate::tabs::actions::NavSurface::Tabs)
+    {
+        return None;
+    }
+    if let Route::Session { server, id } = &*s.route {
+        let root = s.root_of(id);
+        if crate::tabs::pins::visible_refs(s)
+            .iter()
+            .any(|r| r.server == *server && r.session_id == root)
+        {
+            let prefix = if side { "pin-" } else { "pin-h-" };
+            return Some(format!("{prefix}{}\0{root}", server.as_str()));
+        }
+    }
+    let uid = s.current_tab_str()?;
+    if side {
+        crate::tabs::sections::laid(s)
+            .visible()
+            .any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))
+            .then(|| format!("sec-tab-{uid}"))
+    } else {
+        Some(format!("t-{uid}"))
+    }
 }

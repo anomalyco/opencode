@@ -43,9 +43,9 @@ impl Server {
 
     /// Requests a signed read URL for machine file `path` so media players can stream range
     /// requests on password-protected servers without embedding credentials (`opencode#68279`).
-    pub fn machine_file_ticket(&self, path: &str) -> Result<MachineFileTicket, WireError> {
+    pub async fn machine_file_ticket(&self, path: &str) -> Result<MachineFileTicket, WireError> {
         let req = route("ticket", path);
-        let v = self.write("POST", &req, None)?;
+        let v = self.write("POST", &req, None).await?;
         let raw = v["data"]["url"]
             .as_str()
             .ok_or_else(|| WireError::new("POST", &req, WireKind::Shape("missing machine file ticket url".into())))?;
@@ -62,14 +62,16 @@ impl Server {
     /// expiry timing avoids client/server clock skew (`opencode#68381`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn head_ticket(&self, url: &str) -> Option<Option<u64>> {
-        let resp = self
-            .agent()
-            .head(url)
-            .config()
-            .timeout_global(Some(std::time::Duration::from_secs(10)))
-            .build()
-            .call()
-            .ok()?;
+        let agent = self.agent();
+        let timeout = std::time::Duration::from_secs(10);
+        let resp = super::http::call_idempotent(Some(timeout), || {
+            agent
+                .head(url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+        })
+        .ok()?;
         if !(200..300).contains(&resp.status().as_u16()) {
             return None;
         }
@@ -82,18 +84,18 @@ impl Server {
     }
 
     /// Machine file `path`'s bytes.
-    pub fn machine_file(&self, path: &str) -> Result<Vec<u8>, WireError> {
-        self.get_bytes(&machine_file_route(path))
+    pub async fn machine_file(&self, path: &str) -> Result<Vec<u8>, WireError> {
+        self.get_bytes(&machine_file_route(path)).await
     }
 
     /// Machine file `path`'s bytes up to `limit` bytes (for large binary viewers such as PDFs).
-    pub fn machine_file_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
-        self.get_bytes_with_limit(&machine_file_route(path), limit)
+    pub async fn machine_file_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
+        self.get_bytes_with_limit(&machine_file_route(path), limit).await
     }
 
     /// Machine folder `path`'s entries: each one's machine path and whether it's a folder.
-    pub fn machine_files(&self, path: &str) -> Result<Vec<(String, bool)>, WireError> {
-        let v = self.get(&route("list", path))?;
+    pub async fn machine_files(&self, path: &str) -> Result<Vec<(String, bool)>, WireError> {
+        let v = self.get(&route("list", path)).await?;
         Ok(v["data"]
             .as_array()
             .into_iter()

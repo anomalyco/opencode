@@ -507,6 +507,9 @@ pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
 /// The opaque skirt must reach the composer even with stacked controls.
 pub(crate) fn prompt_cover() -> f32 { styles::crowded_lift() + chip_height() + 8.0 }
 
+/// Height of the linear top fade below the stationary session header (`session-identity-header.tsx:61-64`).
+pub(crate) const TOP_FADE_HEIGHT: f32 = 16.0;
+
 /// Reserve `top` points above the scroll for the stationary session header,
 /// its 16 pt gradient (`session-identity-header.tsx:61-64`) and the scrollbar.
 pub fn timeline_scroll_with_top<S: TimelineHost>(
@@ -530,9 +533,10 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         );
     }
     scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
-    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header; suppressed only
-    // when this session has an active or default-open sticky disclosure header.
-    const FADE_HEIGHT: f32 = 16.0;
+    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header. When this session
+    // has an open, shutting, or default-open sticky disclosure, `timeline_with_top` mounts a
+    // sticky-exempt `ScrollFade::below_sticky()` inside `scroll-{id}` instead so scrolled rows
+    // still fade while pinned disclosure headers remain crisp and undimmed.
     let fade_top = top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id);
     // A lifted image paints above the overlay. Let it inherit the ramp until it lands,
     // then return to the fixed overlay so scrolling can reuse the retained layer.
@@ -541,7 +545,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         el().key("timeline-top-fade")
             .transition(rune::Transition::none())
             .pin(Some(10.0), Some(top), Some(10.0), None)
-            .h(FADE_HEIGHT)
+            .h(TOP_FADE_HEIGHT)
             .linear_gradient(std::f32::consts::PI, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
             .inert()
             .a11y_hidden()
@@ -573,7 +577,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         .shrink()
         .min_h(0.0)
         .mt(top)
-        .clip_fade_linear(0.0, if landing { FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
+        .clip_fade_linear(0.0, if landing { TOP_FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
         .child(scroll.mt(-top));
     let fade = col()
         .key(format!("timeline-fade-{id}"))

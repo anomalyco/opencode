@@ -208,4 +208,8 @@ impl Audio {
     pub fn stop(&mut self, plugin: &str) {
         self.apply_playback(PlaybackEvent::StopOwned { plugin: plugin.to_owned() });
     }
+
+    pub fn set_volume(&mut self, plugin: &str, volume: f32) {
+        self.apply_playback(PlaybackEvent::SetVolumeOwned { plugin: plugin.to_owned(), volume: clamp_volume(volume) });
+    }
 }

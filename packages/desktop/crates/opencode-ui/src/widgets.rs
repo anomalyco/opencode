@@ -133,6 +133,7 @@ pub fn dialog_window<S: 'static>(cx: &rune::Cx<S>, zoom: f32) -> [f32; 2] {
     let zoom = zoom.max(0.5);
     let [win_w, win_h] = cx.layout_size("zoom").unwrap_or([1280.0 / zoom, 820.0 / zoom]);
     let [top, right, bottom, left] = crate::style::safe_area();
+    let top = top.max(crate::style::dialog_top_inset());
     let bottom = bottom.max(crate::style::keyboard_inset());
     [(win_w - left - right).max(0.0), (win_h - top - bottom).max(0.0)]
 }
@@ -198,10 +199,18 @@ pub fn modal(key: &str, p: &Pal, dialog: El, top: Option<f32>) -> Vec<El> {
     let layer = col().key(format!("{key}-modal")).items_center().transition(crate::dialog::transition()).enter_in_instant();
     // Presence belongs to the parent: Rune's rides_parent suppresses child presence tracks.
     // Anchored layers hug the card so the scale origin stays at the dialog's centre.
+    let top_above_safe = (crate::style::dialog_top_inset() - safe_top).max(0.0);
     let kb_above_safe = (crate::style::keyboard_inset() - safe_bottom).max(0.0);
     let layer = match top {
-        Some(t) => layer.w_full().absolute(0.0, t),
-        None if kb_above_safe > 0.0 => layer.pin(Some(0.0), Some(0.0), Some(0.0), Some(kb_above_safe)).center(),
+        Some(t) => layer.w_full().absolute(0.0, top_above_safe + t),
+        None if top_above_safe > 0.0 || kb_above_safe > 0.0 => layer
+            .pin(
+                Some(0.0),
+                Some(top_above_safe),
+                Some(0.0),
+                Some(kb_above_safe),
+            )
+            .center(),
         None => layer.w_full().absolute(0.0, 0.0).h_full().center(),
     };
     vec![scrim, layer.child(dialog.transition(Transition::none()).escape_band(rune::EscapeBand::MODAL)).raise()]

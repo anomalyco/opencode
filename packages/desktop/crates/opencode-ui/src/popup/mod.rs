@@ -30,7 +30,7 @@ mod view;
 pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
-pub use state::{dismiss, open, open_drawn, open_multi, open_searchable, open_with_field, poll, set_highlight};
+pub use state::{dismiss, open, open_drawn, open_drawn_live, open_searchable, open_with_field, poll, set_highlight};
 pub use trigger::{MenuButton, menu_button};
 pub use view::{surface, view};
 
@@ -148,9 +148,7 @@ pub trait PopupHost: Sized {
     }
 }
 
-/// Final action of a drawn menu, called after dismissal.
-pub type Pick<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
-type MultiPick<S> = fn(&mut S, &str, &mut Tx) -> Option<(Menu, Pick<S>)>;
+pub(super) type Pick<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
 pub(super) type SearchRows<S> = Rc<dyn Fn(&S, &str) -> Menu>;
 
 /// A search field over a drawn menu's rows, which `rows` rebuilds from what's typed.
@@ -196,8 +194,20 @@ pub(super) struct Shown<S> {
     pub(super) search: Option<Search<S>>,
     /// Optional callback run when a root-level item becomes highlighted by pointer or keys.
     pub(super) highlight: Option<Rc<dyn Fn(&mut S, &str)>>,
+    /// Rebuilds the rows and flips a `Item::keep_open` toggle, when opened with [`open_drawn_live`].
+    pub(super) live: Option<Live<S>>,
     pub(super) pick: Pick<S>,
-    pub(super) update: Option<MultiPick<S>>,
+}
+
+pub(super) struct Live<S> {
+    pub(super) rows: Rc<dyn Fn(&S) -> Menu>,
+    pub(super) toggle: Rc<dyn Fn(&mut S, &str, &mut Tx)>,
+}
+
+impl<S> Clone for Live<S> {
+    fn clone(&self) -> Self {
+        Self { rows: Rc::clone(&self.rows), toggle: Rc::clone(&self.toggle) }
+    }
 }
 
 impl<S> Shown<S> {

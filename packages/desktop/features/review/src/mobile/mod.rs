@@ -646,11 +646,11 @@ pub(super) fn trigger<H: ReviewHost + 'static>(
     r.on_press(move |s: &mut H, tx: &mut Tx| toggle_file(s, &sid, &path, tx))
 }
 
-fn open_file_button_shell(p: &Pal, touch: bool) -> El {
+fn open_file_button_shell(p: &Pal, path: &str, touch: bool) -> El {
     let button = row()
         .key("open-file")
         .role("button")
-        .label_static(t!("ui.sessionReview.openFile"))
+        .label(format!("{}: {path}", t!("ui.sessionReview.openFile")))
         .h(if touch { TOUCH_TARGET_H } else { 24.0 })
         .px(if touch { 12.0 } else { 9.0 })
         .gap(6.0)
@@ -693,7 +693,8 @@ fn summary_shell(p: &Pal, m: &ReviewFileMeta, open: El, touch: bool) -> El {
 /// file at its end; a 0.5 pt `border-base` rule under it.
 pub(super) fn summary<H: ReviewHost + 'static>(p: &Pal, m: &ReviewFileMeta, touch: bool) -> El {
     let path = m.path.clone();
-    let open = open_file_button_shell(p, touch).on_press(move |s: &mut H, tx: &mut Tx| open_file(s, &path, tx));
+    let open = open_file_button_shell(p, &m.path, touch)
+        .on_press(move |s: &mut H, tx: &mut Tx| open_file(s, &path, tx));
     summary_shell(p, m, open, touch)
 }
 

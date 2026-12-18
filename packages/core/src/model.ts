@@ -427,6 +427,14 @@ export function supportsText(model: Pick<Info, "capabilities">) {
   )
 }
 
+export function supportsAudio(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("audio"))
+}
+
+export function supportsImage(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("image"))
+}
+
 export function compatibility(input: unknown): Compatibility | undefined {
   if (typeof input === "string") return { reasoningField: input }
   if (typeof input !== "object" || input === null || Array.isArray(input) || !("field" in input)) return undefined

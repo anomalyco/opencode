@@ -1,5 +1,6 @@
 //! Tab creation, teardown, LRU eviction, and async `resources/read` spawning for MCP Apps.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -77,7 +78,7 @@ pub(super) fn spawn_resource_load(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-load".into())
         .spawn(move || {
-            let result = client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &uri);
+            let result = opencode_kit::async_task::block_on_fast(client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &uri));
             ready.fetch_add(1, Ordering::AcqRel);
             if tx.send(LoadReply { key, attempt, result }).is_ok() {
                 if let Some(w) = waker {
@@ -109,11 +110,76 @@ pub(super) fn register_document(
     srv.register(html, dark, bg_hex)
 }
 
-pub(super) fn current_host_context(app: &App) -> (bool, String, &'static str) {
+/// Host appearance and locale snapshot shared across `has_pending_work` and `poll`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HostContext {
+    pub(super) dark: bool,
+    pub(super) bg_hex: Rc<str>,
+    pub(super) locale: &'static str,
+}
+
+/// Every input read by [`current_host_context`] and `opencode_ui::palette::pal` when resolving
+/// `bg_base` (`pal`'s OS accent selection key feeds only `Pal::field_selection`, never `bg_base`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HostContextKey {
+    dark: bool,
+    theme: usize,
+    generation: u64,
+    srgb: bool,
+    raised: bool,
+    readable: bool,
+    locale: &'static str,
+}
+
+pub(super) struct CachedHostContext {
+    key: HostContextKey,
+    value: HostContext,
+}
+
+#[cfg(feature = "perf-monitor")]
+impl CachedHostContext {
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.value.bg_hex.len()
+    }
+}
+
+pub(super) fn current_host_context(app: &App) -> HostContext {
     let dark = rune::Tracked::untracked(&app.plugins).dark.get();
-    let bg_hex = crate::palette::pal(dark).bg_base.hex();
-    let locale = opencode_i18n::locale().id();
-    (dark, bg_hex, locale)
+    let generation = crate::themes::generation();
+    let theme = crate::themes::active();
+    let key = HostContextKey {
+        dark,
+        theme,
+        generation,
+        srgb: rune::theme::blends_srgb(),
+        raised: crate::themes::raised_contrast(),
+        readable: opencode_ui::readability::active(),
+        locale: opencode_i18n::locale().id(),
+    };
+    let slot = app.kernel.slots.try_untracked(&MCP_APPS);
+    if let Some(state) = slot {
+        let cached = state.host_context.borrow();
+        if let Some(entry) = cached.as_ref()
+            && entry.key == key
+        {
+            return entry.value.clone();
+        }
+    }
+    let value = HostContext {
+        dark,
+        bg_hex: Rc::from(crate::palette::pal(dark).bg_base.hex()),
+        locale: key.locale,
+    };
+    if let Some(state) = slot
+        && crate::themes::generation() == generation
+        && crate::themes::active() == theme
+    {
+        *state.host_context.borrow_mut() = Some(CachedHostContext {
+            key,
+            value: value.clone(),
+        });
+    }
+    value
 }
 
 pub(super) fn can_open_tab(app: &App) -> bool {

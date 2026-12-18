@@ -9,7 +9,9 @@
 //! the server-returned canonical `location.directory`. Each fetch carries a request id; a reply
 //! whose id no longer matches a pending entry is stale and ignored.
 
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use opencode_kit::client::{FlagsOutcome, Request};
 use opencode_kit::servers::ServerKey;
@@ -33,7 +35,9 @@ enum FlagEntry {
     Loaded(Flags),
     /// Invalidated by `location.shutdown`; keeps last values (if any) without refetching on reconnect.
     Dormant(Option<Flags>),
-    /// Transient transport/5xx/location error; retried at app clock time `due`.
+    /// Server answered 404 `LocationNotFoundError`; parked until reopened or `ServerReconnected`.
+    Missing(Option<Flags>),
+    /// Transient transport/5xx/malformed error; retried at app clock time `due`.
     Retry { due: f64, attempt: u8, previous: Option<Flags> },
 }
 
@@ -41,7 +45,7 @@ impl FlagEntry {
     fn map(&self) -> Option<&Flags> {
         match self {
             FlagEntry::Loaded(m) => Some(m),
-            FlagEntry::Dormant(m) => m.as_ref(),
+            FlagEntry::Dormant(m) | FlagEntry::Missing(m) => m.as_ref(),
             FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } => previous.as_ref(),
         }
     }
@@ -49,17 +53,31 @@ impl FlagEntry {
     fn take_previous(self) -> Option<Flags> {
         match self {
             FlagEntry::Loaded(m) => Some(m),
-            FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } | FlagEntry::Dormant(previous) => previous,
+            FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } | FlagEntry::Dormant(previous) | FlagEntry::Missing(previous) => previous,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    server: ServerKey,
-    /// `None` only for the server's default location before its canonical directory is known.
-    directory: Option<String>,
-}
+/// `directory` is `None` only for the server's default location before its canonical dir is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Key { server: ServerKey, directory: Option<String> }
+
+/// Borrowed lookup traits for `entries` and `aliases` (avoiding clones on read-only queries).
+trait KeyRef { fn parts(&self) -> (&str, Option<&str>); }
+impl KeyRef for Key { fn parts(&self) -> (&str, Option<&str>) { (self.server.as_str(), self.directory.as_deref()) } }
+impl KeyRef for (&str, Option<&str>) { fn parts(&self) -> (&str, Option<&str>) { *self } }
+impl Hash for Key { fn hash<H: Hasher>(&self, s: &mut H) { self.parts().hash(s); } }
+impl<'a> Borrow<dyn KeyRef + 'a> for Key { fn borrow(&self) -> &(dyn KeyRef + 'a) { self } }
+impl PartialEq for dyn KeyRef + '_ { fn eq(&self, o: &Self) -> bool { self.parts() == o.parts() } }
+impl Eq for dyn KeyRef + '_ {}
+impl Hash for dyn KeyRef + '_ { fn hash<H: Hasher>(&self, s: &mut H) { self.parts().hash(s); } }
+trait PairRef { fn parts(&self) -> (&str, &str); }
+impl PairRef for (ServerKey, String) { fn parts(&self) -> (&str, &str) { (self.0.as_str(), self.1.as_str()) } }
+impl PairRef for (&str, &str) { fn parts(&self) -> (&str, &str) { *self } }
+impl<'a> Borrow<dyn PairRef + 'a> for (ServerKey, String) { fn borrow(&self) -> &(dyn PairRef + 'a) { self } }
+impl PartialEq for dyn PairRef + '_ { fn eq(&self, o: &Self) -> bool { self.parts() == o.parts() } }
+impl Eq for dyn PairRef + '_ {}
+impl Hash for dyn PairRef + '_ { fn hash<H: Hasher>(&self, s: &mut H) { self.parts().hash(s); } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FlagsPollStamp {
@@ -98,12 +116,25 @@ pub(crate) struct LocationFlags {
 }
 
 impl LocationFlags {
+    fn alias(&self, server: &ServerKey, norm: &str) -> Option<&str> {
+        if self.aliases.is_empty() { return None; }
+        let key = (server.as_str(), norm);
+        self.aliases.get(&key as &dyn PairRef).map(String::as_str)
+    }
+    fn resolve_dir<'a>(&'a self, server: &ServerKey, dir: Option<&'a str>) -> Option<Cow<'a, str>> {
+        match dir.and_then(normalize_dir) {
+            Some(norm) => { let canon = self.alias(server, &norm); Some(canon.map_or(norm, Cow::Borrowed)) }
+            None => self.defaults.get(server).map(|d| Cow::Borrowed(d.as_str())),
+        }
+    }
     fn resolve_key(&self, server: &ServerKey, dir: Option<&str>) -> Key {
-        let directory = match dir.and_then(normalize_dir) {
-            Some(norm) => Some(self.aliases.get(&(server.clone(), norm.clone())).cloned().unwrap_or(norm)),
-            None => self.defaults.get(server).cloned(),
-        };
-        Key { server: server.clone(), directory }
+        Key { server: server.clone(), directory: self.resolve_dir(server, dir).map(Cow::into_owned) }
+    }
+    fn entry(&self, server: &ServerKey, dir: Option<&str>) -> Option<&FlagEntry> {
+        if self.entries.is_empty() { return None; }
+        let directory = self.resolve_dir(server, dir);
+        let key = (server.as_str(), directory.as_deref());
+        self.entries.get(&key as &dyn KeyRef)
     }
 
     fn fetch(&mut self, key: Key, dir: Option<String>, attempt: u8, previous: Option<Flags>, shut: Vec<String>) -> Effect {
@@ -131,11 +162,7 @@ impl LocationFlags {
     }
 
     fn retry_due(&self, server: &ServerKey, raw_dir: Option<&str>) -> Option<f64> {
-        let key = self.resolve_key(server, raw_dir);
-        match self.entries.get(&key) {
-            Some(FlagEntry::Retry { due, .. }) => Some(*due),
-            _ => None,
-        }
+        match self.entry(server, raw_dir) { Some(FlagEntry::Retry { due, .. }) => Some(*due), _ => None }
     }
 
     /// What `Event::Ensure` would do, without changing anything.
@@ -146,7 +173,7 @@ impl LocationFlags {
             None => Plan::Fetch(0),
             Some(FlagEntry::Retry { due, attempt, .. }) if now >= *due => Plan::Fetch(*attempt),
             Some(FlagEntry::Retry { due, .. }) if reopened => Plan::Wake(*due),
-            Some(FlagEntry::Dormant(_)) if reopened => Plan::Fetch(0),
+            Some(FlagEntry::Dormant(_) | FlagEntry::Missing(_)) if reopened => Plan::Fetch(0),
             Some(_) => Plan::Nothing,
         };
         (key, reopened, plan)
@@ -167,7 +194,7 @@ impl LocationFlags {
     /// Whether `event` would change anything, so callers only take the tracked slot then.
     fn touches(&self, event: &Event, now: f64) -> bool {
         let pending = |e: &FlagEntry| matches!(e, FlagEntry::Pending { .. });
-        let active = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_));
+        let active = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_));
         match event {
             Event::Ensure { server, raw_dir, .. } => {
                 let (_, reopened, plan) = self.plan(server, raw_dir.as_deref(), now);
@@ -176,18 +203,10 @@ impl LocationFlags {
             Event::EnsureDefault(server) => self.plan_default(server, now).1 != Plan::Nothing,
             Event::Hidden(server) => self.shown.contains_key(server),
             Event::Answered { .. } => true,
-            Event::ConfigUpdated { server, raw_dir: Some(raw) } => {
-                self.entries.contains_key(&self.resolve_key(server, Some(raw))) || self.any(server, pending)
-            }
-            Event::ConfigUpdated { server, raw_dir: None } | Event::ConnectionReplaced(server) => {
-                self.any(server, active)
-            }
-            Event::ServerReconnected(server) => {
-                self.shown.contains_key(server) || self.any(server, active)
-            }
-            Event::LocationShutdown { server, raw_dir } => {
-                self.entries.contains_key(&self.resolve_key(server, Some(raw_dir))) || self.any(server, pending)
-            }
+            Event::ConfigUpdated { server, raw_dir: Some(raw) } => self.entry(server, Some(raw)).is_some() || self.any(server, pending),
+            Event::ConfigUpdated { server, raw_dir: None } | Event::ConnectionReplaced(server) => self.any(server, active),
+            Event::ServerReconnected(server) => self.shown.contains_key(server) || self.any(server, active),
+            Event::LocationShutdown { server, raw_dir } => self.entry(server, Some(raw_dir)).is_some() || self.any(server, pending),
         }
     }
 }
@@ -272,7 +291,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             };
             match outcome {
                 FlagsOutcome::Loaded { canonical, flags } => {
-                    let canon_norm = canonical.as_deref().and_then(normalize_dir);
+                    let canon_norm = canonical.as_deref().and_then(normalize_dir).map(Cow::into_owned);
                     let store_key = match &canon_norm {
                         Some(c) => Key { server: server.clone(), directory: Some(c.clone()) },
                         None => req_key.clone(),
@@ -301,10 +320,8 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
                     state.entries.insert(store_key, entry);
                     Vec::new()
                 }
-                FlagsOutcome::Unsupported => {
-                    state.entries.insert(req_key, FlagEntry::Loaded(BTreeMap::new()));
-                    Vec::new()
-                }
+                FlagsOutcome::Unsupported => { state.entries.insert(req_key, FlagEntry::Loaded(BTreeMap::new())); Vec::new() }
+                FlagsOutcome::LocationNotFound => { state.entries.insert(req_key, FlagEntry::Missing(previous)); Vec::new() }
                 FlagsOutcome::Failed => {
                     let attempt = attempt.saturating_add(1);
                     let due = now + retry_delay(attempt);
@@ -327,7 +344,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
         Event::ConfigUpdated { server, raw_dir: None } => {
             // Refetch active entries, keeping their last values meanwhile; Dormant entries stay
             // untouched so an evicted location is not booted again (`solid-flag.test.ts:95-113`).
-            let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_)));
+            let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_)));
             keys.into_iter().map(|key| state.refresh(key)).collect()
         }
         Event::ServerReconnected(server) => {
@@ -336,7 +353,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             // background tab directories do not boot cold server Locations.
             let shown = state.shown.get(&server).cloned();
             let mut effects = Vec::new();
-            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_))) {
+            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_))) {
                 if shown.as_ref() != Some(&key)
                     && let Some(entry) = state.entries.remove(&key)
                 {
@@ -367,7 +384,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             Vec::new()
         }
         Event::ConnectionReplaced(server) => {
-            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_))) {
+            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_))) {
                 let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
                 state.entries.insert(key, FlagEntry::Retry { due: now, attempt: 0, previous });
             }
@@ -376,27 +393,24 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
     }
 }
 
+fn trim_slashes(t: &str) -> &str {
+    let s = t.trim_end_matches('/');
+    if s.is_empty() { "/" } else if s.len() == 2 && t.len() > 2 && s.as_bytes()[1] == b':' { &t[..3] } else { s }
+}
 /// Normalizes a location directory path for cross-platform key equality (Windows drive letter
 /// casing, `\\` vs `/`, and trailing slash removal except for filesystem roots).
-fn normalize_dir(dir: &str) -> Option<String> {
+fn normalize_dir(dir: &str) -> Option<Cow<'_, str>> {
     let trimmed = dir.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut s = trimmed.replace('\\', "/");
-    let bytes = s.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        let drive = (bytes[0] as char).to_ascii_lowercase();
-        s.replace_range(0..1, &drive.to_string());
-    }
-    while s.len() > 1 && s.ends_with('/') {
-        let b = s.as_bytes();
-        if b.len() == 3 && b[1] == b':' && b[2] == b'/' {
-            break;
-        }
-        s.pop();
-    }
-    Some(s)
+    let b = trimmed.as_bytes();
+    if b.is_empty() { return None; }
+    let upper = b.len() >= 2 && b[0].is_ascii_uppercase() && b[1] == b':';
+    let slash = trimmed.contains('\\');
+    if !upper && !slash { return Some(Cow::Borrowed(trim_slashes(trimmed))); }
+    let mut s = if slash { trimmed.replace('\\', "/") } else { trimmed.to_owned() };
+    if upper { s[..1].make_ascii_lowercase(); }
+    let keep = trim_slashes(&s).len();
+    s.truncate(keep);
+    Some(Cow::Owned(s))
 }
 
 /// Steps the store for `event`, taking the tracked slot only when something changes, and sends
@@ -566,14 +580,14 @@ pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, en
 /// Before the session loads its tab's directory stands in; with neither known it reads `false`
 /// rather than the default location's flags.
 fn session_flag_map<'a>(s: &'a App, session: &str, tracked: bool) -> Option<&'a BTreeMap<String, bool>> {
+    let store = if tracked { s.kernel.slots.get(&FLAGS) } else { s.kernel.slots.untracked(&FLAGS) };
+    if store.entries.is_empty() { return None; }
     let server = crate::servers::runtime::active(s);
     let directory = match s.session_untracked(session) {
         Some(info) => (!info.directory.is_empty()).then_some(info.directory.as_str()),
         None => Some(s.route_session_dir(server, session)?),
     };
-    let store = if tracked { s.kernel.slots.get(&FLAGS) } else { s.kernel.slots.untracked(&FLAGS) };
-    let key = store.resolve_key(server, directory);
-    store.entries.get(&key).and_then(FlagEntry::map)
+    store.entry(server, directory).and_then(FlagEntry::map)
 }
 
 pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
@@ -603,27 +617,16 @@ pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
 /// State of boolean flag `name` at `server`'s default location: `None` while loading,
 /// `Some(enabled)` once loaded (matches `createEnvSecretsEnabled` / `flags.list() !== undefined`).
 pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {
-    let store = s.kernel.slots.get(&FLAGS);
-    let key = store.resolve_key(server, None);
-    let map = store.entries.get(&key).and_then(FlagEntry::map)?;
-    Some(map.get(name).copied().unwrap_or(false))
+    Some(s.kernel.slots.get(&FLAGS).entry(server, None).and_then(FlagEntry::map)?.get(name).copied().unwrap_or(false))
 }
 
 /// Whether any listed server (or the active server) reports boolean flag `name` at its default
 /// location (`createSidebarMultiSelectEnabled`, `sidebar-selection.tsx:167-175`).
 pub(crate) fn any_server_flag(s: &App, name: &str) -> bool {
     let store = s.kernel.slots.get(&FLAGS);
-    if store.entries.is_empty() {
-        return false;
-    }
-    let check = |server: &ServerKey| {
-        let key = store.resolve_key(server, None);
-        store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false)
-    };
-    if check(crate::servers::runtime::active(s)) {
-        return true;
-    }
-    crate::servers::registry::list(s).iter().any(|e| check(&e.key()))
+    if store.entries.is_empty() { return false; }
+    let check = |srv: &ServerKey| store.entry(srv, None).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false);
+    check(crate::servers::runtime::active(s)) || crate::servers::registry::list(s).iter().any(|e| check(&e.key()))
 }
 
 impl LocationFlags {
@@ -639,7 +642,7 @@ impl LocationFlags {
                 continue;
             }
             if let Some(norm) = normalize_dir(raw) {
-                live_norms.insert((srv.clone(), norm));
+                live_norms.insert((srv.clone(), norm.into_owned()));
             }
             live_keys.insert(self.resolve_key(srv, Some(raw)));
         }
@@ -739,7 +742,7 @@ impl LocationFlags {
             total = total.saturating_add(key_bytes(k));
             match entry {
                 FlagEntry::Loaded(m) => total = total.saturating_add(btree_bytes(m)),
-                FlagEntry::Dormant(m) | FlagEntry::Retry { previous: m, .. } => {
+                FlagEntry::Dormant(m) | FlagEntry::Missing(m) | FlagEntry::Retry { previous: m, .. } => {
                     if let Some(m) = m { total = total.saturating_add(btree_bytes(m)); }
                 }
                 FlagEntry::Pending { previous, shut, .. } => {
@@ -785,15 +788,9 @@ pub(crate) fn prune_maintenance(s: &mut App, keep_servers: &[ServerKey], live_di
 /// The server's opt-in `env_secrets` flag at the active composer's workspace directory
 /// (`packages/app/src/secrets/enabled.ts`).
 pub(crate) fn env_secrets_for_composer(s: &App) -> bool {
+    let store = s.kernel.slots.get(&FLAGS);
+    if store.entries.is_empty() { return false; }
     let dir = s.composer_directory();
     let raw = (!dir.is_empty()).then_some(dir.as_str());
-    let server = crate::servers::runtime::active(s);
-    let store = s.kernel.slots.get(&FLAGS);
-    let key = store.resolve_key(server, raw);
-    store
-        .entries
-        .get(&key)
-        .and_then(FlagEntry::map)
-        .and_then(|m| m.get("env_secrets").copied())
-        .unwrap_or(false)
+    store.entry(crate::servers::runtime::active(s), raw).and_then(FlagEntry::map).and_then(|m| m.get("env_secrets").copied()).unwrap_or(false)
 }

@@ -4,7 +4,7 @@
 //!
 //! Fetches run concurrently after Frame 0 paints using browser-native `fetch` anchored to
 //! `app.js`'s `import.meta.url` (so subpath mounts and deep `pushState` paths always resolve beside
-//! the module without occupying the shared JSPI task fibers). Both packs settle into an explicit
+//! the module without going through the API client stack). Both packs settle into an explicit
 //! [`IconsState`] machine and register inside a single `AppHandle::update_if` using targeted
 //! `Tx::invalidate_memos_by_prefix` calls so only memos that can render provider or file icons
 //! rebuild (keeping titlebar, sidebar, tab strip, assistant Markdown, and diff line memos warm).
@@ -162,7 +162,7 @@ const PROVIDER_ICON_MEMO_PREFIXES: &[&str] = &[
 /// and diff-line (`df-*`, `nr:d:`, `nr:s:`) memos intact.
 const FILE_ICON_MEMO_PREFIXES: &[&str] = &[
     "timeline-fade-",
-    "palette-row-",
+    "sw-",
     "files-workspace-tree",
     "nr:h:",
     "tm-",

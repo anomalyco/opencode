@@ -7,6 +7,7 @@
 //! bleed jobs or capability state across servers.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use opencode_kit::model::{
     JobInfo, JobKind, JobListScope, JobProgress, JobStatus, JobTracker, JobTrackerEffect, JobTrackerEvent, Message, Part, ToolStatus,
@@ -170,7 +171,7 @@ fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScri
     }
 }
 
-fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Vec<CachedScriptCall> {
+fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Rc<[CachedScriptCall]> {
     SCRIPT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_script_calls))
 }
 
@@ -184,7 +185,7 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
     }
     let calls = script_calls_for(host, id);
     let mut named: BTreeMap<&str, Option<&str>> = BTreeMap::new();
-    for c in &calls {
+    for c in calls.iter() {
         named.insert(c.job_id.as_str(), c.label.as_deref());
     }
     // Every script runs as a job, so one still in the foreground only counts once its `execute`

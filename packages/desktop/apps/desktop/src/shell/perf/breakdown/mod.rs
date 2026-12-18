@@ -521,7 +521,15 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     if let Ok(sweep) = plugins.session_sweep.try_borrow() {
         host_caches = host_caches.saturating_add(sweep.estimated_bytes(seen_bytes));
     }
-    host_caches = host_caches.saturating_add(crate::plugin_host::ui::code_node::estimated_bytes());
+    host_caches = host_caches
+        .saturating_add(crate::plugin_host::ui::code_node::estimated_bytes())
+        .saturating_add(crate::plugin_host::services::shaders::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::services::session::owners::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::services::mentions::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::native::tree::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::native::sidebar::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::runtime::boot::watch::estimated_bytes(app))
+        .saturating_add(opencode_plugin_runtime::contracts::registries_estimated_bytes(seen_bytes, data_bytes));
     let mut plugin_images = 0usize;
     if let Ok(images) = plugins.shared.images.try_borrow() {
         host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));
@@ -606,7 +614,8 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
             .saturating_add(description.capacity())
             .saturating_add(body.as_deref().map_or(0, str::len)),
         NoticeKind::Text(s) => s.capacity(),
-        NoticeKind::Restart | NoticeKind::Idle => 0,
+        NoticeKind::Restart => 0,
+        NoticeKind::Idle(pair) => pair.as_deref().map_or(0, |pair| std::mem::size_of_val(pair).saturating_add(pair.0.kind.capacity()).saturating_add(pair.0.message.capacity()).saturating_add(pair.0.body.as_ref().map_or(0, String::capacity))),
     };
     n.id.capacity().saturating_add(body)
 }
@@ -749,7 +758,8 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::AllSessions
             | Dep::TimelineActive
             | Dep::ComposerFocus
-            | Dep::CustomDiff(_) => 0,
+            | Dep::CustomDiff(_) | Dep::Route | Dep::Shaders | Dep::ComposerAgent | Dep::ComposerSelection | Dep::ComposerEmpty => 0,
+            Dep::Registry(id) => id.capacity(),
         };
         acc.saturating_add(extra)
     })

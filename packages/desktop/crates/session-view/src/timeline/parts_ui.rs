@@ -142,15 +142,26 @@ pub(super) fn wrap_bubble_row(
     footer: Option<El>,
     over: f32,
     moving_fold: bool,
+    definite_width: bool,
 ) -> El {
-    // A column sizes the bubble to its longest wrapped line instead of
-    // shrinking the unwrapped text to the width limit.
+    // A column sizes the bubble to its longest wrapped line instead of shrinking unwrapped text to
+    // the width limit. Block-level Markdown uses a horizontal row so `rune-layout` resolves `face`
+    // to a definite width before measuring its height, preventing underestimated bubble heights
+    // when a list item or blockquote contains a wide `scroll_x()` code block or table.
+    let bubble = if definite_width {
+        row()
+            .w_full()
+            .justify_end()
+            .child(face.max_w_frac(1.0).shrink())
+    } else {
+        face.max_w_frac(1.0)
+    };
     let mut lane = col()
         .w_frac(0.82)
         .max_w(crate::style::bubble_max())
         .self_end()
         .items_end()
-        .child(face.max_w_frac(1.0));
+        .child(bubble);
     // Use the existing space before the reply. The footer must not size the bubble or its row.
     if let Some(footer) = footer.filter(|_| status.is_none() && !moving_fold) {
         lane = lane.child(footer);

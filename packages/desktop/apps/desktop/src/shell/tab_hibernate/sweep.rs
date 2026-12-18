@@ -543,7 +543,7 @@ fn collect_protected(
         aux_ids.push(id);
     }
     for sid in resident {
-        if rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
+        if rewind.is_some_and(|r| r.busy(sid))
             || (!busy.contains(sid) && s.session_busy(sid))
         {
             aux_ids.push(sid);

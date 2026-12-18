@@ -48,6 +48,19 @@ impl App {
         }
     }
 
+    /// Pending attachments belong to the draft before they become files or paths.
+    pub(crate) fn composer_draft_is_empty(&self) -> bool {
+        let attach = &self.composer_ext.attach;
+        let server = crate::servers::runtime::active(self);
+        let draft = crate::restore::draft_key_ref(&self.route);
+        self.composer.text.trim().is_empty()
+            && !attach.any()
+            && !self.kernel.slots.get(&crate::quote::QUOTE).any()
+            && !attach.has_pending_reads_for(server, draft)
+            && !attach.has_pending_uploads_for(server, draft)
+            && !self.has_pending_draft_blobs()
+    }
+
     pub fn send(&mut self, tx: &mut Tx) {
         self.submit_mode(SubmitMode::Default, tx);
     }
@@ -77,7 +90,6 @@ impl App {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
             return;
         }
-        let active_draft = crate::restore::draft_key(&self.route);
         let confirming_queue = matches!(
             &*self.route,
             Route::Session { id, .. }
@@ -87,14 +99,15 @@ impl App {
         );
         if confirming_queue || !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             let active_server = crate::servers::runtime::active(self);
+            let active_draft = crate::restore::draft_key_ref(&self.route);
             let pending_reads = self
                 .composer_ext
                 .attach
-                .has_pending_reads_for(active_server, active_draft.as_deref());
+                .has_pending_reads_for(active_server, active_draft);
             let pending_uploads = self
                 .composer_ext
                 .attach
-                .has_pending_uploads_for(active_server, active_draft.as_deref());
+                .has_pending_uploads_for(active_server, active_draft);
             if pending_reads || self.has_pending_draft_blobs() {
                 crate::status_toast::say(
                     self,
@@ -156,19 +169,8 @@ impl App {
         // parked sessions, and shell mode leave the queue alone.
         if mode == SubmitMode::Alternate
             && !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
-            && self.composer.text.trim().is_empty()
-            && !self.composer_ext.attach.any()
+            && self.composer_draft_is_empty()
             && self.composer_ext.attach.context.is_empty()
-            && !self.composer_ext.attach.has_pending_uploads_for(
-                crate::servers::runtime::active(self),
-                active_draft.as_deref(),
-            )
-            && !self.composer_ext.attach.has_pending_reads_for(
-                crate::servers::runtime::active(self),
-                active_draft.as_deref(),
-            )
-            && !self.has_pending_draft_blobs()
-            && !self.kernel.slots.get(&crate::quote::QUOTE).any()
         {
             if self.opening.is_none()
                 && !self.dock_shown()
@@ -291,6 +293,9 @@ impl App {
             }
             return;
         }
+        let sub_mode = match mode { SubmitMode::Default => "default", SubmitMode::Alternate => "alternate", SubmitMode::InPlace => "in-place", SubmitMode::QueueFirst => "queue-first" };
+        let sub_sid = self.active_session_id().map(str::to_owned);
+        let sub_dir = self.composer_directory();
         let command = self.slash_command(&wire.text);
         // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
         // prompts when no available model is selected so the composer stays intact and no empty
@@ -447,6 +452,7 @@ impl App {
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
+                crate::plugin_host::composer_submitted(self, Some(id.clone()), sub_dir.clone(), sub_mode);
             }
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -569,9 +575,9 @@ impl App {
                 sent
             }
         };
+        crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
         // A prompt sent while a stop settles runs next, so its Working shows.
         self.stops.forget(&id);
-        crate::rewind::take_back::forget(self, &id);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
         opencode_kit::model::set_user_secrets(&local, attached_secrets);
@@ -629,8 +635,8 @@ impl App {
                 .slots
                 .get(&crate::line_comments::LINE_COMMENTS)
                 .session_matching(&server, &sid, crate::servers::runtime::same_peer_key)?
-                .list
-                .clone();
+                .list()
+                .to_vec();
             Some((server, sid, list))
         });
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
@@ -651,7 +657,7 @@ impl App {
                 .get_mut(&crate::line_comments::LINE_COMMENTS)
                 .session_mut_matching(&server, &sid, crate::servers::runtime::same_peer_key)
         {
-            session.list = list;
+            session.replace_list(list);
         }
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
         let went = q.items.is_empty();

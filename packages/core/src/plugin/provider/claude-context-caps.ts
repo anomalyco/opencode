@@ -17,9 +17,11 @@ export const ClaudeContextCapsPlugin = define({
       for (const item of models.provider.list())
         for (const model of item.models.values()) {
           if (!model.family?.startsWith("claude") || SessionCompaction.inputWindow(model.limit) <= context) continue
-          models.update(item.provider.id, model.id, (draft) => {
-            draft.limit = { ...draft.limit, context }
-          })
+          // Mutate via get() instead of list() or update() so untouched models across active providers stay uncloned
+          // and models removed by earlier transforms are not recreated as default stubs.
+          const draft = models.get(item.provider.id, model.id)
+          if (!draft) continue
+          draft.limit = { ...draft.limit, context }
         }
     })
   }),

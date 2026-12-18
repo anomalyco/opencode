@@ -42,61 +42,6 @@ const LIVE_TAB_HEARTBEAT_MS: i32 = 5_000;
 const STALE_TAB_GRACE_MS: i64 = 60_000;
 
 #[cfg(target_arch = "wasm32")]
-thread_local! {
-    static WEB_TAB_OWNER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-/// This browser tab's live instance id.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn web_tab_owner() -> Option<String> {
-    WEB_TAB_OWNER.with(|owner| owner.borrow().clone())
-}
-
-/// Every fresh live browser tab in the origin's live-tab records: `(window id, owner)`.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn live_web_tabs(storage: &web_sys::Storage, now: i64) -> Option<Vec<(String, String)>> {
-    let mut tabs = Vec::new();
-    for index in 0..storage.length().ok()? {
-        let key = match storage.key(index) {
-            Ok(Some(key)) => key,
-            Ok(None) => continue,
-            Err(_) => return None,
-        };
-        if !key.starts_with("opencode.tabs.live.") {
-            continue;
-        }
-        let raw = match storage.get_item(&key) {
-            Ok(Some(raw)) => raw,
-            Ok(None) => continue,
-            Err(_) => return None,
-        };
-        let map = serde_json::from_str::<serde_json::Map<String, Value>>(&raw).ok()?;
-        for (window_id, value) in map {
-            let seen = value.get("seen").and_then(Value::as_i64).unwrap_or(0);
-            let owner = value.get("owner").and_then(Value::as_str)?;
-            if now.saturating_sub(seen) <= LIVE_TAB_TTL_MS {
-                tabs.push((window_id, owner.to_owned()));
-            }
-        }
-    }
-    Some(tabs)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn web_page_hidden() -> bool {
-    web_sys::window()
-        .and_then(|win| js_sys::Reflect::get(&win, &"document".into()).ok())
-        .and_then(|doc| js_sys::Reflect::get(&doc, &"hidden".into()).ok())
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn event_persisted(event: &wasm_bindgen::JsValue) -> bool {
-    js_sys::Reflect::get(event, &"persisted".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false)
-}
-
-#[cfg(target_arch = "wasm32")]
 fn js_storage(prop: &str) -> Option<wasm_bindgen::JsValue> {
     let win = web_sys::window()?;
     let store = js_sys::Reflect::get(&win, &prop.into()).ok()?;
@@ -155,30 +100,22 @@ fn release_live_tab(live_key: &str, window_id: &str, instance_id: &str) {
 
 #[cfg(target_arch = "wasm32")]
 fn install_live_tab_lifecycle(live_key: String, window_id: String, instance_id: String) {
-    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+    use wasm_bindgen::{JsCast, closure::Closure};
     let Some(win) = web_sys::window() else { return };
     let (hb_key, hb_win, hb_inst) = (live_key.clone(), window_id.clone(), instance_id.clone());
     let hb = Closure::<dyn FnMut()>::new(move || {
-        let now = js_sys::Date::now() as i64;
-        claim_live_tab(&hb_key, &hb_win, &hb_inst, now);
-        super::web_archive::heartbeat(now, web_page_hidden());
+        claim_live_tab(&hb_key, &hb_win, &hb_inst, js_sys::Date::now() as i64);
     });
     let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(hb.as_ref().unchecked_ref(), LIVE_TAB_HEARTBEAT_MS);
     hb.forget();
     let (hide_key, hide_win, hide_inst) = (live_key.clone(), window_id.clone(), instance_id.clone());
-    let on_hide = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+    let on_hide = Closure::<dyn FnMut()>::new(move || {
         release_live_tab(&hide_key, &hide_win, &hide_inst);
-        if !event_persisted(&event) {
-            super::web_archive::page_hidden();
-        }
     });
     let _ = win.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref());
     on_hide.forget();
-    let on_show = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+    let on_show = Closure::<dyn FnMut()>::new(move || {
         claim_live_tab(&live_key, &window_id, &instance_id, js_sys::Date::now() as i64);
-        if event_persisted(&event) {
-            super::web_archive::page_shown();
-        }
     });
     let _ = win.add_event_listener_with_callback("pageshow", on_show.as_ref().unchecked_ref());
     on_show.forget();
@@ -211,7 +148,6 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     let hist_key = format!("browserWindowHistory.{hash:016x}");
     let now = js_sys::Date::now() as i64;
     let instance_id = new_id();
-    WEB_TAB_OWNER.with(|owner| *owner.borrow_mut() = Some(instance_id.clone()));
     let live = read_live_tabs(&live_key, now);
     let ss_existing = js_storage_get("sessionStorage", &ss_key).filter(|s| !s.is_empty());
     // Skip migrating into `base_id` (and omit the marker) while `base_id` is owned by another

@@ -255,26 +255,50 @@ pub(crate) fn open_message_session(s: &mut App, id: &str, tx: &mut Tx) {
     s.open_mentioned(id, tx);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn notification_click_from_url(url: &str, scheme: &str) -> Option<rune_notify::Click> {
+    #[cfg(windows)]
+    {
+        rune_notify::click_from_url(url)
+            .or_else(|| rune_notify::click_from_url_with_scheme(url, scheme))
+            .filter(|click| parse::is_valid_notification_id(&click.id))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = scheme;
+        rune_notify::click_from_url(url).filter(|click| parse::is_valid_notification_id(&click.id))
+    }
+}
+
 /// `App::on_open_url`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
-    if let Some(click) = rune_notify::click_from_url(url) {
+    let product = crate::launch::product();
+    let scheme = product.scheme();
+    if let Some(click) = notification_click_from_url(url, scheme) {
         crate::notifications::clicked(s, &click);
+        // Poll immediately instead of waiting for `tick::poll`: `notifications.poll` carries
+        // `SKIP_QUIET`, so an idle/background window could otherwise stall handling the click.
+        let _ = crate::notifications::poll(s, tx);
+        if let Some(win_id) = click.get("window")
+            && win_id != s.window.id
+            && let Some(app) = crate::windows::app_handle_of(win_id)
+        {
+            app.update_if(|win, tx| crate::notifications::poll(win, tx));
+        }
         return;
     }
-    if let Some(id) = console_return(url, crate::launch::product().scheme()) {
+    if let Some(id) = console_return(url, scheme) {
         match crate::windows::handle(&id) {
             Some(w) => w.focus(),
             None => rune_notify::bring_to_front(),
         }
         return;
     }
-    if let Some(jump) = jump(url, crate::launch::product().scheme()) {
+    if let Some(jump) = jump(url, scheme) {
         run_jump(s, jump, tx);
         return;
     }
-    let product = crate::launch::product();
-    let scheme = product.scheme();
     if let Some(session_id) = session::link_id(url, &[scheme]).map(str::to_owned) {
         let ready = ready_servers(s);
         let effects = s

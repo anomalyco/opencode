@@ -10,10 +10,11 @@ use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::servers::fs::{Kind, completion_exact, completion_matches, completion_search};
 use rune::machine::{Attempt, Effects, Seq};
-use rune::{Latest, Tx, Waker};
+use rune::{Tx, Waker};
 
-use crate::search;
 use crate::MentionsHost;
+use crate::search;
+use crate::search_runtime::FetchSlot;
 
 type DirectoryReply = (ServerKey, String, Attempt, Option<Vec<String>>);
 
@@ -25,7 +26,7 @@ pub struct State {
     seq: Seq,
     server: Option<ServerKey>,
     directory: Option<String>,
-    fetch: Latest<DirectoryReply>,
+    fetch: FetchSlot<DirectoryReply>,
 }
 
 impl State {
@@ -70,9 +71,9 @@ impl State {
 /// The rows for `query`: the typed path itself when it names a directory with nothing left to
 /// match, then the directories under its parent matched by prefix. `None` when the server
 /// couldn't list the folder (the list keeps the last rows meanwhile).
-pub fn rows(server: &Server, directory: &str, home: &str, query: &str) -> Option<Vec<String>> {
+pub async fn rows(server: &Server, directory: &str, home: &str, query: &str) -> Option<Vec<String>> {
     let search = completion_search(query, directory, home);
-    let listing = server.list_directory(directory, &search.directory)?;
+    let listing = server.list_directory(directory, &search.directory).await?;
     let mut rows = Vec::new();
     if let Some(exact) = completion_exact(query, &search) {
         rows.push(exact);
@@ -164,8 +165,8 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
             search::Effect::WakeAt(due) => tx.wake_at(due),
             search::Effect::SearchFiles { attempt, query, .. } => {
                 let (server, server_key, directory, home) = (server.clone(), server_key.clone(), directory.clone(), home.clone());
-                host.mentions_mut().directory.fetch.request(query, move |query| {
-                    let found = rows(&server, &directory, &home, &query);
+                host.mentions_mut().directory.fetch.request(query, move |query| async move {
+                    let found = rows(&server, &directory, &home, &query).await;
                     (server_key, directory, attempt, found)
                 });
             }
@@ -178,13 +179,18 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
 /// Takes in what the directory search answered and the timers that came due; whether anything
 /// changed. The open list's rows land with this frame, without fading in or sliding.
 pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
-    let now = tx.clock();
-    let (fetched, due, open) = {
+    let (fetched, due, open, now) = {
         let d = &host.mentions().directory;
+        let open = !matches!(d.search, search::Search::Closed);
+        if !open && !d.fetch.is_armed() {
+            return false;
+        }
+        let now = tx.clock();
         (
             d.fetch.take(),
-            d.search.next_due().is_some_and(|due| now + 1e-9 >= due),
-            !matches!(d.search, search::Search::Closed),
+            open && d.search.next_due().is_some_and(|due| now + 1e-9 >= due),
+            open,
+            now,
         )
     };
     if fetched.is_none() && !due {

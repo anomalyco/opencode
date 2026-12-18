@@ -76,7 +76,7 @@ pub enum Request {
     HidePanel { panel: String, session: Option<String>, instance: Option<String>, instant: bool },
     ResizeSide(f32),
     LayoutScroll { key: String, offset: f64 },
-    OpenPopover { id: String, anchor: String, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_psychoscript::Data, toggle: bool },
+    OpenPopover { id: String, anchor: String, point: Option<[f32; 2]>, offset: f32, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_psychoscript::Data, toggle: bool },
     ClosePopover,
     /// `Layout:Focus`: the keyboard goes to the element with this key, with its ring.
     Focus(String),
@@ -106,6 +106,7 @@ pub enum Request {
     CopyText(String),
     /// Reads an image from the OS/browser clipboard into the plugin's `Images` store (`Audio:ClipboardImageAsync`).
     ReadClipboardImage { done: rune_psychoscript::Completer },
+    ReadClipboardText { done: rune_psychoscript::Completer },
     /// Actionable deduplicated OS notification (`Notifications:Notify`).
     Notify(crate::plugin_host::services::notifications::NotifyRequest),
     Menu { anchor: crate::popup::PopupAnchor, menu: crate::popup::Menu, done: rune_psychoscript::Completer },
@@ -206,7 +207,7 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
                 match req {
                     Request::PromptDialog(dialog_req) => dialog_req.cancel(),
                     Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
-                    Request::ReadClipboardImage { done }
+                    Request::ReadClipboardImage { done } | Request::ReadClipboardText { done }
                     | Request::Menu { done, .. }
                     | Request::PickFile { done, .. }
                     | Request::PickDirectory { done, .. } => done.complete(rune_psychoscript::Data::Nil),
@@ -229,6 +230,18 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
 pub enum Dep {
     Session(String),
     Routed,
+    /// The full current window route (`App.Route`).
+    Route,
+    /// Plugin shader registry or compilation status (`Shaders.Status`).
+    Shaders,
+    /// Open N-to-1 plugin registry (`Contracts.List`).
+    Registry(String),
+    /// Selected composer agent name (`Composer.Agent`).
+    ComposerAgent,
+    /// Composer caret/selection byte range (`Composer.Selection`).
+    ComposerSelection,
+    /// Composer empty/attachment/quote state (`Composer.IsEmpty`).
+    ComposerEmpty,
     Sessions,
     Model(String, String),
     /// The full model and provider catalog (`Models:List`).

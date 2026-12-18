@@ -22,13 +22,14 @@ use syntax::{
     is_plain_list_start, is_plain_quote_start, is_table_delimiter, is_thematic_break, lang_range,
     leading_indent, line_dir_and_rtl, list_child_bottom, list_marker, merge, nested_quote_bottom,
     quote_child_bottom, scan_hints, seam_margin, setext_level, starts_with_html_block,
-    strip_blockquote_exact, strip_blockquote_prefix, table_margin,
+    strip_blockquote_exact, strip_blockquote_prefix, table_delimiter_cols, table_header_cols,
+    table_margin, table_pair_matches,
 };
 
 use super::row_height::{FLAG_MATH, TextScan};
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{CodeWrap, MarkdownHints, SplitMarkdownOpts};
+use crate::style::{CodeWrap, MarkdownHints, SplitMarkdownOpts, reply_heading_offset};
 use crate::table_fmt::{StreamRole, TableCacheKey};
 
 /// Minimum settled prefix byte length before splitting pays for a dedicated memo boundary.
@@ -123,6 +124,8 @@ pub(in crate::timeline) struct Cursor {
     prev_block: Option<BlockKind>,
     prev_bottom: Option<BlockKind>,
     block_start: usize,
+    para_lines: u32,
+    para_last_header: Option<(usize, u16)>,
     root_list_indent: usize,
     root_list_kind: u8,
     list_indent: usize,
@@ -214,10 +217,26 @@ impl Cursor {
         })
     }
 
+    fn clear_para(&mut self) {
+        self.para_lines = 0;
+        self.para_last_header = None;
+    }
+
+    fn note_para_line(&mut self, line_start: usize, rest: &str, continuation: bool) {
+        self.para_lines = if continuation {
+            self.para_lines.saturating_add(1)
+        } else {
+            1
+        };
+        self.para_last_header =
+            table_header_cols(rest, continuation).map(|cols| (line_start, cols));
+    }
+
     fn set_top(&mut self, kind: BlockKind, line_start: usize) {
         self.prev_block = Some(kind);
         self.prev_bottom = Some(kind);
         self.block_start = line_start;
+        self.clear_para();
     }
 
     fn seam(&mut self, next_block: BlockKind) {
@@ -268,6 +287,7 @@ impl Cursor {
         }) { return None; }
         self.state = ScanState::InFence { ch, len, lang: lang_range(line_start, line, lang), owner };
         self.saw_blank = false;
+        self.clear_para();
         self.prev_bottom = Some(BlockKind::Code);
         match owner {
             FenceOwner::TopLevel => { self.prev_block = Some(BlockKind::Code); self.block_start = line_start; }
@@ -283,6 +303,7 @@ impl Cursor {
         let lang_str = lang.map(|(a, b)| &src[a..b]);
         if !is_diff_lang(lang_str) { self.source_fences_closed += 1; }
         if !self.langs.iter().any(|&saved| saved.map(|(a, b)| &src[a..b]) == lang_str) { self.langs.push(lang); }
+        self.clear_para();
         self.prev_bottom = Some(BlockKind::Code);
         self.prev_block = Some(match owner {
             FenceOwner::TopLevel => BlockKind::Code,
@@ -316,7 +337,11 @@ impl Cursor {
             ScanState::Normal => {}
         }
 
-        if is_blank { self.saw_blank = true; return Some(()); }
+        if is_blank {
+            self.saw_blank = true;
+            self.clear_para();
+            return Some(());
+        }
 
         // CommonMark §4.7 link reference definitions anywhere outside fences (top-level, multi-line,
         // or container-nested) can resolve links across the whole document.
@@ -397,7 +422,7 @@ impl Cursor {
             else if is_rule { BlockKind::Rule }
             else if is_quote { BlockKind::Quote }
             else if is_list { BlockKind::List }
-            else if next_rest.is_some_and(is_table_delimiter) { BlockKind::Table }
+            else if next_rest.is_some_and(|nr| table_pair_matches(rest, nr, false)) { BlockKind::Table }
             else if let Some(lvl) = next_rest.and_then(setext_level) { BlockKind::Heading(lvl) }
             else { BlockKind::Para };
             let safe_start = indent == 0 && line_start >= MIN_PREFIX_BYTES && match cur_kind {
@@ -419,6 +444,11 @@ impl Cursor {
             } else {
                 self.prev_block = Some(cur_kind);
                 self.block_start = line_start;
+                if cur_kind == BlockKind::Para {
+                    self.note_para_line(line_start, rest, false);
+                } else {
+                    self.clear_para();
+                }
                 self.prev_bottom = Some(match cur_kind {
                     BlockKind::List => match list_match {
                         Some(m) => {
@@ -437,13 +467,27 @@ impl Cursor {
         } else if let Some(lvl) = atx {
             if inside_list { self.prev_bottom = Some(BlockKind::Heading(lvl)); } else { self.set_top(BlockKind::Heading(lvl), line_start); }
         } else if self.prev_block == Some(BlockKind::Para) && let Some(lvl) = setext_level(rest) {
-            self.prev_block = Some(BlockKind::Heading(lvl));
-            self.prev_bottom = Some(BlockKind::Heading(lvl));
+            self.set_top(BlockKind::Heading(lvl), self.block_start);
             if let Some(cand) = self.candidate.as_mut() && cand.split == self.block_start { cand.next_block = BlockKind::Heading(lvl); }
-        } else if self.prev_block == Some(BlockKind::Para) && is_table_delimiter(rest) {
-            self.prev_block = Some(BlockKind::Table);
-            self.prev_bottom = Some(BlockKind::Table);
-            if let Some(cand) = self.candidate.as_mut() && cand.split == self.block_start { cand.next_block = BlockKind::Table; }
+        } else if self.prev_block == Some(BlockKind::Para)
+            && let Some(delim_cols) = table_delimiter_cols(rest)
+            && let Some((hdr_start, hdr_cols)) = self.para_last_header
+            && hdr_cols == delim_cols
+        {
+            // When `para_lines >= 2`, split off the preceding paragraph lines before `hdr_start`
+            // (matching `rune-markdown`'s `TABLES_INTERRUPT_PARAGRAPH`) instead of swallowing them
+            // into `BlockKind::Table` or rewriting a candidate anchored at `self.block_start`.
+            let table_start = if self.para_lines >= 2 {
+                hdr_start
+            } else {
+                self.block_start
+            };
+            self.set_top(BlockKind::Table, table_start);
+            if let Some(cand) = self.candidate.as_mut()
+                && cand.split == table_start
+            {
+                cand.next_block = BlockKind::Table;
+            }
         } else if is_rule {
             if inside_list {
                 let kind = if setext_level(rest).is_some() && self.prev_bottom == Some(BlockKind::Para) { BlockKind::Heading(2) } else { BlockKind::Rule };
@@ -457,6 +501,7 @@ impl Cursor {
             } else {
                 let carry = (self.prev_block == Some(BlockKind::Quote)).then_some(self.prev_bottom).flatten();
                 if self.prev_block != Some(BlockKind::Quote) { self.block_start = line_start; }
+                self.clear_para();
                 self.prev_block = Some(BlockKind::Quote);
                 self.prev_bottom = Some(quote_child_bottom(rest, next, carry));
             }
@@ -466,6 +511,7 @@ impl Cursor {
                 self.root_list_kind = m.kind;
             }
             if self.prev_block != Some(BlockKind::List) { self.block_start = line_start; }
+            self.clear_para();
             self.list_indent = m.col;
             self.prev_block = Some(BlockKind::List);
             self.prev_bottom = list_child_bottom(m.after, next);
@@ -474,6 +520,7 @@ impl Cursor {
                 Some(BlockKind::Table) if rest.contains('|') => {}
                 Some(BlockKind::List) if matches!(self.prev_bottom, Some(BlockKind::Code | BlockKind::Rule)) && indent < self.root_list_indent => {
                     self.set_top(BlockKind::Para, line_start);
+                    self.note_para_line(line_start, rest, false);
                 }
                 Some(BlockKind::List | BlockKind::Quote) => {
                     if rest.starts_with("![") { self.prev_bottom = Some(BlockKind::Image); }
@@ -482,11 +529,13 @@ impl Cursor {
                 }
                 Some(BlockKind::Para) => {
                     if self.prev_bottom == Some(BlockKind::Image) { self.prev_bottom = Some(BlockKind::Para); }
+                    self.note_para_line(line_start, rest, true);
                 }
                 _ => {
                     self.prev_block = Some(BlockKind::Para);
                     self.prev_bottom = Some(if rest.starts_with("![") { BlockKind::Image } else { BlockKind::Para });
                     self.block_start = line_start;
+                    self.note_para_line(line_start, rest, false);
                 }
             }
         }
@@ -537,6 +586,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let copied = crate::copied::shared(s);
     let settled = &src[..info.split];
     let tail = &src[info.split..];
+    let heading_offset = reply_heading_offset(src);
     let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key_for(s, Some(session))).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
@@ -552,7 +602,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
             opencode_i18n::locale().id(), crate::scroller::device_scale().to_bits(),
             (crate::style::hover_none(), animate),
             (row_max_w.to_bits(), row_pl.to_bits(), bool_code_ov, crate::style::content_w().to_bits(), overflow_frame.as_deref()),
-            (prompt, message, session, row_key, tips, S::reply_link_help_version()),
+            (prompt, message, session, row_key, tips, S::reply_link_help_version(), heading_offset),
         ).hash(&mut h);
         match stream_key {
             Some(k) if k.len == src.len() => (1u8, k.source_id, k.epoch, info.split).hash(&mut h),
@@ -571,10 +621,10 @@ pub(super) fn try_render_split<S: TimelineHost>(
 
     let prefix_el = rune::memo(prefix_key, prefix_ver, || {
         let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
-        crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-            p, settled, 0.0, false, animate, style.clone(), Vec::new(), Rc::clone(&copied), get_msg_rc,
+        crate::style::markdown_styled_wrap_split::<S>(
+            p, settled, 0.0, false, animate, style.clone(), &[], Rc::clone(&copied), get_msg_rc,
             make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
-            SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0 },
+            SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset },
         ).key(prefix_key)
     });
 
@@ -585,10 +635,10 @@ pub(super) fn try_render_split<S: TimelineHost>(
         StreamSourceKey::new(k.source_id, mixed_epoch, tail.len())
     });
     let tail_wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame);
-    let tail_el = crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-        p, tail, fade, true, animate, style.clone(), Vec::new(), copied, get_msg_rc, make_media, tips,
+    let tail_el = crate::style::markdown_styled_wrap_split::<S>(
+        p, tail, fade, true, animate, style.clone(), &[], copied, get_msg_rc, make_media, tips,
         info.tail_dir.or(prompt), None, tail_wrap, Some(info.tail_hints), tail_stream_key,
-        SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences },
+        SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, heading_level_offset: heading_offset },
     ).key("md-tail");
     let tail_el = if info.seam_mt > 0.0 { tail_el.mt(info.seam_mt) } else { tail_el };
     Some(col().w_full().child(prefix_el).child(tail_el))

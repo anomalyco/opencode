@@ -20,6 +20,16 @@
 
 #![forbid(unsafe_code)]
 
+mod body;
+pub use body::{
+    BodyReadError, DEFAULT_BODY_LIMIT, read_body_bytes_limited, read_body_string_limited,
+    read_body_string_lossy_limited,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod resolver;
+#[cfg(not(target_arch = "wasm32"))]
+pub use resolver::order_socket_addrs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;
 
@@ -144,20 +154,25 @@ mod native {
     /// configs from [`agent_config_for`] never touch the OS certificate store.
     pub fn build_agent(config: ureq::config::Config) -> ureq::Agent {
         let tls = config.tls_config();
+        let resolver = crate::resolver::DualStackResolver::default();
         if matches_shared_tls(tls) {
             ureq::Agent::with_parts(
                 config,
                 AgentConnector(AgentConnectorInner::Shared(shared_connector())),
-                ureq::unversioned::resolver::DefaultResolver::default(),
+                resolver,
             )
         } else if matches_builtin_tls(tls) {
             ureq::Agent::with_parts(
                 config,
                 AgentConnector(AgentConnectorInner::Shared(shared_builtin_connector())),
-                ureq::unversioned::resolver::DefaultResolver::default(),
+                resolver,
             )
         } else {
-            config.into()
+            ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::default(),
+                resolver,
+            )
         }
     }
 

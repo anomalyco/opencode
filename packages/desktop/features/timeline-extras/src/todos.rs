@@ -627,11 +627,34 @@ fn build_panel_content(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<PanelC
     Some(PanelContent { list, width, label: label(&todos) })
 }
 
-fn build_panel_frame<H: TodosHost + 'static>(knobs: &Knobs, p: &Pal, id: &str, width: f32, label: String, rows: El) -> El {
-    session_view::popover::surface::<H>(p, session_view::popover::LIST, format!("todo-panel-{id}"), label)
-        .role("dialog").above(format!("todo-pill-{id}"), 8.0).w(width).clip_soft(0.0)
-        .transition(session_view::popover::motion::transition(knobs, rune::Side::Top, rune::Align::Start))
-        .child(rows)
+fn build_panel_frame<H: TodosHost + 'static>(
+    knobs: &Knobs,
+    p: &Pal,
+    id: &str,
+    width: f32,
+    label: String,
+    rows: El,
+) -> El {
+    let pill_key = format!("todo-pill-{id}");
+    session_view::popover::surface::<H>(
+        p,
+        session_view::popover::LIST,
+        format!("todo-panel-{id}"),
+        label,
+    )
+    .role("dialog")
+    .above(pill_key.clone(), 8.0)
+    .w(width)
+    .clip_soft(0.0)
+    .focusable(true)
+    .tab_index(-1)
+    .focus_return(pill_key)
+    .transition(session_view::popover::motion::transition(
+        knobs,
+        rune::Side::Top,
+        rune::Align::Start,
+    ))
+    .child(rows)
 }
 
 /// Keeps the todo in progress in view when the list opens or the plan moves on.

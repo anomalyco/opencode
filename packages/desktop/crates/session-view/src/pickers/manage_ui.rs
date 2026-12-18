@@ -5,6 +5,9 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
 use opencode_ui::model_paint::Event as PaintEvent;
+use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::popover::{self as pop, MENU};
+use opencode_ui::style::{UI, UI_MED};
 use rune::{
     Align, Color, Drag, El, EscapeBand, Key, KeyEvent, Phase, PointerButton, Side, TextEdit,
     TextStyle, Transition, Tx, col, el, icon, row, text,
@@ -14,9 +17,6 @@ use rustc_hash::FxHasher;
 
 use super::super::{Pickers, mark};
 use super::{ManageSection, ProviderMenu};
-use crate::palette::{Elevate as _, Pal};
-use crate::popover::{self as pop, MENU};
-use crate::style::{UI, UI_MED};
 
 pub(super) const MENU_KEYS: [&str; 2] = ["enable-all", "disable-all"];
 pub(super) const SECTION_HEADER_H: f32 = 44.0;
@@ -224,7 +224,7 @@ fn activate_menu_item(
 
 #[inline(never)]
 pub(super) fn search_field_face(p: &Pal, search: &TextEdit) -> El {
-    crate::style::field(search, UI)
+    opencode_ui::style::field(search, UI)
         .key("manage-models-input")
         .single_line()
         .grow(1.0)
@@ -285,7 +285,7 @@ pub(super) fn viewport_window(
         }
         h
     };
-    let max_vp_h = crate::dialog::DialogSize::Large.height(f32::INFINITY);
+    let max_vp_h = opencode_ui::dialog::DialogSize::Large.height(f32::INFINITY);
     pop::ViewportWindow::read("manage-models-scroll", "manage-models-list", max_vp_h)
         .clamped(total_h, max_vp_h)
 }
@@ -349,8 +349,8 @@ pub(super) fn dialog_shell(p: &Pal, search_el: El, body: El, connect_btn: Option
         // `<Dialog size="large">` (`providers/models/manage.tsx`), clamped to the window by the
         // modal layer's padding (32 across, 96 down).
         .w_full()
-        .max_w(crate::dialog::DialogSize::Large.width(f32::INFINITY))
-        .h(crate::dialog::DialogSize::Large.height(f32::INFINITY))
+        .max_w(opencode_ui::dialog::DialogSize::Large.width(f32::INFINITY))
+        .h(opencode_ui::dialog::DialogSize::Large.height(f32::INFINITY))
         .shrink()
         .min_h(0.0)
         .radius(12.0)
@@ -396,7 +396,7 @@ pub(super) fn dialog_shell(p: &Pal, search_el: El, body: El, connect_btn: Option
                 // `settings-panel`: no bar, as Desktop hides it (`manage.tsx:134-135`, `settings.css:593-607`).
                 // `on_scroll_offset` opts out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
                 .child(
-                    crate::scroller::scroller("manage-models-scroll").hidden(
+                    opencode_ui::scroller::scroller("manage-models-scroll").hidden(
                         col()
                             .w_full()
                             .grow(1.0)
@@ -470,7 +470,7 @@ pub(super) fn header_trigger_face(p: &Pal, sec: &ManageSection<'_>, open: bool) 
                         .min_w(0.0),
                 )
                 .child(
-                    crate::style::turn_icon(
+                    opencode_ui::style::turn_icon(
                         icon(&ic::CHEVRON_DOWN, 14.0)
                             .key("chevron")
                             .color(p.icon_muted)

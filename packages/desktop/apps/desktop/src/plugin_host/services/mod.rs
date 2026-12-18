@@ -5,6 +5,7 @@
 //! out after the entry.
 
 pub(super) mod app;
+pub mod mentions;
 pub mod app_meta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod askpass;
@@ -24,9 +25,9 @@ mod plugins;
 pub mod power;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
-#[cfg(not(target_arch = "wasm32"))]
 mod qr;
 mod secrets;
+pub(crate) mod shaders;
 pub(crate) mod session;
 pub(crate) mod session_peer;
 pub mod store;
@@ -112,20 +113,19 @@ pub(super) fn spec_half(kind: Kind) -> opencode_plugin_spec::Half {
     }
 }
 
-/// Enforces fail-closed service-level capability gating and built-in-only admin lockouts.
+/// Enforces fail-closed service-level capability gating and built-in-only admin lockouts
+/// generated directly from `contract.json` metadata.
 fn check_service_capability(half: &Half, name: &str) -> JsResult<()> {
-    use opencode_plugin_spec::Capability;
-    match name {
-        "Process" | "Askpass" => half.require(Capability::Process, name),
-        "Http" | "WebSocket" => half.require(Capability::Network, name),
-        "Secrets" => half.require(Capability::Secrets, name),
-        "Power" => half.require(Capability::Power, name),
-        "Embeds" | "Browser" => half.require(Capability::Embeds, name),
-        "Windows" => half.require(Capability::Windows, name),
-        "Terminal" => half.require(Capability::Terminal, name),
-        "Updater" => half.require_builtin_tier(name),
-        _ => Ok(()),
+    let Some(svc) = opencode_plugin_spec::ServiceName::parse(name) else {
+        return Ok(());
+    };
+    if let Some(cap) = svc.required_capability() {
+        half.require(cap, name)?;
     }
+    if svc.requires_builtin_tier() {
+        half.require_builtin_tier(name)?;
+    }
+    Ok(())
 }
 
 /// `ctx.GetService(name)`, built once per VM.
@@ -159,7 +159,6 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Diagnostics" => diag::build(ctx, vmx, obj)?,
         #[cfg(not(target_arch = "wasm32"))]
         "Power" => power::build(ctx, vmx, obj)?,
-        #[cfg(not(target_arch = "wasm32"))]
         "Qr" => qr::build(ctx, vmx, obj)?,
         #[cfg(not(target_arch = "wasm32"))]
         "Askpass" => askpass::build(ctx, vmx, obj)?,
@@ -182,6 +181,7 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Windows" => super::aux_windows::build(ctx, vmx, obj)?,
         "Timeline" => timeline::build(ctx, vmx, obj)?,
         "Comments" => comments::build(ctx, vmx, obj)?,
+        "Shaders" => shaders::build(ctx, vmx, obj)?,
         _ => return Err(JsError::runtime(format!("there is no service {name:?}"))),
     }
     if let Some(pin) = JsObj::pin(ctx, obj) {
@@ -203,38 +203,49 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
     }
     let sig_fn = vmx.script_signal.val(ctx);
     let mut s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
-    let track_listeners = name == "Composer.TextChanged";
-    if track_listeners {
+    let is_composer_text = name == "Composer.TextChanged";
+    let is_contract_changed = name.starts_with("Contracts.") && name.ends_with(".Changed");
+    if is_composer_text || is_contract_changed {
         let half = Rc::downgrade(&vmx.half);
-        let on_change = ctx.new_local_fn("composer_text_signal_active", move |ctx, args| {
+        let sig_name = name.to_owned();
+        let on_change = ctx.new_local_fn("tracked_signal_active", move |ctx, args| {
             let active = arg_bool(args, 0).map_err(|e| e.to_val(ctx))?;
-            if let Some(half) = half.upgrade()
-                && half.set_composer_text_listening(vm, active)
-            {
-                crate::plugin_host::bump_signal_epoch();
-                cx::with_app(|app| {
-                    half.seen.borrow_mut().remove("Composer.TextChanged");
-                    if active {
-                        watch::baseline(app, &half, "Composer.TextChanged");
+            if let Some(half) = half.upgrade() {
+                if is_composer_text {
+                    if half.set_composer_text_listening(vm, active) {
+                        crate::plugin_host::bump_signal_epoch();
+                        cx::with_app(|app| {
+                            half.seen.borrow_mut().remove("Composer.TextChanged");
+                            if active {
+                                watch::baseline(app, &half, "Composer.TextChanged");
+                            }
+                            composer_state::refresh_composer_text_observers(app);
+                        });
                     }
-                    composer_state::refresh_composer_text_observers(app);
-                });
+                } else {
+                    half.set_contract_signal_listening(vm, &sig_name, active);
+                }
             }
             Ok(Val::UNDEFINED)
         });
-        s = opencode_plugin_runtime::chunk::eval_call(ctx, "=track_signal", TRACK_SIGNAL_JS, &[s, on_change])?;
+        s = opencode_plugin_runtime::chunk::eval_call(
+            ctx,
+            "=track_signal",
+            TRACK_SIGNAL_JS,
+            &[s, on_change],
+        )?;
     }
     let pin = JsVal::pin(ctx, s)
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
     vmx.half.signals.borrow_mut().entry(vm).or_default().insert(name.to_owned(), pin);
-    if !track_listeners {
+    if !is_composer_text {
         vmx.half.note_signal(name);
     }
     crate::plugin_host::bump_signal_epoch();
     Ok(s)
 }
 
-/// Wraps a `Composer.TextChanged` signal so `onChange(true/false)` fires strictly on `0 -> 1` and
+/// Wraps a watched signal (`Composer.TextChanged` or `Contracts.*.Changed`) so `onChange(true/false)` fires strictly on `0 -> 1` and
 /// `1 -> 0` listener transitions across `Connect`, `Once`, `Wait`, and `Disconnect` / `Fire`.
 const TRACK_SIGNAL_JS: &str = r#"
 return (function(sig, onChange) {
@@ -436,6 +447,27 @@ pub fn create_editor(
         Ok(Val::UNDEFINED)
     });
     let p = id.clone();
+    method(ctx, obj, "SelectionUtf16", move |ctx, _| {
+        cx::read(Dep::Editor(p.clone(), index));
+        let (start, stop) = super::editors::selection_utf16(&p, index);
+        Ok(record(ctx, 2, |sel| {
+            sel.int("start", start as i64);
+            sel.int("stop", stop as i64);
+        }))
+    });
+    let p = id.clone();
+    method(ctx, obj, "SetSelectionUtf16", move |_, args| {
+        let anchor = arg_i64(args, 0)?;
+        let focus = arg_i64(args, 1)?;
+        let a = usize::try_from(anchor.max(0)).unwrap_or(usize::MAX);
+        let b = usize::try_from(focus.max(0)).unwrap_or(usize::MAX);
+        let changed = super::editors::set_selection_utf16(&p, index, a, b);
+        if changed {
+            cx::ask(&p, cx::Request::Redraw);
+        }
+        Ok(Val::bool(changed))
+    });
+    let p = id.clone();
     method(ctx, obj, "Insert", move |ctx, args| {
         let text = arg_str(ctx, args, 0)?;
         if super::editors::insert(&p, index, &text) {
@@ -473,6 +505,15 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
     match dep {
         Dep::Session(id) => session_version(app, id).hash(&mut h),
         Dep::Routed => app.active_session_id().hash(&mut h),
+        Dep::Route => app::route_hash(app).hash(&mut h),
+        Dep::Shaders => shaders::version(app).hash(&mut h),
+        Dep::Registry(id) => store::registry_generation(id).hash(&mut h),
+        Dep::ComposerAgent => {
+            use crate::pickers::PickerHost as _;
+            app.selection().agent.hash(&mut h);
+        }
+        Dep::ComposerSelection => app.composer.range().hash(&mut h),
+        Dep::ComposerEmpty => app.composer_draft_is_empty().hash(&mut h),
         Dep::Sessions => return watch::sessions_dep_hash(app),
         Dep::Model(provider, model) => session::model_version(app, provider, model).hash(&mut h),
         Dep::Models => session::models_version(app).hash(&mut h),
@@ -517,7 +558,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Tooltip(key) => super::ui::tooltip::dep_version(app, key).hash(&mut h),
         Dep::Server => (app.server_key(), app.can_write()).hash(&mut h),
         Dep::Servers => servers_version(app).hash(&mut h),
-        Dep::Contract(id) => store::contract_generation(id).hash(&mut h),
+        Dep::Contract(id) => store::contract_generation(app, id).hash(&mut h),
         Dep::Dev(name) => super::ui::surfaces::hash_data(&diag::get(app, name), &mut h),
         Dep::Console => super::console::version().hash(&mut h),
         Dep::Perf => crate::shell::perf::dep_version(app).hash(&mut h),
@@ -525,14 +566,14 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::DiffView(session) => super::native::diff::view_version(app, session).hash(&mut h),
         Dep::DiffMode => (crate::files::split::diff_mode(app) == rune_kit::diff::DiffMode::Split).hash(&mut h),
         Dep::DiffTotals(session) => super::native::diff::totals_version(app, session).hash(&mut h),
-        Dep::DiffTree(session) => super::native::diff::tree_version(app, session).hash(&mut h),
+        Dep::DiffTree(session) => (super::native::diff::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::DiffMeta(session) => super::native::diff::meta_version(app, session).hash(&mut h),
         Dep::NarrowReview(session) => super::native::diff::narrow_version(app, session).hash(&mut h),
         Dep::Files(session) => super::native::files::version(app, session).hash(&mut h),
         Dep::FilesMissing(session, path) => {
             super::native::files::missing_version(app, session, path).hash(&mut h)
         }
-        Dep::FilesTree(session) => super::native::files::tree_version(app, session).hash(&mut h),
+        Dep::FilesTree(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::FilesDoc(session, path) => {
             super::native::files::doc_version(app, session, path).hash(&mut h)
         }
@@ -544,7 +585,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
             let pane_w = super::native::sidebar::current_panel_width(app);
             let single = super::native::sidebar::PanelSidebar::is_single_pane(pane_w);
             let ps = &app.workspace_panes.panel_sidebar;
-            (ps.review_opened, ps.files_tree_shown, ps.narrow_pane, single, ps.width.map(f32::to_bits), ps.side).hash(&mut h);
+            (ps.review_opened, ps.files_tree_shown, ps.narrow_pane, single, ps.width.map(f32::to_bits), ps.side, app.kernel.slots.version(&super::native::sidebar::PLUGIN_PANEL_SIDEBARS)).hash(&mut h);
         }
         Dep::Plugin(id) => app
             .plugins

@@ -18,6 +18,7 @@ use rustc_hash::FxHashSet;
 use super::index::fences::FenceSyntaxCache;
 use super::index::{HeadingEntry, VirtualDoc};
 use super::tables::TablePlanCache;
+use super::{ReadFrame, ReadWidth};
 use crate::FilesHost;
 use crate::frontmatter::Property;
 
@@ -282,7 +283,7 @@ impl DocRecall {
 
     /// Records non-spring drawn viewport width from `El::on_drawn_layout_tx` and returns `true`
     /// when the resulting reading-column width differs from `built_read_w` past `0.5` pt.
-    fn note_drawn_view_width(&self, skey: &str, rect: [f32; 4], page: bool) -> bool {
+    fn note_drawn_view_width(&self, skey: &str, rect: [f32; 4], frame: ReadFrame) -> bool {
         if !(rect[2] > 0.0
             && rect[3] > 0.0
             && rect[1].is_finite()
@@ -298,23 +299,23 @@ impl DocRecall {
                 cache.record_settled_vw(skey, rect[2]);
             }
         });
-        self.needs_read_width_refresh(page)
+        self.needs_read_width_refresh(frame)
     }
 
-    fn needs_read_width_refresh(&self, page: bool) -> bool {
+    fn needs_read_width_refresh(&self, frame: ReadFrame) -> bool {
         let vw = self.settled_vw.get();
         if !(vw > 0.0 && vw.is_finite()) {
             return false;
         }
         let built_w = self.built_read_w.get();
-        let prev_w = if built_w > 0.0 { built_w } else { compute_read_width(0.0, page) };
-        (compute_read_width(vw, page) - prev_w).abs() > 0.5
+        let prev_w = if built_w > 0.0 { built_w } else { compute_read_width(0.0, frame) };
+        (compute_read_width(vw, frame) - prev_w).abs() > 0.5
     }
 
     /// Bumps `read_w_rev` once drawn width has settled outside live `resizing_w` drags and still
     /// differs from `built_read_w`.
-    fn commit_settled_read_width(&self, page: bool) -> bool {
-        if !self.needs_read_width_refresh(page) {
+    fn commit_settled_read_width(&self, frame: ReadFrame) -> bool {
+        if !self.needs_read_width_refresh(frame) {
             return false;
         }
         Tracked::touch(&self.read_w_rev);
@@ -513,6 +514,8 @@ pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
 #[derive(Clone)]
 pub(super) struct EagerSlot {
     pub slot_id: NonZeroU64,
+    /// Cached `md-body-{sid}-{path}` memo and math-collection key, built once on cache insert.
+    pub memo_key: Rc<str>,
     pub properties: Option<Rc<[Property]>>,
     pub headings: Rc<[HeadingEntry]>,
     /// Its source writes an image, so its body builds again as pictures land.
@@ -556,13 +559,12 @@ impl VirtualSlot {
     }
 }
 
-fn compute_read_width(vw: f32, page: bool) -> f32 {
-    let max_w = if page { 768.0 } else { super::READ_W };
+pub(super) fn compute_read_width(vw: f32, frame: ReadFrame) -> f32 {
     if !(vw > 0.0 && vw.is_finite()) {
-        return max_w;
+        return super::READ_W;
     }
-    let avail = if page {
-        if vw <= 600.0 {
+    let avail = if frame.page {
+        if vw <= 600.0 || frame.width == ReadWidth::Full {
             vw - 48.0
         } else {
             vw * 0.75 - opencode_ui::scroller::GUTTER * 0.25
@@ -570,16 +572,16 @@ fn compute_read_width(vw: f32, page: bool) -> f32 {
     } else {
         vw - 56.0
     };
-    avail.clamp(160.0, max_w).round()
+    avail.clamp(160.0, frame.width.max().unwrap_or(f32::INFINITY)).round()
 }
 
 /// Resolves the actual reading-column width from the scroller's settled laid-out viewport width
 /// (quantized to whole points so subpixel jitter never invalidates `TablePlan` caches),
-/// falling back to `768.0` in artifact-sheet `page` mode and `READ_W` in standard panel mode.
-pub(super) fn effective_read_width(sid: &str, path: &str, slot: &VirtualSlot, page: bool) -> f32 {
+/// falling back to `READ_W` before the first layout.
+pub(super) fn effective_read_width(sid: &str, path: &str, slot: &VirtualSlot, frame: ReadFrame) -> f32 {
     let skey = super::scroll_key(sid, path);
     slot.recall.seed_from_last_layout(&skey);
-    let read_w = compute_read_width(slot.recall.tracked_settled_width(), page);
+    let read_w = compute_read_width(slot.recall.tracked_settled_width(), frame);
     slot.recall.built_read_w.set(read_w);
     read_w
 }
@@ -591,7 +593,7 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     slot: &VirtualSlot,
-    page: bool,
+    frame: ReadFrame,
     viewport: El,
     content: El,
     build_scroller: impl FnOnce(El, El) -> El,
@@ -639,12 +641,12 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
         })
         .on_drawn_layout_tx::<H>(move |_: &mut H, rect, tx: &mut Tx| {
             tx.live_only();
-            if !recall_drawn.note_drawn_view_width(&skey_drawn, rect, page) {
+            if !recall_drawn.note_drawn_view_width(&skey_drawn, rect, frame) {
                 return;
             }
             let recall_pick = Rc::clone(&recall_drawn);
             tx.read_layout::<H>("side-panel-resizing", move |_, resizing, tx| {
-                if resizing.is_some() || !recall_pick.commit_settled_read_width(page) {
+                if resizing.is_some() || !recall_pick.commit_settled_read_width(frame) {
                     tx.live_only();
                 }
             });

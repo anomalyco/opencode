@@ -268,8 +268,8 @@ fn about_info_impl(s: &App) -> AboutInfo {
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {
     let run = |s: &mut App, request| {
-        s.job(move |srv| {
-            let reply = execute_request(srv, request);
+        s.job_async(move |srv| async move {
+            let reply = execute_request(&srv, request).await;
             Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
         });
     };
@@ -499,7 +499,7 @@ pub(crate) fn back_to_app_app(s: &mut App, tx: &mut Tx) {
 pub(crate) fn toggle_app(s: &mut App, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.toggle_settings)(s, tx); return; }
     tx.instant();
-    if s.settings_open() { close_app(s); return; }
+    if s.settings_open() { back_to_app_app(s, tx); return; }
     begin_open_deferred(s, pages::Page::General, None, tx.focused().map(str::to_owned));
     enqueue_and_start(s, PendingSettingsAction::OpenFromToggle, Some(tx));
 }
@@ -572,6 +572,7 @@ pub(crate) fn render_page_lazy(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El 
     let split = s.kernel.slots.get(&SETTINGS_SPLIT);
     LazyView::new(&split.slot)
         .region("settings-split-region", t!("command.category.settings"))
+        .region_role("group")
         .placeholder(|| loading_skeleton(p, settings_sz))
         .failed(|err| failed_view(p, err))
         .ready(|m| (m.render_page)(s, p, settings_sz))

@@ -62,6 +62,7 @@ pub struct Contribs {
     pub popovers: Vec<Contrib<spec::PopoverSpec>>,
     pub mcp_tools: Vec<Contrib<spec::McpToolSpec>>,
     pub windows: Vec<Contrib<spec::WindowSpec>>,
+    pub mention_providers: Vec<Contrib<spec::MentionProviderSpec>>,
 }
 
 /// Which half may add contribution `kind` (the contract's `halves`).
@@ -106,6 +107,7 @@ impl Contribs {
             K::Popover => push(ctx, &mut self.popovers, obj, key, warn),
             K::McpTool => push(ctx, &mut self.mcp_tools, obj, key, warn),
             K::Window => push(ctx, &mut self.windows, obj, key, warn),
+            K::MentionProvider => push(ctx, &mut self.mention_providers, obj, key, warn),
         }
     }
 
@@ -137,6 +139,7 @@ impl Contribs {
             K::Popover => drop_id(&mut self.popovers, id, |s| &s.id),
             K::McpTool => drop_id(&mut self.mcp_tools, id, |s| &s.name),
             K::Window => drop_id(&mut self.windows, id, |s| &s.id),
+            K::MentionProvider => drop_id(&mut self.mention_providers, id, |s| &s.id),
         }
     }
 }

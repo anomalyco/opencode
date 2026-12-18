@@ -89,9 +89,10 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str) {
     s.sync_mcp("");
     s.sync_mcp(dir);
     s.sync_catalogs(Some(dir));
+    let default_dir = s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned);
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
-        request: SettingsRequest::LoadProjectExtensions { server, dir: dir.to_owned() },
+        request: SettingsRequest::LoadProjectExtensions { server, dir: dir.to_owned(), default_dir },
     });
 }
 
@@ -113,9 +114,10 @@ pub fn on_updated(s: &mut dyn SettingsHost, event_dir: Option<&str>) {
         return;
     }
     let dir = dir.clone();
+    let default_dir = s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned);
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
-        request: SettingsRequest::LoadProjectExtensions { server, dir },
+        request: SettingsRequest::LoadProjectExtensions { server, dir, default_dir },
     });
 }
 
@@ -205,7 +207,25 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
         .w_full()
         .gap(16.0)
         .children(s.settings_pages().project.missing.then(|| super::project::folder_missing(p, &x.directory)))
-        .child(col().w_full().child(tabs::<H>(p, st.tab)).child(col().w_full().pt(24.0).child(body)));
+        .child(
+            col().w_full().child(tabs::<H>(p, st.tab)).child(
+                col()
+                    .key("settings-project-extensions-panel")
+                    .role("tabpanel")
+                    .labelled_by(format!(
+                        "settings-project-extensions-tab-{}",
+                        match st.tab {
+                            Tab::Mcps => "mcps",
+                            Tab::Plugins => "plugins",
+                            Tab::Skills => "skills",
+                            Tab::Lsps => "lsps",
+                        }
+                    ))
+                    .w_full()
+                    .pt(24.0)
+                    .child(body),
+            ),
+        );
     page(
         p,
         "settings-project-extensions-page",
@@ -264,6 +284,11 @@ fn tabs<H: SettingsHost + 'static>(p: &Pal, on: Tab) -> El {
             .role("tab")
             .label(label)
             .focus_selected(picked)
+            .controls(if picked {
+                "settings-project-extensions-panel"
+            } else {
+                ""
+            })
             .focus_default(p)
             .h(24.0)
             .px(8.0)

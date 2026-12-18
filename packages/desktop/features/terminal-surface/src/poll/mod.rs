@@ -6,6 +6,7 @@ mod state;
 
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use opencode_kit::client::Server;
 use rune::time::Instant;
@@ -29,50 +30,124 @@ fn is_tab_shown(host: &dyn TerminalSurfaceHost, tab_id: &str) -> bool {
         || grid::is_tab_narrow_shown(tab_id)
 }
 
-fn tab_needs_mount_sync(
+fn ws_mount_flags(
+    wk: &str,
+    active_srv: Option<&str>,
+    active_root: Option<&str>,
+    active_wk: Option<&str>,
+) -> (bool, bool) {
+    if let Some(srv) = active_srv {
+        let on_srv = wk_on_server(wk, srv);
+        (on_srv, on_srv && active_wk == Some(wk))
+    } else {
+        // When offline, `server_id_str` falls back to `"fixture"`; match by session root so a
+        // visible terminal does not detach while hidden tabs still clean up.
+        let same_root =
+            active_root.is_some_and(|r| wk.split_once('\0').is_some_and(|(_, wr)| wr == r));
+        (false, same_root)
+    }
+}
+
+/// Checks live visibility without `grid::is_tab_narrow_shown`'s 10 s eviction hold so hidden
+/// narrow tabs detach immediately instead of retrying or remounting during that window.
+#[allow(clippy::too_many_arguments)]
+fn mount_event(
     host: &dyn TerminalSurfaceHost,
     on_active_srv: bool,
     is_active_ws: bool,
+    narrow_tab: bool,
+    has_live: bool,
+    window_visible: bool,
     connection: u32,
+    now: Option<Duration>,
     tab: &TerminalTab,
-) -> bool {
+) -> Option<mount::MountEvent> {
+    let shown = || {
+        is_active_ws
+            && (idle_detach::with_panel_key(&tab.id, |k| host.side_tab_visible(k)) || narrow_tab)
+    };
     match tab.mount {
-        mount::Mount::Live { .. } => matches!(tab.session.status(), SessionStatus::Failed(_)),
-        mount::Mount::Failed { connection: was } => {
-            (on_active_srv && connection > was) || !is_active_ws || !is_tab_shown(host, &tab.id)
+        mount::Mount::Live { connection: was }
+        | mount::Mount::Retrying { connection: was, .. }
+        | mount::Mount::Settling { connection: was, .. } => {
+            let status = tab.session.status();
+            if matches!(status, SessionStatus::Failed(_)) {
+                let retryable = cfg!(target_arch = "wasm32")
+                    && matches!(tab.backend, TabBackend::PersistentPty)
+                    && tab.session.is_retryable_failure();
+                // Keep `was` while offline so `Mount::step` never emits `Mount` without a server.
+                let fail_conn = if has_live { connection } else { was };
+                return Some(mount::MountEvent::Failed {
+                    shown: shown(),
+                    connection: fail_conn,
+                    retryable,
+                    now,
+                });
+            }
+            match tab.mount {
+                mount::Mount::Retrying { .. } | mount::Mount::Settling { .. }
+                    if matches!(status, SessionStatus::Exited { .. }) => Some(mount::MountEvent::Exited),
+                mount::Mount::Retrying { .. } if !shown() => Some(mount::MountEvent::Sync { shown: false, connection }),
+                mount::Mount::Retrying { .. } if matches!(status, SessionStatus::Connected) => Some(mount::MountEvent::Connected { now }),
+                mount::Mount::Settling { due, .. } if now.is_some_and(|n| n >= due) => Some(mount::MountEvent::Stable),
+                _ => None,
+            }
+        }
+        mount::Mount::Failed { connection: was }
+        | mount::Mount::Backoff { connection: was, .. } => {
+            if !shown() {
+                Some(mount::MountEvent::Sync { shown: false, connection })
+            } else if has_live && on_active_srv && connection > was {
+                Some(mount::MountEvent::Sync { shown: true, connection })
+            } else if has_live
+                && on_active_srv
+                && window_visible
+                && matches!(tab.mount, mount::Mount::Backoff { due, .. } if now.is_some_and(|n| n >= due))
+            {
+                Some(mount::MountEvent::RetryDue)
+            } else {
+                None
+            }
         }
         mount::Mount::Unmounted => {
-            (on_active_srv && tab.session.wants_reattach())
-                || (is_active_ws && is_tab_shown(host, &tab.id))
+            (has_live && ((on_active_srv && tab.session.wants_reattach()) || shown()))
+                .then_some(mount::MountEvent::Sync { shown: true, connection })
         }
     }
 }
 
 /// Steps each session terminal's [`mount::Mount`]: a failed one leaves once it doesn't show,
-/// and showing an unmounted terminal again, writing to it, or the server reconnecting attaches it
-/// anew. Quiet (and free of allocations) even when cold background workspaces hold unmounted tabs.
-fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost) -> bool {
-    if host.is_story_stage() || host.live_server().is_none() {
+/// visible web PTYs advance bounded retries and settling windows, and showing an unmounted
+/// terminal again, writing to it, or the server reconnecting attaches it anew. Non-`Mount`
+/// transitions still run while offline so hidden tabs detach and `Settling` never stalls.
+fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost, now_secs: f64) -> bool {
+    if host.is_story_stage() {
         return false;
     }
+    let now = Duration::try_from_secs_f64(now_secs).ok();
+    let has_live = host.live_server().is_some();
+    let active_srv = has_live.then(|| ops::server_id_str(host));
+    let window_visible = host.terminal_window_visible();
+    let narrow_active = host.narrow_terminal_active();
     let connection = host.terminal_untracked().connections;
-    let active_srv = ops::server_id_str(host);
+    let active_root = host.active_session_id().map(|id| host.panel_root(id));
     let active_wk = active_workspace_key_untracked(host);
     let needs_sync = host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
-        let on_active_srv = wk_on_server(wk, active_srv);
-        let is_active = on_active_srv && active_wk == Some(wk.as_str());
-        ws.tabs
-            .iter()
-            .any(|t| tab_needs_mount_sync(host, on_active_srv, is_active, connection, t))
+        let (on_srv, is_active) = ws_mount_flags(wk, active_srv, active_root, active_wk);
+        let active_tab = (is_active && narrow_active).then(|| ws_active_id(ws)).flatten();
+        ws.tabs.iter().any(|t| {
+            let narrow_tab = active_tab == Some(t.id.as_str());
+            mount_event(host, on_srv, is_active, narrow_tab, has_live, window_visible, connection, now, t).is_some()
+        })
     });
     if !needs_sync {
         return false;
     }
-    let Some((srv, observer)) = ops::live_terminals(host) else {
-        return false;
-    };
-    let routed = ops::active_terminal_workspace_key(host);
-    let theme = host.terminal_theme(ops::terminal_dark(host));
+    let active_root = active_root.map(str::to_owned);
+    let live = ops::live_terminals(host);
+    let has_live = live.is_some();
+    let routed = has_live.then(|| ops::active_terminal_workspace_key(host)).flatten();
+    let mut theme = None;
     let mut attach = Vec::new();
     let mut changed = false;
     let ids: Vec<(String, String)> = host
@@ -82,21 +157,23 @@ fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost) -> bool {
         .flat_map(|(wk, ws)| ws.tabs.iter().map(|t| (wk.clone(), t.id.clone())))
         .collect();
     for (wk, id) in ids {
-        let on_srv = wk_on_server(&wk, srv.base.as_str());
-        let visible = on_srv && routed.as_deref() == Some(wk.as_str()) && is_tab_shown(host, &id);
-        let Some(tab) = ops::terminal_tab_mut(host, &wk, &id) else {
+        let (on_srv, is_active) = ws_mount_flags(
+            &wk,
+            live.as_ref().map(|(s, _)| s.base.as_str()),
+            active_root.as_deref(),
+            routed.as_deref(),
+        );
+        let event = host.terminal_untracked().workspaces.get(&wk).and_then(|ws| {
+            let tab = ws.tabs.iter().find(|t| t.id == id)?;
+            let narrow_tab = is_active && narrow_active && ws_active_id(ws) == Some(tab.id.as_str());
+            mount_event(host, on_srv, is_active, narrow_tab, has_live, window_visible, connection, now, tab)
+        });
+        let Some(event) = event else {
             continue;
         };
-        let shown = visible
-            || (on_srv
-                && matches!(tab.mount, mount::Mount::Unmounted)
-                && tab.session.wants_reattach());
-        let event = if matches!(tab.mount, mount::Mount::Live { .. })
-            && matches!(tab.session.status(), SessionStatus::Failed(_))
-        {
-            mount::MountEvent::Failed { shown, connection }
-        } else {
-            mount::MountEvent::Sync { shown, connection }
+        let mut detach_tab = false;
+        let Some(tab) = ops::terminal_tab_mut(host, &wk, &id) else {
+            continue;
         };
         let before = tab.mount;
         let mut queued_attach = false;
@@ -106,24 +183,30 @@ fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost) -> bool {
                     attach.push((wk.clone(), id.clone()));
                     queued_attach = true;
                 }
-                mount::MountEffect::Detach => {
-                    if matches!(tab.backend, TabBackend::PersistentPty) {
-                        if tab.session.detach(theme.clone()) {
-                            tab.fit.set(mount::Fit::Unmeasured);
-                            grid::evict_tab_rows_if_hidden(&tab.id);
-                        } else {
-                            tab.session.clear_failure();
-                        }
-                    }
-                }
+                mount::MountEffect::Detach => detach_tab = true,
             }
         }
         if !queued_attach {
             changed |= tab.mount != before;
         }
+        if detach_tab {
+            let t = theme.get_or_insert_with(|| host.terminal_theme(ops::terminal_dark(host)));
+            if let Some(tab) = ops::terminal_tab_mut(host, &wk, &id)
+                && matches!(tab.backend, TabBackend::PersistentPty)
+            {
+                if tab.session.detach(t.clone()) {
+                    tab.fit.set(mount::Fit::Unmeasured);
+                    grid::evict_tab_rows_if_hidden(&tab.id);
+                } else {
+                    tab.session.clear_failure();
+                }
+            }
+        }
     }
-    for (wk, id) in attach {
-        changed |= attach_terminal(host, srv.clone(), &wk, &id, observer, connection);
+    if let Some((srv, observer)) = live {
+        for (wk, id) in attach {
+            changed |= attach_terminal(host, srv.clone(), &wk, &id, observer, connection);
+        }
     }
     changed
 }
@@ -495,7 +578,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         }
     }
 
-    needs_root_rebuild |= sync_terminal_mounts(host);
+    needs_root_rebuild |= sync_terminal_mounts(host, now);
 
     // Sample focused side-pane terminal once per poll pass without `(ws_key, tab_id)` allocation.
     let has_workspaces = !host.terminal_untracked().workspaces.is_empty();
@@ -571,6 +654,9 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
 
     // Always step resting `terminal-ime` settle deadlines so expired `Pending` states never strand
     // behind a concurrent `needs_root_rebuild` event.
+    let window_visible = host.terminal_window_visible();
+    let has_live = window_visible && !host.is_story_stage() && host.live_server().is_some();
+    let mut retry_due = None;
     let mut ime_due = None;
     for tab in host
         .terminal_untracked()
@@ -578,6 +664,14 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         .values()
         .flat_map(|ws| &ws.tabs)
     {
+        if window_visible {
+            let due = match tab.mount {
+                mount::Mount::Backoff { due, .. } if has_live => Some(due.as_secs_f64()),
+                mount::Mount::Settling { due, .. } => Some(due.as_secs_f64()),
+                _ => None,
+            };
+            retry_due = min_opt_f64(retry_due, due);
+        }
         if matches!(tab.retained.ime_sync.get(), ImeSyncState::Pending { .. }) {
             if retained::apply_ime_effects(tab.retained.step_ime(ImeSyncEvent::Tick { now }), tx) {
                 needs_root_rebuild = true;
@@ -655,10 +749,8 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     // `Instant` vs `tx.clock()` skew and intervening frames without stranding hidden `GRID_ROWS`.
     let grid_trim_due = grid_trim_at
         .map(|at| now + at.saturating_duration_since(Instant::now()).as_secs_f64() + 0.005);
-    let want_due = min_opt_f64(
-        min_opt_f64(bell_due, blink_due),
-        min_opt_f64(idle_detach_due, grid_trim_due),
-    );
+    let maintenance_due = min_opt_f64(retry_due, min_opt_f64(idle_detach_due, grid_trim_due));
+    let want_due = min_opt_f64(min_opt_f64(bell_due, blink_due), maintenance_due);
     sync_terminal_wake(&host.terminal_untracked().dirty_flag, now, want_due, tx);
 
     let rebuild = if needs_root_rebuild {
@@ -686,10 +778,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         if probe.block_settle {
             TerminalPollEvent::Invalidate
         } else {
-            let next_clock_due = min_opt_f64(
-                min_opt_f64(blink_due, ime_due),
-                min_opt_f64(idle_detach_due, grid_trim_due),
-            );
+            let next_clock_due = min_opt_f64(min_opt_f64(blink_due, ime_due), maintenance_due);
             TerminalPollEvent::Settle {
                 stamp: probe.stamp,
                 next_clock_due,

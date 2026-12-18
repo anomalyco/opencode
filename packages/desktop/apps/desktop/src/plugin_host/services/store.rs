@@ -423,14 +423,30 @@ pub(crate) fn session_text(plugin: &str, ns: &str, name: &str, session: &str, ke
     })
 }
 
-/// The generation of contract `id` (0 when nothing provides it).
-pub fn contract_generation(id: &str) -> u64 {
-    opencode_plugin_runtime::contracts::generation(id)
+/// The generation of contract `id` visible to `app` whose provider VM is still running (0 when none).
+pub fn contract_generation(app: &crate::App, id: &str) -> u64 {
+    opencode_plugin_runtime::contracts::live_generation(id, window_scope(app), |vm| {
+        is_contract_vm_live_in(Some(app), vm)
+    })
+}
+
+pub fn registry_generation(id: &str) -> u64 {
+    opencode_plugin_runtime::contracts::registry_generation(id)
 }
 
 /// Forgets what plugin `owner`'s `kind` half provided from any VM but `keep`.
-pub fn withdraw_owner(owner: &str, kind: Kind, keep: Option<u64>) {
-    if opencode_plugin_runtime::contracts::withdraw_owner(owner, kind, keep) {
+pub(crate) fn window_scope(app: &crate::App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    app.window.id.hash(&mut h);
+    if app.window.id.is_empty() {
+        std::ptr::from_ref(&app.plugins.shared.images).addr().hash(&mut h);
+    }
+    h.finish().max(1)
+}
+
+pub fn withdraw_owner(owner: &str, kind: Kind, scope: u64, keep: Option<u64>) {
+    if opencode_plugin_runtime::contracts::withdraw_owner(owner, kind, scope, keep) {
         crate::plugin_host::bump();
     }
 }
@@ -442,9 +458,41 @@ pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) {
     }
 }
 
-/// Whether plugin `owner`'s `kind` half currently provides any contract from `vm`.
-pub fn owns_contract_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
-    opencode_plugin_runtime::contracts::owns_any_from_vm(owner, kind, vm)
+/// Whether `matches_id(is_registry, id)` holds for any active contract or registry entry owned
+/// by `(owner, kind, scope, vm)`.
+pub fn any_contract_owned_in_scope(
+    owner: &str,
+    kind: Kind,
+    scope: u64,
+    vm: u64,
+    matches_id: impl FnMut(bool, &str) -> bool,
+) -> bool {
+    opencode_plugin_runtime::contracts::any_owned_in_scope(owner, kind, scope, vm, matches_id)
+}
+
+fn is_contract_vm_live_in(app: Option<&crate::App>, vm_id: u64) -> bool {
+    if let Some(app) = app
+        && rune::Tracked::untracked(&app.plugins).list.iter().any(|p| {
+            p.script()
+                .and_then(crate::plugin_host::runtime::engine::as_script)
+                .is_some_and(|s| s.vm_id() == Some(vm_id))
+        })
+    {
+        return true;
+    }
+    crate::plugin_host::runtime::app_half::each(|a| {
+        crate::plugin_host::runtime::engine::as_script(&*a.script)
+            .is_some_and(|s| s.vm_id() == Some(vm_id))
+            .then_some(())
+    })
+    .into_iter()
+    .next()
+    .is_some()
+}
+
+fn is_contract_vm_live(vm_id: u64) -> bool {
+    cx::with_app(|app| is_contract_vm_live_in(Some(app), vm_id))
+        .unwrap_or_else(|| is_contract_vm_live_in(None, vm_id))
 }
 
 fn invoke_contract_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String> {
@@ -474,21 +522,28 @@ fn pin_base(ctx: &mut HostCtx<'_>, obj: Val, key: Key, missing: &'static str) ->
 fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let v_vm = vmx.clone();
     let v_sig = vmx.clone();
+    let scope = match vmx.half.kind {
+        Kind::App => 0,
+        Kind::Window => cx::with_app(window_scope).unwrap_or_else(|| std::rc::Rc::as_ptr(&vmx.half.token).addr() as u64 | 1),
+    };
     opencode_plugin_runtime::contracts::build(
         ctx,
         obj,
         vmx.half.id.clone(),
         vmx.half.kind,
+        scope,
         move || v_vm.vm.get(),
         move |ctx, name| make_signal(ctx, &v_sig, name),
         opencode_plugin_runtime::contracts::Hooks {
             on_read: |id| cx::read(Dep::Contract(id.to_owned())),
+            on_registry_read: |id| cx::read(Dep::Registry(id.to_owned())),
             on_change: crate::plugin_host::bump,
             trace_on: crate::files::trace::on,
             trace_call: |plugin, name, args, us| {
                 crate::files::trace::plugin(plugin, "contract", name, args, us);
             },
             invoke_in_vm: invoke_contract_in_vm,
+            is_vm_live: is_contract_vm_live,
         },
     )?;
     // Reserve `"browser"` for the host-provided narrow contract (`UP-095-3P-CONTRACT`, official

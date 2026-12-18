@@ -62,16 +62,19 @@ pub(super) fn build_options_list(
     wire_option: &dyn Fn(El, usize) -> El,
 ) -> El {
     let n = params.list.len();
-    let mut answers = wire_list(
-        col()
-            .key(format!("q-options-{}", params.tab))
-            .w_full()
-            .gap(1.0)
-            .role("listbox")
-            .label(params.text_of.to_owned())
-            .focusable(params.live)
-            .no_focus_ring(),
-    );
+    let mut list_el = col()
+        .key(format!("q-options-{}", params.tab))
+        .w_full()
+        .gap(1.0)
+        .role("listbox")
+        .label(params.text_of.to_owned())
+        .multiselectable(params.multi)
+        .focusable(params.live)
+        .no_focus_ring();
+    if let Some(idx) = params.active {
+        list_el = list_el.active_descendant(format!("q-opt-{idx}"));
+    }
+    let mut answers = wire_list(list_el);
     for (i, (value, label, desc)) in params.list.iter().enumerate() {
         let picked = params.picks.contains(value);
         let prev_picked = i > 0 && params.picks.contains(&params.list[i - 1].0);

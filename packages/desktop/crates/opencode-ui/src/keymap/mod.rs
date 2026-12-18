@@ -72,7 +72,6 @@ pub enum Bind {
     SessionNext,
     UnseenPrev,
     UnseenNext,
-    NextAttention,
     JumpToMessage,
     MessagePrev,
     MessageNext,
@@ -246,8 +245,6 @@ fn table() -> Vec<Binding> {
         row(SessionNext, "session.next", key!("command.session.next"), Session, on("alt+down")),
         row(UnseenPrev, "session.previous.unseen", key!("command.session.previous.unseen"), Session, on("shift+alt+up")),
         row(UnseenNext, "session.next.unseen", key!("command.session.next.unseen"), Session, on("shift+alt+down")),
-        // `model.ts` `NEXT_ATTENTION_COMMAND`: skips unread rows; approval/question only.
-        row(NextAttention, "session.next.attention", key!("command.session.next.attention"), Session, on("alt+j")),
         // `use-session-commands.tsx:674-681`.
         row(JumpToMessage, "session.jumpToMessage", key!("dialog.jump.title"), Session, on("mod+alt+g")),
         // `use-session-commands.tsx:636-653`.
@@ -271,8 +268,8 @@ fn table() -> Vec<Binding> {
         unlisted(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
         scoped(Background, "session.background", key!("command.session.background"), Session, on("ctrl+b")),
         scoped(Rename, "session.rename", key!("command.session.rename"), Session, on("ctrl+r")),
-        // `use-session-commands.tsx` `session.archive` (opencode#65428).
-        row(ArchiveSession, "session.archive", key!("command.session.archive"), Session, on("mod+shift+s")),
+        // `use-session-commands.tsx` `session.archive` (opencode#65428), which hides until reply here.
+        row(ArchiveSession, "session.archive", key!("rune.navigation.hide.verb.reply"), Session, on("mod+shift+s")),
         row(Model, "model.choose", key!("command.model.choose"), Models, view(base::Bind::Model)),
         row(Agent, "agent.cycle", key!("command.agent.cycle"), Models, view(base::Bind::Agent)),
         row(AgentBack, "agent.cycle.reverse", key!("command.agent.cycle.reverse"), Models, view(base::Bind::AgentBack)),

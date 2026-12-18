@@ -336,16 +336,19 @@ impl SubagentsHost for App {
     fn spawn_shell_request(&mut self, job: SubagentJob) {
         match job {
             SubagentJob::Server { request, sync_if_headless } => {
+                #[cfg(not(target_arch = "wasm32"))]
                 if sync_if_headless && crate::headless() && !crate::harness_writes() {
                     if let Source::Live { server, .. } = &*self.source {
                         let srv = server.clone();
-                        let reply = execute_request(&srv, request);
+                        let reply = opencode_kit::async_task::block_on_fast(execute_request(&srv, request));
                         apply_reply(self, reply);
                     }
                     return;
                 }
-                self.job(move |srv| {
-                    let reply = execute_request(srv, request);
+                #[cfg(target_arch = "wasm32")]
+                let _ = sync_if_headless;
+                self.job_async(move |srv| async move {
+                    let reply = execute_request(&srv, request).await;
                     Box::new(move |s: &mut App, _tx: &mut Tx| apply_reply(s, reply)) as Apply
                 });
             }
@@ -531,6 +534,7 @@ impl Feature<App> for SubagentsFeature {
                     {
                         let dismiss = rune::el()
                             .key("activity-dismiss")
+                            .a11y_hidden()
                             .absolute(0.0, 0.0)
                             .w_full()
                             .h_full()

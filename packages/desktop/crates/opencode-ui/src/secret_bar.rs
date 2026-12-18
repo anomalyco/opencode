@@ -455,7 +455,13 @@ pub fn view<H: PopupHost + 'static>(
     if !bar.revealed {
         value_input = value_input.secure();
     }
-    let value_el = value_input.build(&k);
+    if let Some(msg) = &bar.error {
+        value_input = value_input.description(msg.as_str());
+    }
+    let mut value_el = value_input.build(&k);
+    if has_error {
+        value_el = value_el.described_by(format!("{key_prefix}-error"));
+    }
 
     let eye = eye_btn_shell(p, key_prefix, bar.revealed).on_press(move |s: &mut H, tx: &mut Tx| {
         tx.instant();

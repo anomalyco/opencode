@@ -190,7 +190,7 @@ pub(super) fn snap_background(
     let (tabs_stale, mut tabs_changed, _) = refresh_tabs(s, key, after_tab);
     tabs_changed |= prune_closed_snaps(s);
     let after_inbox = (cell(s.sidebar_inbox.state_tracked()), cell(&s.sidebar_inbox.branches));
-    let nav_changed = s.settings.new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
+    let nav_changed = s.settings.new_navigation.recent_list()
         && s.shows_sidebar()
         && (tabs_stale || before_tab != after_tab || before_inbox != after_inbox);
     tabs_changed || nav_changed

@@ -4,6 +4,7 @@
 //! window that closes mid-send leaves its prompts to the others and to the next launch.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use opencode_kit::client::Write;
@@ -51,18 +52,48 @@ impl Log {
         self.sent.iter().map(|s| s.session.as_str())
     }
 
+    pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut Sent> {
+        let &i = self.index.get(id)?;
+        self.sent.get_mut(i)
+    }
+
+    pub(super) fn reindex(&mut self) {
+        if self.sent.is_empty() {
+            self.index = HashMap::new();
+            return;
+        }
+        self.index.clear();
+        self.index.reserve(self.sent.len());
+        for (i, s) in self.sent.iter().enumerate() {
+            self.index.insert(s.id.clone(), i);
+        }
+    }
+
+    pub(super) fn sort_by_seq(&mut self) {
+        self.sent.sort_by_key(|s| s.seq);
+        self.reindex();
+    }
+
+    pub(super) fn remove_entry(&mut self, id: &str) -> Option<Sent> {
+        let &at = self.index.get(id)?;
+        let s = self.sent.remove(at);
+        self.reindex();
+        Some(s)
+    }
+
     /// Another window's outbox of the same server, joining this one (`windows::peer`): prompts
     /// this copy doesn't hold yet come in, keeping `Open` whenever either side already loaded
     /// this server's rows and merging any in-flight reads so nothing stays stuck in `Reading`.
     pub fn absorb(&mut self, from: Log) {
         self.restores.extend(from.restores);
         for s in from.sent {
-            if !self.store.cancelled(&s.id) && !self.sent.iter().any(|x| x.id == s.id) {
+            if !self.store.cancelled(&s.id) && !self.index.contains_key(&s.id) {
+                self.index.insert(s.id.clone(), self.sent.len());
                 self.sent.push(s);
             }
         }
         self.sent.retain(|s| !from.store.cancelled(&s.id));
-        self.sent.sort_by_key(|s| s.seq);
+        self.sort_by_seq();
         self.store.absorb(from.store);
         self.listened_token.set(None);
     }
@@ -141,7 +172,7 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
         for m in mail {
             match m {
                 Mail::NotSaved { id, handoff } => {
-                    if let Some(s) = host.unsent_mut().sent.iter_mut().find(|s| s.id == id) {
+                    if let Some(s) = host.unsent_mut().get_mut(&id) {
                         s.row = store::Row::None;
                     }
                     super::step_send(host, &id, Event::NotSaved { handoff });
@@ -186,13 +217,13 @@ fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: Result<Vec<
         }
         unsent.store = Store::Open { server: server.to_owned() };
         for mut s in rows {
-            if unsent.sent.iter().any(|x| x.id == s.id) {
+            if unsent.get(&s.id).is_some() {
                 continue;
             }
             machine::step(&mut s, Event::Reopened);
             unsent.note(s);
         }
-        unsent.sent.sort_by_key(|s| s.seq);
+        unsent.sort_by_seq();
     }
     show_outbox(host);
     pump_outbox(host);
@@ -272,7 +303,7 @@ pub fn enqueue_prepared(host: &mut dyn SendFailedHost, sent: Sent, write: Write)
 /// Prompt `id`, Preparing, may go: on to `directory` (its new worktree, made now) when given.
 pub fn release_prepared(host: &mut dyn SendFailedHost, id: &str, directory: Option<String>) {
     if let Some(dir) = directory
-        && let Some(s) = host.unsent_mut().sent.iter_mut().find(|s| s.id == id)
+        && let Some(s) = host.unsent_mut().get_mut(id)
     {
         s.operation = Operation::Start(dir);
     }
@@ -452,7 +483,7 @@ pub fn steer_waiting_outbox(host: &mut dyn SendFailedHost, session: &str, id: &s
         }
         // Full upsert so updated `prompt_json`, `seq`, and `operation_json` commit together.
         s.row = store::Row::None;
-        unsent.sent.sort_by_key(|x| x.seq);
+        unsent.sort_by_seq();
     }
     persist_ids(host, bumped);
     persist_ids(host, vec![id.to_owned()]);
@@ -673,8 +704,7 @@ fn remove_from_outbox(host: &mut dyn SendFailedHost, id: &str, action: AfterChec
 pub(super) fn take_from_outbox(host: &mut dyn SendFailedHost, id: &str) -> Option<Sent> {
     let (s, delete_op) = {
         let unsent = host.unsent_mut();
-        let at = unsent.sent.iter().position(|s| s.id == id)?;
-        let mut s = unsent.sent.remove(at);
+        let mut s = unsent.remove_entry(id)?;
         let op = unsent.forget_op(&mut s);
         (s, op)
     };
@@ -689,7 +719,7 @@ pub(super) fn take_from_outbox(host: &mut dyn SendFailedHost, id: &str) -> Optio
 /// The write of hand-off `handoff`, waiting for its row: on the lane already, making its request
 /// while the row commits (natively), or to go once it has (a page, whose one thread can't wait).
 /// None when the lane is gone.
-fn hand_over(writer: &rune::task::Queue<Write>, write: Write, handoff: u32) -> Option<Forward> {
+fn hand_over(writer: &opencode_kit::async_task::AsyncQueue<Write>, write: Write, handoff: u32) -> Option<Forward> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (gate, held) = std::sync::mpsc::sync_channel(1);

@@ -260,7 +260,8 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
     let empty_edit = TextEdit::new("");
     let edit = spec.draft.map_or(&empty_edit, |d| &d.edit);
     let revealed = spec.draft.is_some_and(|d| d.revealed);
-    let has_err = spec.draft.is_some_and(|d| d.error.is_some());
+    let err_msg = spec.draft.and_then(|d| d.error.as_deref());
+    let has_err = err_msg.is_some();
 
     let (fid_edit, fid_chg, fid_key, req_sub) = (req.form_id.clone(), req.form_id.clone(), req.form_id.clone(), req.clone());
     let mut input = TextInput::new(edit)
@@ -291,7 +292,23 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
     if !revealed {
         input = input.secure();
     }
-    let input_el = input.build(&kit(p)).key(format!("{prefix}-input-{}", req.form_id)).grow(1.0).shrink().min_w(0.0);
+    if let Some(msg) = err_msg {
+        input = input.description(msg);
+    }
+    let mut input_el = input
+        .build(&kit(p))
+        .key(format!("{prefix}-input-{}", req.form_id))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
+    if has_err {
+        let err_key = if spec.subtitle.is_some_and(|(_, is_err)| is_err) {
+            format!("{prefix}-reason")
+        } else {
+            format!("{prefix}-error")
+        };
+        input_el = input_el.described_by(err_key);
+    }
 
     let fid_eye = req.form_id.clone();
     let eye_label = if revealed { lbl.hide } else { lbl.show };

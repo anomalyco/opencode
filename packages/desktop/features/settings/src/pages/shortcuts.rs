@@ -491,7 +491,22 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Runs a palette command the user bound in Settings (one with no row in the keymap table).
+///
+/// Plain and Shift-only printable text keys yield while a text field holds focus (matching
+/// `opencode-kernel`'s `find_default_key`, `plugin_host::key`, and `key_sequence`'s
+/// `suppress_in_text_field`), so typing never fires a bare custom shortcut such as `Space`.
+/// Named keys (`Escape`, `Tab`, `Enter`, `F1`–`F24`, arrows) and modified chords still run.
 pub fn run_bound(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let ext = tx.key_modifier_state();
+    let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo)
+        && !ext.hyper()
+        && !ext.xkb_meta();
+    if plain
+        && tx.text_focused()
+        && matches!(&ev.key, Key::Text(text) if !text.is_empty() && !text.chars().any(char::is_control))
+    {
+        return false;
+    }
     let Some((id, _)) = overrides::commands().into_iter().find(|(_, k)| k.matches_tx(ev, tx)) else { return false };
     if !s.has_command(&id) {
         return false;

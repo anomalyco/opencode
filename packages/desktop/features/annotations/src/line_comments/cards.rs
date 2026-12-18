@@ -50,7 +50,7 @@ fn store_and_attach_comment(
     let bucket = resolve_bucket(host, server);
     {
         let lc = host.line_comments_mut();
-        lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default().list.push(LineComment {
+        lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default().push(LineComment {
             id: id.clone(), file: file.clone(), selection, comment: comment.clone(), time,
         });
         lc.saved.touch(&bucket, sid);
@@ -266,7 +266,7 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
         }
         if let Some(bucket) = bucket
             && let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid))
-            && let Some(gone) = session.list.iter().position(|c| c.id == id).map(|i| session.list.remove(i))
+            && let Some(gone) = session.remove_by_id(id)
         {
             drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Removed(focus::Target { file: gone.file, id: gone.id })));
             lc.saved.touch(&bucket, sid);
@@ -284,7 +284,7 @@ pub fn clear_line_comments(host: &mut dyn LineCommentsHost, server: &ServerKey, 
     };
     let lc = host.line_comments_mut();
     if let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid)) {
-        session.list.clear();
+        session.clear_list();
         drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Reset));
         lc.saved.touch(&bucket, sid);
     }

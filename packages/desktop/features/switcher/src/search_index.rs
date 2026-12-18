@@ -9,6 +9,7 @@
 //! session has gone is skipped, and what a row shows is read from the session as it is now.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_kit::model::SessionInfo;
@@ -75,7 +76,8 @@ pub enum Scope {
     Home { project: Option<String> },
 }
 
-type CachedAnswer = (Scope, String, Vec<(i32, i64, Box<str>)>);
+pub(crate) type CachedHit = (i32, i64, Box<str>);
+type CachedAnswer = (Scope, String, Arc<[CachedHit]>);
 
 #[derive(Default)]
 pub struct SessionSearch {
@@ -129,7 +131,7 @@ impl SessionSearch {
         let last = self.last.try_borrow().map_or(0, |answers| {
             answers.iter().fold(answers.capacity().saturating_mul(std::mem::size_of::<CachedAnswer>()), |a, (scope, q, rows)| {
                 let scope_b = match scope { Scope::Home { project: Some(p) } => p.capacity(), _ => 0 };
-                let rows_b = rows.iter().fold(rows.capacity().saturating_mul(std::mem::size_of::<(i32, i64, Box<str>)>()), |r, (_, _, id)| r.saturating_add(id.len()));
+                let rows_b = rows.iter().fold(rows.len().saturating_mul(std::mem::size_of::<CachedHit>()), |r, (_, _, id)| r.saturating_add(id.len()));
                 a.saturating_add(scope_b).saturating_add(q.capacity()).saturating_add(rows_b)
             })
         });
@@ -233,9 +235,10 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Session ids for `q` in `scope`, with each one's score and recency: from the index as last
-/// built (a small list builds it here first).
-pub fn find_sessions(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usize) -> Vec<(i32, i64, Box<str>)> {
+/// Shared handle to cached session ids for `q` in `scope`, with each one's score and recency:
+/// from the index as last built (a small list builds it here first). Uses `Arc` so [`SessionSearch`]
+/// keeps its `Send` auto-trait and callers share cached hits in `O(1)` without cloning `Box<str>` ids.
+pub(crate) fn find_sessions_cached(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usize) -> Arc<[CachedHit]> {
     let ss = host.session_search();
     let version = session_version(host);
     let stale = ss.state.borrow().built().is_none_or(|b| b.version != version);
@@ -248,22 +251,28 @@ pub fn find_sessions(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usiz
         }
     }
     ss.state.borrow_mut().step(Event::Asked { wall: Instant::now() });
-    let cached = ss.last.borrow().iter().find(|(s, query, _)| *s == scope && query == q).map(|(_, _, hits)| hits.clone());
+    let cached = ss.last.borrow().iter().find(|(s, query, _)| *s == scope && query == q).map(|(_, _, hits)| Arc::clone(hits));
     if let Some(hits) = cached {
         return hits;
     }
     // The index borrow ends with this statement, so it never spans `recent_sessions`.
     let indexed = ss.state.borrow().built().map(|b| b.query(&scope, q, limit));
-    let hits = match (indexed, &scope) {
+    let hits: Arc<[CachedHit]> = Arc::from(match (indexed, &scope) {
         (Some(hits), _) => hits,
         (None, Scope::Palette { archived }) if q.trim().is_empty() => recent_sessions(host, *archived, limit),
         (None, Scope::CommandTitles | Scope::Sessions) if q.trim().is_empty() => recent_sessions(host, false, limit),
         (None, _) => Vec::new(),
-    };
+    });
     let mut last = ss.last.borrow_mut();
     last.retain(|(s, _, _)| !same_surface(s, &scope));
-    last.push((scope, q.to_owned(), hits.clone()));
+    last.push((scope, q.to_owned(), Arc::clone(&hits)));
     hits
+}
+
+/// Session ids for `q` in `scope`, with each one's score and recency: from the index as last
+/// built (a small list builds it here first).
+pub fn find_sessions(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usize) -> Vec<(i32, i64, Box<str>)> {
+    find_sessions_cached(host, scope, q, limit).to_vec()
 }
 
 /// `id`'s session as it is now, if it is still a root.

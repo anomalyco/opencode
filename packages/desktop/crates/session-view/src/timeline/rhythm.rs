@@ -198,20 +198,18 @@ fn line_insets(md: rune::TextStyle) -> (f32, f32) {
     (over / s, (line - text - over) / s)
 }
 
-/// Markdown's half-leading over and under its prose text at 14/22.4 (`line_insets(MD)`).
-/// 2 and 3.4 at 1x; 2.67 and 3.2 at 1.875x.
-pub(crate) fn prose_insets() -> (f32, f32) {
-    line_insets(crate::style::md_font(true))
-}
-
-fn atx_heading(line: &str) -> Option<rune::TextStyle> {
+fn atx_heading_level(line: &str) -> Option<usize> {
     let s = line.trim_start_matches(' ');
     if line.len() - s.len() > 3 { return None; }
     let n = s.bytes().take_while(|&b| b == b'#').count();
     if !(1..=6).contains(&n) { return None; }
     let rest = &s[n..];
     if !rest.is_empty() && !rest.starts_with([' ', '\t']) { return None; }
-    Some(crate::style::md_headings()[(n - 1).min(3)])
+    Some(n)
+}
+
+fn atx_heading(line: &str) -> Option<rune::TextStyle> {
+    atx_heading_level(line).map(|n| crate::style::md_headings()[(n - 1).min(3)])
 }
 
 /// Top half-leading of `body`'s first line in points when it starts with text (rather than a
@@ -227,19 +225,39 @@ pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
     super::row_height::reply_facts(body, None).trim
 }
 
-/// Bottom half-leading for the last nonblank line (timeline-next.css:425-428).
-pub(super) fn bottom_trim(last: &str, open_fence: bool) -> f32 {
-    if open_fence
+pub(crate) fn thought_bottom_trim_body(body: &str) -> f32 {
+    super::row_height::thought_facts(body, None).trim
+}
+
+fn is_non_prose_tail(last: &str, open_fence: bool) -> bool {
+    open_fence
         || last.is_empty()
         || last.ends_with("```")
         || last.ends_with("~~~")
         || last.starts_with('|')
         || matches!(last, "---" | "***" | "___")
         || (last.starts_with("![") && last.ends_with(')'))
-    {
+}
+
+/// Bottom half-leading for the last nonblank line (timeline-next.css:425-428).
+pub(super) fn bottom_trim(last: &str, open_fence: bool) -> f32 {
+    if is_non_prose_tail(last, open_fence) {
         return 0.0;
     }
     line_insets(atx_heading(last).unwrap_or_else(|| crate::style::md_font(true))).1
+}
+
+/// Bottom half-leading for the last nonblank line using `thought_markdown_style`
+/// (`THOUGHT` for headings 1–6 — `heading_font(4, THOUGHT)` cascades to 5–6 — `thought_font()` otherwise).
+pub(super) fn thought_bottom_trim(last: &str, open_fence: bool) -> f32 {
+    if is_non_prose_tail(last, open_fence) {
+        return 0.0;
+    }
+    let style = match atx_heading_level(last) {
+        Some(1..=6) => crate::style::THOUGHT,
+        _ => crate::style::thought_font(),
+    };
+    line_insets(style).1
 }
 
 /// Words. Every prose row trims its own bottom half-leading via `.mb(-prose_bottom_trim(body))`

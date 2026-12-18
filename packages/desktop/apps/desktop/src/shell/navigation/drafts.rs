@@ -116,17 +116,3 @@ pub(crate) fn draft_ids(s: &App) -> Vec<String> {
         .map(|t| t.id.clone())
         .collect()
 }
-
-/// A stale close trigger must never close a saved session after the draft was sent.
-pub(crate) fn close(s: &mut App, uid: &str, tx: &mut rune::Tx) {
-    if !s.settings.new_navigation.enabled || !s.tabs.iter().any(|tab| tab.is_draft() && tab.uid_eq(uid)) {
-        return;
-    }
-    let keyboard = tx.by_keys() || tx.focus_visible();
-    let next = keyboard.then(|| super::archive::next_after_removal(&super::cached_view(s).1, uid)).flatten();
-    s.close_tab(uid, tx);
-    if keyboard {
-        super::row_actions::recover_focus(s, next.as_deref(), tx);
-    }
-    tx.announce(opencode_i18n::t!("rune.undo.draftClosed"), rune::LiveRegion::Polite);
-}

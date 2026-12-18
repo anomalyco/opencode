@@ -6,6 +6,10 @@ use opencode_kit::servers::ServerKey;
 
 use crate::App;
 
+/// Heard-tab stamp when no browser page is currently audible (matches `HEARD`'s default `0` and
+/// `wasm32`'s stub so empty startup never dirties sidebar or tab-strip caches).
+pub(super) const EMPTY_HEARD_STAMP: u64 = 0;
+
 impl App {
     /// Hands `plugin.browser/preferences`' mute rules to the host after a store write.
     pub(crate) fn sync_browser_audio_prefs(&mut self) {
@@ -33,15 +37,35 @@ impl App {
     /// Moves `HEARD` after a poll when the pages you hear changed, answering whether it did: the
     /// browser's own updates redraw only its plugin, not the tab strip or the sidebar.
     pub(crate) fn note_browser_heard(&mut self) -> bool {
-        use std::hash::{Hash, Hasher};
-        let host = &rune::Tracked::untracked(&self.workspace_panes.browser).host;
-        let mut h = std::hash::DefaultHasher::new();
-        for tab in host.tabs() {
-            if tab.audio.sound == TabSound::Playing && tab.audio.heard(host.audio_prefs(), host.visible_tabs().contains(&tab.id)) {
-                tab.id.hash(&mut h);
+        let b = rune::Tracked::untracked(&self.workspace_panes.browser);
+        let host = &b.host;
+        let tabs = host.tabs();
+        let stamp = if tabs.is_empty() {
+            EMPTY_HEARD_STAMP
+        } else {
+            let browser_cell = super::poll_fast::effective_browser_cell(self);
+            let cache = &b.visibility.cache.heard_stamp;
+            if let Some((cached_cell, cached_stamp)) = cache.get()
+                && cached_cell == browser_cell
+            {
+                cached_stamp
+            } else {
+                use std::hash::{Hash, Hasher};
+                let prefs = host.audio_prefs();
+                let visible = host.visible_tabs();
+                let mut hasher: Option<std::hash::DefaultHasher> = None;
+                for tab in tabs {
+                    if tab.audio.sound == TabSound::Playing
+                        && tab.audio.heard(prefs, visible.contains(&tab.id))
+                    {
+                        tab.id.hash(hasher.get_or_insert_default());
+                    }
+                }
+                let computed = hasher.map_or(EMPTY_HEARD_STAMP, |h| h.finish().max(1));
+                cache.set(Some((browser_cell, computed)));
+                computed
             }
-        }
-        let stamp = h.finish();
+        };
         if *self.kernel.slots.untracked(&crate::view::sidebar::pins::HEARD) == stamp {
             return false;
         }

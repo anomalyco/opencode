@@ -1,5 +1,7 @@
 //! Edge-to-edge automation list and workbench, stacked in narrow panes.
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
@@ -17,12 +19,12 @@ const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
-    let all = source::entries(s);
-    let filtered = source::filtered_entries(s, &all);
+    let proj = source::projection(s);
+    let filtered = source::filtered_entries(s, &proj.entries);
     let selected = source::selected_entry(s, &filtered);
-    let target = source::draft_target(s, selected);
+    let target = source::draft_target(s, selected.map(Rc::as_ref));
 
-    if all.is_empty() {
+    if proj.entries.is_empty() {
         return col()
             .key("automations-panel")
             .w_full()
@@ -53,7 +55,7 @@ pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
             .child(parts::rule(p))
     };
     panel.key("automations-panel").w_full().h_full().min_h(0.0).children(selected.map(|entry| {
-        detail::inspector(s, p, entry, source::multi_project(&all), detail_width)
+        detail::inspector(s, p, entry, proj.multi_project, detail_width)
     }))
 }
 
@@ -67,7 +69,7 @@ fn empty_header(s: &App, p: &Pal) -> El {
         .center_y()
         .window_drag()
         .child(crate::view::sidebar::collapsed_slot(s))
-        .child(text(t!("automations.title")).key("automations-title").font(SIDEBAR_TITLE).color(p.text).truncate())
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
 }
 
 fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
@@ -82,7 +84,7 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
         .center_y()
         .window_drag()
         .child(crate::view::sidebar::collapsed_slot(s))
-        .child(text(t!("automations.title")).key("automations-title").font(SIDEBAR_TITLE).color(p.text).truncate())
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
         .child(spacer());
     if has_draft {
         let new_btn = IconButton::new(&ic::PLUS)
@@ -149,7 +151,7 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         .w_full()
         .gap(4.0)
         .items_center()
-        .child(text(heading).font(EMPTY_TITLE).color(p.text).align(Align::Center).wrap());
+        .child(text(heading).role("heading").level(2).font(EMPTY_TITLE).color(p.text).align(Align::Center).wrap());
     if has_draft && !loading && !failed {
         copy = copy.child(text(t!("automations.empty.description")).font(EMPTY_DESC).color(p.muted).align(Align::Center).wrap());
     }

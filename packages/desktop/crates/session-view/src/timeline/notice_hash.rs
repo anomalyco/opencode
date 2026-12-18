@@ -23,7 +23,7 @@ pub(super) fn notice_memo_ver<S: TimelineHost>(s: &S, t: &Transcript, ctx: &Time
     let mut h = DefaultHasher::new();
     (ctx.turn(base), ctx.fold_bounce_bits, n.id.as_str()).hash(&mut h);
     match &n.kind {
-        NoticeKind::Idle => 0u8.hash(&mut h),
+        NoticeKind::Idle(_) => 0u8.hash(&mut h),
         NoticeKind::Moved { directory, .. } => (1u8, directory.as_str(), run).hash(&mut h),
         NoticeKind::Agent { .. } | NoticeKind::Model { .. } => {
             let pair = [Some(n), alongside.and_then(|j| notice_at(t, j))];

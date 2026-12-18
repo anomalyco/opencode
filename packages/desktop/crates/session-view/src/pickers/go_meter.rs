@@ -4,11 +4,11 @@
 pub use opencode_ui::go_meter::{
     GoMeterStatus, GoRow, GoUsage, GoWindow, GoWindowKind, format_clock, format_duration, go_meter, go_rows,
 };
+use opencode_ui::palette::Pal;
 use rune::{El, Tx};
 
 use super::PickerHost;
 use super::workspace::{HeaderMenuEvent, dispatch_header_menu};
-use crate::palette::Pal;
 
 /// The 26x8 Go meter trigger button on the OpenCode group header (`GoMeter`, `go-meter.tsx:25-50`).
 pub(super) fn trigger<S: PickerHost>(

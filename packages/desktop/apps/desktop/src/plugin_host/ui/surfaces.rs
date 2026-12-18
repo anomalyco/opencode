@@ -365,11 +365,12 @@ pub use super::slots::{
     slot_with_orders, titlebar_items, window_overlay_slots,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::plugin_host) fn composer_pill_view(
-    app: &App, pl: &crate::plugin_host::Plugin, script: &dyn LiveVm, key: &'static str, session: &str, directory: &str,
+    app: &App, pl: &crate::plugin_host::Plugin, script: &dyn LiveVm, key: &'static str, session: &str, directory: &str, capture_runs: bool,
     get_show: impl FnOnce() -> Option<JsFn>,
 ) -> Option<opencode_plugin_spec::ComposerPillView> {
-    super::slots::cached_composer_pill(app, pl, script, key, session, directory, get_show).map(|(_, v)| v)
+    super::slots::cached_composer_pill(app, pl, script, key, session, directory, capture_runs, get_show).map(|(_, v)| v.view)
 }
 
 pub(crate) fn session_composer_pills_semantic_hash(app: &App, session: &str, pill_tip_ver: u64) -> u64 {
@@ -425,7 +426,7 @@ fn with_join3<R>(a: &str, b: &str, c: &str, f: impl FnOnce(&str) -> R) -> R {
 
 // ---- Popovers and dialogs ----------------------------------------------------------------------
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use super::overlays::dialog_card;
 pub use super::overlays::{dialog_view_in, popover_view};
 

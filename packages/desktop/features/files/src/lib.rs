@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod cache_budget;
+mod search;
 mod sweep;
 pub mod code_paths;
 pub mod content;
@@ -40,6 +41,7 @@ use rune_kit::{FileNode, TreeModel};
 
 use data::build_workspace_tree;
 
+pub use search::Search;
 pub use sweep::{FilesSweepMode, hibernate_sessions, sweep_files};
 pub use code_paths::{
     CodePaths, PathCheck, check_code_paths, open_code_path, open_file_picker, reply_code_links,
@@ -81,9 +83,10 @@ pub struct SessionFiles {
     /// Recently opened paths, oldest first (at most 30; the oldest drops off the front in O(1)).
     pub recent: VecDeque<String>,
     pub highlighted_filter_path: Option<String>,
-    /// The server's search for the filter's query, and its latest in-flight request sequence.
+    /// The server's search for the filter's query, its request sequence, and ask/clear revision.
     pub search: Search,
     pub(crate) search_seq: u64,
+    pub(crate) search_rev: u64,
     /// Single-slot cached result of sidebar filtered-file ranking.
     filtered_cache: std::cell::RefCell<Option<FilteredCacheEntry>>,
     /// Cached non-placeholder visible row indices and `visible_ids_version` for `tree`.
@@ -137,72 +140,16 @@ pub struct SessionFiles {
     pub narrow: narrow::NarrowFiles,
 }
 
-/// The server's search for the files a filter names, as Desktop's
-/// `gui-plugins/src/file/search-machine.ts` (`FileSearchState`): idle, searching a query (the
-/// last results stay listed meanwhile, as its `previous`), or that query's results.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Search {
-    #[default]
-    Idle,
-    Searching { query: String, previous: Vec<String> },
-    Ready { query: String, files: Vec<String> },
-}
-
-impl Search {
-    /// The query asked last, answered or not.
-    pub fn asked(&self) -> Option<&str> {
-        match self {
-            Search::Idle => None,
-            Search::Searching { query, .. } | Search::Ready { query, .. } => Some(query),
-        }
-    }
-
-    /// The files found: the last answer, while the next query loads too.
-    pub fn found(&self) -> &[String] {
-        match self {
-            Search::Idle => &[],
-            Search::Searching { previous, .. } => previous,
-            Search::Ready { files, .. } => files,
-        }
-    }
-
-    /// Asks for query; false when it was asked already.
-    pub(crate) fn ask(&mut self, query: &str) -> bool {
-        if self.asked() == Some(query) {
-            return false;
-        }
-        let previous = std::mem::take(self).found().to_vec();
-        *self = Search::Searching { query: query.to_owned(), previous };
-        true
-    }
-
-    /// The answer to query; an answer to an earlier query is stale. True when it landed.
-    pub(crate) fn answered(&mut self, query: &str, files: Vec<String>) -> bool {
-        if !matches!(self, Search::Searching { query: q, .. } if q == query) {
-            return false;
-        }
-        *self = Search::Ready { query: query.to_owned(), files };
-        true
-    }
-}
-
 type VisibleTreeCache = (u64, usize, std::rc::Rc<[usize]>, u64);
 
 /// Single-slot cached result of sidebar filtered-file ranking on [`SessionFiles`].
 struct FilteredCacheEntry {
     query: String,
     dir_ver: (usize, u64),
-    search_stamp: u64,
+    search_rev: (u64, u64, u8),
     locale_id: &'static str,
     keys_version: u64,
     list: std::rc::Rc<[String]>,
-}
-
-fn search_stamp(search: &Search) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    search.hash(&mut h);
-    h.finish()
 }
 
 /// Where a link asked to land in the file it opens.
@@ -226,6 +173,7 @@ impl Default for SessionFiles {
             highlighted_filter_path: None,
             search: Search::Idle,
             search_seq: 0,
+            search_rev: 0,
             filtered_cache: std::cell::RefCell::new(None),
             visible_tree_cache: std::cell::RefCell::new(None),
             pending_jump: HashMap::new(),
@@ -409,28 +357,30 @@ impl SessionFiles {
         })
     }
 
-    pub fn local_files(&self, q: &str, limit: usize) -> Vec<String> {
-        self.dir_binding.query(q, limit)
+    pub fn local_files(&self, q: &str, limit: usize) -> Vec<String> { self.dir_binding.query(q, limit) }
+
+    pub(crate) fn ask_search(&mut self, query: &str) -> bool {
+        if !self.search.ask(query) { return false; }
+        self.search_rev = self.search_rev.wrapping_add(1);
+        true
     }
 
-    pub(crate) fn clear_filtered_cache(&mut self) {
-        *self.filtered_cache.get_mut() = None;
-    }
+    pub(crate) fn clear_filtered_cache(&mut self) { *self.filtered_cache.get_mut() = None; self.search_rev = self.search_rev.wrapping_add(1); }
 
     /// Cached filtered file paths for `query`, keyed on `(trimmed query, dir_binding.version(),
-    /// search stamp)` so redraws and selection changes reuse one `Rc<[String]>` without re-ranking.
-    pub fn filtered_files_cached(&self, query: &str) -> std::rc::Rc<[String]> {
-        self.filtered_files_cached_versioned(query).0
-    }
+    /// search rev/seq/phase)` so redraws reuse one `Rc<[String]>` without re-hashing `Search`.
+    pub fn filtered_files_cached(&self, query: &str) -> std::rc::Rc<[String]> { self.filtered_files_cached_versioned(query).0 }
 
     pub(crate) fn filtered_files_cached_versioned(&self, query: &str) -> (std::rc::Rc<[String]>, u64) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let q = query.trim();
         let dir_ver = self.dir_binding.version();
-        let s_stamp = search_stamp(&self.search);
+        // Only `ask_search` enters `Searching` (bumping `search_rev`); `data.rs`, `path_index.rs`,
+        // and `sweep.rs` only transition to `Ready` (from `Searching`) or `Idle`, changing `phase`.
+        let s_rev = (self.search_rev, self.search_seq, self.search.phase());
         let locale_id = opencode_i18n::locale().id();
         if let Some(hit) = self.filtered_cache.borrow().as_ref().filter(|c| {
-            c.dir_ver == dir_ver && c.search_stamp == s_stamp && c.locale_id == locale_id && c.query == q
+            c.dir_ver == dir_ver && c.search_rev == s_rev && c.locale_id == locale_id && c.query == q
         }) {
             return (std::rc::Rc::clone(&hit.list), hit.keys_version);
         }
@@ -441,9 +391,7 @@ impl SessionFiles {
             std::rc::Rc::from(local)
         } else {
             for f in local {
-                if !pool.contains(&f) {
-                    pool.push(f);
-                }
+                if !pool.contains(&f) { pool.push(f); }
             }
             std::rc::Rc::from(data::rank_file_query(&pool, q))
         };
@@ -453,7 +401,7 @@ impl SessionFiles {
         *self.filtered_cache.borrow_mut() = Some(FilteredCacheEntry {
             query: q.to_owned(),
             dir_ver,
-            search_stamp: s_stamp,
+            search_rev: s_rev,
             locale_id,
             keys_version,
             list: std::rc::Rc::clone(&list),
@@ -513,12 +461,20 @@ impl SessionFiles {
         self.tree_rev = self.tree_rev.wrapping_add(1);
     }
 
+    /// Toggles `dir_path` in place when `known_files`/`known_dirs` (and placeholders) are unchanged,
+    /// keeping a selected descendant selected across collapse (matching `rebuild_tree`).
+    pub(crate) fn set_dir_expanded(&mut self, dir_path: &str, open: bool) {
+        let reselect = (!open).then(|| self.tree.cursor().filter(|&id| self.tree.is_selected(id) && std::iter::successors(self.tree.parent(id), |&p| self.tree.parent(p)).any(|p| p == dir_path))).flatten().map(str::to_owned);
+        self.tree.set_expanded(dir_path, open);
+        if let Some(id) = reselect && !self.tree.is_selected(&id) { self.tree.select(&id); }
+        *self.visible_tree_cache.get_mut() = None;
+        self.tree_rev = self.tree_rev.wrapping_add(1);
+    }
+
     pub fn push_recent(&mut self, path: &str) {
         self.recent.retain(|p| p != path);
         self.recent.push_back(path.to_owned());
-        if self.recent.len() > 30 {
-            self.recent.pop_front();
-        }
+        if self.recent.len() > 30 { self.recent.pop_front(); }
     }
 }
 
@@ -549,6 +505,8 @@ pub struct FilesPane {
     pub empty_doc: CodeDocState,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
+    /// How wide rendered Markdown and HTML run, the same for every file.
+    pub read_width: markdown::ReadWidth,
     /// Each file's reads (`content`), and each spawned read attempt's originating server base URL.
     pub reads: content::Reads,
     pub(crate) read_servers: HashMap<u64, String>,
@@ -627,6 +585,7 @@ impl Default for FilesPane {
             empty_doc: CodeDocState::default(),
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
+            read_width: markdown::ReadWidth::default(),
             reads: Default::default(),
             read_servers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]

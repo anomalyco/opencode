@@ -45,8 +45,8 @@ Each part is an export of the package. Every part's SDK comes from the one `@ope
   integrations, commands, and agents. See [Server](/build/plugins/server), or [Effect plugins](/build/plugins/effect)
   for the Effect API.
 - **TUI** (`./tui`) runs in the terminal UI with `@opencode/plugin/tui`. See [TUI](/build/plugins/cli).
-- **GUI** (`./gui-experimental`) is a `plugin.toml` manifest and CommonJS source that OpenCode Desktop loads. See
-  [GUI](/build/plugins/gui).
+- **GUI** (`./gui-experimental`) is a `plugin.toml` manifest and `.js`, `.jsx`, `.ts`, or `.tsx` source that OpenCode
+  Desktop loads. See [GUI](/build/plugins/gui).
 - **RPC** (`./rpc`) is a typed contract that the server part implements and the other parts and clients call. See
   [RPC](/build/plugins/rpc).
 
@@ -82,7 +82,7 @@ plugin directories from other locations, add them to `plugins` in `opencode.json
 ```
 
 - One entry loads every part. The TUI loads the TUI parts of the plugins its server loads, and OpenCode Desktop loads
-  the GUI parts of the plugins in your global `opencode.json(c)`.
+  the GUI parts of plugins in your global or active local project `opencode.json(c)`, asking for confirmation first.
 - A package with only a TUI part goes in [`cli.json`](/cli/plugins) instead.
 - A local plugin directory with a `package.json` `name` and `exports` loads its parts through them, like the published
   package. Without them, it uses file names at its root: `server` (else `index`), `tui`, and `rpc` with a `.ts`,

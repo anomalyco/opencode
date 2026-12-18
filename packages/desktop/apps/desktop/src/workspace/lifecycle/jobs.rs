@@ -202,12 +202,7 @@ impl App {
         Arc::downgrade(&self.jobs.server.alive)
     }
 
-    /// Runs `work` against the live server; nothing in a fixture run.
-    pub(crate) fn job(&self, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
-        self.job_after(Duration::ZERO, work);
-    }
-
-    /// [`App::job`] after `delay`, as a sign-in's next status poll.
+    /// Runs synchronous `work` against the live server after `delay`, as a pure-CPU timer.
     pub(crate) fn job_after(&self, delay: Duration, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
         let Source::Live { server, .. } = &*self.source else { return };
         // The harness's realtime probes stand in for a window, so they ask off the main thread as
@@ -233,6 +228,92 @@ impl App {
             }
         })
         .ok();
+    }
+
+    /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn job_async<F, Fut>(&self, work: F)
+    where
+        F: FnOnce(Server) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Apply> + Send + 'static,
+    {
+        self.job_after_async(Duration::ZERO, work);
+    }
+
+    /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn job_async<F, Fut>(&self, work: F)
+    where
+        F: FnOnce(Server) -> Fut + 'static,
+        Fut: std::future::Future<Output = Apply> + 'static,
+    {
+        self.job_after_async(Duration::ZERO, work);
+    }
+
+    /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn job_after_async<F, Fut>(&self, delay: Duration, work: F)
+    where
+        F: FnOnce(Server) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Apply> + Send + 'static,
+    {
+        let Source::Live { server, .. } = &*self.source else { return };
+        if crate::headless() && !crate::harness_writes() {
+            if delay.is_zero()
+                && self.jobs.server.tx.send(opencode_kit::async_task::block_on_fast(work(server.clone()))).is_ok()
+            {
+                self.jobs.server.has_mail.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
+        let (server, out, has_mail, wake) = (
+            server.clone(),
+            self.jobs.server.tx.clone(),
+            Arc::clone(&self.jobs.server.has_mail),
+            (*self.waker).clone(),
+        );
+        let fut = async move {
+            if out.send(work(server).await).is_ok() {
+                has_mail.store(true, Ordering::SeqCst);
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        };
+        if delay.is_zero() {
+            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
+        } else {
+            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
+        }
+    }
+
+    /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn job_after_async<F, Fut>(&self, delay: Duration, work: F)
+    where
+        F: FnOnce(Server) -> Fut + 'static,
+        Fut: std::future::Future<Output = Apply> + 'static,
+    {
+        let Source::Live { server, .. } = &*self.source else { return };
+        let (server, out, has_mail, wake) = (
+            server.clone(),
+            self.jobs.server.tx.clone(),
+            Arc::clone(&self.jobs.server.has_mail),
+            (*self.waker).clone(),
+        );
+        let fut = async move {
+            if out.send(work(server).await).is_ok() {
+                has_mail.store(true, Ordering::SeqCst);
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        };
+        if delay.is_zero() {
+            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
+        } else {
+            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
+        }
     }
 
     /// Applies `apply` on the next poll rather than now, so an answer known at once still lands

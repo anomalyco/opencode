@@ -71,6 +71,7 @@ pub(super) fn collect(
     push("app.net_trust.pools", net_trust::estimated_pool_bytes());
     push("app.servers.http_agents", server_http_agents_bytes(app, seen_bytes));
     push("app.servers.sse_reactor", opencode_kit::client::sse_reactor_estimated_bytes());
+    push("app.servers.fs_cache", opencode_kit::servers::fs::estimated_bytes());
     push("app.servers.snaps", checkout_snaps_bytes(app, seen_bytes));
     #[cfg(not(target_arch = "wasm32"))]
     push(
