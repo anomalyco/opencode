@@ -94,7 +94,7 @@ pub(super) fn long_rows(now_ms: i64) -> Vec<AutomationInfo> {
                 cron("30 8 * * 1,3,5"),
                 AutomationAction::Prompt {
                     prompt: "List the dependencies that are behind their latest release and note any with a security advisory.".into(),
-                    to: AutomationTarget::Subagent("reviewer".into()),
+                    to: AutomationTarget::Subagent { agent: "reviewer".into(), model: None },
                 },
                 now_ms,
                 14,
