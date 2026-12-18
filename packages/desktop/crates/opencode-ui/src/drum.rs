@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use rune::{Anim, AnimExt as _, Color, El, Live, TextStyle, Transition, el, row, text};
 
 use crate::roll::{EDGE_X, ROLL, RollStore, SLIDE, WORD_PAD, prefix_related};
+use crate::virtual_key::{format_index_key, with_prefixed_key};
 
 const MAX_RETAINED_CAP: usize = 512;
 
@@ -247,8 +248,7 @@ impl<'a> Drum<'a> {
             Anim::from(ROLL)
         };
 
-        let mut strip = el()
-            .key(format!("{}.reel", self.key))
+        let mut strip = with_prefixed_key(&self.key, ".reel", |k| el().key(k))
             .pin(Some(1.0), Some(0.0), Some(edge_x), None)
             .h(window)
             .frame_motion(Anim::INSTANT)
@@ -269,13 +269,19 @@ impl<'a> Drum<'a> {
                 }
             };
             let face_y = (*p - base) as f32 * pitch + pad_y;
-            let face_key = format!("{}.f{p}", self.key);
+            let face_row = match usize::try_from(*p) {
+                Ok(idx) => {
+                    let mut face_buf = [0u8; 32];
+                    let suffix = format_index_key(b".f", idx, &mut face_buf);
+                    with_prefixed_key(&self.key, &suffix, |k| row().key(k))
+                }
+                Err(_) => row().key(format!("{}.f{p}", self.key)),
+            };
             // Keep each face at its own natural width (`fw`) even when `slot` shrinks: `slot` owns
             // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
             // `slot` glides narrower instead of snapping to the new target width on frame 0.
             let fw = measure_words(words);
-            let face_box = row()
-                .key(face_key)
+            let face_box = face_row
                 .absolute(self.lead, face_y)
                 .w(fw)
                 .h(line)

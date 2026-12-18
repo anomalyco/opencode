@@ -11,6 +11,7 @@ use rune_knobs::Knobs;
 
 use super::{HEADER, HEADER_H, Look, SLOT, slide};
 use crate::palette::Pal;
+use crate::virtual_key::format_index_key;
 
 /// Quantized visible Y span (`[start, end)`, in content-local points) inside a scroll viewport,
 /// read via `rune::memo::window_layout_with` so scrolling inside a band triggers zero view
@@ -152,12 +153,9 @@ impl List {
         let Some(run) = self.skipped.take() else { return };
         let internal_gaps = run.count.saturating_sub(1) as f32 * self.look.row_gap;
         let spacer_h = run.total_row_h + internal_gaps;
-        self.rows.push(
-            el().key(format!("gap-{}", run.first_index))
-                .w_full()
-                .h(spacer_h)
-                .transition(Transition::none()),
-        );
+        let mut key_buf = [0u8; 32];
+        let key = format_index_key(b"gap-", run.first_index, &mut key_buf);
+        self.rows.push(el().key(key).w_full().h(spacer_h).transition(Transition::none()));
     }
 
     fn push(&mut self, e: El, h: f32) {

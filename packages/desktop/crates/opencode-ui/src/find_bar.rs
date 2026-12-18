@@ -9,14 +9,14 @@ use crate::focus::FocusExt;
 use crate::keymap::Bind;
 use crate::palette::{Elevate as _, Pal, kit};
 use crate::style::{INSTANT, UI};
+use crate::virtual_key::with_prefixed_key;
 
 /// Tabular 11 pt match counter text style shared by Find bars and match previews.
 pub const COUNT_FONT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).features("\"tnum\"");
 
 /// Base single-line Find text field with accessible `placeholder` label.
 pub fn input_base(p: &Pal, prefix: &str, edit: &TextEdit, placeholder: &'static str, spellcheck: bool) -> El {
-    crate::style::field(edit, UI.lh(20.0))
-        .key(format!("{prefix}-input"))
+    with_prefixed_key(prefix, "-input", |k| crate::style::field(edit, UI.lh(20.0)).key(k))
         .single_line()
         .truncate_fade()
         .spellcheck(spellcheck)
@@ -33,17 +33,16 @@ pub fn input_base(p: &Pal, prefix: &str, edit: &TextEdit, placeholder: &'static 
 /// Previous (`up`) or next match button (`20 × 20 r4`, preserving focus in the Find field).
 pub fn step_button_shell(p: &Pal, prefix: &str, up: bool, enabled: bool) -> El {
     let (suffix, label, bind) = if up {
-        ("prev", opencode_i18n::t!("ui.fileSearch.previousMatch"), Bind::FindPrev)
+        ("-prev", opencode_i18n::t!("ui.fileSearch.previousMatch"), Bind::FindPrev)
     } else {
-        ("next", opencode_i18n::t!("ui.fileSearch.nextMatch"), Bind::FindNext)
+        ("-next", opencode_i18n::t!("ui.fileSearch.nextMatch"), Bind::FindNext)
     };
     // Disabled step buttons have a transparent fill, so multiplying 0.4 directly into icon ink
     // matches container `.opacity(0.4)` with zero isolated `Disposition::Render` layer.
     let ink = if enabled { p.icon_muted } else { p.icon_muted.alpha(p.icon_muted.a * 0.4) };
     let glyph = icon(&ic::CHEVRON_DOWN, 16.0).color(ink);
     let glyph = if up { glyph.icon_rotation(std::f32::consts::PI) } else { glyph };
-    let b = row()
-        .key(format!("{prefix}-{suffix}"))
+    let b = with_prefixed_key(prefix, suffix, |k| row().key(k))
         .role("button")
         .label_static(label)
         .help(label)
@@ -63,8 +62,7 @@ pub fn step_button_shell(p: &Pal, prefix: &str, up: bool, enabled: bool) -> El {
 /// Dismiss button (`20 × 20 r4`) with `Esc` shortcut hint.
 pub fn close_button_shell(p: &Pal, prefix: &str) -> El {
     let close_label = opencode_i18n::t!("ui.common.close");
-    row()
-        .key(format!("{prefix}-close"))
+    with_prefixed_key(prefix, "-close", |k| row().key(k))
         .role("button")
         .label_static(close_label)
         .help(close_label)
@@ -94,7 +92,7 @@ pub fn chrome(
     steps: [El; 2],
     close_btn: El,
 ) -> El {
-    let count_el = count.map(|c| text(c).key(format!("{prefix}-count")).font(COUNT_FONT).color(p.muted));
+    let count_el = count.map(|c| with_prefixed_key(prefix, "-count", |k| text(c).key(k)).font(COUNT_FONT).color(p.muted));
     chrome_with_count(p, root_key, prefix, floating, focused, count_el, field, steps, close_btn)
 }
 
@@ -111,7 +109,7 @@ pub fn chrome_with_count(
     steps: [El; 2],
     close_btn: El,
 ) -> El {
-    let bar = row().key(root_key.to_owned());
+    let bar = row().key(root_key);
     let bar = match (kit(p).forced, floating.is_some(), focused) {
         (Some(highlight), _, _) => {
             let bar = bar.box_shadow(Shadow { spread: 1.0, color: p.text, ..Shadow::default() });
@@ -143,8 +141,7 @@ pub fn chrome_with_count(
         .radius(6.0)
         .fill(p.bg_base)
         .child(
-            row()
-                .key(format!("{prefix}-value"))
+            with_prefixed_key(prefix, "-value", |k| row().key(k))
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -154,5 +151,5 @@ pub fn chrome_with_count(
                 .child(field),
         )
         .children(count_el)
-        .child(row().key(format!("{prefix}-actions")).center_y().children(steps).child(close_btn))
+        .child(with_prefixed_key(prefix, "-actions", |k| row().key(k)).center_y().children(steps).child(close_btn))
 }
