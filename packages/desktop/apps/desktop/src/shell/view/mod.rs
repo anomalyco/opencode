@@ -146,12 +146,13 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let touch = cx.touch_controls();
     session_view::style::set_pointer(cx.hover_none(), touch);
     // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
-    // height subscription so short desktop windows never rebuild per pixel). Touch viewports read
-    // Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so phones
-    // rotated to landscape (`932×430`) stay narrow at full width and `resizes-content` tablet
-    // keyboards never flip wide -> narrow mid-typing.
+    // height subscription so short desktop windows never rebuild per pixel). Web touch viewports
+    // read Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so
+    // rotated phones (`932×430`) stay narrow; native desktop omits the height check because
+    // Windows leaves `unoccluded_viewport_size()` equal to the live window size, so a docked touch
+    // keyboard shrinking height below 500 pt must not collapse Sidebar layout into narrow mode.
     let was_narrow = s.layout.narrow.is_narrow();
-    let measured = if touch {
+    let measured = if cfg!(target_arch = "wasm32") && touch {
         let (uw, uh) = cx.unoccluded_viewport_size();
         if uw.is_finite() && uw > 0.0 { s.layout.narrow.measure_viewport(uw, uh, true) } else { was_narrow }
     } else {
@@ -180,7 +181,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         safe[2] = 0.0;
     }
     session_view::style::set_safe_area(safe);
-    opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
+    let mut kb = cx.keyboard_inset() / zoom;
     opencode_ui::style::set_keyboard_resizes_viewport(kb_resizes);
     let reserve_row = crate::plugin_host::ui::slots::pills::has_persistent_titlebar_items(s);
     set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0, reserve_row);
@@ -189,6 +190,15 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     {
         chrome::set_top_slot_h(h.round().max(0.0));
     }
+    if !cfg!(target_arch = "wasm32") && kb.is_finite() && kb > 0.0 {
+        let win_h = cx
+            .layout_with("zoom", |r| r[3])
+            .filter(|&h| h.is_finite() && h > 0.0)
+            .unwrap_or_else(|| cx.window_size().1);
+        let ch = chrome();
+        kb = safe_area::clamp_desktop_keyboard_inset(kb, win_h, ch.top() + ch.foot());
+    }
+    opencode_ui::style::set_keyboard_inset(kb);
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.
     session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
