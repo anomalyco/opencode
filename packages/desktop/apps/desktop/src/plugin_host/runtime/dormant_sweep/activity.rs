@@ -194,7 +194,8 @@ pub(super) fn busy(app: &App, i: usize, id: &str) -> bool {
         };
     // `Kind::Window` contracts and registries are scoped per window, so sibling windows never
     // depend on this VM. Keep it awake only while another running plugin in the same window
-    // actively consumes a contract or registry entry owned by `vm` in this window's scope.
+    // actively reads or holds a live `.Changed` listener for a contract or registry entry owned by
+    // `vm` in this window's scope (mere creation of `Contracts.Use`'s signal does not count).
     let window_contract_busy = half.adopted_vm.get().is_some_and(|vm| {
         let scope = crate::plugin_host::services::store::window_scope(app);
         crate::plugin_host::services::store::any_contract_owned_in_scope(
@@ -220,21 +221,11 @@ pub(super) fn busy(app: &App, i: usize, id: &str) -> bool {
                     });
                     read_hit
                         || other.half.adopted_vm.get().is_some_and(|other_vm| {
-                            other.half.signals.try_borrow().is_ok_and(|signals| {
-                                signals.get(&other_vm).is_some_and(|sigs| {
-                                    sigs.keys().any(|name| {
-                                        let rest = if is_registry {
-                                            name.strip_prefix("Contracts.Registry.")
-                                        } else if name.starts_with("Contracts.Registry.") {
-                                            None
-                                        } else {
-                                            name.strip_prefix("Contracts.")
-                                        };
-                                        rest.and_then(|s| s.strip_suffix(".Changed"))
-                                            == Some(contract_id)
-                                    })
-                                })
-                            })
+                            other.half.has_contract_signal_listener(
+                                other_vm,
+                                is_registry,
+                                contract_id,
+                            )
                         })
                 })
             },
