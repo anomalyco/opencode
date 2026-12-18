@@ -268,8 +268,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let can_create = selected.is_some() || !s.used_projects().is_empty() || crate::start_location::no_project(s);
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
     let groups = s.home_groups(selected);
-    let nav_ids = std::rc::Rc::new(groups.iter().flat_map(|g| g.shown_ids(open).map(str::to_owned)).collect::<Vec<_>>());
-    let nav_ids_ver = row::nav_ids_version(&nav_ids);
+    let (nav_ids, nav_ids_ver) = row::cached_nav_ids(&groups, open);
     let snap = list::HomeStatusSnap::of(s);
     // Each row: `ps-3 pe-3`, the 16 pt avatar and `gap-1.5` before its labels.
     let labels_w = (width - 12.0 - 12.0 - 16.0 - row::ROW_GAP).max(0.0);
@@ -301,21 +300,24 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     // one, drawn over it, takes its place; its title fades out as that one comes up
     // (`packages/app/src/home/scroll.ts`: `fadeEnd = stickyTop + 16` over 16, opencode#64665).
     let mut row_idx = 0usize;
+    let mut li_buf = [0u8; 96];
     let mut row_of = |ses: &SessionInfo, mb: f32| {
         let index = row_idx;
         row_idx += 1;
+        let li_key_cow = row::stack_prefixed_key(b"li-", &ses.id, &mut li_buf);
+        let li_key: &str = &li_key_cow;
         col()
-            .key(format!("li-{}", ses.id))
+            .key(li_key)
             .role("listitem")
             .w_full()
             .child(row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb))
     };
-    let (mut first_stop, mut last_stop): (Option<String>, Option<String>) = (None, None);
-    let mut note_stop = |key: String| {
+    let (mut first_stop, mut last_stop): (Option<row::StopRef<'_>>, Option<row::StopRef<'_>>) = (None, None);
+    let mut note_stop = |stop| {
         if first_stop.is_none() {
-            first_stop = Some(key.clone());
+            first_stop = Some(stop);
         }
-        last_stop = Some(key);
+        last_stop = Some(stop);
     };
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
@@ -335,16 +337,16 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         // that changes day glides to its new group rather than leaving one and entering another.
         list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
-            note_stop(format!("r-{}", ses.id));
+            note_stop(row::StopRef::Row(ses.id.as_str()));
             list = list.child(row_of(ses, 1.0));
         }
         for f in &group.folds {
-            note_stop(["fold-", title, "-", f.name].concat());
+            note_stop(row::StopRef::Fold(title, f.name));
             let folded = if open {
                 f.sessions
                     .iter()
                     .map(|ses| {
-                        note_stop(format!("r-{}", ses.id));
+                        note_stop(row::StopRef::Row(ses.id.as_str()));
                         row_of(ses, 0.0)
                     })
                     .collect()
@@ -358,6 +360,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         }
     }
     if let (Some(first), Some(last)) = (first_stop, last_stop) {
+        let (first, last) = (first.into_key(), last.into_key());
         list = list.on_key(move |s: &mut App, ev, tx: &mut Tx| handle_groups_key(s, ev, tx, &first, &last));
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
@@ -498,8 +501,9 @@ fn placeholder_rows(p: &Pal, tier: Tier, show_project: bool) -> El {
 #[cfg(feature = "stories")]
 pub(crate) fn session_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<String>>, index: usize) -> El {
     let snap = list::HomeStatusSnap::of(s);
-    let nav_ver = row::nav_ids_version(nav_ids);
-    row::list_row(s, p, ses, &snap, nav_ids, nav_ver, index, true, SESSIONS_MAX - 46.0, Tier::Wide, 0.0)
+    let nav_ids: std::rc::Rc<[String]> = std::rc::Rc::from(nav_ids.as_slice());
+    let nav_ver = row::nav_ids_version(&nav_ids);
+    row::list_row(s, p, ses, &snap, &nav_ids, nav_ver, index, true, SESSIONS_MAX - 46.0, Tier::Wide, 0.0)
 }
 
 /// A middle click, or ⌘-click (Ctrl+click off macOS) without Shift or Alt, opens a session as a
