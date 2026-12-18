@@ -150,7 +150,6 @@ describe("subagent_join held subagent restart recovery", () => {
         ToolOutput.Service.of({
           transform: () => Effect.succeed({ dispose: Effect.void }),
           reload: () => Effect.void,
-          limits: Effect.succeed({ maxLines: ToolOutput.MAX_LINES, maxBytes: ToolOutput.MAX_BYTES }),
           truncate: (result) => Effect.succeed(result),
           save: () => Effect.succeed("/tmp/unused"),
           cleanup: () => Effect.void,

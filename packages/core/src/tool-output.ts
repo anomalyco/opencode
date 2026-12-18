@@ -20,15 +20,7 @@ export const fileName = (timestamp?: number) => "tool_" + Identifier.create(fals
 
 type Result = Tool.NormalizedResult
 
-export type TruncateOptions = {
-  /**
-   * The full output when the result's text is already a shortened form of it. It is saved in place of the text, and
-   * even when the text fits, so the result's one marker and `outputPath` point to everything.
-   */
-  readonly full?: string
-}
-
-export type Limits = {
+type Limits = {
   maxLines: number
   maxBytes: number
 }
@@ -38,9 +30,7 @@ export type Editor = {
 }
 
 export interface Interface extends State.Transformable<Editor> {
-  /** The configured `tool_output` limits a result is cut to. */
-  readonly limits: Effect.Effect<Limits>
-  readonly truncate: (result: Result, options?: TruncateOptions) => Effect.Effect<Result>
+  readonly truncate: (result: Result) => Effect.Effect<Result>
   /** Writes bytes the model cannot receive inline to a retained file and returns its path. */
   readonly save: (bytes: Uint8Array, extension: string) => Effect.Effect<string>
   readonly cleanup: () => Effect.Effect<void>
@@ -108,7 +98,7 @@ const layer = Layer.effect(
       }
     })
 
-    const truncate = Effect.fnUntraced(function* (result: Result, options?: TruncateOptions) {
+    const truncate = Effect.fnUntraced(function* (result: Result) {
       if (result.metadata?.truncated !== undefined) return result
       const content = result.content
       // A line break joins text parts unless the text before already ends in one.
@@ -123,29 +113,11 @@ const layer = Layer.effect(
       )
       const limits = state.get()
       const totalLines = countLines(text)
-      const fits = totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes
-      if (fits && options?.full === undefined) return { ...result, metadata: { ...result.metadata, truncated: false } }
-      const saved = yield* write(options?.full ?? text)
-      const metadata = {
-        ...result.metadata,
-        truncated: true,
-        ...(saved.failure === undefined && { outputPath: saved.file }),
-      }
-      // A shortened text that fits takes the note on its own line, unless the note would push it over the limits.
-      const note = `[${saved.saved}]`
-      if (
-        fits &&
-        totalLines + 1 <= limits.maxLines &&
-        Buffer.byteLength(`${text}\n${note}`, "utf-8") <= limits.maxBytes
-      )
-        return { ...result, content: [...content, { type: "text" as const, text: note }], metadata }
-
+      if (totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes)
+        return { ...result, metadata: { ...result.metadata, truncated: false } }
+      const saved = yield* write(text)
       const bytes = Buffer.from(text, "utf-8")
-      const maxLines = fits ? Math.max(0, limits.maxLines - 1) : limits.maxLines
-      const maxBytes = fits ? Math.max(0, limits.maxBytes - Buffer.byteLength(`\n${note}`, "utf-8")) : limits.maxBytes
-      const ends = keepEnds(bytes, bytes, 0, bytes.length, maxBytes, maxLines)
-      if (ends.cut === 0)
-        return { ...result, content: [...content, { type: "text" as const, text: note }], metadata }
+      const ends = keepEnds(bytes, bytes, 0, bytes.length, limits.maxBytes, limits.maxLines)
       const shown = [ends.start.toString("utf-8"), cutNote(ends, totalLines, saved.saved), ends.end.toString("utf-8")]
         .filter((part) => part !== "")
         .map((part) => part.replace(/\r?\n$/, ""))
@@ -160,7 +132,11 @@ const layer = Layer.effect(
             : content.flatMap((item, index): Tool.Content[] =>
                 item.type !== "text" ? [item] : index === first ? [{ ...item, text: shown }] : [],
               ),
-        metadata,
+        metadata: {
+          ...result.metadata,
+          truncated: true,
+          ...(saved.failure === undefined && { outputPath: saved.file }),
+        },
       }
     })
 
@@ -174,7 +150,6 @@ const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      limits: Effect.sync(() => ({ ...state.get() })),
       truncate,
       save,
       cleanup: () => cleanup(fs, directory).pipe(Effect.asVoid),
@@ -217,7 +192,7 @@ export const node = makeLocationNode({
 })
 
 /** How many lines `text` has, not counting an empty one after a final line break. Counts without splitting. */
-export function countLines(text: string) {
+function countLines(text: string) {
   if (text === "") return 0
   let count = 1
   for (let index = text.indexOf("\n"); index !== -1 && index < text.length - 1; index = text.indexOf("\n", index + 1))

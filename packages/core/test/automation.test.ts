@@ -37,7 +37,6 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Tool } from "@opencode/core/tool"
-import { ToolOutput } from "@opencode/core/tool-output"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -287,12 +286,6 @@ const locations = makeGlobalNode({
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),
                       Image.node.replace(imagePassthrough),
                       CodeModeSnapshotFile.node.replace(CodeModeSnapshots.memoryLayer),
-                      ToolOutput.node.replace(
-                        Layer.mock(ToolOutput.Service, {
-                          limits: Effect.succeed({ maxLines: ToolOutput.MAX_LINES, maxBytes: ToolOutput.MAX_BYTES }),
-                          truncate: Effect.succeed,
-                        }),
-                      ),
                     ],
                   },
                 ),

@@ -46,7 +46,6 @@ const createCodeMode = (
   permission = allowAll,
   services?: Context.Context<CodeModeTool.Services>,
   api?: Context.Context<CodeModeTool.Api>,
-  toolOutput?: ToolOutput.Interface,
 ) =>
   CodeModeTool.create({
     inventory: { tools },
@@ -55,7 +54,6 @@ const createCodeMode = (
     permission,
     services,
     api,
-    toolOutput,
   })
 
 test("execute takes raw code as freeform text, and Code Mode calls freeform tools with a string", async () => {
@@ -702,21 +700,11 @@ describe("execute output", () => {
 
 describe("execute output truncation", () => {
   // As a session step sends it: the execute result, then the generic head-tail cut.
-  const run = (
-    code: string,
-    body: (text: string, metadata: Tool.Metadata | undefined) => Effect.Effect<void>,
-    options?: { full?: boolean },
-  ) =>
+  const run = (code: string, body: (text: string, metadata: Tool.Metadata | undefined) => Effect.Effect<void>) =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
         const output = yield* ToolOutput.Service
-        const tool = createCodeMode(
-          new Map(),
-          allowAll,
-          options?.full ? codeModeServices(tmp.path) : undefined,
-          undefined,
-          output,
-        )
+        const tool = createCodeMode(new Map(), allowAll)
         const result = yield* output.truncate(yield* tool.execute({ code }, context))
         const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
         yield* body(text, result.metadata)
@@ -726,43 +714,6 @@ describe("execute output truncation", () => {
         ),
       ),
     )
-
-  it.live("a huge string keeps its start and end, and the keys after it, even without full_codemode", () =>
-    run(
-      `return { output: "start\\n" + "x".repeat(200 * 1024) + "\\nend of output", exitCode: 3 }`,
-      (text, metadata) =>
-        Effect.gen(function* () {
-          const value = JSON.parse(text.slice(0, text.indexOf("\n[full output saved to ")))
-          expect(value.exitCode).toBe(3)
-          expect(value.output.startsWith("start\n")).toBe(true)
-          expect(value.output.endsWith("x\nend of output")).toBe(true)
-          expect(value.output).toMatch(/\[… \d+ KB cut …\]/)
-          const outputPath = metadata?.outputPath
-          if (typeof outputPath !== "string") throw new Error("expected a saved output path")
-          expect(metadata?.truncated).toBe(true)
-          expect(text.endsWith(`\n[full output saved to ${outputPath}]`)).toBe(true)
-          const full = JSON.parse(yield* Effect.promise(() => Bun.file(outputPath).text()))
-          expect(full).toEqual({ output: "start\n" + "x".repeat(200 * 1024) + "\nend of output", exitCode: 3 })
-        }),
-    ),
-  )
-
-  it.live("a result still over the limits once its strings are cut has one marker and the full output saved", () =>
-    run(
-      `for (let i = 1; i <= 5000; i++) console.log("log " + i)\nreturn "y".repeat(200 * 1024)`,
-      (text, metadata) =>
-        Effect.gen(function* () {
-          const outputPath = metadata?.outputPath
-          if (typeof outputPath !== "string") throw new Error("expected a saved output path")
-          expect(text.match(/full output saved to/g)).toHaveLength(1)
-          expect(text).toMatch(new RegExp(`\\[(?:part of )?lines? .+ cut \\(.+\\); full output saved to ${outputPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]`))
-          expect(text.endsWith("\nlog 5000")).toBe(true)
-          const full = yield* Effect.promise(() => Bun.file(outputPath).text())
-          expect(full.startsWith("y".repeat(200 * 1024) + "\n\nLogs:\nlog 1\n")).toBe(true)
-        }),
-      { full: true },
-    ),
-  )
 
   it.live("huge logs after a small result keep their start and end", () =>
     run(`for (let i = 1; i <= 5000; i++) console.log("log " + i)\nreturn { ok: true }`, (text, metadata) =>
@@ -781,43 +732,6 @@ describe("execute output truncation", () => {
         expect(text).toMatch(/^.*boom.*\n/)
         expect(text).toContain("\n\nLogs:\nlog 1\n")
         expect(text.endsWith("\nlog 5000")).toBe(true)
-      }),
-    ),
-  )
-
-  it.live("a bare oversized string return is cut directly at the full limits with exact totals", () =>
-    run(
-      `return Array.from({ length: 3000 }, (_, i) => "line " + (i + 1)).join("\\n")`,
-      (text, metadata) =>
-        Effect.gen(function* () {
-          const outputPath = metadata?.outputPath
-          if (typeof outputPath !== "string") throw new Error("expected a saved output path")
-          expect(text).not.toContain("cut …]")
-          expect(text).toContain(`line 1000\n\n[lines 1001-2000 of 3000 cut (`)
-          expect(text).toContain(`; full output saved to ${outputPath}]\n\nline 2001\n`)
-          expect(text.endsWith("\nline 3000")).toBe(true)
-        }),
-    ),
-  )
-
-  it.live("a bare single-line string over 50 KiB keeps the full 50 KiB budget instead of shrinking to 16 KiB", () =>
-    run(`return "a".repeat(30 * 1024) + "b".repeat(30 * 1024)`, (text, metadata) =>
-      Effect.sync(() => {
-        const outputPath = metadata?.outputPath
-        if (typeof outputPath !== "string") throw new Error("expected a saved output path")
-        expect(text).not.toContain("cut …]")
-        expect(text).toBe(
-          `${"a".repeat(25 * 1024)}\n\n[part of line 1 of 1 cut (10 KB); full output saved to ${outputPath}]\n\n${"b".repeat(25 * 1024)}`,
-        )
-      }),
-    ),
-  )
-
-  it.live("a result within the limits is sent as it is", () =>
-    run(`console.log("hi"); return { output: "x".repeat(20 * 1024), exitCode: 0 }`, (text, metadata) =>
-      Effect.sync(() => {
-        expect(text).toBe(JSON.stringify({ output: "x".repeat(20 * 1024), exitCode: 0 }) + "\n\nLogs:\nhi")
-        expect(metadata).not.toHaveProperty("outputPath")
       }),
     ),
   )
