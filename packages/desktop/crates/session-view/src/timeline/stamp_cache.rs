@@ -180,7 +180,7 @@ impl TimelineRowCtx {
         latest_copy: Option<usize>,
     ) -> Self {
         let dynamic_hash = inner::hash_dynamic(inner::DynamicHashInputs {
-            code_wrap_overrides: s.code_wrap_overrides(),
+            code_wrap_stamp: s.code_wrap_session_stamp(session),
             copied_stamp: s.copied_state().session_stamp(session),
             diagram_open_id: s.diagrams().open_id(),
             media_store: s.media_store(),
