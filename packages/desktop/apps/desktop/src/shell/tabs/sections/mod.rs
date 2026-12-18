@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use model::{Doc, Drop, Entry, Laid, Section};
 pub use opencode_runtime::sections::{drag, model, naming, select};
 pub use ops::{
-    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press, hide,
+    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press,
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
     reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
 };
