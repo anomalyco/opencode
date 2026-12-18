@@ -366,12 +366,15 @@ pub(super) fn candidate_spans(src: &str, lines: &[LineMeta]) -> Vec<Range<usize>
                     i += 1;
                     break;
                 }
+                // Do not split before a non-interrupting list marker (e.g. `2. a | b`, `01. a | b`,
+                // or empty `1.`/`-`): parsed standalone at line 334 and in `index.rs:463`, it would
+                // become a list instead of a paragraph-interrupting table header.
                 if is_atx_heading(r)
                     || fence_open(r).is_some()
                     || r.starts_with('>')
                     || is_thematic_break(r)
                     || list_can_interrupt_para(r)
-                    || starts_table(src, lines, i, true)
+                    || (list_marker(r, l.indent).is_none() && starts_table(src, lines, i, true))
                 {
                     break;
                 }
