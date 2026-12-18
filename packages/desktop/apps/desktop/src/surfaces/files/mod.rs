@@ -428,11 +428,17 @@ impl FilesHost for App {
         tabs
     }
 
-    fn file_tab_opening(&mut self, _sid: &str, origin: crate::files::ops::OpenOrigin) {
-        // A pick from the tree (including the Open file launcher's locked tree) leaves the tree
-        // shown. Opening from the timeline or elsewhere never closes a tree the user opened, and
-        // leaves the default shut state alone.
-        if origin == crate::files::ops::OpenOrigin::Sidebar {
+    fn file_tab_opening(&mut self, sid: &str, origin: crate::files::ops::OpenOrigin) {
+        // A pick from the Open file launcher's locked tree leaves the wide-panel tree shown.
+        // Other sidebar picks already have `files_tree_shown` set (or are in a single-pane
+        // narrow panel where that wide-panel flag must not change); opening from the timeline
+        // or elsewhere leaves the tree's current/default state alone.
+        let from_launcher = self.session_open_file_tabs(sid).1.as_deref() == Some(data::OPEN_TAB_ID);
+        let pane_w = crate::plugin_host::native::sidebar::current_panel_width(self);
+        if origin == crate::files::ops::OpenOrigin::Sidebar
+            && from_launcher
+            && !crate::plugin_host::native::sidebar::PanelSidebar::is_single_pane(pane_w)
+        {
             self.workspace_panes.panel_sidebar.files_tree_shown = true;
         }
     }
