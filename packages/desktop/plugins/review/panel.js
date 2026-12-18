@@ -406,6 +406,17 @@ function noGit(env) {
     );
 }
 
+// The reference-root folders in the change tree: the `@alias/…` paths the core prefixes.
+function rootAliases(doc) {
+    const aliases = new Set();
+    for (const file of doc.Files()) {
+        if (!file.path.startsWith("@")) continue;
+        const slash = file.path.indexOf("/");
+        if (slash > 1) aliases.add(file.path.slice(0, slash));
+    }
+    return [...aliases].sort();
+}
+
 // The sidebar: its header (source, totals, Open in without changes), the filter and the tree.
 function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
     const totals = doc.Totals();
@@ -416,6 +427,31 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
         ui.row({ align: "center", shrink: true, minW: 0 }, [panel.title(env, view, sid, "review-mode-btn")])
     );
     const headerEnd = [];
+    const roots = rootAliases(doc);
+    if (roots.length > 0) {
+        headerEnd.push(
+            ui.button({
+                key: "review-roots-collapse",
+                text: env.I18n.T("ui.sessionReviewV2.collapseRoots"),
+                variant: "neutral",
+                size: "normal",
+                onPress: () => {
+                    const tree = doc.Tree();
+                    for (const alias of roots) tree.Collapse(alias);
+                },
+            }),
+            ui.button({
+                key: "review-roots-expand",
+                text: env.I18n.T("ui.sessionReviewV2.expandRoots"),
+                variant: "neutral",
+                size: "normal",
+                onPress: () => {
+                    const tree = doc.Tree();
+                    for (const alias of roots) tree.Expand(alias);
+                },
+            })
+        );
+    }
     if (totals.added + totals.removed > 0) {
         headerEnd.push(counts(totals.added, totals.removed));
     }
