@@ -4,16 +4,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_code_view::data::review::{
-    FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFetchSpec, collapsed_folders,
-    fetch_live_diff_only, fetch_live_summary_only, fetch_live_vcs, load_fixture_diffs,
+    FetchedDiffs, FetchedVcs, PreparedReview, ReviewFetchScope, ReviewFetchSpec, build_change_tree,
+    collapsed_folders, fetch_live_diff_only, fetch_live_summary_only, fetch_live_vcs,
+    insert_folder_nodes, load_fixture_diffs,
 };
+use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireKind;
 use rune::time::Instant;
 use serde_json::Value;
 
 use crate::{
-    Anchor, CachedReview, CachedVcs, ChangeMode, Load, RefreshEvent, ReviewCacheKey,
-    ReviewHost, ReviewPane, RefsAnswer, SessionReview, dir_key, expand_folder,
+    Anchor, CachedReview, CachedVcs, ChangeMode, DiffFetch, Load, RefreshEvent, ReviewCacheKey,
+    ReviewHost, ReviewPane, RefState, RefsAnswer, SessionReview, dir_key, expand_folder,
 };
 
 /// Prefetches `/api/vcs` for `directory` without blocking diff loads, matching Desktop's
@@ -75,6 +77,13 @@ pub(crate) fn apply_fetched_refs(host: &mut dyn ReviewHost, answer: RefsAnswer) 
     match answer.result {
         Ok(infos) => host.review_mut().refs.load(&infos),
         Err(_) => host.review_mut().refs.mark_failed(),
+    }
+    // A landed catalog changes which roots the shown review asks: bump the revision and
+    // refresh so the next ensure refetches the diffs with them merged in.
+    {
+        let review = host.review_mut();
+        review.revision += 1;
+        review.refresh.step(RefreshEvent::Immediate);
     }
     true
 }
@@ -267,7 +276,7 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
     prefetch_vcs(host, &directory);
     prefetch_references(host, &directory);
     if host.review().asked_covers(session_id, mode, rev, scope) { return; }
-    let spec = {
+    let (spec, ref_dirs) = {
         let review = host.review_mut();
         review.asked = Some((session_id.to_owned(), mode, rev, scope));
         let (collapsed, active_path, find_query, narrow_open) = review
@@ -278,17 +287,19 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
                 ReviewFetchScope::Full => (collapsed_folders(&sr.tree), sr.active_path.clone(), sr.diffs.find_query(), sr.narrow.open_paths()),
             })
             .unwrap_or_default();
-        ReviewFetchSpec {
-            session_id: session_id.to_owned(), directory, mode, revision: rev, diff_mode,
-            expand_mode, collapsed, active_path, find_query, narrow_open,
-        }
+        // Turn diffs are per session, not per directory: no reference roots there (Asa Q2).
+        let ref_dirs = if mode == ChangeMode::Turn { Vec::new() } else { review_refs(&review.refs, &directory) };
+        (
+            ReviewFetchSpec {
+                session_id: session_id.to_owned(), directory, mode, revision: rev, diff_mode,
+                expand_mode, collapsed, active_path, find_query, narrow_open,
+            },
+            ref_dirs,
+        )
     };
     host.trace_review_asked(session_id, rev);
-    host.review_mut().diff_fetch.request(spec, move |spec| async move {
-        match scope {
-            ReviewFetchScope::SummaryOnly => fetch_live_summary_only(&srv, spec).await,
-            ReviewFetchScope::Full => fetch_live_diff_only(&srv, spec).await,
-        }
+    host.review_mut().diff_fetch.request((spec, ref_dirs), move |(spec, ref_dirs)| async move {
+        fetch_with_refs(&srv, spec, scope, ref_dirs).await
     });
 }
 
@@ -352,7 +363,113 @@ pub(super) fn apply_fetched_vcs(host: &mut dyn ReviewHost, server_base: String, 
 }
 
 /// Lands a read; returns whether visible review state changed and any deferred focus target.
-pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDiffs) -> (bool, Option<(String, Option<Anchor>)>) {
+/// The reference roots a non-Turn review fetch asks, in order: the main root's directory
+/// first, then the catalog's roots minus any nested inside an earlier one (Asa Q2: the
+/// enclosing root's worktree diff already covers a reference inside it).
+fn review_refs(catalog: &opencode_kit::references::ReferenceCatalog, directory: &str) -> Vec<(String, String)> {
+    if directory.is_empty() {
+        return Vec::new();
+    }
+    let mut taken = vec![dir_key(directory)];
+    let mut out = Vec::new();
+    for root in catalog.roots() {
+        let key = dir_key(&root.path);
+        let nested = taken.iter().any(|parent| {
+            key == *parent || key.strip_prefix(parent.as_str()).is_some_and(|rest| rest.starts_with('/'))
+        });
+        if nested {
+            continue;
+        }
+        taken.push(key);
+        out.push((root.name.clone(), root.path.clone()));
+    }
+    out
+}
+
+/// Fetches the main root's review and each reference root's summary, merging the references'
+/// metas (paths prefixed `@alias/` via the kit format) into the tree and list the panel reads.
+/// A failed or non-git reference records its own [`RefState`] and never fails the main root.
+async fn fetch_with_refs(
+    srv: &Server,
+    spec: ReviewFetchSpec,
+    scope: ReviewFetchScope,
+    ref_dirs: Vec<(String, String)>,
+) -> DiffFetch {
+    let collapsed = spec.collapsed.clone();
+    let ref_specs: Vec<(String, ReviewFetchSpec)> = ref_dirs
+        .into_iter()
+        .map(|(alias, dir)| {
+            let ref_spec = ReviewFetchSpec {
+                session_id: spec.session_id.clone(),
+                directory: dir,
+                mode: spec.mode,
+                revision: spec.revision,
+                diff_mode: spec.diff_mode,
+                expand_mode: spec.expand_mode,
+                collapsed: spec.collapsed.clone(),
+                active_path: None,
+                find_query: None,
+                narrow_open: Vec::new(),
+            };
+            (alias, ref_spec)
+        })
+        .collect();
+    let mut fetched = match scope {
+        ReviewFetchScope::SummaryOnly => fetch_live_summary_only(srv, spec).await,
+        ReviewFetchScope::Full => fetch_live_diff_only(srv, spec).await,
+    };
+    let mut states = Vec::with_capacity(ref_specs.len());
+    let mut merged = false;
+    for (alias, ref_spec) in ref_specs {
+        let out = fetch_live_summary_only(srv, ref_spec).await;
+        if out.no_git {
+            states.push((alias, RefState::NoVcs));
+            continue;
+        }
+        match out.changes {
+            Ok(ref_prepared) => {
+                let count = ref_prepared.count;
+                if let Ok(prepared) = &mut fetched.changes {
+                    merge_ref_summary(prepared, &alias, ref_prepared);
+                    merged = true;
+                }
+                states.push((alias, RefState::Ready { count }));
+            }
+            Err(error) => {
+                let why = error.message().unwrap_or("failed").to_owned();
+                states.push((alias, RefState::Failed { why }));
+            }
+        }
+    }
+    if merged && let Ok(prepared) = &mut fetched.changes {
+        // Same build sequence as the fetch's own prepare, now over the merged meta.
+        let mut tree = build_change_tree(&prepared.meta, &collapsed);
+        insert_folder_nodes(&mut tree, prepared.folders.iter().map(String::as_str));
+        if let Some(path) = prepared.active_path.as_ref().filter(|p| tree.get(p).is_some_and(|n| !n.dir)) {
+            tree.select(path);
+        }
+        prepared.tree = tree;
+    }
+    DiffFetch { fetched, refs: states }
+}
+
+/// Appends reference root `alias`'s summary metas, listed paths and folder placeholders to
+/// `prepared`, prefixed `@alias/` and ordered after the main root's own entries.
+fn merge_ref_summary(prepared: &mut PreparedReview, alias: &str, ref_prepared: PreparedReview) {
+    use opencode_kit::references::format_reference_path;
+    let base = prepared.meta.len();
+    for (index, meta) in ref_prepared.meta.iter().enumerate() {
+        let mut entry = (**meta).clone();
+        entry.path = format_reference_path(alias, &meta.path);
+        entry.listed = base + index;
+        prepared.meta.push(Arc::new(entry));
+    }
+    prepared.listed.extend(ref_prepared.listed.iter().map(|path| format_reference_path(alias, path)));
+    prepared.folders.extend(ref_prepared.folders.iter().map(|folder| format_reference_path(alias, folder)));
+    prepared.count += ref_prepared.count;
+}
+
+pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDiffs, refs: Vec<(String, RefState)>) -> (bool, Option<(String, Option<Anchor>)>) {
     let swap = Instant::now();
     let stale_server = !fetched.server_base.is_empty() && host.live_server().is_none_or(|s| s.base != fetched.server_base);
     // Desktop drops the answer of a target it no longer waits for (`machine.ts:137, 212`): a
@@ -436,6 +553,7 @@ pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDif
                 opencode_code_view::prepared::drop_off_ui(prepared);
                 return (false, None);
             }
+            sr.ref_states = refs.into_iter().collect();
             let keep_multi =
                 is_multi_file(sr) && super::matches_server(sr, &fetched.server_base);
             let existing = cache_key.as_ref().and_then(|k| cache.get(k));
