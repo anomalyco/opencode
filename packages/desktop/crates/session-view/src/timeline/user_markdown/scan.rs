@@ -29,6 +29,8 @@ const HAS_MERMAID: u16 = 1 << 5;
 const HAS_MATH: u16 = 1 << 6;
 const HAS_NEWLINE: u16 = 1 << 7;
 const PLAIN_NEEDS_VIEWPORT: u16 = 1 << 8;
+const HAS_PIPE: u16 = 1 << 9;
+const HAS_BLOCK: u16 = 1 << 10;
 
 /// Cached content-independent flags for a user prompt body.
 #[derive(Clone, Copy, Default)]
@@ -92,6 +94,18 @@ impl UserMarkdownScan {
     #[inline]
     pub(crate) fn plain_needs_viewport(self) -> bool {
         self.has(PLAIN_NEEDS_VIEWPORT)
+    }
+
+    #[inline]
+    pub(crate) fn has_block(self) -> bool {
+        self.has(HAS_BLOCK)
+    }
+
+    #[inline]
+    pub(crate) fn needs_block_width(self) -> bool {
+        self.is_active()
+            && self.has(HAS_BLOCK)
+            && self.flags & (HAS_FENCE | HAS_INDENTED_CODE | HAS_PIPE) != 0
     }
 }
 
@@ -241,6 +255,9 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
                     flags |= HAS_FENCE;
                 }
             }
+            b'|' => {
+                flags |= HAS_PIPE;
+            }
             b'!' => {
                 if (flags & HAS_MEDIA == 0) && i + 1 < len && bytes[i + 1] == b'[' {
                     flags |= HAS_MEDIA;
@@ -321,11 +338,25 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
             DIALECT
         };
         let blocks = parse_cached_with(src, dialect);
-        if blocks.iter().any(|b| match b {
-            Block::Para(inl) => !inl.spans.is_empty() || !inl.links.is_empty(),
-            _ => true,
-        }) {
+        let mut has_md = false;
+        let mut has_block = false;
+        for b in &*blocks {
+            match b {
+                Block::Para(inl) => {
+                    has_md |= !inl.spans.is_empty() || !inl.links.is_empty();
+                }
+                _ => {
+                    has_md = true;
+                    has_block = true;
+                    break;
+                }
+            }
+        }
+        if has_md {
             flags |= HAS_MARKDOWN;
+        }
+        if has_block {
+            flags |= HAS_BLOCK;
         }
     }
 
