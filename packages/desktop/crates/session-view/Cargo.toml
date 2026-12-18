@@ -12,7 +12,6 @@ harness-log = { path = "../harness-log" }
 opencode-i18n = { path = "../opencode-i18n" }
 opencode-kit = { path = "../opencode-kit" }
 opencode-runtime = { path = "../opencode-runtime" }
-opencode-search = { path = "../opencode-search" }
 opencode-ui = { path = "../opencode-ui" }
 rune.workspace = true
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }

@@ -253,7 +253,6 @@ flowchart TB
   SV --> RT
   SV --> PARTS
   SV --> KIT
-  SV --> SEARCH
   CV --> UI
   CV --> SEARCH
   CV --> KIT
