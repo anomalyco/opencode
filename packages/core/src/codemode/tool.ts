@@ -33,6 +33,7 @@ import { FileWrite } from "../file-write.js"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { PositiveInt } from "../schema.js"
+import { ToolOutput } from "../tool-output.js"
 import { CodeModeAgents } from "./agents.js"
 import { CodeModeApi } from "./api.js"
 import { CodeModeBun } from "./bun.js"
@@ -673,6 +674,8 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
+  /** Cuts and saves a result whose long strings were cut. */
+  readonly toolOutput?: ToolOutput.Interface
   readonly wait?: boolean
   readonly offers?: (id: string) => boolean
 }) => {
@@ -885,15 +888,23 @@ export const create = (options: {
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
+        const output = formatResult(executed, toolCalls)
+        // Only a result over the limits has its long strings cut, so one that fits is sent as it is.
+        const limits = options.toolOutput === undefined ? undefined : yield* options.toolOutput.limits
+        const text =
+          limits === undefined ||
+          (ToolOutput.countLines(output) <= limits.maxLines && Buffer.byteLength(output, "utf-8") <= limits.maxBytes)
+            ? output
+            : formatResult(cutStrings(executed), toolCalls)
         const value: typeof ExecuteOutput.Type = {
-          output: formatResult(executed, toolCalls),
+          output,
           // A call's metadata is for the app, which reads it from the execute call's metadata.
           toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
         const content: Array<Content> = [
-          { type: "text", text: value.output },
+          { type: "text", text },
           ...value.files.map((file) => ({
             type: "file" as const,
             uri: `data:${file.mime};base64,${file.data}`,
@@ -907,7 +918,10 @@ export const create = (options: {
           ...(value.error ? { error: true } : {}),
           ...(changed.length > 0 ? { files: changed } : {}),
         }
-        return { output: value, content, metadata }
+        // Cut and marked here, so the one saved file holds the output before its strings were cut.
+        if (text === output || options.toolOutput === undefined) return { output: value, content, metadata }
+        const bounded = yield* options.toolOutput.truncate({ content, metadata }, { full: output })
+        return { output: value, content: [...bounded.content], metadata: bounded.metadata ?? metadata }
       }).pipe(Scope.provide(scope), Effect.ensuring(Scope.close(scope, Exit.void)))
       const state = () => ({
         toolCalls: calls.slice(),
@@ -1570,6 +1584,36 @@ function callLine(call: ExecuteCall, limit: number) {
   const input = JSON.stringify(call.input ?? {})
   return `${call.tool}(${input.length > limit ? `${TextBoundary.head(input, limit)}…` : input})`
 }
+/**
+ * Strings longer than this in a Code Mode result or its logs keep only their start and end, so one huge string,
+ * like a command's output, cannot push the rest of a returned object, its logs or warnings out of the result.
+ */
+const STRING_CUT_BYTES = 16 * 1024
+
+function cutStrings(result: CodeMode.Result): CodeMode.Result {
+  const logs = result.logs?.map(cutString)
+  if (!result.ok) return { ...result, ...(logs && { logs }) }
+  return { ...result, value: cutValue(result.value), ...(logs && { logs }) }
+}
+
+function cutValue(value: CodeMode.DataValue): CodeMode.DataValue {
+  if (typeof value === "string") return cutString(value)
+  if (Array.isArray(value)) return value.map(cutValue)
+  if (typeof value === "object" && value !== null)
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cutValue(item)]))
+  return value
+}
+
+function cutString(text: string) {
+  if (Buffer.byteLength(text, "utf-8") <= STRING_CUT_BYTES) return text
+  const bytes = Buffer.from(text, "utf-8")
+  const ends = ToolOutput.keepEnds(bytes, bytes, 0, bytes.length, STRING_CUT_BYTES, Number.MAX_SAFE_INTEGER)
+  const head = ends.start.toString("utf-8")
+  const tail = ends.end.toString("utf-8")
+  const marker = `[… ${ToolOutput.formatSize(ends.cut)} cut …]`
+  return head.endsWith("\n") ? `${head}${marker}\n${tail}` : `${head}${marker}${tail}`
+}
+
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.
 function formatValue(value: CodeMode.DataValue) {
   if (typeof value === "string") return value

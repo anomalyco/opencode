@@ -97,10 +97,12 @@ const finish = (
         Effect.exit,
       )
       // With one text part, bounding the result gives the same text as bounding the body, so the full output
-      // is saved once and the step's own truncation keeps the bounded result.
+      // is saved once and the step's own truncation keeps the bounded result. A result already marked truncated by
+      // execute keeps its bounded content and saved full output without a second cut.
+      const alreadyBounded = Exit.isSuccess(exit) && exit.value.metadata?.truncated !== undefined
       const single =
         Exit.isSuccess(exit) &&
-        exit.value.metadata?.truncated === undefined &&
+        !alreadyBounded &&
         exit.value.content.filter((part) => part.type === "text").length === 1
       const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
       yield* Deferred.done(result, bounded)
@@ -113,7 +115,7 @@ const finish = (
         return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
       const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
-      const body = single ? text : yield* truncate(output, text)
+      const body = single || alreadyBounded ? text : yield* truncate(output, text)
       const paths = Exit.isSuccess(bounded) ? yield* saveFiles(output, bounded.value.content) : []
       const reported = paths.length === 0 ? body : `${body}\n${paths.join("\n")}`
       if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(reported))
