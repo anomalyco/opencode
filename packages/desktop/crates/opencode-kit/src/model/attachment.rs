@@ -496,14 +496,14 @@ pub fn retain_user_files_grace_detached(keep: &dyn Fn(&str) -> bool) -> (bool, V
 /// shows beside its words, held outside the transcript. A projection of the timeline that read
 /// them keeps while it holds.
 pub fn prompt_extras_generation() -> u64 {
-    EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
+    EXTRAS.load(Ordering::Acquire)
 }
 
 static EXTRAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Records that a prompt's extras changed ([`prompt_extras_generation`]).
 pub(crate) fn extras_changed() {
-    EXTRAS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    EXTRAS.fetch_add(1, Ordering::AcqRel);
 }
 
 /// The files on user message `id` (empty when it has none).

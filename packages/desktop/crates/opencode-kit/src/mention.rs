@@ -254,14 +254,12 @@ pub fn parse(text: &str, m: &Value) -> Vec<UserMention> {
 
 /// When user message `id` was created (`time.created`, in Unix milliseconds), if known.
 pub fn user_created(id: &str) -> Option<i64> {
-    crate::model::user_created(id).filter(|&at| at > 0)
+    crate::model::mention_user_created(id)
 }
 
 /// Records when user message `id` was created (`time.created`, in Unix milliseconds).
 pub fn set_user_created(id: &str, created: i64) {
-    if created > 0 {
-        crate::model::set_user_created(id, created);
-    }
+    crate::model::set_user_created_pair(id, None, Some(created));
 }
 
 fn path_store() -> &'static RwLock<FxHashMap<String, Arc<[PathAttachment]>>> {

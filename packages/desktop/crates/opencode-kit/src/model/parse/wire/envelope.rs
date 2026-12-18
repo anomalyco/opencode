@@ -15,7 +15,7 @@ use crate::model::attachment::{WireFileFields, WireFileSeq, record_user_files_fr
 use crate::model::{
     Assistant, AssistantCold, Compaction, CompactionStatus, Message, ModelRef, OptTimestamp,
     PackedTokens, Part, ProseText, Retry, SharedStr, StepError, Tokens, forget_inbox_payload,
-    intern_agent, intern_model, set_user_comments, set_user_created, set_user_secrets,
+    intern_agent, intern_model, set_user_comments, set_user_created_pair, set_user_secrets,
 };
 
 pub(super) struct ParsedEnvelope {
@@ -358,10 +358,8 @@ fn hydrate_user_message<'de>(
     if let Some(items) = path_refs {
         crate::mention::set_user_path_attachments(&id, items);
     }
-    // `mention::user_created` shares `USER_CREATED_STORE` (filtering `> 0`), so write once.
-    if let Some(at) = time.created.or_else(|| time.created_opt().filter(|&at| at > 0)) {
-        set_user_created(&id, at);
-    }
+    // `model` and `mention` timestamps share one `USER_CREATED_STORE` entry with independent slots.
+    set_user_created_pair(&id, time.created, time.created_opt());
 
     Message::User { text: ProseText::live(text), id }
 }
