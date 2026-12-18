@@ -14,13 +14,17 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Image, ImageCache, Pixels, Waker};
 
-use crate::media::parse::{favicon_host, has_image_suffix, percent_decode_path, percent_encode};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::media::parse::{favicon_host, percent_encode};
+use crate::media::parse::{has_image_suffix, percent_decode_path};
 
 use super::FullLoad;
 #[cfg(target_arch = "wasm32")]
 use super::budget::VisibilityMode;
 use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, MD_BYTES_BUDGET, MD_PIXEL_BUDGET, PeerScope, Residency, ResidencyClock};
-use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, decode_thumb, dimensions, display_scale, load_full, md_effective_pt};
+#[cfg(not(target_arch = "wasm32"))]
+use super::cache::FAVICON_MAX_PT;
+use super::cache::{MD_MAX_PT, Retention, Thumb, decode_thumb, dimensions, display_scale, load_full, md_effective_pt};
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).
 const MAX_READERS: usize = 4;
 
@@ -366,16 +370,23 @@ impl MdStore {
 
     /// The favicon to draw before a link to `url`, once it has decoded: Google's favicon
     /// service for a public host, as Desktop asks; `None` for GitHub (its mark), private and
-    /// local hosts, and until it loads.
+    /// local hosts, browser (`wasm32`) builds where cross-origin fetches fail CORS, and until it
+    /// loads.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn favicon(&self, url: &str) -> Option<Pixels> {
         let host = favicon_host(url)?;
         let image = self.get(Source::Web(format!("https://www.google.com/s2/favicons?domain={}&sz=32", percent_encode(&host))), FAVICON_MAX_PT)?;
         (image.is_ready() && image.error().is_none() && image.size().is_some_and(|[w, _]| w > 0)).then(|| image.pixels().clone())
     }
 
+    /// Cross-origin favicon fetches fail CORS in browser builds, so omit them on `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn favicon(&self, _url: &str) -> Option<Pixels> { None }
+
     /// Site `host`'s own favicon, as the Sources experiment's site icons ask the site for it
     /// (`site-icon.tsx`: `https://<host>/favicon.ico`), and where it stands. A favicon that failed
     /// stays failed until the fetches change, so later tiles of its host show the letter at once.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn site_icon(&self, host: &str) -> SiteIcon {
         let source = Source::Web(format!("https://{host}/favicon.ico"));
         let image = self.get(source.clone(), FAVICON_MAX_PT);
@@ -391,6 +402,10 @@ impl MdStore {
             _ => SiteIcon::Loading,
         }
     }
+
+    /// Cross-origin `/favicon.ico` fetches fail CORS in browser builds; show letter tiles at once.
+    #[cfg(target_arch = "wasm32")]
+    pub fn site_icon(&self, _host: &str) -> SiteIcon { SiteIcon::Failed }
 
     fn get(&self, source: Source, max_pt: f32) -> Option<Image> {
         #[cfg(target_arch = "wasm32")]
