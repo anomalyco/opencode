@@ -327,6 +327,12 @@ impl ConnectHost for App {
     }
 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
+        if let Some(focus) = self.kernel.overlays.take_dismissed_focus(opencode_feature_connect::UNPAID_OVERLAY_ID)
+            && focus != "prompt"
+        {
+            tx.return_focus(focus, tx.focus_visible());
+            return;
+        }
         if crate::auto_focus_composer(tx) { self.composer.focused = self.has_composer() && !self.settings_open(); }
     }
 

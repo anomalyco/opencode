@@ -572,6 +572,7 @@ pub(crate) fn render_page_lazy(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El 
     let split = s.kernel.slots.get(&SETTINGS_SPLIT);
     LazyView::new(&split.slot)
         .region("settings-split-region", t!("command.category.settings"))
+        .region_role("group")
         .placeholder(|| loading_skeleton(p, settings_sz))
         .failed(|err| failed_view(p, err))
         .ready(|m| (m.render_page)(s, p, settings_sz))
