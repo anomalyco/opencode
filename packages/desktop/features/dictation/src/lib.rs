@@ -413,15 +413,14 @@ pub fn dismiss_error(host: &mut dyn DictationHost) -> bool {
     step(host.dictation_mut(), Event::DismissError).0
 }
 
-/// A pointer press anywhere clears a transient no-fix error without consuming the click.
+/// A pointer press anywhere dismisses a shown failure notice without consuming the click;
+/// a transient no-fix error clears, while a fix notice only hides and leaves the red mic.
 pub fn window_press(host: &mut dyn DictationHost) -> bool {
-    if matches!(
-        host.dictation().phase,
-        Phase::Failed { problem: Problem { fix: None, .. }, notice: Notice::Shown, .. }
-    ) {
-        return dismiss_error(host);
+    match host.dictation().phase {
+        Phase::Failed { problem: Problem { fix: None, .. }, notice: Notice::Shown, .. } => dismiss_error(host),
+        Phase::Failed { notice: Notice::Shown, .. } => dismiss_notice(host),
+        _ => false,
     }
-    false
 }
 
 /// Hides the failed dictation notice while keeping the red mic; true when a notice was shown.

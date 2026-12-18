@@ -10,7 +10,7 @@ use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
 use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, col, el, icon, row, text};
 
 use crate::machine::{Notice, Phase, Words};
-use crate::{DictationHost, apply_fix, dismiss_notice, resolve_backend, toggle};
+use crate::{DictationHost, apply_fix, resolve_backend, toggle};
 
 pub(crate) use opencode_ui::style::DICTATION_HEARD as HEARD_KEY;
 
@@ -24,7 +24,6 @@ const MIC: Icon = Icon {
 const NOTICE_MAX_W: f32 = 360.0;
 const NOTICE_GAP: f32 = 8.0;
 const NOTICE_PAD_X: f32 = 10.0;
-const DISMISS_SIZE: f32 = 20.0;
 
 fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     let d = host.dictation();
@@ -118,11 +117,10 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
         Phase::Failed { problem, notice: Notice::Shown, .. } => match problem.fix {
             Some(fix) => {
                 let fix_w = rune::text::measure(fix.label(), &[], UI_SMALL, None).0 + 8.0;
-                // The message takes the full top width; the fix and close sit at the bottom right.
+                // The message takes the full top width; the fix sits at the bottom right.
                 let inner_w = (max_w - NOTICE_PAD_X * 2.0).max(0.0);
                 let text_w = rune::text::measure(&problem.says, &[], UI_SMALL, None).0.ceil();
-                let actions_w = fix_w + NOTICE_GAP + DISMISS_SIZE;
-                let content_w = text_w.min(inner_w).max(actions_w).min(inner_w);
+                let content_w = text_w.min(inner_w).max(fix_w).min(inner_w);
                 let message = text(problem.says.clone())
                     .key("dictation-error-text")
                     .font(UI_SMALL)
@@ -131,23 +129,12 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                     .w(content_w);
                 let fix_button = fix_button_el(p, fix)
                     .on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx));
-                let dismiss = dismiss_button_el(p).on_press(|s: &mut H, _: &mut Tx| {
-                    dismiss_notice(s);
-                });
                 let card = notice_stack(p, "dictation-error", max_w)
                     .role("dialog")
                     .label(problem.says.clone())
                     .on_press(|_: &mut H| {})
                     .child(message)
-                    .child(
-                        row()
-                            .w(content_w)
-                            .justify_end()
-                            .center_y()
-                            .gap(NOTICE_GAP)
-                            .child(fix_button)
-                            .child(dismiss),
-                    );
+                    .child(row().w(content_w).justify_end().center_y().child(fix_button));
                 vec![anchored_notice(card, anchor)]
             }
             None => {
@@ -210,7 +197,7 @@ fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
     notice_frame(row(), p, key, max_w).gap(NOTICE_GAP).center_y()
 }
 
-/// Gives the message the full top width and tucks its actions at the bottom right.
+/// Gives the message the full top width and tucks the action at the bottom right.
 fn notice_stack(p: &Pal, key: &str, max_w: f32) -> El {
     notice_frame(col(), p, key, max_w).gap(NOTICE_GAP).items_start()
 }
@@ -254,21 +241,4 @@ fn fix_button_el(p: &Pal, fix: Fix) -> El {
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .child(text(fix.label()).font(UI_SMALL).color(p.text))
-}
-
-/// Dismisses a failed dictation's notice, leaving the red mic while the error stands.
-fn dismiss_button_el(p: &Pal) -> El {
-    el().key("dictation-dismiss")
-        .role("button")
-        .label_static(opencode_i18n::t!("common.dismiss"))
-        .help(opencode_i18n::t!("common.dismiss"))
-        .size(DISMISS_SIZE, DISMISS_SIZE)
-        .radius(4.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .preserve_focus_on_press(true)
-        .tab_index(-1)
-        .focus_inset(p)
-        .child(icon(&opencode_ui::widgets::DIALOG_CLOSE, 14.0).color(p.icon_muted))
 }
