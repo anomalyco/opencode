@@ -548,9 +548,7 @@ impl Inner {
             );
         }
         let body = if selected == Choice::Always {
-            lines_view(app, &always_lines(&request.action, request.save.as_deref().unwrap_or_default()), |index| {
-                if index == 0 { theme.text.muted } else { theme.text.base }
-            })
+            always_body(tui, theme, &always_lines(&request.action, request.save.as_deref().unwrap_or_default()))
         } else {
             presentation_body(tui, theme, request, &current)
         };
@@ -763,12 +761,22 @@ fn paint_hint(hint: &Text, theme: &Theme, key: &str, label: &str) {
     hint.set_text(vec![format!("{key} ").fg(theme.text.base), label.to_owned().fg(theme.text.muted)]);
 }
 
-fn lines_view(app: &App, lines: &[String], color: impl Fn(usize) -> Color) -> View {
-    let view = View::new(app).column().gap(1).padding_edge(Edge::Left, 1);
+/// The patterns "Always allow" saves, scrolling when they outgrow the prompt's 15-row cap.
+/// A plain column there shrinks its text rows to nothing and leaves only the gaps.
+fn always_body(tui: &Tui, theme: &Theme, lines: &[String]) -> View {
+    let app = &tui.app;
+    // The rows the lines take at this width, so a short list keeps the prompt short; the cap shrinks the box past that.
+    let width = usize::from(app.size().0).saturating_sub(10).max(1);
+    let rows: usize = lines.iter().map(|line| line.chars().count().max(1).div_ceil(width)).sum::<usize>()
+        + lines.len().saturating_sub(1);
+    let scroll = ScrollBox::new(app).height(u32::try_from(rows).unwrap_or(u32::MAX)).shrink(1.0).min_height(0);
+    opencode_tui_ui::scroll::apply(&scroll, crate::dialogs::scroll_config(&tui.settings.info()));
+    let list = View::new(app).column().gap(1).padding_edge(Edge::Left, 1);
     for (index, line) in lines.iter().enumerate() {
-        view.add(&Text::new(app, line.clone()).fg(color(index)));
+        let color = if index == 0 { theme.text.muted } else { theme.text.base };
+        list.add(&Text::new(app, line.clone()).fg(color).shrink(0.0));
     }
-    view
+    View::new(app).column().min_height(0).child(&scroll.child(&list))
 }
 
 fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, current: &Presentation) -> View {

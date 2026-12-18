@@ -124,6 +124,21 @@ fn always_shows_the_saved_patterns_and_replies_always() {
 }
 
 #[test]
+fn always_shows_many_saved_patterns_in_a_short_terminal() {
+    let save = ["echo *"; 10];
+    let fixture =
+        Fixture { root: vec![request("per_1", "ses_root", "shell", &["echo 1; echo 2"], &save)], ..Fixture::default() };
+    let deps =
+        Deps { route: support::session_route("ses_root"), ..support::deps(Arc::new(fake(fixture, Arc::default()))) };
+    let harness = support::mount(90, 24, deps);
+    harness.wait_for("Always allow");
+    harness.app.press("right");
+    // The prompt is capped at 15 rows, so the patterns scroll instead of collapsing to blank rows.
+    let screen = harness.wait_for("This will always allow the following patterns");
+    assert!(screen.contains("- echo *"), "{screen}");
+}
+
+#[test]
 fn a_newer_root_permission_does_not_replace_the_shown_subagent_permission() {
     use opencode_api::memory::{Memory, Route as MemoryRoute};
     let root = session("ses_permission_root", None);
