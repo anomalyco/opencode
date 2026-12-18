@@ -157,7 +157,10 @@ const detailedHost = host<CoreApp<InteractionsServices>, Action, unknown, Snap>(
             resources: [spec.resource],
             save: spec.save ? [spec.save] : undefined,
           })
-          return { op: action.op, id, kind: action.kind, outcome: res.outcome, hadSaved }
+          const rulesAfter = hadSaved ? yield* saved.list({ projectID: loc.project.id }) : []
+          const stillSaved =
+            spec.save !== undefined && rulesAfter.some((r) => r.action === spec.action && r.resource === spec.save)
+          return { op: action.op, id, kind: action.kind, outcome: res.outcome, hadSaved, stillSaved }
         }),
       )
     }
@@ -476,12 +479,8 @@ export default test({
         assert(outcome === "blocked" || outcome === "cancelled", "int.deny-blocked", JSON.stringify(r))
       if (kind === "ping-allow")
         assert(outcome === "allowed" || outcome === "cancelled", "int.allow-immediate", JSON.stringify(r))
-      if (r.hadSaved === true)
-        assert(
-          outcome === "allowed" || outcome === "cancelled" || outcome === "pending",
-          "int.saved-rule-valid",
-          JSON.stringify(r),
-        )
+      if (r.hadSaved === true && r.stillSaved === true)
+        assert(outcome === "allowed" || outcome === "cancelled", "int.saved-rule-valid", JSON.stringify(r))
       if (outcome !== "pending") w.state.detClosedPerms[String(r.id)] = outcome
       return
     }
