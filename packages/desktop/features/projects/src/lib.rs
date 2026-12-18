@@ -13,7 +13,9 @@ pub mod host;
 pub mod import;
 pub mod jobs;
 pub mod remote_picker;
+mod seed;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::{Deref, DerefMut};
@@ -30,6 +32,7 @@ pub use host::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsHost, TabSummary, on_server,
 };
 pub use jobs::{ProjectsJob, ProjectsReply, RemoteRequest, apply_reply, execute_import, execute_job, execute_local, execute_remote};
+pub use seed::{ProjectSeed, SavedProjects, init_used_projects};
 
 use host::storage_update_host;
 
@@ -178,39 +181,6 @@ pub fn load_closed_projects(host: &dyn ProjectsHost, server_base: &str) -> Vec<S
     list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()
 }
 
-/// Seeds `project_state.used` from saved state, or from open tabs and loaded sessions.
-pub fn init_used_projects(host: &mut dyn ProjectsHost, saved: Option<Vec<String>>) {
-    let mut seen = HashSet::new();
-    let mut used = Vec::new();
-    fn push_all(seen: &mut HashSet<String>, used: &mut Vec<String>, ids: impl IntoIterator<Item = String>) {
-        for id in ids {
-            if !id.is_empty() && seen.insert(id.clone()) {
-                used.push(id);
-            }
-        }
-    }
-    if let Some(ids) = saved {
-        push_all(&mut seen, &mut used, ids);
-    } else {
-        let h: &dyn ProjectsHost = host;
-        let tab_ids = h.tabs().into_iter().filter_map(|t| {
-            h.session(&t.id)
-                .and_then(|s| project_for_session(h, s))
-                .or_else(|| project_at(h, &t.directory))
-                .map(|p| p.id.clone())
-        });
-        push_all(&mut seen, &mut used, tab_ids);
-        push_all(&mut seen, &mut used, h.sessions().iter().filter_map(|s| project_for_session(h, s).map(|p| p.id.clone())));
-        if used.is_empty() {
-            push_all(&mut seen, &mut used, h.projects().iter().map(|p| p.id.clone()));
-        }
-    }
-    let closed = host.live_server().map(|s| load_closed_projects(host, &s.base)).unwrap_or_default();
-    let st = host.project_state_mut();
-    *st.used = used;
-    *st.closed = closed;
-}
-
 /// Marks project `id` as used most recently by this client and saves the list in live mode.
 pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
     if id.is_empty() {
@@ -277,11 +247,75 @@ pub fn is_project_closed(host: &dyn ProjectsHost, id: &str) -> bool {
     !id.is_empty() && host.project_state().closed.iter().any(|c| c == id)
 }
 
+/// Deterministic project recency order matching the server (`desc(time_active), asc(id)`),
+/// breaking ties on shared IDs (such as `"global"`) by normalized directory then raw path.
+#[inline]
+pub fn cmp_projects(a: &Project, b: &Project) -> Ordering {
+    cmp_projects_at(a, a.active, b, b.active)
+}
+
+/// Like [`cmp_projects`], comparing caller-supplied activity timestamps first (for example
+/// `latest_session.max(project.active)`) before falling back to `active`, `id`, and directory.
+#[inline]
+pub fn cmp_projects_at(a: &Project, a_active: i64, b: &Project, b_active: i64) -> Ordering {
+    b_active
+        .cmp(&a_active)
+        .then_with(|| b.active.cmp(&a.active))
+        .then_with(|| a.id.cmp(&b.id))
+        .then_with(|| {
+            let da = opencode_servers::home::same_directory_cow(&a.directory);
+            let db = opencode_servers::home::same_directory_cow(&b.directory);
+            str::cmp(&da, &db)
+        })
+        .then_with(|| a.directory.cmp(&b.directory))
+}
+
+/// Whether two [`Project`] rows represent the same project entry on a server.
+///
+/// Named/VCS projects match by `id`; shared `"global"` and empty-ID entries also compare by
+/// normalized directory so distinct folders never overwrite or alias each other.
+#[inline]
+pub fn same_project_entry(a: &Project, b: &Project) -> bool {
+    a.id == b.id
+        && ((!a.id.is_empty() && a.id != "global")
+            || opencode_servers::home::same_directory_cow(&a.directory)
+                == opencode_servers::home::same_directory_cow(&b.directory))
+}
+
+/// Matches `ACTIVATE_INTERVAL` (`60_000` ms) in `packages/core/src/project.ts`: the window in
+/// which the server throttles consecutive `Project.activate` writes.
+const ACTIVATE_INTERVAL_MS: i64 = 60_000;
+
+/// Keeps each incoming project's `active` timestamp monotonic with `existing` within
+/// [`ACTIVATE_INTERVAL_MS`] so throttled server `Project.activate` writes and stale metadata
+/// events do not snap a recently touched project backward, while larger drops (such as a client
+/// clock ahead of the server or a same-identity reset/recreation) reconcile to the server value.
+pub fn preserve_project_activity(existing: &[Project], incoming: &mut [Project]) {
+    if existing.is_empty() || incoming.is_empty() {
+        return;
+    }
+    for next in incoming {
+        if next.active <= 0 {
+            continue;
+        }
+        if let Some(prev_active) = existing
+            .iter()
+            .filter(|old| same_project_entry(old, next))
+            .map(|old| old.active)
+            .max()
+            && prev_active > next.active
+            && prev_active.saturating_sub(next.active) <= ACTIVATE_INTERVAL_MS
+        {
+            next.active = prev_active;
+        }
+    }
+}
+
 /// All projects on the server, most recently active first, one per directory
 /// (`projects.unique()` in `packages/app/src/runtime/server/runtime.tsx`).
 pub fn unique_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
     let mut by_activity: Vec<&Project> = host.projects().iter().collect();
-    by_activity.sort_by_key(|p| std::cmp::Reverse(p.active));
+    by_activity.sort_by(|a, b| cmp_projects(a, b));
     let mut seen_dirs = HashSet::new();
     by_activity
         .into_iter()
@@ -552,12 +586,13 @@ pub fn apply_project_opened(
     host: &mut dyn ProjectsHost,
     requested: &str,
     location: LocationInfo,
-    projects: Vec<Project>,
+    mut projects: Vec<Project>,
     session: Option<SessionInfo>,
     tx: &mut Tx,
 ) {
     tx.instant();
     registration_finished(host, requested);
+    preserve_project_activity(host.projects(), &mut projects);
     *host.projects_mut() = projects;
     let dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
     let root = clean_dir(if location.canonical.is_empty() { &dir } else { &location.canonical });

@@ -18,12 +18,11 @@ const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
-const SHARED: [(&str, &str, &str); 26] = [
+const SHARED: [(&str, &str, &str); 25] = [
     ("showAgentPicker", "general", "showCustomAgents"),
     ("modelRoles", "general", "modelRoles"),
     ("foldUserMessages", "general", "foldUserMessages"),
     ("transcriptMedia", "general", "transcriptMedia"),
-    ("modelPresets", "general", "modelPresets"),
     ("sharedSidePanel", "general", "sharedSidePanel"),
     ("mobileTitlebarPosition", "general", "mobileTitlebarPosition"),
     ("mobileDiffWrap", "general", "mobileDiffWrap"),
@@ -54,12 +53,12 @@ pub fn load() -> Settings {
     let v3 = storage::read_json(GLOBAL, V3).filter(Value::is_object);
     let language = storage::read_json(GLOBAL, LANGUAGE);
     let before_split = rune.as_ref().is_some_and(|r| r.get("showAgentPicker").is_some());
-    // Earlier builds wrote `new_navigation`'s object into `appearance.navigation`; recover it into
-    // `navigation` once when no navigation object exists there yet.
-    let corrupted_nav = v3.as_ref().is_some_and(|v| {
-        v.get("navigation").is_none_or(|n| !n.is_object())
-            && v.get("appearance").and_then(|a| a.get("navigation")).is_some_and(Value::is_object)
-    });
+    // Earlier builds wrote `new_navigation`'s object into `appearance.navigation`; recover and rewrite once.
+    let corrupted_nav = v3
+        .as_ref()
+        .and_then(|v| v.get("appearance"))
+        .and_then(|a| a.get("navigation"))
+        .is_some_and(Value::is_object);
     let flat = match (before_split, rune, v3) {
         (true, Some(rune), _) => rune,
         (_, rune, v3) => flat(rune.unwrap_or_else(|| json!({})), v3.as_ref(), language.as_ref()),
@@ -77,29 +76,6 @@ pub fn save(settings: &Settings) {
     let mut rune = all.as_object().cloned().unwrap_or_default();
     storage::update_json(GLOBAL, V3, |v3| {
         for (flat, section, key) in SHARED {
-            if flat == "newNavigation" {
-                let _ = take(&mut rune, flat);
-                // Preserve the stored navigation object byte-for-byte when nothing in it changed
-                // (unrelated preference saves, including implied channel-default opt-in) and merge
-                // unknown/legacy keys when it did.
-                let stored = v3.get("navigation").filter(|v| v.is_object());
-                let existing = stored.or_else(|| {
-                    v3.get("appearance").and_then(|a| a.get("navigation")).filter(|v| v.is_object())
-                });
-                let unchanged = match (stored, existing) {
-                    (Some(stored), Some(_)) => {
-                        crate::new_navigation::NavigationSettings::from_json(stored) == settings.new_navigation
-                    }
-                    (None, None) => settings.new_navigation == crate::new_navigation::NavigationSettings::default(),
-                    _ => false,
-                };
-                if unchanged {
-                    continue;
-                }
-                let next = settings.new_navigation.merge_json(existing.and_then(Value::as_object));
-                v3.insert(key.to_owned(), next);
-                continue;
-            }
             let value = take(&mut rune, flat);
             let Some(value) = value.map(|v| shared_value(flat, v)) else { continue };
             let target = if section.is_empty() { &mut *v3 } else { object(v3, section) };
@@ -138,20 +114,15 @@ fn flat(mut rune: Value, v3: Option<&Value>, language: Option<&Value>) -> Value 
             }
         }
     }
-    // Only derive navigation when no stored navigation object exists. Existing production or
-    // legacy experiment objects stay intact in storage (legacy `enabled: false` included), so
-    // unrelated saves and toggles never overwrite saved choices.
-    if map.get("newNavigation").and_then(Value::as_object).is_none()
+    let needs_nav_seed = map
+        .get("newNavigation")
+        .and_then(Value::as_object)
+        .is_none_or(|n| n.get("enabled").and_then(Value::as_bool) == Some(false));
+    if needs_nav_seed
         && let Some(v3) = v3
+        && let Some(nav) = legacy_navigation(v3)
     {
-        let recovered = v3
-            .get("appearance")
-            .and_then(|a| a.get("navigation"))
-            .filter(|v| v.is_object());
-        let nav = recovered.cloned().or_else(|| legacy_navigation(v3));
-        if let Some(nav) = nav {
-            map.insert("newNavigation".to_owned(), nav);
-        }
+        map.insert("newNavigation".to_owned(), nav);
     }
     if let Some(locale) = language.and_then(|l| l["locale"].as_str()) {
         map.insert("language".to_owned(), json!(locale));

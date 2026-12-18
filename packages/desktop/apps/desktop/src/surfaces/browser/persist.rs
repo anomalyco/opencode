@@ -528,7 +528,7 @@ mod native {
         }
 
         pub fn browser_tabs_stamp(&self) -> u64 {
-            rune::Tracked::version(&self.workspace_panes.browser)
+            super::super::poll_fast::effective_browser_cell(self).1
         }
     }
 }

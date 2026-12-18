@@ -590,12 +590,20 @@ pub(crate) fn live_terminals(s: &App) -> Option<(Server, bool)> {
     }
 }
 
-/// Starts a terminal synchronously. Always ready on native and unsplit `-Dev`; on split web
-/// triggers loading the `terminal_surface` chunk and instructs callers to use `Terminal.OpenAsync`.
+/// Starts a terminal synchronously on native; unsupported in the browser, where callers must use
+/// `Terminal.OpenAsync` or `Terminal.New`.
 pub(crate) fn start_terminal(s: &App, sid: &str, title: Option<String>, cwd: Option<String>, command: Option<String>, args: Vec<String>) -> Result<PersistentPtyInfo, String> {
     if let Some(m) = ready_module(s) { return (m.start_terminal)(s, sid, title, cwd, command, args); }
-    request_load_from_render(s);
-    Err("Terminal is loading on split web; retry once ready or use Terminal.OpenAsync".to_owned())
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (sid, title, cwd, command, args);
+        Err("Terminal.Create is unsupported in the browser; use Terminal.OpenAsync or Terminal.New".to_owned())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        request_load_from_render(s);
+        Err("Terminal is loading; retry once ready or use Terminal.OpenAsync".to_owned())
+    }
 }
 
 pub(crate) fn close_session_tab_with_origin(s: &mut App, sid: &str, id: &str, origin: ActionOrigin, tx: &mut Tx) {

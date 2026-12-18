@@ -21,6 +21,8 @@
 //! Written when the first reads land and as a window hides, closes or quits: never per event.
 
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
+use std::hash::Hasher;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, PoisonError};
 
@@ -29,7 +31,7 @@ use opencode_kit::json::lenient::{
     strict_drain_seq,
 };
 use opencode_kit::model::{BrowserGrant, OptSharedStr, Project, ProjectIcon, SessionInfo};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json, value::RawValue};
 
@@ -135,6 +137,78 @@ fn decode_saved_list(server_base: &str) -> Option<(Vec<DecodedProject>, Vec<Sess
     Some((projects, sessions))
 }
 
+fn folded_path_hash(trimmed: &str) -> u64 {
+    let mut hash = FxHasher::default();
+    for byte in trimmed.bytes() {
+        hash.write_u8(if byte == b'\\' {
+            b'/'
+        } else {
+            byte.to_ascii_lowercase()
+        });
+    }
+    hash.finish()
+}
+
+/// Deduplicates `sandboxes` against `directory` and earlier entries while preserving exact
+/// `opencode_kit::path::same` semantics and first-occurrence order in expected `O(S)` time.
+///
+/// Buckets by separator- and ASCII-case-folded hash (matching `project_worktrees` and
+/// `opencode_kit::path::Directories`, without `Directories`'s extra whitespace `.trim()`) and
+/// confirms candidates with `path::same`, so POSIX case sensitivity, literal backslashes, and
+/// mixed-separator UNC edge cases (e.g. `//host` vs `/\host`) remain exact.
+fn dedup_sandboxes(mut sandboxes: Vec<String>, directory: &str) -> Vec<String> {
+    enum Bucket {
+        One(usize),
+        Many(Vec<usize>),
+    }
+    let dir_trimmed = opencode_kit::path::trim(directory);
+    if sandboxes.len() <= 1 {
+        sandboxes.retain(|s| !opencode_kit::path::same(opencode_kit::path::trim(s), dir_trimmed));
+        return sandboxes;
+    }
+    let mut deduped: Vec<String> = Vec::with_capacity(sandboxes.len());
+    let mut seen: FxHashMap<u64, Bucket> =
+        FxHashMap::with_capacity_and_hasher(sandboxes.len(), Default::default());
+    for s in sandboxes {
+        let st = opencode_kit::path::trim(&s);
+        if opencode_kit::path::same(st, dir_trimmed) {
+            continue;
+        }
+        match seen.entry(folded_path_hash(st)) {
+            Entry::Vacant(slot) => {
+                slot.insert(Bucket::One(deduped.len()));
+                deduped.push(s);
+            }
+            Entry::Occupied(mut slot) => {
+                let duplicate = match slot.get() {
+                    Bucket::One(i) => {
+                        opencode_kit::path::same(opencode_kit::path::trim(&deduped[*i]), st)
+                    }
+                    Bucket::Many(indices) => indices.iter().any(|&i| {
+                        opencode_kit::path::same(opencode_kit::path::trim(&deduped[i]), st)
+                    }),
+                };
+                if duplicate {
+                    continue;
+                }
+                let idx = deduped.len();
+                let promoted = match slot.get_mut() {
+                    Bucket::One(first) => Some(vec![*first, idx]),
+                    Bucket::Many(indices) => {
+                        indices.push(idx);
+                        None
+                    }
+                };
+                if let Some(indices) = promoted {
+                    *slot.get_mut() = Bucket::Many(indices);
+                }
+                deduped.push(s);
+            }
+        }
+    }
+    deduped
+}
+
 /// Applies decoded project entries into `opencode-kit`'s scoped VCS/git/meta/sandbox stores and
 /// builds [`Project`] values. Called only after [`restore`] passes every eligibility guard.
 fn materialize_projects(decoded: Vec<DecodedProject>) -> Vec<Project> {
@@ -180,18 +254,7 @@ fn materialize_projects(decoded: Vec<DecodedProject>) -> Vec<Project> {
             project
         };
         if !sandboxes.is_empty() {
-            let dir_trimmed = opencode_kit::path::trim(&project.directory);
-            let mut deduped: Vec<String> = Vec::with_capacity(sandboxes.len());
-            for s in sandboxes {
-                let st = opencode_kit::path::trim(&s);
-                if !opencode_kit::path::same(st, dir_trimmed)
-                    && !deduped
-                        .iter()
-                        .any(|x| opencode_kit::path::same(opencode_kit::path::trim(x), st))
-                {
-                    deduped.push(s);
-                }
-            }
+            let deduped = dedup_sandboxes(sandboxes, &project.directory);
             if !deduped.is_empty() {
                 opencode_kit::model::set_project_sandboxes(&project.id, deduped);
             }
@@ -221,14 +284,14 @@ pub(crate) fn restore(s: &mut App) -> bool {
     let ids = sessions.iter().map(|x| x.id.to_string()).collect();
     *s.projects = projects;
     s.sessions_listed(sessions);
-    let used = crate::tabs::load_projects(&server_base).unwrap_or_default();
-    s.init_used_projects(Some(used));
+    let saved = crate::tabs::load_projects(&server_base);
+    s.init_used_projects(crate::projects::ProjectSeed::Cached(saved));
     s.sort_projects();
     s.launch.saved_list = Some(SavedList { sessions: ids });
     true
 }
-/// Strictly validating JS timestamp coercer (accepts `i64`, `u64`, and `f64`, defaulting to `0`).
-struct WireTimestampI64(i64);
+/// Strictly validating JS timestamp coercer (accepts `i64`, `u64`, and non-negative finite `f64`, returning `None` otherwise).
+struct WireTimestampI64(Option<i64>);
 
 impl<'de> Deserialize<'de> for WireTimestampI64 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -236,20 +299,20 @@ impl<'de> Deserialize<'de> for WireTimestampI64 {
         impl<'de> Visitor<'de> for V {
             type Value = WireTimestampI64;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(WireTimestampI64(v)) }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(WireTimestampI64(i64::try_from(v).unwrap_or_else(|_| (v as f64) as i64))) }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(WireTimestampI64(v as i64)) }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(WireTimestampI64(Some(v))) }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(WireTimestampI64(Some(i64::try_from(v).unwrap_or_else(|_| (v as f64) as i64)))) }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(WireTimestampI64((v.is_finite() && v >= 0.0).then_some(v as i64))) }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 strict_drain_seq(seq)?;
-                Ok(WireTimestampI64(0))
+                Ok(WireTimestampI64(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 strict_drain_map(map)?;
-                Ok(WireTimestampI64(0))
+                Ok(WireTimestampI64(None))
             }
         }
         d.deserialize_any(V)
@@ -304,8 +367,8 @@ fn parse_saved_list(raw: &str) -> Option<SavedListPayload<'_>> {
 fn parse_projects_stream(raw: &str) -> Vec<DecodedProject> {
     #[derive(Default)]
     struct WireTime {
-        active: i64,
-        updated: i64,
+        active: Option<i64>,
+        updated: Option<i64>,
     }
     impl<'de> Deserialize<'de> for WireTime {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -474,7 +537,7 @@ fn parse_projects_stream(raw: &str) -> Vec<DecodedProject> {
                         return Ok(WireProject(None));
                     }
                     let id = id.unwrap_or_default();
-                    let active = if time.active > 0 { time.active } else { time.updated };
+                    let active = time.active.filter(|a| *a >= 0).or(time.updated).unwrap_or(0);
                     Ok(WireProject(Some(DecodedProject {
                         id,
                         dir,
@@ -569,8 +632,9 @@ pub(crate) fn save(s: &App) {
     let projects: Vec<Value> = s.projects.iter().map(project_json).collect();
     let (storage_key, server_id) = super::scope(&server.base, KEY);
     let value = json!({ "v": VERSION, "server": server_id.as_str(), "projects": projects, "sessions": sessions });
-    // An unchanged list writes nothing (`storage::set`).
-    crate::storage::set_json(GLOBAL, &storage_key, &value);
+    // Serialize off-UI (`storage::set_json_owned`); unchanged lists still write nothing, and
+    // `json_writer` drains synchronously on shutdown flushes (`Quit`/`SessionEnd`/`UpdateRestart`).
+    crate::storage::set_json_owned(GLOBAL, &storage_key, value);
 }
 
 /// Evicts the consumed `rune.launch.list` boot row from storage RAM once post-boot reads

@@ -139,6 +139,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     let _ = win_compact_event(s, now, false);
     let input_waiting = tx.input_waiting();
+    if input_waiting || (tx.window_visible() && (changed || !s.running.is_empty())) {
+        crate::rune_mcp::on_active(s);
+    }
     let slice_active = slice::is_active(s);
     // O(1) steady-state short-circuit when nothing changed, no input is waiting, no incremental
     // maintenance slice is in flight, and the active sweep deadline has not arrived.
@@ -241,6 +244,7 @@ fn is_window_hidden(s: &App) -> bool {
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let _ = record_input_activity(s, InputEvent::Rested);
     slice::cancel_on_rest(s, tx);
+    crate::rune_mcp::on_rest(s, tx);
     reset_on_rest(s);
     #[cfg(target_arch = "wasm32")]
     let mode = if is_window_hidden(s) {
@@ -253,7 +257,9 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
     trim_view_tls_and_web_fetch(s);
+    opencode_kit::servers::fs::clear_cache();
     opencode_storage::trim_cold();
+    clear_server_etag_caches(s);
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -396,13 +402,13 @@ fn review_selected_in_mounted_side(s: &App) -> bool {
         return false;
     };
     let sid = reg.session_id.as_str();
-    let empty = SessionTabs::default();
-    let stored = s
-        .kernel
-        .slots
-        .try_untracked(&SIDE)
-        .and_then(|side| side.sessions.get(sid))
-        .map_or(&empty, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) =
+        s.kernel.slots.try_untracked(&SIDE).and_then(|side| side.sessions.get(sid))
+    {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     [SessionPane::Side, SessionPane::Split].into_iter().any(|pane| {
         reg.pane_active(pane, stored).is_some_and(|key| {
             key == crate::review::REVIEW_KEY && s.shown_new_tab(sid, pane, Some(&key)).is_none()
@@ -619,6 +625,20 @@ pub(crate) fn on_tab_closed(
     }
 }
 
+fn clear_server_etag_caches(s: &App) {
+    crate::servers::runtime::with_runtime_listed(|listed, own| {
+        for item in listed {
+            item.server.clear_etag_cache();
+        }
+        if let Some(own) = own {
+            own.clear_etag_cache();
+        }
+    });
+    if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+        server.clear_etag_cache();
+    }
+}
+
 /// Trims `web_fetch::CACHE` (warm-bounded on native, cleared on `wasm32`) and, when no sibling
 /// window is unreported or live, evicts closed-session / stale-surface / stale-window entries
 /// from shared UI-thread shell view TLS caches while keeping active tabs and the current sidebar
@@ -684,8 +704,8 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     }
     prune_window_tables(s, mode, &mut acc, other_unreported);
     let ran_user_retain = run_user_retain(s, acc.transcript_hashes, acc.removed_any, mode, other_unreported, input_waiting);
-    // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until Files markdown preview,
-    // question dock, and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
+    // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until question dock
+    // and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
     if full_rest && s.tabs.is_empty() && !matches!(&*s.route, Route::Session { .. } | Route::Draft(_)) {
         if Tracked::untracked(&s.timeline_fx.diagram).has_restable() { s.timeline_fx.diagram.rest(); }
         s.kernel.slots.get(&crate::app::MATH).rest();

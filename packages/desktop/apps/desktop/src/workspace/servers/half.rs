@@ -517,6 +517,20 @@ impl Checkout {
         })
     }
 
+    /// Inspects parked server `key`'s [`Source`] without tracking or swapping checkouts.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_parked_source<R>(
+        &self,
+        key: &ServerKey,
+        f: impl FnOnce(&Source) -> R,
+    ) -> Option<R> {
+        self.slot
+            .parked
+            .iter()
+            .find(|(k, ..)| k == key)
+            .map(|(_, _, half)| f(Tracked::untracked(&half.source)))
+    }
+
     /// Pushes `Tracked::id` of each parked server's `sessions` cell matching `keep_server`
     /// (untracked, without swapping).
     pub(crate) fn collect_parked_session_cell_ids(
@@ -621,16 +635,27 @@ impl Checkout {
     /// work, or in-flight requests (untracked, zero checkout swaps).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_parked_active_work(&self) -> bool {
-        self.slot.parked.iter().any(|(_, _, half)| {
-            Tracked::untracked(&half.store)
-                .with_browser_rpc_data(|_, running, inboxes, _, requests| {
-                    !running.is_empty()
-                        || !requests.is_empty()
-                        || inboxes
-                            .values()
-                            .any(|i| i.steering().next().is_some() || i.compaction.is_some())
-                })
-                .unwrap_or(false)
+        self.has_parked_active_work_where(|_, _| true)
+    }
+
+    /// Whether any parked server matching `include` currently has running sessions, queued
+    /// steering/compaction inbox work, or in-flight requests (untracked, zero checkout swaps).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_parked_active_work_where(
+        &self,
+        mut include: impl FnMut(&ServerKey, &Source) -> bool,
+    ) -> bool {
+        self.slot.parked.iter().any(|(key, _, half)| {
+            include(key, Tracked::untracked(&half.source))
+                && Tracked::untracked(&half.store)
+                    .with_browser_rpc_data(|_, running, inboxes, _, requests| {
+                        !running.is_empty()
+                            || !requests.is_empty()
+                            || inboxes
+                                .values()
+                                .any(|i| i.steering().next().is_some() || i.compaction.is_some())
+                    })
+                    .unwrap_or(false)
         })
     }
 

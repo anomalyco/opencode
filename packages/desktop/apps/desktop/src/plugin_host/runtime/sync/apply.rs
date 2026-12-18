@@ -7,7 +7,7 @@ use super::super::super::super::trust::step_trust_local;
 use super::super::super::super::{boot, dormant, poll_state, precompile, sources};
 use super::{DirFiles, PluginAuth, TrustSync};
 use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Origin, Tier, Trust, TrustEvent, bump};
+use crate::plugin_host::{Life, LifeEvent, Origin, Trust, TrustEvent, bump};
 
 fn transition_stopped(app: &mut App, idx: usize, awaiting_trust: bool) -> bool {
     let already = if awaiting_trust {
@@ -187,9 +187,7 @@ fn start_or_doze_enabled(other: &mut App, idx: usize) {
     if other.window.is_settings() {
         let (id, hash) = {
             let p = &other.plugins.list[idx];
-            let hash = (p.tier == Tier::Bundled)
-                .then(|| sources::files_hash(&p.manifest.id, &p.origin, p.tier))
-                .flatten();
+            let hash = sources::files_hash(&p.manifest.id, &p.origin, p.tier);
             (p.manifest.id.clone(), hash)
         };
         if let Some(record) = hash.and_then(|h| other.plugins.dormant.record(&id, &h)) {

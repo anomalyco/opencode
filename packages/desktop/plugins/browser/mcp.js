@@ -7,6 +7,8 @@ const mcp = {};
 
 const MAX_TEXT_BYTES = 32 * 1024;
 const UNSUPPORTED = "The browser isn't available on this platform yet in OpenCode";
+const encoder = new TextEncoder();
+const encoderBuffer = new Uint8Array(MAX_TEXT_BYTES);
 
 const ACTIONABLE = new Set([
     "button",
@@ -20,30 +22,14 @@ const ACTIONABLE = new Set([
 ]);
 
 function truncate(s) {
-    let bytes = 0;
-    let cutIndex = 0;
-    let cutBytes = 0;
-    let truncated = false;
-    let i = 0;
-    while (i < s.length) {
-        const cp = s.codePointAt(i);
-        const step = cp > 0xffff ? 2 : 1;
-        const cpBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
-        if (!truncated) {
-            if (bytes + cpBytes <= MAX_TEXT_BYTES) {
-                cutIndex = i + step;
-                cutBytes = bytes + cpBytes;
-            } else {
-                truncated = true;
-            }
-        }
-        bytes += cpBytes;
-        i += step;
-    }
-    if (!truncated) {
+    // PsychoScript's codePointAt() re-encodes the whole string on every call, so count UTF-8 bytes once
+    // and let encodeInto find the longest whole-character prefix that fits.
+    const bytes = Buffer.byteLength(s, "utf8");
+    if (bytes <= MAX_TEXT_BYTES) {
         return s;
     }
-    return `${s.slice(0, cutIndex)}… [truncated ${bytes - cutBytes} bytes]`;
+    const fit = encoder.encodeInto(s, encoderBuffer);
+    return `${s.slice(0, fit.read)}… [truncated ${bytes - fit.written} bytes]`;
 }
 
 const QUOTE_MAP = {

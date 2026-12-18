@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 
-use rune::Tracked;
 use rune::time::Instant;
 
 use opencode_kit::browser_rpc::{AttachState, BlockReason};
@@ -11,19 +10,18 @@ use super::super::hold::RpcWake;
 use super::super::idle_prune::IdleSweepState;
 use super::super::reconcile::session_running_on;
 use super::super::session::is_idle_evictable;
-use super::super::{BROWSER_RPC, BrowserRpcState, WorkerMsg};
+use super::super::super::host::BrowserRpcHost;
+use super::super::{BrowserRpcState, WorkerMsg};
 use super::{
-    HoldsBusyCache, HoldsBusyKey, HoldsQuietStamp, ReconcileStamp, Step4Pre, TabsSyncStamp, cell,
+    HoldsBusyCache, HoldsBusyKey, HoldsQuietStamp, ReconcileStamp, Step4Pre, TabsSyncStamp,
     hash_str, reconcile_stamp, session_summary,
 };
-use crate::App;
-use crate::surfaces::browser::poll_fast::effective_browser_cell;
 
-pub(in super::super) fn step4_pre(app: &App) -> Step4Pre {
+pub(in super::super) fn step4_pre(app: &dyn BrowserRpcHost) -> Step4Pre {
     Step4Pre {
-        rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
-        browser_ver: effective_browser_cell(app).1,
-        side_ver: crate::panels::structural_version(app).1,
+        rpc_ver: app.rpc_cell().1,
+        browser_ver: app.effective_browser_cell().1,
+        side_ver: app.side_structural_version(),
     }
 }
 
@@ -32,7 +30,7 @@ pub(in super::super) fn step4_pre(app: &App) -> Step4Pre {
 /// `holds_busy_cache` across step 3 CDP ingestion so ordinary console/network traffic stays O(1)
 /// on quiet frames.
 pub(in super::super) fn carry_forward_cdp_rpc_ver(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     pre_rpc_ver: u64,
     post_rpc_ver: u64,
     pure_cdp: bool,
@@ -40,7 +38,7 @@ pub(in super::super) fn carry_forward_cdp_rpc_ver(
     if pre_rpc_ver == post_rpc_ver {
         return;
     }
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let st = app.rpc_untracked();
     if let Some(mut rs) = st.reconcile_stamp.get()
         && rs.rpc_ver == pre_rpc_ver
     {
@@ -77,14 +75,14 @@ pub(in super::super) fn carry_forward_cdp_rpc_ver(
 /// Records `tabs_sync_stamp` only when neither `browser` nor `panels::SIDE` moved during step 4
 /// (otherwise clears it to `None` so one more settle pass runs next frame), and carries forward
 /// `reconcile_stamp.rpc_ver` on pure tab-inventory syncs to avoid step 2 <-> step 4 ping-pong.
-pub(in super::super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_tick_effects: bool) {
-    if !app.live() || !app.browser_rpc_enabled() {
+pub(in super::super) fn finish_step4(app: &dyn BrowserRpcHost, pre: Step4Pre, mutated_state: bool, had_tick_effects: bool) {
+    if !app.is_live() || !app.browser_rpc_enabled() {
         return;
     }
-    let post_rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
-    let settled = pre.browser_ver == effective_browser_cell(app).1
-        && pre.side_ver == crate::panels::structural_version(app).1;
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let post_rpc_ver = app.rpc_cell().1;
+    let settled = pre.browser_ver == app.effective_browser_cell().1
+        && pre.side_ver == app.side_structural_version();
+    let st = app.rpc_untracked();
     if !mutated_state
         && !had_tick_effects
         && settled
@@ -97,27 +95,23 @@ pub(in super::super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bo
     st.tabs_sync_stamp.set(settled.then(|| tabs_sync_stamp(app, post_rpc_ver)));
 }
 
-pub(in super::super) fn tabs_sync_stamp(app: &App, rpc_ver: u64) -> TabsSyncStamp {
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+pub(in super::super) fn tabs_sync_stamp(app: &dyn BrowserRpcHost, rpc_ver: u64) -> TabsSyncStamp {
+    let st = app.rpc_untracked();
     let (checkout, tabs, sessions, launch) = if session_summary(st, rpc_ver).any_wire_tabs {
-        (
-            cell(app.checkout.tracked()),
-            cell(&app.tabs),
-            crate::session_cost::sessions_structural_version(app),
-            cell(&app.launch),
-        )
+        let c = app.tabs_sync_host_cells();
+        (c.checkout, c.tabs, c.sessions, c.launch)
     } else {
         ((0, 0), (0, 0), (0, 0), (0, 0))
     };
     TabsSyncStamp {
         rpc_ver,
-        browser: effective_browser_cell(app),
-        side_ver: crate::panels::structural_version(app).1,
+        browser: app.effective_browser_cell(),
+        side_ver: app.side_structural_version(),
         checkout,
         tabs,
         sessions,
         launch,
-        agent_tools: Tracked::untracked(&app.workspace_panes.browser).host.engine_agent_tools(),
+        agent_tools: app.browser_untracked().host.engine_agent_tools(),
     }
 }
 
@@ -126,7 +120,7 @@ pub(in super::super) fn tabs_sync_stamp(app: &App, rpc_ver: u64) -> TabsSyncStam
 /// so foreground streaming token deltas on unrelated sessions (or on an already-busy held
 /// session) never bust `HoldsQuietStamp`.
 fn holds_transcript_busy(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     st: &BrowserRpcState,
     busy_key: HoldsBusyKey,
     any_agent_tab: bool,
@@ -134,7 +128,7 @@ fn holds_transcript_busy(
     if !any_agent_tab {
         return (0, 0);
     }
-    let transcripts_cell = cell(&app.transcripts);
+    let transcripts_cell = app.transcripts_cell();
     if let Some(prev) = st.holds_busy_cache.get()
         && prev.key == busy_key
     {
@@ -146,13 +140,13 @@ fn holds_transcript_busy(
             return prev.busy;
         }
         if prev.transcripts.0 == transcripts_cell.0
-            && let Some(ids) = app.transcript_edits.edited_sessions(
+            && let Some(ids) = app.edited_transcript_sessions(
                 transcripts_cell.0,
                 prev.transcripts.1,
                 transcripts_cell.1,
             )
         {
-            let active_srv = crate::servers::runtime::active(app);
+            let active_srv = app.active_server();
             let touches_agent = st.sessions.iter().any(|((srv, ksid), att)| {
                 att.agent_tab_id.is_some()
                     && srv == active_srv
@@ -164,8 +158,8 @@ fn holds_transcript_busy(
             }
         }
     }
-    let active_srv = crate::servers::runtime::active(app);
-    let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+    let active_srv = app.active_server();
+    let host = &app.browser_untracked().host;
     let mut has_active_agent = false;
     let (mut xor, mut cnt) = (0u64, 0u32);
     for ((srv, sid), att) in &st.sessions {
@@ -194,7 +188,7 @@ fn holds_transcript_busy(
 /// Returns `Some(earliest_wake)` when step 4 of `poll` has zero pending work and can skip taking
 /// `get_mut(&BROWSER_RPC)`; returns `None` when step 4 must run. O(1) on quiet frames.
 pub(in super::super) fn step4_quiet(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     st: &BrowserRpcState,
     now: Instant,
     rpc_ver: u64,
@@ -213,7 +207,7 @@ pub(in super::super) fn step4_quiet(
     }
     let mut earliest_wake = summary.earliest_deadline;
     if summary.captures_over_cap() {
-        let active_server = crate::servers::runtime::active(app);
+        let active_server = app.active_server();
         let active_root = app.active_session_id().map(|sid| app.panel_root(sid));
         let is_protected = |srv: &opencode_kit::servers::ServerKey, sid: &str| {
             if srv == active_server {
@@ -235,21 +229,22 @@ pub(in super::super) fn step4_quiet(
         }
     }
     if !st.holds.is_empty() || summary.any_agent_tab() {
+        let bc = app.busy_cells_stamp();
         let busy_key = HoldsBusyKey {
             rpc_ver,
             browser: tabs_stamp.browser,
-            checkout: cell(app.checkout.tracked()),
-            source: cell(&app.source),
-            stops: cell(&app.stops),
-            running: cell(&app.running),
-            inboxes: cell(&app.inboxes),
-            starts: cell(&app.queue.starts),
-            unsent: cell(&app.unsent),
+            checkout: bc.checkout,
+            source: bc.source,
+            stops: bc.stops,
+            running: bc.running,
+            inboxes: bc.inboxes,
+            starts: bc.starts,
+            unsent: bc.unsent,
         };
         let hs = HoldsQuietStamp {
             busy_key,
             transcript_busy: holds_transcript_busy(app, st, busy_key, summary.any_agent_tab()),
-            parked_stamp: app.checkout.parked_browser_rpc_stamp(),
+            parked_stamp: app.parked_browser_rpc_stamp(),
         };
         let hold_wake = if let Some((prev_hs, prev_wake)) = st.holds_quiet_cache.get()
             && prev_hs == hs
@@ -273,7 +268,7 @@ pub(in super::super) fn step4_quiet(
 
 thread_local! {
     /// Non-consuming worker-channel peek stash keyed by `BROWSER_RPC` slot `cell_id` so
-    /// immutable `&App` cadence probes never drop a `WorkerMsg` received from `worker_rx`.
+    /// immutable `&dyn BrowserRpcHost` cadence probes never drop a `WorkerMsg` received from `worker_rx`.
     static PEEKED_WORKER_MSGS: RefCell<Vec<(u64, WorkerMsg)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -304,13 +299,13 @@ fn clear_peeked_worker_msgs(cell_id: u64) {
 /// `Idle` / `Blocked::{Replaced, RemoteUnproxied}` attachments, and pinned or wire-tab-owning
 /// attachments so held grants and `AttachEvent::Take` takeovers never defer.
 pub(in super::super) fn route_defer_eligible(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     st: &BrowserRpcState,
     rk: &opencode_kit::servers::ServerKey,
     id: &str,
 ) -> bool {
-    if Tracked::untracked(&app.queue.starts).has(id)
-        || !crate::session::meta::open::is_side_effects_armed(app, rk, id)
+    if app.has_queued_start_untracked(id)
+        || !app.is_side_effects_armed(rk, id)
         || super::super::comes_back::has_active_engine_browser_tab(app, rk, id)
         || session_running_on(app, rk, id)
         || super::super::reconcile::session_browser_grant_on(app, rk, id)
@@ -318,7 +313,7 @@ pub(in super::super) fn route_defer_eligible(
     {
         return false;
     }
-    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let browser = app.browser_untracked();
     if browser.tabs_for(rk, id).is_some_and(|ids| !ids.is_empty())
         || st.preserved_wire_tabs.keys().any(|(srv, sid)| srv == rk && sid == id)
     {
@@ -374,27 +369,22 @@ impl ReconcileStamp {
     /// concurrent background activity.
     pub(in super::super) fn is_deferring_text_route_reconcile(
         &self,
-        app: &App,
+        app: &dyn BrowserRpcHost,
         st: &BrowserRpcState,
         cur: &Self,
     ) -> bool {
         if !st.start_waiters.is_empty() || !self.only_route_and_side_effects_changed(cur) {
             return false;
         }
-        let crate::Route::Session { server: rk, id } = Tracked::untracked(&app.route) else {
+        let Some((rk, id)) = app.routed_session_untracked() else {
             return false;
         };
         if !route_defer_eligible(app, st, rk, id) {
             return false;
         }
         if self.server_swapped(cur)
-            && (!Tracked::untracked(&app.running).is_empty()
-                || !Tracked::untracked(&app.pending).is_empty()
-                || !Tracked::untracked(&app.requests).is_empty()
-                || Tracked::untracked(&app.inboxes)
-                    .values()
-                    .any(super::super::comes_back::inbox_has_work)
-                || app.checkout.has_parked_active_work()
+            && (!app.active_has_no_in_flight_work()
+                || app.has_parked_active_work()
                 || st.sessions.values().any(|att| {
                     matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced })
                 }))
@@ -410,9 +400,9 @@ impl ReconcileStamp {
 /// `!connected && host.tabs().is_empty()` with clean `status_seq` and `host_inbox_mail_seq`),
 /// skips duplicate `host.quiet_snapshot()` / `try_recv()` calls and computes `Instant::now()`
 /// lazily only when a live deadline exists.
-fn is_settled_core(app: &App, mut now: Option<Instant>, browser_dormant: bool) -> bool {
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
+fn is_settled_core(app: &dyn BrowserRpcHost, mut now: Option<Instant>, browser_dormant: bool) -> bool {
+    let st = app.rpc_untracked();
+    let cell_id = app.rpc_cell().0;
     if has_peeked_worker_msg(cell_id)
         || st.held_worker_msg.is_some()
         || st.poll_guard.get() != PollGuard::Idle
@@ -421,7 +411,7 @@ fn is_settled_core(app: &App, mut now: Option<Instant>, browser_dormant: bool) -
     {
         return false;
     }
-    if !app.live() || !app.browser_rpc_enabled() {
+    if !app.is_live() || !app.browser_rpc_enabled() {
         return st.sessions.is_empty()
             && st.holds.is_empty()
             && st.server_verdicts.is_empty()
@@ -437,7 +427,7 @@ fn is_settled_core(app: &App, mut now: Option<Instant>, browser_dormant: bool) -
             && st.reconcile_stamp.get().is_none()
             && st.tabs_sync_stamp.get().is_none();
     }
-    let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+    let host = &app.browser_untracked().host;
     if host.has_cdp_events()
         || host.cdp_events_dropped() > st.router.last_logged_cdp_drops
         || host.renderer_epoch() != st.last_renderer_epoch
@@ -502,12 +492,12 @@ fn is_settled_core(app: &App, mut now: Option<Instant>, browser_dormant: bool) -
 
 /// O(1) quiet-settled probe for `tick_cadence` (`SKIP_BROWSER_RPC_QUIET`): succeeds even when
 /// `!st.sessions.is_empty()` if every stamp, queue, hold, and armed deadline is settled.
-pub(in super::super) fn is_quiet_settled_poll(app: &App, now: Option<Instant>, browser_dormant: bool) -> bool {
+fn is_quiet_settled_poll_at(app: &dyn BrowserRpcHost, now: Option<Instant>, browser_dormant: bool) -> bool {
     if !is_settled_core(app, now, browser_dormant) {
         return false;
     }
-    let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
-    if let Ok(msg) = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_recv() {
+    let cell_id = app.rpc_cell().0;
+    if let Ok(msg) = app.rpc_untracked().worker_rx.try_recv() {
         push_peeked_worker_msg(cell_id, msg);
         return false;
     }
@@ -518,14 +508,14 @@ pub(in super::super) fn is_quiet_settled_poll(app: &App, now: Option<Instant>, b
 /// peeked during cadence selection, and exits immediately whenever `is_settled_core` and
 /// `worker_rx` confirm zero pending work even with open sessions attached.
 pub(in super::super) fn is_dormant_poll(
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     now: Option<Instant>,
     browser_dormant: bool,
 ) -> bool {
-    let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
+    let cell_id = app.rpc_cell().0;
     if let Some(msg) = take_peeked_worker_msg(cell_id) {
-        if app.kernel.slots.untracked(&BROWSER_RPC).held_worker_msg.is_none() {
-            app.kernel.slots.get_mut(&BROWSER_RPC).held_worker_msg = Some(msg);
+        if app.rpc_untracked().held_worker_msg.is_none() {
+            app.rpc_mut().held_worker_msg = Some(msg);
         } else {
             push_peeked_worker_msg(cell_id, msg);
         }
@@ -534,82 +524,79 @@ pub(in super::super) fn is_dormant_poll(
     if !is_settled_core(app, now, browser_dormant) {
         return false;
     }
-    if let Ok(msg) = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_recv() {
-        app.kernel.slots.get_mut(&BROWSER_RPC).held_worker_msg = Some(msg);
+    if let Ok(msg) = app.rpc_untracked().worker_rx.try_recv() {
+        app.rpc_mut().held_worker_msg = Some(msg);
         return false;
     }
     true
 }
 
-impl App {
-    /// Crate-visible bridge for `tick_cadence` to query [`is_quiet_settled_poll`] without
-    /// widening `surfaces::browser::rpc::stamp`'s module visibility.
-    #[inline]
-    pub(crate) fn is_browser_rpc_quiet_settled(&self, browser_dormant: bool) -> bool {
-        is_quiet_settled_poll(self, None, browser_dormant)
-    }
+/// O(1) quiet-settled probe for `tick_cadence` (`SKIP_BROWSER_RPC_QUIET`).
+#[inline]
+pub(crate) fn is_quiet_settled_poll(app: &dyn BrowserRpcHost, browser_dormant: bool) -> bool {
+    is_quiet_settled_poll_at(app, None, browser_dormant)
+}
 
-    /// Lock-free non-tracked `BROWSER_RPC` epochs (`connected_bases_ver`, `outbound_results_ver`
-    /// plus a pending-worker-message bit) read by `CadenceCleanCert` so off-thread completions
-    /// invalidate cached quiet certificates in 0 ms without dropping messages.
-    #[inline]
-    pub(crate) fn browser_rpc_cert_epochs(&self) -> (u64, u64) {
-        let mut worker_pending = 0u64;
-        if let Some(st) = self.kernel.slots.try_untracked(&BROWSER_RPC) {
-            let cell_id = self.kernel.slots.cell_id(&BROWSER_RPC);
-            if st.held_worker_msg.is_some() || has_peeked_worker_msg(cell_id) {
-                worker_pending = 1;
-            } else if let Ok(msg) = st.worker_rx.try_recv() {
-                push_peeked_worker_msg(cell_id, msg);
-                worker_pending = 1;
-            }
-        }
-        (
-            super::super::workers::connected_bases_version(),
-            super::super::session::outbound_results_version() ^ (worker_pending << 63),
-        )
-    }
-
-    /// Earliest window-clock deadline (`f64`, or `f64::INFINITY` when zero timers are armed) for
-    /// `BROWSER_RPC`, or `None` if an armed deadline is imminent (`<= 1 ms`).
-    pub(crate) fn browser_rpc_next_due_clock(&self, now_clock: f64) -> Option<f64> {
-        let Some(st) = self.kernel.slots.try_untracked(&BROWSER_RPC) else {
-            return Some(f64::INFINITY);
-        };
-        let wake_due = st.wake.get().next_due();
-        let idle_due = match st.idle_sweep.get() {
-            IdleSweepState::Idle => None,
-            IdleSweepState::Armed { next_at, wake_at } => {
-                Some(wake_at.map_or(next_at, |w| next_at.min(w)))
-            }
-        };
-        let earliest = [wake_due, idle_due, st.tunnels.next_wake()].into_iter().flatten().min();
-        match earliest {
-            None => Some(f64::INFINITY),
-            Some(due) => {
-                let rem = due.saturating_duration_since(Instant::now()).as_secs_f64();
-                (rem > 1e-3).then_some(now_clock + rem)
-            }
+/// Lock-free non-tracked `BROWSER_RPC` epochs (`connected_bases_ver`, `outbound_results_ver`
+/// plus a pending-worker-message bit) read by `CadenceCleanCert` so off-thread completions
+/// invalidate cached quiet certificates in 0 ms without dropping messages.
+#[inline]
+pub(crate) fn cert_epochs(app: &dyn BrowserRpcHost) -> (u64, u64) {
+    let mut worker_pending = 0u64;
+    if let Some(st) = app.try_rpc_untracked() {
+        let cell_id = app.rpc_cell().0;
+        if st.held_worker_msg.is_some() || has_peeked_worker_msg(cell_id) {
+            worker_pending = 1;
+        } else if let Ok(msg) = st.worker_rx.try_recv() {
+            push_peeked_worker_msg(cell_id, msg);
+            worker_pending = 1;
         }
     }
+    (
+        super::super::workers::connected_bases_version(),
+        super::super::session::outbound_results_version() ^ (worker_pending << 63),
+    )
+}
 
-    /// Drops any worker message buffered by cadence probing when this window disposes `BROWSER_RPC`.
-    #[inline]
-    pub(in super::super) fn clear_browser_rpc_peeked_worker_msgs(&self) {
-        clear_peeked_worker_msgs(self.kernel.slots.cell_id(&BROWSER_RPC));
-    }
-
-    /// Clears `BROWSER_RPC.on_screen` when leaving a previous session for a deferred text-only
-    /// route so returning to the previous session (`A -> B -> A`) still fires `came_on_screen` /
-    /// `AttachEvent::Take`, carrying forward `rpc_ver` on cached stamps while keeping `route`
-    /// stale until navigation settles.
-    pub(in super::super) fn clear_browser_rpc_on_screen_for_deferred_route(&mut self) {
-        if self.kernel.slots.untracked(&BROWSER_RPC).on_screen.is_none() {
-            return;
+/// Earliest window-clock deadline (`f64`, or `f64::INFINITY` when zero timers are armed) for
+/// `BROWSER_RPC`, or `None` if an armed deadline is imminent (`<= 1 ms`).
+pub(crate) fn next_due_clock(app: &dyn BrowserRpcHost, now_clock: f64) -> Option<f64> {
+    let Some(st) = app.try_rpc_untracked() else {
+        return Some(f64::INFINITY);
+    };
+    let wake_due = st.wake.get().next_due();
+    let idle_due = match st.idle_sweep.get() {
+        IdleSweepState::Idle => None,
+        IdleSweepState::Armed { next_at, wake_at } => {
+            Some(wake_at.map_or(next_at, |w| next_at.min(w)))
         }
-        let pre_ver = self.kernel.slots.version(&BROWSER_RPC);
-        self.kernel.slots.get_mut(&BROWSER_RPC).on_screen = None;
-        let post_ver = self.kernel.slots.version(&BROWSER_RPC);
-        carry_forward_cdp_rpc_ver(self, pre_ver, post_ver, true);
+    };
+    let earliest = [wake_due, idle_due, st.tunnels.next_wake()].into_iter().flatten().min();
+    match earliest {
+        None => Some(f64::INFINITY),
+        Some(due) => {
+            let rem = due.saturating_duration_since(Instant::now()).as_secs_f64();
+            (rem > 1e-3).then_some(now_clock + rem)
+        }
     }
+}
+
+/// Drops any worker message buffered by cadence probing when this window disposes `BROWSER_RPC`.
+#[inline]
+pub(in super::super) fn clear_browser_rpc_peeked_worker_msgs(app: &dyn BrowserRpcHost) {
+    clear_peeked_worker_msgs(app.rpc_cell().0);
+}
+
+/// Clears `BROWSER_RPC.on_screen` when leaving a previous session for a deferred text-only
+/// route so returning to the previous session (`A -> B -> A`) still fires `came_on_screen` /
+/// `AttachEvent::Take`, carrying forward `rpc_ver` on cached stamps while keeping `route`
+/// stale until navigation settles.
+pub(in super::super) fn clear_browser_rpc_on_screen_for_deferred_route(app: &mut dyn BrowserRpcHost) {
+    if app.rpc_untracked().on_screen.is_none() {
+        return;
+    }
+    let pre_ver = app.rpc_cell().1;
+    app.rpc_mut().on_screen = None;
+    let post_ver = app.rpc_cell().1;
+    carry_forward_cdp_rpc_ver(app, pre_ver, post_ver, true);
 }

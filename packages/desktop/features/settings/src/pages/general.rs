@@ -212,7 +212,7 @@ fn general_section_frame(s: &dyn SettingsHost, p: &Pal, rows: Vec<(&str, El)>) -
 
 #[inline(never)]
 fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let mut rows = if s.settings().new_navigation.enabled { Vec::new() } else { super::sidebar_nav::rows(s, p) };
+    let mut rows = super::sidebar_nav::rows(s, p);
     preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
     rows.push(terminal_placement_row(p, placement(s, p)));
     preferences::push_rows(s, p, TAIL_PREFERENCES, &mut rows);
@@ -229,8 +229,8 @@ fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) 
 }
 
 #[inline(never)]
-fn general_page_frame(p: &Pal, general: El, navigation: Option<El>, timeline: El, plugins: Vec<El>, help_link: El) -> El {
-    let body = col().w_full().gap(32.0).child(general).children(navigation).child(timeline).children(plugins);
+fn general_page_frame(p: &Pal, general: El, timeline: El, plugins: Vec<El>, help_link: El) -> El {
+    let body = col().w_full().gap(32.0).child(general).child(timeline).children(plugins);
     page_with(
         p,
         "settings-general-page",
@@ -258,15 +258,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     // Isolate native Preferences and Timeline sections from contributed plugin sections so
     // background plugin updates (e.g. `plugin:updater`) rebuild only their own small card.
     let general = rune::region_with("settings-general-section", general_inputs, || build_general_section(s, p));
-    let navigation = s.settings().new_navigation.enabled.then(|| {
-        let servers = s.eligible_server_count();
-        rune::region_with("settings-navigation-section", (shared_inputs, s.narrow(), servers), || {
-            let rows = super::rows(s, p, 20.0, super::sidebar_nav::rows(s, p));
-            super::section(p, "settings-navigation-section", Some(t!("navigation.page.title")), list(p, "settings-navigation-list", rows))
-        })
-    });
     let timeline = rune::region_with("settings-timeline-section", shared_inputs, || super::timeline::section(s, p));
-    general_page_frame(p, general, navigation, timeline, s.plugin_sections_for_page(p, "general"), help_feedback_link::<H>(p))
+    general_page_frame(p, general, timeline, s.plugin_sections_for_page(p, "general"), help_feedback_link::<H>(p))
 }
 
 #[inline(never)]

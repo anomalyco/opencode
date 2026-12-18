@@ -1,5 +1,7 @@
-//! Native windows share the server event stream, session data (`peer`) and plugin host.
-//! Each window has its own tabs, page and layout.
+//! The app's windows, all in this process as Desktop's are in its main process
+//! (`packages/desktop/src/main/windows`): each has its own tabs, page and layout, and they share
+//! the server connection's event stream (`opencode_kit::client::EventHub`) and one copy of the
+//! session data it brings (`peer`), and the plugins' app halves (`plugin_host`).
 //!
 //! New Window (Ctrl+Shift+N, the ≡ menu) opens one with Rune's `open_window`; Close Window
 //! (Ctrl+Shift+W) closes the one in front (`close`). Each keeps its tabs, closed tabs, panes, page and
@@ -15,8 +17,6 @@ use rune::{AppHandle, WindowHandle};
 
 use crate::App;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod archive_safety;
 pub mod close;
 #[cfg(target_arch = "wasm32")]
 mod legacy_web;
@@ -38,12 +38,12 @@ pub mod tear;
 mod tray;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
-#[cfg(target_arch = "wasm32")]
-pub(crate) mod web_archive;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use close::app_handle_of;
 pub use open::{new_window, open_settings_window};
 pub use persistence::quit_saved;
-pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_server_removed, sync_settings, sync_zoom};
+pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_sections, sync_server_removed, sync_settings, sync_zoom};
 pub use shown::{
     any_other_window_unreported, other_windows_shown, sync_shown,
     visit_other_windows_cached_user_messages,
@@ -506,10 +506,10 @@ pub fn any_focused() -> bool {
 
 /// Whether any window of the app currently holds OS focus.
 ///
-/// On macOS and Windows, `rune_notify::app_focused()` asks the OS directly. On Linux,
-/// `rune_notify::app_focused()` always returns `false` because Wayland has no process-wide
-/// foreground query, so we read the focus state tracked from each window's `on_focus` events.
-#[cfg(not(target_arch = "wasm32"))]
+/// On macOS, Windows, and `wasm32`, `rune_notify::app_focused()` asks the host directly (tab
+/// visibility and `document.hasFocus()` on web). On Linux, `rune_notify::app_focused()` always
+/// returns `false` because Wayland has no process-wide foreground query, so we read the focus
+/// state tracked from each window's `on_focus` events.
 pub(crate) fn app_focused(s: &App) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -772,7 +772,7 @@ pub fn view_scale(s: &App) -> f32 {
 
 /// A window's own reads and writes on `server`. The event stream is its server's, which every
 /// window on it shares (`peer`).
-pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (rune::task::Queue<Request>, rune::task::Queue<Write>, Receiver<Incoming>) {
+pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (opencode_kit::async_task::AsyncQueue<Request>, opencode_kit::async_task::AsyncQueue<Write>, Receiver<Incoming>) {
     opencode_kit::client::connect_workers(server.clone(), wake)
 }
 

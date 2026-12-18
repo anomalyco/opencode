@@ -14,14 +14,14 @@ use super::{
     nav, op_fail, profile, read, recover_engine, runs_without_engine, snapshot,
     verify_authorized_state, wake,
 };
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_WAIT_CMD_TIMEOUT: Duration = Duration::from_secs(31);
 
 fn record_started_step(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     connection_id: String,
     request_id: String,
     is_dialog: bool,
@@ -31,7 +31,7 @@ fn record_started_step(
     match step {
         StepOutcome::Done(outcome) => finish_and_reply(att, app, &connection_id, request_id, outcome, now),
         StepOutcome::Pending(mut phase) => {
-            let status = app.workspace_panes.browser.host.status();
+            let status = app.browser().host.status();
             let (base_timeout, deadline, engine_wait) = phase_deadline(&phase, &status, now);
             if let ExecPhase::Wake(st) = &mut phase {
                 st.deadline = st.deadline.max(deadline);
@@ -54,7 +54,7 @@ fn record_started_step(
 /// Returns `true` when a synchronous dialog mutation completed and requires UI commit.
 pub(in super::super) fn start_command(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     connection_id: String,
     request_id: String,
     cmd: Command,
@@ -73,14 +73,14 @@ pub(in super::super) fn start_command(
     if should_recover_engine(att, app, &cmd) {
         recover_engine(app);
     }
-    let current_epoch = app.workspace_panes.browser.host.renderer_epoch();
+    let current_epoch = app.browser().host.renderer_epoch();
     let _ = att.sync_renderer_epoch_to(app, current_epoch);
     let _ = att.sync_tabs(app);
     let policy = wake::classify_command(&cmd);
     let target_hid = cmd.tab_id().and_then(|wid| att.resolve_tab(app, wid).ok());
     let (residency, unconfirmed_engine_tab) = target_hid
         .and_then(|hid| {
-            app.workspace_panes.browser.host.tab(hid).map(|t| {
+            app.browser().host.tab(hid).map(|t| {
                 (
                     Some(t.residency()),
                     !app.use_mock_browser() && t.has_engine_tab() && !t.engine_confirmed(),
@@ -136,7 +136,7 @@ pub(in super::super) fn start_command(
     dialog_mutated
 }
 
-fn should_recover_engine(att: &SessionAttachment, app: &App, cmd: &Command) -> bool {
+fn should_recover_engine(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> bool {
     let Some(ty) = cmd.action_type() else {
         return false;
     };
@@ -155,7 +155,7 @@ fn should_recover_engine(att: &SessionAttachment, app: &App, cmd: &Command) -> b
 
 fn dispatch_command_after_wake(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: Command,
     now: Instant,
     waker: Option<Waker>,
@@ -167,8 +167,8 @@ fn dispatch_command_after_wake(
         }
         if let Some(wire_id) = cmd.tab_id()
             && let Ok(host_id) = att.resolve_tab(app, wire_id)
-            && matches!(app.workspace_panes.browser.host.status(), browser_pane::EngineStatus::Ready)
-            && app.workspace_panes.browser.host.tab_open_in_engine(host_id)
+            && matches!(app.browser().host.status(), browser_pane::EngineStatus::Ready)
+            && app.browser().host.tab_open_in_engine(host_id)
         {
             let pending = read::queue_live_frame_refresh(att, app, host_id);
             if !pending.is_empty() {
@@ -206,7 +206,7 @@ fn phase_deadline(
 
 fn dispatch_verified_command(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     now: Instant,
     waker: Option<Waker>,
@@ -258,7 +258,7 @@ fn advance_active_phase(
 /// Advances all in-flight non-blocking commands for `att`. Returns `(dialog_mutated, earliest_wake)`.
 pub(in super::super) fn poll_commands(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     now: Instant,
     ref_counter: &mut u64,
     waker: Option<Waker>,
@@ -278,16 +278,16 @@ pub(in super::super) fn poll_commands(
             continue;
         }
         let mid_guard_fail = if !cmd.is_dialog {
-            if let Some(site) = app.workspace_panes.browser.host.take_agent_passkey_refused(host_id) {
+            if let Some(site) = app.browser_mut().host.take_agent_passkey_refused(host_id) {
                 Some(Outcome::fail(
                     failure_code::SIGN_IN_REQUIRED,
                     browser_pane::prompts::agent_passkey_refusal_message((!site.is_empty()).then_some(site.as_str())),
                 ))
-            } else if app.workspace_panes.browser.host.take_agent_file_chooser_blocked(host_id) {
+            } else if app.browser_mut().host.take_agent_file_chooser_blocked(host_id) {
                 Some(op_fail(
                     "Agent actions cannot open a native file picker. Use browser.files.upload({ tabID, ref, paths }) for a file input.",
                 ))
-            } else if let Some(tab) = app.workspace_panes.browser.host.tab(host_id) {
+            } else if let Some(tab) = app.browser().host.tab(host_id) {
                 if tab.prompts.dialog.open().is_some() {
                     Some(op_fail(
                         "[browser.dialog_interrupted] A JavaScript dialog opened while the action was running. Answer or dismiss it with browser.dialog before continuing.",
@@ -307,7 +307,7 @@ pub(in super::super) fn poll_commands(
             None
         };
 
-        let engine_status = app.workspace_panes.browser.host.status();
+        let engine_status = app.browser().host.status();
         cmd.engine_wait.extend(
             &engine_status,
             now,
@@ -342,7 +342,7 @@ pub(in super::super) fn poll_commands(
                             dispatch_command_after_wake(att, app, wake_cmd, now, waker.clone(), tx)
                         };
                         dialog_mutated |= dlg;
-                        let next_status = app.workspace_panes.browser.host.status();
+                        let next_status = app.browser().host.status();
                         advance_active_phase(&mut cmd, &next_status, now, step)
                     }
                 },
@@ -364,7 +364,7 @@ pub(in super::super) fn poll_commands(
                             } else {
                                 let (step, dlg) = dispatch_verified_command(att, app, &verified_cmd, now, waker.clone(), tx);
                                 dialog_mutated |= dlg;
-                                let next_status = app.workspace_panes.browser.host.status();
+                                let next_status = app.browser().host.status();
                                 advance_active_phase(&mut cmd, &next_status, now, step)
                             }
                         }
@@ -410,7 +410,7 @@ pub(in super::super) fn poll_commands(
 
 fn finish_and_reply(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     connection_id: &str,
     request_id: String,
     outcome: Outcome,

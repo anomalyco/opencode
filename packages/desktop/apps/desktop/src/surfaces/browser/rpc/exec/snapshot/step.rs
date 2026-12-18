@@ -17,7 +17,7 @@ use super::stage::{
     CheckFrameStage, FetchBoxesStage, FieldResolveStep, ResolveFieldsStage, SnapshotState, SnapshotStage,
     VerifyPostStage,
 };
-use crate::App;
+use super::super::super::super::host::BrowserRpcHost;
 
 const MAX_SNAPSHOT_PROBES: usize = 200;
 
@@ -41,7 +41,7 @@ fn snapshot_prev_and_picked<'a>(
 
 pub(in super::super) fn step_snapshot(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut SnapshotState,
     ref_counter: &mut u64,
 ) -> Option<Outcome> {
@@ -93,7 +93,7 @@ pub(in super::super) fn step_snapshot(
             }
         }
         SnapshotStage::FetchAx { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let val = match resp {
                 Ok(v) => v,
                 Err(e) => return Some(op_fail(cdp_err_msg(&e))),
@@ -142,7 +142,7 @@ pub(in super::super) fn step_snapshot(
             let cdp_req = match step {
                 FieldResolveStep::ResolveNode { cdp_req, .. } | FieldResolveStep::CallDescribe { cdp_req, .. } => *cdp_req,
             };
-            let resp = app.workspace_panes.browser.host.take_cdp_response(cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(cdp_req)?;
             match step {
                 FieldResolveStep::ResolveNode { id, name, .. } => {
                     let elem_id = *id;
@@ -191,7 +191,7 @@ pub(in super::super) fn step_snapshot(
             advance_boxes_or_finish(att, app, st, prepared, readable, boxes, box_queue, ref_counter)
         }
         SnapshotStage::FetchBoxes(stage) => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(stage.cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(stage.cdp_req)?;
             if let Ok(v) = resp
                 && let Some(rect_str) = format_quad_box(&v)
             {
@@ -225,7 +225,7 @@ pub(in super::super) fn step_snapshot(
 #[allow(clippy::too_many_arguments)]
 fn advance_boxes_or_finish(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut SnapshotState,
     prepared: PreparedSnapshot,
     readable: HashMap<i64, bool>,
@@ -253,7 +253,7 @@ fn advance_boxes_or_finish(
         }));
         return None;
     }
-    if st.expected_target.is_some() && app.workspace_panes.browser.host.tab_open_in_engine(st.host_id) {
+    if st.expected_target.is_some() && app.browser().host.tab_open_in_engine(st.host_id) {
         let pending = queue_live_frame_refresh(att, app, st.host_id);
         if !pending.is_empty() {
             st.stage = SnapshotStage::VerifyPost(Box::new(VerifyPostStage { pending, prepared, readable, boxes }));
@@ -265,7 +265,7 @@ fn advance_boxes_or_finish(
 
 fn finish_snapshot(
     att: &mut SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     st: &SnapshotState,
     prepared: PreparedSnapshot,
     readable: &HashMap<i64, bool>,

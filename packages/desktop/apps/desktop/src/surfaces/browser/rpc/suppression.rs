@@ -7,8 +7,8 @@ use opencode_kit::client::Server;
 use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
 
-use super::{BROWSER_RPC, BrowserRpcState, ServerRpcVerdict, WorkerMsg, live_server_clone};
-use crate::App;
+use super::{BrowserRpcState, ServerRpcVerdict, WorkerMsg};
+use super::super::host::BrowserRpcHost;
 
 /// Whether legacy local `browser_*` MCP tools must be refused for one specific session on
 /// `server_key`: true while this window's attachment is active / replaced / in short transient
@@ -16,7 +16,7 @@ use crate::App;
 /// Unattached sessions (unopened tabs, subagents, failed attaches) return `false` so they fall
 /// back to legacy `browser_*` instead of getting zero browser tools.
 pub(super) fn session_suppressed(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     st: &BrowserRpcState,
     server_key: &ServerKey,
     session_id: &str,
@@ -95,19 +95,19 @@ pub(super) fn server_suppressed(st: &BrowserRpcState, server_key: &ServerKey) ->
 /// Runs a one-shot non-mutating capability probe (`POST /api/rpc/experimental.browser/state {}`)
 /// on the active same-machine local server when there is no cached verdict yet (Home, Draft,
 /// restored/background tabs, or slow SSE before any session attaches).
-pub(super) fn maybe_start_capability_probe(app: &mut App) {
-    if !app.live() || !app.browser_rpc_enabled() {
+pub(super) fn maybe_start_capability_probe(app: &mut dyn BrowserRpcHost) {
+    if !app.is_live() || !app.browser_rpc_enabled() {
         return;
     }
-    let Some(server) = live_server_clone(app) else {
+    let Some(server) = app.live_server_cloned() else {
         return;
     };
-    let active_server = crate::servers::runtime::active(app).clone();
+    let active_server = app.active_server().clone();
     if !(active_server.is_sidecar() && server.is_local()) {
         return;
     }
     {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         let already_have = st
             .server_verdicts
             .get(&active_server)
@@ -125,16 +125,9 @@ pub(super) fn maybe_start_capability_probe(app: &mut App) {
     }
     // Probe the server's already-booted default directory (or active draft directory), never
     // `app.projects.first()`, so a server-wide capability check never boots an unopened project.
-    let draft = matches!(*app.route, crate::Route::Draft(_))
-        .then(|| app.draft_dir())
-        .filter(|d| !d.is_empty());
-    let probe_dir = crate::start_location::server_directory(app)
-        .filter(|d| !d.is_empty())
-        .or(draft)
-        .unwrap_or(&app.default_dir)
-        .to_owned();
+    let probe_dir = app.probe_server_directory();
     let (worker_tx, waker, generation) = {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        let st = app.rpc_mut();
         st.probe_gen = st.probe_gen.saturating_add(1);
         let generation = st.probe_gen;
         st.server_verdicts
@@ -173,9 +166,9 @@ pub(super) fn maybe_start_capability_probe(app: &mut App) {
     }
 }
 
-pub(super) fn sync_mcp_suppression(app: &mut App) {
+pub(super) fn sync_mcp_suppression(app: &mut dyn BrowserRpcHost) {
     let (verdict_updates, suppressed_updates, next_suppressed) = {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         let mut session_proofs: BTreeMap<&ServerKey, (&Server, bool)> = BTreeMap::new();
         let mut suppressed_count = 0usize;
         for ((k, _), att) in &st.sessions {
@@ -255,8 +248,7 @@ pub(super) fn sync_mcp_suppression(app: &mut App) {
         };
         (verdict_updates, suppressed_updates, next_suppressed)
     };
-    let window_id = app.kernel.slots.untracked(&crate::rune_mcp::RUNE_MCP).window_id();
-    let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+    let st = app.rpc_mut();
     for (k, srv, next) in verdict_updates {
         st.probe_gen = st.probe_gen.saturating_add(1);
         let g = st.probe_gen;
@@ -266,7 +258,7 @@ pub(super) fn sync_mcp_suppression(app: &mut App) {
         st.mcp_suppressed = current;
     }
     st.sync_ui_tracked();
-    for (srv, sessions) in suppressed_updates {
-        crate::rune_mcp::set_browser_rpc_attached_sessions(window_id, &srv, sessions);
+    if !suppressed_updates.is_empty() {
+        app.sync_rune_mcp_attached_sessions(suppressed_updates);
     }
 }

@@ -1,17 +1,23 @@
 ---
 title: "Console web araması"
-description: "Console üzerinden OpenCode için barındırılan web araması."
+description: "Console üzerinden OpenCode ve kendi kodunuz için barındırılan web araması."
 ---
 
-Console, bağlı OpenCode kullanıcılarına barındırılan web araması sunar. Bir çalışma alanı sahibi veya yöneticisi bunu çalışma alanı için bir kez etkinleştirir; üyelere ayrı bir arama sağlayıcısı anahtarı vermek gerekmez.
+Console, bağlı OpenCode kullanıcılarına ve [HTTP](#http-api) üzerinden kendi kodunuza **OpenCode Web Search** adlı
+barındırılan web aramasını sunar. Üyelerin ayrı bir arama sağlayıcısı anahtarına ihtiyacı yoktur.
 
-Her başarılı aramanın ücreti **$0,01**'dir. Bu tutar çalışma alanı bakiyesinden düşülür ve üyenin harcama limitine dahil edilir.
+Her başarılı aramanın ücreti **$0,01**'dir. Bu tutar çalışma alanı bakiyesinden düşülür ve harcama limitlerine dahil
+edilir.
 
 ## Etkinleştirme
 
+OpenCode Web Search varsayılan olarak açıktır. [Go](/console/go) aboneliği olan veya daha önce olmuş bir çalışma
+alanında ise başlangıçta kapalıdır.
+
+Çalışma alanı sahipleri ve yöneticileri bunu istedikleri zaman açıp kapatabilir:
+
 1. Çalışma alanı sahibi veya yöneticisi olarak [Console'da](https://opencode.ai/console) oturum açın.
-2. **Integrations** bölümünü açın ve **Hosted Web Search** üzerinde **Set up** düğmesine tıklayın.
-3. **Enable** düğmesine tıklayın.
+2. **Settings › Workspace** bölümünü açın ve **General** altında **OpenCode Web Search** seçeneğini açın veya kapatın.
 
 Ardından her üye OpenCode'u `/connect` ile çalışma alanına bağlar.
 
@@ -19,13 +25,14 @@ Ardından her üye OpenCode'u `/connect` ile çalışma alanına bağlar.
 /connect
 ```
 
-Çalışma alanı yapılandırması varsayılan sağlayıcı olarak **OpenCode Web Search** seçer. Üyelerin `websearch.provider`
+Çalışma alanı yapılandırması varsayılan sağlayıcı olarak **OpenCode Web Search** sağlayıcısını seçer. Üyelerin `websearch.provider`
 ayarlaması veya bir sağlayıcı API anahtarı eklemesi gerekmez. Kendi `websearch.provider` ayarını yapan bir üye o seçimi
 korur.
 
 ## Arama
 
-Promptunuzda OpenCode'dan güncel bilgi isteyin. Aramayı Console'daki etkileşimli bir sayfadan değil, OpenCode üzerinden yaparsınız.
+Promptunuzda OpenCode'dan güncel bilgi isteyin. Aramayı Console'daki etkileşimli bir sayfadan değil, OpenCode üzerinden
+yaparsınız.
 
 ```text
 Find the latest Bun release and summarize the changes with source links.
@@ -36,13 +43,156 @@ kaynakları belirtmek için kullanır.
 
 İzinleri yapılandırmak veya aracı devre dışı bırakmak için [web araması rehberine](/websearch) bakın.
 
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch`, OpenCode ile aynı sağlayıcı, fiyat ve limitlerle kendi kodunuzdan tek
+bir arama çalıştırır.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+API yalnızca arama yapar. Sayfa getirmek için bir endpoint yoktur; döndürülen pasajlardan fazlasına ihtiyacınız olduğunda
+sonucun `url` adresindeki sayfayı kendiniz indirin.
+
+### Kimlik doğrulama
+
+Bir [kişisel API anahtarını](/console/api#personal-api-keys) veya [hizmet hesabı anahtarını](/console/api#service-accounts)
+bearer token olarak gönderin. Aramalar, anahtarın oluşturulduğu çalışma alanına faturalandırılır ve anahtarın adına işlem
+yaptığı üyenin veya hizmet hesabının [bütçesine](/console/budgets) dahil edilir.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Anahtarın **Models › Request** iznine sahip olması gerekir. **Models only** veya **Full access** anahtarlarında bu izin
+vardır. **Read only** anahtarı arama yapamaz ve `403` döndürür. **Custom** anahtar için gerekenler:
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### İstek
+
+Sorguyu içeren bir JSON gövdesi gönderin.
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| Alan         | Zorunlu | Değer                                                               |
+| ------------ | ------- | ------------------------------------------------------------------- |
+| `query`      | Evet    | Başında veya sonunda boşluk olmadan 1 ile 500 karakter arası.       |
+| `providerID` | Hayır   | `opencode`, tek sağlayıcı. Başka herhangi bir değer `400` döndürür. |
+
+- Başka alanlar, 4 KB'ı aşan bir gövde veya bu kurallara uymayan bir sorgu `400` döndürür.
+- Sorgular herkese açık bir web aramasına gider; bu yüzden gizli bilgileri ve özel kodu sorgulara eklemeyin.
+
+### Yanıt
+
+Başarılı bir arama, en fazla sekiz sonuçla birlikte `200` döndürür. Liste boş olabilir.
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| Alan                       | Anlamı                                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------------- |
+| `providerID`               | Her zaman `opencode`.                                                                          |
+| `results[].url`            | Sayfanın HTTPS URL'si.                                                                         |
+| `results[].title`          | Sayfa başlığı. Bulunmayabilir.                                                                 |
+| `results[].content`        | Sayfadan sorguyla en iyi eşleşen pasajlar, en fazla 16.000 karakter. Bulunmayabilir.           |
+| `results[].time.published` | Sayfanın yayımlandığı zaman, Unix epoch'tan bu yana milisaniye cinsinden. Bilinmiyorsa yoktur. |
+
+### Kullanılabilirliği kontrol etme
+
+`GET https://opencode.ai/console/api/websearch/provider`, arama çalıştırmadan veya ücret almadan sağlayıcıyı listeler.
+Çalışma alanında web araması kapalıysa `404` döndürür. **Read only** anahtarı bu endpoint'i çağırabilir.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### Araç olarak kullanma
+
+Herhangi bir modele web araması yeteneği vermek için `query` alan, `web_search` adlı normal bir fonksiyon aracı tanımlayın.
+Model bu aracı çağırdığında sorguyu bu endpoint'e gönderin ve sonuçları araç sonucu olarak döndürün.
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### Limitler
+
+- Her çalışma alanı saniyede en fazla 5 arama çalıştırabilir; bu limiti çalışma alanının tüm üyeleri ve anahtarları
+  paylaşır.
+- Limit aşıldığında veya hizmet yoğun olduğunda arama, saniye cinsinden değer içeren bir `Retry-After` başlığıyla `429`
+  döndürür.
+- Console bir aramayı sizin yerinize asla yeniden denemez. Yeniden gönderdiğiniz her istek yeni bir aramadır.
+
+### Hatalar
+
+| Durum | Anlamı                                                                                                                                                                                                             |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `400` | Gövde geçerli değil. [İstek](#request) bölümüne bakın.                                                                                                                                                             |
+| `401` | Kimlik bilgisi yok veya anahtarın süresi dolmuş ya da anahtar iptal edilmiş.                                                                                                                                       |
+| `402` | Çalışma alanı aramanın ücretini ödeyemiyor. Bakiyesi veya kredisi bitmiş, bir bütçeyi aşmış ya da vadesi geçmiş bir faturası olabilir. Yanıt hangisi olduğunu belirtmez; faturalandırmayı Console'da kontrol edin. |
+| `403` | Anahtarda **Models › Request** izni yok.                                                                                                                                                                           |
+| `404` | Çalışma alanında web araması kapalı veya bir çalışma alanı kuralı, anahtarın bağlı olduğu üye ya da hizmet hesabı için buna izin vermiyor.                                                                         |
+| `429` | Hız limiti aşıldı. `Retry-After` başlığındaki saniye kadar bekledikten sonra yeniden deneyin.                                                                                                                      |
+| `451` | Web araması bölgenizde kullanılamıyor.                                                                                                                                                                             |
+| `503` | Arama sağlayıcısı geçici olarak kullanılamıyor. Daha sonra yeniden deneyin; `Retry-After` başlığı varsa belirttiği saniye kadar bekleyin.                                                                          |
+
 ## Faturalandırma
 
-Console, yalnızca arama geçerli bir sonuç kümesi döndürdüğünde **$0,01** tahsil eder. Başarısız olan veya hız limitine takılan aramalardan ücret alınmaz.
+Console, bir arama geçerli bir sonuç kümesi döndürdükten sonra **$0,01** tahsil eder. Başarısız olan veya hız limitine
+takılan aramalardan ücret alınmaz. HTTP üzerinden yalnızca `200` yanıtı ücretlendirilir ve gönderdiğiniz her yeniden
+deneme yeni bir arama olarak faturalandırılır.
 
-Web araması **Activity › Usage**, **Activity › Overview**, üye etkinliği, faturalar ve CSV dışa aktarımlarında model
-kullanımından ayrı görünür. Geçerli tüm harcama bütçesi politikaları web araması ücretlerini içerir.
+Web araması ücretlerini model kullanımından ayrı görmek için **Usage › My usage** sayfasını (tek başına görünüyorsa
+**Usage**) açın. Tüm harcamaları kapsayan bütçeler web aramasını da içerir. [Kullanım dışa aktarma API'si](/console/api/usage-export)
+yalnızca model kullanımını içerir.
 
 ## Gizlilik
 
-Barındırılan web aramasında veriler saklanmaz. Console ve arama hizmetinin sağlayıcısı, her sorguyu ve sonuçlarını içeriklerini saklamadan işler.
+Barındırılan web aramasında veriler saklanmaz. Console ve arama hizmetinin sağlayıcısı, her sorguyu ve sonuçlarını
+içeriklerini saklamadan işler.

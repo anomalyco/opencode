@@ -222,6 +222,12 @@ impl Starts {
         self.starts.is_empty()
     }
 
+    /// Whether any pending session start targets a server matching `predicate`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_any_matching(&self, mut predicate: impl FnMut(&ServerKey) -> bool) -> bool {
+        self.starts.values().any(|(server, _)| predicate(server))
+    }
+
     /// True while `session` is either still in `starts` or in pre-ack `AwaitingAck::Promoted`
     /// awaiting prompt confirmation (so `SendFailed`, `session.deleted`, or 404s roll back cleanly
     /// instead of stranding an empty session or falling through to `session_state::missing`).

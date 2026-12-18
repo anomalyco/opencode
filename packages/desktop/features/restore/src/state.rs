@@ -235,6 +235,9 @@ pub struct Restore {
     pub shown: Option<String>,
     /// Display-only owning server for [`Self::shown`] when on a session route.
     pub(crate) shown_server: Option<ServerKey>,
+    /// Draft key shown empty before [`Self::hydration`] finished, eligible to populate once its
+    /// persisted document arrives if the composer remains untouched and empty.
+    pub(crate) shown_unhydrated: Option<String>,
     /// Display-only owning server captured for parked session drafts (sidebar indicator).
     pub(crate) draft_owners: HashMap<String, ServerKey>,
     pub inbox: InboxUi,
@@ -396,6 +399,9 @@ impl Restore {
         self.edits.remove(key);
         self.draft_owners.remove(key);
         self.blobs.clear_draft(key);
+        if self.shown_unhydrated.as_deref() == Some(key) {
+            self.shown_unhydrated = None;
+        }
         self.note_parked_drafts_changed();
     }
 

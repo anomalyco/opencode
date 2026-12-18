@@ -2,6 +2,8 @@
 //! which server Home focuses and which of its used projects is selected, checked against the
 //! servers Home lists, with the selected project's worktree listing demand beside it.
 
+use std::borrow::Cow;
+
 use opencode_kit::servers::key::ServerKey;
 use rune_core::machine::{Attempt, Effects};
 
@@ -504,5 +506,34 @@ pub fn same_directory_key(path: &str) -> String {
         key
     } else {
         key.to_lowercase()
+    }
+}
+
+/// Borrow-when-normalized counterpart to [`same_directory_key`], returning byte-identical output
+/// across POSIX, Windows drive, and UNC paths without allocating when no slash replacement,
+/// drive-root slash insertion, or case folding is required.
+pub fn same_directory_cow(path: &str) -> Cow<'_, str> {
+    let b = path.as_bytes();
+    let windows = b.get(1) == Some(&b':') || path.starts_with("\\\\");
+    if windows && b.contains(&b'\\') {
+        return Cow::Owned(same_directory_key(path));
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && path.starts_with('/') {
+        return Cow::Borrowed("/");
+    }
+    let tb = trimmed.as_bytes();
+    if tb.len() == 2 && tb[1] == b':' && tb[0].is_ascii_alphabetic() {
+        return if b.len() == 3 && b[2] == b'/' && tb[0].is_ascii_lowercase() {
+            Cow::Borrowed(path)
+        } else {
+            Cow::Owned(same_directory_key(path))
+        };
+    }
+    let windows_drive = tb.len() >= 3 && tb[0].is_ascii_alphabetic() && tb[1] == b':' && tb[2] == b'/';
+    if !(windows_drive || trimmed.starts_with("//")) || tb.iter().all(|c| c.is_ascii() && !c.is_ascii_uppercase()) {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(same_directory_key(path))
     }
 }

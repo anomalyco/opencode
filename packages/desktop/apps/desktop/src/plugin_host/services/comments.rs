@@ -106,7 +106,7 @@ impl binding::Service for CommentsHost {
                 return Ok(Vec::new());
             };
             Ok(session
-                .list
+                .list()
                 .iter()
                 .filter(|c| file.as_deref().is_none_or(|f| c.file == f))
                 .map(|c| {
@@ -240,7 +240,7 @@ fn comment_exists(app: &App, server: &ServerKey, sid: &str, id: &str) -> bool {
         .slots
         .get(&LINE_COMMENTS)
         .session_matching(server, sid, same_peer_key)
-        .is_some_and(|s| s.list.iter().any(|c| c.id == id))
+        .is_some_and(|s| s.list().iter().any(|c| c.id == id))
 }
 
 /// Version hash for `Dep::Comments` and `Comments.Changed`: hashes only saved comment rows and
@@ -256,8 +256,8 @@ pub fn version(app: &App, sid: &str) -> u64 {
     }
     let lc = app.kernel.slots.get(&LINE_COMMENTS);
     if let Some(s) = lc.session_matching(&server, sid, same_peer_key) {
-        s.list.len().hash(&mut h);
-        for c in &s.list {
+        s.list().len().hash(&mut h);
+        for c in s.list() {
             (&c.id, &c.file, c.selection, &c.comment).hash(&mut h);
         }
     }

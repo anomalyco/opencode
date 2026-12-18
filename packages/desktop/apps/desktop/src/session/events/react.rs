@@ -379,6 +379,9 @@ impl App {
             self.selected_landed(sid, selected);
         }
         changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
+        if done.info {
+            changed |= self.reconcile_child_tabs(tx.as_deref_mut());
+        }
         if ty == "session.moved" {
             // Re-selecting a restored folder leaves both directory and project unchanged.
             if let Some(directory) = data["location"]["directory"].as_str() {
@@ -417,7 +420,7 @@ impl App {
             changed |= crate::free_limit::on_step_failed(self, data);
             if matches!(&*self.route, Route::Session { id, .. } if id.as_str() == sid) {
                 changed |= crate::connect::on_step_failed(self, data);
-                changed |= crate::rewind::take_back::recall_on_limit(self, sid, data);
+                changed |= crate::rewind::limit_recall::recall_on_limit(self, sid, data);
             }
         }
         changed |=

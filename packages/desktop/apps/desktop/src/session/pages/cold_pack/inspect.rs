@@ -3,11 +3,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use opencode_kit::model::{JobKind, Message, Part, SessionInfo, ToolPart, Transcript};
 use rune::Tracked;
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
 use super::{
     ACTIVE_HEAVY_KEEP_TAIL, ACTIVE_HEAVY_MIN_BYTES, ACTIVE_IDLE, ACTIVE_KEEP_TAIL,
@@ -69,7 +71,8 @@ pub(crate) struct ColdPackTiming {
 pub(crate) struct ColdPackInspector<'a> {
     app: &'a App,
     active_id: Option<&'a str>,
-    active_root: Option<&'a str>,
+    active_root: OnceCell<&'a str>,
+    parents: OnceCell<FxHashMap<&'a str, Option<&'a str>>>,
     other_shown: Vec<String>,
     near_top: Option<std::cell::Ref<'a, super::NearTopState>>,
 }
@@ -77,13 +80,24 @@ pub(crate) struct ColdPackInspector<'a> {
 impl<'a> ColdPackInspector<'a> {
     pub(super) fn capture_with_active(app: &'a App, active_id: Option<&'a str>) -> Self {
         let active_server = app.checkout.active_untracked();
-        let active_root = active_id.map(|aid| root_session_id(Tracked::untracked(&app.sessions), aid));
         let other_shown = crate::windows::other_windows_shown(
             &Tracked::untracked(&app.window).id,
             active_server,
         );
         let near_top = Tracked::untracked(&app.pages).near_top.try_borrow().ok();
-        Self { app, active_id, active_root, other_shown, near_top }
+        Self {
+            app,
+            active_id,
+            active_root: OnceCell::new(),
+            parents: OnceCell::new(),
+            other_shown,
+            near_top,
+        }
+    }
+
+    fn parents(&self) -> &FxHashMap<&'a str, Option<&'a str>> {
+        let sessions = Tracked::untracked(&self.app.sessions);
+        self.parents.get_or_init(|| build_parent_map(sessions))
     }
 
     #[cfg(feature = "perf-monitor")]
@@ -161,10 +175,14 @@ impl<'a> ColdPackInspector<'a> {
     ///   hot messages from index `0` (`mix_slot(abs_idx, ...)`), so draining older turns shifts
     ///   slot indices and invalidates the parent's `shown_transcript_stamp`.
     fn in_active_family(&self, sid: &str) -> bool {
-        let Some(active_root) = self.active_root else {
+        let Some(active_id) = self.active_id else {
             return false;
         };
-        root_session_id(Tracked::untracked(&self.app.sessions), sid) == active_root
+        let parents = self.parents();
+        let active_root = *self
+            .active_root
+            .get_or_init(|| root_session_id(parents, active_id));
+        root_session_id(parents, sid) == active_root
     }
 
     fn has_running_shell_or_job(&self, sid: &str) -> bool {
@@ -248,7 +266,7 @@ impl<'a> ColdPackInspector<'a> {
             )
             || app.session_untracked(sid).is_some_and(SessionInfo::has_revert)
             || app.composer_ext.attach.echoes.iter().any(|(s, _, _)| s.as_str() == sid)
-            || rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
+            || rewind.is_some_and(|r| r.busy(sid))
             || forking == Some(sid)
     }
 
@@ -368,8 +386,7 @@ impl<'a> ColdPackInspector<'a> {
             return None;
         }
         let running = Tracked::untracked(&app.running);
-        let sessions = Tracked::untracked(&app.sessions);
-        if has_running_descendant(sessions, running, sid) {
+        if !running.is_empty() && has_running_descendant_in(self.parents(), running, sid) {
             return None;
         }
         if self.modal_open() {
@@ -453,15 +470,24 @@ pub(super) fn is_line_draining(
     })
 }
 
+/// Maps each session ID to its first-seen `parent` so ancestor walks stay `O(1)` per hop while
+/// matching `sessions.iter().find(|s| s.id == cur).and_then(|s| s.parent.as_deref())`.
+fn build_parent_map(sessions: &[SessionInfo]) -> FxHashMap<&str, Option<&str>> {
+    let mut parents = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+    for s in sessions {
+        parents.entry(s.id.as_str()).or_insert(s.parent.as_deref());
+    }
+    parents
+}
+
 /// Walks `SessionInfo::parent` links (capped at 8 hops) to the root ancestor of `sid`.
-fn root_session_id<'a>(sessions: &'a [SessionInfo], sid: &'a str) -> &'a str {
+fn root_session_id<'a, 'b>(parents: &FxHashMap<&'a str, Option<&'a str>>, sid: &'b str) -> &'b str
+where
+    'a: 'b,
+{
     let mut cur = sid;
     for _ in 0..8 {
-        let Some(parent) = sessions
-            .iter()
-            .find(|s| s.id == cur)
-            .and_then(|s| s.parent.as_deref())
-        else {
+        let Some(parent) = parents.get(cur).copied().flatten() else {
             break;
         };
         cur = parent;
@@ -474,14 +500,25 @@ pub(super) fn has_running_descendant(
     running: &HashSet<String>,
     ancestor: &str,
 ) -> bool {
+    if running.is_empty() || sessions.is_empty() {
+        return false;
+    }
+    let parents = build_parent_map(sessions);
+    has_running_descendant_in(&parents, running, ancestor)
+}
+
+fn has_running_descendant_in(
+    parents: &FxHashMap<&str, Option<&str>>,
+    running: &HashSet<String>,
+    ancestor: &str,
+) -> bool {
+    if running.is_empty() || parents.is_empty() {
+        return false;
+    }
     running.iter().any(|rid| {
         let mut cur = rid.as_str();
         for _ in 0..8 {
-            let Some(parent) = sessions
-                .iter()
-                .find(|s| s.id == cur)
-                .and_then(|s| s.parent.as_deref())
-            else {
+            let Some(parent) = parents.get(cur).copied().flatten() else {
                 return false;
             };
             if parent == ancestor {

@@ -19,7 +19,9 @@ use crate::pages::{self, ExtensionsTab, Page};
 mod cache;
 mod view;
 
+pub(crate) use cache::Snapshot;
 pub use view::{field, results};
+pub(crate) use view::results_with;
 
 /// How many results show before "Narrow your search" (`shown`'s 60).
 const SHOWN: usize = 60;
@@ -203,12 +205,12 @@ pub fn find_by_id(s: &dyn SettingsHost, id: &str) -> Option<Entry> {
     cache::find_by_id(s, id)
 }
 
-fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> {
+fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Entry> {
     let mut out = Vec::new();
-    let servers = &inputs.servers;
-    let selected = &inputs.selected;
+    let servers = inputs.servers;
+    let selected = inputs.selected;
     let multiple = servers.len() > 1;
-    for page in crate::shell::groups(s).into_iter().flatten() {
+    for page in crate::shell::groups_with(s, inputs.plugin_pages).into_iter().flatten() {
         let label = match &page {
             Page::Plugin(id) => inputs
                 .plugin_pages
@@ -293,13 +295,6 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         );
     }
     add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar layout top side vertical horizontal");
-    if s.settings().new_navigation.mode != crate::new_navigation::NavMode::Tabs {
-        if s.settings().new_navigation.enabled {
-            add(Page::General, "settings-navigation-row-details", key!("navigation.setting.rowDetails.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowDetails.description")), "compact detailed custom row details layout");
-            add(Page::General, "settings-navigation-show", key!("navigation.setting.show.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.show.description")), "show sessions window day week month custom days all");
-        }
-        add(Page::General, "settings-navigation-row-actions", key!("navigation.setting.rowActions.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowActions.description")), "hover actions archive pin read hide");
-    }
     if cfg!(windows) {
         add(Page::General, "terminal-marks-pwsh", key!("rune.settings.general.row.terminalMarks.search"), None, None, "terminal shell integration prompt marks osc 133 powershell pwsh cmd git bash wsl");
     }
@@ -312,6 +307,16 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         Some(key!("rune.settings.shortcuts.leader.description")),
         "leader terminal prefix shortcuts keybind chord tmux",
     );
+    if pages::experimental::mcp_apps_visible(s) {
+        add(
+            Page::Experimental,
+            "settings-mcp-apps",
+            key!("rune.settings.experimental.row.mcpApps.title"),
+            None,
+            Some(key!("rune.settings.experimental.row.mcpApps.description")),
+            "mcp apps interactive views ui tools widgets",
+        );
+    }
     add(Page::Experimental, "record-glitches", key!("rune.settings.developer.rewind.title"), Some(key!("rune.settings.developer.title")), None, "glitch record frames developer");
     for (tab, id, title, keywords) in [
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps"), "model context protocol tools"),
@@ -326,7 +331,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         let target = format!("shortcut-{}", b.id);
         out.push(entry(format!("shortcut:{}", b.id), &Page::Shortcuts, &b.title(), Page::Shortcuts.label(), Some(&target), "shortcut keybind", "", false));
     }
-    plugin_entries(s, &inputs.plugin_search, &mut out);
+    plugin_entries(s, inputs.plugin_search, inputs.resolved_pages, &mut out);
     for e in out.iter_mut().filter(|e| e.page.per_server() || e.target.as_deref() == Some("settings-shell")) {
         if multiple {
             e.owner = selected.name.clone();
@@ -350,7 +355,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         out.push(e);
     }
     // The projects of the server the pages show, once the window has read them.
-    if selected.availability.can_index() && inputs.active_server_key == selected.key {
+    if selected.availability.can_index() && *inputs.active_server_key == selected.key {
         for project in s.projects() {
             let name = pages::projects::name(project);
             let target = format!("project-{}", project.directory);
@@ -396,14 +401,18 @@ fn entry(id: String, page: &Page, title: &str, where_: &str, target: Option<&str
 
 /// What plugins declare: their manifests' `[[settings_search]]` rows (known before they load),
 /// their settings rows (Extensions › Plugins) and their pages' entries.
-fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], out: &mut Vec<Entry>) {
+fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], resolved: &[cache::ResolvedPage<'_>], out: &mut Vec<Entry>) {
     for e in items {
         let (page, where_) = match e.page.as_str() {
             "general" => (Page::General, format!("{} / {}", Page::General.label(), e.owner)),
             "plugins" => (Page::Extensions, Page::Extensions.label().to_owned()),
             "servers" => (Page::Servers, Page::Servers.label().to_owned()),
             id => {
-                let (key, title) = s.resolve_plugin_page(id);
+                let (key, title) = resolved
+                    .iter()
+                    .find(|(page, _)| *page == id)
+                    .map(|(_, (key, title))| (key.clone(), title.clone()))
+                    .unwrap_or_else(|| s.resolve_plugin_page(id));
                 (Page::Plugin(key), title.unwrap_or_else(|| e.owner.clone()))
             }
         };
@@ -544,6 +553,10 @@ fn shown(s: &dyn SettingsHost) -> (Rc<[Entry]>, bool) {
     cache::shown_cached(s)
 }
 
+fn shown_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> (Rc<[Entry]>, bool) {
+    cache::shown_cached_with(s, snap)
+}
+
 /// Opens result `e`: its page, its row scrolled to the middle and lit.
 pub fn open(s: &mut dyn SettingsHost, e: &Entry, tx: &mut Tx) {
     let find = &mut s.settings_pages_mut().find;
@@ -612,6 +625,7 @@ pub fn palette_settings(s: &dyn SettingsHost, query: &str) -> Vec<Entry> {
 pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if Bind::SettingsSearch.matches_tx(ev, tx) {
         tx.instant();
+        crate::pages::shortcuts::cancel_on_input_focus(s, tx);
         let pages = s.settings_pages_mut();
         pages.search.focused = false;
         pages.shortcuts.filter.focused = false;

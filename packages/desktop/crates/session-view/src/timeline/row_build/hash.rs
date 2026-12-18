@@ -168,12 +168,13 @@ pub(super) struct ThoughtVerInputs<'a> {
     pub(super) turn_cx: TurnStamp<'a>,
     pub(super) content_hash: u64,
     pub(super) group: &'a [turns::Loc],
-    pub(super) flags: [bool; 4],
+    pub(super) flags: [bool; 5],
     pub(super) pt: f32,
     pub(super) fade: f32,
     pub(super) copied: Option<u64>,
     pub(super) math_ver: Option<u64>,
     pub(super) mermaid_ver: Option<(Option<u64>, u64)>,
+    pub(super) stream_ver: Option<(bool, bool, u32, (bool, u32, u32))>,
 }
 
 #[inline(never)]
@@ -185,7 +186,7 @@ pub(super) fn hash_thought_ver(v: ThoughtVerInputs<'_>) -> u64 {
         v.flags,
         [v.pt.to_bits(), v.fade.to_bits()],
         v.copied,
-        (v.math_ver, v.mermaid_ver),
+        (v.math_ver, v.mermaid_ver, v.stream_ver),
     );
     stamp_cache::hash_content_ver(stamp_cache::TAG_THOUGHT, ver)
 }

@@ -10,10 +10,10 @@ use browser_pane::prompts::DialogGate;
 use browser_pane::DialogKind;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Elevate;
 use rune::{El, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
-use session_view::palette::Elevate;
 
 use super::keys::handle_modal_key;
 use super::{
@@ -58,7 +58,7 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             } else {
                 // Scrollable bounded page text (`prompts.tsx:434`: `max-h-[160px] overflow-y-auto`).
                 body = body.child(
-                    session_view::scroller::scroller(pane_modal_key("browser-prompt-msg", tab_id))
+                    opencode_ui::scroller::scroller(pane_modal_key("browser-prompt-msg", tab_id))
                         .build::<App>(
                             p,
                             col().w_full().max_h(160.0),
@@ -98,7 +98,11 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         if *repeat && !leave {
             let checked = dialog_form.is_some_and(|f| f.stop);
             let toggle = row()
-                .key(pane_modal_key(PROMPT_STOP_KEY, tab_id)).role("checkbox").focusable(true).focus_default(p)
+                .key(pane_modal_key(PROMPT_STOP_KEY, tab_id))
+                .role("checkbox")
+                .checked(checked)
+                .focusable(true)
+                .focus_default(p)
                 .radius(4.0).label_static(t!("rune.browser.prompt.stop")).gap(8.0).center_y()
                 .on_press(move |app: &mut App, tx: &mut Tx| {
                     activate_prompt_tab(app, tab_id, tx);

@@ -403,7 +403,14 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     if let Some((k, items)) = &cache.items
         && items_key_eq(k, &key, same)
     {
-        return Rc::clone(items);
+        let extra = host.plugin_mention_items(&key.query);
+        if extra.is_empty() {
+            return Rc::clone(items);
+        }
+        let mut combined = Vec::with_capacity(items.len() + extra.len());
+        combined.extend(items.iter().cloned());
+        combined.extend(extra);
+        return Rc::from(combined);
     }
     let rows = cache.sessions.as_ref().map_or(&[][..], |s| &s.rows[..]);
     let sessions = search_sessions(rows, &key.query);
@@ -429,9 +436,16 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     } else {
         context_items(host, &key, sessions)
     };
-    let shared: Rc<[Item]> = Rc::from(items);
-    cache.items = Some((key, Rc::clone(&shared)));
-    shared
+    let builtin: Rc<[Item]> = Rc::from(items);
+    cache.items = Some((key.clone(), Rc::clone(&builtin)));
+    let extra = host.plugin_mention_items(&key.query);
+    if extra.is_empty() {
+        return builtin;
+    }
+    let mut combined = Vec::with_capacity(builtin.len() + extra.len());
+    combined.extend(builtin.iter().cloned());
+    combined.extend(extra);
+    Rc::from(combined)
 }
 
 /// The popover's rows (`contextList`).

@@ -5,8 +5,9 @@
 //! nothing is sent.
 //!
 //! It looks like the OpenCode iOS app's composer: while it listens the mic is a quiet stop beside
-//! Send, which shows a spinner while the words come; "Preparing dictation…", the words so far,
-//! and what went wrong sit under the toolbar. `hex_client::dictate` runs each dictation on its
+//! Send, which shows a spinner while the words come; the words so far rise above the editor, and
+//! "Preparing dictation…" and what went wrong sit in a tooltip or popover anchored above the mic
+//! without changing the composer's height. `hex_client::dictate` runs each dictation on its
 //! own thread over whatever the running Hex offers (its capture API, on the microphone chosen in
 //! Hex, with the words so far where its model streams; on a Windows Hex from before that API, a
 //! live stream from the app's own microphone, which also sends the words so far). Hex pastes nothing,
@@ -36,8 +37,8 @@ use hex_client::Cmd;
 use rune::machine::{Attempt, Seq};
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, Tx, WakeKey, Waker};
 
-use machine::{Effect, Event, Phase, Rec, step};
-pub use view::{preview, status, toolbar};
+use machine::{Effect, Event, Notice, Phase, Rec, step};
+pub use view::{overlay, preview, toolbar};
 use watch::Backend;
 
 /// Who Hex says is recording.
@@ -57,7 +58,7 @@ pub(crate) const FINISH_LIMIT: f64 = 30.0;
 /// An obscured mic may have lost its key-up. Finish it rather than recording out of sight forever.
 const COVER_LIMIT: f64 = 30.0;
 /// How long a transient dictation error without a fix action (such as "Hex heard nothing") stays
-/// under the toolbar before clearing on its own, matching toast duration.
+/// above the mic before clearing on its own, matching toast duration.
 pub(crate) const ERROR_TIMEOUT: f64 = 5.0;
 /// The fake's start when the storybook asks for a slow one.
 const FAKE_SLOW_START: f64 = 1.2;
@@ -179,6 +180,10 @@ pub trait DictationHost: opencode_kernel::AppEnv {
     /// Keycap labels for the Dictate shortcut tooltip (e.g. `["⇧", "⌘", "M"]`).
     fn dictate_keycaps(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Element key the dictation notice anchors to (the mic, or a question's answer field).
+    fn dictation_notice_anchor(&self) -> &'static str {
+        "mic"
     }
     /// Hex's application support folder where `local-api.json` lives (`None` if unavailable).
     fn hex_support_dir(&self) -> Option<PathBuf>;
@@ -308,9 +313,10 @@ impl Dictation {
             && self.backend.get().is_some_and(|b| b.watch(None) != self.presence)
     }
 
-    /// The mic shows while Hex is present or a recording is active.
+    /// The mic shows while Hex is present, a recording is active, or a failure still stands.
     pub(crate) fn shows_mic(&self, backend: &Backend) -> bool {
         self.active()
+            || matches!(self.phase, Phase::Failed { .. })
             || matches!(backend, Backend::Fake)
             || self.presence.is_some_and(|p| p != Presence::Missing)
     }
@@ -337,8 +343,8 @@ impl Dictation {
     }
 
     /// Cancels any active recording thread and transitions into `Failed(why)`.
-    pub fn fail(&mut self, why: Problem) {
-        if let (_, Some(Effect::Cancel(cmd))) = step(self, Event::Fail(why)) {
+    pub fn fail(&mut self, why: Problem, now: f64) {
+        if let (_, Some(Effect::Cancel(cmd))) = step(self, Event::Fail { problem: why, now }) {
             let _ = cmd.send(Cmd::Cancel).ok();
         }
     }
@@ -407,13 +413,35 @@ pub fn dismiss_error(host: &mut dyn DictationHost) -> bool {
     step(host.dictation_mut(), Event::DismissError).0
 }
 
-/// Runs the fix action offered by a failed dictation status line.
+/// Hides the failed dictation notice while keeping the red mic; true when a notice was shown.
+pub fn dismiss_notice(host: &mut dyn DictationHost) -> bool {
+    if !matches!(host.dictation().phase, Phase::Failed { .. }) {
+        return false;
+    }
+    step(host.dictation_mut(), Event::DismissNotice).0
+}
+
+/// Escape closes a fix popover first, then clears the error; a no-fix tooltip clears at once.
+pub fn escape_error(host: &mut dyn DictationHost) -> bool {
+    if matches!(
+        host.dictation().phase,
+        Phase::Failed { problem: Problem { fix: Some(_), .. }, notice: Notice::Shown, .. }
+    ) {
+        return dismiss_notice(host);
+    }
+    dismiss_error(host)
+}
+
+/// Runs the fix action offered by a failed dictation notice, then closes the popover.
 pub fn apply_fix(host: &mut dyn DictationHost, fix: Fix, tx: &mut Tx) {
     tx.instant();
     // The fake (storybook, headless) opens nothing.
     let support = match resolve_backend(&*host) {
         Backend::Hex { support, .. } => support.clone(),
-        Backend::Fake => return,
+        Backend::Fake => {
+            dismiss_notice(host);
+            return;
+        }
     };
     match fix {
         Fix::Install => {
@@ -421,12 +449,14 @@ pub fn apply_fix(host: &mut dyn DictationHost, fix: Fix, tx: &mut Tx) {
         }
         Fix::OpenHex => {
             if let Err(why) = hex_client::launch(&support, true) {
-                host.dictation_mut().fail(Problem { says: why, fix: None });
+                host.dictation_mut().fail(Problem { says: why, fix: None }, tx.clock());
                 sync_wake(host.dictation(), tx.clock(), tx);
+                return;
             }
         }
         Fix::MicSettings => hex_client::open_mic_settings(),
     }
+    dismiss_notice(host);
 }
 
 /// Steps the machine and carries out its worker command.
@@ -486,10 +516,6 @@ pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind, tx: &mut Tx) -> bo
     if owner_covered(host, tx) {
         return true;
     }
-    // Send collapses an active status line (Preparing… to the finishing one, or a failure
-    // cleared) while the composer itself does not move, so this commit owns the edge: carry
-    // any pinned timeline rows down with it. A real send still overrides with tx.instant().
-    let collapsing = matches!(host.dictation().phase, Phase::Starting { .. } | Phase::Failed { .. });
     let now = tx.clock();
     let took = if dismiss_error(host) {
         false
@@ -497,10 +523,6 @@ pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind, tx: &mut Tx) -> bo
         run(host, Event::Submit { now, kind })
     };
     sync_wake(host.dictation(), now, tx);
-    if collapsing {
-        tx.animated();
-        tx.follow_edge();
-    }
     took
 }
 

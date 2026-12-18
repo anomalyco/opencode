@@ -440,9 +440,9 @@ impl App {
         }
         if self.session(session).is_none() {
             let id = session.to_owned();
-            self.job(move |srv| {
-                srv.delete_session(&id).ok();
-                Box::new(|_, _| {})
+            self.job_async(move |srv| async move {
+                srv.delete_session(&id).await.ok();
+                Box::new(|_: &mut App, _: &mut Tx| {}) as crate::jobs::Apply
             });
         }
         true
@@ -455,8 +455,8 @@ impl App {
                 // setup script midway. A worktree it makes after that stays, and lists.
                 Effect::CreateWorktree { attempt, project, from, branch } => {
                     let (session, key) = (id.to_owned(), crate::servers::runtime::active(self).clone());
-                    self.job(move |srv| {
-                        let result = srv.create_worktree(&project, &from, branch.as_deref()).map_err(|e| e.to_string());
+                    self.job_async(move |srv| async move {
+                        let result = srv.create_worktree(&project, &from, branch.as_deref()).await.map_err(|e| e.to_string());
                         Box::new(move |s: &mut App, tx: &mut Tx| {
                             crate::servers::runtime::with_server(s, &key, |s| {
                                 if let Ok(dir) = &result {
@@ -470,7 +470,7 @@ impl App {
                                 }
                                 s.start_effects(&session, effects, tx);
                             });
-                        })
+                        }) as crate::jobs::Apply
                     });
                 }
                 Effect::Create { directory, held } => {

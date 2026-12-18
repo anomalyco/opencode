@@ -28,18 +28,17 @@ use std::time::Duration;
 
 use opencode_kit::browser_rpc::AttachState;
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
 use rune::time::Instant;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::comes_back::{
-    GrantOnDispose, MAX_ANCESTOR_DEPTH, dispose_keys, has_active_engine_browser_tab,
-    has_attachment_pin, inbox_has_work, is_sse_ready, subagent_busy_or_unsynced,
+    GrantOnDispose, dispose_keys, has_active_engine_browser_tab, has_attachment_pin, is_sse_ready,
+    subagent_busy_or_unsynced,
 };
 use super::reconcile::session_root_on;
 use super::session::SessionAttachment;
-use super::{BROWSER_RPC, BrowserRpcState};
-use crate::App;
+use super::super::host::BrowserRpcHost;
+use super::BrowserRpcState;
 
 type Key = (ServerKey, String);
 
@@ -193,7 +192,6 @@ pub(super) fn next_wake(st: &BrowserRpcState) -> Option<Instant> {
 
 struct SweepContext<'a> {
     active_srv: &'a ServerKey,
-    active_synced: bool,
     /// Session (and its root) visible in THIS window (`app.route`) only.
     self_visible: FxHashSet<Key>,
     /// Per-sweep cached SSE readiness for parked servers represented in `st.sessions`.
@@ -205,13 +203,12 @@ struct SweepContext<'a> {
 }
 
 impl<'a> SweepContext<'a> {
-    fn build(app: &'a App, st: &BrowserRpcState) -> Self {
-        let active_srv = crate::servers::runtime::active(app);
-        let active_synced = Tracked::untracked(&app.stops).active_sync.synced();
+    fn build(app: &'a dyn BrowserRpcHost, st: &BrowserRpcState) -> Self {
+        let active_srv = app.active_server();
         let mut self_visible = FxHashSet::default();
-        if let crate::Route::Session { server, id } = Tracked::untracked(&app.route) {
+        if let Some((server, id)) = app.routed_session_untracked() {
             let root = session_root_on(app, server, id);
-            self_visible.insert((server.clone(), id.clone()));
+            self_visible.insert((server.clone(), id.to_owned()));
             self_visible.insert((server.clone(), root));
         }
 
@@ -225,7 +222,7 @@ impl<'a> SweepContext<'a> {
         }
 
         let parked_busy_ancestors = collect_parked_busy_ancestors(app, st, active_srv);
-        let browser = Tracked::untracked(&app.workspace_panes.browser);
+        let browser = app.browser_untracked();
         let mut remote_servers_with_tabs = FxHashSet::default();
         for t in browser.host.tabs() {
             if let browser_pane::ContextKind::RemoteServer { server_id, .. } = &t.context
@@ -238,7 +235,6 @@ impl<'a> SweepContext<'a> {
 
         Self {
             active_srv,
-            active_synced,
             self_visible,
             parked_sse_ready,
             parked_busy_ancestors,
@@ -246,13 +242,13 @@ impl<'a> SweepContext<'a> {
         }
     }
 
-    fn is_eligible(&self, app: &App, st: &BrowserRpcState, key: &Key, att: &SessionAttachment) -> bool {
+    fn is_eligible(&self, app: &dyn BrowserRpcHost, st: &BrowserRpcState, key: &Key, att: &SessionAttachment) -> bool {
         let (srv, sid) = (&key.0, key.1.as_str());
         if self.self_visible.contains(key) {
             return false;
         }
         let sse_ready = srv == self.active_srv || self.parked_sse_ready.get(srv).copied().unwrap_or(false);
-        if subagent_busy_or_unsynced(app, key, self.active_srv, self.active_synced, sse_ready) {
+        if subagent_busy_or_unsynced(app, key, sse_ready) {
             return false;
         }
         if srv == self.active_srv {
@@ -288,11 +284,10 @@ impl<'a> SweepContext<'a> {
 /// `st.sessions` so an idle intermediate parent of a running child on a parked server is never
 /// pruned.
 fn collect_parked_busy_ancestors(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     st: &BrowserRpcState,
     active_srv: &ServerKey,
 ) -> FxHashMap<ServerKey, FxHashSet<String>> {
-    let starts = Tracked::untracked(&app.queue.starts);
     let mut parked_srvs: FxHashSet<ServerKey> = FxHashSet::default();
     for (srv, _) in st.sessions.keys() {
         if srv != active_srv {
@@ -301,58 +296,13 @@ fn collect_parked_busy_ancestors(
     }
     let mut out: FxHashMap<ServerKey, FxHashSet<String>> = FxHashMap::default();
     for srv in parked_srvs {
-        let mut seeds: FxHashSet<String> = FxHashSet::default();
-        for (k_srv, sid) in st.sessions.keys() {
-            if *k_srv == srv && starts.has(sid) {
-                seeds.insert(sid.clone());
-            }
-        }
-        crate::servers::runtime::with_parked_browser_rpc_data(
-            app,
-            &srv,
-            |synced, running, inboxes, pending, requests| {
-                if !synced {
-                    return;
-                }
-                for sid in running {
-                    seeds.insert(sid.clone());
-                }
-                for (sid, inbox) in inboxes {
-                    if inbox_has_work(inbox) {
-                        seeds.insert(sid.clone());
-                    }
-                }
-                for p in pending {
-                    seeds.insert(p.session().to_owned());
-                }
-                for (sid, _) in requests {
-                    seeds.insert(sid.clone());
-                }
-            },
-        );
-        if seeds.is_empty() {
-            continue;
-        }
-        let mut ancestors: FxHashSet<String> = FxHashSet::default();
-        crate::servers::runtime::with_parked_session_data(app, &srv, |sessions, _| {
-            for seed in &seeds {
-                let mut cur = seed.as_str();
-                for _ in 0..MAX_ANCESTOR_DEPTH {
-                    let Some(parent) = sessions
-                        .iter()
-                        .find(|s| s.id == cur)
-                        .and_then(|s| s.parent.as_deref())
-                        .filter(|p| !p.is_empty() && *p != cur)
-                    else {
-                        break;
-                    };
-                    if !ancestors.insert(parent.to_owned()) {
-                        break;
-                    }
-                    cur = parent;
-                }
-            }
-        });
+        let starting_sids: Vec<&str> = st
+            .sessions
+            .keys()
+            .filter(|(k_srv, sid)| *k_srv == srv && app.has_queued_start_untracked(sid))
+            .map(|(_, sid)| sid.as_str())
+            .collect();
+        let ancestors = app.parked_busy_ancestors(&srv, &starting_sids);
         if !ancestors.is_empty() {
             out.insert(srv, ancestors);
         }
@@ -373,7 +323,7 @@ struct EligibleKept {
     due: Instant,
 }
 
-fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: bool) -> ObserveOut {
+fn observe_sessions(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant, allow_prune: bool) -> ObserveOut {
     let ctx = SweepContext::build(app, st);
     let mut drop_keys = Vec::new();
     let mut eligible_kept: Vec<EligibleKept> = Vec::new();
@@ -460,9 +410,9 @@ fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: 
 /// Observes current offscreen/idle state on structural reconcile changes (tab switch, agent
 /// finish, browser tab close) so leaving a tab starts its 30 s idle clock immediately and
 /// enforces [`MAX_OFFSCREEN_TEXT_ATTACHMENTS`] via oldest-first LRU eviction.
-pub(super) fn sync_on_reconcile(app: &mut App, now: Instant) -> bool {
+pub(super) fn sync_on_reconcile(app: &mut dyn BrowserRpcHost, now: Instant) -> bool {
     let obs = {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         if st.sessions.is_empty() {
             reset(st);
             return false;
@@ -473,7 +423,7 @@ pub(super) fn sync_on_reconcile(app: &mut App, now: Instant) -> bool {
     if evicted {
         dispose_keys(app, obs.drop_keys, GrantOnDispose::PreserveServerHeld);
     }
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let st = app.rpc_untracked();
     let mut sweep = st.idle_sweep.get();
     let _ = step_sweep(
         &mut sweep,
@@ -491,12 +441,12 @@ pub(super) fn sync_on_reconcile(app: &mut App, now: Instant) -> bool {
 /// Runs the O(1) cadence check on every `browser_rpc::poll` and, once due, sweeps and prunes
 /// text-only offscreen attachments that have remained idle for at least [`IDLE_PRUNE_AFTER`] or
 /// exceed [`MAX_OFFSCREEN_TEXT_ATTACHMENTS`].
-pub(super) fn poll(app: &mut App, now: Instant) -> bool {
-    if !app.live() || !app.browser_rpc_enabled() {
+pub(super) fn poll(app: &mut dyn BrowserRpcHost, now: Instant) -> bool {
+    if !app.is_live() || !app.browser_rpc_enabled() {
         return false;
     }
     {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         let mut sweep = st.idle_sweep.get();
         let eff = step_sweep(&mut sweep, SweepEvent::Poll { now, has_sessions: !st.sessions.is_empty() });
         st.idle_sweep.set(sweep);
@@ -506,7 +456,7 @@ pub(super) fn poll(app: &mut App, now: Instant) -> bool {
     }
 
     let obs = {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         observe_sessions(app, st, now, true)
     };
 
@@ -515,7 +465,7 @@ pub(super) fn poll(app: &mut App, now: Instant) -> bool {
         dispose_keys(app, obs.drop_keys, GrantOnDispose::PreserveServerHeld);
     }
 
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let st = app.rpc_untracked();
     let mut sweep = st.idle_sweep.get();
     let _ = step_sweep(
         &mut sweep,

@@ -255,7 +255,7 @@ impl ScreenSession {
     }
 }
 
-type SyncStamp = (bool, u64, u64, u64, u64, u64);
+type SyncStamp = (bool, u64, u64, u64, u64, u64, u64);
 
 /// Slot-stored state for the full-window connect screen (zero fields added to `struct App`).
 pub struct ConnectScreen {
@@ -316,6 +316,7 @@ fn sync_stamp(s: &App) -> SyncStamp {
         super::runtime::version(),
         super::runtime::sidecar_stamp(),
         super::local_server_version(),
+        opencode_kit::servers::probe::intercepted_version(),
     )
 }
 
@@ -345,7 +346,10 @@ fn needs_screen(s: &App) -> Option<Option<String>> {
         | opencode_servers::ServerConn::Sidecar { http, .. } => http.url.clone(),
         opencode_servers::ServerConn::Plugin { .. } => return None,
     };
-    super::runtime::signed_out(&only.key()).then_some(Some(url))
+    // Leave SSO/reverse-proxy interceptions on the session/server "Sign in / Reload" recovery UI
+    // instead of dropping the user onto the password/pairing Connect screen.
+    (super::runtime::signed_out(&only.key()) && !opencode_kit::servers::probe::is_intercepted(&url))
+        .then_some(Some(url))
 }
 
 fn initial_pair_error(url: Option<&str>) -> Option<Error> {
@@ -602,11 +606,8 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
                 return;
             }
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let health = match http.password.as_ref() {
-                    Some(pw) => pw.expose_secret(|p| super::check(&http.url, http.username.as_deref(), Some(p), Duration::from_secs(30))),
-                    None => super::check(&http.url, http.username.as_deref(), None, Duration::from_secs(30)),
-                };
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
                 let event = match health {
                     super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
                     super::Health::Unauthorized => {
@@ -629,8 +630,8 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&CONNECT_SCREEN).session.redeemed_for(c));
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let (event, redeemed) = super::dialog::pair(attempt, &link, preferred, last);
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let (event, redeemed) = super::dialog::pair(attempt, &link, preferred, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&CONNECT_SCREEN).session;

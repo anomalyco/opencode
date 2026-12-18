@@ -116,7 +116,7 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         .on_drawn_layout_tx(move |app: &mut App, rect, tx| {
             app.observe_app_link_target_box(&box_token, rect, win_rect, tx);
         })
-        .child(session_view::scroller::scroller("browser-refusal-target-scroll").build::<App>(
+        .child(opencode_ui::scroller::scroller("browser-refusal-target-scroll").build::<App>(
             p,
             col().w_full().max_h(TARGET_MAX_H),
             target_text,

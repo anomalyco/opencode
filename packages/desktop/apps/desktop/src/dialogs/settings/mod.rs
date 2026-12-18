@@ -23,9 +23,9 @@ use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::plugin_server::{PluginStage, PluginStatus};
 use opencode_kit::wire_error::WireError;
+use opencode_pickers::Model;
 use rune::{El, Tx};
 use session_view::palette::Pal;
-use session_view::pickers::Model;
 
 use crate::App;
 use crate::pickers::PickerHost as _;
@@ -78,13 +78,17 @@ pub(super) fn about_other_contributors(s: &App) -> u32 {
     if !crate::headless() {
         ABOUT_ASKED.call_once(|| {
             let waker = (*s.waker).clone();
-            rune::task::spawn("about-contributors", move || {
+            opencode_kit::async_task::spawn_async("about-contributors", async move {
                 let agent = net_trust::build_agent(net_trust::agent_config().build());
-                let link = agent
+                let req = agent
                     .get("https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1")
                     .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
-                    .call()
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                #[cfg(target_arch = "wasm32")]
+                let resp = req.call_async().await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let resp = req.call();
+                let link = resp
                     .ok()
                     .and_then(|r| r.headers().get("link").and_then(|v| v.to_str().ok()).map(str::to_owned));
                 let writers = pages::about::WRITERS_COUNT;
@@ -191,6 +195,34 @@ impl SettingsHost for App {
         crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
     }
 
+    fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::session::meta::flags::server_flag_state(self, server, "mcp_apps")
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = server;
+            None
+        }
+    }
+
+    fn on_mcp_apps_changed(&mut self, server: &ServerKey, enabled: Option<bool>, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(on) = enabled {
+                crate::session::meta::flags::set_cached_server_flag(self, server, "mcp_apps", on);
+                if !on {
+                    crate::surfaces::mcp_apps::on_flag_disabled(self, server, tx);
+                }
+            }
+            crate::session::meta::flags::connection_replaced(self, server);
+            tx.instant();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (server, enabled, tx);
+    }
+
     fn narrow_sm(&self) -> bool {
         self.layout.narrow.sm()
     }
@@ -201,6 +233,10 @@ impl SettingsHost for App {
 
     fn live_server_base(&self) -> Option<String> {
         self.live_server_ref().map(|s| s.base.clone())
+    }
+
+    fn refresh_custom_themes(&mut self) {
+        crate::appearance::custom_themes::request_rescan(self);
     }
 
     fn set_language(&mut self, id: &str) {
@@ -256,6 +292,10 @@ impl SettingsHost for App {
 
     fn play_sound(&mut self, id: &str) {
         crate::sounds::play(id);
+    }
+
+    fn request_notification_permission(&mut self) {
+        crate::notifications::request_permission();
     }
 
     fn developer_section(&self, p: &Pal) -> Option<El> {
@@ -353,6 +393,7 @@ impl SettingsHost for App {
                 title: c.title.to_owned(),
                 section: c.section,
                 chord: c.chord,
+                keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
             })
@@ -392,10 +433,6 @@ impl SettingsHost for App {
 
     fn active_session_directory(&self) -> Option<String> {
         self.active_session_id().and_then(|id| self.session(id).map(|i| i.directory.clone()))
-    }
-
-    fn eligible_server_count(&self) -> usize {
-        crate::shell::navigation::source::eligible_server_count(self)
     }
 
     fn servers_inventory(&self) -> Vec<ServerEntry> {
@@ -478,7 +515,7 @@ impl SettingsHost for App {
     }
 
     fn is_server_listed(&self, key: &ServerKey) -> bool {
-        crate::servers::runtime::listed().iter().any(|l| l.key == *key)
+        crate::servers::runtime::with_runtime_listed(|l, _| l.iter().any(|e| e.key == *key))
     }
 
     fn retry_server_health(&mut self, tx: &mut Tx) -> Option<u64> {
@@ -533,6 +570,14 @@ impl SettingsHost for App {
         crate::plugin_host::run_menu_item(self, key, "", tx);
     }
 
+    fn server_row_menu_items(&self, server_key: &str) -> Vec<(String, String, bool)> {
+        crate::plugin_host::commands::server_row_menu_items(self, server_key)
+    }
+
+    fn run_server_row_menu_item(&mut self, item_key: &str, server_key: &str, tx: &mut Tx) {
+        crate::plugin_host::run_menu_item(self, item_key, server_key, tx);
+    }
+
     fn plugin_server_row(&self, p: &Pal, key: &str) -> Option<El> {
         split::plugin_server_row(self, p, key)
     }
@@ -558,8 +603,8 @@ impl SettingsHost for App {
         on_toggle_settings_opened_app(self, tx);
     }
 
-    fn open_navigation_layout_editor(&mut self, trigger: &'static str, tx: &mut Tx) {
-        crate::shell::navigation::layout_editor::open(self, trigger, tx);
+    fn open_navigation_layout_editor(&mut self, tx: &mut Tx) {
+        crate::shell::navigation::layout_editor::open(self, tx);
     }
 
     fn on_settings_changed(&mut self) {
@@ -604,22 +649,23 @@ pub(super) fn before_settings_open_app(s: &mut App) {
     s.close_picker(false);
     s.close_switcher(false);
     s.composer.focused = false;
-    crate::shell::navigation::groups::commit_rename(s);
 }
 
 pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
     if s.window.focused {
         crate::notifications::seen_routed(s);
     }
-    if s.has_composer() && crate::auto_focus_composer(tx) {
+    if let Some(focus) = s.kernel.overlays.take_dismissed_focus(crate::settings::OVERLAY_ID)
+        && focus != "prompt"
+    {
+        tx.return_focus(focus, tx.focus_visible());
+    } else if s.has_composer() && crate::auto_focus_composer(tx) {
         s.composer.focused = true;
     } else {
         tx.blur();
     }
 }
 
-pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
-    if matches!(*s.route, crate::Route::Session { .. }) {
-        tx.focus("settings", tx.focus_visible());
-    }
+pub(super) fn on_toggle_settings_opened_app(_s: &mut App, tx: &mut Tx) {
+    tx.focus_when_shown("settings", tx.focus_visible());
 }

@@ -22,6 +22,7 @@ use layout::{ViewMeasure, resolve_editor_layout};
 use shell::{action_shell, alert_shell};
 
 pub use opencode_runtime::SendResult;
+pub use opencode_ui::compact_comment::{FollowUp, key_of, mod_only};
 pub use opencode_ui::toast::neutral_lift;
 pub use search::{PathSearch, dispatch_path_search, insert_mention, prepare_path_search, request_path_search};
 pub use shell::{
@@ -31,14 +32,6 @@ pub use shell::{
 
 /// `line-comment-v2-textarea`: 13 at 440 on the 20 pt base line.
 const FIELD: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
-
-/// Follow-up delivery preference while a session works (`Settings > Follow-up`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FollowUp {
-    #[default]
-    Queue,
-    Steer,
-}
 
 fn step_comment(host: &mut dyn QuoteHost, event: Event) -> rune::machine::Effects<comment::Effect> {
     let q = host.quotes_mut();
@@ -120,11 +113,6 @@ fn delivery(host: &dyn QuoteHost) -> &'static str {
         (true, FollowUp::Queue) => opencode_i18n::t!("session.quote.steer"),
         (true, FollowUp::Steer) => opencode_i18n::t!("session.quote.queue"),
     }
-}
-
-/// True when only Ctrl or Cmd is held (no Alt or Shift).
-pub fn mod_only(m: Mods) -> bool {
-    (m.ctrl || m.cmd) && !m.alt && !m.shift
 }
 
 /// The alternate action (`quoteComment.send`): this quote goes with this comment, on its own, as
@@ -286,19 +274,6 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed
-}
-
-pub fn key_of(ev: &KeyEvent, tx: &Tx) -> FieldKey {
-    if let Some(step) = session_view::popover::nav_step_tx(ev, true, tx) {
-        return FieldKey::Step(step as i32);
-    }
-    let m = ev.mods;
-    match ev.key {
-        rune::Key::Escape => FieldKey::Escape,
-        rune::Key::Enter if !m.shift => FieldKey::Enter { modified: (m.ctrl || m.cmd) && !m.alt, repeat: tx.key_repeat() },
-        rune::Key::Tab if !(m.alt || m.ctrl || m.cmd) => FieldKey::Tab,
-        _ => FieldKey::Other,
-    }
 }
 
 fn on_edit_draft(host: &mut dyn QuoteHost) -> &mut TextEdit {

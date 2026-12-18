@@ -60,6 +60,30 @@ fn attach_queue(app: &App) -> &crate::attachments::AttachQueue {
     }
 }
 
+/// Inserts an inline `@<label>` mention for a pasted image attachment immediately after any
+/// active selection instead of replacing it, so pasting an image (via keyboard or context menu)
+/// preserves selected composer text.
+fn insert_pasted_image_mention(s: &mut App, key: &str) {
+    let pairs = composer_attachment_pairs(s);
+    let labels = crate::mentions::attachment_mention_labels(&pairs, &s.composer);
+    if let Some(label) = labels.get(key) {
+        let at = s.composer.range().1.min(s.composer.text.len());
+        crate::mentions::insert_attachment_mention(&mut s.composer, key, label, Some(at..at));
+    }
+}
+
+/// Checks whether `id` is currently editing a queued prompt without reading `&*app.route`.
+#[inline]
+pub(super) fn queue_editing_for_session(app: &App, id: &str) -> bool {
+    app.kernel
+        .slots
+        .get(&crate::queue::QUEUE_OPS)
+        .for_server(app.checkout.active_untracked())
+        .get(id)
+        .and_then(|q| q.editing())
+        .is_some()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
 
@@ -180,6 +204,9 @@ impl session_view::dock::DockHost for App {
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut_without_dictation(ev, tx)
     }
+    fn dock_server(&self) -> Option<&str> {
+        Some(self.checkout.active_untracked().as_str())
+    }
 }
 
 
@@ -198,6 +225,23 @@ impl ComposerHost for App {
             .map(|k| format!("mention-{k}"))
             .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))
             .or_else(|| self.slash_active().map(|id| format!("command-{id}")))
+    }
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        let suggest = self.kernel.slots.get(&crate::suggestions::SUGGEST);
+        if suggest.search.focused {
+            return None;
+        }
+        if self.mention_query().is_some() {
+            Some("mentions")
+        } else if suggest.state.directory().is_some()
+            && !crate::mentions::directory::paths(self).is_empty()
+        {
+            Some("directory")
+        } else if suggest.state.commands().is_some() {
+            Some("commands")
+        } else {
+            None
+        }
     }
     fn composer_edit(&self) -> &TextEdit {
         rune::Tracked::untracked(&self.composer)
@@ -263,6 +307,14 @@ impl ComposerHost for App {
     fn composer_accepts_images(&self) -> bool {
         !self.composer_ext.pickers.models_loaded() || self.attachment_input().image
     }
+    fn composer_stage_pasted_image(
+        &mut self,
+        mime: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Option<session_view::composer::attachments::PasteOutcome> {
+        Some(self.stage_pasted_image(mime, ext, bytes))
+    }
     fn composer_paste_rejected(&mut self, title: &str, description: &str) {
         crate::status_toast::fail(self, title, description);
     }
@@ -292,11 +344,7 @@ impl ComposerHost for App {
         if should_mention
             && let Some(key) = att_key
         {
-            let pairs = composer_attachment_pairs(self);
-            let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
-            if let Some(label) = labels.get(&key) {
-                crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
-            }
+            insert_pasted_image_mention(self, &key);
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
@@ -358,11 +406,7 @@ impl ComposerHost for App {
             if normal
                 && let Some(key) = added_image_key
             {
-                let pairs = composer_attachment_pairs(self);
-                let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
-                if let Some(label) = labels.get(&key) {
-                    crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
-                }
+                insert_pasted_image_mention(self, &key);
             }
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
@@ -411,9 +455,19 @@ impl ComposerHost for App {
         chips
     }
     fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return Vec::new();
+        }
         crate::session::composer::secrets::chips(self, p)
     }
     fn composer_secret_editor(&self, p: &Pal) -> Option<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return None;
+        }
         crate::session::composer::secrets::bar_view(self, p)
     }
     fn composer_has_extra_payload(&self) -> bool {
@@ -449,7 +503,11 @@ impl ComposerHost for App {
         matches!(*rune::Tracked::untracked(&self.route), Route::Session { .. })
     }
     fn composer_editing(&self) -> bool {
-        self.queue_editing().is_some()
+        if attach_queue_untracked() {
+            matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if queue_editing_for_session(self, id))
+        } else {
+            self.queue_editing().is_some()
+        }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
         session_view::dock::face(self, p)
@@ -462,7 +520,7 @@ impl ComposerHost for App {
     }
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         if scope.is_empty() && self.composer_docked_actions() {
-            return session_view::pickers::view::triggers(self, p);
+            return opencode_pickers::view::triggers(self, p);
         }
         toolbar::items(self, p, scope, queues)
     }
@@ -475,13 +533,14 @@ impl ComposerHost for App {
     fn composer_before_editor(&self, p: &Pal) -> Option<El> {
         crate::dictation::preview(self, p)
     }
-    fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
-        crate::dictation::status(self, p)
-    }
     fn composer_held_height(&self) -> Option<f32> {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        // Keep pinned timeline rows riding the composer edge on animated edits (typing line wraps,
+        // `FallbackText::apply` paste, field-menu undo/redo/paste plain, touch Return, and `!`
+        // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
+        tx.follow_edge();
         let before = composer_on_change_guards(self);
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
@@ -496,7 +555,6 @@ impl ComposerHost for App {
         {
             // The + button and the pickers fade out over 200 ms (`editor.tsx:178-182`).
             tx.animated();
-            tx.follow_edge();
             return;
         }
         crate::quote::typed(self, tx);
@@ -633,11 +691,16 @@ impl App {
             }
             return true;
         }
-        if self.shortcut(ev, tx) || (self.pickers().open().is_none() && self.picker_key(ev, tx)) || self.history_key(ev, tx) {
+        if self.shortcut(ev, tx)
+            || (!crate::keys::yields_to_layout_text(ev, tx)
+                && self.pickers().open().is_none()
+                && self.picker_key(ev, tx))
+            || self.history_key(ev, tx)
+        {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::type_to_compose::is_paste_key(ev) {
+        if crate::type_to_compose::is_paste_key(ev, tx) {
             crate::type_to_compose::request_paste_focused(self, tx);
             return true;
         }
@@ -646,14 +709,17 @@ impl App {
 }
 
 pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
-    session_view::pickers::view::trigger(s, p, kind, label, color, chevron)
+    opencode_pickers::view::trigger(s, p, kind, label, color, chevron)
 }
 
 pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
     let dir = info.map_or(String::new(), |i| s.tilde(crate::servers::runtime::active(s), &i.directory));
     let live = s.live();
+    let connected = live && !crate::reconnect::down(s) && !crate::launch::offline(s);
+    let conn_label = if connected { t!("dialog.provider.connected") } else { t!("rune.send.disconnected") };
     row()
         .key("status")
+        .role("contentinfo")
         .h(28.0)
         .px(16.0)
         .gap(12.0)
@@ -661,7 +727,7 @@ pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
         .child(icon(&ic::FOLDER, 14.0).color(p.icon_faint))
         .child(text(dir).font(UI_SMALL).color(p.faint).truncate_fade())
         .child(spacer())
-        .child(el().size(6.0, 6.0).radius(3.0).fill(if live { p.success } else { p.icon_faint }))
+        .child(el().role("status").label_static(conn_label).size(6.0, 6.0).radius(3.0).fill(if live { p.success } else { p.icon_faint }))
         .child(text((*s.diag.status).clone()).font(UI_SMALL).color(p.faint))
 }
 

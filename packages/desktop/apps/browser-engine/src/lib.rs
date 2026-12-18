@@ -29,6 +29,8 @@ mod linux_sandbox;
 #[cfg(target_os = "macos")]
 mod mac_app;
 #[cfg(target_os = "macos")]
+mod mac_popup;
+#[cfg(target_os = "macos")]
 mod mach_tx;
 mod agent;
 mod cdp_ledger;

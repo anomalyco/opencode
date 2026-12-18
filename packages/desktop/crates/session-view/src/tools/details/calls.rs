@@ -28,6 +28,18 @@ pub(super) struct NamedCall {
     pub(super) input: Box<[(Box<str>, Box<str>)]>,
 }
 
+impl NamedCall {
+    pub(super) fn heap_bytes(&self) -> usize {
+        let base = self
+            .tool
+            .len()
+            .saturating_add(self.summary.as_deref().map_or(0, str::len))
+            .saturating_add(self.title.as_deref().map_or(0, str::len))
+            .saturating_add(self.input.len().saturating_mul(std::mem::size_of::<(Box<str>, Box<str>)>()));
+        self.input.iter().fold(base, |acc, (k, v)| acc.saturating_add(k.len()).saturating_add(v.len()))
+    }
+}
+
 pub(super) fn parse(raw_meta: &str) -> Vec<NamedCall> {
     let Ok(meta) = serde_json::from_str::<Value>(raw_meta) else { return Vec::new() };
     let Some(calls) = meta["toolCalls"].as_array() else { return Vec::new() };
@@ -85,7 +97,8 @@ pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &
         let open = !c.input.is_empty() && s.expanded().contains(&key);
         let mut line = call_face(p, n, c, open);
         if !c.input.is_empty() {
-            line = line.on_press(move |s: &mut S, _: &mut Tx| {
+            line = line.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
                 let expanded = s.expanded_mut();
                 if !expanded.remove(&key) {
                     expanded.insert(key.clone());

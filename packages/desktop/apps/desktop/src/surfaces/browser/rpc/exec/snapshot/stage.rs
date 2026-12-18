@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::send_rpc_cdp;
 use super::helpers::cancel_cdp_pending;
-use crate::App;
+use super::super::super::super::host::BrowserRpcHost;
 
 pub(in super::super) struct FramesState {
     pub host_id: u64,
@@ -28,22 +28,22 @@ pub(in super::super) struct SnapshotState {
 }
 
 impl SnapshotState {
-    pub fn cancel_cleanup(&mut self, app: &mut App) {
+    pub fn cancel_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
         match &mut self.stage {
             SnapshotStage::CheckFrame(s) => cancel_cdp_pending(app, &mut s.pending),
             SnapshotStage::VerifyPost(s) => cancel_cdp_pending(app, &mut s.pending),
             SnapshotStage::FetchAx { cdp_req } => {
-                app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
+                app.browser_mut().host.cancel_cdp(*cdp_req);
             }
             SnapshotStage::FetchBoxes(s) => {
-                app.workspace_panes.browser.host.cancel_cdp(s.cdp_req);
+                app.browser_mut().host.cancel_cdp(s.cdp_req);
             }
             SnapshotStage::ResolveFields(s) => match &s.step {
                 FieldResolveStep::ResolveNode { cdp_req, .. } => {
-                    app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
+                    app.browser_mut().host.cancel_cdp(*cdp_req);
                 }
                 FieldResolveStep::CallDescribe { object_id, cdp_req, .. } => {
-                    app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
+                    app.browser_mut().host.cancel_cdp(*cdp_req);
                     let _ = send_rpc_cdp(
                         app,
                         self.host_id,

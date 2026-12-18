@@ -7,9 +7,9 @@
 
 pub mod jump;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use opencode_kit::model::{Message, Transcript};
@@ -109,6 +109,28 @@ pub struct MessageNav {
     /// the composer to the page's bottom, and Find centres a match in that (`find::seek_active`).
     pub page: Cell<Option<[f32; 4]>>,
     pub cursor: Cursor,
+    /// Memoized visible prompt list for the last queried `(session, projection, transcript)`
+    /// (interior-mutable so `&self` / `jump::poll` reads never bump the tracked slot version).
+    prompt_cache: RefCell<Option<PromptCache>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct PromptCacheKey {
+    rows_gen: u64,
+    rows_heights_gen: u64,
+    rows_len: usize,
+    rev: u64,
+    msg_len: usize,
+    msg_ptr: usize,
+    mask: u8,
+}
+
+struct PromptCache {
+    session: Box<str>,
+    rows: Weak<Projection>,
+    key: PromptCacheKey,
+    ends: [Option<Box<str>>; 3],
+    list: Rc<[(String, String)]>,
 }
 
 /// The prompt a step chose: Desktop's `TimelineCursorState` (`session/timeline/cursor-machine.ts:
@@ -239,7 +261,7 @@ pub fn prepare_navigate(host: &mut dyn MessageNavHost, offset: i32, tx: &mut Tx)
 /// Completes a message step after `Tx::element_at_in` resolves the element path under the probe.
 pub fn navigate_picked(host: &mut dyn MessageNavHost, sid: &str, picked_path: Option<&str>, offset: i32, tx: &mut Tx) {
     let current = picked_path.and_then(|path| {
-        let (_, turns) = prompts(host, sid);
+        let turns = prompt_turns(host, sid);
         path.split('/').find_map(|key| turns.get(key).cloned())
     });
     jump_by(host, sid, current, offset, tx);
@@ -248,7 +270,7 @@ pub fn navigate_picked(host: &mut dyn MessageNavHost, sid: &str, picked_path: Op
 /// Puts prompt `prompt` of session `sid` at the timeline's top, as a step to it would
 /// (Jump to message's `cursor.jump(id, "auto")`). False when the timeline doesn't show it.
 pub fn jump_to(host: &mut dyn MessageNavHost, sid: &str, prompt: &str, tx: &mut Tx) -> bool {
-    if !prompts(host, sid).0.iter().any(|(id, _)| id == prompt) {
+    if !has_prompt(host, sid, prompt) {
         return false;
     }
     jump_by(host, sid, Some(prompt.to_owned()), 0, tx);
@@ -257,12 +279,12 @@ pub fn jump_to(host: &mut dyn MessageNavHost, sid: &str, prompt: &str, tx: &mut 
 
 /// The ids of session `sid`'s prompts the timeline shows, top to bottom (`visibleUserMessages`).
 pub fn prompt_ids(host: &dyn MessageNavHost, sid: &str) -> Vec<String> {
-    prompts(host, sid).0.into_iter().map(|(id, _)| id).collect()
+    prompt_list(host, sid).iter().map(|(id, _)| id.clone()).collect()
 }
 
 /// From `current` (the end when none), `offset` prompts on: a prompt, or the end one past the last.
 fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, offset: i32, tx: &mut Tx) {
-    let (list, _) = prompts(host, sid);
+    let list = prompt_list(host, sid);
     if list.is_empty() {
         return;
     }
@@ -274,9 +296,16 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     tx.instant();
     let scroll = format!("scroll-{sid}");
+    // `tx.assistive_technology()` is always true on `wasm32`; keep focus/selection jump native-only
+    // so Web pointer jumps do not clear selection, steal focus from the composer, or paint a ring.
+    let focus_timeline = cfg!(not(target_arch = "wasm32")) && tx.assistive_technology();
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         tx.scroll_to_y(scroll, f32::MAX);
+        if focus_timeline {
+            tx.clear_text_selection();
+            tx.focus("timeline", true);
+        }
         return;
     }
     let (prompt, row) = list[target as usize].clone();
@@ -294,42 +323,108 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
         host.announce(words, LiveRegion::Polite);
     }
     drop(step(&mut host.message_nav_mut().cursor, Event::Jumped { session: sid, prompt: &prompt, row: &row }));
+    if focus_timeline {
+        // Clear any stale caret/selection from a prior turn and focus the timeline; placing the
+        // caret directly inside a virtualized target turn (including markdown/image-only prompts)
+        // without `SelectRequest::Range` materializing offscreen rows awaits a Rune-side helper.
+        tx.clear_text_selection();
+        tx.focus("timeline", true);
+    }
     tx.wake_after(Duration::ZERO);
 }
 
+pub(crate) fn is_hot_user(t: &Transcript, id: &str) -> bool {
+    let Some(i) = t.hot_index_of(id) else { return false };
+    matches!(t.messages.get(i), Some(Message::User { .. }))
+        || t.messages
+            .get(i + 1..)
+            .is_some_and(|rest| rest.iter().any(|m| matches!(m, Message::User { id: x, .. } if x == id)))
+}
+
+fn row_prompt_id<'a>(t: &'a Transcript, content: &'a RowContent) -> Option<&'a str> {
+    match content {
+        RowContent::User { message, .. } => match t.messages.get(*message) {
+            Some(Message::User { id, .. }) => Some(id.as_str()),
+            _ => None,
+        },
+        RowContent::UserImages { id, .. } if is_hot_user(t, id) => Some(id.as_str()),
+        _ => None,
+    }
+}
+
+pub(crate) fn has_prompt(host: &dyn MessageNavHost, sid: &str, prompt: &str) -> bool {
+    prompt_list(host, sid).iter().any(|(id, _)| id.as_str() == prompt)
+}
+
 /// The session's prompts top to bottom (Desktop's `visibleUserMessages`), each with the row a
-/// step lands on (its images over its bubble, else the bubble), and each row's prompt: the one
-/// whose turn it's in. Steers still waiting aren't prompts yet.
-fn prompts(host: &dyn MessageNavHost, sid: &str) -> (Vec<(String, String)>, HashMap<String, String>) {
-    let Some(t) = host.transcript(sid) else { return Default::default() };
-    let Some(rows) = host.timeline_rows(sid) else { return Default::default() };
+/// step lands on (its images over its bubble, else the bubble), memoized per projection and
+/// transcript structural revision without building the row-to-turn map. Steers still waiting
+/// aren't prompts yet.
+pub(crate) fn prompt_list(host: &dyn MessageNavHost, sid: &str) -> Rc<[(String, String)]> {
+    let Some(t) = host.transcript(sid) else { return Rc::from([]) };
+    let Some(rows) = host.timeline_rows(sid) else { return Rc::from([]) };
+    let msg_len = t.messages.len();
+    let pts = [t.messages.first(), t.messages.get(msg_len / 2), t.messages.last()];
+    let mask = pts.iter().enumerate().fold(0u8, |a, (i, p)| a | (u8::from(matches!(p, Some(Message::User { .. }))) << i));
+    let ends = pts.map(|p| p.map(Message::id));
+    let key = PromptCacheKey {
+        rows_gen: rows.generation,
+        rows_heights_gen: rows.heights_generation,
+        rows_len: rows.len(),
+        rev: t.structural_rev(),
+        msg_len,
+        msg_ptr: t.messages.as_ptr() as usize,
+        mask,
+    };
+    let cache = &host.message_nav().prompt_cache;
+    if let Ok(guard) = cache.try_borrow()
+        && let Some(c) = guard.as_ref()
+        && c.rows.strong_count() > 0
+        && std::ptr::eq(c.rows.as_ptr(), Rc::as_ptr(&rows))
+        && c.key == key
+        && c.session.as_ref() == sid
+        && c.ends.iter().zip(&ends).all(|(a, b)| a.as_deref() == *b)
+    {
+        return Rc::clone(&c.list);
+    }
     let mut list: Vec<(String, String)> = Vec::new();
+    for r in rows.iter() {
+        if let Some(id) = row_prompt_id(t, &r.content)
+            && list.last().is_none_or(|(last, _)| last.as_str() != id)
+        {
+            list.push((id.to_owned(), r.key.clone()));
+        }
+    }
+    let list: Rc<[(String, String)]> = Rc::from(list);
+    if let Ok(mut guard) = cache.try_borrow_mut() {
+        *guard = Some(PromptCache {
+            session: sid.into(),
+            rows: Rc::downgrade(&rows),
+            key,
+            ends: ends.map(|s| s.map(Into::into)),
+            list: Rc::clone(&list),
+        });
+    }
+    list
+}
+
+/// Each row's prompt: the one whose turn it's in. Steers still waiting clear the current turn.
+fn prompt_turns(host: &dyn MessageNavHost, sid: &str) -> HashMap<String, String> {
+    let Some(t) = host.transcript(sid) else { return HashMap::new() };
+    let Some(rows) = host.timeline_rows(sid) else { return HashMap::new() };
     let mut turns = HashMap::new();
     let mut current: Option<String> = None;
     for r in rows.iter() {
-        let prompt = match &r.content {
-            RowContent::User { message, .. } => match t.messages.get(*message) {
-                Some(Message::User { id, .. }) => Some(id.clone()),
-                _ => None,
-            },
-            RowContent::UserImages { id, .. } if t.messages.iter().any(|m| matches!(m, Message::User { id: i, .. } if i == id)) => Some(id.clone()),
-            RowContent::Pending { .. } => {
-                current = None;
-                None
-            }
-            _ => None,
-        };
-        if let Some(id) = prompt {
-            if list.last().is_none_or(|(last, _)| *last != id) {
-                list.push((id.clone(), r.key.clone()));
-            }
-            current = Some(id);
+        if matches!(r.content, RowContent::Pending { .. }) {
+            current = None;
+        } else if let Some(id) = row_prompt_id(t, &r.content) {
+            current = Some(id.to_owned());
         }
         if let Some(id) = &current {
             turns.insert(r.key.clone(), id.clone());
         }
     }
-    (list, turns)
+    turns
 }
 
 /// Moves a step's seek on: puts a revealed prompt at the timeline's top the frame after its

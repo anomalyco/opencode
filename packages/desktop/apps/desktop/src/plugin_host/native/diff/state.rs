@@ -10,15 +10,15 @@ use crate::review::{ChangeMode, SessionReview};
 fn bundled_review_running(app: &App) -> bool {
     app.plugins
         .running()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
-/// Whether the bundled `review` plugin is active (running or dormant, not disabled or shadowed
-/// by a third-party plugin), so cold sessions read its saved change mode even while it sleeps.
+/// Whether the bundled `review` plugin (or its explicit override) is active (running or dormant,
+/// not disabled or shadowed by a third-party plugin), so cold sessions read its saved change mode.
 fn bundled_review_listed(app: &App) -> bool {
     app.plugins
         .listed()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
 pub(super) fn live_review_base_of(source: &crate::Source) -> Option<&str> {

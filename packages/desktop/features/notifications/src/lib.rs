@@ -7,8 +7,10 @@
 //!
 //! Only a live window with a person at it posts (`NotificationsHost::persists`), through
 //! `rune_notify`: Notification Center on macOS, toasts on Windows (`identify` gives the app its
-//! name and icon there), and `org.freedesktop.Notifications` on Linux (`identify` registers the
-//! display name and the build's desktop entry). Where `rune_notify::available()` is `false`,
+//! name and icon there), `org.freedesktop.Notifications` on Linux (`identify` registers the
+//! display name and the build's desktop entry), and the browser `Notification` API on `wasm32`
+//! (with an optional Service Worker fallback hook for PWAs where `new Notification` throws).
+//! Where `rune_notify::available()` is `false`,
 //! platform calls are safe no-ops.
 
 #![forbid(unsafe_code)]
@@ -141,9 +143,6 @@ impl Drop for Notifier {
     }
 }
 
-/// Clicks from any thread, for whichever window they're for ([`actions::take`]), paired with
-/// their retry [`WaitState`] so orphaned clicks keep their deadline across windows.
-pub(crate) static CLICKS: Mutex<Vec<actions::QueuedClick>> = Mutex::new(Vec::new());
 /// Live window wakers as weak references, pruned on [`Notifier::drop`] and during wakeups so
 /// closed windows never retain strong wakers or accumulate entries.
 static WAKERS: Mutex<Vec<(u64, WeakWaker)>> = Mutex::new(Vec::new());
@@ -274,7 +273,7 @@ impl Notifier {
 
     /// A click on a notification, from any thread: it waits for its window's poll.
     fn click(click: rune_notify::Click) {
-        CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(actions::QueuedClick::new(click));
+        actions::push_queued(actions::QueuedClick::new(click));
         wake_all();
     }
 
@@ -360,7 +359,10 @@ impl Notifier {
 /// clearing notifications, re-probing `Unavailable` on platforms where availability can transition
 /// asynchronously (e.g. Linux D-Bus worker startup / daemon restart or Windows identity adoption).
 pub(crate) fn ensure_sink(host: &mut dyn NotificationsHost) {
-    sync_sink(host, !cfg!(target_os = "macos"));
+    sync_sink(
+        host,
+        !cfg!(any(target_os = "macos", target_arch = "wasm32")),
+    );
 }
 
 /// Keeps the window's notification sink in sync with `rune_notify::available()` without dirtying
@@ -572,7 +574,7 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
                 continue;
             }
             actions::Outcome::Wait => {
-                CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(queued);
+                actions::push_queued(queued);
                 waiting = true;
                 continue;
             }
@@ -616,6 +618,18 @@ fn connect_system() {
     });
 }
 
+#[cfg(target_arch = "wasm32")]
+type WebFallback = (fn(&str, &str, &str, &[(&str, &str)]) -> bool, fn(&str));
+#[cfg(target_arch = "wasm32")]
+static WEB_FALLBACK: std::sync::OnceLock<WebFallback> = std::sync::OnceLock::new();
+
+/// Registers the `wasm32` Service Worker notification fallback used when `rune_notify::post`
+/// returns `false` (for example Android/iOS PWAs where `new Notification(...)` throws).
+#[cfg(target_arch = "wasm32")]
+pub fn set_web_fallback(post: fn(&str, &str, &str, &[(&str, &str)]) -> bool, remove: fn(&str)) {
+    let _ = WEB_FALLBACK.set((post, remove));
+}
+
 struct System;
 
 impl Sink for System {
@@ -634,11 +648,26 @@ impl Sink for System {
             Some(ask) => actions::buttons(n, ask),
             None => n,
         };
-        rune_notify::post(&n);
+        let posted = rune_notify::post(&n);
+        #[cfg(target_arch = "wasm32")]
+        if !posted && let Some((fallback, _)) = WEB_FALLBACK.get() {
+            let info = [
+                ("session", note.session.as_str()),
+                ("server", server),
+                ("window", note.window.as_str()),
+            ];
+            let _ = fallback(&note.id, note.title, &note.body, &info);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = posted;
     }
 
     fn remove(&mut self, id: &str) {
         rune_notify::remove(&[id]);
+        #[cfg(target_arch = "wasm32")]
+        if let Some((_, remove_fallback)) = WEB_FALLBACK.get() {
+            remove_fallback(id);
+        }
     }
 
     fn post_raw(&mut self, id: &str, title: &str, body: &str, info: &[(&str, &str)]) -> bool {
@@ -646,7 +675,14 @@ impl Sink for System {
         for &(k, v) in info {
             n = n.info(k, v);
         }
-        rune_notify::post(&n)
+        if rune_notify::post(&n) {
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((fallback, _)) = WEB_FALLBACK.get() {
+            return fallback(id, title, body, info);
+        }
+        false
     }
 }
 
@@ -663,6 +699,7 @@ pub fn clicked(click: &rune_notify::Click) {
 /// the app's name and icon. On Windows, the setup registered the toasts' name and icon and the
 /// app's URL scheme for the install (`win_install::register`), and [`settle_identity`] finds out
 /// after the first frame whether this is that install. macOS takes all of it from the bundle.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn identify(product: &win_install::Product, headless: bool) {
     if headless {
         return;
@@ -730,7 +767,7 @@ fn settle_once(product: win_install::Product) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
 pub fn settle_identity(product: &win_install::Product, headless: bool) {
     let _ = (product, headless);
 }
@@ -740,6 +777,7 @@ pub fn settle_identity(product: &win_install::Product, headless: bool) {
 /// activation (a few ms after the class is up) and starts as the app does, its first window
 /// answering the click. The app's own server ended with it, so its requests did too; a request
 /// the window no longer finds opens its session instead.
+#[cfg(target_os = "windows")]
 pub fn take_activation(args: &[String], product: &win_install::Product) {
     if !args.iter().any(|a| a == "--toast-activated" || a.eq_ignore_ascii_case("-Embedding")) {
         return;
@@ -747,4 +785,9 @@ pub fn take_activation(args: &[String], product: &win_install::Product) {
     if let Some(click) = rune_notify::wait_activation(&product.toast_activator(), std::time::Duration::from_secs(5)) {
         Notifier::click(click);
     }
+}
+
+#[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
+pub fn take_activation(args: &[String], product: &win_install::Product) {
+    let _ = (args, product);
 }

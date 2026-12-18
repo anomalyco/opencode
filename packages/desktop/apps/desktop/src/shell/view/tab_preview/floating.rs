@@ -122,6 +122,7 @@ mod imp {
             if let Ok(mut guard) = self.inner.try_borrow_mut() {
                 let inner = &mut *guard;
                 inner.parent = Some(handle.clone());
+                inner.allow_shadow_bleed = None;
                 if let Some(host) = inner.host.as_mut() {
                     host.bind_window(handle.clone());
                     PopupInner::bind_host_waker(host, inner.waker.as_ref(), &inner.wake_epoch);
@@ -415,6 +416,9 @@ mod imp {
                 srgb_blend: rune::theme::blends_srgb(),
                 zoom,
                 dir,
+                requested_shadow_inset: 0.0,
+                shadow_inset: 0.0,
+                shadow_inset_scale: window_scale,
             },
         };
         let mut guard = slot.bridge.inner.borrow_mut();

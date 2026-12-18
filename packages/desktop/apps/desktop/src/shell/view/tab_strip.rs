@@ -37,7 +37,7 @@ pub(crate) static DRAFT_PENCIL: Icon = Icon {
     body: r#"<path d="M9.00002 13.5H14M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
 };
 
-/// What navigation groups add to a strip (`TabStripSection`,
+/// What breaks and labels add to a strip (`TabStripSection`,
 /// `tab-strip.tsx:642-658`, `tabLabel`, `tab-strip.tsx:1027`): what stands between its tabs,
 /// which of them a header names, and optional faint trailing labels on vertical tabs.
 #[derive(Default)]
@@ -45,23 +45,12 @@ pub(crate) struct Sections {
     /// A group's header down the sidebar, a divider between two groups: each before a tab, by
     /// its place in the strip. A drag stays between two of them (`tab-strip.tsx:1205-1206`).
     pub breaks: TabBreaks,
-    /// Grouped tabs precede loose tabs. The final member ends the rail before the next gap.
-    pub rails: Vec<(rune::Color, bool)>,
-    pub side_gap: Option<f32>,
     /// For each tab of the strip, whether its group's header names its project, so the tab
     /// leaves out its avatar (`hideAvatars`).
     pub bare: Vec<bool>,
     /// Vertical only: optional faint trailing label per tab (e.g. its server name in Customize,
     /// `packages/app/src/shell/titlebar/tab-strip.tsx:1027`).
     pub labels: Vec<Option<String>>,
-}
-
-impl Sections {
-    /// Appends a break before tab `before` and records its boundary/length metadata so per-tab
-    /// `slot::item` memoization remains valid while group breaks are present.
-    pub(crate) fn push_break(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
-        self.breaks.push(key, before, el, length);
-    }
 }
 
 /// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
@@ -193,40 +182,6 @@ pub(crate) fn tab_strip_filtered(
     sections: Sections,
 ) -> El {
     strip(s, p, key, orientation, viewport, trailing, indices, false, sections, true)
-}
-
-/// A vertical side strip of `indices` (in `s.tabs`) partitioned by optional `sections` breaks
-/// (e.g. manual group headers and the ungrouped-tabs barrier). Keeping every section in one
-/// `TabStrip` lets all side tabs share `App.gestures.tab_drag` without sibling drag-state
-/// reconciliation cancelling drags; `TabStrip` prevents drags from crossing break boundaries.
-pub(crate) fn grouped_strip(s: &App, p: &Pal, key: &str, indices: &[usize], sections: Sections) -> El {
-    let indent = sections.side_gap.is_some() && !sections.breaks.is_empty();
-    let mut strip = strip(s, p, key, TabOrientation::Vertical, None, None, indices, false, sections, false);
-    if indent {
-        indent_members(&mut strip, &format!("{key}-list"));
-    }
-    strip
-}
-
-// TabItem::decorate replaces the slot's existing menu and drag decoration. Inset just the
-// mounted slot roots in the kit's list, leaving the vertical hit areas and pitches intact.
-// All group members precede the rest barrier; virtual spacers and headers keep full width.
-fn indent_members(node: &mut El, list_key: &str) {
-    if node.key_ref() != Some(list_key) {
-        for child in &mut node.children {
-            indent_members(child, list_key);
-        }
-        return;
-    }
-    for child in &mut node.children {
-        let Some(key) = child.key_ref() else { continue };
-        if key.ends_with("-break-nav-tabs-rest") {
-            break;
-        }
-        if key.starts_with("t-") {
-            child.set_pl(16.0);
-        }
-    }
 }
 
 /// Precomputed per-tab display face, status, menu target, and routing flags shared between
@@ -532,7 +487,7 @@ fn strip(
                         on || (renaming_any && menus.renames(&target(s, t))) || previewed == Some(uid)
                     }
                 };
-                TabSlot { id: uid.into(), pinned: false, two_line: false, keep }
+                TabSlot::new(uid).keep(keep)
             })
             .collect();
         let order: std::rc::Rc<[usize]> = indices.into();
@@ -541,7 +496,6 @@ fn strip(
         let break_plan_for_tabs = break_plan.as_ref().map(std::rc::Rc::clone);
         let bare = sections.bare;
         let labels = sections.labels;
-        let rails = sections.rails;
         let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
         let lazy_marks = metas.is_none().then(|| s.marks_snapshot());
         let mut strip = TabStrip::new(key, orientation)
@@ -571,7 +525,6 @@ fn strip(
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
                     shortcuts.as_deref().and_then(|v| v[index]),
-                    rails.get(index).copied(),
                     break_plan_for_tabs.as_deref().map(|bp| bp.for_tab(index)),
                     ctx,
                 )
@@ -626,9 +579,6 @@ fn strip(
                     s.reorder_visible_tabs(&order, r.from, r.to);
                 }
             });
-        if let Some(gap) = sections.side_gap {
-            strip = strip.gap(gap).overflow(rune_kit::shell::TabOverflow::Scroll { fade_width: 0.0 });
-        }
         if !sel_mod {
             strip = strip.drag_state(&s.gestures.tab_drag, |s: &mut App| &mut s.gestures.tab_drag);
         }
@@ -710,9 +660,26 @@ pub(super) struct TabFace<'a> {
     pub project: Option<&'a model::Project>,
 }
 
+fn active_project<'a>(
+    s: &'a App,
+    info: Option<&model::SessionInfo>,
+    dir: &str,
+) -> Option<&'a model::Project> {
+    info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir))
+}
+
+/// A draft has no session yet, so its project is its folder's. `projects` lists the active
+/// server's only, so a draft on another server has none.
+fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
+    if t.server != *s.checkout.active_untracked() {
+        return None;
+    }
+    s.project_at(&t.directory)
+}
+
 fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     if t.is_draft() {
-        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: None };
+        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: draft_project(s, t) };
     }
     if t.server != *s.checkout.active_untracked() {
         let known = s.checkout.known(&t.server, &t.id);
@@ -725,13 +692,27 @@ fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     }
     let info = s.session_untracked(&t.id);
     let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
-    let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir));
+    let project = active_project(s, info, dir);
     TabFace {
         title: tab_title_cow(info.map_or(t.title.as_str(), |i| &*i.title)),
         session_title: info.map(|i| &*i.title),
         dir,
         project,
     }
+}
+
+/// Borrowed project of `t`, matching [`face`]'s `.project` and tracked reads without formatting or
+/// allocating its title (or calling `checkout.known` on parked servers).
+pub(crate) fn project_of<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
+    if t.is_draft() {
+        return draft_project(s, t);
+    }
+    if t.server != *s.checkout.active_untracked() {
+        return s.checkout.project(&t.server, &t.id);
+    }
+    let info = s.session_untracked(&t.id);
+    let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
+    active_project(s, info, dir)
 }
 
 /// What a tab shows of its session, read on the tab's own server: live on the server the window

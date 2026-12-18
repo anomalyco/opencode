@@ -186,7 +186,7 @@ fn hash_notice_spec(
             )
                 .hash(h);
         }
-        NoticeKind::Idle
+        NoticeKind::Idle(_)
         | NoticeKind::Moved { .. }
         | NoticeKind::Instructions { .. }
         | NoticeKind::Restart
@@ -557,6 +557,9 @@ fn spec_sig_inner(
             sources,
             extra,
         } => {
+            if ctx.assistive {
+                return None;
+            }
             let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
             if reply.is_some_and(|i| {
                 (host.line_hold)().is_draining(&t.session, t.messages[i as usize].id())

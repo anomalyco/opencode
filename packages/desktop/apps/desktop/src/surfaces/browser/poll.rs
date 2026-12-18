@@ -391,9 +391,12 @@ impl App {
             return visible;
         };
         let active_srv = crate::servers::runtime::active(self);
-        let empty = SessionTabs::default();
         let side = self.kernel.slots.get(&crate::panels::SIDE);
-        let tabs = side.sessions.get(&reg.session_id).map_or(&empty, |st| &st.tab_state.tabs);
+        let tabs = if let Some(st) = side.sessions.get(&reg.session_id) {
+            &st.tab_state.tabs
+        } else {
+            SessionTabs::empty()
+        };
         let panel_surfaces = self.workspace_panes.browser.panel_surfaces.borrow();
         for pane in SESSION_PANES {
             if !pane_is_open(pane, side_is_open, bottom_is_open) {
@@ -465,7 +468,9 @@ impl App {
 
     fn sync_visible_browser_tabs_at(&mut self, now: Instant, hard_hidden: bool) {
         let side_closing = self.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some();
-        let embeds_empty = self.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty() && crate::surfaces::files::pdf::is_empty(self);
+        let embeds_empty = self.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty()
+            && crate::surfaces::files::pdf::is_empty(self)
+            && crate::surfaces::mcp_apps::is_empty(self);
         let stamp = if embeds_empty && !side_closing {
             let vis = &rune::Tracked::untracked(&self.workspace_panes.browser).visibility;
             if matches!(vis.slide, CloseSlide::Idle) {

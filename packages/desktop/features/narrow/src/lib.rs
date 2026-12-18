@@ -46,6 +46,9 @@ pub struct Narrow {
     pub view: View,
     /// The route key the narrow shell last heard of.
     routed: RefCell<Option<String>>,
+    /// Reusable scratch buffer for formatting the current route key in [`follow_route`];
+    /// always cleared before storing back so `PartialEq` and `Clone` stay unaffected.
+    route_scratch: RefCell<String>,
     /// The active server key the narrow shell last heard of (for cross-server cleanup).
     routed_server: RefCell<Option<String>>,
     pub tabs: TabsDrawer,
@@ -257,11 +260,29 @@ fn expire_pending(host: &mut dyn NarrowHost, now: f64) {
 /// Deliver a route change with the navigation that caused it. Remembering the route is
 /// bookkeeping, not a change to what the shell draws.
 pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
-    let route_key = host.route_key();
-    if host.narrow_state().routed.borrow().as_deref() == Some(route_key.as_str()) {
+    let state = host.narrow_state();
+    let mut scratch = state.route_scratch.take();
+    scratch.clear();
+    host.write_route_key(&mut scratch);
+    let changed = {
+        let mut routed = state.routed.borrow_mut();
+        match &mut *routed {
+            Some(prev) if *prev == scratch => false,
+            Some(prev) => {
+                std::mem::swap(prev, &mut scratch);
+                true
+            }
+            slot => {
+                *slot = Some(std::mem::take(&mut scratch));
+                true
+            }
+        }
+    };
+    scratch.clear();
+    state.route_scratch.replace(scratch);
+    if !changed {
         return false;
     }
-    host.narrow_state().routed.replace(Some(route_key));
     let server = host.active_server_key();
     let prev_server = host.narrow_state().routed_server.replace(Some(server.clone()));
     if prev_server.as_deref().is_some_and(|prev| !host.same_server_key(prev, &server)) {

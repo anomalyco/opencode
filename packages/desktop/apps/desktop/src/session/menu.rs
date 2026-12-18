@@ -70,30 +70,11 @@ impl SessionMenuHost for App {
         self.tab_summaries()
     }
 
-    /// Open tabs in the displayed Tabs-mode order, including pinned tabs, for tab commands when
-    /// the target is outside the strip.
-    fn displayed_tabs(&self) -> Vec<TabSummary> {
-        if crate::shell::navigation::tabs::displayed_order_applies(self) {
-            return crate::shell::navigation::tabs::displayed_open_uids(self)
-                .into_iter()
-                .filter_map(|uid| self.tabs.iter().find(|t| t.uid_eq(uid.as_str())).map(crate::tabs::Tab::summary))
-                .collect();
-        }
-        self.tab_summaries()
-    }
-
     /// Tabs' strip leaves out the tabs its pinned area holds (`tab-strip.tsx:715-719`). A narrow
-    /// window's drawer shows every tab (`titlebar.tsx:840-855`). In New navigation Tabs mode the
-    /// remaining tabs follow the displayed group/collapse order.
+    /// window's drawer shows every tab (`titlebar.tsx:840-855`).
     fn strip_tabs(&self) -> Vec<TabSummary> {
         if self.narrow() {
             return self.tab_summaries();
-        }
-        if crate::shell::navigation::tabs::displayed_order_applies(self) {
-            return crate::shell::navigation::tabs::displayed_strip_tabs(self)
-                .into_iter()
-                .map(crate::tabs::Tab::summary)
-                .collect();
         }
         self.tabs.iter().filter(|t| !crate::tabs::pins::holds(self, t)).map(crate::tabs::Tab::summary).collect()
     }
@@ -185,6 +166,10 @@ impl SessionMenuHost for App {
         crate::windows::peer::touch(self);
     }
 
+    fn is_narrow(&self) -> bool {
+        self.narrow()
+    }
+
     fn on_rename_focus_taken(&mut self) {
         self.composer.focused = false;
         self.search.focused = false;
@@ -192,6 +177,15 @@ impl SessionMenuHost for App {
 
     fn refresh_session(&mut self, id: &str) {
         self.fetch_info(id);
+    }
+
+    fn session_row_menu_items(&self, session_id: &str) -> Vec<(String, String, bool, Option<rune::IconSource>)> {
+        crate::plugin_host::commands::session_row_menu_items(self, session_id)
+    }
+
+    fn run_session_row_menu_item(&mut self, item_key: &str, session_id: &str, tx: &mut Tx) -> bool {
+        crate::plugin_host::run_menu_item(self, item_key, session_id, tx);
+        true
     }
 
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
@@ -205,6 +199,10 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| s.open_in_background(id));
     }
 
+    fn pin_menu_extra(&self, server: &ServerKey, id: &str) -> Vec<crate::session_menu::Line> {
+        crate::tabs::pins::menu_lines(self, server, id)
+    }
+
     fn run_pin_menu_extra(&mut self, server: &ServerKey, id: &str, menu_id: &str, tx: &mut Tx) -> bool {
         crate::tabs::pins::run_menu(self, server, id, menu_id, tx)
     }
@@ -212,7 +210,7 @@ impl SessionMenuHost for App {
     fn tab_menu_extra(&self, uid: &str) -> Vec<crate::session_menu::Line> {
         // Experimental › Snooze tabs adds its submenu after the others.
         let snooze = crate::tabs::snooze::menu_lines(self, uid);
-        let mut out = crate::shell::navigation::groups::tab_menu_lines(self, uid);
+        let mut out = crate::view::sidebar::sections::tab_menu_lines(self, uid);
         if let Some(t) = self.tab(uid)
             && !t.is_draft()
         {
@@ -234,7 +232,7 @@ impl SessionMenuHost for App {
         {
             return true;
         }
-        crate::shell::navigation::groups::run_tab_menu(self, uid, menu_id, tx)
+        crate::view::sidebar::sections::run_tab_menu(self, uid, menu_id, tx)
     }
 
     fn close_tab(&mut self, uid: &str, tx: &mut Tx) {
@@ -258,9 +256,7 @@ impl SessionMenuHost for App {
     }
 
     fn on_sessions_hidden(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) {
-        let order = self.nav_delete_order(tx);
         self.on_sessions_hidden_impl(server, ids, tx);
-        self.nav_focus_after_delete(order, tx);
     }
 
     fn on_sessions_unhidden(&mut self, server: &ServerKey, session: &str, restored: &[SessionInfo], restore_focus: bool, tx: &mut Tx) {
@@ -350,8 +346,8 @@ fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
         crate::status_toast::fail(s, opencode_i18n::t!("command.session.cd.required"), "");
         return;
     }
-    s.job(move |srv| {
-        let moved = srv.move_session(&session, &directory);
+    s.job_async(move |srv| async move {
+        let moved = srv.move_session(&session, &directory).await;
         Box::new(move |s: &mut App, _tx: &mut Tx| {
             if let Err(error) = moved {
                 crate::status_toast::failed_wire(s, opencode_i18n::t!("command.session.cd.failed"), &error);
@@ -379,7 +375,12 @@ impl Feature<App> for SessionMenuFeature {
                 |s, tx| {
                     let Some(id) = s.open_root_session() else { return };
                     tx.instant();
-                    s.begin_rename(&Target::active(s, &id, Spot::Header));
+                    let target = Target::active(s, &id, Spot::Header);
+                    if s.narrow() {
+                        s.open_rename_dialog(&target);
+                    } else {
+                        s.begin_rename(&target);
+                    }
                 },
             )
             // As in the TUI, `/rename <title>` renames and a bare `/rename` asks the server to
@@ -393,7 +394,11 @@ impl Feature<App> for SessionMenuFeature {
             .bind_id(Bind::Rename.id())
             .when(|s| {
                 let menus = s.kernel.slots.get(&MENUS);
-                s.open_root_session().is_some_and(|id| menus.renaming().is_none() && !menus.generating(crate::servers::runtime::active(s), &id))
+                s.open_root_session().is_some_and(|id| {
+                    menus.renaming().is_none()
+                        && !menus.rename_dialog_open()
+                        && !menus.generating(crate::servers::runtime::active(s), &id)
+                })
             }),
         );
         builder.add_command(
@@ -460,16 +465,19 @@ impl Feature<App> for SessionMenuFeature {
             .section("session")
             .when(|s| s.active_session_id().is_some()),
         );
-        // Archive session (`use-session-commands.tsx` `session.archive`, opencode#65428): the open root
-        // session; its tab closes, as archiving it from the sidebar does. It toggles, so the one
-        // shortcut archives a session and brings an archived one back (opencode#66327).
+        // Hide until reply, where Desktop archives (`use-session-commands.tsx` `session.archive`,
+        // opencode#65428): the open root session leaves the sidebar until it replies, on this
+        // machine only. An archived one is brought back (opencode#66327).
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.archive",
-                opencode_i18n::key!("command.session.archive"),
+                opencode_i18n::key!("rune.navigation.hide.verb.reply"),
                 crate::commands::order::SESSION_ARCHIVE,
                 |s, tx| match s.open_root_archived() {
-                    Some((id, false)) => App::archive_session(s, &id, tx),
+                    Some((id, false)) => {
+                        let server = crate::servers::runtime::active(s).clone();
+                        crate::shell::navigation::apply_hide(s, &server, &id, 0, "hide:reply", tx);
+                    }
                     Some((id, true)) => App::unarchive_session(s, &id),
                     None => {}
                 },

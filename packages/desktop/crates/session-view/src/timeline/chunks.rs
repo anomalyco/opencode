@@ -155,7 +155,7 @@ pub(super) fn project_chunk(
                 aborted = a.failure().is_some_and(|f| interrupted(&f.kind));
                 changed_set.extend(a.changed().iter().cloned());
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => has_idle = true,
+            Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => has_idle = true,
             _ => {}
         }
     }
@@ -440,6 +440,11 @@ pub(super) fn phase_rows(
                 edges: rhythm::block_edges(&b, tiles),
                 kind,
                 live: block_live,
+                has_mcp_app: match &b {
+                    Block::Calls { steps, .. } | Block::Group { steps, .. } =>
+                        steps.iter().any(|st| st.tool_ref().is_some_and(|t| t.summary().has_mcp_app())),
+                    _ => false,
+                },
                 shimmers,
             }),
         };

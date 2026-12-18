@@ -371,6 +371,7 @@ fn markdown_view_inner<S: TimelineHost>(
     } else {
         None
     };
+    let chip_rewritten = chips.is_some();
     let (src, tips, scan, stream_key) = match chips {
         Some(rewritten) => {
             let next_scan = if rewritten.added.consumed_backtick {
@@ -383,6 +384,24 @@ fn markdown_view_inner<S: TimelineHost>(
         None => (Cow::Borrowed(src), Vec::new(), scan, stream_key),
     };
     let src = src.as_ref();
+    let src_len = src.len();
+    let expected_epoch = stream_key.filter(|k| k.len == src_len).map(|k| k.epoch);
+    let code_source_meta = (streaming
+        && !chip_rewritten
+        && !session.is_empty()
+        && scan.is_none_or(|sc| sc.has(row_height::FLAG_FENCE)))
+    .then(|| message.zip(text_part).zip(expected_epoch))
+    .flatten();
+    let code_source_cell: std::cell::OnceCell<Option<crate::style::CodeSourceRef>> =
+        std::cell::OnceCell::new();
+    let make_code_source = || {
+        code_source_cell
+            .get_or_init(|| {
+                let ((msg, part), epoch) = code_source_meta?;
+                crate::style::CodeSourceRef::for_part(s, session, msg, part, src_len, epoch)
+            })
+            .clone()
+    };
     let links = if !streaming && scan.is_none_or(|sc| sc.has(FLAG_TICK)) {
         s.code_links(session, src, false)
     } else {
@@ -404,6 +423,7 @@ fn markdown_view_inner<S: TimelineHost>(
     };
     let hints = scan.map(row_height::TextScan::markdown_hints);
     let animate = crate::style::streaming_motion(s);
+    let heading_offset = std::cell::Cell::new(None);
     let media = std::cell::OnceCell::new();
 
     markdown_view_outlined(
@@ -435,26 +455,28 @@ fn markdown_view_inner<S: TimelineHost>(
             },
             table_bleed: &|body, allow| table_bleed_style(s, p, session, body, allow, scan),
             try_split: &|body, style, bool_code_ov, max_w, pl| {
-                stream_prefix::try_render_split(
-                    s,
-                    p,
-                    session,
-                    row_key,
-                    body,
-                    fade,
-                    animate,
-                    message,
-                    prompt,
-                    scan,
-                    &tips,
-                    stream_key,
-                    style,
-                    bool_code_ov,
-                    max_w,
-                    pl,
-                    &get_msg_rc,
-                    &make_media,
-                )
+                crate::style::with_code_source(row_key, make_code_source(), || {
+                    stream_prefix::try_render_split(
+                        s,
+                        p,
+                        session,
+                        row_key,
+                        body,
+                        fade,
+                        animate,
+                        message,
+                        prompt,
+                        scan,
+                        &tips,
+                        stream_key,
+                        style,
+                        bool_code_ov,
+                        max_w,
+                        pl,
+                        &get_msg_rc,
+                        &make_media,
+                    )
+                })
             },
             document_fade: &|split| {
                 if streaming && let Some((id, part)) = message.zip(text_part) {
@@ -465,19 +487,21 @@ fn markdown_view_inner<S: TimelineHost>(
             },
             md_width: &|seg| group_hash::markdown_width_for(s, Some(session), seg),
             styled_wrap: &|scope, body, eff_fade, style, bool_code_ov, highlights, whole| {
-                let wrap = crate::style::CodeWrap::of(s, scope).with_overflow_frame(
-                    bool_code_ov
-                        .then(|| crate::genui::column_frame_key_for(s, Some(session)))
-                        .flatten(),
-                );
-                crate::style::markdown_styled_wrap_scanned::<S, _>(
+                let wrap = crate::style::CodeWrap::of(s, scope)
+                    .with_overflow_frame(
+                        bool_code_ov
+                            .then(|| crate::genui::column_frame_key_for(s, Some(session)))
+                            .flatten(),
+                    )
+                    .with_code_source(if whole { make_code_source() } else { None });
+                crate::style::markdown_styled_wrap_scanned::<S>(
                     p,
                     body,
                     eff_fade,
                     streaming,
                     animate,
                     style,
-                    highlights,
+                    &highlights,
                     crate::copied::shared(s),
                     &get_msg_rc,
                     || {
@@ -493,6 +517,11 @@ fn markdown_view_inner<S: TimelineHost>(
                     wrap,
                     if whole { hints } else { None },
                     if whole { stream_key } else { None },
+                    heading_offset.get().unwrap_or_else(|| {
+                        let offset = crate::style::reply_heading_offset(src, streaming);
+                        heading_offset.set(Some(offset));
+                        offset
+                    }),
                 )
             },
             video_reply: &|render_seg| {

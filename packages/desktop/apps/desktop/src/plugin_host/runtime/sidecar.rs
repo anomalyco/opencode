@@ -44,7 +44,9 @@ mod imp {
     }
 
     #[inline]
-    pub(crate) fn request_package_reload(
+
+
+pub(crate) fn request_package_reload(
         _app: &mut App,
         _plugin_id: &str,
         _dir: Option<std::path::PathBuf>,
@@ -147,8 +149,67 @@ mod imp {
         },
     }
 
-    fn inspect_sidecar_target() -> SidecarTarget {
-        let stamp = crate::servers::runtime::sidecar_stamp();
+    fn local_project_dirs_hash(app: &App) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        if let Some(home) = app.kernel.slots.try_untracked(&crate::projects::HOME_STATE) {
+            for sv in &home.servers {
+                if !sv.key.is_sidecar() {
+                    continue;
+                }
+                for proj in &sv.projects {
+                    proj.directory.hash(&mut h);
+                }
+            }
+        }
+        h.finish()
+    }
+
+    fn local_project_dirs(app: &App, home_dir: &str) -> Vec<String> {
+        let mut dirs = Vec::new();
+        if let Some(home) = app.kernel.slots.try_untracked(&crate::projects::HOME_STATE) {
+            for sv in &home.servers {
+                if !sv.key.is_sidecar() {
+                    continue;
+                }
+                for proj in &sv.projects {
+                    let d = proj.directory.trim();
+                    if !d.is_empty() && d != home_dir && std::path::Path::new(d).is_absolute() {
+                        dirs.push(d.to_owned());
+                    }
+                }
+            }
+        }
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    fn scope_stamp(app: &App) -> u64 {
+        use std::cell::Cell;
+        use std::hash::{Hash, Hasher};
+        thread_local! {
+            static LAST: Cell<(usize, u64, u64)> = const { Cell::new((0, u64::MAX, 0)) };
+        }
+        let home_ver = app.kernel.slots.version(&crate::projects::HOME_STATE);
+        let key_ptr = std::ptr::from_ref(&app.plugins.shared.images).addr();
+        let proj_hash = {
+            let (p, v, h) = LAST.get();
+            if p == key_ptr && v == home_ver {
+                h
+            } else {
+                let next = local_project_dirs_hash(app);
+                LAST.set((key_ptr, home_ver, next));
+                next
+            }
+        };
+        let mut h = std::hash::DefaultHasher::new();
+        (crate::servers::runtime::sidecar_stamp(), proj_hash).hash(&mut h);
+        h.finish()
+    }
+
+    fn inspect_sidecar_target(app: &App) -> SidecarTarget {
+        let stamp = scope_stamp(app);
         if !crate::servers::runtime::is_local_sidecar(&ServerKey::sidecar()) {
             return SidecarTarget::Unavailable {
                 stamp,
@@ -187,7 +248,7 @@ mod imp {
         let Some(slot) = app.kernel.slots.try_untracked(&SIDECAR_GUI_SYNC) else {
             return false;
         };
-        let stamp = crate::servers::runtime::sidecar_stamp();
+        let stamp = scope_stamp(app);
         let ms = now_ms();
         COORD.with_borrow(|c| {
             c.dir_watcher.as_ref().is_some_and(DirResyncWatcher::has_dirty)
@@ -240,6 +301,15 @@ mod imp {
     /// Queues an explicit manual Reload for an adopted `Tier::Package` plugin keyed to its
     /// owner directory and coordinator generation so unchanged packages still restart/recover
     /// after a fresh refresh while requests for obsolete owners/generations are discarded.
+    pub(crate) fn commit_applied_version(app: &App, id: &str, ver: u64) {
+        if let Some(slot) = app.kernel.slots.try_untracked(&SIDECAR_GUI_SYNC) {
+            let mut applied = slot.applied_versions.borrow_mut();
+            if applied.get(id).copied().unwrap_or(0) < ver {
+                applied.insert(id.to_owned(), ver);
+            }
+        }
+    }
+
     pub(crate) fn request_package_reload(
         app: &mut App,
         plugin_id: &str,
@@ -372,8 +442,21 @@ mod imp {
                 FetchOutcome::Fetched {
                     attempt,
                     sidecar_gen,
-                    packages,
+                    mut packages,
+                    incomplete,
                 } => {
+                    if incomplete {
+                        // Preserve currently known project-scoped packages whose directory failed to scan.
+                        let seen: std::collections::BTreeSet<String> =
+                            packages.iter().map(|p| p.entry.server_id.clone()).collect();
+                        COORD.with_borrow(|c| {
+                            for (sid, prev) in &c.fetched {
+                                if !seen.contains(sid) {
+                                    packages.push(prev.clone());
+                                }
+                            }
+                        });
+                    }
                     let mut fetched_map: BTreeMap<String, FetchedPackage> = BTreeMap::new();
                     let mut entries = Vec::with_capacity(packages.len());
                     for pkg in packages {
@@ -433,7 +516,7 @@ mod imp {
         }
 
         // 2. Drive the explicit machine from the current sidecar & home-directory observation.
-        match inspect_sidecar_target() {
+        match inspect_sidecar_target(app) {
             SidecarTarget::Eligible { stamp, .. } => {
                 let effects = COORD.with_borrow_mut(|c| {
                     c.machine
@@ -487,10 +570,13 @@ mod imp {
                 SidecarGuiEffect::StartFetch {
                     attempt,
                     sidecar_gen,
-                } => match inspect_sidecar_target() {
+                } => match inspect_sidecar_target(app) {
                     SidecarTarget::Eligible {
                         server, home_dir, ..
-                    } => spawn_fetch(server, home_dir, attempt, sidecar_gen, app.plugins.waker.clone()),
+                    } => {
+                        let projects = local_project_dirs(app, &home_dir);
+                        spawn_fetch(server, home_dir, projects, attempt, sidecar_gen, app.plugins.waker.clone());
+                    }
                     SidecarTarget::Unavailable { stamp, reason } => {
                         let follow = COORD.with_borrow_mut(|c| {
                             c.machine
@@ -623,6 +709,7 @@ mod imp {
             }
         });
 
+        crate::plugin_host::services::app_meta::invalidate_local_options();
         let mut changed = false;
 
         for id in &removed_ids {
@@ -648,7 +735,17 @@ mod imp {
                             Trust::Unknown { .. } | Trust::Deferred { .. }
                         )
                 });
-            if skip_teardown {
+            // Same-digest reload or options-only update on a trusted running package preserves
+            // `BindHotState` by reloading in place inside `reconcile_window_packages`.
+            let preserve_hot = !r.now_refused
+                && (r.only_options || r.forced_reload)
+                && app_half::find(&r.id).is_none_or(|a| a.half.tier != Tier::Package)
+                && app.plugins.find(&r.id).is_some_and(|idx| {
+                    app.plugins.list[idx].tier == Tier::Package
+                        && app.plugins.list[idx].running()
+                        && app.plugins.list[idx].trust.allows()
+                });
+            if skip_teardown || preserve_hot {
                 continue;
             }
             // Coordinate package-only teardown once across every live window without mutating
@@ -671,3 +768,5 @@ pub(crate) use imp::{on_package_teardown_completed, on_plugins_updated, retry_if
 pub(crate) use imp::{
     SIDECAR_GUI_SYNC, has_pending_work, note_remote_gui_server, poll_window, request_package_reload,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plugin_host::runtime) use imp::commit_applied_version;

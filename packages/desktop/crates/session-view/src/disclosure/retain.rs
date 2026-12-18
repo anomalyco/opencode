@@ -74,7 +74,7 @@ pub(super) fn estimated_bytes(d: &Disclosures) -> usize {
     let map_entries = d.0.iter().fold(map_table, |acc, (k, state)| {
         let extra = match state {
             Disclosure::OpeningTail { session, .. } | Disclosure::SettlingTail { session, .. } => session.len(),
-            Disclosure::Open | Disclosure::Shut | Disclosure::Shutting { .. } => 0,
+            Disclosure::Open | Disclosure::Opening { .. } | Disclosure::Shut | Disclosure::Shutting { .. } => 0,
         };
         acc.saturating_add(k.capacity()).saturating_add(extra)
     });

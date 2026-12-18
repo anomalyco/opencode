@@ -71,6 +71,39 @@ impl Search {
     }
 }
 
+/// Reusable scratch buffers shared across every candidate in one `go` call.
+#[derive(Default)]
+struct MatchScratch {
+    simple: Vec<usize>,
+    matches: Vec<usize>,
+}
+
+/// Reusable scratch buffers across candidates and keys in `go`.
+#[derive(Default)]
+struct Scratch {
+    matcher: MatchScratch,
+    scores: Vec<f64>,
+    best: Vec<f64>,
+    shares: Vec<f64>,
+    next: Vec<usize>,
+}
+
+/// Summary of a non-empty `strict` match, keeping only what `spaces` and `go` inspect.
+#[derive(Clone, Copy)]
+struct StrictHit {
+    score: f64,
+    first: usize,
+    last: usize,
+    contiguous: bool,
+}
+
+/// Whether `spaces` is still borrowing `Target::next` or writing into `Scratch::next`.
+#[derive(Clone, Copy)]
+enum NextState {
+    Borrowed,
+    Rewritten,
+}
+
 /// `go(search, targets, { keys })`: which objects (each its keys' targets) the query finds, best first.
 /// An empty query finds none (`noResults`); the lists don't filter then.
 pub fn go(search: &str, objects: &[&[Target]]) -> Vec<usize> {
@@ -79,49 +112,50 @@ pub fn go(search: &str, objects: &[&[Target]]) -> Vec<usize> {
     }
     let s = Search::new(search);
     let mut q = Queue::default();
+    let mut scratch = Scratch::default();
     'outer: for (i, keys) in objects.iter().enumerate() {
         let flags = keys.iter().filter(|t| !t.empty).fold(0, |f, t| f | t.bitflags);
         if s.bitflags & flags != s.bitflags {
             continue;
         }
-        let mut best = vec![NEG; s.spaces.len()];
-        let mut scores = Vec::with_capacity(keys.len());
+        scratch.best.clear();
+        scratch.best.resize(s.spaces.len(), NEG);
+        scratch.scores.clear();
         for t in keys.iter() {
             if t.empty {
-                scores.push(NEG);
+                scratch.scores.push(NEG);
                 continue;
             }
-            let (hit, partial) = algorithm(&s, t, s.contains_space);
-            let Some(hit) = hit else {
-                scores.push(NEG);
+            let Some(hit_score) = algorithm(&s, t, s.contains_space, &mut scratch) else {
+                scratch.scores.push(NEG);
                 continue;
             };
             if s.contains_space {
-                for (b, p) in best.iter_mut().zip(&partial) {
-                    if *p > -1000.0 && *b > NEG {
+                for (b, &p) in scratch.best.iter_mut().zip(&scratch.shares) {
+                    if p > -1000.0 && *b > NEG {
                         let tmp = (*b + p) / 4.0;
                         if tmp > *b {
                             *b = tmp;
                         }
                     }
-                    if *p > *b {
-                        *b = *p;
+                    if p > *b {
+                        *b = p;
                     }
                 }
             }
-            scores.push(hit.score);
+            scratch.scores.push(hit_score);
         }
         let score = if s.contains_space {
-            if best.contains(&NEG) {
+            if scratch.best.contains(&NEG) {
                 continue 'outer;
             }
-            best.iter().sum()
+            scratch.best.iter().sum()
         } else {
-            if scores.iter().all(|s| *s == NEG) {
+            if scratch.scores.iter().all(|s| *s == NEG) {
                 continue;
             }
             let mut score = NEG;
-            for &r in &scores {
+            for &r in &scratch.scores {
                 if r > -1000.0 && score > NEG {
                     let tmp = (score + r) / 4.0;
                     if tmp > score {
@@ -143,18 +177,13 @@ pub fn go(search: &str, objects: &[&[Target]]) -> Vec<usize> {
     out
 }
 
-struct Hit {
-    score: f64,
-    indexes: Vec<usize>,
-}
-
 /// `algorithm` with `allowSpaces` false: a query with a space goes word by word
-/// (`algorithmSpaces`), with each word's share of the score when `partial`.
-fn algorithm(s: &Search, t: &Target, partial: bool) -> (Option<Hit>, Vec<f64>) {
+/// (`algorithmSpaces`), writing each word's share into `scratch.shares` when `partial`.
+fn algorithm(s: &Search, t: &Target, partial: bool, scratch: &mut Scratch) -> Option<f64> {
     if s.contains_space {
-        return spaces(s, t, partial);
+        return spaces(s, t, partial, scratch);
     }
-    (strict(s, t, &t.next), Vec::new())
+    strict(s, t, &t.next, &mut scratch.matcher).map(|hit| hit.score)
 }
 
 /// The next word start after `i`; past the end, the end (JavaScript's `undefined` there).
@@ -164,17 +193,18 @@ fn nx(next: &[usize], i: usize, end: usize) -> usize {
 
 /// `algorithm`'s body: the query's letters in order, then a stricter pass that only takes runs and
 /// word starts, then a substring, scored as fuzzysort scores them.
-fn strict(s: &Search, t: &Target, next: &[usize]) -> Option<Hit> {
+fn strict(s: &Search, t: &Target, next: &[usize], scratch: &mut MatchScratch) -> Option<StrictHit> {
     let (q, h) = (&s.codes[..], &t.lower[..]);
     let (slen, tlen) = (q.len(), h.len());
     if slen == 0 || tlen == 0 {
         return None;
     }
-    let mut simple = Vec::with_capacity(slen);
+    scratch.simple.clear();
+    scratch.simple.reserve(slen);
     let (mut si, mut ti) = (0, 0);
     loop {
         if q[si] == h[ti] {
-            simple.push(ti);
+            scratch.simple.push(ti);
             si += 1;
             if si == slen {
                 break;
@@ -186,10 +216,16 @@ fn strict(s: &Search, t: &Target, next: &[usize]) -> Option<Hit> {
         }
     }
 
+    let first_simple = scratch.simple[0];
     let mut si = 0;
     let mut success = false;
-    let mut matches: Vec<usize> = Vec::with_capacity(slen);
-    let mut ti = if simple[0] == 0 { 0 } else { nx(next, simple[0] - 1, tlen) };
+    scratch.matches.clear();
+    scratch.matches.reserve(slen);
+    let mut ti = if first_simple == 0 {
+        0
+    } else {
+        nx(next, first_simple - 1, tlen)
+    };
     let mut backtrack = 0;
     if ti != tlen {
         loop {
@@ -202,10 +238,10 @@ fn strict(s: &Search, t: &Target, next: &[usize]) -> Option<Hit> {
                     break;
                 }
                 si -= 1;
-                let last = matches.pop().unwrap_or(0);
+                let last = scratch.matches.pop().unwrap_or(0);
                 ti = nx(next, last, tlen);
             } else if q[si] == h[ti] {
-                matches.push(ti);
+                scratch.matches.push(ti);
                 si += 1;
                 if si == slen {
                     success = true;
@@ -218,7 +254,11 @@ fn strict(s: &Search, t: &Target, next: &[usize]) -> Option<Hit> {
         }
     }
 
-    let mut sub = if slen <= 1 { None } else { index_of(h, &s.lower, simple[0]) };
+    let mut sub = if slen <= 1 {
+        None
+    } else {
+        index_of(h, &s.lower, first_simple)
+    };
     let is_sub = sub.is_some();
     let mut is_sub_begin = sub.is_some_and(|i| i == 0 || nx(next, i - 1, tlen) == i);
     if let Some(found) = sub
@@ -235,20 +275,7 @@ fn strict(s: &Search, t: &Target, next: &[usize]) -> Option<Hit> {
         }
     }
 
-    let score_of = |m: &[usize]| {
-        let mut score = 0.0;
-        let mut groups = 0.0;
-        for w in m.windows(2) {
-            let &[prev, curr] = w else {
-                continue;
-            };
-            if curr as isize - prev as isize != 1 {
-                score -= curr as f64;
-                groups += 1.0;
-            }
-        }
-        let first = m.first().copied().unwrap_or(0);
-        let last = m.last().copied().unwrap_or(0);
+    let finish_score = |mut score: f64, groups: f64, first: usize, last: usize| {
         let unmatched = last as f64 - first as f64 - (slen - 1) as f64;
         score -= (12.0 + unmatched) * groups;
         if first != 0 {
@@ -279,70 +306,107 @@ fn strict(s: &Search, t: &Target, next: &[usize]) -> Option<Hit> {
         score - longer
     };
 
-    let best = match (success, sub) {
-        (false, Some(at)) => (at..at + slen).collect(),
-        (false, None) => simple,
-        (true, Some(at)) if is_sub_begin => (at..at + slen).collect(),
-        (true, _) => matches,
+    let sub_hit = match (success, sub) {
+        (false, Some(at)) => Some(at),
+        (true, Some(at)) if is_sub_begin => Some(at),
+        _ => None,
     };
-    Some(Hit { score: score_of(&best), indexes: best })
+    if let Some(at) = sub_hit {
+        let last = at + slen - 1;
+        return Some(StrictHit {
+            score: finish_score(0.0, 0.0, at, last),
+            first: at,
+            last,
+            contiguous: true,
+        });
+    }
+    let best: &[usize] = if success {
+        &scratch.matches
+    } else {
+        &scratch.simple
+    };
+    let mut score = 0.0;
+    let mut groups = 0.0;
+    let mut contiguous = true;
+    for w in best.windows(2) {
+        let &[prev, curr] = w else {
+            continue;
+        };
+        if curr as isize - prev as isize != 1 {
+            score -= curr as f64;
+            groups += 1.0;
+            contiguous = false;
+        }
+    }
+    let first = best.first().copied().unwrap_or(0);
+    let last = best.last().copied().unwrap_or(0);
+    Some(StrictHit {
+        score: finish_score(score, groups, first, last),
+        first,
+        last,
+        contiguous,
+    })
 }
 
 /// `algorithmSpaces`: each word in turn, a run ending a word's match counting as a word start for
 /// the next, docked when a word lands before the last; the whole query as one substring wins when
-/// it scores better. `partial` lets some words miss and reports each word's share.
-fn spaces(s: &Search, t: &Target, partial: bool) -> (Option<Hit>, Vec<f64>) {
+/// it scores better. `partial` lets some words miss and reports each word's share in `scratch.shares`.
+fn spaces(s: &Search, t: &Target, partial: bool, scratch: &mut Scratch) -> Option<f64> {
     let n = s.spaces.len();
-    let mut next = t.next.clone();
-    let mut shares = vec![NEG; n];
+    let mut next_state = NextState::Borrowed;
+    scratch.shares.clear();
+    scratch.shares.resize(n, NEG);
     let (mut score, mut first, mut any) = (0.0, 0usize, false);
-    let mut seen: Vec<usize> = Vec::new();
     for (i, word) in s.spaces.iter().enumerate() {
-        let Some(hit) = strict(word, t, &next) else {
+        let cur_next: &[usize] = match next_state {
+            NextState::Borrowed => &t.next,
+            NextState::Rewritten => &scratch.next,
+        };
+        let Some(hit) = strict(word, t, cur_next, &mut scratch.matcher) else {
             if partial {
                 continue;
             }
-            return (None, shares);
+            return None;
         };
         any = true;
-        if i != n - 1
-            && let Some(&last_idx) = hit.indexes.last()
-            && hit.indexes.windows(2).all(|w| w[1] as isize - w[0] as isize == 1)
-        {
-            let begin = last_idx + 1;
-            let replace = nx(&next, begin - 1, t.lower.len());
-            if let Some(prefix) = next.get_mut(..begin) {
-                for slot in prefix.iter_mut().rev().take_while(|s| **s == replace) {
+        if i != n - 1 && hit.contiguous {
+            let begin = hit.last + 1;
+            if let Some(replace) = cur_next.get(hit.last).copied()
+                && replace != begin
+            {
+                if matches!(next_state, NextState::Borrowed) {
+                    scratch.next.clone_from(&t.next);
+                    next_state = NextState::Rewritten;
+                }
+                for slot in scratch.next[..begin]
+                    .iter_mut()
+                    .rev()
+                    .take_while(|s| **s == replace)
+                {
                     *slot = begin;
                 }
             }
         }
-        score += hit.score / n as f64;
-        shares[i] = hit.score / n as f64;
-        if let Some(&hit_first) = hit.indexes.first() {
-            if hit_first < first {
-                score -= (first - hit_first) as f64 * 2.0;
-            }
-            first = hit_first;
+        let share = hit.score / n as f64;
+        score += share;
+        scratch.shares[i] = share;
+        if hit.first < first {
+            score -= (first - hit.first) as f64 * 2.0;
         }
-        for j in hit.indexes {
-            if !seen.contains(&j) {
-                seen.push(j);
-            }
-        }
+        first = hit.first;
     }
     if partial && !any {
-        return (None, shares);
+        return None;
     }
-    if let Some(whole) = strict(s, t, &t.next)
+    if let Some(whole) = strict(s, t, &t.next, &mut scratch.matcher)
         && whole.score > score
     {
         if partial {
-            shares = vec![whole.score / n as f64; n];
+            scratch.shares.fill(whole.score / n as f64);
         }
-        return (Some(whole), shares);
+        return Some(whole.score);
     }
-    (Some(Hit { score, indexes: seen }), shares)
+    Some(score)
 }
 
 /// `String.prototype.indexOf` over UTF-16 units.

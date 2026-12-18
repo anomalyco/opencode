@@ -6,53 +6,28 @@
 //! the server's replays. A cancel comes this way too, so it never overtakes its command, nor a
 //! command the cleanup of one cancelled before it.
 
-use opencode_kernel::Slot;
-use opencode_kit::browser_rpc::CONTROL_EVENT;
-use opencode_kit::client::{EventReceiver, Incoming};
-
-use crate::App;
-use crate::windows::peer;
-
-static EXPRESS: Slot<Express> = Slot::new();
-
-/// The subscription, on the stream of the server it was made on.
-#[derive(Default)]
-struct Express {
-    sub: Option<(String, EventReceiver)>,
-}
+use super::super::host::BrowserRpcHost;
 
 /// Drops any live express control-event subscription when browser RPC deactivates.
-pub(super) fn clear(s: &mut App) {
-    if s.kernel.slots.try_untracked(&EXPRESS).is_some_and(|st| st.sub.is_some()) {
-        s.kernel.slots.get_mut(&EXPRESS).sub = None;
-    }
+pub(super) fn clear(s: &mut dyn BrowserRpcHost) {
+    s.clear_express_subscription();
 }
 
 /// The browser's quiet poll: starts (or cancels) the commands the window's server announced since
 /// the last, in order, subscribing on the first poll after the window joins a server (or moves to another).
-pub fn poll(s: &mut App) {
-    if !s.live() || !s.browser_rpc_enabled() {
+pub fn poll(s: &mut dyn BrowserRpcHost) {
+    if !s.is_live() || !s.browser_rpc_enabled() {
         clear(s);
         return;
     }
-    let current = peer::base(s).map(str::to_owned);
-    let st = s.kernel.slots.get_or_default(&EXPRESS);
-    if st.sub.as_ref().map(|(base, _)| base) != current.as_ref() {
-        st.sub = None;
-    }
-    let Some((_, rx)) = &st.sub else {
-        let sub = s.workspace_panes.browser.host.message_waker().and_then(|wake| peer::subscribe_to(s, CONTROL_EVENT, wake));
-        s.kernel.slots.get_or_default(&EXPRESS).sub = sub;
+    let Some(frames) = s.poll_express_frames() else {
         return;
     };
-    let frames: Vec<serde_json::Value> = rx
-        .try_iter()
-        .filter_map(|m| match m {
-            Incoming::Event { data, .. } if matches!(data["type"].as_str(), Some("command" | "cancel")) => Some(data),
-            _ => None,
-        })
-        .collect();
-    let key = crate::servers::runtime::active(s).clone();
+    let active = s.active_server();
+    if frames.is_empty() {
+        return;
+    }
+    let key = active.clone();
     for data in &frames {
         super::on_control_event(s, &key, data);
     }

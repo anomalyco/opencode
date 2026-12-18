@@ -52,7 +52,7 @@ pub(crate) fn forget_server(app: &mut App, key: &opencode_kit::servers::ServerKe
 }
 
 /// Resolves the active composer directory for the current route and active server peer.
-fn composer_dir(app: &App) -> Option<&str> {
+pub(crate) fn composer_dir(app: &App) -> Option<&str> {
     let live = app.live();
     let server = crate::servers::runtime::active(app);
     match &*app.route {
@@ -318,6 +318,20 @@ impl MentionsHost for App {
 
     fn dismiss_suggestions(&mut self, tx: &mut Tx) {
         self.suggest(crate::suggestions::machine::Event::Close, tx);
+    }
+
+    fn plugin_mention_items(&self, query: &str) -> Vec<Item> {
+        crate::plugin_host::services::mentions::query_items(self, query)
+    }
+
+    fn on_mention_inserted(&mut self, item: &Item) {
+        if item.key.starts_with("plugin:")
+            && let Some(note) = crate::plugin_host::services::mentions::take_note(self, &item.key)
+        {
+            self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                crate::plugin_host::services::mentions::attach_note(s, note, tx);
+            }));
+        }
     }
 }
 

@@ -63,9 +63,7 @@ fn suppress_in_text_field(chord: Chord) -> bool {
 /// `createAppKeymap`'s `blocked`: no shortcut or leader prefix runs while Settings records one or
 /// a dialog is open.
 fn is_blocked(s: &App) -> bool {
-    let recording = s.settings_open()
-        && s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).shortcuts.capture.recording().is_some();
-    recording || s.kernel.overlays.has_kind(OverlayKind::Dialog)
+    s.settings_is_capturing() || s.kernel.overlays.has_kind(OverlayKind::Dialog)
 }
 
 /// Disarms any pending terminal leader prefix and clears stale leave-focus state. Returns `true`
@@ -359,6 +357,11 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
     // Ctrl+K Ctrl+C runs only with Ctrl held from the first key to the last. That is a bug there
     // (opencode#65734, draft fix opencode#65735), not copied: letting the modifier go is fine here.
     if matches!(ev.key, Key::Modifier { .. }) {
+        return false;
+    }
+    if !s.kernel.slots.untracked(&SEQUENCE).machine.is_pending()
+        && crate::keys::yields_to_layout_text(ev, tx)
+    {
         return false;
     }
     let bare = ev.mods == Mods::default();

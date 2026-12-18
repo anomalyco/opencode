@@ -4,26 +4,22 @@
 
 mod poll;
 
-use rune::Tracked;
 use rune::time::Instant;
 
 use super::session::MAX_GLOBAL_IDLE_CAPTURE_BYTES;
+use super::super::host::BrowserRpcHost;
 use super::workers::connected_bases_version;
-use super::{BROWSER_RPC, BrowserRpcState};
-use crate::App;
+use super::BrowserRpcState;
 
+pub(crate) use poll::{cert_epochs, is_quiet_settled_poll, next_due_clock};
 pub(super) use poll::{
-    carry_forward_cdp_rpc_ver, finish_step4, is_dormant_poll, route_defer_eligible, step4_pre,
-    step4_quiet, tabs_sync_stamp,
+    carry_forward_cdp_rpc_ver, clear_browser_rpc_on_screen_for_deferred_route,
+    clear_browser_rpc_peeked_worker_msgs, finish_step4, is_dormant_poll, route_defer_eligible,
+    step4_pre, step4_quiet, tabs_sync_stamp,
 };
 
-/// Bit in [`ReconcileStamp::flags`] tracking `app.stops.active_sync.synced()`.
+/// Bit in [`ReconcileStamp::flags`] tracking `active_sync_synced`.
 const FLAG_ACTIVE_SYNC: u8 = 1 << 4;
-
-#[inline]
-fn cell<T>(t: &Tracked<T>) -> (u64, u64) {
-    (Tracked::id(t), Tracked::version(t))
-}
 
 #[inline]
 fn mix64(mut x: u64) -> u64 {
@@ -278,14 +274,14 @@ pub(super) struct Step4Pre {
 /// Order-independent `(xor, count)` of sessions owning at least one live non-private browser tab,
 /// cached by `app.workspace_panes.browser` version (O(1) on quiet frames, zero SipHash on ticks)
 /// while still avoiding invalidating `ReconcileStamp` on CEF frame paints, URL edits, or title ticks.
-fn live_browser_tabs_stamp(app: &App, st: &BrowserRpcState) -> (u64, u32) {
-    let browser_cell = super::super::poll_fast::effective_browser_cell(app);
+fn live_browser_tabs_stamp(app: &dyn BrowserRpcHost, st: &BrowserRpcState) -> (u64, u32) {
+    let browser_cell = app.effective_browser_cell();
     if let Some((ver, cached)) = st.live_tabs_cache.get()
         && ver == browser_cell
     {
         return cached;
     }
-    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let browser = app.browser_untracked();
     let out = if browser.session_tabs.is_empty() {
         (0, 0)
     } else {
@@ -302,38 +298,39 @@ fn live_browser_tabs_stamp(app: &App, st: &BrowserRpcState) -> (u64, u32) {
     out
 }
 
-pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp {
-    let rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
-    let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+pub(super) fn reconcile_stamp(app: &dyn BrowserRpcHost, st: &BrowserRpcState) -> ReconcileStamp {
+    let rpc_ver = app.rpc_cell().1;
+    let host = &app.browser_untracked().host;
     let any_remote = session_summary(st, rpc_ver).any_remote();
+    let hs = app.rpc_reconcile_host_stamp();
     let flags = u8::from(host.engine_caps_known())
         | (u8::from(host.engine_remote_proxy()) << 1)
         | (u8::from(host.message_waker().is_some()) << 2)
         | (u8::from(app.persists()) << 3)
-        | if Tracked::untracked(&app.stops).active_sync.synced() { FLAG_ACTIVE_SYNC } else { 0 };
+        | if hs.active_synced { FLAG_ACTIVE_SYNC } else { 0 };
     ReconcileStamp {
         rpc_ver,
-        active_server_hash: hash_str(crate::servers::runtime::active(app).as_str()),
-        source: cell(&app.source),
-        checkout: cell(app.checkout.tracked()),
-        starts: cell(&app.queue.starts),
-        tabs: cell(&app.tabs),
-        route: cell(&app.route),
-        sessions: crate::session_cost::sessions_structural_version(app),
-        running: cell(&app.running),
-        inboxes: cell(&app.inboxes),
-        pending: cell(&app.pending),
-        requests: cell(&app.requests),
-        launch: cell(&app.launch),
-        rune_mcp_ver: app.kernel.slots.version(&crate::rune_mcp::RUNE_MCP),
-        default_dir_ver: Tracked::version(&app.default_dir),
-        browser_remote_ver: if any_remote { super::super::poll_fast::effective_browser_cell(app).1 } else { 0 },
+        active_server_hash: hash_str(app.active_server().as_str()),
+        source: hs.source,
+        checkout: hs.checkout,
+        starts: hs.starts,
+        tabs: hs.tabs,
+        route: hs.route,
+        sessions: hs.sessions,
+        running: hs.running,
+        inboxes: hs.inboxes,
+        pending: hs.pending,
+        requests: hs.requests,
+        launch: hs.launch,
+        rune_mcp_ver: hs.rune_mcp_ver,
+        default_dir_ver: hs.default_dir_ver,
+        browser_remote_ver: if any_remote { app.effective_browser_cell().1 } else { 0 },
         live_browser_tabs: live_browser_tabs_stamp(app, st),
         outbound_results_ver: super::session::outbound_results_version(),
         connected_bases_ver: connected_bases_version(),
-        server_runtime_ver: crate::servers::runtime::version(),
-        parked_stamp: app.checkout.parked_browser_rpc_stamp(),
-        pending_side_effects_ver: app.kernel.slots.version(&crate::session::meta::open::PENDING_SIDE_EFFECTS),
+        server_runtime_ver: hs.server_runtime_ver,
+        parked_stamp: hs.parked_stamp,
+        pending_side_effects_ver: hs.pending_side_effects_ver,
         flags,
     }
 }

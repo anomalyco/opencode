@@ -16,7 +16,7 @@ pub mod overrides;
 pub mod sequence;
 pub mod view;
 
-pub use base::{KeybindRef, caps, label, sentence};
+pub use base::{KeybindRef, caps, label, sentence, types_plain_text_in_field};
 pub use rune::Chord;
 pub use crate::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 pub use view::{LABEL, chips, keycaps};
@@ -65,13 +65,13 @@ pub enum Bind {
     TabClose,
     TabCloseSession,
     TabReopen,
+    TabClosedSearch,
     TabPrev,
     TabNext,
     SessionPrev,
     SessionNext,
     UnseenPrev,
     UnseenNext,
-    NextAttention,
     JumpToMessage,
     MessagePrev,
     MessageNext,
@@ -131,6 +131,75 @@ pub enum Bind {
     SettingsSearch,
     PromptModeToggle,
     GroupTabs,
+}
+
+/// Surface or context scope in which a shortcut acts, used for conflict detection in Settings ›
+/// Shortcuts. Distinct from [`Binding::scoped`] (which governs terminal interception in
+/// [`takes_from_pane`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyScope {
+    Global,
+    Session,
+    Draft,
+    Settings,
+    Prompt,
+    Question,
+    Picker,
+    Pane,
+    Terminal,
+    Browser,
+    Demo,
+}
+
+/// Whether two shortcut scopes can be active at the same time (symmetric).
+///
+/// Focused-surface and modal scopes (`Browser`, `Question`, `Picker`, `Pane`, `Terminal`, `Demo`)
+/// intentionally shadow window-wide chords while active (for example `browser.newTab` on `mod+t`,
+/// `browser.address` on `mod+l`, `project.open` on `mod+o`, and `session.question.back` on `mod+[`).
+pub const fn scopes_overlap(a: KeyScope, b: KeyScope) -> bool {
+    use KeyScope::*;
+    matches!(
+        (a, b),
+        (Global, Global | Session | Draft | Settings | Prompt)
+            | (Session, Global | Session | Prompt)
+            | (Draft, Global | Draft | Prompt)
+            | (Settings, Global | Settings)
+            | (Prompt, Global | Session | Draft | Prompt)
+            | (Browser, Browser)
+            | (Question, Question)
+            | (Picker, Picker)
+            | (Pane, Pane)
+            | (Terminal, Terminal)
+            | (Demo, Demo)
+    )
+}
+
+/// Conflict-detection scope for any command id (static [`Bind`] row or registered/plugin id).
+pub fn command_scope(id: &str) -> KeyScope {
+    if let Some(bind) = Bind::by_id(id) {
+        return bind.scope();
+    }
+    match id {
+        "terminal.toggle"
+        | "terminal.new"
+        | "browser.open"
+        | "browser.reload"
+        | "review.open"
+        | "file.browse"
+        | "details.toggle" => KeyScope::Session,
+        "settings" | "settings.open" | "settings.openWindow" => KeyScope::Global,
+        "model.preset.1" | "model.preset.2" | "model.preset.3" | "model.preset.4" | "model.preset.5"
+        | "model.preset.6" | "model.preset.7" | "model.preset.8" | "model.preset.9" => KeyScope::Prompt,
+        _ if id.starts_with("settings.") => KeyScope::Settings,
+        _ if id.starts_with("browser.") => KeyScope::Browser,
+        _ if id.starts_with("terminal.") => KeyScope::Terminal,
+        _ if id.starts_with("question.") => KeyScope::Question,
+        _ if id.starts_with("prompt.") => KeyScope::Prompt,
+        _ if id.starts_with("session.") || id.starts_with("message.") || id.starts_with("review.") => {
+            KeyScope::Session
+        }
+        _ => KeyScope::Global,
+    }
 }
 
 /// Settings > Shortcuts' groups (Desktop's `CommandSection`).
@@ -195,7 +264,7 @@ fn table() -> Vec<Binding> {
         row(Settings, "settings.open", key!("command.settings.open"), General, on("mod+comma")),
         row(SettingsWindow, "settings.openWindow", key!("command.settings.openWindow"), General, on("mod+shift+comma")),
         // `titlebar.tsx`: Windows and Linux keep Ctrl+B for Move to background.
-        row(Home, "home.toggle", key!("command.session.search"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
+        row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
         row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
@@ -216,12 +285,18 @@ fn table() -> Vec<Binding> {
         // `titlebar.tsx:480-486`: the session tab, even while a pane's tab would take Ctrl+W.
         row(TabCloseSession, "tab.closeSession", key!("command.tab.closeSession"), General, on("mod+alt+w")),
         row(TabReopen, "tab.reopenClosed", key!("command.tab.reopenClosed"), General, on("mod+shift+t")),
+        // Search recently closed tabs (opencode#66196): Ctrl+H off macOS; unbound on macOS
+        // to avoid Cmd+H (system Hide) and Cocoa Ctrl+H (deleteBackward).
+        row(TabClosedSearch, "tab.closedSearch", key!("session.tabs.closed.search"), General, on("ctrl+h").on(Mac, "none")),
+        // `opencode#53379`: macOS also binds ⇧⌘[ / ⇧⌘] for window tab cycling; focused side panes
+        // still consume them first via `PaneTabPrev` / `PaneTabNext` in `panels_key`.
         scoped(
             TabPrev,
             "tab.prev",
             key!("rune.command.tab.previous"),
             Navigation,
             on("mod+alt+left, ctrl+shift+tab")
+                .on(Mac, "mod+alt+left, mod+shift+[, ctrl+shift+tab")
                 .on(Windows, "ctrl+shift+tab, mod+alt+left")
                 .on(Linux, "ctrl+shift+tab, mod+alt+left"),
         ),
@@ -231,6 +306,7 @@ fn table() -> Vec<Binding> {
             key!("rune.command.tab.next"),
             Navigation,
             on("mod+alt+right, ctrl+tab")
+                .on(Mac, "mod+alt+right, mod+shift+], ctrl+tab")
                 .on(Windows, "ctrl+tab, mod+alt+right")
                 .on(Linux, "ctrl+tab, mod+alt+right"),
         ),
@@ -238,8 +314,6 @@ fn table() -> Vec<Binding> {
         row(SessionNext, "session.next", key!("command.session.next"), Session, on("alt+down")),
         row(UnseenPrev, "session.previous.unseen", key!("command.session.previous.unseen"), Session, on("shift+alt+up")),
         row(UnseenNext, "session.next.unseen", key!("command.session.next.unseen"), Session, on("shift+alt+down")),
-        // `model.ts` `NEXT_ATTENTION_COMMAND`: skips unread rows; approval/question only.
-        row(NextAttention, "session.next.attention", key!("command.session.next.attention"), Session, on("alt+j")),
         // `use-session-commands.tsx:674-681`.
         row(JumpToMessage, "session.jumpToMessage", key!("dialog.jump.title"), Session, on("mod+alt+g")),
         // `use-session-commands.tsx:636-653`.
@@ -263,8 +337,8 @@ fn table() -> Vec<Binding> {
         unlisted(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
         scoped(Background, "session.background", key!("command.session.background"), Session, on("ctrl+b")),
         scoped(Rename, "session.rename", key!("command.session.rename"), Session, on("ctrl+r")),
-        // `use-session-commands.tsx` `session.archive` (opencode#65428).
-        row(ArchiveSession, "session.archive", key!("command.session.archive"), Session, on("mod+shift+s")),
+        // `use-session-commands.tsx` `session.archive` (opencode#65428), which hides until reply here.
+        row(ArchiveSession, "session.archive", key!("rune.navigation.hide.verb.reply"), Session, on("mod+shift+s")),
         row(Model, "model.choose", key!("command.model.choose"), Models, view(base::Bind::Model)),
         row(Agent, "agent.cycle", key!("command.agent.cycle"), Models, view(base::Bind::Agent)),
         row(AgentBack, "agent.cycle.reverse", key!("command.agent.cycle.reverse"), Models, view(base::Bind::AgentBack)),
@@ -427,9 +501,93 @@ impl Bind {
         sequence::fired_is(self.id()).unwrap_or_else(|| self.keybind().matches(ev))
     }
 
+    /// Conflict-detection scope for this static binding.
+    pub const fn scope(self) -> KeyScope {
+        use KeyScope as S;
+        match self {
+            Self::SideToggle
+            | Self::AutoAccept
+            | Self::JumpToMessage
+            | Self::MessagePrev
+            | Self::MessageNext
+            | Self::Find
+            | Self::FindNext
+            | Self::FindPrev
+            | Self::Background
+            | Self::Rename
+            | Self::ArchiveSession
+            | Self::Stop
+            | Self::FileOpen
+            | Self::AddSelection => S::Session,
+            Self::BranchChoose | Self::LocationSelect | Self::LocationCycle => S::Draft,
+            Self::SettingsSearch => S::Settings,
+            Self::Model
+            | Self::Agent
+            | Self::AgentBack
+            | Self::Variant
+            | Self::Attach
+            | Self::Dictate
+            | Self::SubmitAlternate
+            | Self::SubmitFirst
+            | Self::SubmitInPlace
+            | Self::McpToggle
+            | Self::PromptModeToggle => S::Prompt,
+            Self::SubmitAnswer | Self::QuestionBack => S::Question,
+            Self::OpenProject | Self::GroupTabs => S::Picker,
+            Self::PaneTabNew | Self::PaneTabPrev | Self::PaneTabNext | Self::TreeToggle => S::Pane,
+            Self::TerminalCopy | Self::TerminalPaste | Self::TerminalSelectAll | Self::TerminalKillLine => S::Terminal,
+            Self::DemoReplay | Self::DemoPause => S::Demo,
+            Self::Palette
+            | Self::CommandSearch
+            | Self::SessionSearch
+            | Self::QuickOpen
+            | Self::Settings
+            | Self::SettingsWindow
+            | Self::Home
+            | Self::Sidebar
+            | Self::NoProject
+            | Self::SelectProject
+            | Self::ZoomIn
+            | Self::ZoomOut
+            | Self::ZoomReset
+            | Self::FocusInput
+            | Self::TabNew
+            | Self::TabClose
+            | Self::TabCloseSession
+            | Self::TabReopen
+            | Self::TabClosedSearch
+            | Self::TabPrev
+            | Self::TabNext
+            | Self::SessionPrev
+            | Self::SessionNext
+            | Self::UnseenPrev
+            | Self::UnseenNext
+            | Self::Tab1
+            | Self::Tab2
+            | Self::Tab3
+            | Self::Tab4
+            | Self::Tab5
+            | Self::Tab6
+            | Self::Tab7
+            | Self::Tab8
+            | Self::Tab9
+            | Self::GoBack
+            | Self::GoForward
+            | Self::PastePlain
+            | Self::BottomToggle
+            | Self::CopySelection
+            | Self::Knobs
+            | Self::Rewind
+            | Self::WindowNew
+            | Self::WindowClose
+            | Self::WindowFullScreen => S::Global,
+        }
+    }
+
     /// `matches`, following the keyboard layout (`Keybind::matches_tx`); use it in key handlers.
     pub fn matches_tx(self, ev: &KeyEvent, tx: &Tx) -> bool {
-        sequence::fired_is(self.id()).unwrap_or_else(|| self.keybind().matches_tx(ev, tx))
+        sequence::fired_is(self.id())
+            .unwrap_or_else(|| !types_plain_text_in_field(ev, tx) && self.keybind().matches_tx(ev, tx))
     }
 
     /// The tab-number command `ev` is: 0 for the first tab, 8 for the last.
@@ -437,16 +595,33 @@ impl Bind {
         Self::TABS.iter().position(|b| b.matches_tx(ev, tx))
     }
 
+    fn with_strokes<R>(self, f: impl FnOnce(&[Chord]) -> R) -> R {
+        if overrides::has_table()
+            && let Some(kb) = overrides::bindings(self.id())
+        {
+            let strokes = match kb.first() {
+                Some(seq) => seq.chords(),
+                None => &[],
+            };
+            return f(strokes);
+        }
+        let strokes = match self.default_keybind().chords().first() {
+            Some(chord) => std::slice::from_ref(chord),
+            None => &[],
+        };
+        f(strokes)
+    }
+
     /// How the first chord reads here: "⇧⌘T" on macOS, "Ctrl+Shift+T" elsewhere, and a chord of
     /// several strokes with a space between them ("Ctrl+K Ctrl+C"). "" when unbound.
     pub fn label(self) -> String {
-        sequence::label(&self.strokes())
+        self.with_strokes(sequence::label)
     }
 
     /// One string per keycap, modifiers first, as Desktop's keybind chips draw it; a chord of
     /// several strokes gives one per stroke.
     pub fn keycaps(self) -> Vec<String> {
-        sequence::caps(&self.strokes())
+        self.with_strokes(sequence::caps)
     }
 
     /// The first chord here, if any.
@@ -457,10 +632,7 @@ impl Bind {
     /// The strokes its labels show: its first saved alternative when overridden, else its first
     /// default chord alone. Empty when unbound.
     pub fn strokes(self) -> Vec<Chord> {
-        overrides::bindings(self.id()).map_or_else(
-            || self.default_keybind().chords().first().copied().into_iter().collect(),
-            |kb| kb.first().map_or_else(Vec::new, |s| s.chords().to_vec()),
-        )
+        self.with_strokes(|s| s.to_vec())
     }
 
     /// The first chord as a menu item's key equivalent.
@@ -524,26 +696,37 @@ impl PluginBind {
     /// `matches`, following the keyboard layout (`Keybind::matches_tx`, including physical-key
     /// fallback on non-Latin layouts, `packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
     pub fn matches_tx(self, ev: &KeyEvent, tx: &Tx) -> bool {
-        sequence::fired_is(self.id).unwrap_or_else(|| self.keybind().matches_tx(ev, tx))
+        sequence::fired_is(self.id)
+            .unwrap_or_else(|| !types_plain_text_in_field(ev, tx) && self.keybind().matches_tx(ev, tx))
     }
 }
 
-/// The chord published command `id` answers to here: the user's own override, else the host's
-/// default from [`KeymapHost::default_command_chord`].
+/// The first single-stroke chord published command `id` answers to here: its static [`Bind`] row
+/// (if any), else its explicit override (returning `None` when unbound with `"none"` or bound
+/// exclusively to multi-stroke sequences), else [`KeymapHost::default_command_chord`].
 pub fn command_chord(host: &dyn KeymapHost, id: &str) -> Option<Chord> {
-    overrides::command(id)
-        .and_then(|k| k.chords().first().copied())
-        .or_else(|| host.default_command_chord(id))
+    if let Some(bind) = Bind::by_id(id).or_else(|| host.command_bind(id)) {
+        return bind.chord();
+    }
+    match overrides::bindings(id) {
+        Some(kb) => kb
+            .sequences()
+            .iter()
+            .find(|seq| seq.len() == 1)
+            .and_then(|seq| seq.chords().first().copied()),
+        None => host.default_command_chord(id),
+    }
 }
 
-/// The strokes published command `id`'s labels show (`formatKeybind`'s first combo): the chord
-/// Settings › Shortcuts bound it, its table row's keys, else [`command_chord`]. Empty when unbound.
+/// The strokes published command `id`'s labels show (`formatKeybind`'s first combo): its static
+/// [`Bind`] row (if any), else its first saved override alternative (empty when unbound with
+/// `"none"`), else [`KeymapHost::default_command_chord`]. Empty when unbound.
 pub fn command_strokes(host: &dyn KeymapHost, id: &str) -> Vec<Chord> {
-    if let Some(strokes) = sequence::first(id) {
-        return strokes;
+    if let Some(bind) = Bind::by_id(id).or_else(|| host.command_bind(id)) {
+        return bind.strokes();
     }
-    match host.command_bind(id) {
-        Some(bind) => bind.strokes(),
-        None => command_chord(host, id).into_iter().collect(),
+    match overrides::bindings(id) {
+        Some(kb) => kb.first().map_or_else(Vec::new, |seq| seq.chords().to_vec()),
+        None => host.default_command_chord(id).into_iter().collect(),
     }
 }

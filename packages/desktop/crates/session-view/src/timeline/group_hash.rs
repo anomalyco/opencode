@@ -112,23 +112,27 @@ impl SessionCache {
     }
 }
 
-/// Order-independent, allocation-free stamp of per-block code-wrap overrides scoped to `row_key`.
-pub(super) fn code_wrap_stamp(overrides: Option<&HashMap<String, bool>>, row_key: &str) -> u64 {
-    let Some(overrides) = overrides.filter(|m| !m.is_empty()) else {
-        return 0;
-    };
-    overrides
-        .iter()
-        .filter(|(key, _)| {
-            key.strip_prefix(row_key).is_some_and(|rest| {
-                rest.starts_with(':') || rest.starts_with("-md-") || rest.starts_with("-v-")
-            })
-        })
-        .fold(0u64, |sum, pair| {
-            let mut one = DefaultHasher::new();
-            pair.hash(&mut one);
-            sum.wrapping_add(one.finish())
-        })
+/// Deterministic 64-bit hash for one `(key, wrapped)` code-wrap override (identical on `wasm32`).
+#[inline]
+pub fn code_wrap_entry_hash(key: &str, wrapped: bool) -> u64 {
+    let mut h = DefaultHasher::new(); (key, wrapped).hash(&mut h); h.finish()
+}
+/// Visits every `row_key` prefix matched by code-wrap override `key` (before `:`, `-md-`, or `-v-`).
+pub fn for_each_code_wrap_row(key: &str, mut f: impl FnMut(&str)) {
+    let b = key.as_bytes();
+    for (i, &c) in b.iter().enumerate() { if c == b':' || b[i..].starts_with(b"-md-") || b[i..].starts_with(b"-v-") { f(&key[..i]); } }
+}
+/// Default order-independent stamp across all overrides for hosts without per-session tracking.
+pub(crate) fn code_wrap_session_stamp(overrides: Option<&HashMap<String, bool>>) -> u64 {
+    let Some(map) = overrides.filter(|m| !m.is_empty()) else { return 0 };
+    map.iter().fold(map.len() as u64, |sum, (k, &w)| sum.wrapping_add(code_wrap_entry_hash(k, w)))
+}
+/// Default `(stamp, has_unwrap)` for overrides scoped to `row_key` (`:`, `-md-`, `-v-`).
+pub(crate) fn code_wrap_row_info(overrides: Option<&HashMap<String, bool>>, row_key: &str) -> (u64, bool) {
+    let Some(map) = overrides.filter(|m| !m.is_empty()) else { return (0, false) };
+    map.iter().fold((0u64, false), |(sum, u), (k, &w)| {
+        if k.strip_prefix(row_key).is_some_and(|r| r.starts_with(':') || r.starts_with("-md-") || r.starts_with("-v-")) { (sum.wrapping_add(code_wrap_entry_hash(k, w)), u || !w) } else { (sum, u) }
+    })
 }
 
 thread_local! {
@@ -332,7 +336,7 @@ pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut i
         }
         NoticeKind::Moved { directory, previous } => (directory, previous).hash(h),
         NoticeKind::Instructions { sources } => sources.hash(h),
-        NoticeKind::Restart | NoticeKind::Idle => {}
+        NoticeKind::Restart | NoticeKind::Idle(_) => {}
         NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
             (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child).hash(h);
         }

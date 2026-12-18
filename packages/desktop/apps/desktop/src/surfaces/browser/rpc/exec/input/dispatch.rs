@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::super::{cdp_err_msg, is_detached_ref, op_fail, page_exception};
 use super::{InputState, InputStep, PointResolver, SessionAttachment, push_click_steps};
-use crate::App;
+use super::super::super::super::host::BrowserRpcHost;
 
 const DRAG_INTERCEPT_WAIT: Duration = Duration::from_secs(2);
 const CHECK_DRAGGABLE_JS: &str = "function() { return Boolean(this.draggable); }";
@@ -68,7 +68,7 @@ const CHECK_POST_JS: &str = r#"function() {
   return Boolean(this.checked);
 }"#;
 
-fn call_fn(app: &mut App, st: &InputState, decl: &str, arg: Option<Value>) -> Result<Option<u64>, String> {
+fn call_fn(app: &mut dyn BrowserRpcHost, st: &InputState, decl: &str, arg: Option<Value>) -> Result<Option<u64>, String> {
     let Some(oid) = st.saved_obj.as_deref() else {
         return Err("Element ref could not be resolved.".into());
     };
@@ -81,10 +81,10 @@ fn call_fn(app: &mut App, st: &InputState, decl: &str, arg: Option<Value>) -> Re
     if let Some(a) = arg {
         params["arguments"] = json!([{ "value": a }]);
     }
-    app.workspace_panes.browser.host.send_typed_cdp_in_frame(st.host_id, "Runtime.callFunctionOn", params, st.obj_session.clone(), st.obj_frame.clone()).map(Some)
+    app.browser_mut().host.send_typed_cdp_in_frame(st.host_id, "Runtime.callFunctionOn", params, st.obj_session.clone(), st.obj_frame.clone()).map(Some)
 }
 
-pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut App, st: &mut InputState, now: Instant) -> Option<Outcome> {
+pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut dyn BrowserRpcHost, st: &mut InputState, now: Instant) -> Option<Outcome> {
     let step = st.steps.pop_front()?;
     let hid = st.host_id;
     let res: Result<Option<u64>, String> = match &step {
@@ -115,7 +115,7 @@ pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut App, st: &mu
                 params["button"] = json!(button);
                 params["clickCount"] = json!(click_count);
             }
-            let sent = app.workspace_panes.browser.host.send_typed_cdp(hid, "Input.dispatchMouseEvent", params, None);
+            let sent = app.browser_mut().host.send_typed_cdp(hid, "Input.dispatchMouseEvent", params, None);
             match *kind {
                 "mousePressed" if sent.is_ok() => st.pressed = Some((x, y, button.clone())),
                 "mouseReleased" => st.pressed = None,
@@ -134,12 +134,12 @@ pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut App, st: &mu
                     _ => {}
                 }
             }
-            app.workspace_panes.browser.host.send_typed_cdp(hid, *method, params.clone(), None).map(Some)
+            app.browser_mut().host.send_typed_cdp(hid, *method, params.clone(), None).map(Some)
         }
         InputStep::CheckDraggable => call_fn(app, st, CHECK_DRAGGABLE_JS, None),
         InputStep::SetInterceptDrags(enabled) => {
             st.intercepting_drags = *enabled;
-            app.workspace_panes.browser.host.send_typed_cdp(hid, "Input.setInterceptDrags", json!({ "enabled": enabled }), None).map(Some)
+            app.browser_mut().host.send_typed_cdp(hid, "Input.setInterceptDrags", json!({ "enabled": enabled }), None).map(Some)
         }
         InputStep::ExpandDragMotion => {
             let (Some((fx, fy)), Some((tx, ty))) = (st.saved_from, st.saved_pos) else {
@@ -194,12 +194,12 @@ pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut App, st: &mu
         InputStep::ResolveNode((bid, sid, fid)) => {
             st.obj_session.clone_from(sid);
             st.obj_frame.clone_from(fid);
-            app.workspace_panes.browser.host.send_typed_cdp_in_frame(hid, "DOM.resolveNode", json!({ "backendNodeId": bid }), sid.clone(), fid.clone()).map(Some)
+            app.browser_mut().host.send_typed_cdp_in_frame(hid, "DOM.resolveNode", json!({ "backendNodeId": bid }), sid.clone(), fid.clone()).map(Some)
         }
         InputStep::CheckEditable { .. } => call_fn(app, st, CHECK_EDITABLE_JS, None),
         InputStep::SetStructured { text } => call_fn(app, st, SET_STRUCTURED_JS, Some(json!(text))),
-        InputStep::FocusNode((bid, sid, fid)) => app.workspace_panes.browser.host.send_typed_cdp_in_frame(hid, "DOM.focus", json!({ "backendNodeId": bid }), sid.clone(), fid.clone()).map(Some),
-        InputStep::InsertText(text) => app.workspace_panes.browser.host.send_typed_cdp(hid, "Input.insertText", json!({ "text": text }), None).map(Some),
+        InputStep::FocusNode((bid, sid, fid)) => app.browser_mut().host.send_typed_cdp_in_frame(hid, "DOM.focus", json!({ "backendNodeId": bid }), sid.clone(), fid.clone()).map(Some),
+        InputStep::InsertText(text) => app.browser_mut().host.send_typed_cdp(hid, "Input.insertText", json!({ "text": text }), None).map(Some),
         InputStep::DispatchKey(spec) => {
             let mut down = json!({ "type": "keyDown", "key": spec.key, "windowsVirtualKeyCode": spec.windows_virtual_key_code, "modifiers": spec.modifiers });
             let mut up = json!({ "type": "keyUp", "key": spec.key, "windowsVirtualKeyCode": spec.windows_virtual_key_code, "modifiers": spec.modifiers });
@@ -221,10 +221,10 @@ pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut App, st: &mu
             release_saved_obj(app, st);
             return None;
         }
-        InputStep::GetViewportCenter => app.workspace_panes.browser.host.send_typed_cdp(hid, "Page.getLayoutMetrics", json!({}), None).map(Some),
+        InputStep::GetViewportCenter => app.browser_mut().host.send_typed_cdp(hid, "Page.getLayoutMetrics", json!({}), None).map(Some),
         InputStep::DispatchWheel { dx, dy } => {
             let (x, y) = st.saved_pos.unwrap_or((400.0, 300.0));
-            app.workspace_panes.browser.host.send_typed_cdp(hid, "Input.dispatchMouseEvent", json!({ "type": "mouseWheel", "x": x.round(), "y": y.round(), "deltaX": dx, "deltaY": dy }), None).map(Some)
+            app.browser_mut().host.send_typed_cdp(hid, "Input.dispatchMouseEvent", json!({ "type": "mouseWheel", "x": x.round(), "y": y.round(), "deltaX": dx, "deltaY": dy }), None).map(Some)
         }
     };
     match res {
@@ -237,7 +237,7 @@ pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut App, st: &mu
     }
 }
 
-pub(super) fn handle_step_response(app: &App, st: &mut InputState, step: InputStep, resp: Result<Value, Value>) -> Result<(), Outcome> {
+pub(super) fn handle_step_response(app: &dyn BrowserRpcHost, st: &mut InputState, step: InputStep, resp: Result<Value, Value>) -> Result<(), Outcome> {
     let val = match resp {
         Ok(v) => v,
         Err(e) => {
@@ -322,7 +322,7 @@ pub(super) fn handle_step_response(app: &App, st: &mut InputState, step: InputSt
             let vp = val.get("cssVisualViewport").or_else(|| val.get("visualViewport"));
             let w = vp.and_then(|v| v.get("clientWidth")).and_then(Value::as_f64).unwrap_or(800.0);
             let h = vp.and_then(|v| v.get("clientHeight")).and_then(Value::as_f64).unwrap_or(600.0);
-            let scale = app.workspace_panes.browser.host.tab(st.host_id).map_or(1.0, |t| t.emulation_info().0);
+            let scale = app.browser().host.tab(st.host_id).map_or(1.0, |t| t.emulation_info().0);
             st.saved_pos = Some(((w / 2.0) * scale, (h / 2.0) * scale));
         }
         _ => {}
@@ -330,8 +330,8 @@ pub(super) fn handle_step_response(app: &App, st: &mut InputState, step: InputSt
     Ok(())
 }
 
-pub(super) fn release_saved_obj(app: &mut App, st: &mut InputState) {
+pub(super) fn release_saved_obj(app: &mut dyn BrowserRpcHost, st: &mut InputState) {
     if let Some(oid) = st.saved_obj.take() {
-        app.workspace_panes.browser.host.send_typed_cdp_in_frame(st.host_id, "Runtime.releaseObject", json!({ "objectId": oid }), st.obj_session.clone(), st.obj_frame.clone()).ok();
+        app.browser_mut().host.send_typed_cdp_in_frame(st.host_id, "Runtime.releaseObject", json!({ "objectId": oid }), st.obj_session.clone(), st.obj_frame.clone()).ok();
     }
 }

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use opencode_kit::client::{Incoming, Ticket, TicketKind};
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{Project, SessionInfo};
 use rune::{Tracked, Tx};
 
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop};
@@ -128,13 +128,6 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     .filter(|d| !starts.has_rollback(d) && (!keep_child || open_here.as_deref() != Some(d.as_str())))
                     .cloned()
                     .collect();
-                // Keep the missing child route open, but forget its deleted session's group and rank.
-                if keep_child && s.settings.new_navigation.enabled
-                    && let Some(child) = open_here.as_ref()
-                    && !starts.has_rollback(child)
-                {
-                    crate::shell::navigation::groups::prune_deleted(s, &server, std::slice::from_ref(child));
-                }
                 pruned = s.prune_deleted_session_tabs(&server, &to_prune, tx);
                 moved = pruned && open_deleted && !keep_child;
                 let mark_missing = !pruned || keep_child;
@@ -180,6 +173,9 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     match m {
         Incoming::Reconnected => {
             tx.animated();
+            if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+                server.invalidate_inflight_gets();
+            }
             let active_server = crate::servers::runtime::active(s).clone();
             // Match official `case "server.connected"` (`packages/client/src/solid/data.ts:706-745`):
             // keep brief transient reconnects lean via `ensure_active` (retrying only missing/failed
@@ -199,6 +195,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             s.windows_forgotten();
             crate::session::media::invalidate(s, None);
+            crate::start_location::ask(s);
             crate::location_missing::reconnected(s, tx);
             s.sidebar_inbox.branches.reconnected(&active_server);
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
@@ -284,7 +281,6 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
         TicketKind::Fork => fork::settled(s, attempt, result, tx),
         TicketKind::Inbox => s.queue_settled(session, attempt, result.map(|_| ()).map_err(Some), Some(tx)),
         TicketKind::View => crate::session_viewed::settled(s, session, attempt, result),
-        TicketKind::TakeBack => crate::rewind::take_back::settled(s, session, attempt, result.is_ok()),
     }
 }
 
@@ -309,6 +305,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.started(info, tx);
             }
             resync::on_sessions_landed(s, &pre_list, epoch, tx);
+            s.reconcile_child_tabs(Some(tx));
         }
         Incoming::Info(mut info) => {
             let sid = info.id.clone();
@@ -389,7 +386,12 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                     }
                 }
                 None => {
-                    let root = s.root_of(&info.id).to_owned();
+                    let root = info
+                        .parent
+                        .as_deref()
+                        .filter(|p| !p.is_empty() && *p != info.id.as_str())
+                        .map_or_else(|| s.root_of(&info.id), |p| s.root_of(p))
+                        .to_owned();
                     let tab_before = s.tab_status(&root);
                     s.sessions.push(info);
                     (true, false, Some((root, tab_before)))
@@ -404,6 +406,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if let Some(missing) = parent.and_then(|p| s.missing_ancestor(&p)) {
                 s.fetch_info(&missing);
             }
+            let reconciled = root_and_tab.is_some() && s.reconcile_child_tabs(Some(tx));
             let worktree_id = match &*s.route {
                 Route::Session { id, server }
                     if server == crate::servers::runtime::active(s)
@@ -435,13 +438,18 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 || promoted
                 || recent_changed
                 || visible_meta
+                || reconciled
                 || tab_before != tab_after
                 || shown_here
                 || (cost_changed && s.shows_session_usage(&sid));
         }
         Incoming::Children { parent, sessions } => {
             let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
-            return s.children_listed(sessions) || changed || link_changed;
+            let listed = s.children_listed(sessions);
+            if listed {
+                s.reconcile_child_tabs(Some(tx));
+            }
+            return listed || changed || link_changed;
         }
         Incoming::Messages { session, messages } => {
             s.pages.sync.server_read(&session);
@@ -674,12 +682,14 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Projects(mut projects) => {
             s.stops.active_sync.projects_landed();
+            crate::projects::preserve_project_activity(Tracked::untracked(&s.projects), &mut projects);
             let latest: HashMap<&str, i64> = Tracked::untracked(&s.sessions).iter().fold(HashMap::new(), |mut m, info| {
                 let e = m.entry(info.project.as_str()).or_insert(0);
                 *e = (*e).max(Tracked::untracked(&s.recent_page).active_ms(info));
                 m
             });
-            projects.sort_by_key(|p| std::cmp::Reverse(latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active)));
+            let key = |p: &Project| latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active);
+            projects.sort_by(|a, b| crate::projects::cmp_projects_at(a, key(a), b, key(b)));
             if resync::projects_eq(Tracked::untracked(&s.projects), &projects) {
                 if !projects.is_empty() { opencode_ui::drop_off_ui(projects); }
                 return link_changed;

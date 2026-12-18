@@ -290,13 +290,13 @@ fn build_settings_json(st: &Settings) -> Value {
         "newNavigation".into(),
         json!({
             "mode": st.new_navigation.mode.name(),
-            "tabPosition": st.new_navigation.tab_position.name(),
+            "sidebarSort": st.new_navigation.sidebar_sort.name(),
             "groupBy": st.new_navigation.group_by.name(),
+            "manualGroupBy": st.new_navigation.manual_group_by.name(),
             "rowDetails": st.new_navigation.row_details.name(),
             "subagents": st.new_navigation.subagents,
             "archived": st.new_navigation.archived,
             "runningAtBottom": st.new_navigation.running_at_bottom,
-            "autoArchive": st.new_navigation.auto_archive.name(),
         }),
     );
     s.insert("showAgentPicker".into(), st.show_agent.into());
@@ -304,8 +304,6 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert("followUpBehavior".into(), st.follow_up.name().into());
     s.insert("newCodeModeTimeline".into(), st.new_code_mode_timeline().into());
     s.insert("transcriptMedia".into(), st.transcript_media().into());
-    s.insert("modelPresets".into(), st.model_presets().into());
-    s.insert("modelPresetsList".into(), st.model_presets_list().into());
     s.insert("modelRoles".into(), st.model_roles().into());
     s.insert("timelineDetail".into(), st.timeline_detail.to_json());
     s.insert("timelineWidth".into(), st.timeline_width.name().into());

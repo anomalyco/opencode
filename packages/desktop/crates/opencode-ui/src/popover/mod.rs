@@ -227,6 +227,7 @@ fn scrim_base(key: String) -> El {
         .w_full()
         .h_full()
         .focusable(false)
+        .a11y_hidden()
 }
 
 /// The search field's text input, bare (the row around it is [`search_row`]); add `.on_edit`
@@ -684,7 +685,7 @@ fn composer_popup_inner<H: 'static>(
         let is_active = active == Some(r.id.as_str());
         if is_active || window.is_none_or(|w| w.contains(y, row_h)) {
             flush_gap(&mut items, &mut skipped);
-            items.push(build_row(r, is_active));
+            items.push(build_row(r, is_active).position_in_set(idx + 1, count));
         } else if let Some((_, n)) = &mut skipped {
             *n += 1;
         } else {
@@ -695,7 +696,16 @@ fn composer_popup_inner<H: 'static>(
     flush_gap(&mut items, &mut skipped);
     let list = col().key(list_key).w_full().padding(COMPOSER_PAD).children(spec.search).children(items);
     let body = if count == 0 {
-        list.child(row().key("empty").h(COMPOSER_EMPTY_H).px(8.0).center_y().child(text(spec.empty).font(UI).color(p.muted))).key(scroll)
+        list.child(
+            row()
+                .key("empty")
+                .role("status")
+                .h(COMPOSER_EMPTY_H)
+                .px(8.0)
+                .center_y()
+                .child(text(spec.empty).font(UI).color(p.muted)),
+        )
+        .key(scroll)
     } else {
         // Rows scroll under the padding with no fade and no bar (`no-scrollbar`), cut where the height ends.
         let mut viewport = col().w_full().h(h).scroll_margin(COMPOSER_PAD);

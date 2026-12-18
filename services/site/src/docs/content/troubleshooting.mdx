@@ -194,6 +194,29 @@ opencode-heap-2026-10-23T013012345Z/
 - The server writes its snapshot straight into the folder, so nothing large is moved or copied.
 - Browser tabs are not included, because their snapshots contain the content of the pages you visited.
 
+## Capture a performance trace
+
+If the desktop app feels sluggish, stutters, or uses more memory than expected, the built-in performance monitor can
+record a trace you can attach to a bug report.
+
+1. Open the performance monitor by pressing `Cmd+Shift+F3` on macOS or `Ctrl+Shift+F3` on Windows and Linux. You can
+   also open the command palette (`Cmd+K` or `Ctrl+K`) and run **Toggle Performance**.
+2. Keep the window visible and the panel open while you use the app normally to trigger the issue. Scroll, switch tabs,
+   or let a reply stream so the monitor captures real activity. Closing the panel clears what it has collected.
+3. Give the buffers a little time to fill. The monitor keeps the last 2,000 frames and roughly 4 minutes of memory
+   samples (240 at one per second), so wait a minute or two for steady memory growth, or export right after a stutter so
+   the slow frames stay in the window.
+4. Click the download icon in the panel header to export the trace. OpenCode saves a file such as
+   `opencode-perf-20261023-013012.json` to your Downloads folder and shows a **Copy file** button in the notification.
+5. Attach that `.json` file to a new issue in [GitHub Issues](https://github.com/anomalyco/opencode/issues), along with
+   a short note on what you were doing when it happened.
+
+<Callout type="note">
+  Performance traces only store timing and memory metrics, your OpenCode version, OS, GPU, and active plugin names. They
+  do not include prompts, file contents, file paths, session IDs, hostnames, or URLs, so they are safe to upload to a
+  public issue.
+</Callout>
+
 ## Capture CPU and memory profiles
 
 On macOS and Linux, you can signal a running OpenCode process to capture diagnostic data. Get the background server PID

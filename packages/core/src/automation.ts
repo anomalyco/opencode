@@ -57,6 +57,7 @@ import { AutomationShell } from "./automation/shell.js"
 import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
+import { EnvironmentHost } from "./environment/host.js"
 import { FileSystem } from "./filesystem.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
@@ -300,6 +301,7 @@ const layer = Layer.effect(
     const database = yield* Database.Service
     const db = database.db
     const fs = yield* FSUtil.Service
+    const host = yield* EnvironmentHost.Service
     const sessions = yield* Session.Service
     const projects = yield* Project.Service
     const locations = yield* LocationServiceMap.Service
@@ -329,7 +331,7 @@ const layer = Layer.effect(
             else inflight.delete(id)
           }),
       )
-    const info = (record: Record) => toInfo(record, inflight.has(record.id))
+    const info = (record: Record, isRunning = inflight.has(record.id)) => toInfo(record, isRunning)
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
@@ -393,12 +395,15 @@ const layer = Layer.effect(
 
     /** Runs `effect` in the Location of `directory`; fails with DirectoryNotFoundError when the folder is gone. */
     const inDirectory =
-      (directory: string) =>
+      (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.provide(effect, locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })))
+        Effect.provide(
+          effect,
+          locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory), workspaceID })),
+        )
 
     // Config is per location, so an automation follows the config of the directory it runs in.
-    const settings = (directory: string) =>
+    const settings = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       Effect.gen(function* () {
         const config = yield* Config.Service
         const entries = yield* config.entries()
@@ -406,14 +411,20 @@ const layer = Layer.effect(
           enabled: Config.latest(entries, "automations") ?? true,
           timezone: Config.latest(entries, "timezone"),
         }
-      }).pipe(inDirectory(directory))
+      }).pipe(inDirectory(directory, workspaceID))
 
     // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
-    const visible = (directory: string) =>
-      settings(directory).pipe(
-        Effect.map((value) => value.enabled),
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
-      )
+    // Skip booting a local Location when its directory is missing so periodic polls do not churn.
+    // Remote workspace placements do not live on the host filesystem, and `locations.has` includes
+    // private instances, so stat local directories directly instead of consulting `has`.
+    const visible = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
+      Effect.gen(function* () {
+        if (workspaceID === undefined && host.available && !(yield* fs.isDir(directory))) return true
+        return yield* settings(directory, workspaceID).pipe(
+          Effect.map((value) => value.enabled),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        )
+      })
 
     /** No code path writes a row that doesn't decode, so one that doesn't is a defect. */
     const decoded = (row: Row) =>
@@ -1017,11 +1028,7 @@ const layer = Layer.effect(
         .all()
         .pipe(Effect.orDie)
       for (const row of rows) {
-        const enabled = yield* settings(row.directory).pipe(
-          Effect.map((config) => config.enabled),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
-        )
-        if (enabled) return true
+        if (yield* visible(row.directory)) return true
       }
       return false
     })
@@ -1631,7 +1638,8 @@ const layer = Layer.effect(
       list: Effect.fn("Automation.list")(function* (input) {
         if (input?.sessionID !== undefined) {
           const session = yield* sessions.get(input.sessionID)
-          if (!(yield* visible(session.location.directory))) return yield* new DisabledError()
+          if (!(yield* visible(session.location.directory, session.location.workspaceID)))
+            return yield* new DisabledError()
         }
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
@@ -1642,6 +1650,9 @@ const layer = Layer.effect(
           directory === undefined
             ? undefined
             : (yield* projects.resolve(AbsolutePath.make(directory), { persist: false })).id
+        // Snapshot `inflight` before reading SQLite and awaiting `visible` (which may stat the host
+        // filesystem): `inflight` clears only after `settle` commits, preventing a torn snapshot.
+        const active = new Set(inflight.keys())
         const rows = yield* db
           .select()
           .from(AutomationTable)
@@ -1661,10 +1672,13 @@ const layer = Layer.effect(
         const shown = new Set(
           yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map(info)
+        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map((record) =>
+          info(record, active.has(record.id)),
+        )
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
-        return info(yield* findVisible(id, options?.projectID))
+        const isRunning = inflight.has(id)
+        return info(yield* findVisible(id, options?.projectID), isRunning)
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
         const record = yield* findVisible(id)
@@ -1731,6 +1745,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
   layer,
   deps: [
     Database.node,
+    EnvironmentHost.node,
     FSUtil.node,
     Session.node,
     SessionExecution.node,

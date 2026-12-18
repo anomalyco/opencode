@@ -143,7 +143,7 @@ fn render_turn_media<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usi
         return None;
     }
     let range = crate::media::turn::turn_range(t, reply);
-    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_tick() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
+    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_inline_media() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let tid = crate::media::turn::turn_id(t, reply);
     let media = crate::media::turn::gallery_for_turn(tid, &t.messages[range], &last_text, &cfg, s.timeline_detail(), s.reply_index(&t.session))?;
     crate::media::gallery::turn_gallery(s, p, &t.session, &media, &cfg, crate::style::content_w().max(0.0))
@@ -216,7 +216,7 @@ fn separate_thought_row(messages: &[Message], detail: &crate::detail::Detail, ex
                     );
             }
             Message::Notice(n)
-                if n.kind != NoticeKind::Idle
+                if !matches!(n.kind, NoticeKind::Idle(_))
                     && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden
                         || super::echoes_user_shell(n, messages)) => {}
             _ => return false,

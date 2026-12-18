@@ -13,6 +13,7 @@ use crate::native::{boot_record::session_of, schema, sql};
 
 const DIRTY: &str = "rune.search.dirty";
 const SNIPPET_BYTES: usize = 400;
+const SNIPPET_ZSTD_LEVEL: i32 = 1;
 /// Maximum byte length where an equal `snippet_zstd` guarantees the indexed text was not truncated
 /// (`floor_char_boundary(400)` is always `>= 397` for any valid UTF-8 string longer than 400 B).
 const EXACT_SNIPPET_MAX: usize = SNIPPET_BYTES - 4;
@@ -105,11 +106,28 @@ struct FtsWriter<'a> {
     tuned: bool,
     seq: SeqBatch,
     ops: usize,
+    compressor: Option<zstd::bulk::Compressor<'static>>,
+    compress_buf: Vec<u8>,
+    decompressor: super::SnippetDecompressor,
 }
 
 impl<'a> FtsWriter<'a> {
     fn new(tx: &'a Connection, tuned: bool) -> Self {
-        Self { tx, tuned, seq: SeqBatch::default(), ops: 0 }
+        Self {
+            tx,
+            tuned,
+            seq: SeqBatch::default(),
+            ops: 0,
+            compressor: None,
+            compress_buf: Vec::new(),
+            decompressor: super::SnippetDecompressor::default(),
+        }
+    }
+
+    fn snippet_matches(&mut self, old_snip: &[u8], body: &str) -> bool {
+        self.decompressor
+            .decompress(old_snip)
+            .is_some_and(|b| b == snippet_of(body).as_bytes())
     }
 
     fn prepare_write(&mut self) -> rusqlite::Result<()> {
@@ -134,9 +152,21 @@ impl<'a> FtsWriter<'a> {
         }
         self.prepare_write()?;
         let id = self.seq.alloc(self.tx, now)?;
-        let snippet = snippet_of(body);
-        let compressed = zstd::bulk::compress(snippet.as_bytes(), 1)
+        let src = snippet_of(body).as_bytes();
+        let bound = zstd::zstd_safe::compress_bound(src.len());
+        self.compress_buf.clear();
+        self.compress_buf.reserve(bound);
+        let compressor = match &mut self.compressor {
+            Some(c) => c,
+            slot => slot.insert(
+                zstd::bulk::Compressor::new(SNIPPET_ZSTD_LEVEL)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
+            ),
+        };
+        let written = compressor
+            .compress_to_buffer(src, &mut self.compress_buf)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let compressed = &self.compress_buf[..written];
         self.tx
             .prepare_cached("INSERT INTO search_meta(id,server,session_id,project_dir,message_id,kind,archived,updated_ms,title,snippet_zstd) VALUES (?1,?2,?3,'',?4,?5,0,?6,'',?7)")?
             .execute(params![id, server, session, entity, kind, now, compressed])?;
@@ -241,7 +271,7 @@ fn snippet_of(body: &str) -> &str {
 }
 
 fn snippet_matches(old_snip: &[u8], body: &str) -> bool {
-    zstd::bulk::decompress(old_snip, 4096)
+    zstd::bulk::decompress(old_snip, super::SNIPPET_DECOMPRESS_CAP)
         .ok()
         .is_some_and(|b| b == snippet_of(body).as_bytes())
 }
@@ -313,7 +343,7 @@ fn replace_single(
         (None, None, _) => true,
         (Some((_, old_snip)), Some(text), Some(h)) => {
             cache.singles.get(meta.dirty_key) == Some(&h)
-                || (text.len() <= EXACT_SNIPPET_MAX && snippet_matches(old_snip, text))
+                || (text.len() <= EXACT_SNIPPET_MAX && writer.snippet_matches(old_snip, text))
         }
         _ => false,
     };
@@ -423,7 +453,7 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
                 let lookup_key = (msg_id.to_owned(), kind.to_owned());
                 let unchanged = existing.get(&lookup_key).is_some_and(|(_, old_snip)| {
                     prev.and_then(|m| m.get(&lookup_key)) == Some(&hash)
-                        || ((body.len() <= EXACT_SNIPPET_MAX || idx < last_idx) && snippet_matches(old_snip, &body))
+                        || ((body.len() <= EXACT_SNIPPET_MAX || idx < last_idx) && writer.snippet_matches(old_snip, &body))
                 });
                 if !unchanged {
                     if let Some((old_id, _)) = existing.get(&lookup_key) {

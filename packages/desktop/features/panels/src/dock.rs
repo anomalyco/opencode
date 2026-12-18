@@ -406,7 +406,11 @@ fn bottom_dock_inner(
         .key("bottom-dock")
         .w_full()
         .clip_soft(0.0)
-        .motion(SIDE_SPRING)
+        .motion(if opencode_ui::style::settled_software() {
+            rune::Spring::NONE
+        } else {
+            SIDE_SPRING
+        })
         .pl(8.0)
         .pr(8.0)
         .child(col().w_full().pb(8.0).child(handle).child(card));

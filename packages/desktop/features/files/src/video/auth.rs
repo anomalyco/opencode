@@ -95,7 +95,7 @@ impl AuthVideoDownloads {
                 // Paired-machine videos on password-protected servers stream via signed ticket URLs
                 // when supported, falling back to full authenticated download on failure (`opencode#68279`).
                 let res = if is_machine
-                    && let Ok(ticket) = srv.machine_file_ticket(&guard.path)
+                    && let Ok(ticket) = opencode_kit::async_task::block_on_fast(srv.machine_file_ticket(&guard.path))
                     && let Some(server_now_ms) = srv.head_ticket(&ticket.url)
                 {
                     let expires_in = ticket.expires.map(|ms| {

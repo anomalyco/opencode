@@ -3,14 +3,14 @@
 //! `spring-height.tsx`) on `docks.morph` (`dock::knobs`) and morphs back once answered or
 //! dismissed with the composer draft intact.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Field, FieldKind, Pending};
-use rune::{Key, KeyEvent, TextEdit, Tx};
+use rune::{Key, KeyEvent, KeyPlatform, TextEdit, Tx};
 use serde_json::Value;
 
-use super::{DockHost, knobs, morph};
+use super::{BoundRequest, DockHost, DockKind, RenderedDock, knobs, morph};
 
 mod bytes;
 mod shared;
@@ -20,8 +20,6 @@ mod composer_fold;
 pub use composer_fold::{
     ActiveForm, Effect, Event, FoldPhase, HeaderPointer, InputModality, State, step,
 };
-
-const MAC: bool = cfg!(target_os = "macos");
 
 /// Newly arrived questions ignore submit keys (`Enter`, `⌘↵` / `Ctrl+↵`, and single-choice `1–9`
 /// auto-submit) for 800 ms unless the user first navigates or clicks inside the
@@ -82,16 +80,23 @@ impl ArrivalGuard {
 
 /// The question's face, composer-integrated (`opencode#66825`).
 pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>> {
-    match asking(s) {
-        Some(f) => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Shown { form: &f.id, now: s.clock() });
-        }
-        None => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Hidden);
-            return None;
-        }
-    }
-    composer::face(s, p)
+    let Some(f) = asking(s) else {
+        s.dock()
+            .arrival_guard
+            .borrow_mut()
+            .step(ArrivalEvent::Hidden);
+        return None;
+    };
+    s.dock()
+        .arrival_guard
+        .borrow_mut()
+        .step(ArrivalEvent::Shown {
+            form: &f.id,
+            now: s.clock(),
+        });
+    let bound = BoundRequest::capture(s, &f.id, &f.session);
+    s.dock().set_rendered(Some(RenderedDock { kind: DockKind::Question, bound: std::rc::Rc::clone(&bound) }));
+    Some(composer::face(s, p, &f, bound))
 }
 
 /// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, permission queue, and secret drafts.
@@ -106,6 +111,9 @@ pub struct Dock {
     pub permission: super::permission::QueueState,
     pub(super) permission_sync: RefCell<Option<super::permission::SettledSync>>,
     arrival_guard: RefCell<ArrivalGuard>,
+    rendered: RefCell<Option<RenderedDock>>,
+    rendered_region: Cell<Option<u64>>,
+    rendered_epoch: Cell<u64>,
     pub secret: super::secret::State,
 }
 
@@ -116,6 +124,47 @@ impl Dock {
 
     pub fn is_minimized(&self, form: &str) -> bool {
         self.state.for_form(form).is_some_and(|a| a.fold == FoldPhase::Minimized)
+    }
+
+    pub(crate) fn set_rendered(&self, next: Option<RenderedDock>) {
+        if self.rendered.borrow().as_ref() != next.as_ref() {
+            *self.rendered.borrow_mut() = next;
+        }
+    }
+
+    pub(crate) fn rendered_for(&self, kind: DockKind) -> Option<std::rc::Rc<BoundRequest>> {
+        self.rendered.borrow().as_ref().filter(|r| r.kind == kind).map(|r| std::rc::Rc::clone(&r.bound))
+    }
+
+    /// Clears the rendered dock record without mutating the enclosing slot's tracked version.
+    pub fn clear_rendered(&self) {
+        self.rendered_region.set(None);
+        if self.rendered.borrow().is_some() {
+            *self.rendered.borrow_mut() = None;
+        }
+    }
+
+    /// Forces a cached dock region to rebuild when this window's rendered dock no longer matches
+    /// `region` (e.g. after visiting Home/Draft/Settings or another tab's dock), and clears the
+    /// record immediately when no dock should be shown.
+    pub fn prepare_region(&self, region: Option<u64>) -> u64 {
+        match region {
+            Some(r) => {
+                if self.rendered_region.get() != Some(r) {
+                    self.rendered_epoch.set(self.rendered_epoch.get().wrapping_add(1));
+                }
+                self.rendered_epoch.get()
+            }
+            None => {
+                self.clear_rendered();
+                0
+            }
+        }
+    }
+
+    /// Records that the dock region closure for `region` just built its current face.
+    pub fn mark_region_built(&self, region: Option<u64>) {
+        self.rendered_region.set(region);
     }
 
     pub(super) fn note_interacted(&self, form: &str) {
@@ -133,6 +182,10 @@ impl Dock {
         self.custom.retain(|k| !k.starts_with(&prefix));
         step(&mut self.state, Event::Forget(form));
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
+        if self.rendered.get_mut().as_ref().is_some_and(|r| r.bound.id == form) {
+            *self.rendered.get_mut() = None;
+            *self.rendered_region.get_mut() = None;
+        }
         if matches!(&self.permission, super::permission::QueueState::Showing { request_id, .. } if request_id == form) {
             super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
             *self.permission_sync.get_mut() = None;
@@ -198,7 +251,7 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
 #[inline(never)]
 fn initial_focus_in(d: &Dock, f: &Form) -> String {
     let (tab, _) = place_in(d, f);
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if n == 0 || (d.custom_on(&f.key(tab)) && has_typed_text_in(d, f, tab, false)) {
         "q-input".to_owned()
     } else {
@@ -249,6 +302,14 @@ pub fn rows(f: &Field) -> Vec<(String, String, String)> {
     f.options.iter().map(|o| (o.value.clone(), if o.label.is_empty() { o.value.clone() } else { o.label.clone() }, o.description.clone())).collect()
 }
 
+pub(super) fn row_count(f: &Field) -> usize {
+    if f.kind == FieldKind::Boolean {
+        2
+    } else {
+        f.options.len()
+    }
+}
+
 pub fn has_custom(f: &Field) -> bool {
     f.kind != FieldKind::Boolean && (f.custom || f.options.is_empty())
 }
@@ -285,6 +346,7 @@ pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Proble
 
 pub struct Form {
     pub id: String,
+    pub session: String,
     pub fields: Vec<Field>,
 }
 
@@ -307,10 +369,17 @@ pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
         Pending::Form { id, session, fields, secret: None, .. }
             if !fields.is_empty() && (!is_child || super::permission::under(s, &session, active)) =>
         {
-            Some(Form { id, fields })
+            Some(Form { id, session, fields })
         }
         _ => None,
     })
+}
+
+pub(super) fn asking_for<S: DockHost>(s: &S, bound: &BoundRequest) -> Option<Form> {
+    if !bound.matches_context(s) {
+        return None;
+    }
+    asking(s).filter(|f| f.id == bound.id && f.session == bound.session)
 }
 
 pub fn id<S: DockHost>(s: &S) -> Option<String> {
@@ -350,7 +419,11 @@ pub(super) fn resting_option<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize 
 
 #[inline(never)]
 fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
-    if d.custom_on(&f.key(tab)) && has_custom(&f.fields[tab]) { rows(&f.fields[tab]).len() } else { resting_option_in(d, f, tab) }
+    if d.custom_on(&f.key(tab)) && has_custom(&f.fields[tab]) {
+        row_count(&f.fields[tab])
+    } else {
+        resting_option_in(d, f, tab)
+    }
 }
 
 pub(super) fn pick_focus<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize { pick_focus_in(s.dock(), f, tab) }
@@ -439,17 +512,21 @@ pub(super) fn enter_field<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     s.dock_mut().typed_mut(&f.id, &f.fields[tab].key).focused = true;
 }
 
-pub(super) fn back(ev: &KeyEvent) -> bool {
+pub(super) fn back(ev: &KeyEvent, tx: &Tx) -> bool {
     let m = ev.mods;
-    if MAC { matches!(ev.key, Key::Command('[')) && !m.ctrl && !m.alt } else { ev.key == Key::Left && m.alt && !m.ctrl && !m.cmd }
+    if tx.key_platform() == KeyPlatform::Mac {
+        matches!(ev.key, Key::Command('[')) && !m.ctrl && !m.alt
+    } else {
+        ev.key == Key::Left && m.alt && !m.ctrl && !m.cmd
+    }
 }
 
 pub(super) fn advance(ev: &KeyEvent) -> bool {
     ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt
 }
 
-pub(super) fn is_busy_key(ev: &KeyEvent) -> bool {
-    ev.key == Key::Escape || back(ev) || advance(ev)
+pub(super) fn is_busy_key(ev: &KeyEvent, tx: &Tx) -> bool {
+    ev.key == Key::Escape || back(ev, tx) || advance(ev)
 }
 
 pub(super) fn digit_option(ev: &KeyEvent) -> Option<usize> {
@@ -468,7 +545,7 @@ pub(super) fn step_back_or_advance<S: DockHost>(
     on_advance: fn(&mut S, &Form, usize, &mut Tx),
     tx: &mut Tx,
 ) -> bool {
-    if back(ev) {
+    if back(ev, tx) {
         if note_back {
             s.dock().note_interacted(&f.id);
         }
@@ -531,7 +608,7 @@ pub(super) fn focus_on_morph<S: DockHost>(s: &mut S, from_composer: bool, tx: &m
     if !busy(s, &f) && (from_composer || focus_in_dock(tx.focused()) || tx.focus_within("composer")) {
         let target = initial_focus(s);
         let (tab, _) = place(s, &f);
-        let (n, minimized) = (rows(&f.fields[tab]).len(), dock(s, &f).is_minimized(&f.id));
+        let (n, minimized) = (row_count(&f.fields[tab]), dock(s, &f).is_minimized(&f.id));
         if target == "q-input" {
             step(&mut dock(s, &f).state, Event::ActiveOption(None));
             enter_field(s, &f, tab);
@@ -554,7 +631,7 @@ pub fn leave_field<S: DockHost>(s: &mut S) {
     let Some(f) = asking(s) else { return };
     let (tab, _) = place(s, &f);
     blur_typing(s, &f, tab);
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if n > 0 {
         land_composer_resting(s, &f, tab, n);
     } else {
@@ -630,7 +707,7 @@ pub(super) fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     if !busy(s, f) {
         let k = f.key(tab);
         let d = dock(s, f);
-        d.focus = rows(&f.fields[tab]).len();
+        d.focus = row_count(&f.fields[tab]);
         mark_custom_active(d, &k, f.multi(tab));
         enter_field(s, f, tab);
     }

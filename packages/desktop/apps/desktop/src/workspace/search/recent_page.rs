@@ -431,28 +431,15 @@ impl App {
             }
         }
         let pins = self.kernel.slots.try_untracked(&crate::tabs::pins::PINS);
-        let nav = self.kernel.slots.try_untracked(&crate::shell::navigation::NEW_NAV);
         let shells = self.kernel.slots.try_untracked(&crate::subagents::SHELLS);
         let mark_one = |id: &str, prot: &mut [bool]| { if let Some(&idx) = id_to_idx.get(id) { prot[idx] = true; } };
         let same_srv = |srv: &opencode_kit::servers::ServerKey| crate::servers::runtime::same_peer_key(srv, here);
-        let same_srv_str = |srv: &str| {
-            if srv == here.as_str() { return true; }
-            #[cfg(target_arch = "wasm32")]
-            { same_srv(&opencode_kit::servers::ServerKey::new(srv)) }
-            #[cfg(not(target_arch = "wasm32"))]
-            { false }
-        };
         for tab in tabs {
             if !tab.is_draft() && same_srv(&tab.server) { mark_family(&tab.id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
         }
         if let Some(pins) = pins {
             for r in pins.doc.refs() {
                 if same_srv(&r.server) { mark_family(&r.session_id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
-            }
-        }
-        if let Some(nav) = nav {
-            for key in nav.groups.doc.membership.keys() {
-                if let Some((srv, id)) = key.split_once('\0') && same_srv_str(srv) { mark_one(id, &mut protected); }
             }
         }
         for id in &other_shown { mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }

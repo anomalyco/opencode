@@ -1177,6 +1177,41 @@ describe("ModelsDev Service", () => {
                   },
                 },
               }),
+              // A transcription model with only a chat-completions entrypoint runs through the language model.
+              "transcribe-chat": sourceModel("transcribe-chat", {
+                type: "transcription",
+                modalities: { input: ["audio/wav"], output: ["text"] },
+                api: {
+                  "chat-completions": {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/alibaba/chat" },
+                  },
+                },
+              }),
+              // A dedicated transcriptions entrypoint wins over a chat-completions one.
+              "transcribe-both": sourceModel("transcribe-both", {
+                type: "transcription",
+                api: {
+                  "chat-completions": {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible" },
+                  },
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai/transcriptions" },
+                  },
+                },
+              }),
+              // Only realtime has no callable transcription entrypoint.
+              "transcribe-realtime": sourceModel("transcribe-realtime", {
+                type: "transcription",
+                api: {
+                  realtime: {
+                    base_url: "wss://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai/transcriptions" },
+                  },
+                },
+              }),
               // A media-only provider module, not a loadable entrypoint.
               "transcribe-unloadable": sourceModel("transcribe-unloadable", {
                 type: "transcription",
@@ -1200,6 +1235,8 @@ describe("ModelsDev Service", () => {
         ["chat", "chat", undefined],
         ["embed", "embedding", "@opencode/ai/providers/openai-compatible/embeddings"],
         ["transcribe", "transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
+        ["transcribe-chat", "transcription", "@opencode/ai/providers/alibaba/chat"],
+        ["transcribe-both", "transcription", "@opencode/ai/providers/openai/transcriptions"],
       ])
     }),
   )

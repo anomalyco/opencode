@@ -70,7 +70,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                             .py(2.0)
                             .radius(4.0)
                             .fill(p.text.alpha(p.text.a * 0.08))
-                            .child(text(target.directory.chars().flat_map(|c| [c, '\u{200b}']).collect::<String>()).font(FOLDER).color(p.text).wrap()),
+                            .child(text(target.directory.chars().flat_map(|c| [c, '\u{200b}']).collect::<String>()).label(target.directory.clone()).font(FOLDER).color(p.text).wrap()),
                     ),
                 );
             let lines = col()

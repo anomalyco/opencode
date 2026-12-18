@@ -221,13 +221,13 @@ fn dialog_matches(host: &dyn ConnectHost, reply_server: &ServerKey) -> bool {
 
 /// Executes Frame-0 catalog and picker read requests without referencing dialog sign-in code.
 /// Returns `Err(request)` for dialog and credential requests handled by [`execute_request`].
-pub fn execute_catalog_request(srv: &Server, request: ConnectRequest) -> Result<ConnectReply, ConnectRequest> {
+pub async fn execute_catalog_request(srv: &Server, request: ConnectRequest) -> Result<ConnectReply, ConnectRequest> {
     match request {
         ConnectRequest::SyncCatalogs { dir, after } => {
-            let read = catalog::fetch_read(srv, dir.as_deref());
+            let read = catalog::fetch_read(srv, dir.as_deref()).await;
             Ok(ConnectReply::CatalogsSynced { dir, read, after })
         }
-        ConnectRequest::PickerRead { generation, list, dir, read } => Ok(picker_reads::execute(srv, generation, list, dir, read)),
+        ConnectRequest::PickerRead { generation, list, dir, read } => Ok(picker_reads::execute(srv, generation, list, dir, read).await),
         other => Err(other),
     }
 }
@@ -250,15 +250,15 @@ pub fn apply_catalog_reply_on(host: &mut dyn ConnectHost, reply_server: &ServerK
 }
 
 /// Executes a [`ConnectRequest`] off the UI thread against the live [`Server`].
-pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
+pub async fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
     match request {
         ConnectRequest::SyncCatalogs { dir, after } => {
-            let read = catalog::fetch_read(srv, dir.as_deref());
+            let read = catalog::fetch_read(srv, dir.as_deref()).await;
             ConnectReply::CatalogsSynced { dir, read, after }
         }
-        ConnectRequest::PickerRead { generation, list, dir, read } => picker_reads::execute(srv, generation, list, dir, read),
+        ConnectRequest::PickerRead { generation, list, dir, read } => picker_reads::execute(srv, generation, list, dir, read).await,
         ConnectRequest::LoadIntegration { session, provider, dir, attempt } => {
-            let catalog = match srv.integration(&provider, dir.as_deref()) {
+            let catalog = match srv.integration(&provider, dir.as_deref()).await {
                 Ok(i) => Catalog { methods: i.connect_methods(), integration: Some(i) },
                 // One the server can't describe can still take an API key.
                 Err(_) => Catalog { integration: None, methods: vec![key_method()] },
@@ -269,9 +269,9 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             let StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return } = *req;
             let console = provider == CONSOLE;
             let result = match kind {
-                MethodKind::Command => srv.command_connect(&provider, dir.as_deref(), &method_id).map(|id| Answer::CommandStarted { attempt, id }),
-                MethodKind::External => srv.connect_external(&provider, dir.as_deref(), &method_id, answer.as_ref()).map(|()| Answer::ExternalSaved { attempt }),
-                _ => srv.oauth_connect(&provider, dir.as_deref(), &method_id, answer.as_ref()).map(|mut auth| {
+                MethodKind::Command => srv.command_connect(&provider, dir.as_deref(), &method_id).await.map(|id| Answer::CommandStarted { attempt, id }),
+                MethodKind::External => srv.connect_external(&provider, dir.as_deref(), &method_id, answer.as_ref()).await.map(|()| Answer::ExternalSaved { attempt }),
+                _ => srv.oauth_connect(&provider, dir.as_deref(), &method_id, answer.as_ref()).await.map(|mut auth| {
                     // Only ask Console to redirect back via `opencode://console/authorized` on
                     // native builds that actually register the `opencode` URL scheme (not
                     // dev/beta/local/wasm32, where `opencode://` would hijack into another app).
@@ -285,19 +285,19 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
         }
         ConnectRequest::PollSignIn(req) => {
             let PollSignInRequest { session, provider, dir, attempt, signin } = *req;
-            let outcome = poll(srv, &provider, dir.as_deref(), &signin, provider == CONSOLE);
+            let outcome = poll(srv, &provider, dir.as_deref(), &signin, provider == CONSOLE).await;
             dialog_result(session, provider, Answer::Polled { attempt, outcome })
         }
         ConnectRequest::PasteOauth(req) => {
             let PasteOauthRequest { session, provider, dir, attempt, attempt_id, value } = *req;
-            let result = srv.oauth_complete(&provider, &attempt_id, dir.as_deref(), &value);
+            let result = srv.oauth_complete(&provider, &attempt_id, dir.as_deref(), &value).await;
             dialog_result(session, provider, Answer::PasteResult { attempt, result })
         }
         ConnectRequest::CancelSignIn { provider, dir, command, attempt_id } => {
             if command {
-                drop(srv.command_cancel(&provider, &attempt_id, dir.as_deref()));
+                drop(srv.command_cancel(&provider, &attempt_id, dir.as_deref()).await);
             } else {
-                drop(srv.oauth_cancel(&provider, &attempt_id, dir.as_deref()));
+                drop(srv.oauth_cancel(&provider, &attempt_id, dir.as_deref()).await);
             }
             ConnectReply::None
         }
@@ -305,27 +305,27 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             let SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer } = *req;
             let code = matches!(signin, Signin::Code { .. });
             let result = match &signin {
-                Signin::Code { auth, .. } => srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value),
-                _ => srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref()),
+                Signin::Code { auth, .. } => srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value).await,
+                _ => srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref()).await,
             };
             dialog_result(session, provider, submit_result_event(attempt, code, result))
         }
         ConnectRequest::AccountActivate(req) => {
             let AccountOpRequest { session, attempt, dir, provider_name, account_label, account, .. } = *req;
-            let result = srv.credential_activate(&account);
+            let result = srv.credential_activate(&account).await;
             ConnectReply::AccountActivated(Box::new(AccountOpReply { session, attempt, dir, provider_name, account_label, last: false, result }))
         }
         ConnectRequest::AccountRemove(req) => {
             let AccountOpRequest { session, attempt, dir, provider_name, account_label, account, last } = *req;
-            let result = srv.credential_remove(&account);
+            let result = srv.credential_remove(&account).await;
             ConnectReply::AccountRemoved(Box::new(AccountOpReply { session, attempt, dir, provider_name, account_label, last, result }))
         }
         ConnectRequest::AccountRename { dir, credential, label } => {
-            let result = srv.credential_rename(&credential, &label);
+            let result = srv.credential_rename(&credential, &label).await;
             ConnectReply::AccountRenamed { dir, result }
         }
         ConnectRequest::CredentialRemove { account } => {
-            drop(srv.credential_remove(&account));
+            drop(srv.credential_remove(&account).await);
             ConnectReply::None
         }
     }
@@ -740,9 +740,9 @@ fn encode_query(s: &str) -> String {
 }
 
 /// One status read of a browser sign-in or a command, in the words the dialog shows.
-fn poll(srv: &Server, provider: &str, dir: Option<&str>, signin: &Signin, console: bool) -> Outcome {
+async fn poll(srv: &Server, provider: &str, dir: Option<&str>, signin: &Signin, console: bool) -> Outcome {
     if let Signin::Command { attempt, .. } = signin {
-        return match srv.command_status(provider, attempt, dir) {
+        return match srv.command_status(provider, attempt, dir).await {
             Ok(AttemptStatus::Pending(output)) => Outcome::Pending(output),
             Ok(AttemptStatus::Complete) => Outcome::Complete,
             Ok(AttemptStatus::Failed(message)) => Outcome::Failed(message),
@@ -759,7 +759,7 @@ fn poll(srv: &Server, provider: &str, dir: Option<&str>, signin: &Signin, consol
     } else {
         opencode_i18n::t!("provider.connect.oauth.expired")
     };
-    match srv.oauth_status(provider, &attempt, dir) {
+    match srv.oauth_status(provider, &attempt, dir).await {
         Ok(AttemptStatus::Pending(_)) => Outcome::Pending(String::new()),
         Ok(AttemptStatus::Complete) => Outcome::Complete,
         Ok(AttemptStatus::Expired) => Outcome::Failed(expired.into()),

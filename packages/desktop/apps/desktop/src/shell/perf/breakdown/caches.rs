@@ -50,6 +50,13 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
             .try_untracked(&crate::files::pdf::PDF_PREVIEWS)
             .map_or(0, |p| p.estimated_bytes()),
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.mcp_apps",
+        slots
+            .try_untracked(&crate::surfaces::mcp_apps::MCP_APPS)
+            .map_or(0, |m| m.estimated_bytes()),
+    );
     push("app.files.tree_tls", tree_tls_bytes);
     let view_tls = crate::view::sidebar::list_stamp::estimated_bytes()
         .saturating_add(crate::view::tab_strip::cache::estimated_bytes())
@@ -261,7 +268,7 @@ pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::Plug
         plugins
             .go_usage
             .len()
-            .saturating_mul(size_of::<(String, (u64, session_view::pickers::GoUsage))>().saturating_mul(2)),
+            .saturating_mul(size_of::<(String, (u64, opencode_pickers::GoUsage))>().saturating_mul(2)),
     );
     for pid in plugins.go_usage.keys() {
         total = total.saturating_add(pid.capacity());

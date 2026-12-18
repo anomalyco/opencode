@@ -1,19 +1,14 @@
 //! Retained trace, CPU profile, and V8 heap snapshot analyzers (`trace.analyze`, `cpu.analyze`,
 //! `heap.summary`, `heap.query`, `heap.object`, `heap.compare`).
 
-use std::io::{Read, Write};
-
 use browser_pane::tools::profiling::{HeapSnapshot, analyze_cpu, analyze_trace};
-use flate2::Compression;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
 use opencode_kit::browser_rpc::{Command, MAX_FILE_BYTES, Outcome, TargetMeta, WireFile, failure_code, new_file_id};
 use rune::time::Instant;
 use serde_json::{Value, json};
 
 use super::super::session::{CapturedFile, CpuRecording, SessionAttachment, TraceRecording};
 use super::{StepOutcome, cdp_err_msg, check_page_guards};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 pub(super) const RESOURCES_OVERFLOW_MSG: &str = "Recording visited too many distinct URLs to verify authorization safely.";
 
@@ -25,10 +20,7 @@ fn load_capture_json(att: &SessionAttachment, host_id: u64, file_id: &str) -> Re
         .ok_or_else(|| "File ID not found in this tab. Call browser.files.list({tabID}).".to_owned())?;
     // A plain capture parses straight from its stored bytes: no copy of a multi-MiB buffer.
     let bytes: std::borrow::Cow<'_, [u8]> = if cap.mime == "application/gzip" || cap.name.ends_with(".gz") {
-        let dec = GzDecoder::new(cap.bytes.as_slice());
-        let mut out = Vec::new();
-        dec.take(64 * 1024 * 1024)
-            .read_to_end(&mut out)
+        let out = rune_deflate::decompress_gzip_limit(cap.bytes.as_slice(), 64 * 1024 * 1024)
             .map_err(|e| format!("Could not decompress capture file: {e}"))?;
         std::borrow::Cow::Owned(out)
     } else {
@@ -37,7 +29,7 @@ fn load_capture_json(att: &SessionAttachment, host_id: u64, file_id: &str) -> Re
     serde_json::from_slice(&bytes).map_err(|e| format!("Capture file is not valid JSON: {e}"))
 }
 
-pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "trace.analyze") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -52,7 +44,7 @@ pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &App, cmd: &Comma
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_cpu_analyze(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_cpu_analyze(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "cpu.analyze") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -67,7 +59,7 @@ pub(super) fn exec_cpu_analyze(att: &SessionAttachment, app: &App, cmd: &Command
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_summary(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_summary(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "heap.summary") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -83,7 +75,7 @@ pub(super) fn exec_heap_summary(att: &SessionAttachment, app: &App, cmd: &Comman
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_query(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_query(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "heap.query") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -100,7 +92,7 @@ pub(super) fn exec_heap_query(att: &SessionAttachment, app: &App, cmd: &Command)
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_object(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_object(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "heap.object") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -121,7 +113,7 @@ pub(super) fn exec_heap_object(att: &SessionAttachment, app: &App, cmd: &Command
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_compare(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_compare(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let Some(wire_id) = cmd.tab_id() else {
         return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, "Missing tabID."));
     };
@@ -157,7 +149,7 @@ pub(super) fn exec_heap_compare(att: &SessionAttachment, app: &App, cmd: &Comman
 
 fn parse_artifact_cmd(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
     name: &str,
 ) -> Result<(u64, opencode_kit::browser_rpc::Tab, String, usize), Outcome> {
@@ -185,7 +177,7 @@ fn parse_artifact_cmd(
 /// and `cpu.stop` (`chromium.ts:2108-2109`, `profiling-machine.ts:413-418`).
 pub(super) fn stop_target(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     host_id: u64,
     is_trace: bool,
 ) -> Result<TargetMeta, Outcome> {
@@ -238,7 +230,7 @@ pub(super) fn wire_file_from_capture(att: &SessionAttachment, host_id: u64, file
 
 pub(super) fn finalize_trace(
     att: &mut SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     rec: &mut TraceRecording,
     events: Vec<Value>,
     now: Instant,
@@ -273,7 +265,7 @@ pub(super) fn finalize_trace(
 
 pub(super) fn finalize_cpu(
     att: &mut SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     host_id: u64,
     rec: &mut CpuRecording,
     resp: Result<Value, Value>,
@@ -311,9 +303,7 @@ pub(super) fn finalize_cpu(
 }
 
 pub(super) fn gzip_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
-    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
-    enc.write_all(raw).map_err(|e| format!("Gzip compression failed: {e}"))?;
-    let out = enc.finish().map_err(|e| format!("Gzip finish failed: {e}"))?;
+    let out = rune_deflate::compress_gzip(raw, rune_deflate::DEFAULT_LEVEL);
     if out.len() > MAX_FILE_BYTES {
         return Err("Compressed capture exceeds the 5 MiB transfer limit.".into());
     }
