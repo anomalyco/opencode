@@ -443,6 +443,22 @@ for (const kind of ["text", "reasoning"] as const) {
   )
 }
 
+for (const kind of ["text", "reasoning"] as const) {
+  it.effect(`publishes the first ${kind} chunk of a block without waiting for the batch interval`, () =>
+    Effect.gen(function* () {
+      const { published, publisher } = capture()
+      yield* publisher.publish(StreamEvent[kind === "text" ? "textStart" : "reasoningStart"]({ id: kind }))
+      yield* publisher.publish(StreamEvent[kind === "text" ? "textDelta" : "reasoningDelta"]({ id: kind, text: "" }))
+      expect(published.filter((event) => event.type === `session.${kind}.delta`)).toHaveLength(0)
+      yield* publisher.publish(StreamEvent[kind === "text" ? "textDelta" : "reasoningDelta"]({ id: kind, text: "Hi" }))
+      expect(
+        published.filter((event) => event.type === `session.${kind}.delta`).map((event) => event.data),
+      ).toMatchObject([{ delta: "Hi" }])
+      yield* publisher.flush()
+    }),
+  )
+}
+
 it.effect("batches text deltas and flushes pending text before the terminal event", () =>
   Effect.gen(function* () {
     const { published, publisher } = capture()
@@ -457,13 +473,12 @@ it.effect("batches text deltas and flushes pending text before the terminal even
       { discard: true },
     )
 
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    const deltas = () => published.filter((event) => event.type === "session.text.delta").map((event) => event.data)
+    expect(deltas()).toMatchObject([{ delta: "one" }])
     yield* TestClock.adjust("99 millis")
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    expect(deltas()).toMatchObject([{ delta: "one" }])
     yield* TestClock.adjust("1 millis")
-    expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
-      { delta: "one two three" },
-    ])
+    expect(deltas()).toMatchObject([{ delta: "one" }, { delta: " two three" }])
 
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " four" }))
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " five" }))
@@ -522,11 +537,18 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
   Effect.gen(function* () {
     const entered = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()
+    let deltas = 0
     const { published, publisher } = capture("anthropic", {
-      beforeTextDelta: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      // The block's first delta is published directly; hold the timer's publication after it.
+      beforeTextDelta: Effect.suspend(() =>
+        deltas++ === 0
+          ? Effect.void
+          : Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      ),
     })
     yield* publisher.publish(StreamEvent.textStart({ id: "text" }))
-    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "comm" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "co" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "mm" }))
     yield* TestClock.adjust("100 millis")
     yield* Deferred.await(entered)
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "and." }))
@@ -537,7 +559,7 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.join(ending)
     expect(published.slice(-3)).toMatchObject([
-      { type: "session.text.delta", data: { delta: "comm" } },
+      { type: "session.text.delta", data: { delta: "mm" } },
       { type: "session.text.delta", data: { delta: "and." } },
       { type: "session.text.ended.1", data: { text: "command." } },
     ])

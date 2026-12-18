@@ -179,6 +179,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       readonly ordinal: number
       readonly values: string[]
       pending: string
+      /** Whether the block's first delta was published, after which deltas are batched. */
+      streaming: boolean
       timer?: Fiber.Fiber<void>
       native?: SessionMessage.Native
     }
@@ -189,7 +191,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         if (chunks.has(id)) return Effect.die(new Error(`Duplicate ${name} start: ${id}`))
         if (single && chunks.size > 0) return Effect.die(new Error(`${name} start before end: ${id}`))
         const ordinal = nextOrdinal++
-        chunks.set(id, { ordinal, values: [], pending: "", native })
+        chunks.set(id, { ordinal, values: [], pending: "", streaming: false, native })
         return Effect.succeed(ordinal)
       })
     const publishDelta = Effect.fnUntraced(function* (id: string) {
@@ -209,6 +211,12 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       current.values.push(value)
       if (delta) current.pending += value
       if (native !== undefined) current.native = { ...current.native, ...native }
+      // Publish a block's first content at once so it is not held for a whole batch interval.
+      if (current.pending && !current.streaming) {
+        current.streaming = true
+        yield* publishDelta(id)
+        return current.ordinal
+      }
       if (current.pending && !current.timer) {
         // Own the trailing flush in the provider fiber, even if no more chunks arrive.
         current.timer = yield* Effect.gen(function* () {
