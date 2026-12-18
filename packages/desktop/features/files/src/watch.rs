@@ -210,9 +210,15 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
 /// workspace tree immediately, and mark off-screen sessions on this server stale.
 pub fn connected(host: &mut dyn FilesHost) {
     if let Some(base) = host.live_server().map(|s| normalize_server_base(&s.base).to_owned()) {
-        let watches = &mut host.files_mut().watches;
-        watches.retain(|k, _| k.server != base);
-        shrink_if_empty(watches);
+        let shown = host.active_session_id().map(str::to_owned);
+        let shown_changed = {
+            let pane = host.files_mut();
+            pane.watches.retain(|k, _| k.server != base);
+            shrink_if_empty(&mut pane.watches);
+            pane.replies.clear_negative(Some(&base), None, shown.as_deref())
+                | pane.media.clear_negative(Some(&base), None, shown.as_deref())
+        };
+        notify_reply_links_cleared(host, shown_changed);
     }
     let active_sid = host.checked_out_active_session_id().map(str::to_owned);
     if let Some(active_sid) = active_sid.as_deref() {
@@ -272,13 +278,26 @@ pub fn on_event(host: &mut dyn FilesHost, ty: &str, data: &serde_json::Value, ev
     if !host.is_live() {
         return;
     }
+    let ev_dir = data["eventLocation"]["directory"].as_str();
+    if matches!(ty, "session.execution.succeeded" | "session.revert.committed" | "vcs.branch.updated")
+        && let Some(dir) = event_directory(host, event_sid, ev_dir)
+    {
+        let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
+        let shown = host.active_session_id().map(str::to_owned);
+        let shown_changed = {
+            let pane = host.files_untracked();
+            pane.replies.clear_negative(live_base.as_deref(), Some(&dir), shown.as_deref())
+                | pane.media.clear_negative(live_base.as_deref(), Some(&dir), shown.as_deref())
+        };
+        notify_reply_links_cleared(host, shown_changed);
+    }
     let mutates = match ty {
         "session.step.ended" | "session.execution.succeeded" | "session.revert.committed" => true,
         "session.tool.success" => tool_may_mutate_files(data),
         _ => false,
     };
     if mutates {
-        notify_workspace_tree(host, event_sid, data["eventLocation"]["directory"].as_str());
+        notify_workspace_tree(host, event_sid, ev_dir);
     }
 }
 
@@ -307,10 +326,8 @@ fn same_directory(a: &str, b: &str) -> bool {
     opencode_kit::path::contains(a, b) && opencode_kit::path::contains(b, a)
 }
 
-/// Refreshes (if visible) or marks stale (if hidden) every ready workspace tree matching
-/// `event_sid` or `event_dir`.
-fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: Option<&str>) {
-    let target_dir = event_dir
+fn event_directory(host: &dyn FilesHost, event_sid: &str, event_dir: Option<&str>) -> Option<String> {
+    event_dir
         .filter(|d| !d.is_empty())
         .or_else(|| {
             (!event_sid.is_empty())
@@ -318,7 +335,13 @@ fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: O
                 .flatten()
                 .filter(|d| !d.is_empty())
         })
-        .map(str::to_owned);
+        .map(str::to_owned)
+}
+
+/// Refreshes (if visible) or marks stale (if hidden) every ready workspace tree matching
+/// `event_sid` or `event_dir`.
+fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: Option<&str>) {
+    let target_dir = event_directory(host, event_sid, event_dir);
     let matching: Vec<String> = host
         .files()
         .sessions
@@ -383,6 +406,16 @@ fn same_outside_path(event_doc: &str, tab_path: &str) -> bool {
     opencode_kit::path::same(event_doc, &norm)
 }
 
+fn notify_reply_links_cleared(host: &dyn FilesHost, shown_changed: bool) {
+    if !shown_changed {
+        return;
+    }
+    host.touch_files();
+    if let Some(wake) = host.waker() {
+        wake();
+    }
+}
+
 /// `filesystem.changed`: an open file changed on disk (Desktop's `invalidateFromWatcher`,
 /// `packages/app/src/workspaces/files/watcher.ts`), read again at once, keeping the view, for
 /// each session on the active server holding it: in the session on screen whether its tab shows
@@ -391,13 +424,36 @@ fn same_outside_path(event_doc: &str, tab_path: &str) -> bool {
 /// whatever the separators (Desktop compares them as they come, so on Windows a file in a folder
 /// never matches). Structural workspace changes refresh the workspace tree or mark it stale.
 pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
+    let event = data["event"].as_str().unwrap_or("");
+    // `file-watch.ts` emits `"change"` whenever a watched file exists, including after it is
+    // recreated; only pure removal events cannot create a missing path.
+    let may_add = !matches!(event, "remove" | "delete" | "unlink");
+    let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
     let Some(file) = data["file"].as_str() else {
-        notify_workspace_tree(host, "", data["eventLocation"]["directory"].as_str());
+        let ev_dir = data["eventLocation"]["directory"].as_str();
+        if may_add && let Some(dir) = ev_dir.filter(|d| !d.is_empty()) {
+            let shown = host.active_session_id().map(str::to_owned);
+            let shown_changed = {
+                let pane = host.files_untracked();
+                pane.replies.clear_negative(live_base.as_deref(), Some(dir), shown.as_deref())
+                    | pane.media.clear_negative(live_base.as_deref(), Some(dir), shown.as_deref())
+            };
+            notify_reply_links_cleared(host, shown_changed);
+        }
+        notify_workspace_tree(host, "", ev_dir);
         return;
     };
+    if may_add && !file.is_empty() {
+        let shown = host.active_session_id().map(str::to_owned);
+        let shown_changed = {
+            let pane = host.files_untracked();
+            pane.replies.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref())
+                | pane.media.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref())
+        };
+        notify_reply_links_cleared(host, shown_changed);
+    }
     let mut reads = Vec::new();
     let mut refresh_sessions = Vec::new();
-    let event = data["event"].as_str().unwrap_or("");
     let file_drive = file.as_bytes().get(1) == Some(&b':');
     let file_doc = if browser_policy::is_unc_or_device_path_for(file, file_drive)
         || super::data::is_virtual(file)
