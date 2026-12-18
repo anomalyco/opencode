@@ -133,7 +133,7 @@ impl BrowserSurfaceHost for App {
     }
 
     fn browser_untracked(&self) -> &BrowserPane {
-        Tracked::untracked(&self.workspace_panes.browser)
+        Tracked::untracked(&self.workspace_panes.browser).as_ref()
     }
 
     fn browser_mut(&mut self) -> &mut BrowserPane {
@@ -239,7 +239,10 @@ impl BrowserRpcHost for App {
     }
 
     fn browser_untracked_and_rpc_mut(&mut self) -> (&BrowserPane, &mut BrowserRpcState) {
-        (Tracked::untracked(&self.workspace_panes.browser), self.kernel.slots.get_mut(&BROWSER_RPC))
+        (
+            Tracked::untracked(&self.workspace_panes.browser).as_ref(),
+            self.kernel.slots.get_mut(&BROWSER_RPC),
+        )
     }
 
     fn clear_express_subscription(&mut self) {
