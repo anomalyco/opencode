@@ -153,7 +153,12 @@ impl Server {
         }
         let text = read_response_bounded(resp.body_mut(), reader.sent, reader.report)?;
         let v: Value = crate::json::from_str(&text).map_err(|_| failed(None))?;
-        v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))
+        let written = v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))?;
+        crate::servers::fs::invalidate_file(&self.base, directory, &target);
+        if written != target {
+            crate::servers::fs::invalidate_file(&self.base, directory, &written);
+        }
+        Ok(written)
     }
 }
 
