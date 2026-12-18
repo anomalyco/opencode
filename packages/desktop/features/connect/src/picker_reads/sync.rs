@@ -455,8 +455,17 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
         let targets: &[&str] = if slot.is_empty() || host.picker_reads().is_default_dir(slot) { &[""] } else { &[slot, ""] };
         for &target in targets {
             let loc = (!target.is_empty()).then_some(target);
-            if !host.catalogs().has_exact_integrations(&server, loc)
-                && host.picker_reads().effective_needs_ensure(PickerList::Integrations, target, false)
+            let reads = host.picker_reads();
+            let slot_is_default = reads.is_default_dir(slot);
+            let has_exact = host.catalogs().has_exact_integrations(&server, loc)
+                || (target.is_empty()
+                    && ((slot_is_default && host.catalogs().has_exact_integrations(&server, Some(slot)))
+                        || reads.default_dir().is_some_and(|d| host.catalogs().has_exact_integrations(&server, Some(d)))));
+            let covered_by_explicit = target.is_empty()
+                && reads.is_default_alias_covered(PickerList::Integrations, false);
+            if !has_exact
+                && !covered_by_explicit
+                && reads.effective_needs_ensure(PickerList::Integrations, target, false)
             {
                 step_and_run(host, PickerList::Integrations, CatalogEvent::Ensure { dir: target, force_retry: false }, None, Some(tx));
             }

@@ -449,11 +449,12 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
                             push_due(state.schedule_slot("", now));
                         }
                         push_due(state.schedule_slot(dir, now));
-                    } else if let Some(dir) = active && state.is_loading(dir) && !state.slots.contains_key("") {
-                        // `active` aliases `server_dir` and already has an in-flight read while
-                        // `""` is absent: coalesce onto `dir` instead of discarding it.
+                    } else if let Some(dir) = active && state.is_loading(dir) {
+                        // `active` aliases `server_dir` and already has an in-flight read:
+                        // preserve it and mark it dirty even when `""` already exists.
+                        let fallback = state.slots.get("").and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r));
                         state.retain_locations(|k| k == dir);
-                        push_due(state.schedule_slot(dir, now));
+                        push_due(state.schedule_slot_with_fallback(dir, fallback, now));
                     } else {
                         // Either no active directory, or `active` aliases `server_dir` (both hit
                         // the same server default location, and `""`'s reply aliases `canon`).
@@ -467,10 +468,16 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
                 Some(dir) => {
                     let is_default = server.is_some_and(|s| dir_eq(s, dir));
                     if let Some(a) = active.filter(|a| dir_eq(a, dir)) {
-                        if is_default && !(state.is_loading(a) && !state.slots.contains_key("")) {
-                            let fallback = state.slots.get(a).and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r));
-                            state.retain_locations(|k| k.is_empty() || !dir_eq(k, dir));
-                            push_due(state.schedule_slot_with_fallback("", fallback, now));
+                        if is_default {
+                            if state.is_loading(a) {
+                                let fallback = state.slots.get("").and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r));
+                                state.retain_locations(|k| k == a || (!k.is_empty() && !dir_eq(k, dir)));
+                                push_due(state.schedule_slot_with_fallback(a, fallback, now));
+                            } else {
+                                let fallback = state.slots.get(a).and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r));
+                                state.retain_locations(|k| k.is_empty() || !dir_eq(k, dir));
+                                push_due(state.schedule_slot_with_fallback("", fallback, now));
+                            }
                         } else {
                             push_due(state.schedule_slot(a, now));
                         }
@@ -550,7 +557,10 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
             let cid = stored.content_id;
             let rev = state.next_rev();
             match state.slots.get_mut(dir) {
-                Some(CatalogSlot::Debouncing { list: cur, rev: cur_rev, .. }) => {
+                Some(
+                    CatalogSlot::Debouncing { list: cur, rev: cur_rev, .. }
+                    | CatalogSlot::Loading { list: cur, rev: cur_rev, .. },
+                ) => {
                     *cur = Some(stored.clone());
                     *cur_rev = rev;
                 }
@@ -617,8 +627,33 @@ impl PickerReads {
         if self.default_dir.as_deref() == next {
             return;
         }
+        // Preserve an initial cold-boot `""` slot when learning `default_dir` for the first time
+        // (`None -> Some`), and drop obsolete `""` aliases whenever a known default changes or clears.
+        let changed_from_known = match (self.default_dir.as_deref(), next) {
+            (Some(old), Some(new)) => !dir_eq(old, new),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if changed_from_known {
+            for cat in &mut self.catalogs {
+                cat.remove_slot("");
+                cat.last_sent.remove("");
+                shrink_map(&mut cat.slots);
+                shrink_map(&mut cat.last_sent);
+            }
+        }
         self.default_dir = next.map(str::to_owned);
         self.rev = self.rev.wrapping_add(1);
+    }
+
+    fn default_dir(&self) -> Option<&str> {
+        self.default_dir.as_deref()
+    }
+
+    fn is_default_alias_covered(&self, list: PickerList, force_retry: bool) -> bool {
+        let Some(default) = self.default_dir.as_deref() else { return false };
+        let cat = self.catalog(list);
+        cat.slots.keys().any(|k| !k.is_empty() && dir_eq(k, default) && !cat.needs_ensure(k, force_retry))
     }
 
     fn is_default_dir(&self, dir: &str) -> bool {
