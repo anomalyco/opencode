@@ -254,6 +254,7 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     sweep_all(s, mode, tx.clock(), false);
     trim_view_tls_and_web_fetch(s);
     opencode_storage::trim_cold();
+    clear_server_etag_caches(s);
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -616,6 +617,20 @@ pub(crate) fn on_tab_closed(
         // (and all-windows-idle compaction runs on `on_rest`); macOS relies on `libmalloc`
         // auto-scavenging. On Linux this runs `mi_collect(true)` on explicit tab close.
         reclaim_heap_on_close();
+    }
+}
+
+fn clear_server_etag_caches(s: &App) {
+    crate::servers::runtime::with_runtime_listed(|listed, own| {
+        for item in listed {
+            item.server.clear_etag_cache();
+        }
+        if let Some(own) = own {
+            own.clear_etag_cache();
+        }
+    });
+    if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+        server.clear_etag_cache();
     }
 }
 

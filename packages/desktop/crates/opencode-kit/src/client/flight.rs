@@ -28,26 +28,25 @@ mod imp {
     #[derive(Default)]
     pub(crate) struct TransportState {
         pub(crate) flight: InFlight,
+        pub(crate) etag: super::super::etag_cache::EtagCache,
     }
 
-    /// Canonical key for coalescing identical concurrent `GET` requests.
+    /// Canonical request identity shared by `InFlight` and `EtagCache`.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-    pub(crate) struct FlightKey {
+    pub(crate) struct RequestKey {
         url: String,
         headers: Vec<(String, String)>,
         auth_digest: Option<(u64, u64, usize)>,
-        limit: u64,
     }
 
-    impl FlightKey {
-        /// Builds a coalescing key, returning `None` when the request carries a bypass header
-        /// (`Range`, `If-None-Match`, `If-Modified-Since`, `Cache-Control`, `Pragma`,
+    impl RequestKey {
+        /// Builds a canonical request key, returning `None` when the request carries a bypass
+        /// header (`Range`, `If-None-Match`, `If-Modified-Since`, `Cache-Control`, `Pragma`,
         /// `Authorization`, `Cookie`) or any header outside the known response-varying set.
         pub(crate) fn build(
             url: &str,
             headers: &[(&str, &str)],
             auth: Option<&str>,
-            limit: u64,
         ) -> Option<Self> {
             let mut canonical = Vec::new();
             for &(raw_name, raw_val) in headers {
@@ -69,11 +68,10 @@ mod imp {
                 url: normalize_url(url),
                 headers: canonical,
                 auth_digest: auth.map(digest_auth),
-                limit,
             })
         }
 
-        fn estimated_bytes(&self) -> usize {
+        pub(crate) fn estimated_bytes(&self) -> usize {
             let mut total = self.url.capacity().saturating_add(
                 self.headers
                     .capacity()
@@ -85,6 +83,23 @@ mod imp {
                     .saturating_add(v.capacity());
             }
             total
+        }
+    }
+
+    /// Canonical key for coalescing identical concurrent `GET` requests (including body `limit`).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub(crate) struct FlightKey {
+        request: RequestKey,
+        limit: u64,
+    }
+
+    impl FlightKey {
+        pub(crate) fn from_request(request: RequestKey, limit: u64) -> Self {
+            Self { request, limit }
+        }
+
+        fn estimated_bytes(&self) -> usize {
+            self.request.estimated_bytes()
         }
     }
 
@@ -327,4 +342,4 @@ mod imp {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use imp::{Enter, FlightKey, TransportState, WaitOutcome};
+pub(crate) use imp::{Enter, FlightKey, RequestKey, TransportState, WaitOutcome};
