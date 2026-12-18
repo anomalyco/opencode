@@ -509,7 +509,8 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, in_prompt: bool, tx: &mut Tx) 
     {
         return false;
     }
-    let bare = ev.mods == Mods::default();
+    let ext = tx.key_modifier_state();
+    let bare = ev.mods == Mods::default() && !ext.hyper() && !ext.xkb_meta();
     let blocked = is_blocked(s);
     let mut machine = s.kernel.slots.untracked(&SEQUENCE).machine.clone();
     let mut run_id: Option<(String, Option<Chord>)> = None;
