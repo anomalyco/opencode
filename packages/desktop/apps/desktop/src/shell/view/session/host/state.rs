@@ -26,9 +26,9 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct CodeWrapState {
     pub(super) overrides: HashMap<String, bool>,
-    key_sessions: HashMap<String, String>,
-    session_vers: HashMap<String, u64>,
-    by_row: HashMap<String, (u64, u32, u32)>,
+    key_sessions: rustc_hash::FxHashMap<String, String>,
+    session_vers: rustc_hash::FxHashMap<String, u64>,
+    by_row: rustc_hash::FxHashMap<String, (u64, u32, u32)>,
     fallback: u64,
 }
 
@@ -165,7 +165,7 @@ impl CodeWrapState {
     }
 }
 
-fn shrink_code_wrap_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+fn shrink_code_wrap_map<K: Eq + std::hash::Hash, V, S: std::hash::BuildHasher>(map: &mut HashMap<K, V, S>) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();
