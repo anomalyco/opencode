@@ -430,7 +430,8 @@ impl RuneMcpHub {
                 drop(inner);
                 return close_later(Vec::new(), dropped, retired);
             }
-            (Self::reconcile_locked(self, &mut inner, Instant::now(), false, &[]), dropped)
+            let allow_grace = inner.windows.keys().any(|(w, _)| !inner.rested_windows.contains(w));
+            (Self::reconcile_locked(self, &mut inner, Instant::now(), allow_grace, &[]), dropped)
         };
         close_later(to_drop, dropped, retired);
     }
@@ -699,20 +700,6 @@ pub fn drop_idle_grace(host: &dyn RuneMcpHost) -> bool {
 pub fn mark_window_active(host: &dyn RuneMcpHost) {
     let mcp = host.rune_mcp();
     mcp.hub.mark_window_active_id(mcp.window_id);
-}
-
-pub fn poll(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
-    if tx.input_waiting() {
-        mark_window_active(host);
-    }
-    sync_window(host);
-    if has_idle_grace(host) {
-        let now = Instant::now();
-        if let Some(due) = sweep_expired_grace(host, now) {
-            tx.wake_after(due.saturating_duration_since(now).max(Duration::from_millis(1)));
-        }
-    }
-    poll_calls_only(host, tx)
 }
 
 /// Lock-free O(1) check for whether any routed MCP call may be waiting on `WindowMcp::rx`.

@@ -45,9 +45,6 @@ const TUNNEL_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_RPC_LIMIT: u64 = 256 << 10;
 #[cfg(not(target_arch = "wasm32"))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Keep non-idempotent tunnel `POST`s strictly under legacy servers' 5 s `keepAliveTimeout`.
-#[cfg(not(target_arch = "wasm32"))]
-const TUNNEL_IDLE_REUSE: Duration = Duration::from_secs(4);
 
 /// Builds `/api/rpc/experimental.browser/:method?location%5Bdirectory%5D=...`
 /// (`packages/protocol/src/groups/location.ts:6-15`: `location` query carries only `directory`).
@@ -429,7 +426,7 @@ impl Server {
                 .max_redirects(0)
                 .max_idle_connections(max_idle)
                 .max_idle_connections_per_host(max_idle)
-                .max_idle_age(TUNNEL_IDLE_REUSE)
+                .max_idle_age(http::WRITE_IDLE_REUSE)
                 .timeout_connect(Some(CONNECT_TIMEOUT));
             if !is_loopback {
                 config_builder = config_builder.timeout_resolve(Some(CONNECT_TIMEOUT));

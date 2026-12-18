@@ -13,7 +13,7 @@ mod imp {
     use std::collections::HashMap;
     use std::collections::hash_map::RandomState;
     use std::hash::BuildHasher;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
     use std::time::Duration;
 
@@ -262,7 +262,7 @@ mod imp {
     /// Removes the in-flight map entry and wakes waiting followers even on early return or panic.
     pub(crate) struct FlightGuard<'a> {
         flight: &'a InFlight,
-        key: FlightKey,
+        key: (u64, FlightKey),
         slot: Arc<Slot>,
         done: bool,
     }
@@ -303,13 +303,19 @@ mod imp {
 
     #[derive(Default)]
     pub(crate) struct InFlight {
-        entries: Mutex<HashMap<FlightKey, Arc<Slot>>>,
+        generation: AtomicU64,
+        entries: Mutex<HashMap<(u64, FlightKey), Arc<Slot>>>,
     }
 
     impl InFlight {
+        pub(crate) fn bump_generation(&self) {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+
         pub(crate) fn enter(&self, key: FlightKey) -> Enter<'_> {
             let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(slot) = entries.get(&key) {
+            let entry_key = (self.generation.load(Ordering::Acquire), key);
+            if let Some(slot) = entries.get(&entry_key) {
                 slot.waiters.fetch_add(1, Ordering::AcqRel);
                 return Enter::Wait(Waiter {
                     slot: Arc::clone(slot),
@@ -317,10 +323,10 @@ mod imp {
                 });
             }
             let slot = Arc::new(Slot::default());
-            entries.insert(key.clone(), Arc::clone(&slot));
+            entries.insert(entry_key.clone(), Arc::clone(&slot));
             Enter::Lead(FlightGuard {
                 flight: self,
-                key,
+                key: entry_key,
                 slot,
                 done: false,
             })
@@ -331,9 +337,9 @@ mod imp {
             let mut total = std::mem::size_of::<TransportState>().saturating_add(
                 entries
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<(FlightKey, Arc<Slot>)>()),
+                    .saturating_mul(std::mem::size_of::<((u64, FlightKey), Arc<Slot>)>()),
             );
-            for key in entries.keys() {
+            for (_, key) in entries.keys() {
                 total = total.saturating_add(key.estimated_bytes());
             }
             total

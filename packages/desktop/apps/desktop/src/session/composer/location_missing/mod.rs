@@ -281,6 +281,9 @@ fn answered(s: &mut App, location: &sync::Location, attempt: Attempt, answer: An
 /// without waiting for a reconnect (matching `Incoming::Reconnected`).
 fn recover_location(s: &mut App, location: &sync::Location) {
     let dir = (!location.directory.is_empty()).then_some(location.directory.as_str());
+    if let crate::Source::Live { server, .. } = rune::Tracked::untracked(&s.source) {
+        server.invalidate_inflight_gets();
+    }
     if s.live() {
         crate::connect::picker_reads::refresh(s);
         if s.settings_open() {
