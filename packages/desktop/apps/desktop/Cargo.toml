@@ -20,8 +20,8 @@ test = false
 default = ["embed-plugins", "knobs", "office", "perf-monitor", "stories"]
 # Precompiles built-in plugin JS/TS modules and wasm32 host chunks to `.psbc` in `build.rs`.
 # Local native debug builds omit it via `--no-default-features` so Cargo skips the host-side
-# `rune-psychoscript` / `oxc_*` build and loads plugins directly from `plugins/` on disk.
-embed-plugins = ["dep:opencode-plugin-spec", "dep:rune-psychoscript", "dep:toml_edit"]
+# `rune-psychoscript` / `oxc_*` / `serde_json` build and loads plugins directly from `plugins/` on disk.
+embed-plugins = ["dep:opencode-plugin-spec", "dep:rune-psychoscript", "dep:serde_json", "dep:toml_edit"]
 # Word, Excel and PowerPoint previews (`office`): lazy-downloaded standalone `opencode-office-engine`
 # sidecar and WGPU bitmap compositor. A build without it shows Office files as binary.
 office = ["dep:opencode-feature-office"]
@@ -179,12 +179,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 # The exe's icon, version and manifest resources on Windows.
 win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
 # Built-in plugin manifest types + TOML parser for emitting pre-parsed JSON manifests at build time.
-# Optional (gated behind `embed-plugins`) under their canonical names so `rune-psychoscript` stays
-# `workspace = true` (Cargo disallows `package = "..."` alongside `workspace = true`).
+# Optional (gated behind `embed-plugins`) under their canonical names so `rune-psychoscript` and
+# `serde_json` stay `workspace = true` (Cargo disallows `package = "..."` alongside `workspace = true`).
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec", optional = true }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"], optional = true }
-# The built-in plugins' `locales/*.json`, read into one table each at build time.
-serde_json.workspace = true
+# The built-in plugins' `locales/*.json` and wasm32 pack index (`embed_plugins.rs`, `web_plugins.rs`).
+serde_json = { workspace = true, optional = true }
 # Precompiles built-in plugin JS modules and host JS chunks to `.psbc` bytecode at build time (zero-GUI feature set).
 rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"], optional = true }
 

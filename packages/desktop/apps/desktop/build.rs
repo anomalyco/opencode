@@ -23,7 +23,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_VERSION");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_URL_SCHEME");
-    println!("cargo:rerun-if-env-changed=CI");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_TRACK_GIT_HEAD");
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -60,8 +59,7 @@ fn main() {
     let out_path = std::path::Path::new(&out_dir);
     let packaged = env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local")
         || env("OPENCODE_RUNE_PACKAGED").as_deref() == Some("1");
-    let ci_or_explicit_opt_in = env("CI").is_some_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-        || env("OPENCODE_RUNE_TRACK_GIT_HEAD").as_deref() == Some("1");
+    let track_git_head = packaged || env("OPENCODE_RUNE_TRACK_GIT_HEAD").as_deref() == Some("1");
     let release_profile = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
     let wasm = env("CARGO_CFG_TARGET_ARCH").as_deref() == Some("wasm32");
     #[cfg(feature = "embed-plugins")]
@@ -82,7 +80,7 @@ fn main() {
         println!("cargo:rustc-cfg=disk_builtins");
         write_disk_builtins_stub(out_path);
     }
-    embed_build_commit(manifest_path, packaged || ci_or_explicit_opt_in);
+    embed_build_commit(manifest_path, track_git_head);
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
     }
@@ -161,9 +159,9 @@ pub static TSCONFIG: &str = \"\";
 /// The build's commit (`OPENCODE_RUNE_COMMIT`) and `.rdata` provenance stamp
 /// (`OPENCODE_RUNE_BUILD_STAMP`). Always honors an explicit `OPENCODE_RUNE_COMMIT` override.
 /// Resolves `git rev-parse HEAD` and watches `.git/HEAD` + `.git/logs/HEAD` only when
-/// `track_git_head` is set (packaged builds, CI, or `OPENCODE_RUNE_TRACK_GIT_HEAD=1`); untracked
-/// local builds emit no commit SHA so they neither recompile `opencode-desktop` on every commit,
-/// rebase, or checkout nor embed a stale SHA across commits.
+/// `track_git_head` is set (packaged builds or `OPENCODE_RUNE_TRACK_GIT_HEAD=1`); untracked local
+/// builds omit the commit SHA so they neither recompile `opencode-desktop` on every commit,
+/// rebase, checkout, or `CI` env toggle, nor embed a stale SHA across commits.
 fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_COMMIT");
     #[allow(clippy::disallowed_methods)]
