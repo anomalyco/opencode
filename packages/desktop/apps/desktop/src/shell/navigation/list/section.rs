@@ -40,8 +40,7 @@ fn date_title(date: DateSection) -> &'static str {
     }
 }
 
-/// `options` puts the List options button at the header's right end (the first heading shown).
-pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bool) -> El {
+pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     let Some(heading) = &sec.heading else {
         return with_prefixed_key("nav-sec-hdr-", &sec.id, |key| el().key(key).w_full());
     };
@@ -88,7 +87,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             (sec.hidden_sessions.len(), sec.rows.len()),
             projectless,
             menu_server.map(ServerKey::as_str),
-            (options, options && s.popup.open_at(super::super::customize::ANCHOR)),
+            s.settings.new_navigation.show_count,
         )
             .hash(&mut h);
         if let Some((srv, pid)) = parked_proj {
@@ -160,8 +159,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)),
             crate::view::sidebar::sections::head_end_slot(p, status, false),
         );
-        let count_badge = |count: usize| section_head::count_badge(p, count);
-        let collapsed_count = (sec.collapsible && sec.collapsed).then(|| count_badge(sec.hidden_sessions.len() + sec.rows.len()));
+        let collapsed_count = section_head::folded_count(s, p, sec.collapsible && sec.collapsed, sec.hidden_sessions.len() + sec.rows.len());
         let mut hdr = section_head::motion(
             row()
                 .key(hdr_key)
@@ -179,8 +177,6 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         if sec.collapsible {
             hdr = hdr.role("button").hover(p.hover).focus_inset(p);
         }
-        let marked = status.is_some();
-        let hdr_end;
         if let SectionHeading::Project { shelf: Some(link), .. } = heading {
             let running = plural!("navigation.running", link.count);
             let shelf_id = sec.id.clone();
@@ -201,7 +197,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 .child(spacer())
                 .child(text(running).font(section_head::LABEL).color(p.faint))
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
-            (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options, sec.collapsed);
+            hdr = hdr.child(end);
         } else {
             if sec.collapsible {
                 // Folding rides the list's growth springs: the rows close or open as the
@@ -220,18 +216,18 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 hdr = hdr.description_static(t!("rune.sidebar.unsentDraft"));
             }
             hdr = if tray {
-                hdr.child(title_el).child(count_badge(sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
+                hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
             } else {
                 hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
             };
-            (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
+            hdr = hdr.child(end);
         }
         // A project's group moves by its header (`group_drag`).
         if matches!(heading, SectionHeading::Project { .. }) {
             let drag_id = sec.id.clone();
             hdr = hdr.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::group_drag::on_drag(s, &drag_id, d, tx));
         }
-        hdr = hdr.pr(hdr_end + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 });
+        hdr = hdr.pr(section_head::PAD_END + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 });
         let project_id = match heading {
             SectionHeading::Project { project_id: Some(pid), .. } => Some(pid.clone()),
             _ => None,

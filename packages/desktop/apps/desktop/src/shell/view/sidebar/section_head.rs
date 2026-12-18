@@ -1,7 +1,7 @@
 //! The sidebar's one section header look: Recent's automatic and user sections
-//! (`navigation/list/section.rs`, `sections::header::recent`) and side tabs' sections, project
-//! groups and Sessions header (`sections/header.rs`) all wear it. A 13 pt medium label in
-//! `p.muted` with no disclosure triangle, a count badge after the name while folded, and marks or
+//! (`navigation/list/section.rs`, `sections::header::recent`), side tabs' sections and project
+//! groups (`sections/header.rs`) and the list's Sessions header (`list_header`) all wear it. A
+//! 13 pt medium label in `p.muted` with no disclosure triangle, a count badge after the name while folded, and marks or
 //! buttons at the end, on the rows' status column.
 
 use super::*;
@@ -42,22 +42,28 @@ pub(crate) fn tail(draft: Option<El>, slot: El) -> El {
     row().key("tail").gap(3.0).center_y().children(draft).child(slot)
 }
 
-/// Puts `end` (`tail`) and, with `options` (the list's first header), the List options button at
-/// `head`'s end, returning it and the end padding for `.pr`. The button goes before a `marked`
-/// end so the mark stays on the rows' status column; with none, the button takes that column
-/// (2 pt from the end) and the end, empty at rest, goes before it. Folded, the button shows only
-/// while the header is hovered or its menu is open.
-pub(crate) fn end(s: &App, p: &Pal, head: El, end: El, marked: bool, options: bool, collapsed: bool) -> (El, f32) {
-    use crate::shell::navigation::customize;
-    let on_hover = options && collapsed && !s.popup.open_at(customize::ANCHOR);
-    let head = if on_hover { head.hover_group() } else { head };
-    let btn = options.then(|| if on_hover { customize::revealed_button(s, p).group_opacity(0.0, 1.0) } else { customize::button(s, p) });
-    let (lead_end, options, trail_end, pad_end) = match btn {
-        Some(btn) if marked => (None, Some(btn), Some(end), 4.0),
-        Some(btn) => (Some(end), Some(btn), None, 2.0),
-        None => (None, None, Some(end), 4.0),
-    };
-    (head.children(lead_end).children(options).children(trail_end), pad_end)
+/// The end padding for `.pr` after a header's `tail`: its mark on the rows' status column.
+pub(crate) const PAD_END: f32 = 4.0;
+
+/// The list's own header, in either sort: Sessions with the List options button, on the rows'
+/// status column (2 pt from the end), below the pins and above the sections. It stays put so the button never
+/// lands on a section's or project's header, where it would read as theirs (`opencode#72857`).
+pub(crate) fn list_header(s: &App, p: &Pal) -> El {
+    row()
+        .key("list-header")
+        .w_full()
+        .h(H)
+        .pl(PAD_START)
+        .pr(2.0)
+        .center_y()
+        .child(label(opencode_i18n::t!("navigation.view.sessions").to_owned(), p.muted, false))
+        .child(el().grow(1.0))
+        .child(crate::shell::navigation::customize::button(s, p))
+}
+
+/// [`count_badge`] while `collapsed`, unless List options › Show on row › Session count is off.
+pub(crate) fn folded_count(s: &App, p: &Pal, collapsed: bool, count: usize) -> Option<El> {
+    (collapsed && s.settings.new_navigation.show_count).then(|| count_badge(p, count))
 }
 
 /// How many sessions a folded section holds, in a badge after its name.
