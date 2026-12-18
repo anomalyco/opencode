@@ -404,6 +404,7 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
             }
         } else {
             let now = *app.clock;
+            if !matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid && p.saw_delta_at != Some(now))) { return; }
             if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode && let Some(p) = &mut l.awaiting_reply && p.session == sid {
                 p.saw_delta_at = Some(now);
             }
