@@ -303,6 +303,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
             p.generation,
             p.dark,
             opencode_ui::style::settled_software(),
+            opencode_ui::style::hover_none(),
         ),
         chrome(),
         opencode_i18n::locale().id(),
