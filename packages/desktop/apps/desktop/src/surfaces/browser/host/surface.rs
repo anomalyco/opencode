@@ -140,7 +140,6 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn note_panel_moved(&self);
     fn side_version(&self) -> u64;
     fn side_structural_version(&self) -> u64;
-    fn side_tab_on_active_server(&self, key: &str) -> bool;
     fn is_browser_side_tab_visible(&self, tab_id: u64) -> bool;
     fn active_browser_tab_id(&self) -> Option<u64>;
     fn active_side_tab_pane(&self, sid: &str, tracked: bool) -> Option<BrowserPaneTarget>;

@@ -196,12 +196,12 @@ pub(crate) fn resolve_preview_target_for(
         return PreviewTarget::Refused(workspace_refusal);
     }
     if is_artifact_scheme(trimmed) {
-        return resolve_artifact_target(app, trimmed);
+        return resolve_artifact_target(trimmed);
     }
     if let Some((_, srv)) = preview_server_for_owner(app, owner, sid)
         && let Some(addr) = artifact_link(trimmed, &srv.base)
     {
-        return resolve_artifact_target(app, &addr);
+        return resolve_artifact_target(&addr);
     }
     if is_workspace_scheme(trimmed) {
         let Some(sid) = sid else {
@@ -244,7 +244,7 @@ pub(crate) fn resolve_preview_target_for(
     PreviewTarget::NotPreview
 }
 
-fn resolve_artifact_target(app: &dyn BrowserSurfaceHost, address: &str) -> PreviewTarget {
+fn resolve_artifact_target(address: &str) -> PreviewTarget {
     let Some(item) = artifact_address(address) else {
         return PreviewTarget::Refused("browser.address.web");
     };

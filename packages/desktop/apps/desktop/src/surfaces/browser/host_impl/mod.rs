@@ -168,7 +168,7 @@ impl App {
     }
 }
 
-/// Like [`super::claims_app_shortcut`], also claiming non-modifier continuation strokes while `s`'s
+/// Like [`super::keys::claims_app_shortcut`], also claiming non-modifier continuation strokes while `s`'s
 /// own multi-stroke chord machine is pending.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn claims_app_shortcut_for(s: &App, ev: &rune::KeyEvent, tx: &Tx) -> bool {

@@ -49,7 +49,6 @@ impl BrowserSurfaceHost for App {
         fn bottom_open(&self) -> bool;
         fn side_stored_open(&self) -> bool;
         fn bottom_stored_open(&self) -> bool;
-        fn side_tab_on_active_server(&self, key: &str) -> bool;
         fn active_browser_tab_id(&self) -> Option<u64>;
         fn strip_browser_tab(&self, sid: &str) -> Option<u64>;
         fn focus_browser_page(&mut self, tab_id: u64);
