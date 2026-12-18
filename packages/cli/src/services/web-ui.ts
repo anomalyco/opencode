@@ -103,19 +103,24 @@ const STATIC_ASSET_FILES = new Set([
   "app.js",
   "app_bg.wasm",
   "boot.js",
+  "chunk-loader.js",
   "highlights.wasm",
   "manifest.webmanifest",
   "mermaid.wasm",
   "spell.wasm",
+  "split-manifest.json",
   "sw.js",
   "terminal.wasm",
   "themes.json",
   "warm.js",
 ])
 
+const SPLIT_CHUNK_WASM = /^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$/
+
 function isStaticAssetPath(key: string) {
   return (
     STATIC_ASSET_FILES.has(key) ||
+    SPLIT_CHUNK_WASM.test(key) ||
     STATIC_ASSET_PREFIXES.some((prefix) => key.startsWith(prefix))
   )
 }

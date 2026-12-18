@@ -27,6 +27,9 @@ const ISOLATION_ENV = {
   CLAUDE_CODE_POLISHED_DEWDROP: "drop",
   // The SDK's default `sdk-ts` label uses the 5-hour plan limit about 1.8x faster (anthropics/claude-code#97074)
   CLAUDE_CODE_ENTRYPOINT: "opencode",
+  // Claude Code turns its scratchpad off only for sdk-* entrypoints, so the label above turns it back on;
+  // disable it explicitly so Claude uses OpenCode's temporary directory instruction instead.
+  CLAUDE_CODE_DISABLE_ARTIFACT: "1",
   // Skips OAuth, so the subscription would not be used
   CLAUDE_CODE_SIMPLE: undefined,
   // A shell-level effort override would take precedence over OpenCode's live effort settings.

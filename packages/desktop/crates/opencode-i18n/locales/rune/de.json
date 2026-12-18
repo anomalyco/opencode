@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Update {{version}} konnte nicht installiert werden ({{why}}).",
   "rune.updater.checkFailed": "Es konnte nicht nach Updates gesucht werden. Versuchen Sie es später erneut.",
   "rune.web.loading": "Wird geladen…",
-  "rune.web.needsJspi": "Aktualisieren Sie Ihren Browser, um OpenCode zu verwenden: Chrome oder Edge 137, Firefox 153, Safari 27 oder neuer. Auf iPhone und iPad benötigt jeder Browser iOS 27.",
+  "rune.web.needsWasm": "Aktualisieren Sie Ihren Browser, um OpenCode zu verwenden: Chrome oder Edge 114, Firefox 112, Safari 17.4 oder neuer. Auf iPhone und iPad benötigt jeder Browser iOS 17.4.",
   "rune.web.signOut": "Abmelden",
   "session.markRead": "Als gelesen markieren",
   "session.markUnread": "Als ungelesen markieren",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverprozess wurde unerwartet beendet",
   "rune.sidecar.startTimedOut": "Zeitüberschreitung beim Warten auf den Start des Hintergrunddienstes",
   "rune.sidecar.competing": "Eine andere OpenCode-Instanz konkurriert möglicherweise um den lokalen Hintergrunddienst.",
-  "rune.sidecar.retrying": "Start des lokalen Hintergrunddienstes wird erneut versucht (Versuch #{{attempt}}). Eine andere OpenCode-Instanz ersetzt ihn möglicherweise."
+  "rune.sidecar.retrying": "Start des lokalen Hintergrunddienstes wird erneut versucht (Versuch #{{attempt}}). Eine andere OpenCode-Instanz ersetzt ihn möglicherweise.",
+  "rune.settings.shortcuts.recordKeys": "Tasten aufnehmen",
+  "rune.settings.shortcuts.stopRecording": "Aufnahme stoppen"
 }

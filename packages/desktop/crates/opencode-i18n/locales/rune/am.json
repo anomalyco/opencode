@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "ዝማኔ {{version}}ን መጫን አልተቻለም ({{why}})።",
   "rune.updater.checkFailed": "ዝማኔዎችን መፈተሽ አልተቻለም። በኋላ እንደገና ይሞክሩ።",
   "rune.web.loading": "በመጫን ላይ…",
-  "rune.web.needsJspi": "OpenCode ለመጠቀም አሳሽዎን ያዘምኑ፦ Chrome ወይም Edge 137፣ Firefox 153፣ Safari 27 ወይም አዲስ። በ iPhone እና iPad ላይ እያንዳንዱ አሳሽ iOS 27 ያስፈልገዋል።",
+  "rune.web.needsWasm": "OpenCode ለመጠቀም አሳሽዎን ያዘምኑ፦ Chrome ወይም Edge 114፣ Firefox 112፣ Safari 17.4 ወይም አዲስ። በ iPhone እና iPad ላይ እያንዳንዱ አሳሽ iOS 17.4 ያስፈልገዋል።",
   "rune.web.signOut": "ውጣ",
   "session.markRead": "እንደተነበበ ምልክት አድርግ",
   "session.markUnread": "እንዳልተነበበ ምልክት አድርግ",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "የአገልጋይ ሂደት ባልተጠበቀ ሁኔታ ተቋርጧል",
   "rune.sidecar.startTimedOut": "የጀርባ አገልግሎቱ እስኪጀምር ሲጠበቅ ጊዜው አልፏል",
   "rune.sidecar.competing": "ሌላ የOpenCode ቅጂ ለአካባቢያዊ የጀርባ አገልግሎት እየተሻማ ሊሆን ይችላል።",
-  "rune.sidecar.retrying": "አካባቢያዊ የጀርባ አገልግሎትን ማስጀመር እንደገና በመሞከር ላይ (ሙከራ #{{attempt}})። ሌላ የOpenCode ቅጂ እየተካው ሊሆን ይችላል።"
+  "rune.sidecar.retrying": "አካባቢያዊ የጀርባ አገልግሎትን ማስጀመር እንደገና በመሞከር ላይ (ሙከራ #{{attempt}})። ሌላ የOpenCode ቅጂ እየተካው ሊሆን ይችላል።",
+  "rune.settings.shortcuts.recordKeys": "ቁልፎችን ይቅረጹ",
+  "rune.settings.shortcuts.stopRecording": "መቅረጽ አቁም"
 }

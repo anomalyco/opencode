@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "A(z) {{version}} frissítést nem sikerült telepíteni ({{why}}).",
   "rune.updater.checkFailed": "Nem sikerült ellenőrizni a frissítéseket. Próbálja újra később.",
   "rune.web.loading": "Betöltés…",
-  "rune.web.needsJspi": "Frissítse a böngészőjét az OpenCode használatához: Chrome vagy Edge 137, Firefox 153, Safari 27 vagy újabb. iPhone és iPad készüléken minden böngészőhöz iOS 27 szükséges.",
+  "rune.web.needsWasm": "Frissítse a böngészőjét az OpenCode használatához: Chrome vagy Edge 114, Firefox 112, Safari 17.4 vagy újabb. iPhone és iPad készüléken minden böngészőhöz iOS 17.4 szükséges.",
   "rune.web.signOut": "Kijelentkezés",
   "session.markRead": "Megjelölés olvasottként",
   "session.markUnread": "Megjelölés olvasatlanként",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "A szerverfolyamat váratlanul leállt",
   "rune.sidecar.startTimedOut": "Időtúllépés a háttérszolgáltatás indítására való várakozás közben",
   "rune.sidecar.competing": "Egy másik OpenCode-példány is versenghet a helyi háttérszolgáltatásért.",
-  "rune.sidecar.retrying": "A helyi háttérszolgáltatás indításának újrapróbálása ({{attempt}}. próbálkozás). Előfordulhat, hogy egy másik OpenCode-példány lecseréli."
+  "rune.sidecar.retrying": "A helyi háttérszolgáltatás indításának újrapróbálása ({{attempt}}. próbálkozás). Előfordulhat, hogy egy másik OpenCode-példány lecseréli.",
+  "rune.settings.shortcuts.recordKeys": "Billentyűk rögzítése",
+  "rune.settings.shortcuts.stopRecording": "Rögzítés leállítása"
 }

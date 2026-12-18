@@ -51,6 +51,9 @@ impl Ask {
 /// Builds an actionable toast [`Ask`] from an already-parsed [`Pending`] request.
 pub(crate) fn ask_from_pending(pending: &Pending) -> Ask {
     match pending {
+        // Open the session so unattended automations (full command/code and schedule) cannot be
+        // approved blindly from a clipped OS toast.
+        Pending::Permission { id, automation: Some(_), .. } => Ask::Form { request: id.clone() },
         Pending::Permission { id, action, resources, .. } => {
             let what = if resources.is_empty() {
                 action.clone()

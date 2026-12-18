@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "アップデート {{version}} をインストールできませんでした（{{why}}）。",
   "rune.updater.checkFailed": "アップデートを確認できませんでした。しばらくしてからもう一度お試しください。",
   "rune.web.loading": "読み込み中…",
-  "rune.web.needsJspi": "OpenCode を使うにはブラウザーを更新してください: Chrome または Edge 137、Firefox 153、Safari 27 以降。iPhone と iPad ではどのブラウザーにも iOS 27 が必要です。",
+  "rune.web.needsWasm": "OpenCode を使うにはブラウザーを更新してください: Chrome または Edge 114、Firefox 112、Safari 17.4 以降。iPhone と iPad ではどのブラウザーにも iOS 17.4 が必要です。",
   "rune.web.signOut": "サインアウト",
   "session.markRead": "既読にする",
   "session.markUnread": "未読にする",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "サーバープロセスが予期せず終了しました",
   "rune.sidecar.startTimedOut": "バックグラウンドサービスの起動待機がタイムアウトしました",
   "rune.sidecar.competing": "別の OpenCode インスタンスがローカルのバックグラウンドサービスをめぐって競合している可能性があります。",
-  "rune.sidecar.retrying": "ローカルのバックグラウンドサービスの起動を再試行しています（{{attempt}}回目）。別の OpenCode インスタンスが置き換えている可能性があります。"
+  "rune.sidecar.retrying": "ローカルのバックグラウンドサービスの起動を再試行しています（{{attempt}}回目）。別の OpenCode インスタンスが置き換えている可能性があります。",
+  "rune.settings.shortcuts.recordKeys": "キーを記録",
+  "rune.settings.shortcuts.stopRecording": "記録を停止"
 }

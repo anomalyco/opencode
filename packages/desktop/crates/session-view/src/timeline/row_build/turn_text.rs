@@ -25,7 +25,7 @@ pub(in crate::timeline) fn scan_may_have_ui(scan: TextScan, streaming: bool, bod
 impl RowSpec {
     /// Only the text immediately above the live status lane can use its gap.
     /// An intervening tool can leave this as the last text in the transcript.
-    fn stream_room(&self, proj: &Projection) -> f32 {
+    pub(super) fn stream_room(&self, proj: &Projection) -> f32 {
         // Pending prompts and a turn diff can sit below the status lane.
         for i in (1..proj.len()).rev() {
             match proj.get(i).map(|r| &r.content) {

@@ -15,8 +15,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) use branches::branch_dirs;
 
-use super::groups::{GroupsDoc, nav_key};
-use super::view_model::{NavDraft, NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, ViewInput};
+use super::nav_key;
+use super::view_model::{NavDraft, NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, UserSection, ViewInput};
 use crate::tabs::pins::{self, PinItem};
 use crate::{App, Route, TabStatus};
 
@@ -41,8 +41,6 @@ pub(crate) struct SessionCache {
     servers: FxHashMap<ServerKey, ServerSessionCache>,
     all_projects_key: Vec<(ServerKey, ProjectStamp)>,
     all_projects: Option<Rc<[NavProject]>>,
-    groups_ver: (u64, u64),
-    groups_doc: Option<Rc<GroupsDoc>>,
     subagents_ver: (u64, u64),
     subagents_map: Option<Rc<HashMap<String, SubagentView>>>,
     empty_subagents: Option<Rc<HashMap<String, SubagentView>>>,
@@ -92,9 +90,6 @@ impl SessionCache {
         let mut total = nav_projects_rc_bytes(self.all_projects.as_ref(), seen_bytes)
             .saturating_add(self.all_projects_key.capacity().saturating_mul(std::mem::size_of::<(ServerKey, ProjectStamp)>()))
             .saturating_add(self.servers.capacity().saturating_mul(std::mem::size_of::<ServerKey>() + std::mem::size_of::<ServerSessionCache>() + 1));
-        if let Some(doc) = &self.groups_doc {
-            total = total.saturating_add(super::groups_doc_rc_bytes(doc, seen_bytes));
-        }
         if let Some(map) = &self.subagents_map {
             total = total.saturating_add(super::subagents_rc_bytes(map, seen_bytes));
         }
@@ -394,14 +389,18 @@ fn collect_server<'a>(
         };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
+        // Running sorts by when the run started (`time.busy`), so a row keeps its place until it
+        // stops and starts again. Never `updated`: that moves with every change and would reorder.
         let run_since = (st == Status::Working).then(|| {
             crate::inbox_model::working_since(info)
                 .or_else(|| starts.get(info.id.as_str()).copied().flatten())
-                .unwrap_or(info.updated)
+                .or_else(|| info.busy.get())
+                .unwrap_or(info.created)
         });
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
-        let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id);
+        let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id)
+            || crate::session_menu::preferences::hidden_until(snap.server, &info.id).is_some_and(|until| until > s.now_minute_ms());
         let hidden_at = crate::session_menu::preferences::hidden_at(snap.server, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
         let branch_str = snap.branches.get(snap.server, &info.directory);
@@ -678,20 +677,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             built
         }
     };
-    let groups: Rc<GroupsDoc> = match &cache.groups_doc {
-        Some(doc) if cache.groups_ver == new_nav_ver => Rc::clone(doc),
-        Some(doc) if **doc == nav_state.groups.doc => {
-            let reused = Rc::clone(doc);
-            cache.groups_ver = new_nav_ver;
-            reused
-        }
-        _ => {
-            let built = Rc::new(nav_state.groups.doc.clone());
-            cache.groups_ver = new_nav_ver;
-            cache.groups_doc = Some(Rc::clone(&built));
-            built
-        }
-    };
     let subagents: Rc<HashMap<String, SubagentView>> = if !show_subagents {
         Rc::clone(cache.empty_subagents.get_or_insert_with(|| Rc::new(HashMap::new())))
     } else {
@@ -748,12 +733,17 @@ pub fn collect_input(s: &App) -> ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
         pins: SharedSlice::from(pin_keys),
-        groups,
         selected,
         now: s.now_minute_ms(),
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
         subagents,
+        user_sections: crate::tabs::sections::state(s)
+            .doc
+            .sections
+            .iter()
+            .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
+            .collect(),
     }
 }

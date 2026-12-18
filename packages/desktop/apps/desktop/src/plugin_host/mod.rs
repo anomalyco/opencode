@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use rune::Tx;
-use rune_psychoscript::{Data, Script};
+use rune_psychoscript::Data;
 
 pub use catalogs::Catalogs;
 pub use commands::{commands, key, run_command, run_slash, slash_commands};
@@ -54,7 +54,9 @@ pub use contrib::{
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use feature::notify_updater_state_changed;
 pub use flyout::{Flyout, FlyoutEvent, Overlay};
-pub use machines::{Hot, HotEffect, Life, LifeEffect, LifeEvent, Trust, TrustEffect, TrustEvent};
+#[cfg(not(target_arch = "wasm32"))]
+pub use machines::HotEffect;
+pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm, Trust, TrustEffect, TrustEvent};
 pub use plugin::{Half, Plugin};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
@@ -63,7 +65,7 @@ pub(crate) use runtime::sidecar::{
     on_plugins_updated as on_sidecar_plugins_updated,
     retry_if_failed as retry_sidecar_plugins_if_failed,
 };
-pub use runtime::lifecycle::{drive, fire_named, poll, reload, toggle};
+pub use runtime::lifecycle::{drive, fire_named, poll, reload_plugin, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
     connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,
@@ -455,7 +457,7 @@ fn notify_picker_inner(app: &mut App, kind: crate::pickers::Kind, only_new: bool
     let seen_v = h.finish();
     let mut fired = false;
     for i in 0..app.plugins.list.len() {
-        let Some(vm) = app.plugins.list[i].script().and_then(Script::vm_id) else { continue };
+        let Some(vm) = app.plugins.list[i].script().and_then(LiveVm::vm_id) else { continue };
         if only_new && already_running.contains(&app.plugins.list[i].manifest.id) {
             continue;
         }
@@ -617,8 +619,7 @@ pub fn input_changed(app: &mut App, plugin: &str, index: usize, tx: &mut Tx) {
     if let Some(i) = app.plugins.find(plugin) {
         let name = format!("editor.{index}.Changed");
         fire_named(app, i, &name, Data::String(text));
-        let p = &app.plugins.list[i];
-        services::sync_editor_watches(app, p, index);
+        if let Some(eng) = runtime::engine::ready(app) { (eng.sync_editor_watches)(app, i, index); }
     }
     requests::carry_out(app, tx);
 }

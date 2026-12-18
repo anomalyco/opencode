@@ -22,6 +22,9 @@ use crate::host::SettingsHost;
 /// Reserved capture id for the single-chord terminal leader key (`Settings::terminal_leader_key`).
 pub const LEADER_KEY_ID: &str = "terminal.leaderKey";
 
+/// Element key for the shortcuts search bar's Record-keys toggle button (`opencode#63521`).
+const RECORD_KEYS_BUTTON_KEY: &str = "settings-shortcuts-record-keys";
+
 /// Whether `chord` carries a shortcut modifier suitable for a terminal leader prefix.
 /// Disallows bare and Shift-only keys so normal terminal typing can never be locked out.
 fn has_leader_modifier(chord: Chord) -> bool {
@@ -32,14 +35,42 @@ fn has_leader_modifier(chord: Chord) -> bool {
         || chord.has(ChordMod::Hyper)
 }
 
+/// Whether two chords represent the same physical shortcut on `platform` (e.g. `Primary` equals
+/// `Ctrl` on Windows/Linux and `Super` on macOS).
+fn chord_matches(a: Chord, b: Chord, platform: KeyPlatform) -> bool {
+    if a.key() != b.key() {
+        return false;
+    }
+    let mac = platform == KeyPlatform::Mac;
+    let mods = |c: Chord| {
+        let ctrl = c.has(ChordMod::Ctrl) || (!mac && c.has(ChordMod::Primary));
+        let super_ = c.has(ChordMod::Super) || (mac && c.has(ChordMod::Primary));
+        (ctrl, super_, c.has(ChordMod::Alt), c.has(ChordMod::Shift), c.has(ChordMod::Hyper))
+    };
+    mods(a) == mods(b)
+}
+
+/// Whether `sequence` starts with every recorded stroke in `strokes` on the current platform.
+fn sequence_starts_with(sequence: &[Chord], strokes: &[Chord]) -> bool {
+    if strokes.is_empty() || sequence.len() < strokes.len() {
+        return false;
+    }
+    let platform = KeyPlatform::current();
+    strokes
+        .iter()
+        .zip(sequence.iter())
+        .all(|(&a, &b)| chord_matches(a, b, platform))
+}
+
 #[derive(Default)]
 pub struct State {
     pub filter: TextEdit,
     pub capture: Capture,
 }
 
-/// Recording a shortcut (`KeybindCaptureState`, `keybinds/machine.ts`). Each pressed key saves
-/// the shortcut at once.
+/// Recording a shortcut (`KeybindCaptureState`, `keybinds/machine.ts`) or recording keys to
+/// filter the shortcuts list (`opencode#63521`). Assignment capture and key-search capture are
+/// mutually exclusive variants of one explicit state machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Capture {
     #[default]
@@ -48,6 +79,9 @@ pub enum Capture {
     Saved(String),
     /// The next key becomes command `id`'s shortcut, added to `prefix`: the strokes it has, from +.
     Recording { id: String, prefix: Vec<Chord> },
+    /// Read-only key-search capture: pressed chords filter the shortcuts list without executing
+    /// or rebinding any command (`opencode#63521`).
+    SearchRecord { strokes: Vec<Chord> },
 }
 
 /// What happens to a recording (`KeybindCaptureEvent`); the driver classifies a pressed key.
@@ -56,13 +90,17 @@ pub enum Event {
     Toggled(String),
     /// + on a row: the next key is added to `chord`, the row's shortcut.
     Extended { id: String, chord: Vec<Chord> },
+    /// The search bar's Record-keys toggle button (`opencode#63521`).
+    SearchToggled,
+    /// Clear button while recording search keys.
+    SearchCleared,
     /// Focus went to a text field, or the page went away: typing there is no shortcut.
     Cancelled,
     Unbind(String),
     Reset,
     Escape,
     Backspace,
-    /// A key with the titles of the commands its chord would clash with.
+    /// A key with the titles of the commands its chord would clash with (empty during search).
     Stroke { chord: Chord, taken: Vec<String> },
 }
 
@@ -71,13 +109,29 @@ pub enum Effect {
     Bind { id: String, spec: String },
     Reset,
     Conflict { keys: String, titles: Vec<String> },
+    /// Updates the shortcuts text filter (cleared when entering key-search capture, or seeded
+    /// with the recorded chord label when stopping key search or clicking a row to rebind it).
+    SetFilter(String),
 }
 
 impl Capture {
-    /// The command recording, by id (`selectCapturingKeybind`).
+    /// The command recording a new binding, by id (`selectCapturingKeybind`).
     pub fn recording(&self) -> Option<&str> {
         match self {
             Self::Recording { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// True while either shortcut-assignment capture or key-search capture is active.
+    pub fn is_capturing(&self) -> bool {
+        matches!(self, Self::Recording { .. } | Self::SearchRecord { .. })
+    }
+
+    /// Recorded key-search strokes while read-only key-search capture is active.
+    pub fn search_strokes(&self) -> Option<&[Chord]> {
+        match self {
+            Self::SearchRecord { strokes } => Some(strokes),
             _ => None,
         }
     }
@@ -90,65 +144,121 @@ impl Capture {
         }
     }
 
-    /// `transitionKeybindCapture`.
+    /// Seeds the text filter with the recorded chord label when exiting a non-empty key search.
+    fn search_seed(&self) -> Vec<Effect> {
+        match self {
+            Self::SearchRecord { strokes } if !strokes.is_empty() => {
+                vec![Effect::SetFilter(sequence::label(strokes))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// `transitionKeybindCapture`, extended with read-only `SearchRecord` transitions.
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
-        let recording = self.recording().map(str::to_owned);
-        match (event, recording) {
-            (Event::Unbind(id), _) => {
+        match event {
+            Event::Unbind(id) => {
                 *self = Self::Idle;
                 vec![Effect::Bind { id, spec: "none".into() }]
             }
-            (Event::Reset, _) => {
+            Event::Reset => {
                 *self = Self::Idle;
                 vec![Effect::Reset]
             }
-            (Event::Toggled(id), Some(now)) if now == id => {
-                *self = Self::Idle;
-                Vec::new()
-            }
-            (Event::Toggled(id), _) => {
-                *self = Self::Recording { id, prefix: Vec::new() };
-                Vec::new()
-            }
-            (Event::Extended { id, chord }, _) => {
+            Event::Toggled(id) => match self {
+                Self::Recording { id: now, .. } if *now == id => {
+                    *self = Self::Idle;
+                    Vec::new()
+                }
+                _ => {
+                    let effects = self.search_seed();
+                    *self = Self::Recording { id, prefix: Vec::new() };
+                    effects
+                }
+            },
+            Event::Extended { id, chord } => {
+                let effects = self.search_seed();
                 *self = Self::Recording { id, prefix: chord };
-                Vec::new()
+                effects
             }
-            (_, None) => Vec::new(),
-            (Event::Cancelled | Event::Escape, Some(_)) => {
-                *self = Self::Idle;
-                Vec::new()
-            }
-            // With nothing before it, Backspace removes the shortcut; otherwise it drops the key being added.
-            (Event::Backspace, Some(id)) => {
-                let mut prefix = self.prefix().to_vec();
-                if prefix.pop().is_none() {
+            Event::SearchToggled => match self {
+                Self::SearchRecord { .. } => {
+                    let effects = self.search_seed();
                     *self = Self::Idle;
-                    return vec![Effect::Bind { id, spec: "none".into() }];
+                    effects
                 }
-                *self = Self::Recording { id, prefix };
+                _ => {
+                    *self = Self::SearchRecord { strokes: Vec::new() };
+                    vec![Effect::SetFilter(String::new())]
+                }
+            },
+            Event::SearchCleared => {
+                if let Self::SearchRecord { strokes } = self {
+                    strokes.clear();
+                }
                 Vec::new()
             }
-            (Event::Stroke { chord, taken }, Some(id)) => {
-                if id == LEADER_KEY_ID {
-                    if !has_leader_modifier(chord) {
-                        return Vec::new();
+            Event::Escape => {
+                let effects = self.search_seed();
+                if self.is_capturing() {
+                    *self = Self::Idle;
+                }
+                effects
+            }
+            Event::Cancelled => {
+                if self.is_capturing() {
+                    *self = Self::Idle;
+                }
+                Vec::new()
+            }
+            Event::Backspace => match self {
+                // With nothing before it, Backspace removes the shortcut; otherwise it drops the key being added.
+                Self::Recording { id, prefix } => {
+                    if prefix.pop().is_none() {
+                        let id = std::mem::take(id);
+                        *self = Self::Idle;
+                        return vec![Effect::Bind { id, spec: "none".into() }];
                     }
-                    *self = Self::Idle;
-                    return vec![Effect::Bind { id, spec: chord.to_string() }];
+                    Vec::new()
                 }
-                let mut strokes = self.prefix().to_vec();
-                strokes.push(chord);
-                // A clashing key keeps recording, so the next press tries again.
-                if !taken.is_empty() {
-                    return vec![Effect::Conflict { keys: sequence::label(&strokes), titles: taken }];
+                Self::SearchRecord { strokes } => {
+                    strokes.clear();
+                    Vec::new()
                 }
-                let Ok(seq) = KeySequence::from_chords(strokes) else {
-                    return Vec::new();
-                };
-                *self = Self::Saved(id.clone());
-                vec![Effect::Bind { id, spec: seq.to_string() }]
-            }
+                Self::Idle | Self::Saved(_) => Vec::new(),
+            },
+            Event::Stroke { chord, taken } => match self {
+                Self::Recording { id, prefix } => {
+                    if id.as_str() == LEADER_KEY_ID {
+                        if !has_leader_modifier(chord) {
+                            return Vec::new();
+                        }
+                        let id = std::mem::take(id);
+                        *self = Self::Idle;
+                        return vec![Effect::Bind { id, spec: chord.to_string() }];
+                    }
+                    let mut strokes = prefix.clone();
+                    strokes.push(chord);
+                    // A clashing key keeps recording, so the next press tries again.
+                    if !taken.is_empty() {
+                        return vec![Effect::Conflict { keys: sequence::label(&strokes), titles: taken }];
+                    }
+                    let Ok(seq) = KeySequence::from_chords(strokes) else {
+                        return Vec::new();
+                    };
+                    let id = std::mem::take(id);
+                    *self = Self::Saved(id.clone());
+                    vec![Effect::Bind { id, spec: seq.to_string() }]
+                }
+                Self::SearchRecord { strokes } => {
+                    if strokes.len() >= sequence::MAX_STROKES {
+                        strokes.clear();
+                    }
+                    strokes.push(chord);
+                    Vec::new()
+                }
+                Self::Idle | Self::Saved(_) => Vec::new(),
+            },
         }
     }
 }
@@ -164,6 +274,11 @@ fn dispatch(s: &mut dyn SettingsHost, event: Event) {
                 t!("settings.shortcuts.conflict.title").into(),
                 t!("settings.shortcuts.conflict.description", keybind = keys, titles = titles.join(", ")),
             ),
+            Effect::SetFilter(text) => {
+                let filter = &mut s.settings_pages_mut().shortcuts.filter;
+                *filter = TextEdit::new(&text);
+                filter.focused = false;
+            }
         }
     }
 }
@@ -174,6 +289,28 @@ fn start_capture(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     let pages = s.settings_pages_mut();
     pages.shortcuts.filter.focused = false;
     pages.find.query.focused = false;
+}
+
+fn toggle_search_record(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    start_capture(s, Event::SearchToggled, tx);
+    if s.settings_pages().shortcuts.capture.search_strokes().is_some()
+        && tx.focused() != Some(RECORD_KEYS_BUTTON_KEY)
+    {
+        tx.focus(RECORD_KEYS_BUTTON_KEY, false);
+    }
+}
+
+fn clear_search_record(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    tx.instant();
+    dispatch(s, Event::SearchCleared);
+}
+
+fn exit_search_record_to_text(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    tx.instant();
+    dispatch(s, Event::Cancelled);
+    let pages = s.settings_pages_mut();
+    pages.find.query.focused = false;
+    pages.shortcuts.filter.focused = true;
 }
 
 fn unbind_shortcut(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
@@ -265,11 +402,11 @@ fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
     Some(chord)
 }
 
-/// Captures keys while recording a shortcut before Rune's built-in focus traversal (`Tab`,
-/// `Shift+Tab`, `Option+Tab`, `F6`) and button `Space` activation consume them.
+/// Captures keys while recording a shortcut or searching by keys before Rune's built-in focus
+/// traversal (`Tab`, `Shift+Tab`, `Option+Tab`, `F6`) and button `Space` activation consume them.
 pub(crate) fn preview_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings_pages().page != super::Page::Shortcuts
-        || s.settings_pages().shortcuts.capture.recording().is_none()
+        || !s.settings_pages().shortcuts.capture.is_capturing()
     {
         return false;
     }
@@ -286,13 +423,15 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.settings_pages().find.query.focused
         || tx.text_focused();
     if editing {
-        if s.settings_pages().shortcuts.capture.recording().is_some() {
+        if s.settings_pages().shortcuts.capture.is_capturing() {
             tx.instant();
             dispatch(s, Event::Cancelled);
         }
         return false;
     }
-    let Some(id) = s.settings_pages().shortcuts.capture.recording().map(str::to_owned) else { return false };
+    if !s.settings_pages().shortcuts.capture.is_capturing() {
+        return false;
+    }
     if tx.key_repeat() {
         return true;
     }
@@ -304,6 +443,12 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Modifier { .. } => return true,
         _ => {
             let Some(chord) = chord_of(ev, tx) else { return true };
+            let Some(id) = s.settings_pages().shortcuts.capture.recording().map(str::to_owned) else {
+                // Read-only key-search capture (`Capture::SearchRecord`): record without conflict
+                // checks or binding writes.
+                dispatch(s, Event::Stroke { chord, taken: Vec::new() });
+                return true;
+            };
             // Terminal leader key is a prefix inside the terminal and may intentionally reuse any
             // single chord without conflicting with app shortcuts.
             if id == LEADER_KEY_ID {

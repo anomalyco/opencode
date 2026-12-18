@@ -1,13 +1,5 @@
-//! The storybook's `Pickers/Model presets`: the experimental preset menu
-//! (`session_view::pickers::presets`, Settings › Experimental › Model presets) over a catalog
-//! shaped like a Console workspace's: one model served by several of its providers, OpenCode's
-//! free models, OpenCode Go and a Claude plan beside it, with speeds and offers. Each variant is a
-//! state of the menu: its favorites (several, one beside another model in use, none), every
-//! model, and searches whose rows name who serves them, a slip of the fingers, what's free and a
-//! speed. R replays. `Pickers/Model presets, one list` is the same catalog as the one list
-//! (`presets::list`, Settings › Experimental › Model favorites in one list): a new user, one
-//! favorite beside another model in use, several favorites and its searches (a name, what's free,
-//! what's discounted).
+//! Model favorites with a mix of providers, effort levels, speeds and offers.
+//! Variants cover the unfiltered list, search and speed selection. R replays.
 
 use crate::pickers::PickerHost as _;
 use rune::Play;
@@ -16,8 +8,7 @@ use serde_json::{Value, json};
 use crate::App;
 use crate::pickers::Kind;
 use crate::pickers::presets::Preset;
-use crate::pickers::presets::actions::{apply_preset, open_speeds, set_view};
-use crate::pickers::presets::state::PresetView;
+use crate::pickers::presets::actions::{apply_preset, open_speeds};
 use crate::stories::{Story, Trigger, replay};
 
 const KEYS: &[Trigger] = &[replay(open)];
@@ -26,7 +17,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Favorites", 0),
     ("One favorite, another in use", 1),
     ("No favorites", 2),
-    ("All", 3),
+    ("Search, discounted", 3),
     ("Search, several providers", 4),
     ("Search, a slip", 5),
     ("Search, free", 6),
@@ -83,7 +74,7 @@ fn catalog() -> (Value, Value) {
         model("deepseek-v3-free", "opencode", "DeepSeek V3 Free", "deepseek", 0.0, THREE),
         model("big-pickle", "opencode", "Big Pickle", "pickle", 0.0, NONE),
         model("flint-1.1-free", "opencode", "Flint 1.1 Free", "flint", 0.0, NONE),
-        model("nimbus-3-free", "opencode", "Nimbus 3 Free", "nimbus", 0.0, NONE),
+        model("nimbus-3-free", "opencode", "Nimbus 3 (Free)", "nimbus", 0.0, NONE),
         model("quartz-mini-free", "opencode", "Quartz Mini Free", "quartz", 0.0, NONE),
         model("ember-2-free", "opencode", "Ember 2 Free", "ember", 0.0, NONE),
         model("tundra-free", "opencode", "Tundra Free", "tundra", 0.0, NONE),
@@ -107,7 +98,7 @@ fn catalog() -> (Value, Value) {
         { "id": "console-deepseek", "name": "Anomaly / DeepSeek", "integrationID": "opencode" },
         { "id": "console-fireworks-ai", "name": "Anomaly / Fireworks AI", "integrationID": "opencode" },
         { "id": "console-google", "name": "Anomaly / Google", "integrationID": "opencode" },
-        { "id": "console-manhattan-glm", "name": "Anomaly / Manhattan GLM-4.5", "integrationID": "opencode" },
+        { "id": "console-manhattan-glm", "name": "Anomaly / Manhattan GLM-4.5 Dedicated Capacity", "integrationID": "opencode" },
         { "id": "console-z-ai", "name": "Anomaly / Z.AI", "integrationID": "opencode" },
     ]);
     (models, providers)
@@ -117,27 +108,8 @@ fn preset(provider: &str, id: &str, variant: &str) -> Preset {
     Preset { provider_id: provider.into(), model_id: id.into(), variant: Some(variant.into()), speed: None }
 }
 
-const LIST_VARIANTS: &[(&str, usize)] = &[
-    ("New user", 2),
-    ("One favorite, another in use", 1),
-    ("Favorites", 0),
-    ("Search", 4),
-    ("Search, free", 6),
-    ("Search, discounted", 10),
-];
-
-fn open(s: &mut App, play: &mut Play<App>) {
-    open_as(s, play, false);
-}
-
-fn open_list(s: &mut App, play: &mut Play<App>) {
-    open_as(s, play, true);
-}
-
-fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
+fn seed(s: &mut App) {
     s.finish_stream();
-    s.settings.model_presets = Some(true);
-    s.settings.model_presets_list = Some(one_list);
     let (models, providers) = catalog();
     let pk = &mut s.composer_ext.pickers;
     pk.load_live(&models, &json!([{ "id": "build" }]));
@@ -145,6 +117,13 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
     pk.prefs = Default::default();
     pk.presets_store = Default::default();
     let variant = *s.fixture_run.variant;
+    // Same model, different saved efforts. Leave Air and Turbo unset, as on first use.
+    if variant != 2 {
+        pk.prefs.set_variant("opencode:glm-4.5", "high");
+        pk.prefs.set_variant("console-fireworks-ai:glm-4p5", "low");
+        pk.prefs.set_variant("console-manhattan-glm:glm-4.5", "max");
+        pk.prefs.set_variant("console-z-ai:glm-4.5", "high");
+    }
     let haiku = preset("claude-agent", "haiku", "high");
     let console_opus = preset("opencode", "claude-opus-4-1", "high");
     let favorites: Vec<Preset> = match variant {
@@ -164,14 +143,18 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
     pk.presets_store.save(favorites);
     // The model in use: a favorite, or beside the favorites when it is not one.
     apply_preset(s, if matches!(variant, 1 | 2) { &console_opus } else { &haiku });
-    // What was used before it, for the one list's Recent. A new user has used nothing else.
+    // A new user has no recent models.
     if variant != 2 {
         let used = ["claude-agent:sonnet", "opencode:gpt-5", "console-z-ai:glm-4.5", "opencode-go:kimi-k2.5"];
         s.composer_ext.pickers.prefs.recent.extend(used.map(str::to_owned));
     }
+}
+
+fn open(s: &mut App, _: &mut Play<App>) {
+    seed(s);
+    let variant = *s.fixture_run.variant;
     s.composer.focused = false;
     s.open_picker(Kind::Model);
-    let mut tx = rune::Tx::default();
     let search = |s: &mut App, query: &str| {
         let pk = &mut s.composer_ext.pickers;
         pk.search = rune::TextEdit::new(query);
@@ -179,14 +162,12 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
         pk.preset_menu.active.clear();
     };
     match variant {
-        3 => set_view(s, PresetView::All, &mut tx),
+        3 => search(s, "discounted"),
         4 => search(s, "glm"),
         5 => search(s, "gemiin"),
         6 => search(s, "free"),
         7 => search(s, "fast"),
-        10 => search(s, "discounted"),
         8 => {
-            set_view(s, PresetView::All, &mut tx);
             s.composer_ext.pickers.preset_menu.active = "model:opencode:gpt-5".into();
             open_speeds(s, true);
         }
@@ -196,5 +177,14 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::composer("Pickers/Model presets", KEYS).variants(VARIANTS),
-    Story::composer("Pickers/Model presets, one list", &[replay(open_list)]).variants(LIST_VARIANTS),
+]);
+
+// The same picker in a full fixture session, closed and ready to open from the composer.
+rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
+    ("model-presets", |s| {
+        crate::scenes::open_scene(s);
+        seed(s);
+        s.composer_ext.pickers.presets_store.note_speeds();
+        apply_preset(s, &preset("opencode", "gpt-5", "high"));
+    }),
 ]);

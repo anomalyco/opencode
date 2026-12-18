@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Không thể cài đặt bản cập nhật {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Không thể kiểm tra bản cập nhật. Hãy thử lại sau.",
   "rune.web.loading": "Đang tải…",
-  "rune.web.needsJspi": "Cập nhật trình duyệt để dùng OpenCode: Chrome hoặc Edge 137, Firefox 153, Safari 27 trở lên. Trên iPhone và iPad, mọi trình duyệt đều cần iOS 27.",
+  "rune.web.needsWasm": "Cập nhật trình duyệt để dùng OpenCode: Chrome hoặc Edge 114, Firefox 112, Safari 17.4 trở lên. Trên iPhone và iPad, mọi trình duyệt đều cần iOS 17.4.",
   "rune.web.signOut": "Đăng xuất",
   "session.markRead": "Đánh dấu là đã đọc",
   "session.markUnread": "Đánh dấu là chưa đọc",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Tiến trình máy chủ đã bị chấm dứt bất ngờ",
   "rune.sidecar.startTimedOut": "Hết thời gian chờ khởi động dịch vụ nền",
   "rune.sidecar.competing": "Một tiến trình OpenCode khác có thể đang tranh chấp dịch vụ nền cục bộ.",
-  "rune.sidecar.retrying": "Đang thử lại việc khởi động dịch vụ nền cục bộ (lần thử #{{attempt}}). Một tiến trình OpenCode khác có thể đang thay thế dịch vụ này."
+  "rune.sidecar.retrying": "Đang thử lại việc khởi động dịch vụ nền cục bộ (lần thử #{{attempt}}). Một tiến trình OpenCode khác có thể đang thay thế dịch vụ này.",
+  "rune.settings.shortcuts.recordKeys": "Ghi phím",
+  "rune.settings.shortcuts.stopRecording": "Dừng ghi"
 }

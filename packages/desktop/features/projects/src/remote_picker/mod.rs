@@ -268,11 +268,14 @@ fn open_dialog(
 pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: &mut Tx, on_pick: OnPick, on_cancel: Option<OnCancel>) {
     let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
     let own = host.own_server_base();
-    let local = !host.is_live()
-        || entry.as_ref().map_or_else(
-            || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
-            |e| e.conn.local(own.as_deref()),
-        );
+    // Browsers cannot expose filesystem paths through `Tx::open_folder`, so on `wasm32` always
+    // use the in-app server directory picker even for a loopback/sidecar server.
+    let local = !cfg!(target_arch = "wasm32")
+        && (!host.is_live()
+            || entry.as_ref().map_or_else(
+                || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
+                |e| e.conn.local(own.as_deref()),
+            ));
     tx.instant();
     if local {
         // Explicit existing local directory prevents Windows `IFileOpenDialog` from failing with
@@ -417,12 +420,12 @@ pub fn toggle(host: &mut dyn ProjectsHost, dir: &str, tx: &mut Tx) {
 /// varying only `path` so browsing folders never boots a new Location per directory
 /// (`packages/app/src/workspaces/selection/dialog.tsx:131-139, 255-278`,
 /// `packages/protocol/src/groups/fs.ts:53-66`).
-pub(crate) fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Option<Vec<Dir>> {
+pub(crate) async fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Option<Vec<Dir>> {
     let url = match location.filter(|l| !l.is_empty()) {
         Some(loc) => format!("/api/fs/list?location%5Bdirectory%5D={}&path={}", percent_encode(loc), percent_encode(dir)),
         None => format!("/api/fs/list?path={}", percent_encode(dir)),
     };
-    let v = conn.get(&url).ok()?;
+    let v = conn.get(&url).await.ok()?;
     let base = v["location"]["directory"].as_str().or(location).unwrap_or(dir).to_owned();
     let mut dirs: Vec<Dir> = v["data"].as_array()?.iter()
         .filter(|e| e["type"].as_str() == Some("directory"))

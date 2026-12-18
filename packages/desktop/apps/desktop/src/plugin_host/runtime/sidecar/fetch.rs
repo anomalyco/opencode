@@ -146,19 +146,19 @@ pub(super) fn spawn_fetch(
     sidecar_gen: u64,
     waker: Option<rune::Waker>,
 ) {
-    tasks::run(move || {
-        let outcome = fetch_on_worker(&server, &home_dir, attempt, sidecar_gen);
+    tasks::run_async(async move {
+        let outcome = fetch_on_worker(&server, &home_dir, attempt, sidecar_gen).await;
         push_outcome(outcome, waker.as_ref());
     });
 }
 
-fn fetch_on_worker(
+async fn fetch_on_worker(
     server: &opencode_kit::client::Server,
     home_dir: &str,
     attempt: u64,
     sidecar_gen: u64,
 ) -> FetchOutcome {
-    let plugins = match server.list_plugins(Some(home_dir)) {
+    let plugins = match server.list_plugins(Some(home_dir)).await {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
             return FetchOutcome::Unsupported {
@@ -187,7 +187,7 @@ fn fetch_on_worker(
 
     let mut packages = Vec::with_capacity(candidates.len());
     for (server_id, provenance) in candidates {
-        match server.plugin_gui(Some(home_dir), &server_id) {
+        match server.plugin_gui(Some(home_dir), &server_id).await {
             Ok(PluginEndpoint::Unsupported) => {
                 return FetchOutcome::Unsupported {
                     attempt,

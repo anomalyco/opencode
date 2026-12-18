@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Aktualizáciu {{version}} sa nepodarilo nainštalovať ({{why}}).",
   "rune.updater.checkFailed": "Nepodarilo sa skontrolovať aktualizácie. Skúste to znova neskôr.",
   "rune.web.loading": "Načítava sa…",
-  "rune.web.needsJspi": "Pre používanie OpenCode aktualizujte prehliadač: Chrome alebo Edge 137, Firefox 153, Safari 27 alebo novší. Na zariadeniach iPhone a iPad vyžaduje každý prehliadač iOS 27.",
+  "rune.web.needsWasm": "Pre používanie OpenCode aktualizujte prehliadač: Chrome alebo Edge 114, Firefox 112, Safari 17.4 alebo novší. Na zariadeniach iPhone a iPad vyžaduje každý prehliadač iOS 17.4.",
   "rune.web.signOut": "Odhlásiť sa",
   "session.markRead": "Označiť ako prečítané",
   "session.markUnread": "Označiť ako neprečítané",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proces servera sa neočakávane ukončil",
   "rune.sidecar.startTimedOut": "Vypršal časový limit čakania na spustenie služby na pozadí",
   "rune.sidecar.competing": "Iná inštancia OpenCode môže súperiť o lokálnu službu na pozadí.",
-  "rune.sidecar.retrying": "Opakuje sa spustenie lokálnej služby na pozadí (pokus č. {{attempt}}). Môže ju nahrádzať iná inštancia OpenCode."
+  "rune.sidecar.retrying": "Opakuje sa spustenie lokálnej služby na pozadí (pokus č. {{attempt}}). Môže ju nahrádzať iná inštancia OpenCode.",
+  "rune.settings.shortcuts.recordKeys": "Zaznamenať klávesy",
+  "rune.settings.shortcuts.stopRecording": "Zastaviť záznam"
 }

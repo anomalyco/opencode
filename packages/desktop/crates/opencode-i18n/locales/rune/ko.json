@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "업데이트 {{version}}을(를) 설치하지 못했습니다({{why}}).",
   "rune.updater.checkFailed": "업데이트를 확인하지 못했습니다. 나중에 다시 시도하세요.",
   "rune.web.loading": "로딩 중…",
-  "rune.web.needsJspi": "OpenCode를 사용하려면 브라우저를 업데이트하세요: Chrome 또는 Edge 137, Firefox 153, Safari 27 이상. iPhone과 iPad에서는 모든 브라우저에 iOS 27이 필요합니다.",
+  "rune.web.needsWasm": "OpenCode를 사용하려면 브라우저를 업데이트하세요: Chrome 또는 Edge 114, Firefox 112, Safari 17.4 이상. iPhone과 iPad에서는 모든 브라우저에 iOS 17.4가 필요합니다.",
   "rune.web.signOut": "로그아웃",
   "session.markRead": "읽음으로 표시",
   "session.markUnread": "읽지 않음으로 표시",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "서버 프로세스가 예기치 않게 종료되었습니다",
   "rune.sidecar.startTimedOut": "백그라운드 서비스 시작 대기 시간이 초과되었습니다",
   "rune.sidecar.competing": "다른 OpenCode 인스턴스가 로컬 백그라운드 서비스를 놓고 경합하고 있을 수 있습니다.",
-  "rune.sidecar.retrying": "로컬 백그라운드 서비스 시작을 재시도하는 중입니다({{attempt}}번째 시도). 다른 OpenCode 인스턴스가 서비스를 대체하고 있을 수 있습니다."
+  "rune.sidecar.retrying": "로컬 백그라운드 서비스 시작을 재시도하는 중입니다({{attempt}}번째 시도). 다른 OpenCode 인스턴스가 서비스를 대체하고 있을 수 있습니다.",
+  "rune.settings.shortcuts.recordKeys": "키 입력 기록",
+  "rune.settings.shortcuts.stopRecording": "기록 중지"
 }

@@ -62,9 +62,14 @@ pub enum SilentElectronRead {
     },
     /// No Electron `Partitions/opencode-browser` cookie database exists in any candidate folder.
     NoSource,
-    /// OS key store denied non-interactive access (e.g. macOS `errSecInteractionNotAllowed`,
-    /// missing `Local State` DPAPI key, or locked Linux keyring). Caller settles silently.
-    KeyUnavailable,
+    /// OS key store denied non-interactive access or lacked the item (e.g. macOS
+    /// `errSecInteractionNotAllowed` / `errSecItemNotFound`, missing `Local State` DPAPI key, or
+    /// locked Linux keyring). Carries only non-secret diagnostics.
+    KeyUnavailable {
+        source_dir: PathBuf,
+        os_status: Option<i32>,
+        stage: &'static str,
+    },
     /// Snapshot or SQLite read failed (e.g. locked file, permissions, corrupt DB).
     Failed(ImportFailure),
 }
@@ -112,17 +117,24 @@ pub fn discover_electron_source(official_dirs: &[PathBuf]) -> Option<ElectronCoo
 }
 
 /// Channel-appropriate macOS login Keychain `(service, account)` pairs for Electron OpenCode.
+/// `<Name> Key` comes first because Electron's Safe Storage item stores `acct = "OpenCode Key"`
+/// (verified via metadata-only `security find-generic-password -s "OpenCode Safe Storage"`).
 #[cfg(target_os = "macos")]
 pub(super) fn macos_keychain_candidates(channel: ElectronChannel) -> &'static [(&'static str, &'static str)] {
     match channel {
-        ElectronChannel::Stable => &[("OpenCode Safe Storage", "OpenCode")],
+        ElectronChannel::Stable => &[
+            ("OpenCode Safe Storage", "OpenCode Key"),
+            ("OpenCode Safe Storage", "OpenCode"),
+        ],
         ElectronChannel::Beta => &[
-            ("OpenCode Beta Safe Storage", "OpenCode"),
+            ("OpenCode Beta Safe Storage", "OpenCode Beta Key"),
             ("OpenCode Beta Safe Storage", "OpenCode Beta"),
+            ("OpenCode Beta Safe Storage", "OpenCode"),
         ],
         ElectronChannel::Dev => &[
-            ("OpenCode Dev Safe Storage", "OpenCode"),
+            ("OpenCode Dev Safe Storage", "OpenCode Dev Key"),
             ("OpenCode Dev Safe Storage", "OpenCode Dev"),
+            ("OpenCode Dev Safe Storage", "OpenCode"),
         ],
     }
 }
@@ -164,8 +176,15 @@ pub fn read_electron_cookies_silent(
     let Some(source) = discover_electron_source(official_dirs) else {
         return SilentElectronRead::NoSource;
     };
-    let Some(key) = electron_key_silent(&source) else {
-        return SilentElectronRead::KeyUnavailable;
+    let key = match electron_key_silent(&source) {
+        Ok(key) => key,
+        Err((os_status, stage)) => {
+            return SilentElectronRead::KeyUnavailable {
+                source_dir: source.user_data,
+                os_status,
+                stage,
+            };
+        }
     };
     #[cfg(not(any(windows, target_os = "macos")))]
     let key_v11_missing = matches!(key, ChromiumKey::Cbc { v11: None, .. });
@@ -175,7 +194,11 @@ pub fn read_electron_cookies_silent(
             read.cookies.retain(|c| !is_probe_cookie(c));
             #[cfg(not(any(windows, target_os = "macos")))]
             if key_v11_missing && read.cookies.is_empty() && read.failed > 0 {
-                return SilentElectronRead::KeyUnavailable;
+                return SilentElectronRead::KeyUnavailable {
+                    source_dir: source.user_data,
+                    os_status: None,
+                    stage: "none",
+                };
             }
             SilentElectronRead::Read {
                 source_dir: source.user_data,
@@ -187,32 +210,24 @@ pub fn read_electron_cookies_silent(
 }
 
 #[cfg(windows)]
-fn electron_key_silent(source: &ElectronCookieSource) -> Option<ChromiumKey> {
-    super::sources::read_local_state_dpapi_key(&source.user_data)
+fn electron_key_silent(source: &ElectronCookieSource) -> Result<ChromiumKey, (Option<i32>, &'static str)> {
+    super::sources::read_local_state_dpapi_key(&source.user_data).ok_or((None, "none"))
 }
 
 #[cfg(target_os = "macos")]
-fn electron_key_silent(source: &ElectronCookieSource) -> Option<ChromiumKey> {
+fn electron_key_silent(source: &ElectronCookieSource) -> Result<ChromiumKey, (Option<i32>, &'static str)> {
     use super::chromium::derive_cbc_key;
     use super::sources::{trim_trailing_newlines, zeroize_bytes};
 
-    for &(service, account) in macos_keychain_candidates(source.channel) {
-        match macos_keychain::get_generic_password_silent(service, account) {
-            macos_keychain::SilentLookup::Found(mut password) => {
-                let trimmed_len = trim_trailing_newlines(&password).len();
-                let v10 = derive_cbc_key(&password[..trimmed_len], 1003);
-                zeroize_bytes(&mut password);
-                return Some(ChromiumKey::Cbc { v10, v11: None });
-            }
-            macos_keychain::SilentLookup::InteractionNotAllowed => return None,
-            macos_keychain::SilentLookup::NotFound => continue,
-        }
-    }
-    None
+    let mut password = read_macos_keychain_candidates(macos_keychain_candidates(source.channel), false, true)?;
+    let trimmed_len = trim_trailing_newlines(&password).len();
+    let v10 = derive_cbc_key(&password[..trimmed_len], 1003);
+    zeroize_bytes(&mut password);
+    Ok(ChromiumKey::Cbc { v10, v11: None })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn electron_key_silent(source: &ElectronCookieSource) -> Option<ChromiumKey> {
+fn electron_key_silent(source: &ElectronCookieSource) -> Result<ChromiumKey, (Option<i32>, &'static str)> {
     use super::chromium::derive_cbc_key;
 
     #[cfg(target_os = "linux")]
@@ -222,18 +237,58 @@ fn electron_key_silent(source: &ElectronCookieSource) -> Option<ChromiumKey> {
         let _ = source;
         None
     };
-    Some(ChromiumKey::Cbc {
+    Ok(ChromiumKey::Cbc {
         v10: derive_cbc_key(b"peanuts", 1),
         v11,
     })
 }
 
-/// Runs an interactive macOS Keychain lookup under the same lock that guards silent
-/// `SecKeychainSetUserInteractionAllowed(0)` suppression, so manual and silent lookups
-/// never overlap.
+/// Reads the first matching macOS login Keychain password across `candidates` (stopping immediately
+/// on user cancellation, auth failure, or disallowed interaction so callers never prompt twice).
+/// When `allow_service_only_fallback` is true and at least one candidate returned
+/// `errSecItemNotFound (-25300)`, retries once per distinct service omitting `kSecAttrAccount`.
 #[cfg(target_os = "macos")]
-pub(super) fn with_interactive_keychain<T>(f: impl FnOnce() -> T) -> T {
-    macos_keychain::with_interactive_keychain(f)
+pub(super) fn read_macos_keychain_candidates(
+    candidates: &[(&str, &str)],
+    allow_ui: bool,
+    allow_service_only_fallback: bool,
+) -> Result<Vec<u8>, (Option<i32>, &'static str)> {
+    let mut last_err: (Option<i32>, &'static str) = (None, "none");
+    let mut not_found_services: Vec<&str> = Vec::new();
+    for &(service, account) in candidates {
+        let lookup = if allow_ui {
+            macos_keychain::read_generic_password_interactive(service, Some(account))
+        } else {
+            macos_keychain::get_generic_password(service, Some(account), false)
+        };
+        match lookup {
+            macos_keychain::KeychainLookup::Found(password) => return Ok(password),
+            macos_keychain::KeychainLookup::NotFound(status) => {
+                if !not_found_services.contains(&service) {
+                    not_found_services.push(service);
+                }
+                last_err = (Some(status), "sec_item");
+            }
+            macos_keychain::KeychainLookup::Blocked { status, stage } => return Err((status, stage)),
+            macos_keychain::KeychainLookup::Failed(status) => last_err = (status, "sec_item"),
+        }
+    }
+    if allow_service_only_fallback {
+        for service in not_found_services {
+            let lookup = if allow_ui {
+                macos_keychain::read_generic_password_interactive(service, None)
+            } else {
+                macos_keychain::get_generic_password(service, None, false)
+            };
+            match lookup {
+                macos_keychain::KeychainLookup::Found(password) => return Ok(password),
+                macos_keychain::KeychainLookup::Blocked { status, stage } => return Err((status, stage)),
+                macos_keychain::KeychainLookup::NotFound(status) => last_err = (Some(status), "sec_item"),
+                macos_keychain::KeychainLookup::Failed(status) => last_err = (status, "sec_item"),
+            }
+        }
+    }
+    Err(last_err)
 }
 
 #[cfg(target_os = "macos")]
@@ -254,16 +309,19 @@ mod macos_keychain {
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
     const K_SEC_UNLOCK_STATE_STATUS: SecKeychainStatus = 1 << 0;
     const ERR_SEC_SUCCESS: OSStatus = 0;
+    const ERR_SEC_USER_CANCELED: OSStatus = -128;
     const ERR_SEC_AUTH_FAILED: OSStatus = -25293;
+    const ERR_SEC_ITEM_NOT_FOUND: OSStatus = -25300;
     const ERR_SEC_INTERACTION_NOT_ALLOWED: OSStatus = -25308;
 
-    /// Serializes temporary suppression of process-wide legacy `SecKeychain` user interaction.
+    /// Serializes temporary changes to process-wide legacy `SecKeychain` user interaction.
     static KEYCHAIN_SILENT_LOCK: Mutex<()> = Mutex::new(());
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         static kCFAllocatorDefault: *const c_void;
         static kCFBooleanTrue: CFTypeRef;
+        static kCFBooleanFalse: CFTypeRef;
         static kCFTypeDictionaryKeyCallBacks: u8;
         static kCFTypeDictionaryValueCallBacks: u8;
 
@@ -297,7 +355,9 @@ mod macos_keychain {
         static kSecAttrAccount: CFStringRef;
         static kSecReturnData: CFStringRef;
         static kSecUseAuthenticationUI: CFStringRef;
+        static kSecUseAuthenticationUIAllow: CFStringRef;
         static kSecUseAuthenticationUIFail: CFStringRef;
+        static kSecUseDataProtectionKeychain: CFStringRef;
 
         fn SecItemCopyMatching(query: CFDictionaryRef, result: *mut CFTypeRef) -> OSStatus;
         fn SecKeychainCopyDefault(keychain: *mut SecKeychainRef) -> OSStatus;
@@ -331,24 +391,26 @@ mod macos_keychain {
         }
     }
 
-    /// RAII guard that disables legacy `SecKeychain` user-interaction prompts and restores the
-    /// prior process flag on drop (must be created and dropped while holding `KEYCHAIN_SILENT_LOCK`).
+    /// RAII guard that sets legacy `SecKeychain` user-interaction prompts and restores the prior
+    /// process flag on drop (must be created and dropped while holding `KEYCHAIN_SILENT_LOCK`).
     struct UserInteractionGuard {
         previous: u8,
     }
 
     impl UserInteractionGuard {
-        fn suppress() -> Option<Self> {
+        fn set(allowed: bool) -> Result<Self, OSStatus> {
             let mut previous: u8 = 1;
             // SAFETY: `previous` is a valid out-pointer for macOS `Boolean` (`u8`).
-            if unsafe { SecKeychainGetUserInteractionAllowed(&mut previous) } != ERR_SEC_SUCCESS {
-                return None;
+            let get_status = unsafe { SecKeychainGetUserInteractionAllowed(&mut previous) };
+            if get_status != ERR_SEC_SUCCESS {
+                return Err(get_status);
             }
-            // SAFETY: `0` (`false`) disables legacy `SecKeychain` UI dialogs; serialized by `KEYCHAIN_SILENT_LOCK`.
-            if unsafe { SecKeychainSetUserInteractionAllowed(0) } != ERR_SEC_SUCCESS {
-                return None;
+            // SAFETY: `0`/`1` sets legacy `SecKeychain` UI dialogs; serialized by `KEYCHAIN_SILENT_LOCK`.
+            let set_status = unsafe { SecKeychainSetUserInteractionAllowed(u8::from(allowed)) };
+            if set_status != ERR_SEC_SUCCESS {
+                return Err(set_status);
             }
-            Some(Self { previous })
+            Ok(Self { previous })
         }
     }
 
@@ -359,142 +421,154 @@ mod macos_keychain {
         }
     }
 
-    fn default_keychain_unlocked() -> bool {
+    fn check_default_keychain_unlocked() -> Result<(), OSStatus> {
         let mut raw_kc: SecKeychainRef = ptr::null();
         // SAFETY: `raw_kc` is a valid out-pointer; on `ERR_SEC_SUCCESS`, macOS transfers ownership
         // of a retained `SecKeychainRef` (a CoreFoundation object released via `CFRelease`).
         let copy_status = unsafe { SecKeychainCopyDefault(&mut raw_kc) };
         let kc = OwnedCf::new(raw_kc);
         if copy_status != ERR_SEC_SUCCESS {
-            return false;
+            return Err(copy_status);
         }
         let Some(kc) = kc else {
-            return false;
+            return Err(ERR_SEC_INTERACTION_NOT_ALLOWED);
         };
         let mut kc_status: SecKeychainStatus = 0;
         // SAFETY: `kc` is a valid non-null `SecKeychainRef` and `kc_status` is a valid out-pointer.
         let status = unsafe { SecKeychainGetStatus(kc.as_ptr(), &mut kc_status) };
-        status == ERR_SEC_SUCCESS && (kc_status & K_SEC_UNLOCK_STATE_STATUS) != 0
-    }
-
-    /// Serializes interactive macOS Keychain lookups against silent `SecKeychain` UI suppression.
-    pub fn with_interactive_keychain<T>(f: impl FnOnce() -> T) -> T {
-        let _lock = KEYCHAIN_SILENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        f()
-    }
-
-    pub enum SilentLookup {
-        Found(Vec<u8>),
-        InteractionNotAllowed,
-        NotFound,
-    }
-
-    /// Queries the macOS login Keychain for `(service, account)` strictly non-interactively:
-    /// checks that the default login Keychain is unlocked, suppresses legacy `SecKeychain` UI
-    /// prompts under `KEYCHAIN_SILENT_LOCK`, and queries `SecItemCopyMatching` with
-    /// `kSecUseAuthenticationUI = kSecUseAuthenticationUIFail`.
-    /// Returns `InteractionNotAllowed` instead of ever presenting a macOS Keychain password dialog.
-    pub fn get_generic_password_silent(service: &str, account: &str) -> SilentLookup {
-        let _lock = KEYCHAIN_SILENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(_no_ui) = UserInteractionGuard::suppress() else {
-            return SilentLookup::InteractionNotAllowed;
-        };
-        if !default_keychain_unlocked() {
-            return SilentLookup::InteractionNotAllowed;
+        if status != ERR_SEC_SUCCESS {
+            return Err(status);
         }
-        let Ok(svc_len) = isize::try_from(service.len()) else {
-            return SilentLookup::NotFound;
+        if (kc_status & K_SEC_UNLOCK_STATE_STATUS) != 0 {
+            Ok(())
+        } else {
+            Err(ERR_SEC_INTERACTION_NOT_ALLOWED)
+        }
+    }
+
+    fn cf_string(s: &str) -> Option<OwnedCf> {
+        let len = isize::try_from(s.len()).ok()?;
+        // SAFETY: `s` points to `len` valid UTF-8 bytes; returned CFString is owned via `OwnedCf`.
+        OwnedCf::new(unsafe {
+            CFStringCreateWithBytes(kCFAllocatorDefault, s.as_ptr(), len, K_CF_STRING_ENCODING_UTF8, 0)
+        })
+    }
+
+    pub enum KeychainLookup {
+        Found(Vec<u8>),
+        NotFound(OSStatus),
+        Blocked { status: Option<OSStatus>, stage: &'static str },
+        Failed(Option<OSStatus>),
+    }
+
+    /// Queries the macOS file-based login Keychain interactively for `(service, account)`,
+    /// ensuring `SecKeychainSetUserInteractionAllowed(1)` (with RAII restore) and passing
+    /// `kSecUseAuthenticationUIAllow` + `kSecUseDataProtectionKeychain = false`.
+    pub fn read_generic_password_interactive(service: &str, account: Option<&str>) -> KeychainLookup {
+        get_generic_password(service, account, true)
+    }
+
+    /// Queries the macOS file-based login Keychain for `(service, account)` (omitting
+    /// `kSecAttrAccount` when `account` is `None`). When `allow_ui` is `false`, fails closed if
+    /// legacy UI suppression fails or the default login Keychain is locked, and passes
+    /// `kSecUseAuthenticationUIFail` so macOS never presents a dialog.
+    pub fn get_generic_password(service: &str, account: Option<&str>, allow_ui: bool) -> KeychainLookup {
+        let _lock = KEYCHAIN_SILENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ui_guard = match UserInteractionGuard::set(allow_ui) {
+            Ok(guard) => guard,
+            Err(status) => {
+                let stage = if allow_ui { "allow_ui_failed" } else { "suppress_failed" };
+                return KeychainLookup::Blocked { status: Some(status), stage };
+            }
         };
-        let Ok(acc_len) = isize::try_from(account.len()) else {
-            return SilentLookup::NotFound;
+        if !allow_ui
+            && let Err(status) = check_default_keychain_unlocked()
+        {
+            return KeychainLookup::Blocked { status: Some(status), stage: "keychain_locked" };
+        }
+        let Some(cf_service) = cf_string(service) else {
+            return KeychainLookup::Failed(None);
         };
-        // SAFETY: `service` points to `svc_len` valid UTF-8 bytes; the returned CFString is owned
-        // via `OwnedCf` (or null on failure).
-        let Some(cf_service) = OwnedCf::new(unsafe {
-            CFStringCreateWithBytes(
-                kCFAllocatorDefault,
-                service.as_ptr(),
-                svc_len,
-                K_CF_STRING_ENCODING_UTF8,
-                0,
-            )
-        }) else {
-            return SilentLookup::NotFound;
-        };
-        // SAFETY: `account` points to `acc_len` valid UTF-8 bytes; the returned CFString is owned
-        // via `OwnedCf` (or null on failure).
-        let Some(cf_account) = OwnedCf::new(unsafe {
-            CFStringCreateWithBytes(
-                kCFAllocatorDefault,
-                account.as_ptr(),
-                acc_len,
-                K_CF_STRING_ENCODING_UTF8,
-                0,
-            )
-        }) else {
-            return SilentLookup::NotFound;
+        let cf_account = match account {
+            Some(acc) => match cf_string(acc) {
+                Some(cf) => Some(cf),
+                None => return KeychainLookup::Failed(None),
+            },
+            None => None,
         };
         // SAFETY: All `kSec*` and `kCF*` symbols are immutable framework globals, `cf_service`
         // and `cf_account` stay alive across `CFDictionaryCreate` (which retains its entries), and
         // the callback table addresses are passed as raw pointers without dereferencing.
         let query = unsafe {
-            let keys: [CFTypeRef; 5] = [
-                kSecClass,
-                kSecAttrService,
-                kSecAttrAccount,
-                kSecReturnData,
-                kSecUseAuthenticationUI,
-            ];
-            let values: [CFTypeRef; 5] = [
-                kSecClassGenericPassword,
-                cf_service.as_ptr(),
-                cf_account.as_ptr(),
-                kCFBooleanTrue,
-                kSecUseAuthenticationUIFail,
-            ];
+            let mut keys: [CFTypeRef; 6] = [ptr::null(); 6];
+            let mut values: [CFTypeRef; 6] = [ptr::null(); 6];
+            let mut len = 0usize;
+            keys[len] = kSecClass;
+            values[len] = kSecClassGenericPassword;
+            len += 1;
+            keys[len] = kSecAttrService;
+            values[len] = cf_service.as_ptr();
+            len += 1;
+            if let Some(ref acc) = cf_account {
+                keys[len] = kSecAttrAccount;
+                values[len] = acc.as_ptr();
+                len += 1;
+            }
+            keys[len] = kSecReturnData;
+            values[len] = kCFBooleanTrue;
+            len += 1;
+            keys[len] = kSecUseAuthenticationUI;
+            values[len] = if allow_ui { kSecUseAuthenticationUIAllow } else { kSecUseAuthenticationUIFail };
+            len += 1;
+            keys[len] = kSecUseDataProtectionKeychain;
+            values[len] = kCFBooleanFalse;
+            len += 1;
             OwnedCf::new(CFDictionaryCreate(
                 kCFAllocatorDefault,
                 keys.as_ptr(),
                 values.as_ptr(),
-                5,
+                len as isize,
                 (&raw const kCFTypeDictionaryKeyCallBacks).cast::<c_void>(),
                 (&raw const kCFTypeDictionaryValueCallBacks).cast::<c_void>(),
             ))
         };
         let Some(query) = query else {
-            return SilentLookup::NotFound;
+            return KeychainLookup::Failed(None);
         };
         let mut out: CFTypeRef = ptr::null();
         // SAFETY: `query` is a valid non-null `CFDictionaryRef` and `out` is a valid out-pointer.
         let status = unsafe { SecItemCopyMatching(query.as_ptr(), &mut out) };
         let result = OwnedCf::new(out);
-        if matches!(status, ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_AUTH_FAILED) {
-            return SilentLookup::InteractionNotAllowed;
+        if matches!(status, ERR_SEC_USER_CANCELED | ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_AUTH_FAILED) {
+            return KeychainLookup::Blocked { status: Some(status), stage: "sec_item" };
+        }
+        if status == ERR_SEC_ITEM_NOT_FOUND {
+            return KeychainLookup::NotFound(status);
         }
         if status != ERR_SEC_SUCCESS {
-            return SilentLookup::NotFound;
+            return KeychainLookup::Failed(Some(status));
         }
         let Some(result) = result else {
-            return SilentLookup::NotFound;
+            return KeychainLookup::Failed(None);
         };
         // SAFETY: `result` is a non-null CoreFoundation object returned by `SecItemCopyMatching`;
         // we verify its type ID equals `CFDataGetTypeID()` and guard zero/null pointers before
         // copying its bytes.
         unsafe {
             if CFGetTypeID(result.as_ptr()) != CFDataGetTypeID() {
-                return SilentLookup::NotFound;
+                return KeychainLookup::Failed(None);
             }
             let Ok(byte_len) = usize::try_from(CFDataGetLength(result.as_ptr())) else {
-                return SilentLookup::NotFound;
+                return KeychainLookup::Failed(None);
             };
             if byte_len == 0 {
-                return SilentLookup::Found(Vec::new());
+                return KeychainLookup::Found(Vec::new());
             }
             let ptr = CFDataGetBytePtr(result.as_ptr());
             if ptr.is_null() {
-                return SilentLookup::NotFound;
+                return KeychainLookup::Failed(None);
             }
-            SilentLookup::Found(std::slice::from_raw_parts(ptr, byte_len).to_vec())
+            KeychainLookup::Found(std::slice::from_raw_parts(ptr, byte_len).to_vec())
         }
     }
 }

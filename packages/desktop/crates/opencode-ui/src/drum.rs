@@ -175,10 +175,7 @@ impl<'a> Drum<'a> {
             };
             let lead = if self.text.is_empty() { 0.0 } else { self.lead };
             let a11y_label = self.label.unwrap_or(self.text);
-            let mut slot = row()
-                .key(self.key)
-                .role("text")
-                .label(a11y_label)
+            let mut slot = apply_a11y(row().key(self.key), a11y_label)
                 .h(line)
                 .pl(lead)
                 .center_y()
@@ -291,10 +288,7 @@ impl<'a> Drum<'a> {
         }
 
         let a11y_label = self.label.unwrap_or(self.text);
-        let mut slot = row()
-            .key(self.key)
-            .role("text")
-            .label(a11y_label)
+        let mut slot = apply_a11y(row().key(self.key), a11y_label)
             .w(slot_w)
             .h(window)
             .mt(-pad_y)
@@ -318,5 +312,13 @@ impl<'a> Drum<'a> {
             slot = slot.clip_fade_while_moving();
         }
         slot
+    }
+}
+
+fn apply_a11y(slot: El, label: String) -> El {
+    if label.trim().is_empty() {
+        slot.a11y_hidden()
+    } else {
+        slot.role("text").label(label)
     }
 }

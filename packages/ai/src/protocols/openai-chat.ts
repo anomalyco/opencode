@@ -634,9 +634,14 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
       toolMessage(options.toolCallID?.(part.id) ?? part.id, text.join("\n"), options.cacheControl?.(part.cache)),
     )
     const files = content.filter((item) => item.type === "file")
-    attachments.push(
-      ...(yield* Effect.forEach(files, (item) => lowerMedia(ProviderShared.toolFileMedia(item), options))),
+    // Image, video, and audio parts have no wire filename field, so label hoisted attachments with their name;
+    // PDFs already carry file.filename.
+    const media = yield* Effect.forEach(files, (item) =>
+      Effect.map(lowerMedia(ProviderShared.toolFileMedia(item), options), (lowered): OpenAIChatUserContent[] =>
+        item.name && lowered.type !== "file" ? [{ type: "text", text: item.name }, lowered] : [lowered],
+      ),
     )
+    attachments.push(...media.flat())
   }
   return { messages, attachments }
 })

@@ -11,7 +11,7 @@ use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsFn, JsResult, Val, arg_opt_str, arg_u64, arg_val, json_to_data, map,
 };
 use rune::{KeyEvent, Keybind, Tx};
-use rune_psychoscript::Script;
+use crate::plugin_host::{LiveVm, runtime::engine};
 
 use super::cx;
 use crate::App;
@@ -25,7 +25,8 @@ pub fn spawn(app: &mut App, i: usize, f: &JsFn, args: &[Data], tx: &mut Tx) {
     let Some(p) = app.plugins.list.get(i) else { return };
     dormant::note_in_use(app, &p.manifest.id);
     let Some(script) = p.adopted_script() else { return };
-    cx::enter(app, || script.spawn_fn(f, args, Some(&mut *tx)).ok());
+    let Some(eng) = engine::ready(app) else { engine::request_load(app, Some(tx)); return };
+    cx::enter(app, || (eng.spawn_fn)(script, f, args, Some(&mut *tx)));
     super::requests::carry_out(app, tx);
 }
 
@@ -38,8 +39,8 @@ fn data_truthy(d: &Data) -> bool {
     }
 }
 
-fn eval_bool(script: &Script, f: &JsFn, args: &[Data], default: bool) -> bool {
-    script.eval_fn(f, args).map_or(default, |d| data_truthy(&d))
+fn eval_bool(script: &dyn LiveVm, f: &JsFn, args: &[Data], default: bool) -> bool {
+    engine::ready_any().and_then(|e| (e.eval_fn)(script, f, args)).map_or(default, |d| data_truthy(&d))
 }
 
 fn wake_and_find_fn(
@@ -111,7 +112,7 @@ fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&JsFn>, value: Opt
             return value.unwrap_or(default);
         }
         let answer = cx::answer(app, p.half.surface_version(Some(script)), format!("command:{key}:{name}"), || {
-            script.eval_fn(f, &[]).map_or(Data::Nil, |d| Data::Bool(data_truthy(&d)))
+            engine::ready(app).and_then(|e| (e.eval_fn)(script, f, &[])).map_or(Data::Nil, |d| Data::Bool(data_truthy(&d)))
         });
         return match answer {
             Data::Bool(b) => b,
@@ -157,16 +158,16 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
         return false;
     };
     dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
-    let Some(script) = app.plugins.list[i].adopted_script() else { return false };
+    engine::ready(app).is_some_and(|e| (e.run_command_fn)(app, i, &f, input, tx))
+}
+
+pub(in crate::plugin_host) fn run_fn_impl(app: &mut App, i: usize, f: &JsFn, input: Option<&str>, tx: &mut Tx) -> bool {
+    let Some(script) = app.plugins.list[i].adopted_script().and_then(engine::as_script) else { return false };
     let Some(Ok(wrap)) = script.with_ctx(command_wrapper) else { return false };
     struct RestoreDeclined(bool);
-    impl Drop for RestoreDeclined {
-        fn drop(&mut self) { DECLINED.set(self.0); }
-    }
+    impl Drop for RestoreDeclined { fn drop(&mut self) { DECLINED.set(self.0); } }
     let restore = RestoreDeclined(DECLINED.replace(false));
-    cx::enter(app, || {
-        script.spawn_fn_with(&wrap, |ctx| vec![f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx)).ok()
-    });
+    cx::enter(app, || script.spawn_fn_with(&wrap, |ctx| vec![f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx)).ok());
     let declined = DECLINED.get();
     drop(restore);
     super::requests::carry_out(app, tx);
@@ -624,36 +625,35 @@ pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx
         #[cfg(not(target_arch = "wasm32"))] return Some(call);
     };
     dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
-    let Some(script) = app.plugins.list[i].adopted_script() else { return Some(call) };
+    if app.plugins.list[i].adopted_script().is_none() { return Some(call); }
+    let Some(eng) = engine::ready(app) else { return Some(call) };
+    (eng.run_mcp_call)(app, i, &f, call, session, directory, tx);
+    None
+}
+
+pub(in crate::plugin_host) fn run_mcp_call_impl(app: &mut App, i: usize, f: &JsFn, call: McpCall, session: &str, directory: &str, tx: &mut Tx) {
+    let Some(script) = app.plugins.list[i].adopted_script().and_then(engine::as_script) else {
+        call.respond(McpResult::error("The plugin isn't running")); return;
+    };
     let Some(Ok(wrap)) = script.with_ctx(tool_wrapper) else {
-        call.respond(McpResult::error("The plugin isn't running"));
-        return None;
+        let fatal = script.with_session(|session| session.is_fatal()).unwrap_or(false);
+        call.respond(McpResult::error(if fatal {
+            "The plugin stopped after a fatal error; reload it to use its tools again"
+        } else {
+            "The plugin isn't running"
+        }));
+        return;
     };
     let input = json_to_data(&call.arguments);
     let caller = call.session_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| session.to_owned());
-    let context = map([
-        ("sessionId", Data::String(caller.clone())),
-        ("directory", Data::String(directory.to_owned())),
-        ("targetSessionId", Data::String(session.to_owned())),
-    ]);
+    let context = map([("sessionId", Data::String(caller.clone())), ("directory", Data::String(directory.to_owned())), ("targetSessionId", Data::String(session.to_owned()))]);
     let id = app.plugins.next_mcp_call.get() + 1;
     app.plugins.next_mcp_call.set(id);
     app.plugins.mcp_calls.borrow_mut().insert(id, (call, rune::time::Instant::now() + TOOL_TIMEOUT));
-    let spawn_res = cx::enter(app, || {
-        script.spawn_fn_with(
-            &wrap,
-            move |ctx| vec![f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(session), ctx.new_str(&caller)],
-            Some(&mut *tx),
-        )
-    });
-    if let Err(e) = spawn_res
-        && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id)
-    {
-        call.respond(McpResult::error(e.message));
-    }
+    let spawn_res = cx::enter(app, || script.spawn_fn_with(&wrap, move |ctx| vec![f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(session), ctx.new_str(&caller)], Some(&mut *tx)));
+    if let Err(e) = spawn_res && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id) { call.respond(McpResult::error(e.message)); }
     super::requests::carry_out(app, tx);
     expire_calls(app, tx);
-    None
 }
 
 thread_local! {
@@ -690,7 +690,7 @@ fn menubar_row(key: &'static str, s: &opencode_plugin_spec::MenubarItemSpec, ena
 /// Evaluates a running app-half menubar item's `enabled` boolean or `() => boolean` predicate,
 /// entering `cx::enter(app, ...)` when `app` is available so predicates can read host services,
 /// and falling back to the last cached value when `app` is `None`.
-pub(crate) fn eval_menubar_enabled(app: Option<&App>, script: &Script, key: &'static str, static_enabled: Option<bool>, enabled_fn: Option<&JsFn>, updater_on: bool) -> bool {
+pub(crate) fn eval_menubar_enabled(app: Option<&App>, script: &dyn LiveVm, key: &'static str, static_enabled: Option<bool>, enabled_fn: Option<&JsFn>, updater_on: bool) -> bool {
     if key == "updater.check" {
         return updater_on;
     }
@@ -709,7 +709,7 @@ pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     let updater_on = crate::updater::shared_enabled();
     let running = app_half::each(|a| {
         let snap: Vec<_> = a.half.contribs.borrow().menubar_items.iter().map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned())).collect();
-        Some(snap.into_iter().map(|(k, s, f)| menubar_row(k, &s, eval_menubar_enabled(app, &a.script, k, s.enabled, f.as_ref(), updater_on))).collect::<Vec<_>>())
+        Some(snap.into_iter().map(|(k, s, f)| menubar_row(k, &s, eval_menubar_enabled(app, &*a.script, k, s.enabled, f.as_ref(), updater_on))).collect::<Vec<_>>())
     }).into_iter().flatten();
     let dormant = dormant::each_app_half(|_, c| {
         Some(c.menubar_items.iter().map(|c| menubar_row(c.key, &c.spec, if c.key == "updater.check" { updater_on } else { c.spec.enabled.unwrap_or(true) })).collect::<Vec<_>>())
@@ -732,7 +732,7 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
             let item = contribs.menubar_items.iter().find(|c| c.key == key)?;
             (item.key, item.spec.enabled, item.f("enabled").cloned(), item.f("run")?.clone())
         };
-        if !eval_menubar_enabled(Some(app), &a.script, item_key, static_enabled, enabled_fn.as_ref(), updater_on) {
+        if !eval_menubar_enabled(Some(app), &*a.script, item_key, static_enabled, enabled_fn.as_ref(), updater_on) {
             return None;
         }
         Some((a.half.id.clone(), run_fn))
@@ -740,8 +740,8 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     let Some((plugin_id, f)) = found else { return false };
     let _ = crate::plugin_host::ensure_plugin_running(app, &plugin_id);
     dormant::note_in_use(app, &plugin_id);
-    if let Some(target) = app_half::find(&plugin_id) {
-        cx::enter(app, || target.script.spawn_fn(&f, &[], Some(&mut *tx)).ok());
+    if let (Some(eng), Some(target)) = (engine::ready(app), app_half::find(&plugin_id)) {
+        cx::enter(app, || (eng.spawn_fn)(&*target.script, &f, &[], Some(&mut *tx)));
     }
     super::requests::carry_out(app, tx);
     true

@@ -251,7 +251,7 @@ pub struct LineComments {
     focus_seq: Seq,
     field_seq: Seq,
     /// The open editor's `@` search, and the editor it's for.
-    pub(crate) mention_fetch: rune::Latest<(Attempt, Option<Vec<String>>)>,
+    pub(crate) mention_fetch: opencode_kit::async_task::AsyncLatest<(Attempt, Option<Vec<String>>)>,
     mention_for: Option<Spot>,
     /// Takes an edit that lands after its editor closed.
     pub(crate) spare: TextEdit,

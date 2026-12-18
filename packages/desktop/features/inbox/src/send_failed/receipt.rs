@@ -1,6 +1,7 @@
 //! Read the inbox BEFORE the exact message: delivery can move it between the two reads.
 //! A page can omit old prompts, and a timeout/5xx is never proof of absence.
 
+use opencode_kit::client::Server;
 use opencode_kit::model::{InboxRead, Message, parse_message};
 use opencode_kit::wire_error::WireError;
 use serde_json::Value;
@@ -12,13 +13,13 @@ pub enum Receipt {
     Missing,
 }
 
-pub fn read(fetch: &dyn Fn(&str) -> Result<Value, WireError>, session: &str, id: &str) -> Result<Receipt, WireError> {
-    let inbox = fetch(&format!("/api/session/{session}/inbox"))?;
+pub async fn read(server: &Server, session: &str, id: &str) -> Result<Receipt, WireError> {
+    let inbox = server.read_media_refs(&format!("/api/session/{session}/inbox")).await?;
     let items = inbox["data"].as_array().or_else(|| inbox.as_array()).ok_or("Invalid inbox response")?;
     if items.iter().any(|item| item["id"] == id) {
         return Ok(Receipt::Admitted(items.clone()));
     }
-    match fetch(&format!("/api/session/{session}/message/{id}")) {
+    match server.read_media_refs(&format!("/api/session/{session}/message/{id}")).await {
         Ok(value) => parse_message(&value["data"]).filter(|m| m.id() == id).map(|m| Receipt::Delivered(Box::new(m))).ok_or_else(|| "Invalid message receipt".into()),
         Err(error) if error.status() == Some(404) => Ok(Receipt::Missing),
         Err(error) => Err(error),
@@ -31,8 +32,8 @@ pub(super) struct Batch {
 }
 
 /// One registration protects the whole batch, but each GET is a separate snapshot.
-pub(super) fn read_batch(
-    fetch: &dyn Fn(&str) -> Result<Value, WireError>,
+pub(super) async fn read_batch(
+    server: &Server,
     session: &str,
     ids: Vec<String>,
     pending: InboxRead,
@@ -40,7 +41,7 @@ pub(super) fn read_batch(
     let mut results = Vec::new();
     for id in ids {
         let since = pending.stamp();
-        let result = read(fetch, session, &id);
+        let result = read(server, session, &id).await;
         let unavailable = result.is_err();
         results.push((id, since, result));
         if unavailable {

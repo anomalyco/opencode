@@ -293,7 +293,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         );
     }
     add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar layout top side vertical horizontal");
-    if s.settings().new_navigation.mode != crate::new_navigation::NavMode::Tabs {
+    if s.settings().new_navigation.recent_list() {
         add(Page::General, "settings-navigation-row-actions", key!("navigation.setting.rowActions.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowActions.description")), "hover actions archive pin read hide");
     }
     if cfg!(windows) {
@@ -308,6 +308,16 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         Some(key!("rune.settings.shortcuts.leader.description")),
         "leader terminal prefix shortcuts keybind chord tmux",
     );
+    if pages::experimental::mcp_apps_visible(s) {
+        add(
+            Page::Experimental,
+            "settings-mcp-apps",
+            key!("rune.settings.experimental.row.mcpApps.title"),
+            None,
+            Some(key!("rune.settings.experimental.row.mcpApps.description")),
+            "mcp apps interactive views ui tools widgets",
+        );
+    }
     add(Page::Experimental, "record-glitches", key!("rune.settings.developer.rewind.title"), Some(key!("rune.settings.developer.title")), None, "glitch record frames developer");
     for (tab, id, title, keywords) in [
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps"), "model context protocol tools"),
@@ -632,23 +642,26 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !focused || !active(s) {
         return false;
     }
-    if s.settings_pages().find.collapsed_narrow
-        && matches!(ev.key, Key::Down | Key::Up)
-        && !(ev.mods.shift || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt)
-    {
+    let step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+    if s.settings_pages().find.collapsed_narrow && step.is_some() {
         tx.instant();
         s.settings_pages_mut().find.collapsed_narrow = false;
         return true;
     }
     let (list, _) = shown(s);
     let at = active_index(&list, s.settings_pages().find.highlighted.as_deref());
-    let next = match ev.key {
-        _ if list.is_empty() || ev.mods.shift || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt => None,
-        Key::Down => Some((at + 1) % list.len()),
-        Key::Up => Some(if at == 0 { list.len() - 1 } else { at - 1 }),
-        Key::Home => Some(0),
-        Key::End => Some(list.len() - 1),
-        _ => None,
+    let next = if list.is_empty() {
+        None
+    } else if let Some(step) = step {
+        Some(opencode_ui::popover::cycle(list.len(), Some(at), step))
+    } else if ev.mods != Default::default() {
+        None
+    } else {
+        match ev.key {
+            Key::Home => Some(0),
+            Key::End => Some(list.len() - 1),
+            _ => None,
+        }
     };
     if let Some(next) = next {
         tx.instant();

@@ -223,7 +223,7 @@ fn active_foreground_subagent<'a>(
         .messages
         .iter()
         .rev()
-        .find(|m| !matches!(m, Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle)));
+        .find(|m| !matches!(m, Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_))));
     let Some(Message::Assistant(step)) = last else {
         return None;
     };

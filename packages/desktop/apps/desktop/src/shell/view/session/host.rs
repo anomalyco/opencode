@@ -1,6 +1,6 @@
 //! The Desktop window as a host for the shared session timeline.
 
-mod state;
+pub(crate) mod state;
 
 pub(crate) use state::CodeWrapState;
 
@@ -147,6 +147,23 @@ impl session_view::TimelineHost for App {
     fn full_codemode(&self, session: &str) -> bool {
         let _paused = rune::tracked::Paused::new();
         crate::session::meta::flags::full_codemode(self, session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_enabled(&self, session: &str) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        crate::session::meta::flags::mcp_apps(self, session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_stamp(&self, session: &str) -> u64 {
+        crate::surfaces::mcp_apps::stamp(self, session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_mcp_apps(&self, p: &palette::Pal, session: &str, call: &session_view::tools::Call<'_>) -> Option<rune::El> {
+        crate::surfaces::mcp_apps::render(self, p, session, call)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_height(&self, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
+        crate::surfaces::mcp_apps::height(self, session, call)
     }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
@@ -370,7 +387,7 @@ impl session_view::TimelineHost for App {
             settings::FileLinks::SidePanel => crate::files::ReplyFileClick::SidePanel,
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
         };
-        crate::files::click_reply_link(self, url, click, tx);
+        crate::files::split::click_reply_link(self, url, click, tx);
     }
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         crate::open_in::open_external(tx, url);
@@ -402,7 +419,7 @@ impl session_view::TimelineHost for App {
         crate::files::reply::video(self, session, url)
     }
     fn fullscreen_reply_video(&mut self, name: &str, clip: std::rc::Rc<dyn AsRef<rune::Player>>, tx: &mut Tx) {
-        crate::files::video::enter_reply_fullscreen(self, name, clip, tx);
+        crate::files::split::enter_reply_fullscreen(self, name, clip, tx);
     }
     fn load_reply_video(
         &mut self,
@@ -456,11 +473,18 @@ impl session_view::TimelineHost for App {
     fn reply_index(&self, session: &str) -> Option<&session_view::media::index::ReplyIndex> {
         crate::session::media::index(self, session)
     }
+    fn open_turn_media(&mut self, session: &str, messages: &[String], tx: &mut Tx) -> bool {
+        if self.active_session_id() != Some(session) || self.reply_index(session).is_none() {
+            return false;
+        }
+        let Ok(ids) = serde_json::to_string(messages) else { return false };
+        plugin_host::open_link(self, &format!("opencode-media:{ids}"), tx)
+    }
     fn reply_link_help(url: &str) -> Option<String> {
-        crate::files::link_tip::tip(url, "")
+        crate::files::split::link_tip(url)
     }
     fn reply_link_help_version() -> Option<u64> {
-        Some(crate::files::link_tip::version())
+        Some(crate::files::split::link_tip_version())
     }
     fn code_block_actions(p: &palette::Pal, language: Option<&str>, source: &str) -> Vec<rune::El> {
         plugin_host::code_block_actions(p, language, source)

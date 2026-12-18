@@ -706,7 +706,8 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
     params.push(format!("name={}", encode_component(&options.name)));
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
-    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    init.set_redirect(web_sys::RequestRedirect::Manual);
     init.set_signal(Some(&guard.abort.signal()));
     let headers = web_sys::Headers::new().map_err(|_| Ticket::Failed)?;
     headers.set("x-opencode-ticket", "1").ok();
@@ -720,6 +721,10 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
     let response = await_abortable(window.fetch_with_request(&request), started, &guard, control, shared).await?;
     let response = response.dyn_into::<web_sys::Response>().map_err(|_| Ticket::Failed)?;
     let status = response.status();
+    if response.type_() == web_sys::ResponseType::Opaqueredirect || (300..400).contains(&status) {
+        crate::servers::probe::note_intercepted(&server.base);
+        return Err(Ticket::Failed);
+    }
     if matches!(status, 404 | 405 | 501) {
         if status == 404 {
             remaining_fetch_ms(started, &guard, control, shared)?;

@@ -99,7 +99,7 @@
   "rune.textRendering.default.mac": "སྔོན་སྒྲིག (antialiased)",
   "rune.tool.failed": "{{tool}} འཐུས་ཤོར།",
   "rune.web.loading": "མངོན་གསལ་འབད་དོ།…",
-  "rune.web.needsJspi": "Update your browser to use OpenCode: Chrome or Edge 137, Firefox 153, Safari 27 or newer. On iPhone and iPad every browser needs iOS 27.",
+  "rune.web.needsWasm": "OpenCode ལག་ལེན་འཐབ་ནིའི་དོན་ལུ་ ཁྱོད་ཀྱི་བརའུ་ཟར་དུས་མཐུན་བཟོ་: Chrome ཡང་ན་ Edge 114, Firefox 112, Safari 17.4 ཡང་ན་ དེ་ལས་གསརཔ། iPhone དང་ iPad ནང་ བརའུ་ཟར་ག་ར་ལུ་ iOS 17.4 དགོཔ་ཨིན།",
   "session.markRead": "ལྷག་ཚར་བ་སྦེ་རྟགས་བཀལ།",
   "session.markUnread": "མ་ལྷག་པ་སྦེ་རྟགས་བཀལ།",
   "rune.plugins.inspect": "བརྟག་དཔྱད་འབད",
@@ -150,5 +150,7 @@
   "rune.sidecar.terminatedUnexpectedly": "སར་བར་གྱི་ལས་སྦྱོར་འདི་རེ་བ་མེད་པར་མཚམས་འཇོག་འབད་ཡོད།",
   "rune.sidecar.startTimedOut": "རྒྱབ་གཞིའི་ཞབས་ཏོག་འགོ་བཙུགས་ནིའི་དོན་ལུ་བསྒུག་པའི་སྐབས་དུས་ཚོད་རྫོགས་ཡོད།",
   "rune.sidecar.competing": "OpenCode དཔེ་ཚད་གཞན་ཅིག་གིས་ཉེ་གནས་རྒྱབ་གཞིའི་ཞབས་ཏོག་གི་དོན་ལུ་འགྲན་བསྡུར་འབད་དོ་འོང་།",
-  "rune.sidecar.retrying": "ཉེ་གནས་རྒྱབ་གཞིའི་ཞབས་ཏོག་འགོ་བཙུགས་ནི་བསྐྱར་དུ་ཚོད་ལྟ་འབད་དོ་ (ཚོད་ལྟ་ #{{attempt}})། OpenCode དཔེ་ཚད་གཞན་ཅིག་གིས་དེ་གི་ཚབ་བཙུགས་དོ་འོང་།"
+  "rune.sidecar.retrying": "ཉེ་གནས་རྒྱབ་གཞིའི་ཞབས་ཏོག་འགོ་བཙུགས་ནི་བསྐྱར་དུ་ཚོད་ལྟ་འབད་དོ་ (ཚོད་ལྟ་ #{{attempt}})། OpenCode དཔེ་ཚད་གཞན་ཅིག་གིས་དེ་གི་ཚབ་བཙུགས་དོ་འོང་།",
+  "rune.settings.shortcuts.recordKeys": "ལྡེ་མིག་ཐོ་འགོད།",
+  "rune.settings.shortcuts.stopRecording": "ཐོ་འགོད་བཀག།"
 }

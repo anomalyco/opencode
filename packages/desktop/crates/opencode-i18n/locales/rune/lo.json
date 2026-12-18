@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "ບໍ່ສາມາດຕິດຕັ້ງການອັບເດດ {{version}} ໄດ້ ({{why}}).",
   "rune.updater.checkFailed": "ບໍ່ສາມາດກວດສອບການອັບເດດໄດ້. ກະລຸນາລອງໃໝ່ໃນພາຍຫຼັງ.",
   "rune.web.loading": "ກຳລັງໂຫຼດ…",
-  "rune.web.needsJspi": "ອັບເດດບຣາວເຊີຂອງທ່ານເພື່ອໃຊ້ OpenCode: Chrome ຫຼື Edge 137, Firefox 153, Safari 27 ຫຼື ໃໝ່ກວ່າ. ໃນ iPhone ແລະ iPad ທຸກບຣາວເຊີຕ້ອງການ iOS 27.",
+  "rune.web.needsWasm": "ອັບເດດບຣາວເຊີຂອງທ່ານເພື່ອໃຊ້ OpenCode: Chrome ຫຼື Edge 114, Firefox 112, Safari 17.4 ຫຼື ໃໝ່ກວ່າ. ໃນ iPhone ແລະ iPad ທຸກບຣາວເຊີຕ້ອງການ iOS 17.4.",
   "rune.web.signOut": "ອອກຈາກລະບົບ",
   "session.markRead": "ໝາຍວ່າອ່ານແລ້ວ",
   "session.markUnread": "ໝາຍວ່າຍັງບໍ່ໄດ້ອ່ານ",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "ຂະບວນການເຊີບເວີຖືກຢຸດໂດຍບໍ່ຄາດຄິດ",
   "rune.sidecar.startTimedOut": "ໝົດເວລາລໍຖ້າໃຫ້ບໍລິການພື້ນຫຼັງເລີ່ມເຮັດວຽກ",
   "rune.sidecar.competing": "OpenCode ອີກຕົວໜຶ່ງອາດກຳລັງຍາດໃຊ້ບໍລິການພື້ນຫຼັງໃນເຄື່ອງ.",
-  "rune.sidecar.retrying": "ກຳລັງລອງເລີ່ມບໍລິການພື້ນຫຼັງໃນເຄື່ອງໃໝ່ (ຄັ້ງທີ {{attempt}}). OpenCode ອີກຕົວໜຶ່ງອາດກຳລັງແທນທີ່ມັນຢູ່."
+  "rune.sidecar.retrying": "ກຳລັງລອງເລີ່ມບໍລິການພື້ນຫຼັງໃນເຄື່ອງໃໝ່ (ຄັ້ງທີ {{attempt}}). OpenCode ອີກຕົວໜຶ່ງອາດກຳລັງແທນທີ່ມັນຢູ່.",
+  "rune.settings.shortcuts.recordKeys": "ບັນທຶກປຸ່ມ",
+  "rune.settings.shortcuts.stopRecording": "ຢຸດການບັນທຶກ"
 }

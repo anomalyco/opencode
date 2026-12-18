@@ -533,12 +533,12 @@ pub(crate) fn sync_catalogs_with_on(host: &mut dyn ConnectHost, server: &ServerK
 
 /// Executes the off-thread streaming reads for one catalog sync against `server` without building
 /// raw `serde_json::Value` DOMs (`packages/client/src/solid/data.ts:1067`, `packages/protocol/src/groups/model.ts`).
-pub(crate) fn fetch_read(server: &Server, dir: Option<&str>) -> CatalogRead {
+pub(crate) async fn fetch_read(server: &Server, dir: Option<&str>) -> CatalogRead {
     CatalogRead {
-        integrations: crate::picker_reads::fetch_integrations(server, dir),
-        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir),
-        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir),
-        agents: crate::picker_reads::fetch_staged(server, PickerList::Agents, dir),
+        integrations: crate::picker_reads::fetch_integrations(server, dir).await,
+        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir).await,
+        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir).await,
+        agents: crate::picker_reads::fetch_staged(server, PickerList::Agents, dir).await,
     }
 }
 
@@ -586,10 +586,10 @@ fn apply_list_part(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&st
 }
 
 /// Fetches `/api/provider` and `/api/model` off the UI thread for one location (`opencode#69823`).
-pub fn fetch_provider_models(server: &Server, dir: Option<&str>) -> ProviderModelsRead {
+pub async fn fetch_provider_models(server: &Server, dir: Option<&str>) -> ProviderModelsRead {
     ProviderModelsRead {
-        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir),
-        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir),
+        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir).await,
+        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir).await,
     }
 }
 
@@ -601,7 +601,7 @@ pub fn apply_provider_models(host: &mut dyn ConnectHost, dir: Option<&str>, read
     let models_ok = apply_list_part(host, PickerList::Models, dir, read.models.as_ref());
     if providers_ok || models_ok {
         tx.instant();
-        crate::catalogs_changed(host, tx);
+        host.on_catalogs_changed(&server, tx);
         host.on_models_changed(tx);
     }
     providers_ok && models_ok
@@ -619,7 +619,7 @@ pub(crate) fn apply_read(host: &mut dyn ConnectHost, server: &ServerKey, dir: Op
     let models_ok = apply_list_part(host, PickerList::Models, dir, read.models.as_ref());
     let _ = apply_list_part(host, PickerList::Agents, dir, read.agents.as_ref());
     tx.instant();
-    crate::catalogs_changed_on(host, server, tx);
+    host.on_catalogs_changed(server, tx);
     host.on_models_changed(tx);
     integrations_ok && providers_ok && models_ok
 }

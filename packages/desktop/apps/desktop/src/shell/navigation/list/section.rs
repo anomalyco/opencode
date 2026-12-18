@@ -10,19 +10,18 @@ use rune::{El, Tx, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
 
 use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading, StatusBucket};
-use super::super::{groups, state_mut};
-use super::SECTION_HEAD;
+use super::super::state_mut;
 use crate::App;
+use crate::view::sidebar::section_head;
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
-        SectionHeading::Status(StatusBucket::NeedsYou) => t!("rune.navigation.section.needsYou").to_owned(),
+        SectionHeading::Status(StatusBucket::NeedsYou) => t!("navigation.status.unread").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
-        SectionHeading::Status(StatusBucket::Idle) => t!("rune.navigation.section.idle").to_owned(),
+        SectionHeading::Status(StatusBucket::Idle) => t!("navigation.section.recent").to_owned(),
         SectionHeading::Date(date) => date_title(*date).to_owned(),
         SectionHeading::Project { name, .. } if name.is_empty() => t!("navigation.section.noProject").to_owned(),
-        SectionHeading::Project { name, .. } | SectionHeading::Server { name } => name.clone(),
-        SectionHeading::Group(g) => g.name.clone(),
+        SectionHeading::Project { name, .. } | SectionHeading::Server { name } | SectionHeading::User { name, .. } => name.clone(),
         SectionHeading::Running => t!("navigation.section.running").to_owned(),
         SectionHeading::Archived => t!("navigation.section.archived").to_owned(),
     }
@@ -39,25 +38,12 @@ fn date_title(date: DateSection) -> &'static str {
     }
 }
 
-pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
+/// `options` puts the List options button at the header's right end (the first heading shown).
+pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bool) -> El {
     let hdr_key = format!("nav-sec-hdr-{}", sec.id);
     let Some(heading) = &sec.heading else {
         return el().key(hdr_key).w_full();
     };
-    if let SectionHeading::Group(g) = heading
-        && let Some(field) = groups::editing(s, &g.id)
-    {
-        return row()
-            .key(hdr_key)
-            .w_full()
-            .h(24.0)
-            .px(8.0)
-            .gap(4.0)
-            .center_y()
-            .radius(4.0)
-            .child(crate::view::sidebar::pinned_area::group_square(g.color, p.dark))
-            .child(groups::rename_field(p, field, SECTION_HEAD));
-    }
     let proj = match heading {
         SectionHeading::Project { server, project_id: Some(pid), .. } => {
             let active_srv = crate::servers::runtime::active(s);
@@ -72,9 +58,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         let _ = &*s.appearance_state.icons;
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
-    let has_marks = !sec.unread.is_empty() || !sec.read.is_empty();
+    let has_marks = !sec.unread.is_empty();
     let projectless = matches!(heading, SectionHeading::Project { project_id: None, .. }) && crate::start_location::no_project(s);
-    let has_context = projectless || matches!(heading, SectionHeading::Group(_) | SectionHeading::Project { project_id: Some(_), .. }) || has_marks;
+    // Recent can be cleared out in one go: each session comes back on its next reply.
+    let hide_all = matches!(heading, SectionHeading::Status(StatusBucket::Idle)) && !(sec.unread.is_empty() && sec.read.is_empty());
+    let has_context = projectless || matches!(heading, SectionHeading::Project { project_id: Some(_), .. }) || has_marks || hide_all;
     let menu_server = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), project_id: Some(_), .. } => srv.clone(),
         _ => crate::servers::runtime::active(s).clone(),
@@ -96,6 +84,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             (sec.hidden_sessions.len(), sec.rows.len()),
             (proj_key, projectless),
             menu_server.as_ref().map(ServerKey::as_str),
+            (options, options && s.popup.open_at(super::super::customize::ANCHOR)),
         )
             .hash(&mut h);
         match heading {
@@ -109,7 +98,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             )
                 .hash(&mut h),
             SectionHeading::Server { name } => (3u8, name.as_str()).hash(&mut h),
-            SectionHeading::Group(g) => (4u8, g.id.as_str(), g.name.as_str(), g.color).hash(&mut h),
+            SectionHeading::User { id, name } => (4u8, id.as_str(), name.as_str()).hash(&mut h),
             SectionHeading::Running => 5u8.hash(&mut h),
             SectionHeading::Archived => 6u8.hash(&mut h),
             SectionHeading::Date(d) => (7u8, d.id()).hash(&mut h),
@@ -127,10 +116,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     rune::memo(hdr_key.as_str(), hdr_ver, || {
         let title = section_title(heading);
         let sec_id = sec.id.clone();
-        // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): 10x10 group
-        // square (`GroupSquare`), project avatar, or server icon, followed by title and chevron.
+        // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): project
+        // avatar or server icon, followed by title and chevron.
         let leading = match heading {
-            SectionHeading::Group(g) => Some(crate::view::sidebar::pinned_area::group_square(g.color, p.dark)),
             SectionHeading::Project { project_id: Some(_), name, .. } => {
                 Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj.as_ref(), name)))
             }
@@ -141,37 +129,50 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             _ => None,
         };
         let tray = matches!(heading, SectionHeading::Running);
-        let tray_label = (tray && sec.collapsed && sec.running > 0).then(|| plural!("navigation.running", sec.running));
-        let label = tray_label.clone().unwrap_or(title);
+        let label = title;
         let has_leading = leading.is_some();
-        let hidden_mark = (!tray).then_some(sec.hidden_mark).flatten().map(|m| match m {
+        // Collapsed, Group by Status's Running keeps its name with only a spinner on the right.
+        let running_group = tray || matches!(heading, SectionHeading::Status(StatusBucket::Running));
+        let hidden_mark = (!tray && !running_group).then_some(sec.hidden_mark).flatten().map(|m| el().size(16.0, 16.0).center().child(match m {
             HiddenMark::Attention => el().size(7.0, 7.0).radius(3.5).fill(p.v1_icon_warning),
             HiddenMark::Unread => el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent),
             HiddenMark::Working => session_view::style::activity_ring_sized(p, 12.0),
-        });
-        let title_el = text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate();
-        // No chevron: a collapsed section shows how many sessions it holds, centred in a 24 pt box
-        // so it lines up under the Sessions bar's options button.
-        let collapsed_count = (sec.collapsible && sec.collapsed).then(|| {
-            el().key("count").w(24.0).center().child(
-                text((sec.hidden_sessions.len() + sec.rows.len()).to_string()).font(SECTION_HEAD).color(p.faint),
-            )
-        });
-        let title_el = if has_leading { title_el.ml(4.0) } else { title_el };
+        }));
+        let title_el = section_head::label(label.clone(), p.muted, has_leading);
+        // No chevron: a collapsed section shows how many sessions it holds in a badge after its name.
+        let running_mark = (running_group && sec.collapsed && sec.running > 0)
+            .then(|| el().key("count").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 14.0)));
+        let count_badge = |count: usize| section_head::count_badge(p, count);
+        let collapsed_count = (sec.collapsible && sec.collapsed).then(|| count_badge(sec.hidden_sessions.len() + sec.rows.len()));
         let mut hdr = row()
             .key(hdr_key.clone())
             .label(label.clone())
             .w_full()
-            .h(24.0)
-            .px(8.0)
-            .gap(4.0)
+            .h(if tray { 32.0 } else { section_head::H })
+            // The tray spans the sidebar's full width, so its header adds back the sidebar's insets.
+            .pl(section_head::PAD_START + if tray { crate::view::sidebar::INSET_START } else { 0.0 })
+            // A row's status mark sits in a 16 pt box `ROW_END_PAD` from the edge; the header's marks
+            // line up with it. With no mark, 2 pt centres the 24 pt options button on that column.
+            .pr(if hidden_mark.is_some() || running_mark.is_some() { super::super::row_actions::ROW_END_PAD } else if options { 2.0 } else { 8.0 }
+                + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 })
+            .gap(section_head::GAP)
             .center_y()
-            .radius(4.0);
+            .radius(if tray { 0.0 } else { section_head::RADIUS });
         // A header that can't fold (Group by Date's Today) is only its name (`SectionHeader`'s
         // fallback, `list.tsx`, `opencode#69418`).
         if sec.collapsible {
             hdr = hdr.role("button").hover(p.hover).focus_inset(p);
         }
+        // Folded, the header holding List options shows the button only while it's hovered (or
+        // its menu is open).
+        let options_on_hover = options && sec.collapsed && !s.popup.open_at(super::super::customize::ANCHOR);
+        if options_on_hover {
+            hdr = hdr.hover_group();
+        }
+        let options_btn = || {
+            let btn = super::super::customize::button(s, p);
+            if options_on_hover { btn.group_opacity(0.0, 1.0) } else { btn }
+        };
         if let SectionHeading::Project { shelf: Some(link), .. } = heading {
             let running = plural!("navigation.running", link.count);
             let target = format!("nav-row-{}", link.first_uid);
@@ -186,8 +187,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 .children(leading)
                 .child(title_el)
                 .child(spacer())
-                .child(text(running).font(SECTION_HEAD).color(p.faint))
-                .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
+                .child(text(running).font(section_head::LABEL).color(p.faint))
+                .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted))
+                .children(options.then(options_btn));
         } else {
             if sec.collapsible {
                 // Folding rides the list's growth springs: the rows close or open as the
@@ -205,38 +207,32 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             hdr = if tray {
                 hdr
                     .child(title_el)
-                    .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
+                    .child(count_badge(sec.hidden_sessions.len() + sec.rows.len()))
                     .child(spacer())
-                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
+                    .children(running_mark)
             } else {
                 hdr
                     .children(leading)
                     .child(title_el)
-                    .child(spacer())
-                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
-                    .children(hidden_mark)
                     .children(collapsed_count)
+                    .child(spacer())
+                    // The options button goes before the marks, so they stay on the rows' status column.
+                    .children(options.then(options_btn))
+                    .children(hidden_mark)
+                    .children(running_mark)
             };
         }
-        let group_id = if let SectionHeading::Group(g) = heading { Some(g.id.clone()) } else { None };
         let project_id = match heading {
             SectionHeading::Project { project_id: Some(pid), .. } => Some(pid.clone()),
             _ => None,
         };
-        if let Some(rename_id) = group_id.clone() {
-            hdr = hdr.on_double_press(move |s: &mut App, tx: &mut Tx| {
-                groups::start_rename(s, &rename_id, tx);
-            });
-        }
         if let Some(server) = menu_server {
             let unread = Rc::clone(&sec.unread);
             let read = Rc::clone(&sec.read);
+            let (fold_id, folded) = (sec.id.clone(), sec.collapsed);
             hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
                 let mut has_base = false;
-                let mut menu = if let Some(gid) = &group_id {
-                    has_base = true;
-                    groups::group_options_menu(s, gid).unwrap_or_else(|| Menu::new(t!("navigation.group.options")))
-                } else if projectless {
+                let mut menu = if projectless {
                     has_base = true;
                     Menu::new(t!("navigation.section.noProject")).item(Item::new("new", t!("command.session.new")))
                 } else if project_id.is_some() {
@@ -248,26 +244,29 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 } else {
                     Menu::new(t!("common.moreOptions"))
                 };
-                if !unread.is_empty() || !read.is_empty() {
+                if !unread.is_empty() {
                     if has_base {
                         menu = menu.separator();
                     }
                     if !unread.is_empty() {
                         menu = menu.item(Item::new("sec:mark-read", t!("navigation.section.markAllRead")));
                     }
-                    if !read.is_empty() {
-                        menu = menu.item(Item::new("sec:mark-unread", t!("navigation.section.markAllUnread")));
-                    }
                 }
-                let (gid, pid, srv, unread, read) = (group_id.clone(), project_id.clone(), server.clone(), Rc::clone(&unread), Rc::clone(&read));
+                if hide_all {
+                    if has_base || !unread.is_empty() {
+                        menu = menu.separator();
+                    }
+                    let fold = if folded { t!("rune.navigation.section.expand") } else { t!("rune.navigation.section.collapse") };
+                    menu = menu.item(Item::new("sec:fold", fold)).submenu(
+                        "sec:hide-all",
+                        t!("rune.navigation.section.hideAll"),
+                        super::super::row_actions::hide_menu(t!("rune.navigation.section.hideAll"), false),
+                    );
+                }
+                let (pid, srv, unread, read, fold_id) = (project_id.clone(), server.clone(), Rc::clone(&unread), Rc::clone(&read), fold_id.clone());
                 popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
                     let Some(picked) = picked else { return };
                     tx.instant();
-                    if let Some(g) = &gid
-                        && groups::handle_group_option(s, g, picked, tx)
-                    {
-                        return;
-                    }
                     match picked {
                         "new" => s.start_scratch(crate::start_location::Scratch::New, tx),
                         "edit" => {
@@ -281,7 +280,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                             }
                         }
                         "sec:mark-read" => mark_section_read(s, &unread, true),
-                        "sec:mark-unread" => mark_section_read(s, &read, false),
+                        "sec:fold" => {
+                            let c = &mut state_mut(s).collapsed;
+                            if !c.remove(&fold_id) {
+                                c.insert(fold_id.clone());
+                            }
+                        }
+                        hide if hide.starts_with("hide:") => hide_section(s, unread.iter().chain(read.iter()), hide, tx),
                         _ => {}
                     }
                 });
@@ -289,6 +294,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         }
         hdr
     })
+}
+
+fn hide_section<'a>(s: &mut App, keys: impl Iterator<Item = &'a (ServerKey, SharedStr)>, picked: &str, tx: &mut Tx) {
+    let now = s.now_minute_ms();
+    for (server, id) in keys {
+        super::super::row_actions::apply_hide(s, server, id, now, picked, tx);
+    }
 }
 
 fn mark_section_read(s: &mut App, keys: &[(ServerKey, SharedStr)], read: bool) {

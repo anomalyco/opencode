@@ -94,7 +94,7 @@ fn prior_width<S: TimelineHost>(s: &S, session: &str, local: &str, tx: &mut Tx) 
             // prompts. Keep looking through it, without inflating cold text.
             match msg {
                 Message::User { id, text } => include(id, text.as_live_str()),
-                Message::Notice(n) if n.kind != NoticeKind::Idle => continue,
+                Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_)) => continue,
                 _ => break,
             }
         }

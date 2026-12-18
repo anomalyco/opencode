@@ -12,7 +12,7 @@ use super::{RowContent, RowSpec};
 
 pub(super) use text_scan::{
     FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
-    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
+    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, thought_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
 };
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
@@ -224,8 +224,6 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: Layo
         let fold_user = s.fold_user_messages();
         let user_md = crate::user_markdown::enabled();
         let quotes = quote_open_stamp(expanded, id)?;
-        // `fold::is_past` only selects the click-to-collapse scroll anchor (`fold::toggle`),
-        // never rendered height; `row_build` still keys its row memo on it.
         let (viewport, md_shape) = if fold_user || user_md {
             let scan = crate::user_markdown::scan_prose(text);
             let viewport = if fold_user && crate::fold::needs_viewport_scan(scan, text.len()) {
@@ -377,6 +375,16 @@ pub(super) fn estimate<S: TimelineHost>(
             (col_w_tenths > 0).then(|| summary::cached_markdown_estimate(a.part_gen(*part), body, col_w_tenths, effective_wrap)).flatten()
         }
         RowContent::Turn { start, detail, .. } if !r.streaming && !detail.live => {
+            if detail.has_mcp_app && s.mcp_apps_enabled(&t.session) {
+                let locs: &[crate::turns::Loc] = match &detail.kind {
+                    super::TurnRowKind::Calls { group, .. } => group,
+                    super::TurnRowKind::Group { group, .. } => group,
+                    _ => return None,
+                };
+                let steps = super::group_hash::steps_from_locs(locs, t.messages.get(*start..)?, s.full_codemode(&t.session))?;
+                let height = crate::turns::heights::app_height(s, &t.session, &steps);
+                return (height > 0.0).then_some(height + 28.0).and_then(finalize_estimate);
+            }
             let super::TurnRowKind::Calls { kind: crate::turns::Calls::Files, group, .. } = &detail.kind else { return None };
             let last = group.last()?;
             let slice = t.messages.get(*start..(*start + last.entry as usize + 1).min(t.messages.len()))?;

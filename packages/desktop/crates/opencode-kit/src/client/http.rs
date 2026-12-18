@@ -126,14 +126,15 @@ impl Server {
     }
 
     /// One request: `body` sent as JSON when there is one, `timeout` for the whole exchange.
-    pub(crate) fn exchange(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> Result<Answer, WireError> {
-        self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path))
+    pub(crate) async fn exchange(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> Result<Answer, WireError> {
+        self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path)).await
     }
 
-    pub(crate) fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
+    pub(crate) async fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
         let url = self.endpoint_url(path);
         let fail = |kind| WireError::new(method, path, kind);
         let a = self.agent();
+        #[cfg(not(target_arch = "wasm32"))]
         let sent = match (method, body) {
             ("GET", _) => self.dress_with_limit(a.get(url), headers, timeout, limit).call(),
             ("HEAD", _) => self.dress_with_limit(a.head(url), headers, timeout, limit).call(),
@@ -142,6 +143,16 @@ impl Server {
             ("PATCH", b) => self.dress_with_limit(a.patch(url), headers, timeout, limit).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
             ("PUT", b) => self.dress_with_limit(a.put(url), headers, timeout, limit).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
             (_, b) => self.dress_with_limit(a.post(url), headers, timeout, limit).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let sent = match (method, body) {
+            ("GET", _) => self.dress_with_limit(a.get(url), headers, timeout, limit).call_async().await,
+            ("HEAD", _) => self.dress_with_limit(a.head(url), headers, timeout, limit).call_async().await,
+            ("DELETE", None) => self.dress_with_limit(a.delete(url), headers, timeout, limit).call_async().await,
+            ("DELETE", Some(b)) => self.dress_with_limit(a.delete(url).force_send_body(), headers, timeout, limit).header("Content-Type", "application/json").send_async(b).await,
+            ("PATCH", b) => self.dress_with_limit(a.patch(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
+            ("PUT", b) => self.dress_with_limit(a.put(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
+            (_, b) => self.dress_with_limit(a.post(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
         };
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut resp = sent.map_err(|e| fail(transport(e)))?;
@@ -264,21 +275,21 @@ impl Server {
     /// optional elevated single-message body budget (`single_message`) for messages packed with
     /// inline screenshot results. Speculative background prefetches pass `explicit_open = false`
     /// so unvisited server locations are never initialized as a side effect of a read.
-    pub fn read_message_page(
+    pub async fn read_message_page(
         &self,
         path: &str,
         explicit_open: bool,
         single_message: bool,
     ) -> Result<(crate::model::WireMessagePage, crate::client::ReadTiming), WireError> {
         let timeout = if single_message { Duration::from_secs(60) } else { Duration::from_secs(30) };
-        self.read_message_page_within(path, explicit_open, single_message, timeout)
+        self.read_message_page_within(path, explicit_open, single_message, timeout).await
     }
 
-    pub fn read_early_message_page(&self, path: &str) -> Result<crate::model::WireMessagePage, WireError> {
-        self.read_message_page_within(path, true, false, Duration::from_secs(15)).map(|(page, _)| page)
+    pub async fn read_early_message_page(&self, path: &str) -> Result<crate::model::WireMessagePage, WireError> {
+        self.read_message_page_within(path, true, false, Duration::from_secs(15)).await.map(|(page, _)| page)
     }
 
-    fn read_message_page_within(
+    async fn read_message_page_within(
         &self,
         path: &str,
         explicit_open: bool,
@@ -293,84 +304,94 @@ impl Server {
             &[]
         };
         let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
-        let answer = self.exchange_with_limit("GET", path, None, Some(timeout), headers, limit)?;
+        let answer = self.exchange_with_limit("GET", path, None, Some(timeout), headers, limit).await?;
         let first_byte = answer.first_byte;
         let (page, bytes, parsing) = answer.decode_json("GET", path, crate::model::parse_wire_page)?;
         Ok((page, crate::client::ReadTiming { first_byte, bytes, parsing }))
     }
 
     /// `GET path` of OpenCode's JSON within `timeout`.
-    pub fn get_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
-        self.get_json(path, None, timeout).map(|(v, _)| v)
+    pub async fn get_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
+        self.get_json(path, None, timeout).await.map(|(v, _)| v)
     }
 
     /// `GET path` of OpenCode's JSON within `timeout`, streaming raw response bytes directly into
     /// `decode` without building an intermediate `serde_json::Value` DOM (preserving `204` / empty
     /// JSON defaults, strict `Content-Type` validation, and HTTP status reporting on error).
-    pub fn get_json_within_with<T: Default>(
+    pub async fn get_json_within_with<T: Default>(
         &self,
         path: &str,
         timeout: Duration,
         decode: impl FnOnce(&[u8]) -> Result<T, String>,
     ) -> Result<T, WireError> {
-        let answer = self.exchange("GET", path, None, Some(timeout), &[])?;
+        let answer = self.exchange("GET", path, None, Some(timeout), &[]).await?;
         answer.decode_json_with("GET", path, decode).map(|(v, _, _)| v)
     }
 
     /// `GET path` of OpenCode's JSON with the default 15 s timeout, streaming raw response bytes
     /// directly into `decode` without building an intermediate `serde_json::Value` DOM.
-    pub fn get_json_with<T: Default>(
+    pub async fn get_json_with<T: Default>(
         &self,
         path: &str,
         decode: impl FnOnce(&[u8]) -> Result<T, String>,
     ) -> Result<T, WireError> {
-        self.get_json_within_with(path, Duration::from_secs(15), decode)
+        self.get_json_within_with(path, Duration::from_secs(15), decode).await
     }
 
     /// `GET path` of OpenCode's JSON, waiting out startup `503` responses with [`Self::get_ready`]'s
     /// backoff (0.25, 0.5, 1, 2, and 4 s; 15 s timeout per attempt) and streaming raw response
     /// bytes directly into `decode` without building an intermediate `serde_json::Value` DOM.
     /// Off the app's thread only.
-    pub fn get_ready_json_with<T: Default>(
+    pub async fn get_ready_json_with<T: Default>(
         &self,
         path: &str,
         mut decode: impl FnMut(&[u8]) -> Result<T, String>,
     ) -> Result<T, WireError> {
-        self.ready(|| self.get_json_within_with(path, Duration::from_secs(15), &mut decode))
+        // Retry on 503 before calling `decode` so the retry closure stays non-lending.
+        let answer = self
+            .ready(|| async {
+                let answer = self.exchange("GET", path, None, Some(Duration::from_secs(15)), &[]).await?;
+                if let Some(err) = answer.refusal("GET", path) {
+                    return Err(err);
+                }
+                Ok(answer)
+            })
+            .await?;
+        answer.decode_json_with("GET", path, &mut decode).map(|(v, _, _)| v)
     }
 
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
     /// `X-OpenCode-Capabilities: experimental-media-uri` so the server may return `media:<hash>`
     /// refs instead of multi-megabyte inline payloads (`packages/client/src/solid/data.ts`,
     /// matching `read_message_page(..., explicit_open = true, ...)`).
-    pub fn read_media_refs(&self, path: &str) -> Result<Value, WireError> {
-        self.read_media_refs_within(path, Duration::from_secs(15))
+    pub async fn read_media_refs(&self, path: &str) -> Result<Value, WireError> {
+        self.read_media_refs_within(path, Duration::from_secs(15)).await
     }
 
     /// Like [`Server::read_media_refs`], waiting up to `timeout` for the answer.
-    pub fn read_media_refs_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
-        self.get_json(path, Some(crate::client::MEDIA_CAPABILITY), timeout).map(|(v, _)| v)
+    pub async fn read_media_refs_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
+        self.get_json(path, Some(crate::client::MEDIA_CAPABILITY), timeout).await.map(|(v, _)| v)
     }
 
     /// Reads a session message page with inline payloads (no `media:` ref capability header) for
     /// self-contained session exports; raises the body budget to `SINGLE_MESSAGE_INLINE_LIMIT`
     /// when `single_message` is true.
-    pub(crate) fn read_inline_page(&self, path: &str, single_message: bool) -> Result<Value, WireError> {
+    pub(crate) async fn read_inline_page(&self, path: &str, single_message: bool) -> Result<Value, WireError> {
         let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
-        self.exchange_with_limit("GET", path, None, Some(Duration::from_secs(60)), &[], limit)?
+        self.exchange_with_limit("GET", path, None, Some(Duration::from_secs(60)), &[], limit).await?
             .json("GET", path)
             .map(|(v, _, _)| v)
     }
 
     /// Raw bytes from `path` up to `limit` bytes (for explicit binary viewers such as PDF and
     /// Office documents whose payloads exceed the 16 MiB inline `/api/fs/read/` cap).
-    pub fn get_bytes_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
+    pub async fn get_bytes_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
         let timeout = if limit > (64 << 20) {
             Duration::from_secs(300)
         } else {
             Duration::from_secs(60)
         };
-        self.exchange_with_limit("GET", path, None, Some(timeout), &[], limit)?.bytes("GET", path)
+        self.exchange_with_limit("GET", path, None, Some(timeout), &[], limit).await?.bytes("GET", path)
     }
 
     pub(crate) fn dress<B>(&self, mut req: ureq::RequestBuilder<B>, headers: &[(&str, &str)], timeout: Option<Duration>) -> ureq::RequestBuilder<B> {

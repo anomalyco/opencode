@@ -50,6 +50,19 @@ pub(super) struct RowShell<'a> {
 }
 
 impl RowSpec {
+    /// Shared by the fast settled stamp lookup and the ordinary row memo, including closed groups.
+    pub(super) fn host_version<S: TimelineHost>(&self, s: &S, session: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let find = s.find_row_version(&self.key);
+        if !matches!(&self.content, RowContent::Turn { detail, .. } if detail.has_mcp_app) {
+            return find;
+        }
+        let mut h = DefaultHasher::new();
+        let enabled = s.mcp_apps_enabled(session);
+        (find, enabled, enabled.then(|| s.mcp_apps_stamp(session))).hash(&mut h);
+        h.finish()
+    }
+
     /// An inter-turn gap's drawn height: its own space plus the seam divider beside it.
     pub(super) fn gap_height<S: TimelineHost>(s: &S, height: f32, divider: Option<crate::compaction::Beside>) -> f32 {
         (height + divider.map_or(0.0, |beside| crate::compaction::side(s, beside))).max(0.0).round()
@@ -124,14 +137,13 @@ impl RowSpec {
         let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
         let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
         let fold_user = ctx.fold_user;
-        let past = fold_user && open && crate::fold::is_past(&t.session, id);
         let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, text.len());
         let viewport = if needs_vp {
             crate::fold::viewport_for_prose(s, &t.session, text, scan)
         } else {
             crate::fold::default_viewport()
         };
-        let fold = crate::fold::Fold { viewport, past };
+        let fold = crate::fold::Fold { viewport };
         let quotes = expanded.stamp_parts("quote-open:", id, ":");
         let fold_spring = (fold_user || prompt_present || quotes != 0)
             .then_some([ctx.fold[1], ctx.fold_bounce_bits]);
@@ -150,7 +162,7 @@ impl RowSpec {
             mentions_h,
             (
                 [above, below, ctx.smooth_timeline, ctx.assistive],
-                [past, fold_user, prompt_present, open, shutting, ctx.springing],
+                [fold_user, prompt_present, open, shutting, ctx.springing],
             ),
             (quotes, fold_spring),
             [fold.viewport.to_bits(), top.to_bits()],
@@ -222,7 +234,7 @@ impl RowSpec {
             return Self::gap_el(s, *height, *divider);
         }
         let fade = ctx.fade;
-        let find_ver = cache.map_or_else(|| s.find_row_version(&self.key), |c| c.find_ver);
+        let find_ver = cache.map_or_else(|| self.host_version(s, &t.session), |c| c.find_ver);
         let cx = RowMemoContext { base: ctx.base(&t.session, find_ver, self.streaming) };
         if !eager {
             match &self.content {
@@ -382,6 +394,7 @@ impl RowSpec {
             }
             RowContent::Error { message, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => crate::turn_errors::error(s, p, a).pt(*pt),
+                Message::Notice(n) => crate::turn_errors::step_error(s, p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),
                 _ => unreachable!(),
             },
             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {

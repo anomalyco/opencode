@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "無法安裝更新 {{version}}（{{why}}）。",
   "rune.updater.checkFailed": "無法檢查更新。請稍後再試。",
   "rune.web.loading": "載入中…",
-  "rune.web.needsJspi": "請更新瀏覽器以使用 OpenCode：Chrome 或 Edge 137、Firefox 153、Safari 27 或更新版本。在 iPhone 和 iPad 上，所有瀏覽器皆須 iOS 27。",
+  "rune.web.needsWasm": "請更新瀏覽器以使用 OpenCode：Chrome 或 Edge 114、Firefox 112、Safari 17.4 或更新版本。在 iPhone 和 iPad 上，所有瀏覽器皆須 iOS 17.4。",
   "rune.web.signOut": "登出",
   "session.markRead": "標示為已讀",
   "session.markUnread": "標示為未讀",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "伺服器處理程序意外終止",
   "rune.sidecar.startTimedOut": "等待背景服務啟動逾時",
   "rune.sidecar.competing": "另一個 OpenCode 執行個體可能正在爭用本機背景服務。",
-  "rune.sidecar.retrying": "正在重試啟動本機背景服務（第 {{attempt}} 次嘗試）。另一個 OpenCode 執行個體可能正在取代它。"
+  "rune.sidecar.retrying": "正在重試啟動本機背景服務（第 {{attempt}} 次嘗試）。另一個 OpenCode 執行個體可能正在取代它。",
+  "rune.settings.shortcuts.recordKeys": "錄製按鍵",
+  "rune.settings.shortcuts.stopRecording": "停止錄製"
 }

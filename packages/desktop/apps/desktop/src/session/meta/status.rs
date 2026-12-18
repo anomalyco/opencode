@@ -194,6 +194,11 @@ impl App {
         found
     }
 
+    /// Both live menus and parked tab snapshots use this decision.
+    pub(crate) fn session_unread(&self, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
+        crate::session_menu::unread::manual(self, server, id) || self.session_untracked(id).is_some_and(|info| info.unread())
+    }
+
     /// `id`'s marks, across its family.
     pub fn marks(&self, id: &str) -> Marks {
         self.marks_scoped(id, true)
@@ -436,7 +441,7 @@ impl App {
 }
 
 fn needs_inbox_requests(s: &App) -> bool {
-    rune::Tracked::untracked(&s.settings).new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
+    rune::Tracked::untracked(&s.settings).new_navigation.recent_list()
 }
 
 fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {

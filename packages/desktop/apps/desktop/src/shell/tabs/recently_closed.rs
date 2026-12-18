@@ -22,6 +22,36 @@ const LIMIT: usize = 10;
 /// Desktop's two-thirds-of-the-window cap.
 const WIDTH: f32 = 224.0;
 
+/// Anchor key for opening the menu from a shortcut or the command palette: `"new"` (`+` in top
+/// tabs, `New session` in an open tabs sidebar) when visible, falling back to
+/// `"narrow-tabs-trigger"` in narrow layout or `"sidebar-toggle"` when the sidebar is collapsed
+/// or showing the Sessions list without `"new"`.
+fn command_anchor_key(s: &App) -> &'static str {
+    if s.narrow() {
+        "narrow-tabs-trigger"
+    } else if !s.shows_sidebar()
+        || (*s.sidebar_open && s.nav_surface() != super::actions::NavSurface::Sessions)
+    {
+        "new"
+    } else {
+        "sidebar-toggle"
+    }
+}
+
+/// Opens or dismisses the menu from a keyboard shortcut or the command palette, anchored to the
+/// visible tab-bar control (`"new"` when mounted and visible).
+pub fn toggle(s: &mut App, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    let key = command_anchor_key(s);
+    if s.popup.open_at(key) {
+        popup::dismiss(s, tx);
+        return;
+    }
+    open(s, PopupAnchor::Key(key.to_owned()), tx);
+}
+
 /// Opens the menu at `at`, drawn on every platform for its search field, as Desktop draws it.
 #[inline]
 pub fn open(s: &mut App, at: impl Into<PopupAnchor>, tx: &mut Tx) {

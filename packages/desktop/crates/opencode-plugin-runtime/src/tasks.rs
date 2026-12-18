@@ -519,3 +519,48 @@ pub fn run_health(job: impl FnOnce() + Send + 'static) {
         native::run_health(Box::new(job));
     }
 }
+
+/// Async counterpart of [`run`]: executes `fut` on the 8 MiB `plugin-worker` pool natively via
+/// `block_on_fast`, or via `spawn_async_background` on `wasm32` (omitting `+ Send` for `JsFuture`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    native::run(Box::new(move || opencode_kit::async_task::block_on_fast(fut)));
+}
+
+/// Async counterpart of [`run`] on `wasm32` (runs on `spawn_async_background`, no `+ Send`).
+#[cfg(target_arch = "wasm32")]
+pub fn run_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
+    if opencode_kit::async_task::spawn_async_background("plugin-job", fut).is_err() {
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
+    }
+}
+
+/// Async counterpart of [`run_foreground`]: executes `fut` on the 8 MiB `plugin-fg` pool natively
+/// via `block_on_fast`, or via `spawn_async` on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_foreground_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    native::run_foreground(Box::new(move || opencode_kit::async_task::block_on_fast(fut)));
+}
+
+/// Async counterpart of [`run_foreground`] on `wasm32` (runs on `spawn_async`, no `+ Send`).
+#[cfg(target_arch = "wasm32")]
+pub fn run_foreground_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
+    if opencode_kit::async_task::spawn_async("plugin-job-fg", fut).is_err() {
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
+    }
+}
+
+/// Async counterpart of [`run_health`]: executes `fut` on the 8 MiB `health-probe` pool natively
+/// via `block_on_fast`, or delegates to [`run_async`] on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_health_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    native::run_health(Box::new(move || opencode_kit::async_task::block_on_fast(fut)));
+}
+
+/// Async counterpart of [`run_health`] on `wasm32` (delegates to [`run_async`]).
+#[cfg(target_arch = "wasm32")]
+pub fn run_health_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
+    run_async(fut);
+}

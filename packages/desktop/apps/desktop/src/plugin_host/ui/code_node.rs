@@ -138,6 +138,10 @@ thread_local! {
 /// Trims the UI-thread `ui.code` syntax-highlight cache (`0 B` when `clear_all`, `512 KiB`
 /// otherwise) and shrinks freed table slack.
 pub(crate) fn trim_cache(clear_all: bool) -> bool {
+    crate::files::split::code_node_trim_cache(clear_all)
+}
+
+pub(crate) fn trim_cache_impl(clear_all: bool) -> bool {
     let limit = if clear_all { 0 } else { TRIM_CACHE_BYTES };
     CACHE
         .try_with(|c| c.try_borrow_mut().is_ok_and(|mut cache| cache.trim(limit)))
@@ -147,6 +151,11 @@ pub(crate) fn trim_cache(clear_all: bool) -> bool {
 /// Approximate UI-thread heap bytes retained by the `ui.code` highlight cache.
 #[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
+    crate::files::split::code_node_estimated_bytes()
+}
+
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes_impl() -> usize {
     CACHE
         .try_with(|c| c.try_borrow().map_or(0, |cache| cache.estimated_bytes()))
         .unwrap_or(0)
@@ -203,28 +212,68 @@ fn cache_key(content: &str, lang: Option<&str>) -> u64 {
 pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     let raw = a.string("content").or_else(|| a.content()).unwrap_or_default();
     let content = cap_input(raw);
-    let lang = resolve_lang(a.string("language"));
+    let language = a.string("language");
     let wrap = a.flag("wrap");
     let line_numbers = a.flag("lineNumbers");
     let max_lines = a.number("maxLines").and_then(|n| {
-        if n.is_finite() && n >= 1.0 {
-            Some(n.floor().min(f64::from(MAX_SNIPPET_LINES)) as u32)
-        } else {
-            None
-        }
+        (n.is_finite() && n >= 1.0).then(|| n.floor().min(f64::from(MAX_SNIPPET_LINES)) as u32)
     });
     let key = a.string("key").map(str::to_owned);
     let plugin = cx::rendering().unwrap_or_else(|| std::rc::Rc::from("plugin"));
     let pal: Pal = *pal(a.dark());
-    let look = CodeLook::new(&pal);
+    let args = crate::files::split::CodeNodeArgs {
+        content,
+        language,
+        wrap,
+        line_numbers,
+        max_lines,
+        key: key.clone(),
+        plugin: &plugin,
+    };
+    if let Some(el) = cx::with_app(|app| {
+        if let Some(m) = crate::files::split::ready_module(app) {
+            return Some((m.code_node_render)(&pal, args));
+        }
+        crate::files::split::request_load_from_render(app, true);
+        None
+    })
+    .flatten()
+    {
+        return Ok(el);
+    }
+    let preview = match max_lines {
+        Some(limit) if !wrap => content
+            .match_indices('\n')
+            .nth((limit as usize).saturating_sub(1))
+            .map_or(content, |(idx, _)| &content[..idx]),
+        _ => content,
+    };
+    let plain = text(preview.to_owned()).font(crate::view::CODE).color(pal.text);
+    let plain = if wrap { plain.wrap_anywhere().w_full() } else { plain };
+    let body = match max_lines {
+        Some(limit) => col().w_full().max_h(limit as f32 * LINE_H).clip_soft(0.0).child(plain),
+        None => col().w_full().child(plain),
+    };
+    let card = col()
+        .w_full()
+        .padding(10.0)
+        .radius(6.0)
+        .fill(pal.layer1)
+        .border(0.5, pal.border_muted)
+        .border_layout()
+        .clip_rounded(6.0)
+        .child(body);
+    Ok(match key { Some(k) => card.key(k), None => card })
+}
 
-    let ckey = cache_key(content, lang.as_deref());
-    let (source, chunk) = CACHE.with(|c| c.borrow_mut().get_or_build(ckey, content, lang.as_deref()));
-
+pub(crate) fn render_impl(pal: &Pal, args: crate::files::split::CodeNodeArgs<'_>) -> El {
+    let lang = resolve_lang(args.language);
+    let look = CodeLook::new(pal);
+    let ckey = cache_key(args.content, lang.as_deref());
+    let (source, chunk) = CACHE.with(|c| c.borrow_mut().get_or_build(ckey, args.content, lang.as_deref()));
     let display_lines = source.len().clamp(1, MAX_SNIPPET_LINES);
     let digits = display_lines.ilog10() + 1;
-    let gutter_w = if line_numbers { look.number_w(digits) } else { 0.0 };
-
+    let gutter_w = if args.line_numbers { look.number_w(digits) } else { 0.0 };
     let mut rows = col().w_full().py(6.0);
     for line_no in 1..=display_lines {
         let raw_line = source.line(line_no).unwrap_or("");
@@ -234,63 +283,34 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
             text(" ").font(look.mono).color(look.plain)
         } else {
             let mut t = text(raw_line.to_owned()).font(look.mono).color(look.plain);
-            if !spans.is_empty() {
-                t = t.spans(spans);
-            }
+            if !spans.is_empty() { t = t.spans(spans); }
             t
         };
-        let code_text = if wrap {
-            code_text.wrap_anywhere().grow(1.0).shrink().min_w(0.0)
-        } else {
-            code_text.single_line()
-        };
+        let code_text = if args.wrap { code_text.wrap_anywhere().grow(1.0).shrink().min_w(0.0) } else { code_text.single_line() };
         let mut line_row = row().w_full().min_h(LINE_H).pr(12.0).items_start();
-        if line_numbers {
-            line_row = line_row.child(
-                row()
-                    .w(gutter_w)
-                    .h(LINE_H)
-                    .pr(look.adv)
-                    .justify_end()
-                    .center_y()
-                    .child(text(line_no.to_string()).font(look.mono).color(look.faint)),
-            );
+        if args.line_numbers {
+            line_row = line_row.child(row().w(gutter_w).h(LINE_H).pr(look.adv).justify_end().center_y().child(text(line_no.to_string()).font(look.mono).color(look.faint)));
         } else {
             line_row = line_row.pl(12.0);
         }
-        line_row = line_row.child(code_text);
-        rows = rows.child(line_row);
+        rows = rows.child(line_row.child(code_text));
     }
-
-    let scroll_id = key
-        .as_deref()
-        .map_or_else(|| format!("plugin-code-{plugin}-{ckey:x}"), |k| format!("plugin-code-{plugin}-{k}"));
-    let body = if let Some(limit) = max_lines {
-        if display_lines > limit || wrap {
+    let scroll_id = args.key.as_deref().map_or_else(|| format!("plugin-code-{}-{ckey:x}", args.plugin), |k| format!("plugin-code-{}-{k}", args.plugin));
+    let body = if let Some(limit) = args.max_lines {
+        if display_lines > limit || args.wrap {
             let max_h = limit as f32 * LINE_H + 12.0;
-            let vp = if wrap { col().w_full().max_h(max_h) } else { col().w_full().max_h(max_h).scroll_xy() };
-            session_view::scroller::scroller(scroll_id).build::<App>(&pal, vp, rows)
-        } else if !wrap {
+            let vp = if args.wrap { col().w_full().max_h(max_h) } else { col().w_full().max_h(max_h).scroll_xy() };
+            session_view::scroller::scroller(scroll_id).build::<App>(pal, vp, rows)
+        } else if !args.wrap {
             el().key(scroll_id).w_full().scroll_x().child(rows)
         } else {
             rows
         }
-    } else if !wrap {
+    } else if !args.wrap {
         el().key(scroll_id).w_full().scroll_x().child(rows)
     } else {
         rows
     };
-
-    let card = col()
-        .w_full()
-        .radius(6.0)
-        .fill(look.bg)
-        .border(0.5, look.border_muted)
-        .border_layout()
-        .clip_rounded(6.0)
-        .child(body);
-    Ok(match key {
-        Some(k) => card.key(k),
-        None => card,
-    })
+    let card = col().w_full().radius(6.0).fill(look.bg).border(0.5, look.border_muted).border_layout().clip_rounded(6.0).child(body);
+    match args.key { Some(k) => card.key(k), None => card }
 }

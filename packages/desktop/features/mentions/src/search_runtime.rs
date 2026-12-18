@@ -119,16 +119,19 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
     // `/api/skill` answers 503 until the server's plugins load, which `get_ready` waits out.
     // Older servers lack `/api/reference` (HTTP 404); treat 404 as an empty list instead of a
     // failed catalog load.
-    m.catalog_fetch.request(dir, move |directory| {
+    m.catalog_fetch.request(dir, move |directory| async move {
         let at = format!("location%5Bdirectory%5D={}", percent_encode(&directory));
         let agents = server
             .get_json_with(&format!("/api/agent?{at}"), wire::parse_subagents_bytes)
+            .await
             .ok();
         let skills = server
             .get_ready_json_with(&format!("/api/skill?{at}"), wire::parse_skills_bytes)
+            .await
             .ok();
         let references = match server
             .get_json_with(&format!("/api/reference?{at}"), wire::parse_references_bytes)
+            .await
         {
             Ok(list) => Some(list),
             Err(e) if e.status() == Some(404) => Some(Vec::new()),
@@ -198,14 +201,14 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
                             .and_then(|rest| rest.strip_prefix('/'))
                             .unwrap_or(&query)
                             .to_owned();
-                        host.mentions_mut().files_fetch.request(sub, move |sub| {
-                            let found = list_reference_entries(&server, &directory, &r.path, &sub);
+                        host.mentions_mut().files_fetch.request(sub, move |sub| async move {
+                            let found = list_reference_entries(&server, &directory, &r.path, &sub).await;
                             (server_key, directory, attempt, found)
                         });
                     }
                     search::FileRoot::Workspace => {
-                        host.mentions_mut().files_fetch.request(query, move |query| {
-                            let found = opencode_kit::servers::fs::find_paths(&server, &directory, &query, false, None).ok();
+                        host.mentions_mut().files_fetch.request(query, move |query| async move {
+                            let found = opencode_kit::servers::fs::find_paths(&server, &directory, &query, false, None).await.ok();
                             (server_key, directory, attempt, found)
                         });
                     }
@@ -222,14 +225,14 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
                     .and_then(parse_session_id_word)
                     .or_else(|| parse_session_id_word(&word))
                     .map(str::to_owned);
-                host.mentions_mut().sessions_fetch.request(word, move |word| {
+                host.mentions_mut().sessions_fetch.request(word, move |word| async move {
                     let path = format!("/api/session?parentID=null&archived=false&limit=50&search={}", percent_encode(&word));
-                    let mut listed = server.fetch_sessions(&path).ok();
+                    let mut listed = server.fetch_sessions(&path).await.ok();
                     // Match `createServerSessionEntries` exact-ID lookup (`packages/app/src/composer/model.ts:212-233`).
-                    let exact = exact_id
-                        .as_deref()
-                        .and_then(|id| server.fetch_session(id).ok())
-                        .filter(|s| !s.id.is_empty() && !s.is_archived());
+                    let exact = match exact_id.as_deref() {
+                        Some(id) => server.fetch_session(id).await.ok().filter(|s| !s.id.is_empty() && !s.is_archived()),
+                        None => None,
+                    };
                     if let Some(session) = exact {
                         listed.get_or_insert_with(Vec::new).push(session);
                     }
@@ -530,7 +533,7 @@ fn direct_reference_child<'a>(
 /// Lists entries inside a referenced directory by walking actual directory entries via raw
 /// `/api/fs/list` in the active location—never activating a separate location, following symlinks,
 /// corrupting POSIX backslashes, or leaking workspace files.
-fn list_reference_entries(
+async fn list_reference_entries(
     server: &Server,
     directory: &str,
     reference_path: &str,
@@ -554,7 +557,7 @@ fn list_reference_entries(
     };
 
     let mut current_dir = reference_path.to_owned();
-    let mut entries = opencode_kit::servers::fs::list_entries(server, directory, &current_dir).ok()??;
+    let mut entries = opencode_kit::servers::fs::list_entries(server, directory, &current_dir).await.ok()??;
 
     for segment in &segments {
         let next = entries.iter().find_map(|(raw, is_dir)| {
@@ -569,7 +572,7 @@ fn list_reference_entries(
             return Some(Vec::new());
         };
         current_dir = next_dir;
-        entries = match opencode_kit::servers::fs::list_entries(server, directory, &current_dir) {
+        entries = match opencode_kit::servers::fs::list_entries(server, directory, &current_dir).await {
             Ok(Some(listed)) => listed,
             _ => return Some(Vec::new()),
         };

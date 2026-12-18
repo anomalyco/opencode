@@ -37,7 +37,7 @@ pub(crate) static DRAFT_PENCIL: Icon = Icon {
     body: r#"<path d="M9.00002 13.5H14M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
 };
 
-/// What navigation groups add to a strip (`TabStripSection`,
+/// What breaks and labels add to a strip (`TabStripSection`,
 /// `tab-strip.tsx:642-658`, `tabLabel`, `tab-strip.tsx:1027`): what stands between its tabs,
 /// which of them a header names, and optional faint trailing labels on vertical tabs.
 #[derive(Default)]
@@ -51,14 +51,6 @@ pub(crate) struct Sections {
     /// Vertical only: optional faint trailing label per tab (e.g. its server name in Customize,
     /// `packages/app/src/shell/titlebar/tab-strip.tsx:1027`).
     pub labels: Vec<Option<String>>,
-}
-
-impl Sections {
-    /// Appends a break before tab `before` and records its boundary/length metadata so per-tab
-    /// `slot::item` memoization remains valid while group breaks are present.
-    pub(crate) fn push_break(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
-        self.breaks.push(key, before, el, length);
-    }
 }
 
 /// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
@@ -190,13 +182,6 @@ pub(crate) fn tab_strip_filtered(
     sections: Sections,
 ) -> El {
     strip(s, p, key, orientation, viewport, trailing, indices, false, sections, true)
-}
-
-/// A side strip of only the tabs at `indices` (in `s.tabs`), as the Customize sidebar's sections
-/// draw theirs (`verticalTabStrip(…, grouped)`, `sidebar-customized.tsx`). A drag reorders them
-/// among themselves; `hide_avatars` drops their project avatars under a project's header.
-pub(crate) fn section_strip(s: &App, p: &Pal, key: &str, indices: &[usize], hide_avatars: bool) -> El {
-    strip(s, p, key, TabOrientation::Vertical, None, None, indices, hide_avatars, Sections::default(), false)
 }
 
 /// Precomputed per-tab display face, status, menu target, and routing flags shared between
@@ -507,6 +492,8 @@ fn strip(
             .collect();
         let order: std::rc::Rc<[usize]> = indices.into();
         let order_for_tabs = std::rc::Rc::clone(&order);
+        let break_plan = break_plan.map(std::rc::Rc::new);
+        let break_plan_for_tabs = break_plan.as_ref().map(std::rc::Rc::clone);
         let bare = sections.bare;
         let labels = sections.labels;
         let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
@@ -538,7 +525,7 @@ fn strip(
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
                     shortcuts.as_deref().and_then(|v| v[index]),
-                    break_plan.as_ref().map(|bp| bp.for_tab(index)),
+                    break_plan_for_tabs.as_deref().map(|bp| bp.for_tab(index)),
                     ctx,
                 )
             })
@@ -578,7 +565,19 @@ fn strip(
                 s.preview_hover(id, inside, tx);
             })
             .on_reorder(move |s: &mut App, r, _| {
-                s.reorder_visible_tabs(&order, r.from, r.to);
+                if r.from >= order.len() || r.to >= order.len() || r.from == r.to {
+                    return;
+                }
+                if let Some(bp) = break_plan.as_deref() {
+                    let lane = bp.for_tab(r.from);
+                    let (lo, hi) = (lane.lane_start.min(order.len()), lane.lane_end.min(order.len()));
+                    if !(lo..hi).contains(&r.from) || !(lo..hi).contains(&r.to) {
+                        return;
+                    }
+                    s.reorder_visible_tabs(&order[lo..hi], r.from - lo, r.to - lo);
+                } else {
+                    s.reorder_visible_tabs(&order, r.from, r.to);
+                }
             });
         if !sel_mod {
             strip = strip.drag_state(&s.gestures.tab_drag, |s: &mut App| &mut s.gestures.tab_drag);

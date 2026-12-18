@@ -7,7 +7,7 @@ use super::rows::memo_preset_row;
 use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label, speed_icon};
 use crate::palette::Pal;
 use crate::pickers::presets::reorder::{EDGE, Placement, ROW_H as PRESET_ROW_H};
-use crate::pickers::presets::state::{Entry, PresetView, Row, RowKind, row_offer};
+use crate::pickers::presets::state::{Entry, Row, RowKind, row_offer};
 use crate::pickers::presets::{
     Offer, Preset, STAR, Speed, same_preset, speed_name, speed_query, tune,
 };
@@ -17,6 +17,10 @@ use crate::popover as pop;
 const PRESET_BANNER_EST_H: f32 = 34.0;
 /// A space between two words of [`SMALL`] text laid out as separate elements.
 const NOTE_WORD_GAP: f32 = 3.0;
+
+fn heading_height(index: usize) -> f32 {
+    if index == 0 { 31.0 } else { 34.0 }
+}
 
 /// Only adjacent saved favorites can trade places. A heading ends the run, as do Recent
 /// and the current, unstarred model. Catalog copies also carry `RowKind::Preset`.
@@ -37,7 +41,6 @@ struct RowRenderArgs<'a> {
     is_active: bool,
     is_cur: bool,
     highlight_q: &'a str,
-    show_effort: bool,
     drag: Option<(usize, Placement)>,
     offered: &'a [Speed],
     offer: Option<&'a Offer>,
@@ -48,7 +51,6 @@ struct RowRenderArgs<'a> {
 fn list_section_inner(
     p: &Pal,
     pk: &Pickers,
-    view: PresetView,
     query: &str,
     entry_list: &[Entry<'_>],
     active: Option<&Row<'_>>,
@@ -68,7 +70,8 @@ fn list_section_inner(
         .role("listbox")
         .label_static(opencode_i18n::t!("model.presets.label"))
         .w_full()
-        .padding(4.0);
+        .py(4.0)
+        .px(7.0);
 
     if entry_list.is_empty() {
         body = body.child(
@@ -87,13 +90,7 @@ fn list_section_inner(
         let mut total_h = 8.0_f32;
         for (idx, entry) in entry_list.iter().enumerate() {
             total_h += match entry {
-                Entry::Heading { .. } => {
-                    if idx == 0 {
-                        24.0
-                    } else {
-                        30.0
-                    }
-                }
+                Entry::Heading { .. } => heading_height(idx),
                 Entry::Row { .. } => PRESET_ROW_H,
                 Entry::Moved | Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
             };
@@ -123,7 +120,7 @@ fn list_section_inner(
                 } => {
                     let is_active = active.is_some_and(|a| a.id == r.id);
                     let is_cur = same_preset(Some(&r.preset), current);
-                    let drag = if view == PresetView::Presets
+                    let drag = if query.is_empty()
                         && !r.is_catalog_row()
                         && (idx > 0 && favorite(&entry_list[idx - 1]).is_some()
                             || entry_list.get(idx + 1).and_then(favorite).is_some())
@@ -145,10 +142,6 @@ fn list_section_inner(
                             Vec::new()
                         };
                         let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
-                        let show_effort = !r.is_offer_row()
-                            && (matches!(r.kind, RowKind::Preset(_))
-                                || r.preset.variant.is_some()
-                                || is_cur);
                         body = body.child(render_row(RowRenderArgs {
                             row: r,
                             number: *number,
@@ -156,7 +149,6 @@ fn list_section_inner(
                             is_active,
                             is_cur,
                             highlight_q,
-                            show_effort,
                             drag,
                             offered: &offered,
                             offer: offer.as_ref(),
@@ -169,30 +161,24 @@ fn list_section_inner(
                     }
                     y += PRESET_ROW_H;
                 }
-                Entry::Heading { label, count } => {
+                Entry::Heading { label } => {
                     body = flush_gap(body, &mut skipped);
-                    let h = if idx == 0 { 24.0 } else { 30.0 };
+                    let h = heading_height(idx);
                     body = body.child(
                         row()
                             .key(heading_key(label))
                             .w_full()
                             .h(h)
-                            .px(10.0)
-                            .pb(4.0)
-                            .gap(8.0)
+                            .px(8.0)
+                            .pb(7.0)
                             .items_end()
-                            .justify_between()
                             .child(
                                 text(label.clone())
                                     .font(HEADING)
-                                    .color(p.faint)
+                                    .color(p.muted)
                                     .truncate_fade()
                                     .shrink()
                                     .min_w(0.0),
-                            )
-                            .children(
-                                count
-                                    .map(|n| text(n.to_string()).font(HEADING).color(p.icon_faint)),
                             ),
                     );
                     y += h;
@@ -319,12 +305,9 @@ fn list_section_inner(
     crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn list_section<S: PickerHost>(
     s: &S,
     p: &Pal,
-    view: PresetView,
-    single: bool,
     query: &str,
     entry_list: &[Entry<'_>],
     active: Option<&Row<'_>>,
@@ -332,10 +315,10 @@ pub(super) fn list_section<S: PickerHost>(
     max_h: f32,
 ) -> El {
     let pk = s.pickers();
+    let numbers = s.picker_number_hints() && !pk.preset_menu.drag.engaged();
     list_section_inner(
         p,
         pk,
-        view,
         query,
         entry_list,
         active,
@@ -346,14 +329,11 @@ pub(super) fn list_section<S: PickerHost>(
                 p,
                 pk,
                 a.row,
-                a.number,
+                a.number.filter(|_| numbers),
                 a.host,
-                view,
-                single,
                 a.is_active,
                 a.is_cur,
                 a.highlight_q,
-                a.show_effort,
                 a.drag,
                 a.offered,
                 a.offer,

@@ -471,7 +471,7 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
         let last = t
             .messages
             .iter()
-            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle)))?;
+            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))?;
         let Message::Assistant(a) = last else { return None };
         let failure = a.failure()?;
         let completed = a.completed.get()?;
@@ -630,8 +630,8 @@ pub(super) fn choose_go(s: &mut App, tx: &mut Tx) {
         seq
     };
     let dir = crate::connect::ConnectHost::agent_directory(s);
-    s.job(move |srv| {
-        let read = crate::connect::fetch_provider_models(srv, dir.as_deref());
+    s.job_async(move |srv| async move {
+        let read = crate::connect::fetch_provider_models(&srv, dir.as_deref()).await;
         Box::new(move |s: &mut App, tx: &mut Tx| {
             finish_choose_go(s, seq, &server, &session_id, dir.as_deref(), read, tx);
         }) as Apply

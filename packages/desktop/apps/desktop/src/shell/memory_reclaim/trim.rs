@@ -9,12 +9,13 @@ use super::maintenance::SweepMode;
 use crate::review::{ReviewSweepContext, ReviewSweepMode};
 use crate::{App, Route, Source};
 
-/// Cooling window (`30 s`, matching one active sweep interval) before `SweepMode::Active` releases
-/// the active session's heavy Review diffs while Review is closed.
+/// Cooling window (`30 s`, matching one active sweep interval) before `SweepMode::Active` or
+/// `SweepMode::FullRest` releases the active session's heavy Review diffs while Review is closed.
 const CLOSED_REVIEW_COOL_SECS: f64 = 30.0;
 
-/// Explicit state machine gating active-session heavy-diff release on closed-panel `Active` sweeps
-/// (`Maintenance` and `FullRest` release immediately whenever Review is closed on a live server).
+/// Explicit state machine gating active-session heavy-diff release on closed-panel `Active` and
+/// `FullRest` sweeps (`Maintenance` — and `wasm32` `HiddenRest` — release immediately whenever
+/// Review is closed on a live server).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum ClosedReviewState {
     #[default]
@@ -40,7 +41,7 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
             *state = ClosedReviewState::Open;
             ReviewSweepMode::ClosedPinned
         }
-        (_, ClosedReviewEvent::Sweep { mode: SweepMode::Maintenance | SweepMode::FullRest, seq, .. }) => {
+        (_, ClosedReviewEvent::Sweep { mode: SweepMode::Maintenance, seq, .. }) => {
             *state = ClosedReviewState::Cooled { seq };
             ReviewSweepMode::ClosedRelease
         }
@@ -49,13 +50,16 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
             *state = ClosedReviewState::Cooled { seq };
             ReviewSweepMode::ClosedRelease
         }
-        (ClosedReviewState::Open, ClosedReviewEvent::Sweep { now, mode: SweepMode::Active, seq }) => {
+        (
+            ClosedReviewState::Open,
+            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq },
+        ) => {
             *state = ClosedReviewState::Cooling { since: now, seq };
             ReviewSweepMode::ClosedPinned
         }
         (
             ClosedReviewState::Cooling { since, seq: prev_seq },
-            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active, seq },
+            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq },
         ) => {
             if seq != prev_seq {
                 *state = ClosedReviewState::Cooling { since: now, seq };
@@ -69,7 +73,7 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
         }
         (
             ClosedReviewState::Cooled { seq: prev_seq },
-            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active, seq },
+            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq },
         ) => {
             if seq != prev_seq {
                 *state = ClosedReviewState::Cooling { since: now, seq };
@@ -83,7 +87,7 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
 
 /// Result of the untracked pre-check and cooling step for `prune_review`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ReviewSweepPlan {
+pub(crate) struct ReviewSweepPlan {
     pub(super) check: bool,
     pub(super) mode: ReviewSweepMode,
 }
@@ -116,6 +120,13 @@ fn active_session_dir_server(s: &App) -> (Option<String>, Option<String>, Option
 /// skips cross-server walks when closed windows are already clean (0 active heavy diffs + at most
 /// 1 compact `<= 512 KiB` snapshot) and never releases active diffs when offline or in fixture mode.
 pub(super) fn review_sweep_plan(s: &mut App, mode: SweepMode) -> ReviewSweepPlan {
+    crate::files::split::ready_module(s).map_or(
+        ReviewSweepPlan { check: false, mode: ReviewSweepMode::ClosedPinned },
+        |m| (m.mr_review_sweep_plan)(s, mode),
+    )
+}
+
+pub(crate) fn review_sweep_plan_impl(s: &mut App, mode: SweepMode) -> ReviewSweepPlan {
     let Some((true, seq)) = s
         .kernel
         .slots
@@ -189,6 +200,10 @@ fn is_review_open(s: &App) -> bool {
 /// Updates `SWEEP.closed_review` when a side/bottom panel hides or shows Review so the cooling
 /// clock starts immediately on hide and repeated visibility checks do not re-trigger cold trim.
 pub(super) fn note_review_visibility(s: &mut App, review_visible: bool) {
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_note_review_visibility)(s, review_visible); }
+}
+
+pub(crate) fn note_review_visibility_impl(s: &mut App, review_visible: bool) {
     if review_visible {
         set_closed_review_state(s, ClosedReviewState::Open);
         return;
@@ -211,6 +226,10 @@ pub(super) fn note_review_visibility(s: &mut App, review_visible: bool) {
 /// the Review tab on a live server, skipping offline/fixture sessions and any session still shown
 /// in a visible plugin `ui.diffView`.
 pub(super) fn release_closed_review_session(s: &mut App, session_id: &str) -> bool {
+    crate::files::split::ready_module(s).is_some_and(|m| (m.mr_release_closed_review)(s, session_id))
+}
+
+pub(crate) fn release_closed_review_session_impl(s: &mut App, session_id: &str) -> bool {
     if !matches!(*Tracked::untracked(&s.source), Source::Live { .. }) {
         return false;
     }
@@ -258,6 +277,17 @@ pub(super) fn release_closed_review_session(s: &mut App, session_id: &str) -> bo
 /// `Active` sweeps when prunable state exists (checked untracked first so clean windows skip
 /// bumping `REVIEW`).
 pub(super) fn prune_review(
+    s: &mut App,
+    review_gone: &[String],
+    kept_ids: &HashSet<String>,
+    keep_dirs: &HashSet<String>,
+    mode: SweepMode,
+    plan: ReviewSweepPlan,
+) {
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_prune_review)(s, review_gone, kept_ids, keep_dirs, mode, plan); }
+}
+
+pub(crate) fn prune_review_impl(
     s: &mut App,
     review_gone: &[String],
     kept_ids: &HashSet<String>,
@@ -315,6 +345,10 @@ pub(super) fn prune_review(
 /// Sweeps hidden `FilesPane` caches using a fast untracked pre-check so clean windows never bump
 /// `FILES` or allocate.
 pub(super) fn prune_files(s: &mut App, mode: SweepMode) {
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_prune_files)(s, mode); }
+}
+
+pub(crate) fn prune_files_impl(s: &mut App, mode: SweepMode) {
     let files_mode = match mode {
         SweepMode::Active => crate::files::FilesSweepMode::ActiveClosed,
         SweepMode::Maintenance => crate::files::FilesSweepMode::Maintenance,

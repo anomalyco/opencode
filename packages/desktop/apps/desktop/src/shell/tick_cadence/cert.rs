@@ -323,7 +323,7 @@ fn capture_cert_key(
         | (u32::from(crate::launch::onboarding::is_pending()) << 9)
         | (u32::from(egg_cap) << 10)
         | (u32::from(session_view::timeline::projection_climbing()) << 11)
-        | (u32::from(opencode_code_view::any_pending_docs()) << 12)
+        | (u32::from(crate::files::split::ready_module(s).is_some_and(|m| (m.any_pending_docs)())) << 12)
         | (u32::from(s.plugin_has_running_app_half()) << 13)
         | (u32::from(crate::dictation::needs_poll(s)) << 14)
         | (u32::from(s.persists()) << 15)
@@ -376,17 +376,12 @@ fn cert_queues_clean(s: &App, tx: &Tx, skip_mask: u64, dormancy: BrowserDormancy
         }
     }
     if (skip_mask & SKIP_FILES_QUIET) != 0
-        && sl
-            .try_tracked(&crate::files::FILES)
-            .is_some_and(|t| !Tracked::untracked(t).is_certifiable_quiet(Tracked::version(t)))
+        && (crate::files::split::split_needs_poll(s)
+            || crate::files::split::ready_module(s).is_some_and(|m| !(m.is_certifiable_quiet)(s)))
     {
         return false;
     }
-    if (skip_mask & SKIP_TERMINAL_QUIET) != 0
-        && sl
-            .try_untracked(&crate::terminal::TERMINAL)
-            .is_some_and(|t| t.dirty_flag.load(Ordering::Acquire))
-    {
+    if (skip_mask & SKIP_TERMINAL_QUIET) != 0 && crate::terminal::split::is_dirty(s) {
         return false;
     }
     if (skip_mask & SKIP_LAYOUT_QUIET) != 0

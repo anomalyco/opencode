@@ -130,7 +130,7 @@ pub(super) fn hash_side_region_stamp(
             shown_new.map(|n| n.id.as_str()),
             live_new.len(),
             entries.len(),
-            focused,
+            (focused, side.focus.mode()),
             matches!(side.menu, crate::state::SideMenu::Add { pane: mp, .. } if mp == pane),
             side.width_holds[pane as usize]
                 .active(&reg.session_id, body_w, entries.len() + usize::from(held.is_some()) + live_new.len())
@@ -173,13 +173,19 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     flags: (bool, bool, bool, bool),
 ) -> El {
     let (reserve_toggle, pane_visible, in_strip, unlisted) = flags;
+    let side = host.side_untracked();
     let empty_tabs = SessionTabs::default();
-    let stored_state = host.side().sessions.get(&reg.session_id);
+    let stored_state = side.sessions.get(&reg.session_id);
     let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
-    let shown_new = shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref());
-    let live_new = live_new_tabs(host, &reg.session_id, pane, pane_active.as_deref());
+    let (shown_new, live_new) = {
+        let _paused = rune::tracked::Paused::new();
+        (
+            shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref()),
+            live_new_tabs(host, &reg.session_id, pane, pane_active.as_deref()),
+        )
+    };
     let mut entries = reg.pane_entries(pane);
     entries.extend(held);
 
@@ -192,7 +198,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     let hide_bar = compact_active && entries.len() == 1 && live_new.is_empty();
     let compact_bar = (pane == SessionPane::Bottom && compact_active)
         || (pane != SessionPane::Bottom && pane_size.0 <= 88.0);
-    let bar_slot = &host.side().tabbar_drag_w[pane as usize];
+    let bar_slot = &side.tabbar_drag_w[pane as usize];
     let side_pane = pane != SessionPane::Bottom;
     // A side bar keeps the width it had when a resize drag started; compact bars hold none.
     let bar_w = match bar_slot.get() {
@@ -200,7 +206,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
             bar_slot.set(None);
             if compact_bar { 0.0 } else { pane_size.0 }
         }
-        Some(held) if side_pane && (host.side().chat_resize.dragging() || host.sidebar_resizing()) => held,
+        Some(held) if side_pane && (side.chat_resize.dragging() || host.sidebar_resizing()) => held,
         _ => {
             bar_slot.set(Some(pane_size.0));
             pane_size.0
@@ -208,9 +214,10 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     };
     let bar = (!hide_bar).then(|| {
         let active = pane_active.as_deref();
+        let focused = is_pane_focused(host, pane, &entries, active);
         let bar_hash = compute_bar_hash(
             host, p, pane, &reg.session_id, bar_w, &entries, active, preview_key, shown_new, &live_new, reserve_toggle,
-            compact_bar, in_strip,
+            compact_bar, in_strip, focused,
         );
         let (prefix, inner_key) = match pane {
             SessionPane::Side => ("side-tabbar-side-", "side-tabbar-side"),
@@ -221,11 +228,14 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         let bar_key = stack_region_key(&mut bar_key_buf, &mut bar_key_owned, prefix, &reg.session_id);
         rune::memo(bar_key, bar_hash, || {
             let inner = if side_pane && compact_bar {
-                super::strip::compact_side_bar(host, p, pane, &entries, active)
+                super::strip::compact_side_bar(host, p, pane, &entries, active, focused)
             } else {
                 let new_id = shown_new.map(|n| n.id.as_str());
                 let size = (reg.session_id.as_str(), bar_w);
-                tab_bar(host, p, pane, size, &entries, active, preview_key, new_id, &live_new, reserve_toggle, compact_bar)
+                tab_bar(
+                    host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
+                    reserve_toggle, compact_bar, in_strip, focused,
+                )
             };
             col().w_full().child(inner.key(inner_key))
         })
@@ -274,9 +284,10 @@ fn compute_bar_hash(
     reserve_toggle: bool,
     compact_bar: bool,
     in_strip: bool,
+    focused: bool,
 ) -> u64 {
     let mut h = DefaultHasher::new();
-    let focused = is_pane_focused(host, pane, entries, pane_active);
+    let side = host.side_untracked();
     (
         (
             (p.theme, p.generation, p.dark),
@@ -291,12 +302,12 @@ fn compute_bar_hash(
             preview_key,
             shown_new.map(|n| n.id.as_str()),
             (reserve_toggle, compact_bar, in_strip),
-            focused,
-            matches!(host.side().menu, crate::state::SideMenu::Add { pane: mp, .. } if mp == pane),
-            host.side().pane_drag.dragging(),
+            (focused, side.focus.mode()),
+            matches!(side.menu, crate::state::SideMenu::Add { pane: mp, .. } if mp == pane),
+            side.pane_drag.dragging(),
             entries.len(),
             live_new.len(),
-            host.side().width_holds[pane as usize]
+            side.width_holds[pane as usize]
                 .active(session_id, pane_w, entries.len() + live_new.len())
                 .to_bits(),
         ),
@@ -347,7 +358,7 @@ fn render_selected_panel(
     } else {
         48.5
     };
-    let side = host.side();
+    let side = host.side_untracked();
     let vctx = PanelViewCtx {
         plugin: selected.plugin,
         session_id: &reg.view_session,

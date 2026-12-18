@@ -21,6 +21,7 @@ pub struct TurnRow {
     pub kind: TurnRowKind,
     pub live: bool,
     pub shimmers: bool,
+    pub(crate) has_mcp_app: bool,
 }
 
 /// Cold payload for [`RowContent::TurnTail`] (at most one per active session).

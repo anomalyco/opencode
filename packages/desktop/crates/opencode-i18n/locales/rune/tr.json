@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "{{version}} güncellemesi yüklenemedi ({{why}}).",
   "rune.updater.checkFailed": "Güncellemeler denetlenemedi. Daha sonra tekrar deneyin.",
   "rune.web.loading": "Yükleniyor…",
-  "rune.web.needsJspi": "OpenCode'u kullanmak için tarayıcınızı güncelleyin: Chrome veya Edge 137, Firefox 153, Safari 27 veya daha yenisi. iPhone ve iPad'de her tarayıcı iOS 27 gerektirir.",
+  "rune.web.needsWasm": "OpenCode'u kullanmak için tarayıcınızı güncelleyin: Chrome veya Edge 114, Firefox 112, Safari 17.4 veya daha yenisi. iPhone ve iPad'de her tarayıcı iOS 17.4 gerektirir.",
   "rune.web.signOut": "Oturumu kapat",
   "session.markRead": "Okundu olarak işaretle",
   "session.markUnread": "Okunmadı olarak işaretle",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Sunucu işlemi beklenmedik şekilde sonlandı",
   "rune.sidecar.startTimedOut": "Arka plan hizmetinin başlaması beklenirken zaman aşımına uğradı",
   "rune.sidecar.competing": "Başka bir OpenCode örneği yerel arka plan hizmeti için yarışıyor olabilir.",
-  "rune.sidecar.retrying": "Yerel arka plan hizmetini başlatma yeniden deneniyor ({{attempt}}. deneme). Başka bir OpenCode örneği onun yerini alıyor olabilir."
+  "rune.sidecar.retrying": "Yerel arka plan hizmetini başlatma yeniden deneniyor ({{attempt}}. deneme). Başka bir OpenCode örneği onun yerini alıyor olabilir.",
+  "rune.settings.shortcuts.recordKeys": "Tuşları kaydet",
+  "rune.settings.shortcuts.stopRecording": "Kaydı durdur"
 }

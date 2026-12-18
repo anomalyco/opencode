@@ -175,6 +175,33 @@ mod native {
             false
         }
 
+        /// `rune::App::on_window_geometry`: receives native content size, scale, output presence,
+        /// and maximized/full-screen state on Wayland, where `App::on_placement` never fires.
+        /// Wired only when the active Linux backend is Wayland so X11 avoids per-turn server
+        /// queries; never overwrites a `Placed` state.
+        #[cfg(target_os = "linux")]
+        pub(crate) fn on_window_geometry(&mut self, g: rune::WindowGeometry, tx: &mut rune::Tx) -> bool {
+            let win = rune::Tracked::untracked(&self.window);
+            let cur = win.placement.get();
+            if matches!(cur, super::super::placement::Placement::Placed { .. }) {
+                return false;
+            }
+            let display = g.has_output.then(|| super::super::placement::encode_wayland_scale(g.scale_factor)).flatten();
+            let (next, frame) = cur.step_geometry(g, display);
+            if cur != next {
+                win.placement.set(next);
+            }
+            if self.persists_window() {
+                if let Some(frame) = frame.map(|f| self.persistable_frame(f)) {
+                    self.run_placement_save(PlacementSaveEvent::Observed { frame, now: tx.clock() }, Some(tx));
+                } else if !g.has_output {
+                    // Persist any unsaved frame before the window leaves its last output (e.g. unmapped).
+                    self.run_placement_save(PlacementSaveEvent::Flush, Some(tx));
+                }
+            }
+            false
+        }
+
         /// Flushes any debounced placement frame and deferred window persistence on hide/occlusion
         /// or rest and cancels their wakes.
         pub(crate) fn flush_pending_placement(&self, tx: &mut rune::Tx) {
@@ -233,7 +260,8 @@ mod native {
         }
 
         /// Final synchronous placement sample used only on close and quit (including macOS Space-only
-        /// moves, where `on_placement` does not re-fire). Returns `None` on Wayland or while minimized.
+        /// moves, where `on_placement` does not re-fire). Returns `None` on Wayland (where close/quit
+        /// flushes any unsaved frame from `on_window_geometry`) or while minimized.
         fn window_frame(&mut self) -> Option<store::Frame> {
             let p = handle(&rune::Tracked::untracked(&self.window).id)?.placement()?;
             self.apply_placement(p, p.minimized).0

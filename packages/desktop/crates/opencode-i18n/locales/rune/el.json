@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Δεν ήταν δυνατή η εγκατάσταση της ενημέρωσης {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Δεν ήταν δυνατός ο έλεγχος για ενημερώσεις. Δοκιμάστε ξανά αργότερα.",
   "rune.web.loading": "Φόρτωση…",
-  "rune.web.needsJspi": "Ενημερώστε το πρόγραμμα περιήγησής σας για να χρησιμοποιήσετε το OpenCode: Chrome ή Edge 137, Firefox 153, Safari 27 ή νεότερο. Σε iPhone και iPad κάθε πρόγραμμα περιήγησης χρειάζεται iOS 27.",
+  "rune.web.needsWasm": "Ενημερώστε το πρόγραμμα περιήγησής σας για να χρησιμοποιήσετε το OpenCode: Chrome ή Edge 114, Firefox 112, Safari 17.4 ή νεότερο. Σε iPhone και iPad κάθε πρόγραμμα περιήγησης χρειάζεται iOS 17.4.",
   "rune.web.signOut": "Αποσύνδεση",
   "session.markRead": "Σήμανση ως αναγνωσμένου",
   "session.markUnread": "Σήμανση ως μη αναγνωσμένου",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Η διεργασία του διακομιστή τερματίστηκε απροσδόκητα",
   "rune.sidecar.startTimedOut": "Έληξε το χρονικό όριο αναμονής για την εκκίνηση της υπηρεσίας παρασκηνίου",
   "rune.sidecar.competing": "Ένα άλλο στιγμιότυπο του OpenCode ενδέχεται να διεκδικεί την τοπική υπηρεσία παρασκηνίου.",
-  "rune.sidecar.retrying": "Επανάληψη εκκίνησης της τοπικής υπηρεσίας παρασκηνίου (προσπάθεια #{{attempt}}). Ένα άλλο στιγμιότυπο του OpenCode ενδέχεται να την αντικαθιστά."
+  "rune.sidecar.retrying": "Επανάληψη εκκίνησης της τοπικής υπηρεσίας παρασκηνίου (προσπάθεια #{{attempt}}). Ένα άλλο στιγμιότυπο του OpenCode ενδέχεται να την αντικαθιστά.",
+  "rune.settings.shortcuts.recordKeys": "Καταγραφή πλήκτρων",
+  "rune.settings.shortcuts.stopRecording": "Διακοπή καταγραφής"
 }

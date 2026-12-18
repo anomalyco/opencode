@@ -322,15 +322,15 @@ impl ProjectsHost for App {
     fn spawn_job(&mut self, job: ProjectsJob) {
         match job {
             ProjectsJob::ImportSession { attempt, payload, token } => {
-                self.job(move |srv| {
-                    let reply = execute_import(srv, attempt, payload, token);
+                self.job_async(move |srv| async move {
+                    let reply = execute_import(&srv, attempt, payload, token).await;
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as crate::jobs::Apply
                 });
             }
             ProjectsJob::Remote { server, request } => {
                 let deliver = self.deliverer();
-                crate::plugin_host::tasks::run_foreground(move || {
-                    let reply = execute_remote(&server, request);
+                crate::plugin_host::tasks::run_foreground_async(async move {
+                    let reply = execute_remote(&server, request).await;
                     deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
                 });
             }
@@ -346,8 +346,8 @@ impl ProjectsHost for App {
 }
 
 impl App {
-    pub(crate) fn init_used_projects(&mut self, saved: Option<Vec<String>>) {
-        init_used_projects(self, saved);
+    pub(crate) fn init_used_projects(&mut self, seed: ProjectSeed) {
+        init_used_projects(self, seed);
     }
 
     pub(crate) fn touch_project(&mut self, id: &str) {
@@ -413,7 +413,7 @@ impl App {
             crate::servers::runtime::switch(self, server);
         }
         tx.instant();
-        crate::settings::open_settings_on_server_tx(
+        crate::settings::open_settings_on_server(
             self,
             server.clone(),
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),

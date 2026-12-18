@@ -96,8 +96,8 @@ fn route(
         let weak_hub = Weak::clone(weak_hub);
         let lookup_srv = server.clone();
         let cache = Arc::clone(parent_cache);
-        drop(rune::task::spawn("desktop-rune-mcp-lookup", move || {
-            parents::fetch_chain(&lookup_srv, &sid, &cache);
+        drop(opencode_kit::async_task::spawn_async("desktop-rune-mcp-lookup", async move {
+            parents::fetch_chain(&lookup_srv, &sid, &cache).await;
             let Some(hub) = weak_hub.upgrade() else {
                 call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
                 return;

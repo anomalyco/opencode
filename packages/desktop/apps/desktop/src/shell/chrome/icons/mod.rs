@@ -32,10 +32,15 @@ pub fn prepare(s: &App, cx: &Cx<App>) {
 
 /// A project's 16 pt icon, or its letter tile for `name` when the project isn't known.
 pub fn badge(s: &App, p: &Pal, project: Option<&Project>, name: &str) -> El {
+    badge_at(s, p, project, name, 16.0)
+}
+
+/// [`badge`] at `size` pt.
+pub fn badge_at(s: &App, p: &Pal, project: Option<&Project>, name: &str, size: f32) -> El {
     let pal = palette(p);
     match project {
-        Some(x) => s.appearance_state.icons.view(&pal, x, 16.0),
-        None => s.appearance_state.icons.view(&pal, project_icon::Project::named(name), 16.0),
+        Some(x) => s.appearance_state.icons.view(&pal, x, size),
+        None => s.appearance_state.icons.view(&pal, project_icon::Project::named(name), size),
     }
 }
 

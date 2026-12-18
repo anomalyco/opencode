@@ -1,8 +1,8 @@
 //! Plugin surface reaping, transient UI cleanup, card-reload adoption, and dynamic `Tier::Package`
 //! plugin removal.
 
+use opencode_plugin_runtime::machines::LiveVm;
 use rune::Tx;
-use rune_psychoscript::Script;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::{dormant, poll_state, precompile};
@@ -12,7 +12,7 @@ use super::drive;
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::{Life, LifeEvent, Tier};
-use crate::plugin_host::{bump, cx, services};
+use crate::plugin_host::{Overlay, bump, cx, services};
 
 pub(super) fn reap_plugin_surfaces(
     app: &mut App,
@@ -72,6 +72,15 @@ pub(super) fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Optio
     close_plugin_dialog_if(app, |plugin, dialog_id| {
         plugin == id && !half.contribs.borrow().dialogs.iter().any(|c| c.spec.id == dialog_id)
     });
+    let drop_pill_menu = match &rune::Tracked::untracked(&app.plugins).overlay {
+        Overlay::PillMenu { plugin, id: pill_id, .. } => {
+            &**plugin == id && !half.contribs.borrow().composer_pills.iter().any(|c| c.spec.id == *pill_id)
+        }
+        _ => false,
+    };
+    if drop_pill_menu {
+        app.plugins.overlay = Overlay::Closed;
+    }
 }
 
 /// Adopts a VM swapped in by `rune-psychoscript`'s error-card Reload button (`reload_from_card`),
@@ -86,7 +95,7 @@ pub(in crate::plugin_host::runtime) fn adopt_card_reload(
         half.made.borrow_mut().take();
         return;
     };
-    let vm = app.plugins.list[i].script().and_then(Script::vm_id);
+    let vm = app.plugins.list[i].script().and_then(LiveVm::vm_id);
     if !half.adopt(vm) {
         services::composer_state::refresh_composer_text_observers(app);
         return;

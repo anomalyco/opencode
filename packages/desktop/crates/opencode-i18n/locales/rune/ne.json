@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "अद्यावधिक {{version}} स्थापना गर्न सकिएन ({{why}})।",
   "rune.updater.checkFailed": "अद्यावधिकहरू जाँच गर्न सकिएन। पछि फेरि प्रयास गर्नुहोस्।",
   "rune.web.loading": "लोड गर्दै…",
-  "rune.web.needsJspi": "OpenCode प्रयोग गर्न आफ्नो ब्राउजर अपडेट गर्नुहोस्: Chrome वा Edge 137, Firefox 153, Safari 27 वा नयाँ। iPhone र iPad मा हरेक ब्राउजरलाई iOS 27 चाहिन्छ।",
+  "rune.web.needsWasm": "OpenCode प्रयोग गर्न आफ्नो ब्राउजर अपडेट गर्नुहोस्: Chrome वा Edge 114, Firefox 112, Safari 17.4 वा नयाँ। iPhone र iPad मा हरेक ब्राउजरलाई iOS 17.4 चाहिन्छ।",
   "rune.web.signOut": "साइन आउट",
   "session.markRead": "पढिएको भनी चिन्ह लगाउनुहोस्",
   "session.markUnread": "नपढिएको भनी चिन्ह लगाउनुहोस्",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "सर्भर प्रक्रिया अप्रत्याशित रूपमा समाप्त भयो",
   "rune.sidecar.startTimedOut": "ब्याकग्राउन्ड सेवा सुरु हुने प्रतीक्षा गर्दा समय समाप्त भयो",
   "rune.sidecar.competing": "अर्को OpenCode इन्स्ट्यान्सले स्थानीय ब्याकग्राउन्ड सेवाका लागि प्रतिस्पर्धा गरिरहेको हुन सक्छ।",
-  "rune.sidecar.retrying": "स्थानीय ब्याकग्राउन्ड सेवा सुरु गर्न पुनः प्रयास गरिँदैछ (प्रयास #{{attempt}})। अर्को OpenCode इन्स्ट्यान्सले यसलाई प्रतिस्थापन गरिरहेको हुन सक्छ।"
+  "rune.sidecar.retrying": "स्थानीय ब्याकग्राउन्ड सेवा सुरु गर्न पुनः प्रयास गरिँदैछ (प्रयास #{{attempt}})। अर्को OpenCode इन्स्ट्यान्सले यसलाई प्रतिस्थापन गरिरहेको हुन सक्छ।",
+  "rune.settings.shortcuts.recordKeys": "कुञ्जीहरू रेकर्ड गर्नुहोस्",
+  "rune.settings.shortcuts.stopRecording": "रेकर्डिङ रोक्नुहोस्"
 }

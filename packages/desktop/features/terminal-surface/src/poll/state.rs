@@ -418,7 +418,8 @@ pub(super) fn compute_poll_stamp(
         | (u16::from(pane.workspaces.is_empty()) << 8)
         | (u16::from(matches!(pane.grid_trim, memory::GridTrim::Waiting { .. })) << 9)
         | (u16::from(host.narrow_terminal_active()) << 10)
-        | (u16::from(opencode_ui::style::touch_controls()) << 11);
+        | (u16::from(opencode_ui::style::touch_controls()) << 11)
+        | (u16::from(host.terminal_window_visible()) << 12);
     let sid = host.active_session_id();
     let painted = PaintedTheme {
         dark,

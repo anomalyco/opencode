@@ -113,7 +113,7 @@ const MAINTENANCE_INTERVAL_SECS: f64 = 300.0;
 
 /// Intensity of a single `sweep_all` pass (mutually exclusive so illegal flag pairs cannot exist).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SweepMode {
+pub(crate) enum SweepMode {
     /// Standard 30-second active sweep (or 5-second Linux fast-drop sweep).
     Active,
     /// 5-minute active quiet maintenance pass when `App::on_rest` has been starved.
@@ -475,9 +475,7 @@ fn run_quiet_cleanups(s: &mut App) {
     if !crate::windows::any_window_settings_open(s) {
         opencode_ui::themes::prune_inactive_on_rest();
     }
-    if crate::files::markdown::has_trimmable_cache() {
-        crate::files::markdown::rest_trim_cache();
-    }
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_trim_markdown)(); }
     dispatch_storage_trim_cold();
     storage_cold_trim::mark_trimmed();
     crate::plugin_host::services::store::rest_parsed_caches();

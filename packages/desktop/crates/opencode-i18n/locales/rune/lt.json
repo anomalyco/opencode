@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Nepavyko įdiegti atnaujinimo {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Nepavyko patikrinti, ar yra atnaujinimų. Bandykite vėliau.",
   "rune.web.loading": "Įkeliama…",
-  "rune.web.needsJspi": "Atnaujinkite naršyklę, kad galėtumėte naudoti OpenCode: Chrome arba Edge 137, Firefox 153, Safari 27 arba naujesnę. „iPhone“ ir „iPad“ įrenginiuose kiekvienai naršyklei reikia iOS 27.",
+  "rune.web.needsWasm": "Atnaujinkite naršyklę, kad galėtumėte naudoti OpenCode: Chrome arba Edge 114, Firefox 112, Safari 17.4 arba naujesnę. „iPhone“ ir „iPad“ įrenginiuose kiekvienai naršyklei reikia iOS 17.4.",
   "rune.web.signOut": "Atsijungti",
   "session.markRead": "Pažymėti kaip skaitytą",
   "session.markUnread": "Pažymėti kaip neskaitytą",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverio procesas netikėtai nutrūko",
   "rune.sidecar.startTimedOut": "Baigėsi foninės tarnybos paleidimo laukimo laikas",
   "rune.sidecar.competing": "Dėl vietinės foninės tarnybos gali konkuruoti kitas OpenCode egzempliorius.",
-  "rune.sidecar.retrying": "Iš naujo bandoma paleisti vietinę foninę tarnybą (bandymas Nr. {{attempt}}). Ją gali pakeisti kitas OpenCode egzempliorius."
+  "rune.sidecar.retrying": "Iš naujo bandoma paleisti vietinę foninę tarnybą (bandymas Nr. {{attempt}}). Ją gali pakeisti kitas OpenCode egzempliorius.",
+  "rune.settings.shortcuts.recordKeys": "Įrašyti klavišus",
+  "rune.settings.shortcuts.stopRecording": "Sustabdyti įrašymą"
 }

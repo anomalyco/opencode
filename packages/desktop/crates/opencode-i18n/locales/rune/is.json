@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Ekki tókst að setja upp uppfærslu {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Ekki tókst að leita að uppfærslum. Reyndu aftur síðar.",
   "rune.web.loading": "Hleður…",
-  "rune.web.needsJspi": "Uppfærðu vafrann þinn til að nota OpenCode: Chrome eða Edge 137, Firefox 153, Safari 27 eða nýrra. Á iPhone og iPad þarf hver vafri iOS 27.",
+  "rune.web.needsWasm": "Uppfærðu vafrann þinn til að nota OpenCode: Chrome eða Edge 114, Firefox 112, Safari 17.4 eða nýrra. Á iPhone og iPad þarf hver vafri iOS 17.4.",
   "rune.web.signOut": "Skrá út",
   "session.markRead": "Merkja sem lesið",
   "session.markUnread": "Merkja sem ólesið",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Þjónsferlið stöðvaðist óvænt",
   "rune.sidecar.startTimedOut": "Bið eftir ræsingu bakgrunnsþjónustunnar rann út á tíma",
   "rune.sidecar.competing": "Annað tilvik af OpenCode gæti verið að keppa um staðbundnu bakgrunnsþjónustuna.",
-  "rune.sidecar.retrying": "Reyni aftur að ræsa staðbundnu bakgrunnsþjónustuna (tilraun #{{attempt}}). Annað tilvik af OpenCode gæti verið að skipta henni út."
+  "rune.sidecar.retrying": "Reyni aftur að ræsa staðbundnu bakgrunnsþjónustuna (tilraun #{{attempt}}). Annað tilvik af OpenCode gæti verið að skipta henni út.",
+  "rune.settings.shortcuts.recordKeys": "Skrá lykla",
+  "rune.settings.shortcuts.stopRecording": "Stöðva skráningu"
 }

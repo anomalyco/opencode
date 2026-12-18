@@ -332,7 +332,7 @@ impl App {
             && self.note_agent(ty, data, sid);
         changed |= crate::subagents::marks::event(self, ty, data, sid, &done.deleted);
         changed |= done.status | self.status_landed(ty, data) | self.note_review_event(ty, data);
-        crate::files::watch::on_event(self, ty, data, sid);
+        if let Some(m) = crate::files::split::ready_module(self) { (m.watch_on_event)(self, ty, data, sid); }
         if ty.starts_with("pty.") || ty.starts_with("persistent-pty.") {
             changed |= self.apply_pty_event(ty, data);
         }
@@ -379,6 +379,9 @@ impl App {
             self.selected_landed(sid, selected);
         }
         changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
+        if done.info {
+            changed |= self.reconcile_child_tabs(tx.as_deref_mut());
+        }
         if ty == "session.moved" {
             // Re-selecting a restored folder leaves both directory and project unchanged.
             if let Some(directory) = data["location"]["directory"].as_str() {
@@ -474,11 +477,7 @@ impl App {
             self.worktree_updated(project);
         }
         if ty == "plugin.updated" {
-            crate::settings::pages::extensions::on_plugin_updated(self);
-            crate::settings::pages::project_extensions::on_updated(
-                self,
-                data["eventLocation"]["directory"].as_str(),
-            );
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::PluginUpdated(data["eventLocation"]["directory"].as_str()));
         }
         #[cfg(not(target_arch = "wasm32"))]
         match ty {

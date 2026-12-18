@@ -361,10 +361,10 @@ pub fn file_actions(s: &App, p: &Pal, session: &str, file: session_view::Changed
                     // Machine files are not watched. Refresh an existing tab just as an
                     // agent preview would, without requesting a first read twice.
                     let reload = crate::files::data::is_machine_file(&path)
-                        && crate::files::prepare_preview_reload(s, &session, &path);
+                        && crate::files::split::ready_module(s).is_some_and(|m| (m.prepare_preview_reload)(s, &session, &path));
                     s.open_workspace_file_viewer(&session, &path, false, None, true, tx);
                     if reload {
-                        crate::files::read_file(s, &session, &path, true);
+                        crate::files::split::read_file(s, &session, &path, true);
                     }
                 }
                 "reveal" if can_reveal(s, &session, &path) => s.open_in_at(crate::open_in::FINDER, &path),
@@ -448,23 +448,12 @@ impl App {
     /// Opens Changes at `path`'s change, or Files at its line when Changes doesn't list it.
     /// Returns the tab it opened.
     fn open_change(&mut self, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> String {
-        self.show_pane_tab(tx, |s| s.show_side_tab(sid, REVIEW_KEY, None));
-        self.ensure_session_review(sid);
-        let Some(sr) = self.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) else { return REVIEW_KEY.to_owned() };
-        if sr.defer_focus(path, anchor, None) {
-            return REVIEW_KEY.to_owned();
-        }
-        if self.focus_review_change(sid, path, anchor, tx) {
-            return REVIEW_KEY.to_owned();
-        }
-        let line = anchor.and_then(|a| a.near).map(|n| (n, n));
-        self.open_workspace_file_at(path, false, line, tx);
-        crate::files::data::file_tab_key(path)
+        crate::files::split::open_change(self, sid, path, anchor, tx)
     }
 
     /// Scrolls Changes to `path` and selects its change; false when Changes doesn't list it.
     pub fn focus_review_change(&mut self, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> bool {
-        crate::review::focus_change(self, sid, path, anchor, tx)
+        crate::files::split::ready_module(self).is_some_and(|m| (m.focus_review_change)(self, sid, path, anchor, tx))
     }
 
     /// A tool step's view is open in the side region (the escape stack's `ToolStep` layer).
@@ -475,6 +464,8 @@ impl App {
     /// Esc while a step's view shows: puts the side region back. True when it did.
     pub fn dismiss_tool_step(&mut self, tx: &mut Tx) -> bool {
         let Some(o) = self.workspace_panes.tool_open.take().filter(|o| self.showing(o)) else { return false };
+        crate::files::split::cancel_review_opens(self);
+        if o.tab.starts_with("file:") { crate::files::split::cancel_file_opens(self, None); }
         tx.keep_on_screen(format!("tool-{}", o.step));
         // Back to the tab it showed: a tab switch, at once (`select_side_tab`); or shut, as the
         // region's toggle does: on `SIDE_SPRING`.
@@ -486,4 +477,15 @@ impl App {
         self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
         true
     }
+}
+
+pub(crate) fn open_change_impl(s: &mut App, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> String {
+    s.show_pane_tab(tx, |s| s.show_side_tab(sid, REVIEW_KEY, None));
+    s.ensure_session_review(sid);
+    let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) else { return REVIEW_KEY.to_owned() };
+    if sr.defer_focus(path, anchor, None) { return REVIEW_KEY.to_owned(); }
+    if crate::review::focus_change(s, sid, path, anchor, tx) { return REVIEW_KEY.to_owned(); }
+    let line = anchor.and_then(|a| a.near).map(|n| (n, n));
+    s.open_workspace_file_at(path, false, line, tx);
+    crate::files::data::file_tab_key(path)
 }

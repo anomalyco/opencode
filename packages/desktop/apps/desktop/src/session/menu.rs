@@ -193,7 +193,7 @@ impl SessionMenuHost for App {
     fn tab_menu_extra(&self, uid: &str) -> Vec<crate::session_menu::Line> {
         // Experimental › Snooze tabs adds its submenu after the others.
         let snooze = crate::tabs::snooze::menu_lines(self, uid);
-        let mut out = crate::shell::navigation::groups::tab_menu_lines(self, uid);
+        let mut out = crate::view::sidebar::sections::tab_menu_lines(self, uid);
         if let Some(t) = self.tab(uid)
             && !t.is_draft()
         {
@@ -215,7 +215,7 @@ impl SessionMenuHost for App {
         {
             return true;
         }
-        crate::shell::navigation::groups::run_tab_menu(self, uid, menu_id, tx)
+        crate::view::sidebar::sections::run_tab_menu(self, uid, menu_id, tx)
     }
 
     fn close_tab(&mut self, uid: &str, tx: &mut Tx) {
@@ -329,8 +329,8 @@ fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
         crate::status_toast::fail(s, opencode_i18n::t!("command.session.cd.required"), "");
         return;
     }
-    s.job(move |srv| {
-        let moved = srv.move_session(&session, &directory);
+    s.job_async(move |srv| async move {
+        let moved = srv.move_session(&session, &directory).await;
         Box::new(move |s: &mut App, _tx: &mut Tx| {
             if let Err(error) = moved {
                 crate::status_toast::failed_wire(s, opencode_i18n::t!("command.session.cd.failed"), &error);
@@ -439,16 +439,19 @@ impl Feature<App> for SessionMenuFeature {
             .section("session")
             .when(|s| s.active_session_id().is_some()),
         );
-        // Archive session (`use-session-commands.tsx` `session.archive`, opencode#65428): the open root
-        // session; its tab closes, as archiving it from the sidebar does. It toggles, so the one
-        // shortcut archives a session and brings an archived one back (opencode#66327).
+        // Hide until reply, where Desktop archives (`use-session-commands.tsx` `session.archive`,
+        // opencode#65428): the open root session leaves the sidebar until it replies, on this
+        // machine only. An archived one is brought back (opencode#66327).
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.archive",
-                opencode_i18n::key!("command.session.archive"),
+                opencode_i18n::key!("rune.navigation.hide.verb.reply"),
                 crate::commands::order::SESSION_ARCHIVE,
                 |s, tx| match s.open_root_archived() {
-                    Some((id, false)) => App::archive_session(s, &id, tx),
+                    Some((id, false)) => {
+                        let server = crate::servers::runtime::active(s).clone();
+                        crate::shell::navigation::apply_hide(s, &server, &id, 0, "hide:reply", tx);
+                    }
                     Some((id, true)) => App::unarchive_session(s, &id),
                     None => {}
                 },

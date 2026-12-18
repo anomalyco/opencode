@@ -510,7 +510,7 @@ impl Images {
         guard.1 += 1;
         drop(guard);
         let (fetched, fetched_pending, pool_w) = (self.fetched.clone(), self.fetched_pending.clone(), pool.clone());
-        if rune::task::spawn("plugin-images-read", move || {
+        if opencode_kit::async_task::spawn_async("plugin-images-read", async move {
             let mut active = ActiveGuard { pool: pool_w.clone(), armed: true };
             loop {
                 let (id, source, max_size) = {
@@ -524,7 +524,7 @@ impl Images {
                         }
                     }
                 };
-                let read = source.read().map(|bytes| {
+                let read = source.read().await.map(|bytes| {
                     let bytes: Arc<[u8]> = bytes.into();
                     (Self::decode_encoded(&cache, bytes.clone(), max_size), bytes)
                 });

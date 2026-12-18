@@ -353,6 +353,25 @@ impl Checkout {
         self.state_untracked().snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.busy)
     }
 
+    /// Whether tab `id`'s session (or its root) was archived on `server` as of its last snapshot
+    /// (untracked). Returns `None` when no snapshot exists or the session or its root was absent
+    /// from the server's list.
+    pub fn snap_archived(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        self.state_untracked()
+            .snaps
+            .get(&(server.clone(), id.to_owned()))
+            .and_then(|s| s.archived)
+    }
+
+    /// Unresolved root ancestor ID for tab `id` on `server` when its root was absent from the
+    /// server's list at snapshot time (untracked), for `sidebar_inbox.archives` fallback.
+    pub fn snap_missing_root(&self, server: &ServerKey, id: &str) -> Option<&str> {
+        self.state_untracked()
+            .snaps
+            .get(&(server.clone(), id.to_owned()))
+            .and_then(|s| s.missing_root.as_deref())
+    }
+
     /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
     /// last worked against it.
     pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {
@@ -650,6 +669,9 @@ impl Checkout {
             .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Snap>() + 1);
         for ((_, id), snap) in snaps {
             total = total.saturating_add(id.capacity());
+            if let Some(root) = &snap.missing_root {
+                total = total.saturating_add(root.len());
+            }
             if let Some(proj) = &snap.project
                 && seen_bytes.insert(std::sync::Arc::as_ptr(proj).addr())
             {

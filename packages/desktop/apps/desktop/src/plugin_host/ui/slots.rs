@@ -23,7 +23,8 @@ mod pills;
 
 pub use self::pills::{pill_views, sidebar_items, titlebar_items};
 pub(crate) use self::pills::composer_pill_fresh;
-pub(super) use self::pills::cached_composer_pill;
+pub(in crate::plugin_host) use self::pills::reconcile_pill_menu;
+pub(super) use self::pills::{cached_composer_pill, pill_tone_ink, request_pill_menu_reconcile};
 
 /// Memoized decoded result of a reactive plugin `show()` callback (titlebar items, composer pills).
 pub(crate) struct CachedView<T> {
@@ -34,7 +35,14 @@ pub(crate) struct CachedView<T> {
 }
 
 pub(crate) type TitlebarAnswerCache = Vec<(&'static str, CachedView<opencode_plugin_spec::TitlebarItemView>)>;
-pub(crate) type PillAnswerCache = Vec<((&'static str, String), CachedView<opencode_plugin_spec::ComposerPillView>)>;
+/// Decoded `ComposerPillView` plus pinned `row.run` callbacks (empty when `renderMenu` is set).
+#[derive(Clone)]
+pub(crate) struct CachedPillView {
+    pub(crate) view: opencode_plugin_spec::ComposerPillView,
+    pub(crate) row_runs: Vec<Option<JsFn>>,
+}
+
+pub(crate) type PillAnswerCache = Vec<((&'static str, String), CachedView<CachedPillView>)>;
 
 pub(super) type SlotHit = (usize, i64, Cow<'static, str>, Option<JsFn>);
 
@@ -370,6 +378,10 @@ pub fn sidebar_footer_slots(app: &App, p: &Pal) -> Vec<El> {
 
 /// Plugins' `window.overlay` full-window overlays drawn in `overlays::layer::PLUGIN_TOP`.
 pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.window_overlay_slots)(app, p))
+}
+
+pub(in crate::plugin_host) fn window_overlay_slots_impl(app: &App, p: &Pal) -> Vec<El> {
     let Some(found) = some_slots(app, SlotName::WindowOverlay.as_str()) else { return Vec::new() };
     let plugins = rune::Tracked::untracked(&app.plugins);
     let (server, dir) = active_context(app);

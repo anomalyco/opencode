@@ -12,7 +12,8 @@ use opencode_plugin_runtime::capabilities::{
     self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
 };
 use opencode_plugin_spec::{Capability, Manifest};
-use rune_psychoscript::{JsError, JsFn, JsVal, Script};
+use opencode_plugin_runtime::machines::LiveVm;
+use rune_psychoscript::{JsError, JsFn, JsVal};
 use rustc_hash::FxHashMap;
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
@@ -453,7 +454,7 @@ pub struct Plugin {
     pub half: Rc<Half>,
     /// Optional precompiled module bundle prepared by batch cold boot (`boot::adopt`), consumed
     /// once on start and cleared on reload so disk reloads always recompile fresh.
-    pub precompiled: Option<rune_psychoscript::Compiled>,
+    pub precompiled: Option<super::engine::ErasedCompiled>,
 }
 
 impl Plugin {
@@ -462,13 +463,13 @@ impl Plugin {
     }
 
     /// The window half's script, while it has one.
-    pub fn script(&self) -> Option<&Script> {
+    pub fn script(&self) -> Option<&dyn LiveVm> {
         self.life.script()
     }
 
     /// Live VM heap usage in bytes split as `(window_half, app_half)`.
     pub fn memory_bytes_split(&self) -> (usize, usize) {
-        let window = self.script().map_or(0, Script::memory);
+        let window = self.script().map_or(0, LiveVm::memory);
         let app: usize = super::app_half::each(|a| {
             (&*a.half.id == self.manifest.id.as_str()).then(|| a.script.memory())
         })
@@ -486,7 +487,7 @@ impl Plugin {
 
     /// The window half's script when `half.contribs` belongs to its current VM, preventing
     /// cross-VM `JsFn` calls if a VM swap has not been adopted yet.
-    pub fn adopted_script(&self) -> Option<&Script> {
+    pub fn adopted_script(&self) -> Option<&dyn LiveVm> {
         let script = self.script()?;
         (self.half.adopted_vm.get() == script.vm_id()).then_some(script)
     }

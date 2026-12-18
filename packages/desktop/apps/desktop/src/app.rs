@@ -34,7 +34,7 @@ pub use opencode_runtime::TabStatus;
 
 #[derive(Default)]
 pub enum Source {
-    Live { server: Server, requests: Option<rune::task::Queue<Request>>, writes: Option<rune::task::Queue<Write>>, allow_send: bool },
+    Live { server: Server, requests: Option<opencode_kit::async_task::AsyncQueue<Request>>, writes: Option<opencode_kit::async_task::AsyncQueue<Write>>, allow_send: bool },
     #[default]
     Fixture,
 }
@@ -297,12 +297,13 @@ impl App {
     fn finish_bootstrap(&mut self, allow_knob_args: bool) {
         appearance::apply_args(self);
         if let Some(layout) = arg("--tab-layout") {
-            // `horizontal` shows Tabs at the top, `vertical` Tabs at the side.
-            self.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
-            self.settings.new_navigation.tab_position = match layout_state::TabLayout::parse(Some(&layout)) {
-                layout_state::TabLayout::Horizontal => crate::settings::new_navigation::TabPosition::Top,
-                layout_state::TabLayout::Vertical => crate::settings::new_navigation::TabPosition::Side,
-            };
+            // `horizontal` shows Tabs, `vertical` the Sidebar sorted by Manual (side tabs).
+            use crate::settings::new_navigation::{NavMode, SidebarSort};
+            let side = layout_state::TabLayout::parse(Some(&layout)) == layout_state::TabLayout::Vertical;
+            self.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+            if side {
+                self.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
+            }
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
         self.apply_appearance();
@@ -388,7 +389,7 @@ impl App {
         *self.fixture_run.fixture = v;
         *self.source = Source::Fixture;
         self.clear_inbox_list_reads();
-        self.init_used_projects(None);
+        self.init_used_projects(projects::ProjectSeed::Fixture);
         self.sort_projects();
         if arg("--directory").is_none() && let Some(p) = self.projects.first() {
             *self.default_dir = p.directory.clone();
@@ -418,7 +419,7 @@ impl App {
         let first = if local_disabled || deferred {
             None
         } else {
-            match launch::First::fetch(&server) {
+            match launch::First::fetch_sync(&server) {
                 Ok(f) => Some(f),
                 Err(_) if fallback_fixture => return false,
                 // No answer before the first frame: the launch tries again from `poll`.
@@ -462,11 +463,8 @@ impl App {
         if !local_disabled && deferred && self.launch.phase(ServerKey::SIDECAR).is_none() {
             self.launch.set_phase(ServerKey::SIDECAR, launch::Phase::Waiting { beta_tabs: false, fallback_fixture });
         }
-        if let Some(first) = first {
-            self.apply_first(first);
-            // Read before the source goes live: this client's used projects, none on a fresh profile.
-            self.init_used_projects(Some(tabs::load_projects(&server.base).unwrap_or_default()));
-        }
+        let had_first = first.is_some();
+        if let Some(first) = first { self.apply_first(first); }
         if let Some(z) = tabs::load_zoom() {
             *self.zoom = clamp_zoom(z);
         }
@@ -493,7 +491,12 @@ impl App {
         *self.fixture_run.base_ms = wall_ms();
         *self.now_ms = *self.fixture_run.base_ms;
         let allow_send = !flag("--read-only") && attended();
+        let init_base = had_first.then(|| server.base.clone());
         *self.source = Source::Live { server, requests: None, writes: None, allow_send };
+        if let Some(base) = init_base {
+            let saved = tabs::load_projects_for_key(servers::runtime::active(self), &base);
+            self.init_used_projects(projects::ProjectSeed::Live(saved));
+        }
         self.clear_inbox_list_reads();
         self.open_outbox();
         // A window whose server answers after its first frame lists what that server last listed.
@@ -621,6 +624,7 @@ impl App {
     pub(crate) fn rest(s: &mut App, tx: &mut rune::Tx) -> bool {
         s.flush_pending_placement(tx);
         s.hibernate_orphaned_browser_tabs();
+        crate::surfaces::mcp_apps::on_rest(s);
         crate::shell::memory_reclaim::rest_all(s, tx)
     }
 
@@ -679,7 +683,7 @@ impl App {
 
     fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a Message> {
         t.messages.iter().rev().find(|m| {
-            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle))
+            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle(_)))
                 && !matches!(
                     self.unsent.state(m.id()),
                     Some(send_failed::State::Waiting | send_failed::State::Unconfirmed | send_failed::State::Failed),

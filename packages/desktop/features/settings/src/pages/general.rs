@@ -1,6 +1,6 @@
 //! Settings › Preferences (`settings/general/general.tsx`): Interface layout, Language, Default
-//! environment, Auto-accept permissions, Show agent, Follow-up behavior, Submit question answers
-//! with, Pinch to zoom and Spellcheck, this app's own rows (Terminal placement, macOS Option-as-Meta, Windows shell
+//! environment, Auto-accept permissions, Show agent, Follow-up behavior, Pinch to zoom and
+//! Spellcheck, this app's own rows (Terminal placement, macOS Option-as-Meta, Windows shell
 //! prompt marks), and the sections plugins put on the page (`PluginSettingsSections page="general"`).
 
 use std::borrow::Cow;
@@ -17,7 +17,7 @@ use super::{header_with, page_with};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
 use crate::types::{DockPlacement, TerminalMarkShell};
-use crate::{Choice as _, FollowUp, QuestionSubmitKey, Settings, StartIn, TitlebarPosition, Worktree, change_settings, list, set_terminal_placement, setting, switch};
+use crate::{Choice as _, FollowUp, Settings, StartIn, TitlebarPosition, Worktree, change_settings, list, set_terminal_placement, setting, switch};
 
 fn is_macos(_: &Settings, _: &dyn SettingsHost) -> bool {
     cfg!(target_os = "macos")
@@ -47,16 +47,6 @@ fn worktree_description(st: &Settings, _: &dyn SettingsHost) -> Cow<'static, str
 fn follow_up_description(_: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
     let alternate = Bind::SubmitAlternate.chord().map_or_else(String::new, opencode_ui::keymap::base::sentence);
     Cow::Owned(t!("settings.general.row.followUpBehavior.description", keybind = alternate))
-}
-
-fn question_submit_description(st: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
-    let other_enter = key_words(st.question_submit.other());
-    Cow::Owned(t!("settings.general.row.questionSubmitKey.description", keybind = other_enter))
-}
-
-/// A chord as Desktop's `formatKeybind` writes it in a sentence ("Enter", "Ctrl+Enter").
-fn key_words(chord: &str) -> String {
-    rune::Keybind::new(chord).chords().first().map_or_else(String::new, |c| opencode_ui::keymap::base::sentence(*c))
 }
 
 fn toggle_terminal_mark(s: &mut dyn SettingsHost, id: &'static str) {
@@ -143,20 +133,6 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
     gen_switch("settings-shared-side-panel", "shared-side-panel-switch", key!("settings.general.row.sharedSidePanel.title"), key!("settings.general.row.sharedSidePanel.description"), |s| s.shared_side_panel, |x, on| x.shared_side_panel = on)
         .keywords("right side panel review sidebar persist keep open sessions switch"),
-    // `QuestionSubmitKeySetting` (`settings/general/general.tsx:140-168`): only shown for Classic
-    // question UI; the New question UI always sends with Enter (`general.tsx:339-341`, `opencode#68047`).
-    gen_select(
-        "settings-question-submit-key",
-        "settings-question-submit-key-select",
-        key!("settings.general.row.questionSubmitKey.title"),
-        RowDescription::Dynamic(question_submit_description),
-        |_| QuestionSubmitKey::ALL.into_iter().map(|k| (k.name().to_owned(), key_words(k.name()))).collect(),
-        ChoiceCurrent::Static(|s| s.question_submit.name()),
-        ChoiceWrite::Setting(|x, id| x.question_submit = QuestionSubmitKey::parse(Some(id))),
-    )
-    .keywords("question answer enter shift submit send keyboard newline multiline custom")
-    .visible(|st, _| !st.question_composer())
-    .omit_search_description(),
     PreferenceRow::switch_host_tx(
         PreferencePage::General,
         PreferenceKey::new("settings-pinch-zoom", "pinch-zoom-switch"),

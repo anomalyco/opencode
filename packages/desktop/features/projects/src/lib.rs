@@ -13,6 +13,7 @@ pub mod host;
 pub mod import;
 pub mod jobs;
 pub mod remote_picker;
+mod seed;
 
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -30,6 +31,7 @@ pub use host::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsHost, TabSummary, on_server,
 };
 pub use jobs::{ProjectsJob, ProjectsReply, RemoteRequest, apply_reply, execute_import, execute_job, execute_local, execute_remote};
+pub use seed::{ProjectSeed, SavedProjects, init_used_projects};
 
 use host::storage_update_host;
 
@@ -176,39 +178,6 @@ pub fn load_closed_projects(host: &dyn ProjectsHost, server_base: &str) -> Vec<S
         return Vec::new();
     };
     list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()
-}
-
-/// Seeds `project_state.used` from saved state, or from open tabs and loaded sessions.
-pub fn init_used_projects(host: &mut dyn ProjectsHost, saved: Option<Vec<String>>) {
-    let mut seen = HashSet::new();
-    let mut used = Vec::new();
-    fn push_all(seen: &mut HashSet<String>, used: &mut Vec<String>, ids: impl IntoIterator<Item = String>) {
-        for id in ids {
-            if !id.is_empty() && seen.insert(id.clone()) {
-                used.push(id);
-            }
-        }
-    }
-    if let Some(ids) = saved {
-        push_all(&mut seen, &mut used, ids);
-    } else {
-        let h: &dyn ProjectsHost = host;
-        let tab_ids = h.tabs().into_iter().filter_map(|t| {
-            h.session(&t.id)
-                .and_then(|s| project_for_session(h, s))
-                .or_else(|| project_at(h, &t.directory))
-                .map(|p| p.id.clone())
-        });
-        push_all(&mut seen, &mut used, tab_ids);
-        push_all(&mut seen, &mut used, h.sessions().iter().filter_map(|s| project_for_session(h, s).map(|p| p.id.clone())));
-        if used.is_empty() {
-            push_all(&mut seen, &mut used, h.projects().iter().map(|p| p.id.clone()));
-        }
-    }
-    let closed = host.live_server().map(|s| load_closed_projects(host, &s.base)).unwrap_or_default();
-    let st = host.project_state_mut();
-    *st.used = used;
-    *st.closed = closed;
 }
 
 /// Marks project `id` as used most recently by this client and saves the list in live mode.

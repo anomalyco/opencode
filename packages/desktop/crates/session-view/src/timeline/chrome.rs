@@ -10,6 +10,7 @@ use super::{
     FULLY_PROJECTED, Projection, RowContent, TAIL, attachments, echoes_user_shell_in, interrupted,
     lru, projection, span,
 };
+use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::UI;
 use crate::turns;
@@ -36,6 +37,7 @@ pub(super) struct ScrollFactsInput {
     pub(super) sticky: f32,
     pub(super) top: f32,
     pub(super) has_inline_header: bool,
+    pub(super) sticky_fade: bool,
     pub(super) t_eager: Option<bool>,
     pub(super) nested: bool,
     pub(super) more_above: bool,
@@ -47,11 +49,14 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
     marks.set_header(input.sticky);
     let mut facts = crate::recall::ScrollFacts::timeline(
         input.top > 0.0 || input.has_inline_header,
-        input.has_inline_header,
+        input.has_inline_header || input.sticky_fade,
         input.t_eager,
         input.nested,
         input.more_above,
     );
+    if input.sticky_fade {
+        facts.0 |= crate::recall::ScrollFacts::FADE;
+    }
     if input.lane > 0.0 {
         facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE;
     }
@@ -59,10 +64,10 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
 }
 
 #[inline(never)]
-pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
+pub(super) fn timeline_stack_base(p: &Pal, fade_floor: f32, native_assistive: bool) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
-    col()
+    let base = col()
         .key("timeline")
         .w_full()
         .center()
@@ -78,12 +83,24 @@ pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
             .max(fade_floor))
         // One selection across the whole timeline, as a page's: a drag runs from a prompt
         // through tools and replies, Cmd+A takes every message, and Shift+Arrow / Home / End
-        // extend it (Rune's `selection_extend_key`, as a browser's page). No caret browsing: a
-        // click in a reply drew a text caret there, as if the reply could be typed into, while
-        // typing went to the composer.
-        .selection_group(true)
-        .tab_index(-1)
-        .no_focus_ring()
+        // extend it (Rune's `selection_extend_key`, as a browser's page). Caret browsing stays off
+        // without a native assistive client so a click in a reply does not draw a text caret while
+        // typing goes to the composer.
+        .selection_group(true);
+    if native_assistive {
+        // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
+        // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
+        // and `landmark_entry()` lets F6 / Shift+F6 land here from the labelled `region` shell.
+        // Omit the duplicate `ui.scrollView.ariaLabel` (already on `scroll-{id}` so F6 includes
+        // the `region` landmark) and draw an inset focus ring so `scroll-{id}` does not clip it.
+        base.caret_browsing(true)
+            .role("document")
+            .landmark_entry()
+            .focus_inset(p)
+            .tab_index(0)
+    } else {
+        base.no_focus_ring().tab_index(-1)
+    }
 }
 
 #[inline(never)]
@@ -199,20 +216,25 @@ pub(super) fn timeline_viewport_shell(
     scroll_key: std::rc::Rc<str>,
     top: f32,
     header: Option<El>,
+    sticky_fade: bool,
     more_above: bool,
     stack: El,
 ) -> El {
     let top_slot = header.or_else(|| {
         (top > 0.0).then(|| {
-            el().key("header-spacer")
+            let spacer = el()
+                .key("header-spacer")
                 .w_full()
                 .h(crate::style::HEADER_H)
                 .shrink_by(0.0)
                 .inert()
-                .a11y_hidden()
+                .a11y_hidden();
+            // Pinning the spacer as the scrollport's first child anchors `ScrollFade::below_sticky`
+            // at the bottom of the stationary identity header (`HEADER_H`) with zero layout shift.
+            if sticky_fade { spacer.sticky_top(0.0) } else { spacer } // motion-check: spacer
         })
     });
-    marks
+    let scroll = marks
         .view(col())
         .key(scroll_key)
         .grow(1.0)
@@ -243,7 +265,18 @@ pub(super) fn timeline_viewport_shell(
         // this they started at the top and moved down by what the viewport had left (70 pt in a
         // 1200 px window) when the server's page landed. A whole short session starts at the top.
         .children(more_above.then(|| el().key("above").grow(1.0)))
-        .child(stack)
+        .child(stack);
+    if sticky_fade {
+        scroll.scroll_fade(
+            rune::ScrollFade::strength(crate::jump::TOP_FADE_HEIGHT)
+                .linear()
+                .full_at(0.01)
+                .below_sticky()
+                .with_end(rune::ScrollFade::strength(0.0)),
+        )
+    } else {
+        scroll
+    }
 }
 
 #[inline(never)]

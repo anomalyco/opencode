@@ -55,6 +55,31 @@ const pluginPacks = files(join(out, "plugins"))
   .sort()
 
 const wasm = readFileSync(join(out, "app_bg.wasm"))
+const SPLIT_CHUNK_RE = /^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$/
+const splitManifestPath = join(out, "split-manifest.json")
+const chunkLoaderPath = join(out, "chunk-loader.js")
+const hasSplit = existsSync(splitManifestPath) && existsSync(chunkLoaderPath)
+const splitChunks = []
+if (hasSplit) {
+  const splitManifest = JSON.parse(readFileSync(splitManifestPath, "utf8"))
+  const seenChunks = new Set()
+  const addChunk = (entry) => {
+    if (!entry || typeof entry !== "object" || typeof entry.file !== "string") return
+    if (!SPLIT_CHUNK_RE.test(entry.file)) {
+      throw new Error(`unsafe split chunk filename in split-manifest.json: ${entry.file}`)
+    }
+    if (!existsSync(join(out, entry.file))) {
+      throw new Error(`missing split chunk listed in split-manifest.json: ${entry.file}`)
+    }
+    if (!seenChunks.has(entry.file)) {
+      seenChunks.add(entry.file)
+      splitChunks.push(entry.file)
+    }
+  }
+  addChunk(splitManifest.shared)
+  for (const chunk of splitManifest.chunks ?? []) addChunk(chunk)
+  splitChunks.sort()
+}
 const htmlTemplate = readFileSync(join(root, "apps", "web", "index.html"), "utf8")
 for (const [marker, label] of [
   [PAGE_MARKER, "page JSON placeholder"],
@@ -99,6 +124,13 @@ for (const snippet of snippets) {
 for (const pack of pluginPacks) {
   hasher.update(`\0${pack}\0`).update(readFileSync(join(out, pack)))
 }
+if (hasSplit) {
+  hasher.update("\0chunk-loader.js\0").update(readFileSync(chunkLoaderPath))
+  hasher.update("\0split-manifest.json\0").update(readFileSync(splitManifestPath))
+  for (const chunk of splitChunks) {
+    hasher.update(`\0${chunk}\0`).update(readFileSync(join(out, chunk)))
+  }
+}
 for (const asset of [
   "manifest.webmanifest",
   "highlights.wasm",
@@ -131,6 +163,7 @@ const manifest = JSON.parse(readFileSync(join(locales, "locales.json"), "utf8"))
 const page = {
   build,
   ...(playground ? { playground: true } : {}),
+  ...(hasSplit ? { split: true } : {}),
   shared: SHARED,
   locales: manifest.locales.map((l) => (l.rtl ? [l.id, l.tag, 1] : [l.id, l.tag])),
   en: english,
@@ -142,9 +175,13 @@ const json = JSON.stringify(page).replaceAll("</", "<\\/")
 // Blink/WebKit's renderer MemoryCache or an upstream URL-keyed proxy cache.
 const stampedAppJs = rawAppJs.replace(SNIPPET_IMPORT_RE, `$1?v=${build}$2`)
 const wasmPreload = `<link rel="preload" href="app_bg.wasm?v=${build}" as="fetch" type="application/wasm" crossorigin>`
-const preloads = snippets
-  .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`)
-  .join("\n")
+const preloadLinks = snippets.map(
+  (f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`,
+)
+if (hasSplit) {
+  preloadLinks.push(`<link rel="modulepreload" href="chunk-loader.js?v=${build}">`)
+}
+const preloads = preloadLinks.join("\n")
 const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : htmlTemplate.replace(/\r?\n<!-- modulepreload -->/, ""))
   .replace(BOOT_PRELOAD_MARKER, () => `<link rel="modulepreload" href="boot.js?v=${build}">`)
   .replace(APP_PRELOAD_MARKER, () => `<link rel="modulepreload" href="app.js?v=${build}">`)
@@ -177,6 +214,13 @@ for (const snippet of snippets) {
 for (const pack of pluginPacks) {
   digests[pack] = sha256Hex(readFileSync(join(out, pack)))
 }
+if (hasSplit) {
+  digests["chunk-loader.js"] = sha256Hex(readFileSync(chunkLoaderPath))
+  digests["split-manifest.json"] = sha256Hex(readFileSync(splitManifestPath))
+  for (const chunk of splitChunks) {
+    digests[chunk] = sha256Hex(readFileSync(join(out, chunk)))
+  }
+}
 
 // Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install
 // (reusing the browser's byte-0 preload HTTP cache for Wasm), while heavy lazy assets (`icons/*`,
@@ -187,6 +231,7 @@ const shell = [
   "warm.js",
   "app.js",
   "manifest.webmanifest",
+  ...(hasSplit ? ["chunk-loader.js", "split-manifest.json"] : []),
   ...snippets,
 ]
 const worker = swTemplate

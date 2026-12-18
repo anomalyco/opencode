@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "ไม่สามารถติดตั้งการอัปเดต {{version}} ได้ ({{why}})",
   "rune.updater.checkFailed": "ไม่สามารถตรวจสอบการอัปเดตได้ โปรดลองอีกครั้งในภายหลัง",
   "rune.web.loading": "กำลังโหลด…",
-  "rune.web.needsJspi": "อัปเดตเบราว์เซอร์ของคุณเพื่อใช้งาน OpenCode: Chrome หรือ Edge 137, Firefox 153, Safari 27 หรือใหม่กว่า บน iPhone และ iPad ทุกเบราว์เซอร์ต้องใช้ iOS 27",
+  "rune.web.needsWasm": "อัปเดตเบราว์เซอร์ของคุณเพื่อใช้งาน OpenCode: Chrome หรือ Edge 114, Firefox 112, Safari 17.4 หรือใหม่กว่า บน iPhone และ iPad ทุกเบราว์เซอร์ต้องใช้ iOS 17.4",
   "rune.web.signOut": "ออกจากระบบ",
   "session.markRead": "ทำเครื่องหมายว่าอ่านแล้ว",
   "session.markUnread": "ทำเครื่องหมายว่ายังไม่ได้อ่าน",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "โพรเซสของเซิร์ฟเวอร์ยุติการทำงานโดยไม่คาดคิด",
   "rune.sidecar.startTimedOut": "หมดเวลารอให้บริการพื้นหลังเริ่มทำงาน",
   "rune.sidecar.competing": "อินสแตนซ์ OpenCode อื่นอาจกำลังแย่งใช้บริการพื้นหลังในเครื่อง",
-  "rune.sidecar.retrying": "กำลังลองเริ่มบริการพื้นหลังในเครื่องใหม่อีกครั้ง (ครั้งที่ {{attempt}}) อินสแตนซ์ OpenCode อื่นอาจกำลังแทนที่บริการนี้อยู่"
+  "rune.sidecar.retrying": "กำลังลองเริ่มบริการพื้นหลังในเครื่องใหม่อีกครั้ง (ครั้งที่ {{attempt}}) อินสแตนซ์ OpenCode อื่นอาจกำลังแทนที่บริการนี้อยู่",
+  "rune.settings.shortcuts.recordKeys": "บันทึกปุ่ม",
+  "rune.settings.shortcuts.stopRecording": "หยุดการบันทึก"
 }

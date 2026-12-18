@@ -65,7 +65,7 @@ fn target(app: &App, session: Option<&str>, href: &str, mode: TargetMode) -> Opt
     }
     let is_code_link = href.starts_with(opencode_ui::style::CODE_LINK);
     let href = href.strip_prefix(opencode_ui::style::CODE_LINK).unwrap_or(href).trim();
-    let raw_dir = links::link_directory(app, resolve_session(app, session)?);
+    let raw_dir = super::app_link_directory(app, resolve_session(app, session)?);
     let remote = is_remote_session(app, session);
     let home = app.home_directory();
     let root = if app.can_reveal_outside() && !remote {
@@ -260,8 +260,27 @@ pub(crate) fn video(app: &App, session: &str, href: &str) -> Option<String> {
 /// them (`code_paths::reply_media_found`); a tile shows once one answers yes. The view itself
 /// touches neither disk nor network.
 pub(crate) fn media_sources(app: &App, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
+    if let Some(m) = super::split::ready_module(app) {
+        return (m.reply_media_sources)(app, session, files, lookup);
+    }
+    if files.is_empty() { return Vec::new(); }
+    if let Some(sid) = resolve_session(app, Some(session)) {
+        let dir = super::app_link_directory(app, sid);
+        let has_probe = files.iter().any(|&(path, folder)| {
+            session_view::media::parse::candidate_paths(Some(&dir), path, folder, lookup)
+                .into_iter()
+                .any(|cand| media_preview(app, Some(sid), &cand, true).is_some())
+        });
+        if has_probe && (app.live() || cfg!(not(target_arch = "wasm32"))) {
+            super::split::request_load_from_render(app, false);
+        }
+    }
+    vec![None; files.len()]
+}
+
+pub(crate) fn media_sources_impl(app: &App, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
     let Some(sid) = resolve_session(app, Some(session)) else { return vec![None; files.len()] };
-    let dir = links::link_directory(app, sid);
+    let dir = super::app_link_directory(app, sid);
     // Each file's candidates in the order its load tries them, with the path its tile shows.
     let mut shown: Vec<Vec<(String, String)>> = Vec::with_capacity(files.len());
     let mut probes = Vec::new();
@@ -286,7 +305,9 @@ pub(crate) fn media_sources(app: &App, session: &str, files: &[(&str, Option<&st
 
 /// Moves when an answer [`media_sources`] gave for `session` may have changed.
 pub(crate) fn media_version(app: &App, session: &str) -> u64 {
-    resolve_session(app, Some(session)).map_or(0, |sid| app.kernel.slots.untracked(&crate::files::FILES).reply_media_version(sid))
+    super::split::ready_module(app).map_or(0, |m| {
+        resolve_session(app, Some(session)).map_or(0, |sid| (m.reply_versions)(app, sid).1.wrapping_add(1))
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -438,11 +459,11 @@ fn spawn_auth_media_load(
     fallback_err: Option<String>,
 ) {
     let not_found = t!("rune.files.link.notFound").to_owned();
-    app.job(move |srv| {
+    app.job_async(move |srv| async move {
         let mut outcome: Option<DownloadedReplyMedia> = None;
         for cand in candidates {
             if cand.is_machine
-                && let Ok(ticket) = srv.machine_file_ticket(&cand.machine_path)
+                && let Ok(ticket) = srv.machine_file_ticket(&cand.machine_path).await
                 && srv.head_ticket(&ticket.url).is_some()
             {
                 outcome = Some(DownloadedReplyMedia::Stream(ticket.url));
@@ -539,7 +560,7 @@ pub(crate) fn load_media(
         return session_view::media::ReplyMediaLoad::Failed;
     }
     let sid = resolve_session(app, Some(&key.0)).map(str::to_owned);
-    let dir = sid.as_deref().map(|id| links::link_directory(app, id));
+    let dir = sid.as_deref().map(|id| super::app_link_directory(app, id));
     let mut best_err: Option<LoadMediaError> = None;
     #[cfg(not(target_arch = "wasm32"))]
     let mut auth_candidates: Vec<AuthMediaCandidate> = Vec::new();
