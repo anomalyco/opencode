@@ -187,7 +187,11 @@ pub(crate) fn wrap_persist_waker(app: &App, waker: Option<rune::Waker>) -> Optio
 
 /// The draft key for a desktop [`Route`]: a session's id, or a draft tab's.
 pub fn draft_key(route: &Route) -> Option<String> {
-    match route { Route::Session { id, .. } | Route::Draft(id) => Some(id.clone()), Route::Home | Route::Automations => None }
+    draft_key_ref(route).map(str::to_owned)
+}
+
+pub(crate) fn draft_key_ref(route: &Route) -> Option<&str> {
+    match route { Route::Session { id, .. } | Route::Draft(id) => Some(id), Route::Home | Route::Automations => None }
 }
 
 fn to_restore_route(route: &Route) -> RestoreRoute {
@@ -711,7 +715,7 @@ impl App {
     pub(crate) fn draft_parked(&self, key: &str) -> Option<Parked> { draft_parked(self, key) }
     pub(crate) fn park_draft(&mut self, key: String, text: String, parked: Parked) { park_draft(self, key, text, parked); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
     pub(crate) fn draft_has_content(&self, key: &str) -> bool { draft_has_content(self, key) }
-    pub(crate) fn has_pending_draft_blobs(&self) -> bool { draft_key(&self.route).is_some_and(|k| self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(&k)) }
+    pub(crate) fn has_pending_draft_blobs(&self) -> bool { draft_key_ref(&self.route).is_some_and(|k| self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(k)) }
     pub(crate) fn has_any_draft_blobs(&self) -> bool { draft_key(&self.route).is_some_and(|k| self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(&k)) }
     pub(crate) fn cancel_draft_blobs(&mut self, key: &str) { if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_draft_blobs(key); } }
     pub(crate) fn cancel_pending_draft_blobs(&mut self, key: &str) { if self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_pending_draft_blobs(key); } }
