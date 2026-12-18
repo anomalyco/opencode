@@ -266,7 +266,7 @@ impl<'a> ColdPackInspector<'a> {
             )
             || app.session_untracked(sid).is_some_and(SessionInfo::has_revert)
             || app.composer_ext.attach.echoes.iter().any(|(s, _, _)| s.as_str() == sid)
-            || rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
+            || rewind.is_some_and(|r| r.busy(sid))
             || forking == Some(sid)
     }
 

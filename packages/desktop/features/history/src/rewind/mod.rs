@@ -11,7 +11,7 @@
 //! it go.
 
 pub mod machine;
-pub mod take_back;
+pub mod limit_recall;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -82,8 +82,6 @@ pub struct RewindState {
     pub menu: Option<(String, String)>,
     /// Each `(server, session)`'s rewinds, undos and redos (`machine.rs`).
     pub(crate) sessions: HashMap<(String, String), SessionRevert>,
-    /// Each session's prompt on its way back after a Stop (`take_back.rs`).
-    pub(crate) taking: Vec<take_back::TakeBack>,
     /// Failed step keys (`{server}\0{session_id}:{assistant_id}:{created_ms}`) whose prompt was
     /// already recalled on a limit/Go refusal.
     pub(crate) recalled: HashSet<String>,
@@ -101,14 +99,6 @@ impl RewindState {
     /// A rewind, undo or redo of `session` on `server` is on its way: another waits for it.
     pub fn busy_on(&self, server: &str, session: &str) -> bool {
         self.get_session(server, session).is_some_and(SessionRevert::running)
-    }
-    /// True while a stop-induced prompt take-back is active for `session` on any server.
-    pub fn taking_back(&self, session: &str) -> bool {
-        self.taking.iter().any(|tb| tb.owner.session == session)
-    }
-    /// True while a stop-induced prompt take-back is active for `session` on `server`.
-    pub fn taking_back_on(&self, server: &str, session: &str) -> bool {
-        self.taking.iter().any(|tb| tb.owner.server == server && tb.owner.session == session)
     }
     pub fn menu_is(&self, session: &str, message_id: &str) -> bool {
         self.menu.as_ref().is_some_and(|(s, m)| s == session && m == message_id)
@@ -140,9 +130,6 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     }
     /// Whether `session`'s composer or parked draft slot belongs to `rewind_server()`.
     fn owns_draft(&self, _session: &str) -> bool { true }
-    /// Content fingerprint of an empty, restorable composer, including transient payloads.
-    fn clear_draft_revision(&self, session: &str) -> Option<u64>;
-    fn remember_prompt(&mut self, session: &str, draft: SavedDraft);
     fn capture_draft(&self, session: &str) -> SavedDraft;
     fn apply_draft(&mut self, session: &str, draft: SavedDraft);
     fn exit_shell(&mut self) {}
