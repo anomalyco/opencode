@@ -1728,6 +1728,7 @@ name = "opencode-storage"
 version = "0.0.1"
 dependencies = [
  "base64",
+ "indexmap",
  "js-sys",
  "leveldb-ro",
  "libc",

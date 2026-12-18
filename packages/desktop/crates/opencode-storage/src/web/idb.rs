@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use indexmap::IndexMap;
 use rune_core::machine::Attempt;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -14,7 +15,6 @@ use web_sys::{IdbDatabase, IdbKeyRange, IdbObjectStore, IdbRequest, IdbTransacti
 use crate::cache::{Doc, DocsIndex};
 use crate::machine::draft_gc::{BLOB_GRACE_MS, DraftGcEvent, extract_doc_blob_refs, extract_outbox_blob_refs};
 use crate::machine::write_behind as wb;
-use crate::order_map::OrderMap;
 use crate::{Cmd, StorageError};
 
 use super::coalesce::{
@@ -34,9 +34,9 @@ pub(crate) const OUTBOX_LEASE_PREFIX: &str = "__lease__\n";
 /// Operations queued while IndexedDB is opening, replayed in FIFO order once `Idb::Open`.
 pub(crate) enum QueuedIdb {
     Cmd(Cmd),
-    Docs(Attempt, OrderMap<String, DocValue>),
-    Previews(Attempt, OrderMap<String, Option<(i64, Arc<[u8]>)>>),
-    Caches(Attempt, OrderMap<String, Option<(i64, Arc<[u8]>)>>),
+    Docs(Attempt, IndexMap<String, DocValue>),
+    Previews(Attempt, IndexMap<String, Option<(i64, Arc<[u8]>)>>),
+    Caches(Attempt, IndexMap<String, Option<(i64, Arc<[u8]>)>>),
 }
 
 /// Explicit IndexedDB connection lifecycle state machine.

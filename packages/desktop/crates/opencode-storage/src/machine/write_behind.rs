@@ -6,9 +6,8 @@
 
 use std::hash::Hash;
 
+use indexmap::IndexMap;
 use rune_core::machine::{Attempt, Effects, Seq};
-
-use crate::order_map::OrderMap;
 
 /// A run of failed writes backs off up to `2 ** 6 = 64` times the base delay (`:2`).
 pub const MAX_RETRY_EXPONENT: u32 = 6;
@@ -25,7 +24,7 @@ pub enum FlushGoal {
 /// Boxed payload for [`WriteBehindState::Scheduled`].
 #[derive(Debug)]
 pub struct Scheduled<K, V> {
-    pub pending: OrderMap<K, V>,
+    pub pending: IndexMap<K, V>,
     pub attempt: Attempt,
     /// Consecutive failed writes, for the retry backoff.
     pub failures: u32,
@@ -34,9 +33,9 @@ pub struct Scheduled<K, V> {
 /// Boxed payload for [`WriteBehindState::Flushing`].
 #[derive(Debug)]
 pub struct Flushing<K, V> {
-    pub in_flight: OrderMap<K, V>,
+    pub in_flight: IndexMap<K, V>,
     /// Rows set while the batch is written; they win over `in_flight` for the same key.
-    pub queued: OrderMap<K, V>,
+    pub queued: IndexMap<K, V>,
     pub attempt: Attempt,
     pub failures: u32,
     /// Whether the buffer closes once this write settles.
@@ -75,7 +74,7 @@ pub enum WriteBehindEffect<K, V> {
     /// Replaces the armed timer, if any.
     ArmTimer { attempt: Attempt, delay_ms: u64 },
     CancelTimer,
-    WriteBatch { attempt: Attempt, batch: OrderMap<K, V> },
+    WriteBatch { attempt: Attempt, batch: IndexMap<K, V> },
     ReportError(String),
     /// A row set after closing began: the caller must not acknowledge it.
     RejectClosed,
@@ -98,7 +97,7 @@ pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
             WriteBehindEvent::Set { key, value } => {
                 let attempt = seq.next();
                 *state = WriteBehindState::Scheduled(Box::new(Scheduled {
-                    pending: OrderMap::from([(key, value)]),
+                    pending: IndexMap::from([(key, value)]),
                     attempt,
                     failures: 0,
                 }));
@@ -138,7 +137,7 @@ fn scheduled<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBeh
             let goal = if matches!(e, WriteBehindEvent::CloseRequested) { FlushGoal::Close } else { FlushGoal::KeepOpen };
             *state = WriteBehindState::Flushing(Box::new(Flushing {
                 in_flight: pending,
-                queued: OrderMap::new(),
+                queued: IndexMap::new(),
                 attempt,
                 failures,
                 goal,
@@ -194,7 +193,7 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
                 let batch = queued.clone();
                 *state = WriteBehindState::Flushing(Box::new(Flushing {
                     in_flight: queued,
-                    queued: OrderMap::new(),
+                    queued: IndexMap::new(),
                     attempt,
                     failures: 0,
                     goal: FlushGoal::Close,
@@ -211,7 +210,7 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
                 let batch = queued.clone();
                 *state = WriteBehindState::Flushing(Box::new(Flushing {
                     in_flight: queued,
-                    queued: OrderMap::new(),
+                    queued: IndexMap::new(),
                     attempt,
                     failures: 0,
                     goal: FlushGoal::KeepOpen,

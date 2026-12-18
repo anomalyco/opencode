@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use indexmap::IndexMap;
 use rune_core::machine::{Attempt, Effects, Seq};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
@@ -16,7 +17,6 @@ use crate::machine::checkpoint::IDLE_CHECKPOINT_MS;
 use crate::machine::draft_gc::{self, DraftGcEffect, DraftGcEvent};
 use crate::machine::write_behind::{self as wb, WriteBehindEvent};
 use crate::native::{boot_record, handoff_packet, sql};
-use crate::order_map::OrderMap;
 use crate::{FlushReason, FlushReport, StorageError};
 
 /// The page size a file is rewritten to (`Writer::repage`), and the largest file rewritten.
@@ -616,7 +616,7 @@ impl Writer {
         let prev_due = self.timers.get("docs").and_then(|t| t.map(|(_, d)| d));
         if let wb::WriteBehindState::Scheduled(s) = &mut self.docs {
             let pending = &mut s.pending;
-            let mut flush_now = OrderMap::new();
+            let mut flush_now = IndexMap::new();
             let mut defer = Vec::new();
             for (k, v) in std::mem::take(pending) {
                 if v.0.is_some() && crate::native::journal::holds(&k, v.1) {
