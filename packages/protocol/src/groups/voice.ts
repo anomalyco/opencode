@@ -33,6 +33,8 @@ export const VoiceTransportInput = Schema.Union([
 export const VoiceWebRTCTransport = Schema.Struct({
   type: Schema.Literal("webrtc"),
   sdp: Schema.String,
+  /** The provider session the transport is bound to, for engines that name one (Gemini Live Interactions). */
+  interaction: Schema.optional(Schema.String),
 }).annotate({ identifier: "VoiceWebRTCTransport" })
 
 export const VoiceWebSocketTransport = Schema.Struct({
@@ -40,6 +42,8 @@ export const VoiceWebSocketTransport = Schema.Struct({
   url: Schema.String,
   token: Schema.String,
   expiresAt: Schema.Number,
+  /** The provider session to attach to, sent in Gemini Live Interactions' first `interaction.connect` event and reused to reconnect. */
+  interaction: Schema.optional(Schema.String),
 }).annotate({ identifier: "VoiceWebSocketTransport" })
 
 export const VoiceTransport = Schema.Union([
