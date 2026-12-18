@@ -410,8 +410,8 @@ mod native {
     }
 
     /// Exact untracked input stamp gating the per-entry scan in [`pending_work`] once every entry
-    /// is settled (no `Spawning` or detached `Attached` tab, no loading/error/prompt/drifted tab,
-    /// and every ready entry already holds the current host context).
+    /// is `ViewPhase::Ready` with a live attached, idle, error-free, undrifted tab (no pending
+    /// prompt) and matching host context.
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct McpAppsQuietStamp {
         mcp_apps: (u64, u64),
@@ -496,6 +496,7 @@ mod native {
                 return true;
             }
             let Some(ready) = entry.ready() else {
+                cacheable = false;
                 return false;
             };
             if ready.sent_context.dark != ctx.dark
@@ -516,6 +517,9 @@ mod native {
                     last_load_error,
                 } => match host.tab(*tab_id) {
                     Some(tab) => {
+                        if tab.load_error.is_some() {
+                            cacheable = false;
+                        }
                         tab.loading
                             || *last_loading
                             || tab.load_error != *last_load_error

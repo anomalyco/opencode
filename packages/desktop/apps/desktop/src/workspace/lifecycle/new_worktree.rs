@@ -17,9 +17,9 @@ use crate::{App, Route, Source};
 pub(crate) static NEW_WORKTREE: Slot<NewWorktree> = Slot::new();
 
 /// Exact untracked input stamp gating `App::ensure_draft_worktrees` while a draft tab is active.
-/// Includes `stops` because `Incoming::Projects` refreshes the out-of-band `project_git` store via
-/// `commit_projects` and calls `stops.active_sync.projects_landed()` even when `projects` compares
-/// equal, and `sandboxes` because `has_worktree_at` queries `project_has_sandbox`.
+/// Includes `project_git` because `project_git(pid)` reads an out-of-band scoped store updated by
+/// `parse_project` and `commit_projects` across windows, and `sandboxes` because `has_worktree_at`
+/// queries `project_has_sandbox`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DraftWorktreeStamp {
     route: u64,
@@ -30,7 +30,7 @@ struct DraftWorktreeStamp {
     checkout: (u64, u64),
     project_state: u64,
     projects: (u64, u64),
-    stops: (u64, u64),
+    project_git: u64,
     new_worktree: (u64, u64),
     sandboxes: u64,
 }
@@ -51,7 +51,7 @@ fn draft_worktree_stamp(s: &App) -> DraftWorktreeStamp {
         checkout: (Tracked::id(s.checkout.tracked()), s.checkout.version()),
         project_state: s.project_state.state_version(),
         projects: (Tracked::id(&s.projects), Tracked::version(&s.projects)),
-        stops: (Tracked::id(&s.stops), Tracked::version(&s.stops)),
+        project_git: opencode_kit::model::project_git_version(),
         new_worktree: (slots.cell_id(&NEW_WORKTREE), slots.version(&NEW_WORKTREE)),
         sandboxes: opencode_kit::model::project_sandboxes_version(),
     }
