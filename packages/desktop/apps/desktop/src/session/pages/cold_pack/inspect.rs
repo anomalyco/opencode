@@ -6,25 +6,22 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
 
-use opencode_kit::model::{JobKind, Message, Part, SessionInfo, ToolPart, Transcript};
-use rune::Tracked;
+use opencode_kit::model::{Message, Part, SessionInfo, ToolPart, Transcript};
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
 
+use super::driver::TabIdle;
+use super::host::{ColdPackHost, PackGuard, RunningWork, SessionGuard};
+use super::near_top::NearTopState;
 use super::{
     ACTIVE_HEAVY_KEEP_TAIL, ACTIVE_HEAVY_MIN_BYTES, ACTIVE_IDLE, ACTIVE_KEEP_TAIL,
     ACTIVE_MIN_PACK_EXTRA, ACTIVE_VIEWPORT_MARGIN, ANCHOR_MARGIN, BG_HEAVY_KEEP_TAIL,
-    BG_HEAVY_MIN_BYTES, BG_IDLE, BG_KEEP_TAIL, BG_MIN_PACK_EXTRA, CHUNK_PACE, TabIdle,
-    UNPACK_GRACE,
+    BG_HEAVY_MIN_BYTES, BG_IDLE, BG_KEEP_TAIL, BG_MIN_PACK_EXTRA, CHUNK_PACE, UNPACK_GRACE,
 };
-use super::super::machines::History;
-use crate::App;
-#[cfg(feature = "perf-monitor")]
-use crate::Route;
 
 /// Non-identifying reason why a background transcript is not currently eligible for cold packing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IneligibleReason {
+pub enum IneligibleReason {
     #[cfg(feature = "perf-monitor")]
     ParkedServer,
     BelowMinMessages,
@@ -38,7 +35,7 @@ pub(crate) enum IneligibleReason {
 
 /// Read-only cold-pack classification for one resident transcript during export attribution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TranscriptPackClass {
+pub enum TranscriptPackClass {
     /// Currently visible active session in this window.
     Foreground,
     /// Background transcript with a complete-turn prefix `0..avail` ready to pack.
@@ -53,40 +50,36 @@ pub(crate) enum TranscriptPackClass {
 /// Read-only snapshot of `cold_pack::Driver` policy constants and live cooldown timing for export.
 #[cfg(feature = "perf-monitor")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ColdPackTiming {
-    pub(crate) cooldown_ms: u64,
-    pub(crate) chunk_pace_ms: u64,
-    pub(crate) keep_tail_messages: u64,
-    pub(crate) min_pack_extra_messages: u64,
-    pub(crate) driver_phase: &'static str,
-    pub(crate) wake_slot: &'static str,
-    pub(crate) next_due_in_ms: Option<u64>,
-    pub(crate) cooling_tracked_count: u64,
-    pub(crate) cooling_cooled_count: u64,
-    pub(crate) max_cooldown_elapsed_ms: Option<u64>,
+pub struct ColdPackTiming {
+    pub cooldown_ms: u64,
+    pub chunk_pace_ms: u64,
+    pub keep_tail_messages: u64,
+    pub min_pack_extra_messages: u64,
+    pub driver_phase: &'static str,
+    pub wake_slot: &'static str,
+    pub next_due_in_ms: Option<u64>,
+    pub cooling_tracked_count: u64,
+    pub cooling_cooled_count: u64,
+    pub max_cooldown_elapsed_ms: Option<u64>,
 }
 
 /// Read-only evaluator sharing the exact cold-pack guard rules between `pick_cold_candidate`
 /// and export-time transcript attribution (zero mutation, zero `Tracked` bumps, zero decode).
-pub(crate) struct ColdPackInspector<'a> {
-    app: &'a App,
+pub struct ColdPackInspector<'a> {
+    host: &'a dyn ColdPackHost,
     active_id: Option<&'a str>,
     active_root: OnceCell<&'a str>,
     parents: OnceCell<FxHashMap<&'a str, Option<&'a str>>>,
     other_shown: Vec<String>,
-    near_top: Option<std::cell::Ref<'a, super::NearTopState>>,
+    near_top: Option<std::cell::Ref<'a, NearTopState>>,
 }
 
 impl<'a> ColdPackInspector<'a> {
-    pub(super) fn capture_with_active(app: &'a App, active_id: Option<&'a str>) -> Self {
-        let active_server = app.checkout.active_untracked();
-        let other_shown = crate::windows::other_windows_shown(
-            &Tracked::untracked(&app.window).id,
-            active_server,
-        );
-        let near_top = Tracked::untracked(&app.pages).near_top.try_borrow().ok();
+    pub(super) fn capture_with_active(host: &'a dyn ColdPackHost, active_id: Option<&'a str>) -> Self {
+        let other_shown = host.other_windows_shown();
+        let near_top = host.refs().near_top.try_borrow().ok();
         Self {
-            app,
+            host,
             active_id,
             active_root: OnceCell::new(),
             parents: OnceCell::new(),
@@ -96,40 +89,31 @@ impl<'a> ColdPackInspector<'a> {
     }
 
     fn parents(&self) -> &FxHashMap<&'a str, Option<&'a str>> {
-        let sessions = Tracked::untracked(&self.app.sessions);
+        let sessions = self.host.refs().sessions;
         self.parents.get_or_init(|| build_parent_map(sessions))
     }
 
     #[cfg(feature = "perf-monitor")]
-    pub(crate) fn capture(app: &'a App) -> Self {
-        let active_server = app.checkout.active_untracked();
-        let active_id = match Tracked::untracked(&app.route) {
-            Route::Session { server, id } if server == active_server => Some(id.as_str()),
-            _ => None,
-        };
-        Self::capture_with_active(app, active_id)
+    pub fn capture(host: &'a dyn ColdPackHost) -> Self {
+        Self::capture_with_active(host, host.refs().active_session)
     }
 
     #[cfg(feature = "perf-monitor")]
-    pub(crate) fn timing(&self, now: Instant) -> ColdPackTiming {
-        Tracked::untracked(&self.app.pages).cold_pack.borrow().timing(now)
+    pub fn timing(&self, now: Instant) -> ColdPackTiming {
+        self.host.refs().driver.borrow().timing(now)
     }
 
     #[cfg(feature = "perf-monitor")]
-    pub(crate) fn classify_active(&self, sid: &str, t: &Transcript, now: Instant) -> TranscriptPackClass {
+    pub fn classify_active(&self, sid: &str, t: &Transcript, now: Instant) -> TranscriptPackClass {
         self.evaluate(sid, t, now).0
     }
 
     fn modal_open(&self) -> bool {
-        let slots = &self.app.kernel.slots;
-        slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.is_open())
-            || slots.try_untracked(&crate::fork::FORK).is_some_and(|f| f.is_open())
-            || slots.try_untracked(&crate::message_nav::JUMP).is_some_and(|j| j.open())
-            || slots.try_untracked(&crate::rewind::REWIND).is_some_and(|r| r.menu.is_some())
+        self.host.guard(PackGuard::ModalOpen)
     }
 
     pub(super) fn is_live_running(&self, sid: &str, t: &Transcript) -> bool {
-        Tracked::untracked(&self.app.running).contains(sid) || t.busy()
+        self.host.refs().running.contains(sid) || t.busy()
     }
 
     /// Full commit-time eligibility recheck for an off-UI compressed chunk: re-runs the exact
@@ -186,12 +170,7 @@ impl<'a> ColdPackInspector<'a> {
     }
 
     fn has_running_shell_or_job(&self, sid: &str) -> bool {
-        let app = self.app;
-        let active_server = app.checkout.active_untracked();
-        let shells = app.kernel.slots.try_untracked(&crate::subagents::SHELLS);
-        let job_tracker = shells.and_then(|sh| sh.jobs.get(active_server.as_str()));
-        shells.is_some_and(|sh| sh.running().iter().any(|r| r.session.as_str() == sid))
-            || job_tracker.is_some_and(|tr| tr.running().any(|j| j.owner() == sid))
+        self.host.any_running_work(sid, &mut |_| true)
     }
 
     /// Returns the `keep_tail` required to keep the active final turn (`last_user..`) and every
@@ -204,70 +183,40 @@ impl<'a> ColdPackInspector<'a> {
             return None;
         }
         let mut hot_from = last_user;
-        let app = self.app;
-        let active_server = app.checkout.active_untracked();
-        let shells = app.kernel.slots.try_untracked(&crate::subagents::SHELLS);
-        if let Some(sh) = shells {
-            for r in sh.running().iter().filter(|r| r.session.as_str() == sid) {
-                let mi = t.messages.iter().position(|m| {
+        let missing = self.host.any_running_work(sid, &mut |work| {
+            let mi = match work {
+                RunningWork::Shell { id, call } => t.messages.iter().position(|m| {
                     message_has_tool(m, |tool| {
-                        (!r.call.is_empty() && &*tool.id == r.call.as_str())
-                            || tool.payload.summary().shell_id() == Some(r.id.as_str())
+                        (!call.is_empty() && &*tool.id == call)
+                            || tool.payload.summary().shell_id() == Some(id)
                     })
-                })?;
-                let turn_start = turn_start_of(&t.messages, mi);
-                if turn_start == 0 || !matches!(t.messages[turn_start], Message::User { .. }) {
-                    return None;
-                }
-                hot_from = hot_from.min(turn_start);
+                }),
+                RunningWork::Job { id, shell_id } => t.messages.iter().position(|m| {
+                    message_has_tool(m, |tool| {
+                        tool.payload.summary().job_id_str() == Some(id)
+                            || shell_id.is_some_and(|s| tool.payload.summary().shell_id() == Some(s))
+                    })
+                }),
+            };
+            let Some(mi) = mi else {
+                return true;
+            };
+            let turn_start = turn_start_of(&t.messages, mi);
+            if turn_start == 0 || !matches!(t.messages[turn_start], Message::User { .. }) {
+                return true;
             }
-            if let Some(tr) = sh.jobs.get(active_server.as_str()) {
-                for j in tr.running().filter(|j| j.owner() == sid) {
-                    let shell_id = match &j.kind {
-                        JobKind::Shell { shell_id, .. } if !shell_id.is_empty() => Some(shell_id.as_str()),
-                        _ => None,
-                    };
-                    let mi = t.messages.iter().position(|m| {
-                        message_has_tool(m, |tool| {
-                            tool.payload.summary().job_id_str() == Some(j.id.as_str())
-                                || shell_id.is_some_and(|s| tool.payload.summary().shell_id() == Some(s))
-                        })
-                    })?;
-                    let turn_start = turn_start_of(&t.messages, mi);
-                    if turn_start == 0 || !matches!(t.messages[turn_start], Message::User { .. }) {
-                        return None;
-                    }
-                    hot_from = hot_from.min(turn_start);
-                }
-            }
+            hot_from = hot_from.min(turn_start);
+            false
+        });
+        if missing {
+            return None;
         }
         Some(t.messages.len().saturating_sub(hot_from))
     }
 
     fn blocked_structural(&self, sid: &str) -> bool {
-        let app = self.app;
-        let pages = Tracked::untracked(&app.pages);
-        let starts = Tracked::untracked(&app.queue.starts);
-        let server = pages.server();
-        let rewind = app.kernel.slots.try_untracked(&crate::rewind::REWIND);
-        let forking = app
-            .kernel
-            .slots
-            .try_untracked(&crate::fork::FORK)
-            .and_then(|f| f.forking_session());
-
         self.near_top.as_ref().is_some_and(|n| n.wants_poll(sid))
-            || starts.has(sid)
-            || pages.gap(sid)
-            || pages.bridges.contains_key(sid)
-            || matches!(
-                pages.histories.get(server, sid),
-                Some(History::Expanding { .. } | History::Filling { .. } | History::Loading { .. })
-            )
-            || app.session_untracked(sid).is_some_and(SessionInfo::has_revert)
-            || app.composer_ext.attach.echoes.iter().any(|(s, _, _)| s.as_str() == sid)
-            || rewind.is_some_and(|r| r.busy(sid))
-            || forking == Some(sid)
+            || self.host.session_guard(sid, SessionGuard::BlockedStructural)
     }
 
     fn blocked_live(&self, sid: &str, t: &Transcript) -> bool {
@@ -310,9 +259,8 @@ impl<'a> ColdPackInspector<'a> {
         } else {
             0
         };
-        let app = self.app;
-        let pages = Tracked::untracked(&app.pages);
-        let ends = Tracked::untracked(&app.timeline_fx.ends);
+        let refs = self.host.refs();
+        let ends = refs.ends;
         let normal_floor = BG_KEEP_TAIL.max(live_min_keep);
         let Some(mut normal_keep) = background_keep_tail(ends, sid, &t.messages, normal_floor) else {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::NoAnchor), 0, None);
@@ -348,14 +296,14 @@ impl<'a> ColdPackInspector<'a> {
         if t.has_unsettled_work(0..check_end) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::UnsettledWork), keep_tail, None);
         }
-        let tab_idle = pages.cold_pack.borrow().idle.get(sid).copied();
+        let tab_idle = refs.driver.borrow().idle.get(sid).copied();
         match tab_idle {
             Some(TabIdle::Cooling { since, grace_until }) => {
                 let mut due = since + BG_IDLE;
                 if let Some(g) = grace_until {
                     due = due.max(g);
                 }
-                if let Some(at) = app.transcript_edits.unpacked_at(sid) {
+                if let Some(at) = self.host.unpacked_at(sid) {
                     due = due.max(at + UNPACK_GRACE);
                 }
                 if now < due {
@@ -378,21 +326,20 @@ impl<'a> ColdPackInspector<'a> {
         t: &Transcript,
         now: Instant,
     ) -> Option<(usize, usize, Option<Instant>)> {
-        let app = self.app;
         if t.messages.len() <= ACTIVE_HEAVY_KEEP_TAIL
-            || crate::windows::any_other_live_window(&Tracked::untracked(&app.window).id)
+            || self.host.guard(PackGuard::AnyOtherLiveWindow)
             || self.blocked_live(sid, t)
         {
             return None;
         }
-        let running = Tracked::untracked(&app.running);
-        if !running.is_empty() && has_running_descendant_in(self.parents(), running, sid) {
+        let refs = self.host.refs();
+        if !refs.running.is_empty() && has_running_descendant_in(self.parents(), refs.running, sid) {
             return None;
         }
         if self.modal_open() {
             return None;
         }
-        let ends = Tracked::untracked(&app.timeline_fx.ends);
+        let ends = refs.ends;
         if !ends.at_end(sid) || ends.due(sid) || t.has_unsettled_work(0..t.messages.len()) {
             return None;
         }
@@ -416,13 +363,11 @@ impl<'a> ColdPackInspector<'a> {
         let viewport_keep = t.messages.len().saturating_sub(safe_before);
         let (avail, keep_tail) = active_pack_selection(t, viewport_keep)?;
 
-        let line_hold = Tracked::untracked(&app.timeline_fx.line_hold);
-        if is_line_draining(line_hold, sid, &t.messages) {
+        if is_line_draining(refs.line_hold, sid, &t.messages) {
             return Some((0, 0, Some(now + CHUNK_PACE)));
         }
 
-        let pages = Tracked::untracked(&app.pages);
-        let tab_idle = pages.cold_pack.borrow().idle.get(sid).copied();
+        let tab_idle = refs.driver.borrow().idle.get(sid).copied();
         let Some(TabIdle::Active { idle_since, grace_until }) = tab_idle else {
             return None;
         };
@@ -430,7 +375,7 @@ impl<'a> ColdPackInspector<'a> {
         if let Some(g) = grace_until {
             due = due.max(g);
         }
-        if let Some(at) = app.transcript_edits.unpacked_at(sid) {
+        if let Some(at) = self.host.unpacked_at(sid) {
             due = due.max(at + UNPACK_GRACE);
         }
         if now < due {
