@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::{
     Anchor, CachedReview, CachedVcs, ChangeMode, Load, RefreshEvent, ReviewCacheKey,
-    ReviewHost, ReviewPane, SessionReview, dir_key, expand_folder,
+    ReviewHost, ReviewPane, RefsAnswer, SessionReview, dir_key, expand_folder,
 };
 
 /// Prefetches `/api/vcs` for `directory` without blocking diff loads, matching Desktop's
@@ -32,6 +32,62 @@ pub fn prefetch_vcs(host: &mut dyn ReviewHost, directory: &str) {
     let review = host.review_mut();
     review.vcs_asked = Some(key.clone());
     review.vcs_fetch.request((key, dir), move |((base, dkey), dir)| async move { (base, dkey, fetch_live_vcs(&srv, &dir).await) });
+}
+
+/// Prefetches the session root's reference catalog without blocking diff loads (Asa Q3): the
+/// shared [`opencode_kit::references::ReferenceCatalog`] owns the roots, state and revision;
+/// this asks once per `(server_base, dir_key)` and feeds the answer back through
+/// [`apply_fetched_refs`].
+pub fn prefetch_references(host: &mut dyn ReviewHost, directory: &str) {
+    if directory.is_empty() {
+        return;
+    }
+    let Some(srv) = host.live_server().cloned() else { return };
+    let key = (srv.base.clone(), dir_key(directory));
+    if host.review().refs_asked.as_ref() == Some(&key) {
+        return;
+    }
+    // The panel rebound to another `(server_base, dir_key)`: its catalog restarts.
+    if host.review().refs_key.as_ref() != Some(&key) {
+        let review = host.review_mut();
+        review.refs_key = Some(key.clone());
+        review.refs = opencode_kit::references::ReferenceCatalog::default();
+    }
+    if !host.review().refs.is_idle() {
+        return;
+    }
+    let dir = directory.to_owned();
+    let review = host.review_mut();
+    review.refs_asked = Some(key.clone());
+    review.refs.mark_loading();
+    review.refs_fetch.request((key, dir), move |(key, dir)| async move {
+        RefsAnswer { key, result: opencode_kit::references::list(&srv, &dir).await }
+    });
+}
+
+/// Lands a reference-catalog answer: only the key still asked for applies (a rebound panel's
+/// stale answer is dropped); the catalog owns the state and revision either way.
+pub(crate) fn apply_fetched_refs(host: &mut dyn ReviewHost, answer: RefsAnswer) -> bool {
+    if host.review().refs_asked.as_ref() != Some(&answer.key) {
+        return false;
+    }
+    host.review_mut().refs_asked = None;
+    match answer.result {
+        Ok(infos) => host.review_mut().refs.load(&infos),
+        Err(_) => host.review_mut().refs.mark_failed(),
+    }
+    true
+}
+
+/// `reference.updated` arrived (Asa Q3): the catalog invalidates — `rev` bumps, a re-ask is
+/// wanted now unless a fetch is still in flight — and the shown panel refetches on its next
+/// pass. Returns whether the caller should treat this as a change.
+pub fn note_references_updated(host: &mut dyn ReviewHost) -> bool {
+    let refetch = host.review_mut().refs.invalidate();
+    if refetch {
+        host.review_mut().refs_asked = None;
+    }
+    refetch && host.should_refresh_on_poll()
 }
 
 /// Invalidates cached VCS metadata for `directory` when `vcs.branch.updated` arrives and refreshes
@@ -209,6 +265,7 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
 
     // Fetch `/api/vcs` concurrently on its own channel so `/api/vcs/diff` never waits on it.
     prefetch_vcs(host, &directory);
+    prefetch_references(host, &directory);
     if host.review().asked_covers(session_id, mode, rev, scope) { return; }
     let spec = {
         let review = host.review_mut();

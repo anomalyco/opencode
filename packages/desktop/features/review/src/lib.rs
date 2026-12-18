@@ -25,6 +25,7 @@ use opencode_code_view::prepared::{drop_off_ui, into_send_files};
 use opencode_code_view::{DiffDocState, ExpandMode};
 use opencode_kit::client::Server;
 use opencode_kit::async_task::AsyncLatest;
+use opencode_kit::references::{ReferenceCatalog, ReferenceInfo};
 use opencode_kit::wire_error::WireError;
 use rune::time::Instant;
 use rune::{Tx, Waker};
@@ -33,10 +34,10 @@ use serde_json::Value;
 
 pub use engine::{
     apply_reply, ensure_session, ensure_session_summary, execute_job, flush_deferred_pane_widths,
-    note_branch_updated, note_event, open_for_session, poll, prefetch_vcs, refresh,
-    refresh_on_open, rehydrate_if_reclaimed, request_file_text, request_missing_file_texts,
-    seed_pane_width, set_diff_mode, set_expand_mode, set_mode, set_pane_width, set_session_mode,
-    show, sync_narrow_wrap,
+    note_branch_updated, note_event, note_references_updated, open_for_session, poll, prefetch_vcs,
+    refresh, refresh_on_open, rehydrate_if_reclaimed, request_file_text,
+    request_missing_file_texts, seed_pane_width, set_diff_mode, set_expand_mode, set_mode,
+    set_pane_width, set_session_mode, show, sync_narrow_wrap,
 };
 pub use focus::{Anchor, Located, focus_change, locate};
 pub use folders::expand_folder;
@@ -197,6 +198,13 @@ pub struct CachedVcs {
     pub lacks_provider: bool,
 }
 
+/// A landed reference-catalog fetch, keyed by the `(server_base, dir_key)` it was asked for;
+/// a panel that rebound to another key drops the stale answer instead of applying it.
+pub(crate) struct RefsAnswer {
+    pub(crate) key: (String, String),
+    pub(crate) result: Result<Vec<ReferenceInfo>, WireError>,
+}
+
 /// Cache key mirroring Desktop's query key (`packages/gui-plugins/src/review/model.ts:327-330`):
 /// Git/Branch diffs are shared per `(server_base, directory, mode)`; Turn diffs are per session.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -295,6 +303,13 @@ pub struct ReviewPane {
     pub(crate) vcs_fetch: AsyncLatest<(String, String, Option<FetchedVcs>)>,
     pub(crate) file_fetch: AsyncLatest<FetchedFileText>,
     pub(crate) file_fetch_session: Option<String>,
+    /// The reference roots of the panel's `(server_base, dir_key)` (Asa Q3: the shared kit
+    /// catalog; state, roots and revision live there, the fetch below feeds it).
+    pub refs: ReferenceCatalog,
+    /// The `(server_base, dir_key)` the catalog was fetched for; another key restarts it.
+    pub(crate) refs_key: Option<(String, String)>,
+    pub(crate) refs_asked: Option<(String, String)>,
+    pub(crate) refs_fetch: AsyncLatest<RefsAnswer>,
     pub(crate) asked: Option<(String, ChangeMode, u64, ReviewFetchScope)>,
     /// Desktop's `waiting` (`packages/gui-plugins/src/review/machine.ts:22-28, 50, 92`): sessions
     /// whose changes were wanted before the server listed them, so their folder isn't known.
@@ -318,7 +333,9 @@ impl Default for ReviewPane {
             // Desktop's `review.diffStyle` starts split; `FILESYSTEM_DEBOUNCE` runs in `Refresh`.
             diff_mode: DiffMode::Split, expand_mode: ExpandMode::Collapse, refresh: Refresh::Idle, revision: 1,
             diff_fetch: AsyncLatest::default(), vcs_fetch: AsyncLatest::default(), file_fetch: AsyncLatest::default(),
-            file_fetch_session: None, asked: None, waiting: HashSet::new(), vcs_asked: None,
+            file_fetch_session: None, refs: ReferenceCatalog::default(), refs_key: None,
+            refs_asked: None, refs_fetch: AsyncLatest::default(), asked: None,
+            waiting: HashSet::new(), vcs_asked: None,
             vcs_cache: HashMap::new(), cache: HashMap::new(), cache_seq: 0, session_seq: 0,
             wake_due: std::cell::Cell::new(None),
         }
