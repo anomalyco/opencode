@@ -1,9 +1,11 @@
 //! Shared composer suggestion popover chrome built over `opencode_ui::popover` for the `/`
 //! commands list and Shift+↑ history list.
 
+use std::borrow::Cow;
+
 use opencode_ui::popover::{
-    ComposerPopupRow, ComposerPopupSpec, ComposerPopupStyle, ComposerRowTrail, composer_popup, composer_search_row,
-    composer_search_shell,
+    ComposerPopupRowRef, ComposerPopupSpec, ComposerPopupStyle, ComposerRowTrailRef,
+    composer_popup_with, composer_search_row, composer_search_shell,
 };
 use rune::{El, TextEdit, Tx};
 use session_view::palette::Pal;
@@ -68,7 +70,12 @@ pub(crate) fn pick_suggestion(host: &mut dyn SuggestionsHost, id: &str, tx: &mut
 /// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
 /// optional lead, a label and a muted description (`:1378-1404`). It appears and goes at once,
 /// and so does its highlight.
-pub fn popup<H: SuggestionsHost + 'static>(p: &Pal, spec: PopoverSpec, rows: Vec<PopoverRow>, active: Option<&str>) -> El {
+pub fn popup<H: SuggestionsHost + 'static>(
+    p: &Pal,
+    spec: PopoverSpec,
+    mut rows: Vec<PopoverRow>,
+    active: Option<&str>,
+) -> El {
     let spec = ComposerPopupSpec {
         key: spec.key,
         label: spec.label,
@@ -79,23 +86,25 @@ pub fn popup<H: SuggestionsHost + 'static>(p: &Pal, spec: PopoverSpec, rows: Vec
         section: None,
         style: ComposerPopupStyle::ListSurface,
     };
-    let rows = rows
-        .into_iter()
-        .map(|r| ComposerPopupRow {
-            id: r.id,
-            key: r.key,
-            label: r.label,
-            lead: r.lead,
-            description: r.description,
-            trail: ComposerRowTrail::Keycaps(r.keycaps),
-        })
-        .collect();
-    composer_popup::<H>(
+    let mut leads: Vec<Option<El>> = rows.iter_mut().map(|r| r.lead.take()).collect();
+    let rows_ref = rows.as_slice();
+    composer_popup_with(
         p,
         spec,
-        rows,
-        active,
-        |s, id, tx| super::suggest_pointed(s, id, tx),
-        |s, id, tx| pick_suggestion(s, id, tx),
+        rows_ref.len(),
+        |idx| active == Some(rows_ref[idx].id.as_str()),
+        |idx| {
+            let r = &rows_ref[idx];
+            ComposerPopupRowRef {
+                id: &r.id,
+                key: Cow::Borrowed(&r.key),
+                label: Cow::Borrowed(&r.label),
+                lead: leads[idx].take(),
+                description: Cow::Borrowed(&r.description),
+                trail: ComposerRowTrailRef::Keycaps(&r.keycaps),
+            }
+        },
+        |s: &mut H, id: &str, tx: &mut Tx| super::suggest_pointed(s, id, tx),
+        |s: &mut H, id: &str, tx: &mut Tx| pick_suggestion(s, id, tx),
     )
 }
