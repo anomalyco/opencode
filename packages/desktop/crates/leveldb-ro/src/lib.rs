@@ -17,8 +17,8 @@ use std::ops::Bound;
 use std::path::Path;
 
 use crate::codec::{
-    VALUE_TYPE_DELETION, VALUE_TYPE_VALUE, for_each_record, invalid_data, read_len_prefixed,
-    read_varint_u64,
+    VALUE_TYPE_DELETION, VALUE_TYPE_VALUE, WalMode, for_each_record, invalid_data,
+    read_len_prefixed, read_varint32, read_varint64,
 };
 use crate::table::read_table;
 
@@ -26,6 +26,11 @@ const DEFAULT_MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 const DEFAULT_MAX_BLOCK_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CURRENT_BYTES: usize = 4096;
+const MAX_DIR_FILES: usize = 65_536;
+const MAX_LIVE_FILES: usize = 65_536;
+const MAX_EDIT_FILES: usize = 65_536;
+const MAX_LOG_FILES: usize = 4_096;
+const MAX_ENTRIES: usize = 1_048_576;
 const WRITE_BATCH_HEADER_LEN: usize = 12;
 const BYTEWISE_COMPARATOR: &str = "leveldb.BytewiseComparator";
 
@@ -129,6 +134,9 @@ impl Source for DirSource<'_> {
             if entry.file_type()?.is_file()
                 && let Some(name) = entry.file_name().to_str()
             {
+                if names.len() >= MAX_DIR_FILES {
+                    return Err(invalid_data("directory exceeds file count cap"));
+                }
                 names.push(name.to_owned());
             }
         }
@@ -137,6 +145,7 @@ impl Source for DirSource<'_> {
 
     fn read_file(&self, name: &str, max_bytes: usize) -> io::Result<Cow<'_, [u8]>> {
         let path = self.0.join(name);
+        // Check-then-open without `libc`/`O_NOFOLLOW`; browser caller copies into a private directory first.
         let meta = fs::symlink_metadata(&path)?;
         if !meta.file_type().is_file() {
             return Err(invalid_data("expected regular file"));
@@ -159,6 +168,9 @@ struct MemSource<'a>(&'a [(String, Vec<u8>)]);
 
 impl Source for MemSource<'_> {
     fn list_names(&self) -> io::Result<Vec<String>> {
+        if self.0.len() > MAX_DIR_FILES {
+            return Err(invalid_data("directory exceeds file count cap"));
+        }
         Ok(self.0.iter().map(|(name, _)| name.clone()).collect())
     }
 
@@ -231,6 +243,9 @@ impl<'a> EntryMap<'a> {
             });
             return Ok(());
         }
+        if self.entries.len() >= MAX_ENTRIES {
+            return Err(invalid_data("snapshot exceeds entry count cap"));
+        }
         let next_bytes = self
             .stored_bytes
             .checked_add(user_key.len())
@@ -267,7 +282,7 @@ struct Manifest {
     prev_log_number: Option<u64>,
     next_file_number: Option<u64>,
     last_sequence: Option<u64>,
-    live_files: BTreeSet<(u64, u64)>,
+    live_files: BTreeSet<(u32, u64)>,
 }
 
 fn open_source(source: &dyn Source, options: &Options<'_>) -> io::Result<Snapshot> {
@@ -277,9 +292,12 @@ fn open_source(source: &dyn Source, options: &Options<'_>) -> io::Result<Snapsho
     let manifest_bytes = source.read_file(manifest_name, options.max_file_bytes)?;
 
     let mut manifest = Manifest::default();
-    for_each_record(&manifest_bytes, options.max_file_bytes, |rec| {
-        apply_version_edit(rec, &mut manifest)
-    })?;
+    for_each_record(
+        &manifest_bytes,
+        options.max_file_bytes,
+        WalMode::Strict,
+        |rec| apply_version_edit(rec, &mut manifest),
+    )?;
 
     let log_number = manifest
         .log_number
@@ -299,12 +317,22 @@ fn open_source(source: &dyn Source, options: &Options<'_>) -> io::Result<Snapsho
     for name in source.list_names()? {
         match parse_numbered_file(&name) {
             Some((num, FileKind::Table { is_ldb })) => {
-                if is_ldb || !tables.contains_key(&num) {
+                if let Some(existing) = tables.get_mut(&num) {
+                    if is_ldb {
+                        *existing = name;
+                    }
+                } else {
+                    if tables.len() >= MAX_LIVE_FILES {
+                        return Err(invalid_data("directory exceeds table file cap"));
+                    }
                     tables.insert(num, name);
                 }
             }
             Some((num, FileKind::Log)) => {
-                if num >= log_number || num == prev_log_number {
+                if num >= log_number || (prev_log_number != 0 && num == prev_log_number) {
+                    if logs.len() >= MAX_LOG_FILES {
+                        return Err(invalid_data("directory exceeds log file cap"));
+                    }
                     logs.push((num, name));
                 }
             }
@@ -328,9 +356,12 @@ fn open_source(source: &dyn Source, options: &Options<'_>) -> io::Result<Snapsho
     }
     for (_, name) in &logs {
         let data = source.read_file(name, options.max_file_bytes)?;
-        for_each_record(&data, options.max_file_bytes, |rec| {
-            apply_write_batch(rec, &mut entries)
-        })?;
+        for_each_record(
+            &data,
+            options.max_file_bytes,
+            WalMode::TolerateTruncatedTail,
+            |rec| apply_write_batch(rec, &mut entries),
+        )?;
     }
 
     Ok(entries.into_snapshot())
@@ -380,7 +411,7 @@ fn apply_version_edit(rec: &[u8], manifest: &mut Manifest) -> io::Result<()> {
 
     while pos < rec.len() {
         let tag =
-            read_varint_u64(rec, &mut pos).ok_or_else(|| invalid_data("truncated manifest tag"))?;
+            read_varint32(rec, &mut pos).ok_or_else(|| invalid_data("truncated manifest tag"))?;
         match tag {
             // Comparator
             1 => {
@@ -395,27 +426,27 @@ fn apply_version_edit(rec: &[u8], manifest: &mut Manifest) -> io::Result<()> {
             // LogNumber
             2 => {
                 log_number = Some(
-                    read_varint_u64(rec, &mut pos)
+                    read_varint64(rec, &mut pos)
                         .ok_or_else(|| invalid_data("truncated log number"))?,
                 );
             }
             // NextFileNumber
             3 => {
                 next_file_number = Some(
-                    read_varint_u64(rec, &mut pos)
+                    read_varint64(rec, &mut pos)
                         .ok_or_else(|| invalid_data("truncated next file number"))?,
                 );
             }
             // LastSequence
             4 => {
                 last_sequence = Some(
-                    read_varint_u64(rec, &mut pos)
+                    read_varint64(rec, &mut pos)
                         .ok_or_else(|| invalid_data("truncated last sequence"))?,
                 );
             }
             // CompactPointer (level, internal_key)
             5 => {
-                if read_varint_u64(rec, &mut pos).is_none()
+                if read_varint32(rec, &mut pos).is_none()
                     || read_len_prefixed(rec, &mut pos).is_none()
                 {
                     return Err(invalid_data("truncated compact pointer"));
@@ -423,30 +454,36 @@ fn apply_version_edit(rec: &[u8], manifest: &mut Manifest) -> io::Result<()> {
             }
             // DeletedFile (level, file_number)
             6 => {
-                let level = read_varint_u64(rec, &mut pos)
+                let level = read_varint32(rec, &mut pos)
                     .ok_or_else(|| invalid_data("truncated deleted file level"))?;
-                let num = read_varint_u64(rec, &mut pos)
+                let num = read_varint64(rec, &mut pos)
                     .ok_or_else(|| invalid_data("truncated deleted file number"))?;
+                if deleted.len() >= MAX_EDIT_FILES {
+                    return Err(invalid_data("manifest edit exceeds deleted file cap"));
+                }
                 deleted.push((level, num));
             }
             // NewFile (level, file_number, file_size, smallest, largest)
             7 => {
-                let level = read_varint_u64(rec, &mut pos)
+                let level = read_varint32(rec, &mut pos)
                     .ok_or_else(|| invalid_data("truncated new file level"))?;
-                let num = read_varint_u64(rec, &mut pos)
+                let num = read_varint64(rec, &mut pos)
                     .ok_or_else(|| invalid_data("truncated new file number"))?;
-                if read_varint_u64(rec, &mut pos).is_none()
+                if read_varint64(rec, &mut pos).is_none()
                     || read_len_prefixed(rec, &mut pos).is_none()
                     || read_len_prefixed(rec, &mut pos).is_none()
                 {
                     return Err(invalid_data("truncated new file entry"));
+                }
+                if added.len() >= MAX_EDIT_FILES {
+                    return Err(invalid_data("manifest edit exceeds added file cap"));
                 }
                 added.push((level, num));
             }
             // PrevLogNumber
             9 => {
                 prev_log_number = Some(
-                    read_varint_u64(rec, &mut pos)
+                    read_varint64(rec, &mut pos)
                         .ok_or_else(|| invalid_data("truncated prev log number"))?,
                 );
             }
@@ -471,6 +508,9 @@ fn apply_version_edit(rec: &[u8], manifest: &mut Manifest) -> io::Result<()> {
         manifest.live_files.remove(&entry);
     }
     for entry in added {
+        if !manifest.live_files.contains(&entry) && manifest.live_files.len() >= MAX_LIVE_FILES {
+            return Err(invalid_data("manifest exceeds live file cap"));
+        }
         manifest.live_files.insert(entry);
     }
     Ok(())

@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::io;
 
 use crate::codec::{
-    VALUE_TYPE_DELETION, VALUE_TYPE_VALUE, crc32c_two, invalid_data, read_varint_usize, unmask_crc,
+    VALUE_TYPE_DELETION, VALUE_TYPE_VALUE, crc32c_two, invalid_data, read_varint32_usize,
+    read_varint64_usize, unmask_crc,
 };
 use crate::{EntryMap, Options};
 
@@ -17,6 +18,8 @@ const BLOCK_TRAILER_LEN: usize = 5;
 const COMPRESSION_NONE: u8 = 0;
 const COMPRESSION_SNAPPY: u8 = 1;
 const INTERNAL_TAG_LEN: usize = 8;
+const MAX_INDEX_BLOCKS: usize = 262_144;
+const MAX_BLOCK_ENTRIES: usize = 262_144;
 
 #[derive(Clone, Copy)]
 struct BlockHandle {
@@ -27,19 +30,20 @@ struct BlockHandle {
 impl BlockHandle {
     fn decode(src: &[u8], pos: &mut usize) -> io::Result<Self> {
         let offset =
-            read_varint_usize(src, pos).ok_or_else(|| invalid_data("invalid block offset"))?;
-        let size = read_varint_usize(src, pos).ok_or_else(|| invalid_data("invalid block size"))?;
+            read_varint64_usize(src, pos).ok_or_else(|| invalid_data("invalid block offset"))?;
+        let size =
+            read_varint64_usize(src, pos).ok_or_else(|| invalid_data("invalid block size"))?;
         Ok(Self { offset, size })
     }
 
-    fn check_bounds(self, file_len: usize) -> io::Result<()> {
+    fn check_bounds(self, data_end: usize) -> io::Result<()> {
         let end = self
             .offset
             .checked_add(self.size)
             .and_then(|n| n.checked_add(BLOCK_TRAILER_LEN))
             .ok_or_else(|| invalid_data("block range overflow"))?;
-        if end > file_len {
-            return Err(invalid_data("block handle past end of file"));
+        if end > data_end {
+            return Err(invalid_data("block handle past end of table data"));
         }
         Ok(())
     }
@@ -54,7 +58,9 @@ pub(crate) fn read_table(
     if data.len() < FOOTER_LEN {
         return Err(invalid_data("truncated sstable"));
     }
-    let footer = &data[data.len() - FOOTER_LEN..];
+    let data_end = data.len() - FOOTER_LEN;
+    let body = &data[..data_end];
+    let footer = &data[data_end..];
     let magic = u64::from_le_bytes([
         footer[40], footer[41], footer[42], footer[43], footer[44], footer[45], footer[46],
         footer[47],
@@ -66,16 +72,19 @@ pub(crate) fn read_table(
     let mut fpos = 0usize;
     let metaindex = BlockHandle::decode(&footer[..FOOTER_BODY_LEN], &mut fpos)?;
     let index = BlockHandle::decode(&footer[..FOOTER_BODY_LEN], &mut fpos)?;
-    metaindex.check_bounds(data.len())?;
+    metaindex.check_bounds(data_end)?;
 
-    let index_block = read_block(data, index, options.max_block_bytes)?;
+    let index_block = read_block(body, index, options.max_block_bytes)?;
     let mut seen_offsets = BTreeSet::new();
     let mut past_prefix = false;
 
     for_each_block_entry(&index_block, |sep_key, handle_bytes| {
         let mut hpos = 0usize;
         let handle = BlockHandle::decode(handle_bytes, &mut hpos)?;
-        handle.check_bounds(data.len())?;
+        handle.check_bounds(data_end)?;
+        if seen_offsets.len() >= MAX_INDEX_BLOCKS {
+            return Err(invalid_data("sstable exceeds index block cap"));
+        }
         if !seen_offsets.insert(handle.offset) {
             return Err(invalid_data("duplicate data block offset"));
         }
@@ -92,7 +101,7 @@ pub(crate) fn read_table(
                 past_prefix = true;
             }
         }
-        let data_block = read_block(data, handle, options.max_block_bytes)?;
+        let data_block = read_block(body, handle, options.max_block_bytes)?;
         for_each_block_entry(&data_block, |internal_key, value| {
             if internal_key.len() < INTERNAL_TAG_LEN {
                 return Err(invalid_data("truncated internal key"));
@@ -121,20 +130,20 @@ pub(crate) fn read_table(
 }
 
 fn read_block(
-    data: &[u8],
+    body: &[u8],
     handle: BlockHandle,
     max_block_bytes: usize,
 ) -> io::Result<Cow<'_, [u8]>> {
-    handle.check_bounds(data.len())?;
+    handle.check_bounds(body.len())?;
     let payload_end = handle.offset + handle.size;
-    let payload = &data[handle.offset..payload_end];
-    let compression = data[payload_end];
+    let payload = &body[handle.offset..payload_end];
+    let compression = body[payload_end];
     let crc_start = payload_end + 1;
     let stored_crc = u32::from_le_bytes([
-        data[crc_start],
-        data[crc_start + 1],
-        data[crc_start + 2],
-        data[crc_start + 3],
+        body[crc_start],
+        body[crc_start + 1],
+        body[crc_start + 2],
+        body[crc_start + 3],
     ]);
     if crc32c_two(payload, &[compression]) != unmask_crc(stored_crc) {
         return Err(invalid_data("block checksum mismatch"));
@@ -187,13 +196,18 @@ fn for_each_block_entry(
     let entries_end = block.len() - restarts_bytes;
     let entries_slice = &block[..entries_end];
     let mut pos = 0usize;
+    let mut count = 0usize;
     let mut key = Vec::new();
     while pos < entries_end {
-        let shared = read_varint_usize(entries_slice, &mut pos)
+        if count >= MAX_BLOCK_ENTRIES {
+            return Err(invalid_data("block exceeds entry count cap"));
+        }
+        count += 1;
+        let shared = read_varint32_usize(entries_slice, &mut pos)
             .ok_or_else(|| invalid_data("truncated block shared length"))?;
-        let non_shared = read_varint_usize(entries_slice, &mut pos)
+        let non_shared = read_varint32_usize(entries_slice, &mut pos)
             .ok_or_else(|| invalid_data("truncated block non-shared length"))?;
-        let val_len = read_varint_usize(entries_slice, &mut pos)
+        let val_len = read_varint32_usize(entries_slice, &mut pos)
             .ok_or_else(|| invalid_data("truncated block value length"))?;
         if shared > key.len() {
             return Err(invalid_data(
