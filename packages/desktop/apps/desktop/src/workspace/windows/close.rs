@@ -157,6 +157,8 @@ pub(super) fn hide_window(host: &mut dyn WindowsHost, tx: &mut Tx) {
 
 /// Applies the last-window hide/defer policy for a main window given whether `others` remain.
 fn finish_main_close(host: &mut dyn WindowsHost, others: bool, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = host;
     match close_window(others, cfg!(target_os = "macos")) {
         CloseWindow::Close => {
             #[cfg(not(target_arch = "wasm32"))]

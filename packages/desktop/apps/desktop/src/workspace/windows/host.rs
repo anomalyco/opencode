@@ -85,7 +85,7 @@ pub struct ClosedWindowArchive {
 
 /// Metadata snapshot of a live saved window used for tab tear-out hit testing.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SavedWindowEntry {
     pub id: String,
     pub handle: WindowHandle,

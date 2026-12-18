@@ -153,7 +153,7 @@ mod native {
     /// Receives initial, coalesced, deduplicated native window placement (never called on Wayland,
     /// headless, or web). Updates browser minimization and plugin visibility immediately, and
     /// debounces frame persistence without forcing a redraw.
-    pub(super) fn on_window_placement(host: &mut dyn WindowsHost, p: rune::WindowPlacement, tx: &mut rune::Tx) -> bool {
+    pub fn on_window_placement(host: &mut dyn WindowsHost, p: rune::WindowPlacement, tx: &mut rune::Tx) -> bool {
         // On macOS, AppKit's `isMiniaturized` can stay true briefly into deminiaturize after
         // `on_visibility(true)` with no later event; keep raw `p` for `Placement::step` and
         // flush-on-minimize, and gate visibility sync on `!tx.window_visible()`.
@@ -177,7 +177,7 @@ mod native {
     /// Receives native content size, scale, output presence, and maximized/full-screen state on
     /// Wayland, where `on_placement` never fires.
     #[cfg(target_os = "linux")]
-    pub(super) fn on_window_geometry(host: &dyn WindowsHost, g: rune::WindowGeometry, tx: &mut rune::Tx) -> bool {
+    pub fn on_window_geometry(host: &dyn WindowsHost, g: rune::WindowGeometry, tx: &mut rune::Tx) -> bool {
         let win = host.window_cells_untracked();
         let cur = win.placement.get();
         if matches!(cur, super::super::placement::Placement::Placed { .. }) {
@@ -201,7 +201,7 @@ mod native {
 
     /// Flushes any debounced placement frame and deferred window persistence on hide/occlusion
     /// or rest and cancels their wakes.
-    pub(super) fn flush_pending_placement(host: &dyn WindowsHost, tx: &mut rune::Tx) {
+    pub fn flush_pending_placement(host: &dyn WindowsHost, tx: &mut rune::Tx) {
         persist_poll_impl::flush_deferred(host, Some(tx));
         if persists_window(host) {
             run_placement_save(host, PlacementSaveEvent::Flush, Some(tx));
@@ -209,7 +209,7 @@ mod native {
     }
 
     /// Flushes a debounced placement frame once settled. Performs zero periodic OS `placement()` queries.
-    pub(super) fn poll_placement_save(host: &dyn WindowsHost, now: f64, tx: &mut rune::Tx) {
+    pub fn poll_placement_save(host: &dyn WindowsHost, now: f64, tx: &mut rune::Tx) {
         if persists_window(host) {
             run_placement_save(host, PlacementSaveEvent::Poll { now }, Some(tx));
         }
@@ -240,7 +240,7 @@ mod native {
     /// The window is closing. Unless it's the last one open or the app is quitting
     /// (`rune::quitting`: macOS Quit, the end of a Windows session), it's forgotten, files and
     /// all (Desktop's `registry.closed`); otherwise it opens again next launch where it was.
-    pub(super) fn window_closed(host: &mut dyn WindowsHost) {
+    pub fn window_closed(host: &mut dyn WindowsHost) {
         persist_poll_impl::flush_deferred(host, None);
         let id = host.window_cells_untracked().id.to_owned();
         let was_opening = registry::clear_opening(&id);
@@ -325,7 +325,7 @@ mod native {
     /// The app starts to quit (`on_quit`, in every open window): the open windows' ids, this
     /// window's frame and everything it keeps go out now, so a quit, an update's restart or a
     /// Windows logoff opens every window again where it was.
-    pub(super) fn window_quitting(host: &mut dyn WindowsHost) {
+    pub fn window_quitting(host: &mut dyn WindowsHost) {
         persist_poll_impl::flush_deferred(host, None);
         if !persists_window(host) {
             return;
@@ -357,7 +357,7 @@ mod native {
 
     /// Saves the restored window list (including any pending reopen) when `.on_quit` runs
     /// after `.on_close` already completed quit teardown for this window.
-    pub(super) fn save_quit_window_ids(host: &dyn WindowsHost) {
+    pub fn save_quit_window_ids(host: &dyn WindowsHost) {
         if !persists_window(host) {
             return;
         }
