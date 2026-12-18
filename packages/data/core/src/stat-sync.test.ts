@@ -209,6 +209,35 @@ describe("data sync steps", () => {
     expect(counts()).toEqual([4, 0, 0])
   })
 
+  test("an empty history refresh preserves Honeycomb days and weeks before lake coverage", async () => {
+    using db = new Database(":memory:")
+    const store = statStore(db)
+    const plan = await Effect.runPromise(
+      planDataSync(new Date("2026-07-06T03:20:00Z"), { history: true, loadCatalog }).pipe(
+        Effect.provide(services({ events: [] })),
+      ),
+    )
+    const keys = ["2026-06-20", "2026-06-21", "2026-W25", "2026-W26"]
+    const periods = plan.periods.filter((item) => keys.includes(item.key))
+    expect(periods).toHaveLength(4)
+    for (const item of periods) {
+      for (const tier of ["Zen", "all"]) {
+        db.run(
+          `INSERT INTO geo_stat (grain, period_key, dataset, tier, client, source, provider, model, country)
+          VALUES (?, ?, 'zen', ?, 'all', 'all', 'all', 'all', 'ES')`,
+          [item.grain, item.key, tier],
+        )
+      }
+      await Effect.runPromise(syncStatPeriod(item, plan.catalog).pipe(Effect.provide(store)))
+    }
+    expect(db.query("SELECT period_key, tier FROM geo_stat ORDER BY period_key, tier").values()).toEqual([
+      ["2026-06-20", "Zen"],
+      ["2026-06-20", "all"],
+      ["2026-W25", "Zen"],
+      ["2026-W25", "all"],
+    ])
+  })
+
   test("drops retired and hidden dimensions from a period with no remaining rows", async () => {
     const events: string[] = []
     using db = new Database(":memory:")

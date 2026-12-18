@@ -176,10 +176,12 @@ export const syncStatPeriod = Effect.fn("StatSync.period")(function* (
     { concurrency: "unbounded" },
   ).pipe(Effect.map((batches) => batches.flat()))
   const scope = { grain: period.grain, periodKey: period.key, dataset: Resource.DataSyncConfig.dataset }
-  // A replay may cover only part of a previously completed day or week.
-  // Only the full interval can prove that a missing key has disappeared.
-  const full = Date.parse(period.end) - Date.parse(period.start) === (period.grain === "day" ? 1 : 7) * 86_400_000
-  if (full && !completeStats(rows, scope))
+  // Match SITE_USAGE_SCOPE in domain/home.ts. The lake cannot invalidate
+  // earlier Honeycomb rollups or keys outside a partial replay's interval.
+  const reconcile =
+    period.key >= (period.grain === "day" ? "2026-06-21" : "2026-W26") &&
+    Date.parse(period.end) - Date.parse(period.start) === (period.grain === "day" ? 1 : 7) * 86_400_000
+  if (reconcile && !completeStats(rows, scope))
     return yield* Effect.fail(new R2SqlQueryError({ message: `Incomplete stats for ${period.key}` }))
   const modelRows = modelRowsFromAggregates(
     rows.filter((row) => row.dimension === "model").flatMap((row) => toModelAggregate(row, catalog)),
@@ -229,7 +231,7 @@ export const syncStatPeriod = Effect.fn("StatSync.period")(function* (
     { concurrency: "unbounded", discard: true },
   )
 
-  if (full) {
+  if (reconcile) {
     const db = yield* DrizzleClient
     yield* Effect.tryPromise({
       try: async () => {
