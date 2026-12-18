@@ -21,7 +21,8 @@ const OPENCODE_WWW_AUTHENTICATE: &str = "Basic realm=\"Secure Area\"";
 const MAX_AUTH_BODY_BYTES: usize = 16 << 10;
 
 pub(in crate::client) enum AuthBody<'a> {
-    /// Request method (`HEAD`) forbids a response body; classify from headers alone.
+    /// Request method (`HEAD`) forbids a response body; confirm ambiguous JSON refusals via
+    /// `GET /api/info` before revoking credentials.
     Head,
     /// Buffered error body bytes (empty if the server sent no body).
     Bytes(&'a [u8]),
@@ -81,14 +82,22 @@ fn has_expected_opencode_tag(status: u16, body: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-fn is_opencode_auth_refusal(resp: &AuthResponse<'_>) -> bool {
+enum AuthClassification {
+    ProxyIntercepted,
+    AmbiguousHead,
+    ConfirmedOpenCode,
+}
+
+fn classify_auth_response(resp: &AuthResponse<'_>) -> AuthClassification {
     if !headers_may_be_opencode(resp.redirected, resp.content_type, resp.www_authenticate) {
-        return false;
+        return AuthClassification::ProxyIntercepted;
     }
     match resp.body {
-        AuthBody::Bytes(bytes) => has_expected_opencode_tag(resp.status, bytes),
-        AuthBody::Head => true,
-        AuthBody::Unreadable => false,
+        AuthBody::Bytes(bytes) if has_expected_opencode_tag(resp.status, bytes) => {
+            AuthClassification::ConfirmedOpenCode
+        }
+        AuthBody::Head => AuthClassification::AmbiguousHead,
+        AuthBody::Bytes(_) | AuthBody::Unreadable => AuthClassification::ProxyIntercepted,
     }
 }
 
@@ -191,29 +200,36 @@ async fn read_auth_body_bounded(
 /// records interception via [`note_intercepted`] (which triggers a guarded same-origin reload) and
 /// preserves saved OpenCode credentials.
 ///
-/// Returns `false` when OpenCode itself refused the request:
-/// - `401` (or `403` directly from `/api/info`) clears any stale interception hint and notifies
-///   the page to revoke matching credentials.
-/// - `403` from any other endpoint confirms `(base, auth)` against `/api/info` before revoking
-///   stored credentials so operation-specific `ForbiddenError`s stay local.
+/// Returns `false` when OpenCode itself refused the request or a bodyless JSON `HEAD` needs
+/// confirmation:
+/// - Confirmed `401` (or `403` directly from `/api/info`) clears any stale interception hint and
+///   notifies the page to revoke matching credentials.
+/// - Confirmed `403` from any other endpoint and bodyless JSON `HEAD` `401`/`403` responses
+///   confirm `(base, auth)` via a fresh `GET /api/info` probe (never recursing into `HEAD`)
+///   before revoking stored credentials.
 pub(in crate::client) fn handle_auth_response(server: &Server, resp: AuthResponse<'_>) -> bool {
     if !matches!(resp.status, 401 | 403) {
         return false;
     }
-    if !is_opencode_auth_refusal(&resp) {
-        note_intercepted(&server.base);
-        return true;
+    match classify_auth_response(&resp) {
+        AuthClassification::ProxyIntercepted => {
+            note_intercepted(&server.base);
+            true
+        }
+        AuthClassification::ConfirmedOpenCode if resp.status == 401 || resp.from_info => {
+            clear_intercepted(&server.base);
+            notify_page_auth_rejected(&server.base, server.auth.as_deref());
+            false
+        }
+        AuthClassification::ConfirmedOpenCode | AuthClassification::AmbiguousHead => {
+            let server = server.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ =
+                    probe_info_cached(&server, INFO_FETCH_TIMEOUT, ProbePolicy::Fresh, None).await;
+            });
+            false
+        }
     }
-    if resp.status == 401 || resp.from_info {
-        clear_intercepted(&server.base);
-        notify_page_auth_rejected(&server.base, server.auth.as_deref());
-        return false;
-    }
-    let server = server.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        let _ = probe_info_cached(&server, INFO_FETCH_TIMEOUT, ProbePolicy::Fresh, None).await;
-    });
-    false
 }
 
 /// Inspects a `web_sys::Response` for `401`/`403`, reading at most [`MAX_AUTH_BODY_BYTES`] only
