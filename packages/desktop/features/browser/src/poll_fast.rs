@@ -66,7 +66,7 @@ pub(crate) struct ResidencyWakeStamp {
 /// Exact O(1) input snapshot for `plugin_host::native::browser::version(app)` when
 /// `overlay` is `Idle` and `active_app_reviews` is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BrowserVersionStamp {
+pub struct BrowserVersionStamp {
     core: CoreBrowserStamp,
     status_seq: u64,
     icons_finished: usize,
@@ -82,7 +82,7 @@ type ResidencyBusyCache = (TranscriptBusyKey, (u64, u64), bool, u64);
 
 /// Interior-mutable idle poll caches stored on `BrowserVisibilityState` (zero fields on `App`).
 #[derive(Clone, Debug, Default)]
-pub(crate) struct BrowserPollCache {
+pub struct BrowserPollCache {
     /// `(cell_id, last_raw_ver, effective_ver)` so pure CDP polls/pops never invalidate UI/tab stamps.
     effective_browser_ver: Cell<(u64, u64, u64)>,
     /// Monotonic counter bumped whenever `BrowserPane::panel_surfaces` changes.
@@ -104,7 +104,7 @@ pub(crate) struct BrowserPollCache {
     /// `tick_browser_residency_at` -> `browser_residency_wake_at` pair are O(1).
     pub(crate) residency_transcript_busy: Cell<Option<ResidencyBusyCache>>,
     /// Cached `(stamp, hash)` for `plugin_host::native::browser::version(app)`.
-    pub(crate) dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
+    pub dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
     /// Cached `(effective_browser_cell, stamp)` for `App::note_browser_heard`.
     pub(super) heard_stamp: Cell<Option<((u64, u64), u64)>>,
     /// Lock-free flag set by preview fetch workers right after sending on `preview_errors`.
@@ -139,7 +139,7 @@ impl BrowserPollCache {
 
 /// O(1) cached `store_version("browser", "rune.sitePermissions")` gated on global `store::generation()`.
 #[inline]
-pub(crate) fn site_permissions_version(app: &dyn BrowserSurfaceHost) -> u64 {
+pub fn site_permissions_version(app: &dyn BrowserSurfaceHost) -> u64 {
     let cache = &app.browser_untracked().visibility.cache.site_perms_store_gen;
     let store_gen = app.store_generation();
     if let Some((cached_gen, cached_ver)) = cache.get()
@@ -155,7 +155,7 @@ pub(crate) fn site_permissions_version(app: &dyn BrowserSurfaceHost) -> u64 {
 /// Effective `(cell_id, version)` for the window's `BrowserPane`, absorbing pure CDP
 /// dequeue/poll version bumps that mutated zero visible UI or tab metadata.
 #[inline]
-pub(crate) fn effective_browser_cell(app: &dyn BrowserSurfaceHost) -> (u64, u64) {
+pub fn effective_browser_cell(app: &dyn BrowserSurfaceHost) -> (u64, u64) {
     let (id, raw) = app.browser_cell();
     let slot = &app.browser_untracked().visibility.cache.effective_browser_ver;
     let (cid, last_raw, eff) = slot.get();
@@ -171,7 +171,7 @@ pub(crate) fn effective_browser_cell(app: &dyn BrowserSurfaceHost) -> (u64, u64)
 /// (`poll_slice` with zero non-CDP mutations, or `pop_cdp_event`), preserving any earlier
 /// unabsorbed mutation between `last_raw` and `pre_ver`.
 #[inline]
-pub(crate) fn absorb_cdp_only_bump(app: &dyn BrowserSurfaceHost, pre_ver: u64, post_ver: u64) {
+pub fn absorb_cdp_only_bump(app: &dyn BrowserSurfaceHost, pre_ver: u64, post_ver: u64) {
     if pre_ver == post_ver {
         return;
     }
@@ -286,7 +286,7 @@ pub(crate) fn residency_wake_stamp(app: &dyn BrowserRpcHost, connected: bool) ->
     }
 }
 
-pub(crate) fn browser_version_stamp(app: &dyn BrowserSurfaceHost, github_pr_gen: u64, browser_editor_focused: bool) -> BrowserVersionStamp {
+pub fn browser_version_stamp(app: &dyn BrowserSurfaceHost, github_pr_gen: u64, browser_editor_focused: bool) -> BrowserVersionStamp {
     let browser = app.browser_untracked();
     let (embeds, composer_focused) = app.version_host_stamp();
     let flags = u8::from(composer_focused) | (u8::from(browser_editor_focused) << 1);
@@ -308,7 +308,7 @@ pub(crate) fn browser_version_stamp(app: &dyn BrowserSurfaceHost, github_pr_gen:
 /// queues/overlays/devtools/cookie jobs/extension events/previews exist, settled visibility,
 /// openers, prompt-UI, viewport, focus, and residency stamps match, and `poll_wake` already
 /// covers the earliest pending deadline.
-pub(crate) fn is_browser_poll_quiet(app: &dyn BrowserRpcHost, now: Instant, now_clock: f64) -> bool {
+pub fn is_browser_poll_quiet(app: &dyn BrowserRpcHost, now: Instant, now_clock: f64) -> bool {
     let b = app.browser_untracked();
     let host = &b.host;
     let (quiet, connected, ready) = host.quiet_snapshot(now);

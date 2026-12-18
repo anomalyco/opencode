@@ -11,7 +11,7 @@ use super::host::BrowserSurfaceHost;
 pub(super) const EMPTY_HEARD_STAMP: u64 = 0;
 
 /// Hands `plugin.browser/preferences`' mute rules to the host after a store write.
-pub(crate) fn sync_browser_audio_prefs(app: &mut dyn BrowserSurfaceHost) {
+pub fn sync_browser_audio_prefs(app: &mut dyn BrowserSurfaceHost) {
     let store_gen = app.store_generation();
     if app.browser_untracked().audio_prefs_gen == Some(store_gen) {
         return;
@@ -35,7 +35,7 @@ pub fn browser_heard_stamp(app: &dyn BrowserSurfaceHost) -> u64 {
 
 /// Moves `HEARD` after a poll when the pages you hear changed, answering whether it did: the
 /// browser's own updates redraw only its plugin, not the tab strip or the sidebar.
-pub(crate) fn note_browser_heard(app: &mut dyn BrowserSurfaceHost) -> bool {
+pub fn note_browser_heard(app: &mut dyn BrowserSurfaceHost) -> bool {
     let stamp = {
         let b = app.browser_untracked();
         let host = &b.host;

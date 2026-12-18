@@ -31,7 +31,7 @@ mod captures;
 mod outbound;
 mod refs;
 mod tabs;
-pub(crate) use captures::trim_cold_captures;
+pub use captures::trim_cold_captures;
 #[cfg(feature = "perf-monitor")]
 pub(super) use captures::captures_estimated_bytes;
 pub(super) use captures::{

@@ -107,7 +107,7 @@ pub fn begin_panel_render(pane: BrowserPaneTarget, mobile: bool) -> PanelRenderG
 /// Stable per-instance hover-cursor identity separating simultaneous browser, embed, and PDF
 /// surfaces that may share an `El::key` (such as `"browser-surface"` across split panes) while
 /// staying invariant when a single slot swaps its displayed `tab_id` or panel tab in place.
-pub(crate) fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: Option<&str>) -> u64 {
+pub fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: Option<&str>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
     kind.hash(&mut h);

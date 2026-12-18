@@ -195,7 +195,7 @@ pub(in super::super) fn parked_session_busy(app: &dyn BrowserRpcHost, server_key
 /// Whether any live `BROWSER_RPC` attachment currently has in-flight commands, fetches, outbound
 /// results, queued previews, active profiling, or an active attach/load handshake (used by
 /// `keep_awake` to hold a system-only keep-awake / App Nap assertion until work settles to idle).
-pub(crate) fn has_active_rpc_work(app: &dyn BrowserRpcHost) -> bool {
+pub fn has_active_rpc_work(app: &dyn BrowserRpcHost) -> bool {
     let st = app.rpc_untracked();
     st.sessions.values().any(|att| {
         matches!(att.attach.state, AttachState::Connecting { .. } | AttachState::Loading { .. })

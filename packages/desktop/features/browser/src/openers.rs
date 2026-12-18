@@ -178,7 +178,7 @@ impl TabOpeners {
 impl BrowserPane {
     /// Zero-allocation lookup of the browser tab IDs owned by `(server, sid)`.
     #[inline]
-    pub(crate) fn tabs_for(&self, server: &ServerKey, sid: &str) -> Option<&[u64]> {
+    pub fn tabs_for(&self, server: &ServerKey, sid: &str) -> Option<&[u64]> {
         if self.session_tabs.is_empty() {
             return None;
         }
@@ -207,7 +207,7 @@ pub fn browser_tab_session(app: &dyn BrowserSurfaceHost, id: u64) -> Option<&str
 }
 
 /// Whether `(server, sid)`'s side panel is currently shown on the routed page.
-pub(crate) fn browser_panel_shows(app: &dyn BrowserSurfaceHost, server: &ServerKey, sid: &str) -> bool {
+pub fn browser_panel_shows(app: &dyn BrowserSurfaceHost, server: &ServerKey, sid: &str) -> bool {
     app.routed_session().is_some_and(|(rsrv, _)| rsrv == server)
         && *server == *app.active_server()
         && app.panel_shows(sid)
@@ -220,7 +220,7 @@ pub fn active_browser_tab_for_session(app: &dyn BrowserSurfaceHost, sid: &str) -
 
 /// Session `sid`'s active browser tab on `server`: the one its side panel has selected,
 /// strictly when owned by `(server, sid)`.
-pub(crate) fn active_browser_tab_for_session_on(app: &dyn BrowserSurfaceHost, server: &ServerKey, sid: &str) -> Option<u64> {
+pub fn active_browser_tab_for_session_on(app: &dyn BrowserSurfaceHost, server: &ServerKey, sid: &str) -> Option<u64> {
     let root = if *server == *app.active_server() {
         std::borrow::Cow::Borrowed(app.panel_root(sid))
     } else {
@@ -249,13 +249,13 @@ pub fn default_browser_tab_for_session(app: &dyn BrowserSurfaceHost, sid: &str) 
 }
 
 /// Appends `key` to an off-checkout session's `SIDE` strip without mutating active-server focus.
-pub(crate) fn append_off_checkout_side_tab(app: &mut dyn BrowserSurfaceHost, server: &ServerKey, sid: &str, key: &str) {
+pub fn append_off_checkout_side_tab(app: &mut dyn BrowserSurfaceHost, server: &ServerKey, sid: &str, key: &str) {
     app.append_off_checkout_side_tab(server, sid, key);
 }
 
 /// Opens `key` in `(server, sid)`'s side strip keeping keyboard focus, or appends without
 /// touching active-server pane focus when `server` is not currently checked out.
-pub(crate) fn open_side_tab_for_owner_keeping_keyboard(app: &mut dyn BrowserSurfaceHost, server: &ServerKey, sid: &str, key: &str) {
+pub fn open_side_tab_for_owner_keeping_keyboard(app: &mut dyn BrowserSurfaceHost, server: &ServerKey, sid: &str, key: &str) {
     if *server == *app.active_server() {
         app.open_side_tab_for_session_keeping_keyboard(sid, key, None, false, false);
     } else {
@@ -275,7 +275,7 @@ pub fn register_existing_browser_tab_for_session(app: &mut dyn BrowserSurfaceHos
     register_existing_browser_tab_for_owner(app, &server, sid, id, steal_focus);
 }
 
-pub(crate) fn register_existing_browser_tab_for_owner(
+pub fn register_existing_browser_tab_for_owner(
     app: &mut dyn BrowserSurfaceHost,
     server: &ServerKey,
     sid: &str,
@@ -304,7 +304,7 @@ pub fn close_browser_tab_for_session(app: &mut dyn BrowserSurfaceHost, sid: &str
     close_browser_tab_for_session_on(app, &server, sid, id, tx);
 }
 
-pub(crate) fn close_browser_tab_for_session_on(app: &mut dyn BrowserSurfaceHost, server: &ServerKey, sid: &str, id: u64, tx: &mut Tx) {
+pub fn close_browser_tab_for_session_on(app: &mut dyn BrowserSurfaceHost, server: &ServerKey, sid: &str, id: u64, tx: &mut Tx) {
     let routed = browser_panel_shows(app, server, sid);
     app.close_browser_strip_tab_and_forget(server, sid, id, routed, tx);
 }
@@ -335,7 +335,7 @@ pub fn close_browser_tabs_for_session(app: &mut dyn BrowserSurfaceHost, server: 
     }
 }
 
-pub(crate) fn purge_browser_tab_state(app: &mut dyn BrowserSurfaceHost, id: u64) {
+pub fn purge_browser_tab_state(app: &mut dyn BrowserSurfaceHost, id: u64) {
     app.rpc_on_tab_closed(id);
     app.browser_mut().proxy_wake_tried.remove(&id);
     forget_tab_marks(app, id);
@@ -360,7 +360,7 @@ pub fn forget_browser_tab(app: &mut dyn BrowserSurfaceHost, id: u64) {
 
 /// Opens a link's new tab beside `opener_id` in session `(owner, sid)` (`UP-118`, `tab-openers.ts`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open_new_browser_tab_beside_for(
+pub fn open_new_browser_tab_beside_for(
     app: &mut dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: Option<&str>,
@@ -456,7 +456,7 @@ pub(super) fn forget_tab_marks(app: &mut dyn BrowserSurfaceHost, id: u64) {
     app.browser_mut().page_opened_tabs.remove(&id);
 }
 
-pub(crate) fn note_browser_addressed(app: &mut dyn BrowserSurfaceHost, id: u64) {
+pub fn note_browser_addressed(app: &mut dyn BrowserSurfaceHost, id: u64) {
     // The person addressed this tab: it is theirs now, so a download it starts never closes it
     // as a page-opened download-only tab (READER-12, #581 follow-up b).
     app.browser_mut().page_opened_tabs.remove(&id);
@@ -471,7 +471,7 @@ pub(crate) fn note_browser_addressed(app: &mut dyn BrowserSurfaceHost, id: u64) 
     app.browser_mut().openers.on_addressed(blank && last);
 }
 
-pub(crate) fn sync_browser_openers(app: &mut dyn BrowserSurfaceHost) -> bool {
+pub fn sync_browser_openers(app: &mut dyn BrowserSurfaceHost) -> bool {
     let stamp = super::poll_fast::openers_stamp(app);
     if app.browser_untracked()
         .visibility

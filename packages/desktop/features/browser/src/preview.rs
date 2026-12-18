@@ -39,7 +39,7 @@ use super::host::{BrowserPaneTarget, BrowserSurfaceHost, browser_panel_key};
 /// Tab-scoped binding pinning a preview tab strictly to the owning session's live server handle,
 /// a monotonic generation, an atomic liveness flag, an HTTP socket abort group, and a per-tab
 /// concurrent-fetch counter.
-pub(crate) struct PreviewTabBinding {
+pub struct PreviewTabBinding {
     pub server_key: ServerKey,
     pub server: opencode_kit::client::Server,
     pub generation: u64,
@@ -56,7 +56,7 @@ pub enum PreviewTarget {
     },
 }
 
-pub(crate) fn home_dir_opt(app: &dyn BrowserSurfaceHost) -> Option<&str> {
+pub fn home_dir_opt(app: &dyn BrowserSurfaceHost) -> Option<&str> {
     app.home_dir()
 }
 
@@ -72,13 +72,13 @@ pub fn browser_preview_supported(app: &dyn BrowserSurfaceHost) -> bool {
 
 /// Resolves `(ServerKey, Server)` for `sid` using `App::browser_server_for_session`'s
 /// active-first precedence (never substituting `active` for a known parked-only session).
-pub(crate) fn preview_server_for(app: &dyn BrowserSurfaceHost, sid: Option<&str>) -> Option<(ServerKey, opencode_kit::client::Server)> {
+pub fn preview_server_for(app: &dyn BrowserSurfaceHost, sid: Option<&str>) -> Option<(ServerKey, opencode_kit::client::Server)> {
     preview_server_for_owner(app, None, sid)
 }
 
 /// Resolves `(ServerKey, Server)` using explicit `owner` when provided, otherwise matching
 /// `App::browser_server_for_session`'s active-first precedence.
-pub(crate) fn preview_server_for_owner(
+pub fn preview_server_for_owner(
     app: &dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: Option<&str>,
@@ -88,12 +88,12 @@ pub(crate) fn preview_server_for_owner(
 }
 
 /// Whether session `sid` lives on the local sidecar disk (`is_sidecar && server.is_local()`).
-pub(crate) fn session_server_is_local(app: &dyn BrowserSurfaceHost, sid: Option<&str>) -> bool {
+pub fn session_server_is_local(app: &dyn BrowserSurfaceHost, sid: Option<&str>) -> bool {
     session_server_is_local_for(app, None, sid)
 }
 
 /// Whether the session's owning server (explicit `owner` when given) lives on the local sidecar.
-pub(crate) fn session_server_is_local_for(app: &dyn BrowserSurfaceHost, owner: Option<&ServerKey>, sid: Option<&str>) -> bool {
+pub fn session_server_is_local_for(app: &dyn BrowserSurfaceHost, owner: Option<&ServerKey>, sid: Option<&str>) -> bool {
     if let Some((key, srv)) = preview_server_for_owner(app, owner, sid) {
         return key.is_sidecar() && srv.is_local();
     }
@@ -104,7 +104,7 @@ pub(crate) fn session_server_is_local_for(app: &dyn BrowserSurfaceHost, owner: O
 /// Resolves `sid`'s workspace directory strictly on its owning server (never falling back to
 /// `app.draft_dir()` for a parked server or an inactive live session).
 #[allow(dead_code)]
-pub(crate) fn browser_session_directory(app: &dyn BrowserSurfaceHost, sid: &str) -> String {
+pub fn browser_session_directory(app: &dyn BrowserSurfaceHost, sid: &str) -> String {
     browser_session_directory_for(app, None, sid, None)
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn browser_session_directory(app: &dyn BrowserSurfaceHost, sid: &str)
 /// `App::browser_server_for_session`, never falling back to `app.draft_dir()` off-active),
 /// consulting `fallback_dir` (e.g. an in-flight RPC attachment's `location.directory`) while
 /// `BROWSER_RPC.sessions` is temporarily taken during poll dispatch.
-pub(crate) fn browser_session_directory_for(
+pub fn browser_session_directory_for(
     app: &dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: &str,
@@ -149,11 +149,11 @@ pub(crate) fn browser_session_directory_for(
 }
 
 /// Whether session `sid` can open its workspace files in the pane (`policy.ts:398`).
-pub(crate) fn browser_offers_workspace(app: &dyn BrowserSurfaceHost, sid: Option<&str>) -> bool {
+pub fn browser_offers_workspace(app: &dyn BrowserSurfaceHost, sid: Option<&str>) -> bool {
     browser_offers_workspace_for(app, None, sid, None)
 }
 
-pub(crate) fn browser_offers_workspace_for(
+pub fn browser_offers_workspace_for(
     app: &dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: Option<&str>,
@@ -176,7 +176,7 @@ pub fn resolve_preview_target(app: &dyn BrowserSurfaceHost, sid: Option<&str>, u
     resolve_preview_target_for(app, None, sid, None, url, agent)
 }
 
-pub(crate) fn resolve_preview_target_for(
+pub fn resolve_preview_target_for(
     app: &dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: Option<&str>,
@@ -263,7 +263,7 @@ fn resolve_artifact_target(address: &str) -> PreviewTarget {
     }
 }
 
-pub(crate) fn resolve_workspace_file_target(
+pub fn resolve_workspace_file_target(
     app: &dyn BrowserSurfaceHost,
     sid: &str,
     rel_path: &str,
@@ -272,7 +272,7 @@ pub(crate) fn resolve_workspace_file_target(
     resolve_workspace_file_target_with_suffix(app, None, sid, None, rel_path, "", agent)
 }
 
-pub(crate) fn resolve_workspace_file_target_with_suffix(
+pub fn resolve_workspace_file_target_with_suffix(
     app: &dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: &str,
@@ -340,7 +340,7 @@ fn resolve_remote_workspace_target(
 /// Clicked reports use the same server and parent/name split as Files
 /// (features/files/src/data.rs), even on the local sidecar. Never add their parent
 /// to the browser's roots or let a pasted URL or a tool request mint this grant.
-pub(crate) fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str) -> Option<(String, PreviewSpec)> {
+pub fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str) -> Option<(String, PreviewSpec)> {
     let root = opencode_kit::path::parent(path);
     let document = opencode_kit::path::basename(path);
     let windows = root_is_windows(root);
@@ -410,13 +410,13 @@ pub fn try_open_artifact_link(app: &mut dyn BrowserSurfaceHost, sid: &str, href:
     false
 }
 
-pub(crate) fn insert_mock_blank_tab(app: &mut dyn BrowserSurfaceHost, url: &str, title: &str) -> u64 {
+pub fn insert_mock_blank_tab(app: &mut dyn BrowserSurfaceHost, url: &str, title: &str) -> u64 {
     let id = app.browser_mut().host.insert_mock_tab(url, title, EngineStatus::Ready);
     app.browser_mut().host.set_mock_history(id, false, false);
     id
 }
 
-pub(crate) fn finish_opened_browser_tab_for(
+pub fn finish_opened_browser_tab_for(
     app: &mut dyn BrowserSurfaceHost, owner: Option<&ServerKey>, sid: Option<&str>, id: u64, target_pane: Option<BrowserPaneTarget>,
     steal_focus: bool, driver: Option<browser_pane::TabDriver>,
 ) -> u64 {
@@ -431,7 +431,7 @@ pub(crate) fn finish_opened_browser_tab_for(
     id
 }
 
-pub(crate) fn open_refused_with_driver_for(
+pub fn open_refused_with_driver_for(
     app: &mut dyn BrowserSurfaceHost, owner: Option<&ServerKey>, sid: Option<&str>, code: &str, target_pane: Option<BrowserPaneTarget>,
     steal_focus: bool, driver: Option<browser_pane::TabDriver>,
 ) -> u64 {
@@ -442,7 +442,7 @@ pub(crate) fn open_refused_with_driver_for(
     id
 }
 
-pub(crate) fn open_resolved_preview_tab(
+pub fn open_resolved_preview_tab(
     app: &mut dyn BrowserSurfaceHost, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
     target_pane: Option<BrowserPaneTarget>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
 ) -> u64 {
@@ -450,7 +450,7 @@ pub(crate) fn open_resolved_preview_tab(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open_resolved_preview_tab_for(
+pub fn open_resolved_preview_tab_for(
     app: &mut dyn BrowserSurfaceHost, owner: Option<&ServerKey>, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
     target_pane: Option<BrowserPaneTarget>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
 ) -> u64 {
@@ -472,11 +472,11 @@ pub(crate) fn open_resolved_preview_tab_for(
 }
 
 #[allow(dead_code)]
-pub(crate) fn reopen_resolved_preview_tab(app: &mut dyn BrowserSurfaceHost, id: u64, sid: Option<&str>, display_url: &str, spec: PreviewSpec) {
+pub fn reopen_resolved_preview_tab(app: &mut dyn BrowserSurfaceHost, id: u64, sid: Option<&str>, display_url: &str, spec: PreviewSpec) {
     reopen_resolved_preview_tab_for(app, id, None, sid, display_url, spec);
 }
 
-pub(crate) fn reopen_resolved_preview_tab_for(
+pub fn reopen_resolved_preview_tab_for(
     app: &mut dyn BrowserSurfaceHost, id: u64, owner: Option<&ServerKey>, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
 ) {
     if !browser_preview_supported(app) {
@@ -497,13 +497,13 @@ pub(crate) fn reopen_resolved_preview_tab_for(
 }
 
 /// Opens a locally refused tab WITHOUT sending any `HostMsg::OpenTab` to the engine.
-pub(crate) fn open_refused_browser_tab(
+pub fn open_refused_browser_tab(
     app: &mut dyn BrowserSurfaceHost, sid: Option<&str>, code: &str, target_pane: Option<BrowserPaneTarget>, steal_focus: bool,
 ) -> u64 {
     open_refused_browser_tab_for(app, None, sid, code, target_pane, steal_focus)
 }
 
-pub(crate) fn open_refused_browser_tab_for(
+pub fn open_refused_browser_tab_for(
     app: &mut dyn BrowserSurfaceHost, owner: Option<&ServerKey>, sid: Option<&str>, code: &str, target_pane: Option<BrowserPaneTarget>, steal_focus: bool,
 ) -> u64 {
     let id = if app.use_mock_browser() {
@@ -518,7 +518,7 @@ pub(crate) fn open_refused_browser_tab_for(
     id
 }
 
-pub(crate) fn attach_browser_tab_to_session_for(
+pub fn attach_browser_tab_to_session_for(
     app: &mut dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: Option<&str>,
@@ -553,7 +553,7 @@ pub fn normalize_browser_url_for_session(
     normalize_browser_url_for_session_for(app, None, sid, None, raw, agent)
 }
 
-pub(crate) fn normalize_browser_url_for_session_for(
+pub fn normalize_browser_url_for_session_for(
     app: &dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
     sid: Option<&str>,

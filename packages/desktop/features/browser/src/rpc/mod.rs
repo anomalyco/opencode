@@ -19,7 +19,7 @@ mod session;
 mod stamp;
 mod start_gate;
 mod suppression;
-pub(crate) mod diag_log;
+pub mod diag_log;
 mod tunnel;
 mod workers;
 
@@ -44,7 +44,7 @@ use self::effects::{PollGuard, PollGuardEffect, PollScope, apply_batch_effects};
 /// earlier in this same tick (even if `browser.poll` returned `changed == false`), preventing
 /// `SKIP_BROWSER_RPC_QUIET` from deferring same-tick CDP delivery.
 #[inline]
-pub(crate) fn has_same_tick_browser_events(app: &dyn BrowserRpcHost) -> bool {
+pub fn has_same_tick_browser_events(app: &dyn BrowserRpcHost) -> bool {
     if !app.is_live() || !app.browser_rpc_enabled() {
         return false;
     }
@@ -56,17 +56,16 @@ pub(crate) fn has_same_tick_browser_events(app: &dyn BrowserRpcHost) -> bool {
 }
 pub use self::exec::wake::{is_tab_or_session_busy, on_tab_closed, on_tab_hibernated};
 use self::reconcile::{reconcile_sessions, resolve_server, same_handle, session_running_on};
-pub(super) use self::pending_previews::browser_rpc_session_directory;
-pub(crate) use self::reconcile::has_active_rpc_work;
+pub use self::pending_previews::browser_rpc_session_directory;
+pub use self::reconcile::has_active_rpc_work;
 pub use self::reconcile::{dispose_all, on_server_replaced};
-pub(crate) use self::session::trim_cold_captures;
+pub use self::session::trim_cold_captures;
 use self::session::SessionAttachment;
-pub(super) use self::stamp::{cert_epochs, is_quiet_settled_poll, next_due_clock};
+pub use self::stamp::{cert_epochs, is_quiet_settled_poll, next_due_clock};
 pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
 use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
 pub use self::tunnel::grant_remote_navigation_for;
-pub use super::rpc_host::BROWSER_RPC;
 
 pub(super) enum WorkerMsg {
     AttachEnded {
@@ -440,7 +439,7 @@ fn finish_poll_wake(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant
 /// tabs (`pending_close_tabs` / previews / tab commands), or browser dialog state actually
 /// changed, preventing internal RPC heartbeats/attaches/prunes from forcing `CommitWhy::POLL`.
 /// Releases `ReconcileScratch` buffers on active/maintenance/rest memory sweeps.
-pub(crate) fn trim_reconcile_scratch(app: &dyn BrowserRpcHost) {
+pub fn trim_reconcile_scratch(app: &dyn BrowserRpcHost) {
     if let Some(st) = app.try_rpc_untracked() {
         st.reconcile_scratch.borrow_mut().trim_to_rest();
     }
@@ -685,7 +684,7 @@ pub fn poll(app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
 }
 
 impl BrowserRpcState {
-    pub(super) fn set_waker(&mut self, waker: Waker) {
+    pub fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 
@@ -712,7 +711,7 @@ impl BrowserRpcState {
 
     /// Approximate `(captures, diagnostics)` heap bytes retained across all live and preserved sessions.
     #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> (usize, usize) {
+    pub fn estimated_bytes(&self) -> (usize, usize) {
         let mut captures = 0usize;
         let mut diagnostics = 0usize;
         for att in self.sessions.values() {
@@ -729,7 +728,7 @@ impl BrowserRpcState {
 
     /// Approximate heap bytes retained by reusable reconcile scratch buffers.
     #[cfg(feature = "perf-monitor")]
-    pub(crate) fn reconcile_scratch_bytes(&self) -> usize {
+    pub fn reconcile_scratch_bytes(&self) -> usize {
         self.reconcile_scratch.borrow().retained_bytes()
     }
 
