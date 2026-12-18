@@ -116,18 +116,32 @@ function touchDiffOrder(env, sid) {
     }
 }
 
-function diffSnapshot(env, sid) {
+function diffSnapshot(env, sid, directory) {
     const files = env.Diff.Files(sid);
     let cache = env.diffCache;
     if (cache == null) {
         cache = {};
         env.diffCache = cache;
     }
+    // Multi-root review paths carry their root (`@<root>/rel`): the Files tree knows only
+    // workspace files, so the main root's prefix strips while reference paths stay prefixed
+    // (they match nothing in this tree and are ignored).
+    const mainRoot = directory ? basename(directory) || "main" : null;
+    const mapped = files.map((f) => {
+        let path = f.path;
+        if (mainRoot != null && path.startsWith("@")) {
+            const slash = path.indexOf("/");
+            if (slash > 1 && path.slice(1, slash) === mainRoot) {
+                path = path.slice(slash + 1);
+            }
+        }
+        return { path, status: f.status };
+    });
     const prev = cache[sid];
-    if (prev != null && prev.files.length === files.length) {
+    if (prev != null && prev.files.length === mapped.length) {
         let same = true;
-        for (let i = 0; i < files.length; i++) {
-            if (prev.files[i].path !== files[i].path || prev.files[i].status !== files[i].status) {
+        for (let i = 0; i < mapped.length; i++) {
+            if (prev.files[i].path !== mapped[i].path || prev.files[i].status !== mapped[i].status) {
                 same = false;
                 break;
             }
@@ -139,10 +153,7 @@ function diffSnapshot(env, sid) {
     }
     const ver = (env.diffVer || 0) + 1;
     env.diffVer = ver;
-    const compact = [];
-    for (const f of files) {
-        compact.push({ path: f.path, status: f.status });
-    }
+    const compact = mapped;
     const snap = {
         ver,
         files: compact,
@@ -153,22 +164,41 @@ function diffSnapshot(env, sid) {
     return snap;
 }
 
+// Maps review change kinds keyed by multi-root paths (`@<root>/rel`) onto the Files tree's
+// workspace paths: the main root's prefix strips, reference roots are dropped (they are not
+// workspace files and match nothing in this tree).
+function mapWorkspaceKinds(kinds, mainRoot) {
+    if (kinds == null || mainRoot == null) return kinds;
+    const out = {};
+    for (const [path, kind] of Object.entries(kinds)) {
+        if (!path.startsWith("@")) {
+            out[path] = kind;
+            continue;
+        }
+        const slash = path.indexOf("/");
+        if (slash === -1 || path.slice(1, slash) !== mainRoot) continue;
+        out[path.slice(slash + 1)] = kind;
+    }
+    return out;
+}
+
 // Resolves change badges and their memo version: prefers an active `review.changes` provider
 // (third-party or already-awake `review`), and falls back directly to host `Diff.Files(sid)`
 // when no provider is running.
-function resolveKinds(env, sid) {
+function resolveKinds(env, sid, directory) {
     const gen = env.changes.Generation();
     const changes = env.changes.Get();
+    const mainRoot = directory ? basename(directory) || "main" : null;
     if (changes != null) {
         env.diffCache = null;
         env.diffOrder = null;
         const kv = changes.kindsVersion ? changes.kindsVersion(sid) : 0;
         return {
             version: `${gen}:${kv}`,
-            read: () => changes.kinds(sid),
+            read: () => mapWorkspaceKinds(changes.kinds(sid), mainRoot),
         };
     }
-    const snap = diffSnapshot(env, sid);
+    const snap = diffSnapshot(env, sid, directory);
     return {
         version: `${gen}:diff:${snap.ver}`,
         read: () => snap.kinds,
@@ -232,7 +262,7 @@ function sidebar(env, view, props, tree, path, side) {
         ])
     );
     const query = env.filter.Text();
-    const resolved = resolveKinds(env, props.sessionId);
+    const resolved = resolveKinds(env, props.sessionId, props.directory);
     const list = view.Memo(
         "files-tree-slot",
         `${props.sessionId}:${path || ""}:${tree.Version()}:${query}:${resolved.version}:${look}`,
