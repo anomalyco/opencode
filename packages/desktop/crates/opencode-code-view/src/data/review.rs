@@ -584,8 +584,10 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
         let mut by_server: Vec<_> = meta.iter().collect();
         by_server.sort_unstable_by_key(|m| m.listed);
         let listed: Vec<String> = by_server.into_iter().map(|m| m.path.clone()).collect();
+        // Only changed files shape the tree: untracked-folder placeholders (`.codegraph/`,
+        // whole directory structure rows) stay out of the changes view — `parsed.folders` is
+        // still kept on the prepared review for the listings that back folder expansion.
         let mut tree = build_change_tree(&meta, &spec.collapsed);
-        insert_folder_nodes(&mut tree, parsed.folders.iter().map(String::as_str));
         name_roots(&mut tree);
         // The main root's folder is always shown, even with no changes, so a multi-root tree
         // keeps its anchor when only the references differ.
