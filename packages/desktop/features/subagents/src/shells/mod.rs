@@ -415,13 +415,18 @@ fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
     let sh = host.shells();
     let tv = match active {
         Some(id) => {
-            // `has_bg` depends only on `sh.{work,running,jobs}` (`sv`), session lineage (`iv`),
-            // `scope`, and `id`; reuse `versions.6.is_some()` while those match.
-            let cached = sh.work_stamp.borrow().as_ref().and_then(|s| {
-                (s.versions.0 == host_id && s.versions.2 && s.versions.3 == sv && s.versions.5 == iv
-                    && s.scope == scope && s.session.as_deref() == Some(id))
-                    .then_some(s.versions.6.is_some())
-            });
+            // `has_bg` depends on `sh.{work,running,jobs}` (`sv`), session lineage (`iv`),
+            // `scope`, and `id`; `same_server_scope` is pure equality on native, while on
+            // `wasm32` it reads mutable peer mappings/listings, so skip caching there.
+            let cached = if cfg!(not(target_arch = "wasm32")) {
+                sh.work_stamp.borrow().as_ref().and_then(|s| {
+                    (s.versions.0 == host_id && s.versions.2 && s.versions.3 == sv && s.versions.5 == iv
+                        && s.scope == scope && s.session.as_deref() == Some(id))
+                        .then_some(s.versions.6.is_some())
+                })
+            } else {
+                None
+            };
             let has_bg = cached.unwrap_or_else(|| {
                 sh.has_running_work()
                     || sh.running_scoped().any(|(s, r)| r.session == id && host.same_server_scope(s, scope))
