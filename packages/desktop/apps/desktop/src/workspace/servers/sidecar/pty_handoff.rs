@@ -94,7 +94,7 @@ fn post_pty(info: &Info, path: &str, timeout: Duration) -> Result<Value, String>
         req = req.header("Authorization", &auth);
     }
     let mut resp = req.send(&b"{}"[..]).map_err(|e| e.to_string())?;
-    let bytes = resp.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = net_trust::read_body_bytes_limited(resp.body_mut(), 1 << 20).map_err(|e| e.to_string())?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }

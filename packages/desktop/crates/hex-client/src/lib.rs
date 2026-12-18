@@ -132,7 +132,7 @@ impl Hex {
         if status == 204 {
             return Ok(Value::Null);
         }
-        let text = resp.body_mut().read_to_string().map_err(|_| NOT_RUNNING.to_owned())?;
+        let text = net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).map_err(|_| NOT_RUNNING.to_owned())?;
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status >= 400 {
             return Err(v["code"].as_str().unwrap_or("refused").to_owned());
@@ -147,7 +147,7 @@ impl Hex {
         if resp.status().as_u16() >= 400 {
             return None;
         }
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().ok()?).ok()?;
+        let v: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).ok()?).ok()?;
         Some(Capabilities { capture: v["serviceCapture"] == true, partials: v["dictationPartials"] == true })
     }
 
@@ -181,7 +181,7 @@ impl Hex {
         let bytes = whole(std::fs::read(wav).map_err(|_| "the recording is gone".to_owned())?);
         let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build());
         let mut resp = agent.get(format!("{}/models", self.base)).header("Authorization", &format!("Bearer {}", self.token)).call().map_err(|_| NOT_RUNNING.to_owned())?;
-        let models: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+        let models: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).unwrap_or_default()).unwrap_or(Value::Null);
         let ready: Vec<&str> = models.as_array().into_iter().flatten().filter(|m| m["installed"] == true && m["verified"] == true).filter_map(|m| m["id"].as_str()).collect();
         let model = ready.iter().find(|id| id.contains("parakeet")).or(ready.first()).ok_or("Hex has no model ready")?;
         let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(130))).http_status_as_error(false).build());
@@ -192,7 +192,7 @@ impl Hex {
             .send(&bytes[..])
             .map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+        let v: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).unwrap_or_default()).unwrap_or(Value::Null);
         if status >= 400 {
             return Err(format!("Hex couldn't transcribe: {}", v["code"].as_str().unwrap_or("refused")));
         }

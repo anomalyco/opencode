@@ -370,7 +370,7 @@ pub fn load(url: &str, waker: Option<rune::Waker>) {
             .header("User-Agent", "OpenCode")
             .call()
             .ok()
-            .and_then(|mut resp| resp.body_mut().read_to_string().ok())
+            .and_then(|mut resp| net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).ok())
             .and_then(|body| decode_github_pr(&body));
         {
             let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());

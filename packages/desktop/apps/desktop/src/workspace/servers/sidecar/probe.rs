@@ -222,7 +222,7 @@ pub(super) fn probe_result(info: &Info, agent: &mut ProbeAgent) -> ProbeOutcome 
     let invalid_body = || {
         if status == 500 || status == 401 { ProbeOutcome::NonOpenCodeError } else { ProbeOutcome::Unavailable }
     };
-    let Ok(bytes) = resp.body_mut().with_config().limit(256 << 10).read_to_vec() else {
+    let Ok(bytes) = net_trust::read_body_bytes_limited(resp.body_mut(), 256 << 10) else {
         return invalid_body();
     };
     let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {

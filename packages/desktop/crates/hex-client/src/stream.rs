@@ -192,7 +192,7 @@ impl Hex {
         }
         let mut resp = req.send(body).map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default())
+        let v: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).unwrap_or_default())
             .unwrap_or(Value::Null);
         if status >= 400 {
             return Err(v["code"].as_str().unwrap_or("refused").to_owned());
