@@ -1105,6 +1105,7 @@ const EndpointExperimentalGenerateTranscription =
         payload: {
           model: input["model"],
           audio: input["audio"],
+          images: input["images"],
           language: input["language"],
           prompt: input["prompt"],
           timestamps: input["timestamps"],

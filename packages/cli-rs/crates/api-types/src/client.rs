@@ -819,6 +819,9 @@ pub fn experimental_generate_transcription(
     call.object();
     call.field("model", &input.model);
     call.field("audio", &input.audio);
+    if let Some(value) = &input.images {
+        call.field("images", value);
+    }
     if let Some(value) = &input.language {
         call.field("language", value);
     }
@@ -3019,6 +3022,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_generate_transcription(&ExperimentalGenerateTranscriptionInput {
                 model: field(input, "model")?,
                 audio: field(input, "audio")?,
+                images: field(input, "images")?,
                 language: field(input, "language")?,
                 prompt: field(input, "prompt")?,
                 timestamps: field(input, "timestamps")?,

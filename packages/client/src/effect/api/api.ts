@@ -1607,6 +1607,7 @@ export type ExperimentalGenerateSpeechOperation<E = never> = (
 export type ExperimentalGenerateTranscriptionInput = {
   readonly model: Model.Ref
   readonly audio: Generate.File
+  readonly images?: ReadonlyArray<Generate.ImageFile> | undefined
   readonly language?: string | undefined
   readonly prompt?: string | undefined
   readonly timestamps?: "segment" | "word" | undefined
