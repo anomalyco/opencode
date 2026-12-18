@@ -109,7 +109,7 @@ pub enum MenuEffect {
 pub fn step_menu(menu: &mut Menu, items: &[Item], event: MenuEvent) -> Option<MenuEffect> {
     match (*menu, event) {
         (Menu::Closed, MenuEvent::Opened { keyboard }) => {
-            *menu = Menu::Open { active: None, keyboard };
+            *menu = Menu::Open { active: keyboard.then(|| items.first().copied()).flatten(), keyboard };
             None
         }
         (Menu::Open { keyboard, .. }, MenuEvent::Lit(item)) => {
@@ -242,8 +242,10 @@ impl App {
         if self.kernel.slots.get(&ADD_MENU).shell() {
             return;
         }
-        let keyboard = tx.focus_visible();
+        let keyboard = !(!tx.by_keys() && !tx.focus_visible() && tx.focused() == Some("add"));
+        self.composer.focused = false;
         self.add_menu(MenuEvent::Opened { keyboard }, tx);
+        if self.kernel.slots.get(&ADD_MENU).open() { tx.focus_when_shown("add-menu", false); }
     }
 
     pub fn close_add_menu(&mut self, why: Close, tx: &mut Tx) {
@@ -311,6 +313,10 @@ impl App {
                 }
                 Key::Down => self.add_menu(MenuEvent::Step(1), tx),
                 Key::Up => self.add_menu(MenuEvent::Step(-1), tx),
+                Key::Home | Key::End => {
+                    let items = Item::visible(crate::session::meta::flags::env_secrets_for_composer(self));
+                    if let Some(&item) = if ev.key == Key::Home { items.first() } else { items.last() } { self.add_menu(MenuEvent::Lit(item), tx); }
+                }
                 Key::Enter => {
                     if let Some(item) = active {
                         self.choose_add(item, tx);
@@ -602,6 +608,7 @@ pub fn trigger(s: &App, p: &Pal) -> El {
         .key("add")
         .role("button")
         .label_static(t!("ui.promptInput.add"))
+        .has_popup(rune::HasPopup::Menu)
         .expanded(open)
         .size(28.0, 28.0)
         .mr(2.0)
@@ -684,6 +691,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
         .key("add-menu")
         .role("menu")
         .label_static(t!("ui.common.add"))
+        .focusable(true).tab_index(-1).no_focus_ring()
         .above("add", 6.0)
         .min_w(180.0)
         .padding(2.0)
@@ -694,6 +702,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
         // What it holds comes in with it, not on fades of its own.
         .instant_changes()
         .on_press(|_: &mut App| {});
+    if let Some(active) = s.kernel.slots.get(&ADD_MENU).active() { menu = menu.active_descendant(format!("add-{}", active.key())); }
     for item in Item::visible(crate::session::meta::flags::env_secrets_for_composer(s)) {
         if item == Item::Commands {
             // Edge-to-edge hairline through the menu's 2 pt inset with 4 pt vertical breathing room
