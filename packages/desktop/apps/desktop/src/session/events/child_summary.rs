@@ -32,6 +32,9 @@ const FIRST_LINE_SCAN_LIMIT: usize = 512;
 /// Bounded prefix (in bytes) streamed from a compressed `ProseText` when probing its first
 /// non-blank line before falling back to full decompression.
 const FIRST_LINE_PREFIX_BYTES: usize = 1024;
+/// Minimum uncompressed size above which we stream `ProseText::prefix`: `ColdStr::prefix` allocates
+/// a fresh native decoder per call, while `with_str` reuses the TLS `ZSTD_DECOMPRESSOR`.
+const PREFIX_STREAM_MIN_BYTES: usize = 128 * 1024;
 /// Bounded tail window inspected by the O(1) pre-check before `Transcript::apply_from`.
 const TAIL_LOOKUP_LIMIT: usize = 8;
 
@@ -279,6 +282,9 @@ fn text_line_state(text: &ProseText) -> (bool, bool) {
     if text.is_blank() {
         return (false, false);
     }
+    if text.len() <= PREFIX_STREAM_MIN_BYTES {
+        return text.with_str(text_line_state_bounded);
+    }
     let head = text.prefix(FIRST_LINE_SCAN_LIMIT.saturating_add(FIRST_LINE_PREFIX_BYTES));
     if head.len() == text.len() {
         return text_line_state_bounded(&head);
@@ -307,6 +313,10 @@ fn first_line_trimmed(text: &str) -> Option<&str> {
 fn hash_first_line_trimmed(text: &ProseText, h: &mut DefaultHasher) {
     if let Some(s) = text.as_live_str() {
         (1u8, Some(first_line_trimmed(s))).hash(h);
+        return;
+    }
+    if text.len() <= PREFIX_STREAM_MIN_BYTES {
+        text.with_str(|s| (1u8, Some(first_line_trimmed(s))).hash(h));
         return;
     }
     let head = text.prefix(FIRST_LINE_PREFIX_BYTES);
