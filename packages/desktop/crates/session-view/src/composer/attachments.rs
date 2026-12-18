@@ -33,7 +33,7 @@ pub fn native_mime(path: &Path) -> Option<&'static str> {
 /// Like [`native_mime`], filtered to modalities the selected model reads natively
 /// (`packages/app/src/composer/attachments/attachments.ts` `native`), extended to audio that
 /// the server can forward (`packages/core/src/session/model-request.ts` `unsupportedMedia`).
-pub fn native_mime_for(path: &Path, input: crate::pickers::AttachmentInput) -> Option<&'static str> {
+pub fn native_mime_for(path: &Path, input: opencode_kit::model::AttachmentInput) -> Option<&'static str> {
     match native_mime(path)? {
         "application/pdf" if input.pdf => Some("application/pdf"),
         m if m.starts_with("image/") && input.image => Some(m),

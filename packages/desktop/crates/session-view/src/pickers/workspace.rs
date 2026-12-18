@@ -5,14 +5,14 @@
 use std::collections::HashSet;
 
 use opencode_ui::focus::FocusExt as _;
+use opencode_ui::palette::Pal;
+use opencode_ui::popover::{self as pop, MENU, cycle};
 use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHashMap;
 
 use super::go_meter::{self, GoUsage};
 use super::{Item, PickerHost, Pickers};
-use crate::palette::Pal;
-use crate::popover::{self as pop, MENU, cycle};
 
 /// Console integration id (`CONSOLE_INTEGRATION` in `dialog-machine.ts`).
 pub const CONSOLE_INTEGRATION: &str = "opencode";
@@ -335,8 +335,8 @@ pub(super) fn lead_header<S: PickerHost>(
                     6.0,
                 );
                 btn = btn
-                    .portal(crate::portal::POPOVERS, scrim)
-                    .portal(crate::portal::POPOVERS, placed);
+                    .portal(opencode_ui::portal::POPOVERS, scrim)
+                    .portal(opencode_ui::portal::POPOVERS, placed);
             }
             btn
         }
@@ -372,8 +372,8 @@ pub(super) fn lead_header<S: PickerHost>(
                 6.0,
             );
             trigger = trigger
-                .portal(crate::portal::POPOVERS, scrim)
-                .portal(crate::portal::POPOVERS, placed);
+                .portal(opencode_ui::portal::POPOVERS, scrim)
+                .portal(opencode_ui::portal::POPOVERS, placed);
         }
         row()
             .key("go-meter-wrap")

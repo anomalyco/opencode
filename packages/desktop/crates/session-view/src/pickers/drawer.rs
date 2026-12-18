@@ -1,5 +1,5 @@
 //! The pickers in a narrow window (and the agent picker on touch composers): drawers from the
-//! window's foot ([`crate::sheet`]) in place of the model dialog and the agent and effort menus.
+//! window's foot ([`opencode_ui::sheet`]) in place of the model dialog and the agent and effort menus.
 //!
 //! - **Models** (`ModelSelectorDrawer`, `select-dialog.tsx:309-471`, the narrow `ModelList`):
 //!   Search models on the base surface, each provider's models as Settings › Models draws a
@@ -8,13 +8,13 @@
 //! - **Agent and effort** (`editor.tsx:1114-1180`, `mobileDrawer`): their choices as rows of a
 //!   raised card, the picked one checked.
 
+use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::popover as pop;
+use opencode_ui::style::INSTANT;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, RECENT};
-use crate::palette::{Elevate as _, Pal};
-use crate::popover as pop;
-use crate::style::INSTANT;
 
 /// A row's name (`settings-row-title`): 13 / 16 at 440.
 const ROW: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
@@ -31,7 +31,7 @@ pub const SHEET: &str = "picker-drawer";
 pub fn layer<S: PickerHost>(s: &S, p: &Pal, win_h: f32) -> Vec<El> {
     let Some(kind) = s.pickers().open() else { return Vec::new() };
     let content = if kind == Kind::Model { models(s, p) } else { menu(s, p, kind) };
-    crate::sheet::sheet(p, SHEET, false, win_h, win_h, content, |s: &mut S, tx: &mut Tx| {
+    opencode_ui::sheet::sheet(p, SHEET, false, win_h, win_h, content, |s: &mut S, tx: &mut Tx| {
         tx.instant();
         s.close_picker(true);
     })
@@ -66,7 +66,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         at = end;
     }
     if items.is_empty() {
-        groups = groups.child(el().key("picker-empty").w_full().h(120.0).center().child(text(opencode_i18n::t!("dialog.model.empty")).font(crate::style::UI).color(p.muted)));
+        groups = groups.child(el().key("picker-empty").w_full().h(120.0).center().child(text(opencode_i18n::t!("dialog.model.empty")).font(opencode_ui::style::UI).color(p.muted)));
     }
     let actions = s.picker_model_actions().into_iter().rev().fold(col().key("picker-drawer-actions").w_full().gap(8.0), |c, a| c.child(action::<S>(p, a)));
     col()
@@ -82,7 +82,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
                 .min_h(0.0)
                 .child(col().w_full().pt(1.0).pb(12.0).child(search))
                 // `settings-panel`: no bar, as Desktop hides it (`select-dialog.tsx:174-178`, `settings.css:593-607`).
-                .child(crate::scroller::scroller("picker-drawer-scroll").hidden(col().w_full().shrink().min_h(0.0), groups)),
+                .child(opencode_ui::scroller::scroller("picker-drawer-scroll").hidden(col().w_full().shrink().min_h(0.0), groups)),
         )
         .child(actions)
 }

@@ -5,14 +5,14 @@ mod rows;
 mod sections;
 
 use opencode_kit::model::{Model, effort_label};
+use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::popover as pop;
+use opencode_ui::style::UI;
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
 use super::state::{SpeedEvent, SpeedMenu, active_row, current_model, current_preset, entries};
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
-use crate::palette::{Elevate as _, Pal};
 use crate::pickers::{Kind, PickerHost, menu};
-use crate::popover as pop;
-use crate::style::UI;
 
 const MENU_W: f32 = 415.0;
 const LIST_MAX_H: f32 = 358.0;
@@ -129,7 +129,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
         .preserve_focus_on_press(true);
     if open {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
-    } else if !crate::style::narrow() {
+    } else if !opencode_ui::style::narrow() {
         button = button
             .help(Kind::Model.choose_label())
             .help_above()
@@ -170,7 +170,7 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
 
 /// Full overlay layer: outside scrim, anchored preset popover, and optional speed submenu.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
-    let scrim = pop::scrim::<S>("picker-presets-dismiss", |s: &mut S, tx| {
+    let scrim = pop::scrim_with::<S>("picker-presets-dismiss", |s: &S| s.knobs(), |s: &mut S, tx| {
         s.close_picker_with(menu::CloseReason::Outside, tx);
     })
     .press_on_down()
