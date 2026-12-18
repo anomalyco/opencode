@@ -483,10 +483,14 @@ impl App {
     }
 
     pub fn send_failed(&mut self, id: &str, error: &WireError) -> bool {
+        self.send_failed_in("", id, error)
+    }
+
+    pub(crate) fn send_failed_in(&mut self, session: &str, id: &str, error: &WireError) -> bool {
         if error.is_auth_or_redirect() {
             crate::reconnect::call_failed(self, error, &mut Tx::default());
         }
-        if self.fail_pending_exec(id, error) {
+        if self.fail_pending_exec_in(session, id, error) {
             return true;
         }
         send_failed(self, id, error)
