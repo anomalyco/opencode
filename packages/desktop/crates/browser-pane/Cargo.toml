@@ -33,7 +33,7 @@ tar-zst = { path = "../tar-zst", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ring = { version = "0.17", optional = true }
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "limits"], optional = true }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "limits"], optional = true }
 # Reads a private copy of the engine profile's `Local Storage` LevelDB (Clear browsing data's check);
 # keeps default `fs` feature so `local_storage.rs` opens on-disk snapshots via `PosixDiskEnv`.
 rusty-leveldb = { version = "4.0.2", optional = true }

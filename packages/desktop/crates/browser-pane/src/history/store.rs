@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rune::time::{Instant, SystemTime, UNIX_EPOCH};
-use rusqlite::{Connection, OptionalExtension, Statement, ToSql, params};
+use rusqlite::{CachedStatement, Connection, OptionalExtension, Params, ToSql, params};
 
 use super::page::{FoundPage, MAX_INDEX_PAGES, MAX_PAGES, PageVisit, page_key, sanitize_page_title, sanitize_url};
 use super::search::{ColdFilter, ColdRow, PageIndex, Query, frequency, recency};
@@ -97,8 +97,20 @@ fn step_index(state: &mut IndexState, event: IndexEvent) {
     }
 }
 
+fn query_row_cached<T, P, F>(conn: &Connection, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+where
+    P: Params,
+    F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+{
+    conn.prepare_cached(sql)?.query_row(params, f)
+}
+
+fn execute_cached<P: Params>(conn: &Connection, sql: &str, params: P) -> rusqlite::Result<usize> {
+    conn.prepare_cached(sql)?.execute(params)
+}
+
 fn data_version(conn: &Connection) -> Option<i64> {
-    conn.query_row("PRAGMA data_version", [], |r| r.get(0)).ok()
+    query_row_cached(conn, "PRAGMA data_version", [], |r| r.get(0)).ok()
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -167,6 +179,8 @@ impl HistoryStore {
             ) WITHOUT ROWID;
         ";
         conn.execute_batch(schema).map_err(|e| format!("init history schema: {e}"))?;
+        // Hold all 22 distinct recurring statements in this store above rusqlite's default of 16.
+        conn.set_prepared_statement_cache_capacity(32);
         let wal = WalCheckpointer::new(&path);
         Ok(Self { conn: Some(conn), path, index: IndexState::Unloaded, visits_since_prune: 0, wal })
     }
@@ -221,7 +235,7 @@ impl HistoryStore {
             return index.size();
         }
         let Some(conn) = self.conn.as_ref() else { return 0 };
-        conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+        query_row_cached(conn, "SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
             .map(|n| n.max(0) as usize)
             .unwrap_or(0)
     }
@@ -238,8 +252,8 @@ impl HistoryStore {
         };
         let coverage = *coverage;
         let mut degraded = false;
-        // Reuse one prepared statement across result rows (cross-call caching needs `rusqlite/cache`).
-        let mut shown_stmt: Option<Statement<'_>> = None;
+        // Reuse one cached statement across result rows (returned to the connection cache on drop).
+        let mut shown_stmt: Option<CachedStatement<'_>> = None;
         let found = idx.find_pages_with_cold(
             text,
             limit,
@@ -247,7 +261,7 @@ impl HistoryStore {
             |query, push| degraded |= scan_cold_rows(conn, coverage, query, push),
             |id| {
                 if shown_stmt.is_none() {
-                    shown_stmt = conn.prepare("SELECT url, title FROM pages WHERE id = ?1").ok();
+                    shown_stmt = conn.prepare_cached("SELECT url, title FROM pages WHERE id = ?1").ok();
                 }
                 shown_stmt
                     .as_mut()?
@@ -257,7 +271,7 @@ impl HistoryStore {
                     .flatten()
             },
             |host| {
-                conn.query_row("SELECT url, title FROM pages WHERE key = ?1", [host], |r| {
+                query_row_cached(conn, "SELECT url, title FROM pages WHERE key = ?1", [host], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })
                 .optional()
@@ -281,20 +295,20 @@ impl HistoryStore {
         let typed_inc: i64 = if typed { 1 } else { 0 };
         let now = now_ms();
         let Some(conn) = self.conn.as_ref() else { return };
-        let row = conn
-            .query_row(
-                "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, ?4, ?5)
-                 ON CONFLICT (key) DO UPDATE SET
-                   url = excluded.url,
-                   title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END,
-                   visits = visits + 1,
-                   typed = typed + excluded.typed,
-                   visited = excluded.visited
-                 RETURNING id, url, title, visits, typed, visited",
-                params![key, clean_url.as_ref(), clean_title, typed_inc, now],
-                row_to_visit,
-            )
-            .ok();
+        let row = query_row_cached(
+            conn,
+            "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, ?4, ?5)
+             ON CONFLICT (key) DO UPDATE SET
+               url = excluded.url,
+               title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END,
+               visits = visits + 1,
+               typed = typed + excluded.typed,
+               visited = excluded.visited
+             RETURNING id, url, title, visits, typed, visited",
+            params![key, clean_url.as_ref(), clean_title, typed_inc, now],
+            row_to_visit,
+        )
+        .ok();
         if let Some((id, visit)) = row {
             self.cap_host(&key);
             let evicted = match &mut self.index {
@@ -338,19 +352,19 @@ impl HistoryStore {
         let Some(conn) = self.conn.as_ref() else { return };
         let prefix = format!("{host}/");
         let upper = format!("{host}0");
-        let count: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)",
-                params![host, &prefix, &upper],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+        let count: i64 = query_row_cached(
+            conn,
+            "SELECT count(*) FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)",
+            params![host, &prefix, &upper],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
         let over = (count as usize).saturating_sub(MAX_PER_HOST);
         if over == 0 {
             return;
         }
         let mut stale: Vec<i64> = Vec::with_capacity(over);
-        if let Ok(mut stmt) = conn.prepare(
+        if let Ok(mut stmt) = conn.prepare_cached(
             "SELECT id FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)
              ORDER BY visited ASC, id ASC LIMIT ?4",
         ) && let Ok(rows) = stmt.query_map(
@@ -362,7 +376,7 @@ impl HistoryStore {
             }
         }
         if !stale.is_empty()
-            && let Ok(mut del) = conn.prepare("DELETE FROM pages WHERE id = ?1")
+            && let Ok(mut del) = conn.prepare_cached("DELETE FROM pages WHERE id = ?1")
         {
             for id in stale {
                 if del.execute([id]).is_ok()
@@ -384,20 +398,20 @@ impl HistoryStore {
             return;
         }
         let Some(conn) = self.conn.as_ref() else { return };
-        let existing = conn
-            .query_row(
-                "SELECT id, url, title, visits, typed, visited FROM pages WHERE key = ?1",
-                [&key],
-                row_to_visit,
-            )
-            .optional()
-            .ok()
-            .flatten();
+        let existing = query_row_cached(
+            conn,
+            "SELECT id, url, title, visits, typed, visited FROM pages WHERE key = ?1",
+            [&key],
+            row_to_visit,
+        )
+        .optional()
+        .ok()
+        .flatten();
         let Some((id, mut visit)) = existing else { return };
         if visit.title == next {
             return;
         }
-        if conn.execute("UPDATE pages SET title = ?1 WHERE id = ?2", params![&next, id]).is_ok() {
+        if execute_cached(conn, "UPDATE pages SET title = ?1 WHERE id = ?2", params![&next, id]).is_ok() {
             visit.title = next;
             if let IndexState::Loaded { index, coverage, .. } = &mut self.index
                 && (*coverage == Coverage::Complete || index.contains(id))
@@ -454,7 +468,7 @@ impl HistoryStore {
         let mut any_err = false;
         {
             let mut stmt = tx
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT (key) DO UPDATE SET
                        url = CASE WHEN excluded.visited >= visited THEN excluded.url ELSE url END,
@@ -493,8 +507,7 @@ impl HistoryStore {
     /// One-time migration of legacy `plugin.browser/history` JSON visits into `history.sqlite`.
     pub fn adopt(&mut self, legacy: &[(String, String)]) {
         let Some(conn) = self.conn.as_mut() else { return };
-        let done = conn
-            .query_row("SELECT 1 FROM meta WHERE key = 'adopted'", [], |r| r.get::<_, i64>(0))
+        let done = query_row_cached(conn, "SELECT 1 FROM meta WHERE key = 'adopted'", [], |r| r.get::<_, i64>(0))
             .optional()
             .ok()
             .flatten()
@@ -506,7 +519,7 @@ impl HistoryStore {
         let Ok(tx) = conn.transaction() else { return };
         let mut added: Vec<(i64, PageVisit)> = Vec::new();
         let mut any_err = false;
-        if let Ok(mut stmt) = tx.prepare(
+        if let Ok(mut stmt) = tx.prepare_cached(
             "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, 0, ?4)
              ON CONFLICT (key) DO NOTHING
              RETURNING id, url, title, visits, typed, visited",
@@ -543,13 +556,12 @@ impl HistoryStore {
         let clean_url = sanitize_url(url);
         let Some(key) = page_key(&clean_url) else { return false };
         let Some(conn) = self.conn.as_ref() else { return false };
-        let id = conn
-            .query_row("SELECT id FROM pages WHERE key = ?1", [&key], |r| r.get::<_, i64>(0))
+        let id = query_row_cached(conn, "SELECT id FROM pages WHERE key = ?1", [&key], |r| r.get::<_, i64>(0))
             .optional()
             .ok()
             .flatten();
         let Some(id) = id else { return false };
-        if conn.execute("DELETE FROM pages WHERE id = ?1", [id]).is_ok() {
+        if execute_cached(conn, "DELETE FROM pages WHERE id = ?1", [id]).is_ok() {
             if let IndexState::Loaded { index, .. } = &mut self.index {
                 index.remove(id);
             }
@@ -610,8 +622,7 @@ impl HistoryStore {
             _ => return,
         };
         let Some(conn) = self.conn.as_ref() else { return };
-        let db_count = conn
-            .query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+        let db_count = query_row_cached(conn, "SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
             .map(|n| n.max(0) as usize)
             .unwrap_or(usize::MAX);
         if db_count == loaded_len {
@@ -629,7 +640,7 @@ impl HistoryStore {
         if let Some(conn) = self.conn.as_ref() {
             // Sample `data_version` before reading so a mid-load external commit degrades conservatively.
             let version = data_version(conn);
-            if let Ok(mut stmt) = conn.prepare(
+            if let Ok(mut stmt) = conn.prepare_cached(
                 "SELECT id, url, title, visits, typed, visited FROM pages ORDER BY visited DESC, id DESC LIMIT ?1",
             ) && let Ok(rows) = stmt.query_map([limit], row_to_visit)
             {
@@ -660,7 +671,7 @@ impl HistoryStore {
         let now = now_ms();
         let Some(conn) = self.conn.as_mut() else { return };
         let mut scored: Vec<(i64, f64, i64)> = Vec::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT id, visits, typed, visited FROM pages")
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT id, visits, typed, visited FROM pages")
             && let Ok(rows) = stmt.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
             })
@@ -689,7 +700,7 @@ impl HistoryStore {
         scored.sort_unstable_by(cmp);
         let mut drop_ids: Vec<i64> = scored.into_iter().map(|(id, _, _)| id).collect();
         let committed = if let Ok(tx) = conn.transaction() {
-            if let Ok(mut stmt) = tx.prepare("DELETE FROM pages WHERE id = ?1") {
+            if let Ok(mut stmt) = tx.prepare_cached("DELETE FROM pages WHERE id = ?1") {
                 drop_ids.retain(|id| stmt.execute([id]).is_ok());
             } else {
                 drop_ids.clear();
@@ -756,7 +767,7 @@ fn scan_cold_rows(conn: &Connection, coverage: Coverage, query: &Query, push: &m
 }
 
 fn run_cold_query(conn: &Connection, sql: &str, bind: &[&dyn ToSql], push: &mut dyn FnMut(ColdRow<'_>)) {
-    let Ok(mut stmt) = conn.prepare(sql) else { return };
+    let Ok(mut stmt) = conn.prepare_cached(sql) else { return };
     let Ok(mut rows) = stmt.query(bind) else { return };
     while let Ok(Some(row)) = rows.next() {
         if let Ok(id) = row.get::<_, i64>(0)

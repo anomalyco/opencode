@@ -7,13 +7,13 @@ mod field_menu;
 mod view;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
+pub use opencode_ui::widgets::{submit_button, submit_ink, submit_surface};
 pub use view::{composer, composer_in, composer_with_region, request_dock};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
 use rune::{
-    Color, El, KeyEvent, MotionIntent, Shadow, Spring, SpringPair, TextEdit, TextStyle,
-    Transition, Tx, col, el, icon, spacer,
+    El, KeyEvent, Spring, SpringPair, TextEdit, TextStyle, Transition, Tx, col, el, icon, spacer,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -487,55 +487,4 @@ pub fn stop_from_click<S: ComposerHost>(s: &mut S, surface: u64, tx: &mut Tx) {
         return;
     }
     s.composer_stop(tx);
-}
-
-/// Desktop's composer submit (`editor.tsx:1483-1497`): `icon-button-v2` in the `submit`
-/// variant at `size-7 rounded-md`, as `submit.css` paints it. `bg-icon-button-contrast` under
-/// the top-lit `--submit-highlight` (white at 20%, 60% on dark's light fill), ringed and
-/// lifted by `--v2-elevation-button-contrast` (`theme.css:358-361,507-510`); hover and press
-/// lay `--submit-hover` and `overlay-contrast-pressed` over it. Without anything to send it
-/// is disabled: the same button at 40% (`submit.css:74-80`), with no hover.
-pub fn submit_button(p: &Pal, live: bool) -> El {
-    submit_surface(el().key("submit").role("button").size(28.0, 28.0).radius(6.0).center(), p, live)
-}
-
-/// Foreground ink for [`submit_button`] / [`submit_surface`] against `surface`: blends to 40%
-/// when disabled, matching `.opacity(0.4)` without allocating an isolated GPU layer.
-pub fn submit_ink(p: &Pal, surface: Color, live: bool) -> Color {
-    if live { p.q.submit_text } else { crate::palette::over(surface, p.q.submit_text, 0.4) }
-}
-
-/// Button-v2 submit elevation, including the disabled 40% alpha colors, for icon and labelled buttons.
-pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
-    let a = if live { 1.0 } else { 0.4 };
-    let dim = |c: Color| c.alpha(c.a * a);
-    let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color: dim(color), inset, ..Shadow::default() };
-    let (white, black) = (Color::WHITE, Color::BLACK);
-    let elevation = if p.dark {
-        vec![
-            shadow(1.0, 2.0, 0.0, black.alpha(0.4), false),
-            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(-0.5, 0.0, 0.0, white.alpha(0.3), false),
-        ]
-    } else {
-        vec![
-            shadow(1.0, 1.5, 0.0, black.alpha(0.2), false),
-            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(1.0, 2.0, 0.0, white.alpha(0.14), true),
-            shadow(-1.0, 2.0, 0.0, black.alpha(0.06), true),
-        ]
-    };
-    let b = elevation
-        .into_iter()
-        .fold(base.fill(dim(p.q.submit)), El::box_shadow)
-        .gradient(white.alpha((if p.dark { 0.6 } else { 0.2 }) * a), white.alpha(0.0))
-        .motion(Spring::NONE)
-        .motion_intent(MotionIntent::CUT);
-    if !live {
-        // Disabled, so neither clickable nor a Tab stop (`editor.tsx:1548`), under the not-allowed cursor
-        // (`packages/ui/src/actions/submit.css:79`; Desktop's cursor reset leaves `:disabled` alone).
-        return b.disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed);
-    }
-    let (hover, pressed) = if p.dark { (black.alpha(0.08), black.alpha(0.4)) } else { (white.alpha(0.12), white.alpha(0.24)) };
-    b.hover(hover).press(pressed).focus_default(p)
 }

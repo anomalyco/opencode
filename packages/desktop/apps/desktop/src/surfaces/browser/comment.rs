@@ -9,10 +9,9 @@ use std::rc::Rc;
 
 use browser_pane::PickedElement;
 use opencode_feature_annotations::quote::QuoteHost as _;
-use opencode_feature_annotations::quote::comment::{Field, FieldEvent};
-use opencode_feature_annotations::quote::editor::{
-    self, CompactAction, FollowUp, compact_action_shell, compact_field_scroller, compact_input_field,
-    mention_rows, preview_bar,
+use opencode_ui::compact_comment::{
+    CompactAction, Field, FieldAct, FieldEvent, FollowUp, compact_action_shell, compact_field_scroller,
+    compact_input_field, mention_rows, preview_bar,
 };
 use opencode_ui::palette::Elevate as _;
 use rune::machine::{Attempt, Seq};
@@ -196,7 +195,7 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     let pane_h = if pane_h > 0.0 { pane_h } else { 480.0 };
     let zoom = s.effective_zoom().max(0.01);
 
-    let act: editor::FieldAct<App> = Rc::new(|app: &mut App, ev: FieldEvent, tx: &mut Tx| {
+    let act: FieldAct<App> = Rc::new(|app: &mut App, ev: FieldEvent, tx: &mut Tx| {
         step_field(app, ev, tx);
     });
 
@@ -374,8 +373,8 @@ fn overlay_card(
     p: &Pal, key: &'static str, scroll_key: &'static str, width: f32, max_h: f32,
     radius: f32, elevation: [rune::Shadow; 4], shell: El,
 ) -> El {
-    let body = session_view::scroller::scroller(scroll_key)
-        .bar(session_view::scroller::Bar::MenuScroll)
+    let body = opencode_ui::scroller::scroller(scroll_key)
+        .bar(opencode_ui::scroller::Bar::MenuScroll)
         .build::<App>(p, col().w_full().max_h(max_h), shell);
     col()
         .key(key).paint_contained_self().w(width).radius(radius).fill(p.layer1)
