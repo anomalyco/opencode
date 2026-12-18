@@ -11,15 +11,13 @@ use std::time::Duration;
 
 use opencode_kit::model::{ColdChunk, Transcript};
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
 
 use super::UNPACK_GRACE;
 #[cfg(feature = "perf-monitor")]
 use super::{BG_IDLE, BG_KEEP_TAIL, BG_MIN_PACK_EXTRA, CHUNK_PACE, ColdPackTiming};
-use crate::App;
-use crate::tick::ParkedReadiness;
+use super::host::{ColdPackReadiness, Fingerprint, ParkedFingerprint};
 
 /// Quiet delay after the last user input before `wasm32` starts a main-thread JSPI
 /// cold-pack compression fiber.
@@ -123,74 +121,6 @@ impl TabIdle {
             }
             _ if is_active => Self::Active { idle_since: at, grace_until: Some(merged) },
             _ => Self::Cooling { since: at, grace_until: Some(merged) },
-        }
-    }
-}
-
-/// Narrow structural fingerprint for parked servers (omits active-window `route`, `ends`, and
-/// modal versions so scrolling or typing on the active server never wakes parked servers).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ParkedFingerprint {
-    pub(crate) active_server_ver: u64,
-    pub(crate) running_ver: u64,
-    pub(crate) sessions_ver: (u64, u64),
-    pub(crate) transcripts_len: usize,
-    pub(crate) unpack_seq: u64,
-    pub(crate) turn_or_tool_settled_seq: u64,
-}
-
-/// Untracked snapshot avoiding both allocations and `Tracked<pages>` mutations on steady-state
-/// frames. Re-evaluates automatically when route, scroll follow, running set, pending starts,
-/// session metadata (e.g. `revert`), modal overlays, unpack sequence, or resident transcript count
-/// changes — zero perpetual idle polling.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Fingerprint {
-    pub(super) route_ver: u64,
-    pub(super) ends_ver: u64,
-    pub(super) running_ver: u64,
-    pub(super) starts_ver: u64,
-    pub(super) sessions_ver: (u64, u64),
-    pub(super) find_ver: u64,
-    pub(super) fork_ver: u64,
-    pub(super) jump_ver: u64,
-    pub(super) rewind_ver: u64,
-    pub(super) transcripts_len: usize,
-    pub(super) unpack_seq: u64,
-    pub(super) turn_or_tool_settled_seq: u64,
-    pub(super) active_server_ver: u64,
-}
-
-impl Fingerprint {
-    pub(super) fn capture(s: &App) -> Self {
-        let slots = &s.kernel.slots;
-        // Omit `transcripts` and `line_hold` versions so streaming deltas never trigger scans;
-        // `turn_or_tool_settled_seq` advances only on turn appends and tool/step settlements.
-        Self {
-            route_ver: Tracked::version(&s.route),
-            ends_ver: Tracked::version(&s.timeline_fx.ends),
-            running_ver: Tracked::version(&s.running),
-            starts_ver: Tracked::version(&s.queue.starts),
-            sessions_ver: crate::session_cost::sessions_structural_version(s),
-            find_ver: slots.try_tracked(&crate::find::FIND).map_or(0, Tracked::version),
-            fork_ver: slots.try_tracked(&crate::fork::FORK).map_or(0, Tracked::version),
-            jump_ver: slots.try_tracked(&crate::message_nav::JUMP).map_or(0, Tracked::version),
-            rewind_ver: slots.try_tracked(&crate::rewind::REWIND).map_or(0, Tracked::version),
-            transcripts_len: Tracked::untracked(&s.transcripts).len(),
-            unpack_seq: s.transcript_edits.unpack_seq(),
-            turn_or_tool_settled_seq: s.transcript_edits.turn_or_tool_settled_seq(),
-            active_server_ver: s.checkout.version(),
-        }
-    }
-
-    #[inline]
-    pub(super) fn parked(self) -> ParkedFingerprint {
-        ParkedFingerprint {
-            active_server_ver: self.active_server_ver,
-            running_ver: self.running_ver,
-            sessions_ver: self.sessions_ver,
-            transcripts_len: self.transcripts_len,
-            unpack_seq: self.unpack_seq,
-            turn_or_tool_settled_seq: self.turn_or_tool_settled_seq,
         }
     }
 }
@@ -379,7 +309,7 @@ impl PackJobState {
 
 /// State hosted inside `session::pages::State` driving incremental 1-chunk-per-poll packing.
 #[derive(Default)]
-pub(in crate::session::pages) struct Driver {
+pub struct Driver {
     pub(super) state: DriverState,
     pub(super) job: PackJobState,
     pub(super) idle: FxHashMap<String, TabIdle>,
@@ -390,7 +320,7 @@ pub(in crate::session::pages) struct Driver {
 impl Driver {
     /// Called from `pages::State::rest` (no `tx` available): prunes evicted sessions and defers
     /// cancelling this server's `cold_pack_wake_key` to the next poll if currently armed.
-    pub(in crate::session::pages) fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
+    pub fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
         self.idle.retain(|id, _| keep(id));
         self.job.step(PackJobEvent::CancelIf(&|id| !keep(id)));
         #[cfg(target_arch = "wasm32")]
@@ -398,14 +328,14 @@ impl Driver {
         step_driver(&mut self.state, DriverEvent::ResetAfterRest, Instant::now());
     }
 
-    pub(in crate::session::pages) fn forget(&mut self, id: &str) {
+    pub fn forget(&mut self, id: &str) {
         self.idle.remove(id);
         self.job.step(PackJobEvent::CancelIf(&|s| s == id));
     }
 
     /// True while an off-UI compression job is in flight or holds an undrained completed chunk.
     #[inline]
-    pub(in crate::session::pages) fn is_compressing(&self) -> bool {
+    pub fn is_compressing(&self) -> bool {
         self.job.is_compressing()
     }
 
@@ -418,31 +348,31 @@ impl Driver {
 
     /// Non-swapping tri-state readiness probe for a parked server half (zero `Instant::now()`
     /// syscall; caller supplies `now_inst` once per poll).
-    pub(in crate::session::pages) fn parked_readiness(
+    pub fn readiness(
         &self,
         pfp: ParkedFingerprint,
         now_inst: Instant,
-    ) -> ParkedReadiness {
+    ) -> ColdPackReadiness {
         if self.job.is_compressing() {
-            return if self.job.has_ready() { ParkedReadiness::ReadyNow } else { ParkedReadiness::Idle };
+            return if self.job.has_ready() { ColdPackReadiness::ReadyNow } else { ColdPackReadiness::Idle };
         }
         match self.state {
-            DriverState::CancelPending => ParkedReadiness::ReadyNow,
+            DriverState::CancelPending => ColdPackReadiness::ReadyNow,
             DriverState::Dirty => {
                 if pfp.transcripts_len == 0 && self.idle.is_empty() {
-                    ParkedReadiness::Idle
+                    ColdPackReadiness::Idle
                 } else {
-                    ParkedReadiness::ReadyNow
+                    ColdPackReadiness::ReadyNow
                 }
             }
             DriverState::Settled { parked_fp, .. } => {
-                if parked_fp != pfp { ParkedReadiness::ReadyNow } else { ParkedReadiness::Idle }
+                if parked_fp != pfp { ColdPackReadiness::ReadyNow } else { ColdPackReadiness::Idle }
             }
             DriverState::Armed { due, parked_fp, .. } => {
                 if parked_fp != pfp {
-                    ParkedReadiness::ReadyNow
+                    ColdPackReadiness::ReadyNow
                 } else {
-                    ParkedReadiness::from_instant_due(due, now_inst)
+                    ColdPackReadiness::from_instant_due(due, now_inst)
                 }
             }
         }
