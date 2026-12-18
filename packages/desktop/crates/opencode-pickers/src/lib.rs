@@ -9,8 +9,11 @@
 //! The state is [`Pickers`]; a host implements [`PickerHost`] for the session it shows, mounts
 //! [`view::layer`] over its window and calls [`hover::poll`] each frame.
 
+#![forbid(unsafe_code)]
+
 mod cache;
 pub mod choices;
+mod chrome;
 pub mod dialog;
 pub mod drawer;
 pub mod effort;
@@ -20,6 +23,7 @@ pub mod go_meter;
 mod host;
 pub mod hover;
 mod items_cache;
+pub mod knobs;
 pub mod manage;
 pub use opencode_ui::provider_mark as mark;
 pub mod menu;
@@ -235,7 +239,7 @@ impl DerefMut for Pickers {
 }
 
 fn wall_ms() -> i64 {
-    // session-view does not depend on opencode-platform; rune::time::SystemTime is wasm32-safe for model release age checks.
+    // opencode-pickers does not depend on opencode-platform; rune::time::SystemTime is wasm32-safe for model release age checks.
     #[allow(clippy::disallowed_methods)]
     rune::time::SystemTime::now().duration_since(rune::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -325,7 +329,7 @@ impl Pickers {
         self.install_uncached_providers(names, order, integrations);
     }
 
-    pub(super) fn install_uncached_providers(
+    pub(crate) fn install_uncached_providers(
         &mut self,
         names: HashMap<String, String>,
         order: Box<[String]>,
@@ -601,13 +605,13 @@ impl Pickers {
     }
 }
 
-pub(super) fn tight_string(s: &str) -> String {
+pub(crate) fn tight_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     out.push_str(s);
     out
 }
 
-pub(super) fn intern_group(
+pub(crate) fn intern_group(
     cache: &mut HashMap<String, opencode_kit::model::ModelGroupName>,
     label: &str,
 ) -> opencode_kit::model::ModelGroupName {

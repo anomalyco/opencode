@@ -4,7 +4,7 @@ use opencode_ui::popover::{Nav, cycle, nav_tx};
 use rune::{Key, KeyEvent, Tx};
 
 use super::PickerHost;
-use crate::pickers::{ADD_PROJECT_KEY, EffortFlyout, Kind, ModelHover, hover, menu, presets, workspace};
+use crate::{ADD_PROJECT_KEY, EffortFlyout, Kind, ModelHover, hover, menu, presets, workspace};
 
 pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(open) = s.pickers().open() {

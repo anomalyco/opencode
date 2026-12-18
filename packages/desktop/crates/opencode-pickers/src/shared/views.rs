@@ -11,9 +11,9 @@ use super::{
     cmp_key_parts, empty_agents_arc, empty_models_arc, empty_providers_arc,
 };
 
-/// Shared read-only view of [`crate::pickers::PickerCatalog::models`] backed by `Arc`.
+/// Shared read-only view of [`crate::PickerCatalog::models`] backed by `Arc`.
 #[derive(Clone)]
-pub struct SharedModels(pub(in crate::pickers) Arc<ParsedModels>);
+pub struct SharedModels(pub(crate) Arc<ParsedModels>);
 
 impl Default for SharedModels {
     fn default() -> Self { Self(empty_models_arc()) }
@@ -83,7 +83,7 @@ impl SharedModels {
 
 /// Zero-map view of per-model context limits backed by the shared [`SharedModels`] `Arc`.
 #[derive(Clone)]
-pub struct SharedModelLimits(pub(in crate::pickers) Arc<ParsedModels>);
+pub struct SharedModelLimits(pub(crate) Arc<ParsedModels>);
 
 impl Default for SharedModelLimits {
     fn default() -> Self { Self(empty_models_arc()) }
@@ -104,7 +104,7 @@ impl SharedModelLimits {
 
 /// Zero-map view of per-model input token prices backed by the shared [`SharedModels`] `Arc`.
 #[derive(Clone)]
-pub struct SharedModelInputCosts(pub(in crate::pickers) Arc<ParsedModels>);
+pub struct SharedModelInputCosts(pub(crate) Arc<ParsedModels>);
 
 impl Default for SharedModelInputCosts {
     fn default() -> Self { Self(empty_models_arc()) }
@@ -125,7 +125,7 @@ impl SharedModelInputCosts {
 
 /// Zero-map view of paid model keys backed by the shared [`SharedModels`] `Arc`.
 #[derive(Clone)]
-pub struct SharedModelPaid(pub(in crate::pickers) Arc<ParsedModels>);
+pub struct SharedModelPaid(pub(crate) Arc<ParsedModels>);
 
 impl Default for SharedModelPaid {
     fn default() -> Self { Self(empty_models_arc()) }
@@ -146,7 +146,7 @@ impl SharedModelPaid {
 
 /// Shared read-only view of provider display names by id.
 #[derive(Clone)]
-pub struct SharedProviders(pub(in crate::pickers) Arc<ParsedProviders>);
+pub struct SharedProviders(pub(crate) Arc<ParsedProviders>);
 
 impl Default for SharedProviders {
     fn default() -> Self { Self(empty_providers_arc()) }
@@ -160,7 +160,7 @@ impl Deref for SharedProviders {
 
 /// Shared read-only view of connected provider ids in server order.
 #[derive(Clone)]
-pub struct SharedProviderOrder(pub(in crate::pickers) Arc<ParsedProviders>);
+pub struct SharedProviderOrder(pub(crate) Arc<ParsedProviders>);
 
 impl Default for SharedProviderOrder {
     fn default() -> Self { Self(empty_providers_arc()) }
@@ -174,7 +174,7 @@ impl Deref for SharedProviderOrder {
 
 /// Shared read-only view of provider `integrationID` values by provider id.
 #[derive(Clone)]
-pub struct SharedProviderIntegrations(pub(in crate::pickers) Arc<ParsedProviders>);
+pub struct SharedProviderIntegrations(pub(crate) Arc<ParsedProviders>);
 
 impl Default for SharedProviderIntegrations {
     fn default() -> Self { Self(empty_providers_arc()) }
@@ -188,7 +188,7 @@ impl Deref for SharedProviderIntegrations {
 
 /// Shared read-only view of selectable primary agent ids.
 #[derive(Clone)]
-pub struct SharedAgents(pub(in crate::pickers) Arc<ParsedAgents>);
+pub struct SharedAgents(pub(crate) Arc<ParsedAgents>);
 
 impl Default for SharedAgents {
     fn default() -> Self { Self(empty_agents_arc()) }
@@ -202,7 +202,7 @@ impl Deref for SharedAgents {
 
 /// Shared read-only view of agent-configured default models.
 #[derive(Clone)]
-pub struct SharedAgentModels(pub(in crate::pickers) Arc<ParsedAgents>);
+pub struct SharedAgentModels(pub(crate) Arc<ParsedAgents>);
 
 impl Default for SharedAgentModels {
     fn default() -> Self { Self(empty_agents_arc()) }

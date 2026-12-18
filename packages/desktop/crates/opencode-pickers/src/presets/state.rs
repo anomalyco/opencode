@@ -9,7 +9,7 @@ use super::{
     Offer, OfferFilter, PRESET_SLOTS, Preset, account_name, account_of, offer_of, offer_query,
     provider_display_name, speed_for, speed_query,
 };
-use crate::pickers::{PickerHost, Pickers, search};
+use crate::{PickerHost, Pickers, search};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) enum SpeedMenu {
@@ -174,7 +174,7 @@ pub fn current_model<S: PickerHost>(s: &S) -> Option<&Model> {
 fn current_preset_inner(pk: &Pickers, sel: &ModelRef) -> Option<Preset> {
     let std_key = pk.standard_key(&sel.key());
     let model = pk.catalog.models.find_key(&std_key)?;
-    let variant = crate::pickers::normalized_variant(&sel.variant);
+    let variant = crate::normalized_variant(&sel.variant);
     Some(Preset {
         provider_id: model.provider().to_owned(),
         model_id: model.id().to_owned(),
@@ -341,7 +341,7 @@ pub(super) fn by_provider<'a>(
             .cmp(&rank(b))
             .then_with(|| place(a).cmp(&place(b)))
             .then_with(|| {
-                crate::pickers::host::provider_rank(a).cmp(&crate::pickers::host::provider_rank(b))
+                crate::host::provider_rank(a).cmp(&crate::host::provider_rank(b))
             })
             .then_with(|| rune::text::compare_names(&a.name, &b.name))
     });

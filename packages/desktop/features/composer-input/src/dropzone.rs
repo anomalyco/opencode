@@ -10,7 +10,7 @@ use rune::{Anim, Color, Curve, Easing, El, Spring, SpringPair, TextStyle, Transi
 use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
 
-pub use session_view::pickers::AttachmentInput;
+pub use opencode_kit::model::AttachmentInput;
 
 /// `backdrop-blur-[1.5px]`.
 const BLUR: f32 = 1.5;

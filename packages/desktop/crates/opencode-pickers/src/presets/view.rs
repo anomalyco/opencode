@@ -12,7 +12,7 @@ use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col
 
 use super::state::{SpeedEvent, SpeedMenu, active_row, current_model, current_preset, entries};
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
-use crate::pickers::{Kind, PickerHost, menu};
+use crate::{Kind, PickerHost, menu};
 
 const MENU_W: f32 = 415.0;
 const LIST_MAX_H: f32 = 358.0;
@@ -43,7 +43,7 @@ pub(super) fn keys_label(parts: &[&str]) -> String {
     }
 }
 
-fn maker_icon(p: &Pal, pk: &crate::pickers::Pickers, model: &Model) -> El {
+fn maker_icon(p: &Pal, pk: &crate::Pickers, model: &Model) -> El {
     let fam = pk.catalog.models.family(&model.key);
     // Claude Agent lists Claude Code's own ids, an alias ("fable") or a full id
     // ("claude-fable-5"), and gives no family but Haiku's (`claude-agent/provider.ts`). So only
@@ -107,23 +107,23 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     words = words.child(text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade());
     if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
         let label = effort_label(variant);
-        crate::pickers::view::push_label_part(&mut current, &label);
+        crate::view::push_label_part(&mut current, &label);
         words = words.child(text(label).key("preset-variant").font(BUTTON).color(effort_ink(p)));
     }
     if let (Some(item), Some(sp)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
         let offered = pk.speeds_for(&item.key);
-        crate::pickers::view::push_label_part(&mut current, &speed_name(Some(sp)));
+        crate::view::push_label_part(&mut current, &speed_name(Some(sp)));
         words = words.child(speed_mark(p, sp, &offered));
     }
     // Fold the account with the chevron before the model name has to truncate.
     if chevron && let Some(account) = item.and_then(trigger_account) {
-        crate::pickers::view::push_label_part(&mut current, account);
+        crate::view::push_label_part(&mut current, account);
         words = words
             .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
             .child(text(account).key("preset-account").font(BUTTON).color(p.faint).shrink().truncate_fade());
     }
-    let button = crate::composer::ghost_with(p, Kind::Model.key(), words, chevron, open);
-    let mut button = crate::pickers::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
+    let button = crate::chrome::ghost_with(p, Kind::Model.key(), words, chevron, open);
+    let mut button = crate::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
         .has_popup(if s.picker_uses_drawer(Kind::Model) {
             rune::HasPopup::Dialog
         } else {
@@ -313,7 +313,7 @@ pub(super) fn offer_name<'a>(name: &'a str, offer: Option<&Offer>) -> &'a str {
     let trimmed = name.trim_end();
     [" Free", "-Free", "(Free)"]
         .iter()
-        .find_map(|suffix| crate::pickers::order::strip_ascii_suffix_ci(trimmed, suffix))
+        .find_map(|suffix| crate::order::strip_ascii_suffix_ci(trimmed, suffix))
         .map(|stem| stem.trim_end_matches([' ', '-']))
         .filter(|stem| !stem.is_empty())
         .unwrap_or(name)

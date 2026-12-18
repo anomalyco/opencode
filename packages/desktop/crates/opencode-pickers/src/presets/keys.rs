@@ -9,7 +9,7 @@ use super::actions::{
 };
 use super::state::{Entry, SpeedEvent, SpeedMenu, active_row, entries};
 use super::{effort_scale, ordered_speeds, step_effort};
-use crate::pickers::{PickerHost, Pickers, menu};
+use crate::{PickerHost, Pickers, menu};
 
 /// Whether the platform's primary shortcut modifier is held without the other primary/meta key:
 /// `⌘` without Control on macOS, `Ctrl` without Super/Win elsewhere. Rune reports `mods.cmd`

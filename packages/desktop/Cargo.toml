@@ -46,6 +46,7 @@ members = [
     "crates/opencode-i18n",
     "crates/opencode-kernel",
     "crates/opencode-kit",
+    "crates/opencode-pickers",
     "crates/opencode-platform",
     "crates/opencode-plugin-runtime",
     "crates/opencode-plugin-spec",

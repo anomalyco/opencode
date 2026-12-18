@@ -58,7 +58,7 @@ impl AttachmentsHost for App {
         }
     }
 
-    fn attachment_input(&self) -> session_view::pickers::AttachmentInput {
+    fn attachment_input(&self) -> opencode_pickers::AttachmentInput {
         App::attachment_input(self)
     }
 
@@ -206,12 +206,12 @@ impl Feature<App> for ComposerInputFeature {
             .when(|s| s.has_composer() && s.has_effort()),
         );
         fn run_preset<const N: usize>(s: &mut App, _: &mut Tx) {
-            session_view::pickers::presets::actions::switch_to_slot(s, N);
+            opencode_pickers::presets::actions::switch_to_slot(s, N);
         }
         fn has_preset<const N: usize>(s: &App) -> bool {
             s.has_composer()
                 && s.picker_model_presets()
-                && session_view::pickers::presets::state::valid_presets(s).len() >= N
+                && opencode_pickers::presets::state::valid_presets(s).len() >= N
         }
         builder.add_command(CommandEntry::<App>::new("model.preset.1", "Switch to favorite 1", crate::commands::order::MODEL_PRESET_1, run_preset::<1>).describe("Use favorite 1 at the effort and speed saved with it").keybind("alt+1").section("models").when(has_preset::<1>));
         builder.add_command(CommandEntry::<App>::new("model.preset.2", "Switch to favorite 2", crate::commands::order::MODEL_PRESET_2, run_preset::<2>).describe("Use favorite 2 at the effort and speed saved with it").keybind("alt+2").section("models").when(has_preset::<2>));

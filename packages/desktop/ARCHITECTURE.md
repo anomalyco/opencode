@@ -64,6 +64,7 @@ Shell kernel, UI foundation, headless runtime, platform utilities, and embeddabl
 | `crates/opencode-i18n` | `opencode-i18n` | Desktop message catalogs and Rune strings with compile-time validated keys (`t!`, `plural!`, locale date/number formatting) |
 | `crates/opencode-kernel` | `opencode-kernel` | Shell kernel registries (`StateSlots`/`Slot`, `OverlayStack`/`OverlayDispatcher`, `LifecycleScheduler`, `CommandRegistry`), shared host traits (`AppEnv`, `AppFeedback`, `AppOverlays`), and `Feature<S>` (`#![forbid(unsafe_code)]`) |
 | `crates/opencode-kit` | `opencode-kit` | Reusable OpenCode HTTP/SSE/WS client, local `service.json` discovery, general server primitives (`servers/{key,probe,fs,link,sync}`), and session/transcript model (free of app-specific concepts) |
+| `crates/opencode-pickers` | `opencode-pickers` | Embeddable composer agent, model, preset, effort, speed, and project pickers plus `PickerHost`, catalog streaming cache, and chrome `knobs` (`#![forbid(unsafe_code)]`, built on `opencode-ui`, zero `session-view` or `rune-parts` dependency) |
 | `crates/opencode-platform` | `opencode-platform` | OS and WASM host utilities: `wall`, `telemetry`, `askpass`, `web_fetch`, `host` (`PlatformPaths`/`PlatformInfo`), and `storage` (`StoragePort`, zero `opencode-storage` dependency) (`#![forbid(unsafe_code)]`) |
 | `crates/opencode-plugin-runtime` | `opencode-plugin-runtime` | `App`-independent Psychoscript JS plugin runtime primitives (`askpass`, `boot`, `bytes`, `catalogs`, `chunk`, `console`, `contracts`, `contribs`, `dormant`, `flyout`, `hot`, `i18n`, `icons`, `js`, `machines`, `native_icons`, `open_path`, `power`, `qr`, `redraw`, `secrets`, `server_sources`, `sources`, `tasks`, `theme`, `ui_nodes`, `watcher`) |
 | `crates/opencode-plugin-spec` | `opencode-plugin-spec` | Engine-agnostic plugin contract (`contract.json`), TypeScript `.d.ts`/JSON-schema/Rust codegen, and host decoders (`#![forbid(unsafe_code)]`) |
@@ -210,6 +211,7 @@ flowchart TB
     subgraph T3_TOP["Embeddable views &amp; surfaces"]
       SV["session-view"]
       CV["opencode-code-view"]
+      PK["opencode-pickers"]
       PR["opencode-plugin-runtime"]
       SURF["terminal · browser-pane · office-preview"]
     end
@@ -255,6 +257,10 @@ flowchart TB
   CV --> UI
   CV --> SEARCH
   CV --> KIT
+  PK --> UI
+  PK --> SEARCH
+  PK --> KIT
+  PK --> I18N
   PR --> PLAT
   PR --> SPEC
   STOR --> KIT
@@ -287,9 +293,11 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
    - `opencode-runtime`: headless; no `session-view`, `terminal`, `browser-pane`, `office-preview`, or `opencode-storage`.
    - `opencode-ui`: pure UI foundation; no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, or `opencode-runtime`.
    - `opencode-code-view`: no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, or `opencode-runtime`.
-   - `opencode-search`: strictly headless; no `session-view`, `opencode-ui`, `opencode-code-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, `opencode-runtime`, or transitive `rune` / `rune-*` crates.
+   - `opencode-pickers`: no `session-view`, `rune-parts`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, or `opencode-runtime`.
+   - `session-view`: no `opencode-pickers`.
+   - `opencode-search`: strictly headless; no `session-view`, `opencode-ui`, `opencode-code-view`, `opencode-pickers`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, `opencode-runtime`, or transitive `rune` / `rune-*` crates.
    - `opencode-plugin-runtime`: `App`-independent; no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, or `office-preview`.
-3. **Core crate `#![forbid(unsafe_code)]` (Rule 3):** `crates/opencode-kernel`, `crates/opencode-platform`, `crates/opencode-plugin-spec`, `crates/opencode-runtime`, `crates/opencode-search`, and `crates/opencode-ui` must declare `#![forbid(unsafe_code)]` in `src/lib.rs` (outside comments).
+3. **Core crate `#![forbid(unsafe_code)]` (Rule 3):** `crates/opencode-kernel`, `crates/opencode-pickers`, `crates/opencode-platform`, `crates/opencode-plugin-spec`, `crates/opencode-runtime`, `crates/opencode-search`, and `crates/opencode-ui` must declare `#![forbid(unsafe_code)]` in `src/lib.rs` (outside comments).
 4. **`apps/desktop/src/` root breadth (Rule 4):** at most `10` tracked top-level `.rs` files in `apps/desktop/src/`; domains live in subfolders.
 5. **`struct App` effective field-count ratchet (Rule 5):** `pub struct App` in `apps/desktop/src/app.rs` is capped at `<= 94` effective fields (`APP_FIELD_CEILING = 94`; ceilings only go down), expanding plain field-cluster wrapper structs in `apps/desktop/src/shell/app_state.rs` (and any other `apps/desktop/src` struct holding `Tracked<...>` fields) so moving fields into wrappers cannot bypass the ceiling. New per-window feature state belongs in `opencode_kernel::StateSlots` or a Psychoscript JS plugin.
 6. **Unified web library (Rule 6):** verified from `cargo metadata` — `opencode-web` (`apps/web/Cargo.toml`) must have a direct normal dependency on `opencode-desktop` and must not duplicate any `features/*` dependencies.

@@ -1,7 +1,7 @@
 //! Model picker sections and provider ordering.
 
-use crate::pickers::order::{collapse_aliases, dedup_aliases, newest_first, same_name};
-use crate::pickers::{FAVORITES, FREE, Item, Model, Pickers, RECENT, search, workspace};
+use crate::order::{collapse_aliases, dedup_aliases, newest_first, same_name};
+use crate::{FAVORITES, FREE, Item, Model, Pickers, RECENT, search, workspace};
 
 fn score_model<'a>(query: &str, m: &'a Model) -> Option<(i64, &'a Model)> {
     let fields = [m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()];
@@ -153,14 +153,14 @@ fn cmp_fold(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase().cmp(&b.to_lowercase())
 }
 
-pub(in crate::pickers) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
+pub(crate) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
     let pa = POPULAR.iter().position(|p| *p == a.provider()).unwrap_or(POPULAR.len());
     let pb = POPULAR.iter().position(|p| *p == b.provider()).unwrap_or(POPULAR.len());
     pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
 }
 
 /// Where a model's provider goes: a popular one by its place, the rest after them by name.
-pub(in crate::pickers) fn provider_rank(m: &Model) -> (usize, String) {
+pub(crate) fn provider_rank(m: &Model) -> (usize, String) {
     match POPULAR.iter().position(|p| *p == m.provider()) {
         Some(at) => (at, String::new()),
         None => (POPULAR.len(), m.group.to_lowercase()),

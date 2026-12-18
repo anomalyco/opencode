@@ -10,13 +10,13 @@ use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
 use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
-use crate::pickers::presets::actions::{choose_row, toggle_favorite_row};
-use crate::pickers::presets::reorder::{self, Placement, ROW_H};
-use crate::pickers::presets::state::{Row, RowKind};
-use crate::pickers::presets::{
+use crate::presets::actions::{choose_row, toggle_favorite_row};
+use crate::presets::reorder::{self, Placement, ROW_H};
+use crate::presets::state::{Row, RowKind};
+use crate::presets::{
     Offer, STAR, STAR_FILLED, Speed, bolts_of, dated_offer_label, short_offer_label,
 };
-use crate::pickers::{PickerHost, Pickers};
+use crate::{PickerHost, Pickers};
 
 const KEY_SLOT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).features("\"tnum\"");
 

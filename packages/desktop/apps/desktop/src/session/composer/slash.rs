@@ -174,7 +174,7 @@ impl SlashHost for App {
                 (sid, id.as_str())
             }
             crate::Route::Draft(id) => (None, id.as_str()),
-            _ => (None, session_view::pickers::DRAFT),
+            _ => (None, opencode_pickers::DRAFT),
         };
         let active_dir = self.composer_directory();
         let picked_model = self.composer_ext.pickers.selections.get(scope).map(|s| &s.model);

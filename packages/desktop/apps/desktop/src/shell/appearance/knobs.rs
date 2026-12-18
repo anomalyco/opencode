@@ -185,7 +185,7 @@ const TILES_GROUP: Group =
 const GROUPS: &[Group] = &[
     Group::new("Global", "window", &[SPEED, SLOW]),
     session_view::jump::GROUP,
-    session_view::knobs::CHROME,
+    opencode_pickers::knobs::CHROME,
     TABLES_GROUP,
     TILES_GROUP,
     session_view::media::knobs::GROUP,

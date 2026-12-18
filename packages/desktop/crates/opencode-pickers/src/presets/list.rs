@@ -9,7 +9,7 @@ use super::state::{
     number_rows,
 };
 use super::{Preset, provider_display_name, same_preset};
-use crate::pickers::{PickerHost, Pickers};
+use crate::{PickerHost, Pickers};
 
 /// What starts the id of a row in the account groups. A favorite or a recent model has a row
 /// there too, in its place among its account's models, so starring one moves nothing below.

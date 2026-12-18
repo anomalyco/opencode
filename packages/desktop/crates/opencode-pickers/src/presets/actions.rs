@@ -9,7 +9,7 @@ use super::state::{
     is_favorite_model, listed_models, own_id, presets_list, rows, valid_presets,
 };
 use super::{Preset, ordered_speeds, same_models, same_preset, toggle_speed};
-use crate::pickers::{Effort, Kind, PickerHost, Pickers, Selection, menu};
+use crate::{Effort, Kind, PickerHost, Pickers, Selection, menu};
 
 #[inline(never)]
 fn pick_initial_active(cur: Option<&Preset>, list: &[Row<'_>]) -> String {

@@ -31,7 +31,6 @@ mod video;
 pub mod jump;
 pub mod knobs;
 pub mod line_reveal;
-pub mod pickers;
 pub mod popover;
 pub mod question_row;
 pub mod recall;
