@@ -87,7 +87,7 @@ fn filtered_rows(host: &dyn ConnectHost, id: &str) -> (usize, Vec<ModelRow>) {
 
 /// Up / Down / Enter keyboard navigation in the connected models search list.
 pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(id) = host.connect().dialog().and_then(|o| o.dialog.provider.as_ref()).map(|p| p.id.clone()) else {
+    let Some(id) = host.connect().dialog().and_then(|o| o.dialog.provider()).map(|p| p.id.clone()) else {
         return false;
     };
     let (_, rows) = filtered_rows(host, &id);

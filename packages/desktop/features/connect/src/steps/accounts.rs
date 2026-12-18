@@ -329,7 +329,7 @@ fn view_inner(
     let Some(o) = s.connect().dialog() else {
         return col();
     };
-    let Some(Step::Accounts { action, .. }) = o.dialog.provider.as_ref().map(|p| &p.step) else {
+    let Some(Step::Accounts { action, .. }) = o.dialog.provider().map(|p| &p.step) else {
         return col();
     };
     let id = provider_id(s);
@@ -341,8 +341,7 @@ fn view_inner(
         AccountAction::Activating { account, .. } => Some(account.clone()),
         _ => o
             .dialog
-            .provider
-            .as_ref()
+            .provider()
             .and_then(|p| p.accounts.active.clone()),
     };
     let mut list: Vec<Connection> = catalog::dialog_integration_of(s, &id)

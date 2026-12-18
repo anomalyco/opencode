@@ -441,7 +441,7 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     });
     let catalog_updated = landed && install_catalog_preparsed(host, list, slot, alias, catalog);
     let projected = run_effects(host, list, effects, fresh.as_ref(), Some(tx));
-    if catalog_updated {
+    if catalog_updated || (projected && list == PickerList::Models) {
         if !projected { tx.instant(); }
         let server = host.server_key();
         host.on_catalogs_changed(&server, tx);

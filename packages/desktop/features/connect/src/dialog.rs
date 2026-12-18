@@ -11,7 +11,10 @@ mod view;
 
 use self::accounts::account;
 use self::claude::claude;
-use self::connect::{connect_transition, models};
+use opencode_kit::integration::CustomProviderInput;
+
+use self::connect::{connect_transition, finish, models};
+use crate::custom::{self, Effect as CustomEffect, Event as CustomEvent, Submit as CustomSubmit};
 use crate::machine::{self as conn, Effect as ConnEffect, Event as ConnEvent, State as Conn};
 
 pub use self::claude::claude_checking;
@@ -105,6 +108,15 @@ pub struct Provider {
     pub closed: bool,
 }
 
+/// Which top-level surface the Connect dialog is showing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Mode {
+    #[default]
+    Picker,
+    Custom(CustomSubmit),
+    Provider(Box<Provider>),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dialog {
     pub session: u32,
@@ -118,7 +130,27 @@ pub struct Dialog {
     /// The list narrowed to this provider's own sign-in and the providers listed under it; a
     /// provider picked from it goes back to it (`dialog-machine.ts` `group`, `opencode#70138`).
     pub group: Option<String>,
-    pub provider: Option<Provider>,
+    pub mode: Mode,
+}
+
+impl Dialog {
+    pub fn provider(&self) -> Option<&Provider> {
+        match &self.mode {
+            Mode::Provider(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn custom(&self) -> Option<&CustomSubmit> {
+        match &self.mode {
+            Mode::Custom(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn is_picker(&self) -> bool {
+        matches!(self.mode, Mode::Picker)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +175,11 @@ pub enum Event {
     ClaudeTimedOut { session: u32, check: u32 },
     ClaudeConfirmed { session: u32, check: u32, problem: bool, has_models: bool },
     LinkCopied { session: u32, attempt_id: String, copied: bool },
+    CustomOpened,
+    CustomSubmitted(Box<CustomProviderInput>),
+    CustomSaveResult { session: u32, attempt: u32, result: Result<(), String> },
+    CustomModelsLoaded { session: u32, attempt: u32 },
+    CustomTimedOut { session: u32, attempt: u32 },
     ModelConfirmed(String),
     Navigate(BackTarget),
     Disposed,
@@ -172,6 +209,9 @@ pub enum Effect {
     ClaudeReplace(Vec<String>),
     ClaudeTimer { session: u32, check: u32 },
     ClaudeConfirm { session: u32, check: u32 },
+    CustomSave { session: u32, attempt: u32, input: Box<CustomProviderInput> },
+    CustomTimer { session: u32, attempt: u32 },
+    Sync,
     /// Shows every model the connection offers in the model list.
     Reveal(String),
     Connected(String),
@@ -199,33 +239,81 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
         let (_, effects) = conn::transition(&Conn::Disposed, event.clone());
         return same(wrap(*session, provider, effects));
     }
-    if event == Event::Disposed {
-        let effects = d.provider.as_ref().map(|p| leave(d.session, p)).unwrap_or_default();
-        return (Dialog { provider: None, ..d.clone() }, effects);
+    if let Event::CustomSaveResult { session, result, .. } = &event
+        && (!matches!(d.mode, Mode::Custom(_)) || d.session != *session)
+    {
+        return same(if result.is_ok() { vec![Effect::Sync] } else { vec![] });
     }
-    if d.provider.as_ref().is_some_and(|p| p.closed) {
+    if event == Event::Disposed {
+        let effects = d.provider().map(|p| leave(d.session, p)).unwrap_or_default();
+        return (Dialog { mode: Mode::Picker, ..d.clone() }, effects);
+    }
+    if d.provider().is_some_and(|p| p.closed) {
         return same(vec![]);
     }
     if let Event::Selected { provider, from_picker, accounts } = &event {
-        if d.provider.as_ref().is_some_and(|p| p.id == *provider) {
+        if d.provider().is_some_and(|p| p.id == *provider) {
             return same(vec![]);
         }
         let session = d.session + 1;
         let (start, effects) = conn::start();
-        let leaving = d.provider.as_ref().map(|p| leave(d.session, p)).unwrap_or_default();
+        let leaving = d.provider().map(|p| leave(d.session, p)).unwrap_or_default();
         let step = entry(provider, *from_picker, accounts, start);
         let p = Provider { id: provider.clone(), accounts: accounts.clone(), step, closed: false };
-        let group = if d.provider.is_none() { d.group.clone() } else { None };
-        return (Dialog { session, group, provider: Some(p), ..d.clone() }, [leaving, wrap(session, provider, effects)].concat());
+        let group = if d.is_picker() { d.group.clone() } else { None };
+        return (Dialog { session, group, mode: Mode::Provider(Box::new(p)), ..d.clone() }, [leaving, wrap(session, provider, effects)].concat());
     }
-    let Some(p) = &d.provider else {
-        return match event {
+    match &d.mode {
+        Mode::Picker => match event {
+            Event::CustomOpened => (Dialog { session: d.session + 1, group: None, mode: Mode::Custom(CustomSubmit::default()), ..d.clone() }, vec![]),
             Event::GroupSelected(group) => (Dialog { group: Some(group), ..d.clone() }, vec![]),
             // The header's root leads from a group back to every provider.
             Event::Navigate(BackTarget::Picker) => (Dialog { group: None, ..d.clone() }, vec![]),
             _ => same(vec![]),
-        };
+        },
+        Mode::Custom(submit) => custom_transition(d, submit, event),
+        Mode::Provider(p) => provider_transition(d, p, event),
+    }
+}
+
+fn custom_transition(d: &Dialog, submit: &CustomSubmit, event: Event) -> Transition {
+    let custom_event = match event {
+        Event::Navigate(BackTarget::Picker) if !d.standalone => {
+            return (Dialog { session: d.session + 1, group: None, mode: Mode::Picker, ..d.clone() }, vec![]);
+        }
+        Event::CustomSubmitted(input) => CustomEvent::Submitted(input),
+        Event::CustomSaveResult { session, attempt, result } if session == d.session => match result {
+            Ok(()) => CustomEvent::SaveSucceeded { attempt },
+            Err(error) => CustomEvent::SaveFailed { attempt, error: error.into_boxed_str() },
+        },
+        Event::CustomModelsLoaded { session, attempt } if session == d.session => CustomEvent::ModelsLoaded { attempt },
+        Event::CustomTimedOut { session, attempt } if session == d.session => CustomEvent::TimedOut { attempt },
+        _ => return (d.clone(), vec![]),
     };
+    let (next_submit, raw_effects) = custom::transition(submit, custom_event);
+    let mut created = None;
+    let mut effects = Vec::new();
+    for eff in raw_effects {
+        match eff {
+            CustomEffect::Save { attempt, input } => effects.push(Effect::CustomSave { session: d.session, attempt, input }),
+            CustomEffect::StartTimer { attempt } => effects.push(Effect::CustomTimer { session: d.session, attempt }),
+            CustomEffect::Sync => effects.push(Effect::Sync),
+            CustomEffect::Created { provider_id, has_models } => created = Some((provider_id, has_models)),
+        }
+    }
+    if let Some((provider_id, has_models)) = created {
+        let p = Provider { id: provider_id.clone(), accounts: Accounts::default(), step: Step::Models, closed: false };
+        let next = Dialog { session: d.session + 1, group: None, mode: Mode::Provider(Box::new(p.clone())), ..d.clone() };
+        let (done, finish_effects) = finish(&next, &p, has_models, None, ReturnTo::Picker);
+        effects.extend([Effect::Sync, Effect::Connected(provider_id.clone()), Effect::Reveal(provider_id)]);
+        effects.extend(finish_effects);
+        return (done, effects);
+    }
+    (Dialog { mode: Mode::Custom(next_submit), ..d.clone() }, effects)
+}
+
+fn provider_transition(d: &Dialog, p: &Provider, event: Event) -> Transition {
+    let same = |effects| (d.clone(), effects);
     match event {
         // A breadcrumb targets a specific step. The root may skip the intermediate methods or
         // accounts step; a stale provider crumb must not choose a different destination.
@@ -271,11 +359,11 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
 }
 
 fn with_step(d: &Dialog, p: &Provider, step: Step) -> Dialog {
-    Dialog { provider: Some(Provider { step, ..p.clone() }), ..d.clone() }
+    Dialog { mode: Mode::Provider(Box::new(Provider { step, ..p.clone() })), ..d.clone() }
 }
 
 fn current(d: &Dialog, session: u32) -> bool {
-    d.provider.as_ref().is_some_and(|p| !p.closed) && d.session == session
+    d.provider().is_some_and(|p| !p.closed) && d.session == session
 }
 
 /// The first step: a healthy connected provider picked from the list shows its accounts.
@@ -304,7 +392,10 @@ pub enum BackTarget {
 
 /// Where Back goes from the step; none when there's nowhere to go.
 pub fn back_target(d: &Dialog) -> Option<BackTarget> {
-    let p = d.provider.as_ref()?;
+    if matches!(d.mode, Mode::Custom(_)) {
+        return (!d.standalone).then_some(BackTarget::Picker);
+    }
+    let p = d.provider()?;
     let picker = (!d.standalone).then_some(if d.group.is_some() { BackTarget::Group } else { BackTarget::Picker });
     match &p.step {
         Step::Models => None,
@@ -353,7 +444,7 @@ fn to_picker(d: &Dialog, p: &Provider, group: Option<String>) -> Transition {
     if d.standalone {
         return (d.clone(), vec![]);
     }
-    (Dialog { session: d.session + 1, group, provider: None, ..d.clone() }, leave(d.session, p))
+    (Dialog { session: d.session + 1, group, mode: Mode::Picker, ..d.clone() }, leave(d.session, p))
 }
 
 /// Stops the sign-in the provider's step left running. Claude's check timer lands stale.
@@ -373,7 +464,7 @@ fn synced(d: &Dialog, p: &Provider, accounts: Accounts) -> Transition {
         Step::Accounts { action, connect } => after_accounts(&next, action.clone(), connect.clone()),
         s => s.clone(),
     };
-    (Dialog { provider: Some(Provider { step, ..next }), ..d.clone() }, vec![])
+    (Dialog { mode: Mode::Provider(Box::new(Provider { step, ..next })), ..d.clone() }, vec![])
 }
 
 /// Accounts that ran out, or a Claude Agent login that broke, leave the list for the setup.

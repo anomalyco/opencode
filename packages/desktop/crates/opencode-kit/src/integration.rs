@@ -531,9 +531,59 @@ impl Server {
 
     /// Connects (`enabled`) or disconnects an MCP server of a location
     /// (`MCP_TOGGLE_TIMEOUT_MS = 60_000`, `packages/app/src/providers/connect/mcp-machine.ts:2`).
+    /// Adds a custom OpenAI- or Anthropic-compatible provider to global config and stores its
+    /// optional API key as a credential (`POST /api/experimental/provider/custom`).
+    pub async fn create_custom_provider(&self, dir: Option<&str>, input: &CustomProviderInput) -> Result<(), String> {
+        let models: Vec<Value> = input
+            .models
+            .iter()
+            .map(|m| match &m.name {
+                Some(name) => json!({ "id": m.id, "name": name }),
+                None => json!({ "id": m.id }),
+            })
+            .collect();
+        let mut body = serde_json::Map::with_capacity(7);
+        body.insert("id".into(), Value::String(input.id.clone()));
+        body.insert("name".into(), Value::String(input.name.clone()));
+        body.insert("package".into(), Value::String(input.package.to_owned()));
+        body.insert("baseURL".into(), Value::String(input.base_url.clone()));
+        if let Some(key) = &input.api_key {
+            body.insert("apiKey".into(), Value::String(key.clone()));
+        }
+        if !input.headers.is_empty() {
+            let mut headers = serde_json::Map::with_capacity(input.headers.len());
+            for (k, v) in &input.headers {
+                headers.insert(k.clone(), Value::String(v.clone()));
+            }
+            body.insert("headers".into(), Value::Object(headers));
+        }
+        body.insert("models".into(), Value::Array(models));
+        let path = format!("/api/experimental/provider/custom{}", location_query(dir));
+        self.call("POST", &path, Some(Value::Object(body))).await.map(|_| ())
+    }
+
     pub async fn mcp_toggle(&self, name: &str, dir: Option<&str>, enabled: bool) -> Result<(), String> {
         let verb = if enabled { "connect" } else { "disconnect" };
         let path = format!("/api/experimental/mcp/{}/{verb}{}", encode_component(name), location_query(dir));
         self.call_within("POST", &path, None, Duration::from_secs(60)).await.map(|_| ())
     }
+}
+
+/// One model entry for [`Server::create_custom_provider`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomProviderModel {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+/// Payload for `POST /api/experimental/provider/custom`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomProviderInput {
+    pub id: String,
+    pub name: String,
+    pub package: &'static str,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub models: Vec<CustomProviderModel>,
 }

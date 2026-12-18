@@ -2,7 +2,7 @@
 
 use super::connect::connect_transition;
 use super::{
-    AccountAction, CLAUDE, ClaudePhase, Dialog, Effect, Event, Provider, ReturnTo, Step, Transition, after_accounts, with_step,
+    AccountAction, CLAUDE, ClaudePhase, Dialog, Effect, Event, Mode, Provider, ReturnTo, Step, Transition, after_accounts, with_step,
 };
 use crate::machine::{self as conn, Event as ConnEvent, State as Conn};
 
@@ -29,7 +29,7 @@ pub(super) fn account(d: &Dialog, p: &Provider, action: &AccountAction, connect:
             // Removing the last account disconnects the integration: the dialog is done.
             if matches!(action, AccountAction::Removing { last: true, .. }) && p.accounts.count == 0 {
                 let step = Step::Accounts { action: AccountAction::Idle, connect: connect.clone() };
-                return (Dialog { provider: Some(Provider { step, closed: true, ..p.clone() }), ..d.clone() }, vec![Effect::Close]);
+                return (Dialog { mode: Mode::Provider(Box::new(Provider { step, closed: true, ..p.clone() })), ..d.clone() }, vec![Effect::Close]);
             }
             (with_step(d, p, after_accounts(p, AccountAction::Idle, connect.clone())), vec![])
         }

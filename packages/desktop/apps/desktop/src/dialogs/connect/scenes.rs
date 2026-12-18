@@ -109,6 +109,10 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         anthropic_and_claude(s);
         super::open(s, Some("anthropic"), false, &mut rune::Tx::default());
     }),
+    ("connect-custom", |s| {
+        anthropic_and_claude(s);
+        super::preview_custom(s);
+    }),
     ("connect-models", single_models),
     ("connect-models-multi", multi_models),
     ("connect-models-long", long_models),

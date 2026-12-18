@@ -5,6 +5,7 @@
 
 pub(crate) mod accounts;
 mod auth;
+pub(crate) mod custom;
 mod form;
 pub mod models;
 
@@ -32,7 +33,10 @@ pub(super) const CONSOLE_URL: &str = "https://opencode.ai/console";
 
 /// Which step the inputs belong to: a new one starts them empty.
 pub fn inputs_id(d: &Dialog) -> String {
-    let Some(p) = &d.provider else { return d.group.as_ref().map_or("picker".into(), |group| format!("group:{group}")) };
+    if d.custom().is_some() {
+        return format!("{}:custom", d.session);
+    }
+    let Some(p) = d.provider() else { return d.group.as_ref().map_or("picker".into(), |group| format!("group:{group}")) };
     let step = match &p.step {
         Step::Models => "models".to_owned(),
         Step::Accounts { .. } => "accounts".to_owned(),
@@ -47,7 +51,7 @@ pub fn inputs_id(d: &Dialog) -> String {
 
 /// A text step's prefilled answer.
 pub fn field_default(d: &Dialog) -> String {
-    match d.provider.as_ref().and_then(|p| p.step.connect()) {
+    match d.provider().and_then(|p| p.step.connect()) {
         Some(Conn::Form(_, f)) => match &f.step.kind {
             FormKind::Text { text, .. } => text.clone(),
             FormKind::Choice { choice: Choice::Custom { text }, .. } => text.clone(),
@@ -95,7 +99,7 @@ pub(super) fn step_text(p: &Pal, words: String) -> El {
 pub(super) fn current(host: &dyn ConnectHost) -> &Conn {
     host.connect()
         .dialog()
-        .and_then(|o| o.dialog.provider.as_ref())
+        .and_then(|o| o.dialog.provider())
         .and_then(|p| p.step.connect())
         .unwrap_or(&Conn::Disposed)
 }
@@ -103,7 +107,7 @@ pub(super) fn current(host: &dyn ConnectHost) -> &Conn {
 pub(super) fn provider_id(host: &dyn ConnectHost) -> String {
     host.connect()
         .dialog()
-        .and_then(|o| o.dialog.provider.as_ref())
+        .and_then(|o| o.dialog.provider())
         .map(|p| p.id.clone())
         .unwrap_or_default()
 }
@@ -111,7 +115,7 @@ pub(super) fn provider_id(host: &dyn ConnectHost) -> String {
 pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let d = &open.dialog;
-    let Some(provider) = d.provider.as_ref() else { return col() };
+    let Some(provider) = d.provider() else { return col() };
     let console = provider.id == CONSOLE;
     let kind = dialog::body(d);
     let is_methods = matches!(kind, Body::Screen(Screen::Methods));
@@ -333,7 +337,7 @@ fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, cop
 
 fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let Some((session, auth)) = host.connect().dialog().and_then(|o| {
-        let auth = o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::authorization).cloned()?;
+        let auth = o.dialog.provider().and_then(|p| p.step.connect()).and_then(conn::authorization).cloned()?;
         Some((o.dialog.session, auth))
     }) else {
         return;

@@ -48,6 +48,7 @@ fn provider_note(id: &str) -> Option<&'static str> {
     match id {
         "opencode-go" => Some(opencode_i18n::t!("dialog.provider.opencodeGo.tagline")),
         "claude-agent" => Some(opencode_i18n::t!("dialog.provider.claudeAgent.note")),
+        crate::custom::ROW_ID => Some(opencode_i18n::t!("rune.connect.custom.row.description")),
         _ => None,
     }
 }
@@ -120,6 +121,12 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
     let (mut popular, mut services): (Vec<Row>, Vec<Row>) = rest.into_iter().partition(|r| POPULAR.contains(&r.id.as_str()));
     popular.sort_by_key(|r| POPULAR.iter().position(|p| *p == r.id));
     services.sort_by(|a, b| rune::text::compare_names(&a.name, &b.name));
+    // Last in Services rather than pinned above the catalog.
+    let custom_title = opencode_i18n::t!("rune.connect.custom.title");
+    let custom_hay = format!("{custom_title} {} custom openai anthropic", opencode_i18n::t!("rune.connect.custom.row.description"));
+    if fold.contains(&custom_hay, &query) {
+        services.push(Row { id: crate::custom::ROW_ID.into(), name: custom_title.into(), account: None, needs_sign_in: false, disabled: false });
+    }
     [
         (opencode_i18n::t!("dialog.provider.connected"), connected_rows),
         (opencode_i18n::t!("dialog.provider.group.popular"), popular),
@@ -138,7 +145,7 @@ fn rows(host: &dyn ConnectHost) -> Vec<String> {
 /// The highlight starts over with the list: a group opens on its first row, which Enter picks, and
 /// every provider on none (`ProviderPicker`'s effect, `opencode#70138`).
 pub(crate) fn enter_group(host: &mut dyn ConnectHost) {
-    let Some(grouped) = host.connect().dialog().filter(|o| o.dialog.provider.is_none()).map(|o| o.dialog.group.is_some()) else { return };
+    let Some(grouped) = host.connect().dialog().filter(|o| o.dialog.is_picker()).map(|o| o.dialog.group.is_some()) else { return };
     let first = if grouped { rows(host).into_iter().next() } else { None };
     if let Some(open) = host.connect_mut().dialog_mut() {
         open.active = first;
@@ -176,7 +183,10 @@ pub fn picker_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
 /// The dialog's name: the list's, or the step's title.
 pub fn title(host: &dyn ConnectHost) -> String {
     let Some(open) = host.connect().dialog() else { return String::new() };
-    let Some(p) = &open.dialog.provider else {
+    if open.dialog.custom().is_some() {
+        return opencode_i18n::t!("rune.connect.custom.title").into();
+    }
+    let Some(p) = open.dialog.provider() else {
         return match open.dialog.group.as_deref() {
             Some(group) => opencode_i18n::t!("provider.connect.title", provider = step_name(host, group)),
             None => opencode_i18n::t!("dialog.provider.title").into(),
@@ -264,17 +274,19 @@ pub fn layer<H: ConnectHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
 pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
     let Some(open) = s.connect().dialog() else { return Vec::new() };
     let frame = dialog::frame(&open.dialog);
-    let authorizing = open.dialog.provider.as_ref().and_then(|p| p.step.connect()).is_some_and(crate::machine::authorizing);
+    let authorizing = open.dialog.provider().and_then(|p| p.step.connect()).is_some_and(crate::machine::authorizing)
+        || open.dialog.custom().is_some_and(crate::custom::Submit::busy);
     let label = title(s);
     let surface = ui_dialog::compact_list_surface(p, "connect-dialog", label.clone());
     let surface = if frame == Frame::Models {
-        let id = open.dialog.provider.as_ref().map(|pr| pr.id.clone()).unwrap_or_default();
+        let id = open.dialog.provider().map(|pr| pr.id.clone()).unwrap_or_default();
         let pname = step_name(s, &id);
         surface.child(crate::steps::models::view(s, open, p, &id, &pname, remote_label(s, p, &id)))
     } else {
         let head = header(s, open, p, frame);
         let content = match frame {
             Frame::Picker => picker(s, open, p),
+            Frame::Custom => build_focus_host(label, crate::steps::custom::view::<H>(open, p)),
             _ => build_focus_host(label, crate::steps::body(s, p, frame)),
         };
         surface.child(head).child(content)
@@ -337,8 +349,12 @@ fn header<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, frame: Frame) -
             Some(id) => build_provider_header(p, vec![root_crumb(Some(BackTarget::Picker)), named(id, "connect-crumb-group", true, None)], None, close),
             None => build_picker_header(p, close),
         },
+        Frame::Custom => {
+            let custom = text(opencode_i18n::t!("rune.connect.custom.title")).font(BODY_MED).color(p.text).key("connect-crumb-custom");
+            build_provider_header(p, vec![root_crumb((!open.dialog.standalone).then_some(BackTarget::Picker)), custom], None, close)
+        }
         Frame::Provider | Frame::Accounts => {
-            let Some(provider) = open.dialog.provider.as_ref() else { return row() };
+            let Some(provider) = open.dialog.provider() else { return row() };
             // The provider's own sign-in is picked from its group, so its crumb names the group and leads back to it.
             let own = group.is_some_and(|id| *id == provider.id);
             let target = dialog::back_target(&open.dialog).filter(|t| match t {
@@ -485,7 +501,11 @@ fn build_provider_row_shell(p: &Pal, r: &Row, active: bool) -> El {
         .focus_inset(p)
         .fill(if active { p.hover } else { Color::TRANSPARENT })
         .transition(Transition::none())
-        .child(ui::provider_mark(&r.id, p.icon).opacity(if r.disabled { 0.5 } else { 1.0 }))
+        .child(if r.id == crate::custom::ROW_ID {
+            icon(&ic::PLUS, 16.0).color(p.icon)
+        } else {
+            ui::provider_mark(&r.id, p.icon).opacity(if r.disabled { 0.5 } else { 1.0 })
+        })
         .child(text(r.name.clone()).font(BODY).color(ink).shrink().min_w(0.0).truncate());
     if r.disabled {
         return e.child(text(opencode_i18n::t!("dialog.provider.environmentOnly")).font(BODY).color(p.faint).shrink().truncate());
