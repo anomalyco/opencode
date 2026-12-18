@@ -334,7 +334,17 @@ pub trait ComposerHost: TimelineHost {
     fn composer_paste_attachment(&mut self, _attachment: Attachment) -> bool { false }
     /// Whether the currently selected model accepts inline image attachments.
     fn composer_accepts_images(&self) -> bool { true }
-    /// Surfaces a toast when a pasted image is rejected (size limit or non-vision model).
+    /// Stages pathless clipboard image bytes as an uploaded path attachment when the selected model
+    /// cannot read images inline; returning `None` falls back to [`Self::composer_paste_rejected`].
+    fn composer_stage_pasted_image(
+        &mut self,
+        _mime: &str,
+        _ext: &str,
+        _bytes: &[u8],
+    ) -> Option<attachments::PasteOutcome> {
+        None
+    }
+    /// Surfaces a toast when a pasted image is rejected (size limit, or non-vision host without staging).
     fn composer_paste_rejected(&mut self, _title: &str, _description: &str) {}
     /// Files pasted from the clipboard (Finder's ⌘C); true when the host attached them.
     fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool { false }
