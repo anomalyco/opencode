@@ -7,8 +7,19 @@
 use rune::Tx;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::OPEN;
+use super::{OPEN, life};
 use crate::App;
+
+/// Window `id`'s `AppHandle<App>`, while it is open (excludes closed `Life::Kept` records).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn app_handle_of(id: &str) -> Option<rune::AppHandle<App>> {
+    OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .find(|w| w.id == id && w.life != life::Life::Kept)
+            .map(|w| w.app.clone())
+    })
+}
 
 /// What ⌘W does.
 #[derive(Clone, Debug, PartialEq, Eq)]

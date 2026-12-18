@@ -259,12 +259,17 @@ pub(crate) fn open_message_session(s: &mut App, id: &str, tx: &mut Tx) {
 fn notification_click_from_url(url: &str, scheme: &str) -> Option<rune_notify::Click> {
     #[cfg(windows)]
     {
-        rune_notify::click_from_url(url).or_else(|| parse::notification_click(url, scheme))
+        if !parse::is_valid_notification_path(url) {
+            return None;
+        }
+        rune_notify::click_from_url(url)
+            .or_else(|| parse::notification_click(url, scheme))
+            .filter(|click| parse::is_valid_notification_id(&click.id))
     }
     #[cfg(not(windows))]
     {
         let _ = scheme;
-        rune_notify::click_from_url(url)
+        rune_notify::click_from_url(url).filter(|click| parse::is_valid_notification_id(&click.id))
     }
 }
 
@@ -280,11 +285,9 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
         let _ = crate::notifications::poll(s, tx);
         if let Some(win_id) = click.get("window")
             && win_id != s.window.id
-            && let Some(handle) = crate::windows::handle(win_id)
+            && let Some(app) = crate::windows::app_handle_of(win_id)
         {
-            handle.update(|win, tx| {
-                let _ = crate::notifications::poll(win, tx);
-            });
+            app.update_if(|win, tx| crate::notifications::poll(win, tx));
         }
         return;
     }

@@ -107,20 +107,66 @@ pub(super) fn console_return(url: &str, own: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
 }
 
+/// Whether a notification click id is a single non-empty, non-traversal identifier without path
+/// separators, percent-encoded separators/dots/NUL, or control characters (including NUL).
+pub(super) fn is_valid_notification_id(id: &str) -> bool {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains(['/', '\\', '\0'])
+        || id.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let b = id.as_bytes();
+    let mut i = 0;
+    while i + 2 < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            && matches!(v, b'/' | b'\\' | b'.' | b'\0')
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Extracts and validates the raw notification ID segment from `<scheme>://notification/<id>?…`,
+/// rejecting empty IDs, trailing-slash-only paths, extra path segments, and raw traversal/encoded
+/// separators (allowing at most one trailing `/`).
+#[cfg(windows)]
+fn raw_notification_parts(url: &str) -> Option<(&str, &str, &str)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (host, raw_id) = path.split_once('/')?;
+    if !host.eq_ignore_ascii_case("notification") {
+        return None;
+    }
+    let raw_id = raw_id.strip_suffix('/').unwrap_or(raw_id);
+    is_valid_notification_id(raw_id).then_some((scheme, raw_id, query))
+}
+
+#[cfg(windows)]
+pub(super) fn is_valid_notification_path(url: &str) -> bool {
+    raw_notification_parts(url).is_some()
+}
+
 /// Parses a Windows protocol-activated notification link (`<own>://notification/<id>?<query>`)
 /// when `rune_notify::click_from_url` returns `None` (before `settle_identity` adopts `SCHEME`
 /// off-thread after Frame 0, or when running as `Identity::Copy`). Matches `rune-notify`'s
 /// RFC 3986 percent encoding (preserving `+` literally and sorting `info` pairs).
 #[cfg(windows)]
 pub(super) fn notification_click(url: &str, own: &str) -> Option<rune_notify::Click> {
-    let (scheme, rest) = url.trim().split_once("://")?;
+    let (scheme, raw_id, query) = raw_notification_parts(url)?;
     if !scheme.eq_ignore_ascii_case(own) {
         return None;
     }
-    let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
-    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-    let (host, id) = path.split_once('/')?;
-    if !host.eq_ignore_ascii_case("notification") {
+    let id = decode_percent(raw_id, false);
+    if !is_valid_notification_id(&id) {
         return None;
     }
     let mut info: Vec<(String, String)> = query
@@ -132,10 +178,7 @@ pub(super) fn notification_click(url: &str, own: &str) -> Option<rune_notify::Cl
         })
         .collect();
     info.sort_unstable();
-    Some(rune_notify::Click {
-        id: decode_percent(id.trim_end_matches('/'), false),
-        info,
-    })
+    Some(rune_notify::Click { id, info })
 }
 
 /// A query value: `%XX` escapes and `+` for a space, as `URLSearchParams` reads it.
