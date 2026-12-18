@@ -13,7 +13,7 @@ use crate::anchor::{COLD_RETRIES, start_viewport_anchor};
 use crate::machine::Anchor;
 use crate::preview::PreviewEvent;
 use crate::transcript_index::{
-    Index, KEY_BUDGET, Kind, Results, Source, retire_arc_source, retire_if_large,
+    Index, KEY_BUDGET, Kind, Results, Source, SourcePrefix, retire_arc_source, retire_if_large,
     retire_index, retire_pipeline_parts, retire_results, retire_source,
 };
 use crate::{Effect, Event, FindHost, OpenFind, State, apply_event};
@@ -38,6 +38,8 @@ pub(crate) const COPY_BUDGET: usize = 16_384;
 /// Maximum UTF-8 bytes copied per UI frame in [`copy_rows`] so giant prose/code turns never stall a frame.
 pub(crate) const COPY_BYTE_BUDGET: usize = 256 * 1024;
 
+pub(crate) struct CopyHashes { hash: DefaultHasher, fp: Option<(u64, DefaultHasher)> }
+
 /// Find's copy of the open transcript's rows: none under way; under way, `done` messages read
 /// and hashed as it goes; or done.
 #[derive(Default)]
@@ -54,7 +56,7 @@ pub(crate) enum Copying {
         last_prompt: Option<u32>,
         next: Source,
         done: usize,
-        hash: DefaultHasher,
+        hashes: Box<CopyHashes>,
     },
     Done(Source),
 }
@@ -129,7 +131,8 @@ fn copying_bytes(copying: &Copying) -> usize {
             .estimated_bytes()
             .saturating_add(session.capacity())
             .saturating_add(first_id.as_ref().map_or(0, String::capacity))
-            .saturating_add(last_copied_id.as_ref().map_or(0, String::capacity)),
+            .saturating_add(last_copied_id.as_ref().map_or(0, String::capacity))
+            .saturating_add(std::mem::size_of::<CopyHashes>()),
         Copying::Done(source) => source.estimated_bytes(),
     }
 }
@@ -512,10 +515,8 @@ fn request_match(s: &mut dyn FindHost, query: String) {
 /// copied a slice a frame ([`COPY_BUDGET`] rows that changed), so opening Find on 100,000
 /// messages spreads its copy over a few frames; the shape before stays meanwhile.
 fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
-    let (key, live, outlines, user_md) = {
-        let Some(t) = s.transcript(current) else {
-            return (None, false);
-        };
+    let key = {
+        let Some(t) = s.transcript(current) else { return (None, false) };
         let revert = s.session_revert(current);
         let shown = t.visible_len(revert);
         // Outlines read as their words only while a plugin draws them (Rune UI).
@@ -525,8 +526,7 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
         let source_id = s.transcript_source_id();
         let version = s.transcript_version(current);
         let flags = u64::from(live) << 2 | u64::from(outlines) << 1 | u64::from(user_md);
-        let key = (source_id, current.to_owned(), version << 3 | flags, shown);
-        (key, live, outlines, user_md)
+        (source_id, current.to_owned(), version << 3 | flags, shown)
     };
     if let Some((shape, stale_copy)) = s.find().open().and_then(|o| {
         let (k, shape) = o.checked.as_ref()?;
@@ -537,11 +537,11 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
         }
         return (Some(shape), false);
     }
-    let Some(open) = s.find_mut().open_mut() else {
-        return (None, false);
-    };
+    let Some(open) = s.find_mut().open_mut() else { return (None, false) };
+    let prev = (open.source_id == key.0 && open.session == current).then(|| open.source.clone()).flatten();
     let copying = std::mem::take(&mut open.copying);
-    let copying = copy_rows(s, current, &key, copying, live, outlines, user_md);
+    let copying = copy_rows(s, &key, copying, prev.as_deref());
+    drop(prev);
     let Some(open) = s.find_mut().open_mut() else {
         retire_copying(copying);
         return (None, false);
@@ -572,41 +572,38 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
 /// reply still streaming keeps its last part even while empty), [`COPY_BUDGET`] rows a call.
 /// A copy under way goes on over the transcript as it is now, so one that changes every frame
 /// still lands; the next change starts another.
-fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, live: bool, outlines: bool, user_md: bool) -> Copying {
-    let Some(t) = s.transcript(current) else {
-        return Copying::Idle;
-    };
+fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&Source>) -> Copying {
+    let current = key.1.as_str();
+    let Some(t) = s.transcript(current) else { return Copying::Idle };
     let shown = key.3.min(t.messages.len());
-    let cur_flags = u8::from(live) << 2 | u8::from(outlines) << 1 | u8::from(user_md);
+    let cur_flags = (key.2 & 0b111) as u8;
+    let (live, outlines, user_md) = ((cur_flags & 4) != 0, (cur_flags & 2) != 0, (cur_flags & 1) != 0);
     let cur_rev = t.structural_rev();
+    let cur_extras = opencode_kit::model::prompt_extras_generation();
     let cur_first = t.messages.first().map(Message::id);
-    let (mut next, mut done, mut hash, mut last_prompt) = match copying {
+    let stamp = (key.0, cur_flags, cur_rev, cur_extras);
+    let hash_bubble = |id: &str, body: &str, h: &mut DefaultHasher| s.bubble_text(id, body).hash(h);
+    let (mut next, mut done, mut hash, mut last_prompt, mut fp, mut prefix_snap) = match copying {
         Copying::Running {
-            source_id,
-            session,
-            flags,
-            structural_rev,
-            first_id,
-            last_copied_id,
-            last_prompt,
-            next,
-            done,
-            hash,
-        } if source_id == key.0
-            && session == current
-            && flags == cur_flags
-            && structural_rev == cur_rev
-            && done <= shown
-            && first_id.as_deref() == cur_first
+            source_id, session, flags, structural_rev, first_id, last_copied_id, last_prompt, next, done, hashes,
+        } if source_id == key.0 && session == current && flags == cur_flags && structural_rev == cur_rev
+            && done <= shown && first_id.as_deref() == cur_first
             && (done == 0 || last_copied_id.as_deref() == t.messages.get(done - 1).map(Message::id)) =>
         {
-            (next, done, hash, last_prompt)
+            let CopyHashes { hash, fp } = *hashes;
+            (next, done, hash, last_prompt, fp.filter(|(g, _)| *g == cur_extras).map(|(_, h)| h), None)
         }
         other => {
             retire_copying(other);
-            let mut hash = DefaultHasher::new();
-            (live, outlines, user_md).hash(&mut hash);
-            (Source::new(0), 0, hash, None)
+            if let Some((next, meta)) = prev.and_then(|p| Source::reuse_prefix(&t.messages[..shown], p, stamp, &hash_bubble)) {
+                let (done, hash, last_prompt) = (meta.msgs, meta.hash.clone(), meta.last_prompt);
+                (next, done, hash, last_prompt, None, Some(meta))
+            } else {
+                let mut hash = DefaultHasher::new();
+                (live, outlines, user_md).hash(&mut hash);
+                let next = if shown == 0 { Source::new(0) } else { Source::with_capacity_from(prev) };
+                (next, 0, hash, None, Some(DefaultHasher::new()), None)
+            }
         }
     };
     let last_reply = live
@@ -628,6 +625,15 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
     };
     let budget = next.len() + COPY_BUDGET;
     while done < shown && next.len() < budget && copied_bytes < COPY_BYTE_BUDGET {
+        if done + 1 == shown {
+            if shown >= 2 && prefix_snap.is_none() {
+                prefix_snap = fp.as_ref().map(|h| SourcePrefix {
+                    stamp, msgs: done, rows: next.len(), last_prompt, hash: hash.clone(), fp: h.finish(),
+                });
+            }
+        } else if fp.as_mut().is_some_and(|h| !Source::hash_prefix_msg(&t.messages[done], h, &hash_bubble)) {
+            fp = None;
+        }
         match &t.messages[done] {
             Message::Assistant(a) => {
                 let mut texts = 0u32;
@@ -662,21 +668,15 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
     }
     if done < shown {
         let last_copied_id = done.checked_sub(1).and_then(|i| t.messages.get(i)).map(|m| m.id().to_owned());
+        let hashes = Box::new(CopyHashes { hash, fp: fp.map(|h| (cur_extras, h)) });
         return Copying::Running {
-            source_id: key.0,
-            session: current.to_owned(),
-            flags: cur_flags,
-            structural_rev: cur_rev,
-            first_id: cur_first.map(str::to_owned),
-            last_copied_id,
-            last_prompt,
-            next,
-            done,
-            hash,
+            source_id: key.0, session: current.to_owned(), flags: cur_flags, structural_rev: cur_rev,
+            first_id: cur_first.map(str::to_owned), last_copied_id, last_prompt, next, done, hashes,
         };
     }
     next.len().hash(&mut hash);
     next.shape = hash.finish().max(1);
+    if let Some(prefix) = prefix_snap { next.set_prefix(prefix); }
     next.compact();
     Copying::Done(next)
 }
