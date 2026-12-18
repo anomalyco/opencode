@@ -31,6 +31,12 @@ pub(crate) enum DragSlot {
     Popup(u64),
 }
 
+impl DragSlot {
+    fn is_popup(self) -> bool {
+        matches!(self, Self::Popup(_))
+    }
+}
+
 type DragKey = (usize, DragSlot);
 
 #[derive(Clone, Copy)]
@@ -148,15 +154,38 @@ pub(super) fn finish(
     button: PointerBtn,
     stamp: Option<SecondaryUpStamp>,
 ) -> Option<ActiveDrag> {
-    with_track((host.viewport_host_key(), slot), |st| {
+    let host_key = host.viewport_host_key();
+    let mut retargeted_secondary = false;
+    let mut held = with_track((host_key, slot), |st| {
         let held = st.active.take();
-        let retargeted_secondary =
+        retargeted_secondary =
             held.is_none() && button == PointerBtn::Secondary && std::mem::take(&mut st.suppress_secondary_up);
         if retargeted_secondary || held.is_some_and(|a| a.button == PointerBtn::Secondary) {
             st.last_secondary_up = stamp.map(|s| (tab_id, s));
         }
         held
-    })
+    });
+    // Defense-in-depth if an unkeyed empty-item surface (e.g. `ui.browserSurface` without `key`)
+    // shifted its render ordinal mid-drag behind a newly shown sibling displaying the same tab.
+    // Safe because each `BrowserHost` belongs to one window and Rune holds one `pointer.press`.
+    if held.is_none() && !retargeted_secondary {
+        held = DRAG_TRACKS.with_borrow_mut(|entries| {
+            let i = entries.iter().position(|((hk, s), st)| {
+                *hk == host_key
+                    && s.is_popup() == slot.is_popup()
+                    && st.active.is_some_and(|a| a.tab_id == tab_id && a.button == button)
+            })?;
+            let act = entries[i].1.active.take();
+            if entries[i].1.is_empty() {
+                entries.swap_remove(i);
+            }
+            act
+        });
+        if held.is_some_and(|a| a.button == PointerBtn::Secondary) && stamp.is_some() {
+            with_track((host_key, slot), |st| st.last_secondary_up = stamp.map(|s| (tab_id, s)));
+        }
+    }
+    held
 }
 
 /// Releases any active drag whose `tab_id` differs from the newly rendered `tab_id` on `slot`.

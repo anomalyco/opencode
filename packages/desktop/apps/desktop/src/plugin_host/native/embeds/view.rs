@@ -55,14 +55,15 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                     Some(rune_psychoscript::Prop::Number(n)) => Some(if *n == 0.0 { "0".to_owned() } else { n.to_string() }),
                     _ => None,
                 };
-                let (surface, node_key) = if let Some((parent_handle, aux_waker)) = crate::plugin_host::aux_windows::aux_render_context() {
+                let surface = if let Some((parent_handle, aux_waker)) = crate::plugin_host::aux_windows::aux_render_context() {
                     // Ensure NativeSurface frame pushes wake the auxiliary window at 120 Hz.
                     if let Some(waker) = aux_waker {
                         on_parent(&parent_handle, move |host| host.set_tab_aux_waker(tab_id, Some(waker)));
                     }
+                    // Non-empty `embed_id` avoids the shared render ordinal, matching `El::key`.
                     let surface_id = crate::surfaces::browser::view::surface_instance_id(5, &plugin, &embed_id, node_key.as_deref());
                     let slot = (app.workspace_panes.browser.host.host_key(), surface_id);
-                    (aux_embed_surface(app, &embed_id, slot, tab_id, parent_handle), None)
+                    aux_embed_surface(app, &embed_id, slot, tab_id, parent_handle)
                 } else {
                     let surface_id = crate::surfaces::browser::view::surface_instance_id(1, &plugin, &embed_id, node_key.as_deref());
                     let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
@@ -72,7 +73,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                         s.workspace_panes.browser.host.focus_embed_tab(tid);
                     };
                     let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), app.effective_zoom());
-                    let surface = app.workspace_panes.browser.host
+                    app.workspace_panes.browser.host
                         .surface_el(key, surface_id, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
                         .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
                             let embeds = super::host::EmbedsHost::embeds_mut(s);
@@ -81,8 +82,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                             } else if embeds.focused_embed_tab == Some(tab_id) {
                                 embeds.focused_embed_tab = None;
                             }
-                        });
-                    (surface, node_key)
+                        })
                 };
                 let mut frame = col().key(["plugin-embed-wrap-", embed_id.as_str()].concat()).grow(1.0).min_h(0.0).w_full().fill(bg);
                 if let Some(k) = node_key {
