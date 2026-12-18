@@ -574,7 +574,16 @@ fn settings_row(a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
     let id = a.string("id").unwrap_or_default().to_owned();
     let control = if a.children.is_empty() { el() } else { a.children.remove(0) };
-    let row = crate::settings::setting(&pal, &id, a.string("title").unwrap_or_default(), a.string("description").unwrap_or_default(), control);
+    let title = a.string("title").unwrap_or_default();
+    let description = a.string("description").unwrap_or_default();
+    let tabular = id == "settings-check-updates"
+        && cx::rendering().as_deref() == Some("updater")
+        && cx::with_app(|app| crate::updater::progress_summary(app).is_some()).unwrap_or(false);
+    let row = if tabular {
+        crate::settings::setting_tabular(&pal, &id, title, description, control)
+    } else {
+        crate::settings::setting(&pal, &id, title, description, control)
+    };
     let lit = cx::with_app(|app| crate::settings::reveal_of_app(app, &id)).flatten();
     Ok(crate::settings::pages::revealed(&pal, lit, 20.0, row))
 }
