@@ -39,6 +39,7 @@ members = [
     "features/timeline-extras",
     "features/tips",
     "features/updater",
+    "features/windows",
     "features/workspace-tools",
     "crates/authenticode",
     "crates/browser-extensions",

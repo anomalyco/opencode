@@ -90,7 +90,7 @@ fn close_other_windows(exclude_id: &str, keep_id: Option<&str>) {
 
 /// Whether another window of the app is open (a torn-out tab's window still following the
 /// pointer doesn't count).
-pub(super) fn other_windows(host: &dyn WindowsHost) -> bool {
+pub fn other_windows(host: &dyn WindowsHost) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = host;
@@ -104,7 +104,7 @@ pub(super) fn other_windows(host: &dyn WindowsHost) -> bool {
 
 /// Whether any other live window (main, popped-out Settings, torn, or closing) exists beside
 /// this one, sharing process-wide plugin `app_half` instances.
-pub(super) fn any_other_live_window(host: &dyn WindowsHost) -> bool {
+pub fn any_other_live_window(host: &dyn WindowsHost) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = host;
@@ -119,7 +119,7 @@ pub(super) fn any_other_live_window(host: &dyn WindowsHost) -> bool {
 /// ⌘W / Ctrl+W and File › Close Tab: closes the open side region's selected closable tab
 /// (or focused bottom dock tab) regardless of keyboard focus, falling through to closing the
 /// active session tab only when no closable panel tab is open.
-pub(super) fn close_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
+pub fn close_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
     // Popped-out Settings window: ⌘W closes the window (`shell.tsx` `settings.window.close`, `opencode#67759`).
     if host.window_snapshot().is_settings {
         tx.close_window();
@@ -132,7 +132,7 @@ pub(super) fn close_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
 }
 
 /// ⌥⌘W / Ctrl+Alt+W (`Bind::TabCloseSession`): closes the active session tab directly.
-pub(super) fn close_session_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
+pub fn close_session_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
     if host.window_snapshot().is_settings {
         tx.close_window();
         return;
@@ -147,7 +147,7 @@ pub(super) fn close_session_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
 
 /// Marks this window hidden and unfocused, updates visibility hooks, and hides its OS window.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn hide_window(host: &mut dyn WindowsHost, tx: &mut Tx) {
+pub fn hide_window(host: &mut dyn WindowsHost, tx: &mut Tx) {
     host.set_window_focus_flags(Some(true), Some(false));
     host.on_window_hidden_changed(true, Some(tx));
     let id = host.window_snapshot().id.to_owned();
@@ -184,7 +184,7 @@ fn finish_main_close(host: &mut dyn WindowsHost, others: bool, tx: &mut Tx) {
 }
 
 /// ⇧⌘W and Close Window.
-pub(super) fn close_window_for(host: &mut dyn WindowsHost, tx: &mut Tx) {
+pub fn close_window_for(host: &mut dyn WindowsHost, tx: &mut Tx) {
     if host.window_snapshot().is_settings {
         tx.close_window();
         return;
@@ -195,7 +195,7 @@ pub(super) fn close_window_for(host: &mut dyn WindowsHost, tx: &mut Tx) {
 
 /// ⌥⇧⌘W and File › Close All (AppKit's alternate of Close Window): every other window closes,
 /// and this one goes as Close Window takes the last (on macOS it hides; the app keeps running).
-pub(super) fn close_all_windows(host: &mut dyn WindowsHost, tx: &mut Tx) {
+pub fn close_all_windows(host: &mut dyn WindowsHost, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = host;
@@ -224,7 +224,7 @@ pub(super) fn close_all_windows(host: &mut dyn WindowsHost, tx: &mut Tx) {
 }
 
 /// A menu item acts in this window: bring it back first if hidden.
-pub(super) fn reveal(host: &mut dyn WindowsHost) -> bool {
+pub fn reveal(host: &mut dyn WindowsHost) -> bool {
     if !host.take_window_hidden() {
         return false;
     }

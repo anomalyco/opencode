@@ -10,7 +10,7 @@ pub fn quit_saved(_id: &str) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn on_window_placement(
+pub fn on_window_placement(
     host: &mut dyn super::host::WindowsHost,
     p: rune::WindowPlacement,
     tx: &mut rune::Tx,
@@ -23,20 +23,20 @@ pub(super) fn on_window_placement(
 
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(super) fn flush_pending_placement(host: &dyn super::host::WindowsHost, tx: &mut rune::Tx) {
+pub fn flush_pending_placement(host: &dyn super::host::WindowsHost, tx: &mut rune::Tx) {
     super::persist_poll_impl::flush_deferred(host, Some(tx));
 }
 
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(super) fn window_closed(host: &mut dyn super::host::WindowsHost) {
+pub fn window_closed(host: &mut dyn super::host::WindowsHost) {
     host.set_window_focus_flags(None, Some(false));
     super::persist_poll_impl::flush_deferred(host, None);
 }
 
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(super) fn window_quitting(host: &mut dyn super::host::WindowsHost) {
+pub fn window_quitting(host: &mut dyn super::host::WindowsHost) {
     super::persist_poll_impl::flush_deferred(host, None);
 }
 
@@ -371,12 +371,12 @@ mod native {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::quit_saved;
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{
-    flush_pending_placement, on_window_placement, poll_placement_save, save_quit_window_ids,
-    window_closed, window_quitting,
-};
 #[cfg(target_os = "linux")]
-pub(super) use native::on_window_geometry;
+pub use native::on_window_geometry;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use native::poll_placement_save;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{
+    flush_pending_placement, on_window_placement, quit_saved, save_quit_window_ids, window_closed,
+    window_quitting,
+};

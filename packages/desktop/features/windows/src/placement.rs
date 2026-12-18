@@ -202,7 +202,7 @@ fn was_maximized(mode: Mode) -> bool {
 /// Whether the active Linux display server is Wayland, where `App::on_placement` never fires and
 /// `xdg_toplevel` creation sizes are interpreted in logical points rather than physical pixels.
 #[cfg(target_os = "linux")]
-pub(super) fn is_wayland_displays(displays: &[Display]) -> bool {
+pub fn is_wayland_displays(displays: &[Display]) -> bool {
     if displays.iter().any(|d| matches!(d.native_id(), Some(NativeDisplayId::Wayland(_)))) {
         return true;
     }
@@ -223,7 +223,7 @@ pub(super) fn is_wayland_displays(displays: &[Display]) -> bool {
 /// Always `false` outside Linux.
 #[cfg(not(target_os = "linux"))]
 #[inline]
-pub(super) fn is_wayland_displays(_displays: &[Display]) -> bool {
+pub fn is_wayland_displays(_displays: &[Display]) -> bool {
     false
 }
 
@@ -301,7 +301,7 @@ fn wayland_logical_size(f: &Frame, fallback_scale: f32) -> Option<(f32, f32)> {
 /// Seeds Wayland opening `scale` and `app_size` from `f`, keeping full `f64` scale precision
 /// when converting the stored physical dimensions back to logical points.
 #[cfg(target_os = "linux")]
-pub(super) fn apply_wayland_opening_size(f: &Frame, scale: &mut f32, app_size: &mut (f32, f32)) {
+pub fn apply_wayland_opening_size(f: &Frame, scale: &mut f32, app_size: &mut (f32, f32)) {
     if let Some(saved_scale) = wayland_frame_scale(f) {
         *scale = saved_scale as f32;
     }
@@ -312,7 +312,7 @@ pub(super) fn apply_wayland_opening_size(f: &Frame, scale: &mut f32, app_size: &
 
 /// Applies an opening `frame` to `spec`. On Wayland, leaves `position` and `physical_size` unset
 /// so the logical `AppSpec::size` seeded by the caller is used directly.
-pub(super) fn apply_frame<A>(
+pub fn apply_frame<A>(
     mut spec: rune::WindowSpec<A>,
     frame: Option<Frame>,
     wayland: bool,

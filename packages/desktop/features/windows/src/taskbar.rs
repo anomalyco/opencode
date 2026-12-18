@@ -74,7 +74,7 @@ pub enum Taskbar {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Event {
+pub enum Event {
     /// A poll read the tabs. `focused`: one of the app's windows is in front. `announced`: a toast tells of a
     /// new permission or question (Settings has both on and the system shows notifications).
     Polled { summary: Summary, focused: bool, announced: bool },
@@ -83,13 +83,13 @@ pub(super) enum Event {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Effect {
+pub enum Effect {
     Show(rune::Taskbar),
     Flash(bool),
 }
 
 impl Taskbar {
-    pub(super) fn step(self, event: Event) -> (Taskbar, Vec<Effect>) {
+    pub fn step(self, event: Event) -> (Taskbar, Vec<Effect>) {
         match (self, event) {
             (Taskbar::Blank, Event::Polled { summary, .. }) if summary == Summary::default() => (Taskbar::Blank, Vec::new()),
             (Taskbar::Blank, Event::Focused) => (Taskbar::Blank, Vec::new()),

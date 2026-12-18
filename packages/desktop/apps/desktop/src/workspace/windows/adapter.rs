@@ -12,6 +12,15 @@ use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::cell::RefCell;
 
+use opencode_feature_windows::host::{
+    self, WindowSnapshot, WindowsEnv, WindowsHost, WindowsStorage,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_windows::host::{ClosedWindowArchive, WindowCells, WindowCommand};
+use opencode_feature_windows::persist_poll_impl::{self, PersistDefer};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_windows::reopen_impl;
+use opencode_feature_windows::{close, persistence, registry, shown};
 use opencode_kernel::Slot;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_storage::{StorageOp, WindowFrame};
@@ -20,18 +29,8 @@ use rune::{AppHandle, Tx};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{AppHandle, Tracked, Tx, Waker, WindowHandle};
 
-use super::close;
-#[cfg(not(target_arch = "wasm32"))]
-use super::host::{ClosedWindowArchive, WindowCells, WindowCommand};
-use super::host::{self, WindowSnapshot, WindowsEnv, WindowsHost, WindowsStorage};
 #[cfg(not(target_arch = "wasm32"))]
 use super::life::Life;
-use super::persist_poll_impl::{self, PersistDefer};
-use super::persistence;
-use super::registry;
-#[cfg(not(target_arch = "wasm32"))]
-use super::reopen_impl;
-use super::shown;
 #[cfg(not(target_arch = "wasm32"))]
 use super::tear::Tear;
 use crate::App;

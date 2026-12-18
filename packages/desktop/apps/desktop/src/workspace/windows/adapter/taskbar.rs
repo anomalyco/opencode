@@ -1,11 +1,13 @@
 //! Desktop taskbar summary projection, dirty-stamp slot (`TASKBAR_STAMP`), and `App` polling
-//! helpers driving the pure [`super::super::taskbar::Taskbar`] state machine.
+//! helpers driving the pure [`Taskbar`] state machine.
 
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
 use std::cell::Cell;
 
+use opencode_feature_windows::close;
+use opencode_feature_windows::taskbar::{Effect, Event, Summary, Taskbar};
 use opencode_kernel::Slot;
 use opencode_kit::model::{Pending, SessionInfo};
 use opencode_kit::servers::ServerKey;
@@ -13,8 +15,6 @@ use rune::{Tracked, WindowHandle};
 use rustc_hash::FxHashSet;
 
 use super::app_focused;
-use super::super::close;
-use super::super::taskbar::{Effect, Event, Summary, Taskbar};
 use crate::servers::runtime;
 use crate::{App, TabStatus};
 

@@ -96,7 +96,7 @@ fn apply_defer_effect(effect: PersistDeferEffect, tx: Option<&mut Tx>) -> bool {
 }
 
 /// Scheduled `windows.persist` system body (`stage::PERSIST_FLUSH`, after `restore.persist`).
-pub(super) fn poll(host: &mut dyn WindowsHost, now: f64, tx: &mut Tx) -> bool {
+pub fn poll(host: &mut dyn WindowsHost, now: f64, tx: &mut Tx) -> bool {
     if !host.persists() {
         return false;
     }
