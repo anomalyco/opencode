@@ -117,7 +117,7 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
         Phase::Failed { problem, notice: Notice::Shown, .. } => match problem.fix {
             Some(fix) => {
                 let fix_w = rune::text::measure(fix.label(), &[], UI_SMALL, None).0 + 8.0;
-                // The message takes the full top width; the fix sits at the bottom right.
+                // The message takes the full top width; the fix sits at the bottom center.
                 let inner_w = (max_w - NOTICE_PAD_X * 2.0).max(0.0);
                 let text_w = rune::text::measure(&problem.says, &[], UI_SMALL, None).0.ceil();
                 let content_w = text_w.min(inner_w).max(fix_w).min(inner_w);
@@ -126,7 +126,8 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                     .font(UI_SMALL)
                     .color(p.danger)
                     .wrap_anywhere()
-                    .w(content_w);
+                    .w(content_w)
+                    .align(Align::Center);
                 let fix_button = fix_button_el(p, fix)
                     .on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx));
                 let card = notice_stack(p, "dictation-error", max_w)
@@ -134,7 +135,7 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                     .label(problem.says.clone())
                     .on_press(|_: &mut H| {})
                     .child(message)
-                    .child(row().w(content_w).justify_end().center_y().child(fix_button));
+                    .child(row().w(content_w).justify_center().center_y().child(fix_button));
                 vec![anchored_notice(card, anchor)]
             }
             None => {
@@ -148,6 +149,7 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                             .font(UI_SMALL)
                             .color(p.danger)
                             .wrap_anywhere()
+                            .align(Align::Center)
                             .max_w((max_w - 20.0).max(0.0)),
                     );
                 vec![anchored_notice(tip, anchor)]
@@ -197,7 +199,7 @@ fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
     notice_frame(row(), p, key, max_w).gap(NOTICE_GAP).center_y()
 }
 
-/// Gives the message the full top width and tucks the action at the bottom right.
+/// Gives the message the full top width and tucks the action at the bottom center.
 fn notice_stack(p: &Pal, key: &str, max_w: f32) -> El {
     notice_frame(col(), p, key, max_w).gap(NOTICE_GAP).items_start()
 }
