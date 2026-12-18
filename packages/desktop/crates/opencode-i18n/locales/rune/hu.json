@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Egy másik OpenCode-példány is versenghet a helyi háttérszolgáltatásért.",
   "rune.sidecar.retrying": "A helyi háttérszolgáltatás indításának újrapróbálása ({{attempt}}. próbálkozás). Előfordulhat, hogy egy másik OpenCode-példány lecseréli.",
   "rune.settings.shortcuts.recordKeys": "Billentyűk rögzítése",
-  "rune.settings.shortcuts.stopRecording": "Rögzítés leállítása"
+  "rune.settings.shortcuts.stopRecording": "Rögzítés leállítása",
+  "rune.automations.edit.code": "Szkript",
+  "rune.automations.edit.command": "Parancs",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Perc, óra, a hónap napja, hónap és a hét napja, {{zone}} időzóna szerint",
+  "rune.automations.edit.ends": "Befejezés",
+  "rune.automations.edit.endsHint": "„in 8 hours” vagy egy dátum és időpont. Ha üresen hagyja, folyamatosan fut tovább.",
+  "rune.automations.edit.eventHint": "Ha módosítani szeretné az eseményt vagy azt, hogy mit csinál, kérje abban a munkamenetben, amely ezt a figyelőt létrehozta.",
+  "rune.automations.edit.every": "Ismétlés",
+  "rune.automations.edit.everyHint": "Milyen gyakran, például „30 minutes” vagy „2 hours”",
+  "rune.automations.edit.name": "Név",
+  "rune.automations.edit.never": "Soha",
+  "rune.automations.edit.once": "Egyszer",
+  "rune.automations.edit.onceHint": "„in 2 hours” vagy egy dátum és időpont {{zone}} időzóna szerint, például 2026-12-24T09:00",
+  "rune.automations.edit.prompt": "Utasítás",
+  "rune.automations.edit.saving": "Mentés…",
+  "rune.automations.edit.schedule": "Ütemezés",
+  "rune.automations.edit.title": "Automatizálás szerkesztése"
 }

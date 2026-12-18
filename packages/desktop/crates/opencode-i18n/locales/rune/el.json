@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Ένα άλλο στιγμιότυπο του OpenCode ενδέχεται να διεκδικεί την τοπική υπηρεσία παρασκηνίου.",
   "rune.sidecar.retrying": "Επανάληψη εκκίνησης της τοπικής υπηρεσίας παρασκηνίου (προσπάθεια #{{attempt}}). Ένα άλλο στιγμιότυπο του OpenCode ενδέχεται να την αντικαθιστά.",
   "rune.settings.shortcuts.recordKeys": "Καταγραφή πλήκτρων",
-  "rune.settings.shortcuts.stopRecording": "Διακοπή καταγραφής"
+  "rune.settings.shortcuts.stopRecording": "Διακοπή καταγραφής",
+  "rune.automations.edit.code": "Σενάριο",
+  "rune.automations.edit.command": "Εντολή",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Λεπτό, ώρα, ημέρα του μήνα, μήνας και ημέρα της εβδομάδας, στη ζώνη ώρας {{zone}}",
+  "rune.automations.edit.ends": "Λήξη",
+  "rune.automations.edit.endsHint": "«in 8 hours» ή ημερομηνία και ώρα. Αφήστε το κενό για να συνεχίσει να εκτελείται.",
+  "rune.automations.edit.eventHint": "Για να αλλάξετε το συμβάν ή την ενέργειά του, ζητήστε το στη συνεδρία που δημιούργησε αυτήν την παρακολούθηση.",
+  "rune.automations.edit.every": "Επανάληψη",
+  "rune.automations.edit.everyHint": "Πόσο συχνά, π.χ. «30 minutes» ή «2 hours»",
+  "rune.automations.edit.name": "Όνομα",
+  "rune.automations.edit.never": "Ποτέ",
+  "rune.automations.edit.once": "Μία φορά",
+  "rune.automations.edit.onceHint": "«in 2 hours» ή ημερομηνία και ώρα, π.χ. 2026-12-24T09:00 στη ζώνη ώρας {{zone}}",
+  "rune.automations.edit.prompt": "Προτροπή",
+  "rune.automations.edit.saving": "Αποθήκευση…",
+  "rune.automations.edit.schedule": "Χρονοδιάγραμμα",
+  "rune.automations.edit.title": "Επεξεργασία αυτοματισμού"
 }

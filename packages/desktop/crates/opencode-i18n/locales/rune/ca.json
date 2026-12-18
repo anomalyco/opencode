@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "És possible que una altra instància d'OpenCode estigui competint pel servei local en segon pla.",
   "rune.sidecar.retrying": "S'està tornant a intentar iniciar el servei local en segon pla (intent #{{attempt}}). És possible que una altra instància d'OpenCode l'estigui substituint.",
   "rune.settings.shortcuts.recordKeys": "Enregistra tecles",
-  "rune.settings.shortcuts.stopRecording": "Atura l'enregistrament"
+  "rune.settings.shortcuts.stopRecording": "Atura l'enregistrament",
+  "rune.automations.edit.code": "Script",
+  "rune.automations.edit.command": "Ordre",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minut, hora, dia del mes, mes i dia de la setmana, en el fus horari {{zone}}",
+  "rune.automations.edit.ends": "Finalitza",
+  "rune.automations.edit.endsHint": "«in 8 hours» o una data i hora. Deixeu-ho buit perquè continuï en execució.",
+  "rune.automations.edit.eventHint": "Per canviar l'esdeveniment o el que fa, demaneu-ho a la sessió que ha creat aquesta vigilància.",
+  "rune.automations.edit.every": "Repetició",
+  "rune.automations.edit.everyHint": "Amb quina freqüència, com ara «30 minutes» o «2 hours»",
+  "rune.automations.edit.name": "Nom",
+  "rune.automations.edit.never": "Mai",
+  "rune.automations.edit.once": "Una vegada",
+  "rune.automations.edit.onceHint": "«in 2 hours», o una data i hora com ara 2026-12-24T09:00 en el fus horari {{zone}}",
+  "rune.automations.edit.prompt": "Indicació",
+  "rune.automations.edit.saving": "S'està desant…",
+  "rune.automations.edit.schedule": "Programació",
+  "rune.automations.edit.title": "Edita l'automatització"
 }

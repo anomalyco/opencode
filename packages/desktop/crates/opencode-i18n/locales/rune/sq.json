@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Një tjetër instancë e OpenCode mund të jetë duke konkurruar për shërbimin lokal në sfond.",
   "rune.sidecar.retrying": "Po riprovohet nisja e shërbimit lokal në sfond (përpjekja #{{attempt}}). Një tjetër instancë e OpenCode mund të jetë duke e zëvendësuar.",
   "rune.settings.shortcuts.recordKeys": "Regjistro tastet",
-  "rune.settings.shortcuts.stopRecording": "Ndalo regjistrimin"
+  "rune.settings.shortcuts.stopRecording": "Ndalo regjistrimin",
+  "rune.automations.edit.code": "Skripti",
+  "rune.automations.edit.command": "Komanda",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minuta, ora, dita e muajit, muaji dhe dita e javës, në {{zone}}",
+  "rune.automations.edit.ends": "Përfundon",
+  "rune.automations.edit.endsHint": "«in 8 hours» ose një datë dhe orë. Lëreni bosh që të vazhdojë pa ndërprerje.",
+  "rune.automations.edit.eventHint": "Për të ndryshuar ngjarjen ose atë që bën, pyetni në sesionin që krijoi këtë vëzhgim.",
+  "rune.automations.edit.every": "Përsëritje",
+  "rune.automations.edit.everyHint": "Sa shpesh, p.sh. «30 minutes» ose «2 hours»",
+  "rune.automations.edit.name": "Emri",
+  "rune.automations.edit.never": "Kurrë",
+  "rune.automations.edit.once": "Një herë",
+  "rune.automations.edit.onceHint": "«in 2 hours» ose një datë dhe orë, p.sh. 2026-12-24T09:00 në {{zone}}",
+  "rune.automations.edit.prompt": "Kërkesa",
+  "rune.automations.edit.saving": "Po ruhet…",
+  "rune.automations.edit.schedule": "Orari",
+  "rune.automations.edit.title": "Redakto automatizimin"
 }

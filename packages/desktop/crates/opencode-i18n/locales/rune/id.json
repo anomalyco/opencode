@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Instans OpenCode lain mungkin sedang memperebutkan layanan latar belakang lokal.",
   "rune.sidecar.retrying": "Mencoba lagi memulai layanan latar belakang lokal (percobaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya.",
   "rune.settings.shortcuts.recordKeys": "Rekam tombol",
-  "rune.settings.shortcuts.stopRecording": "Hentikan perekaman"
+  "rune.settings.shortcuts.stopRecording": "Hentikan perekaman",
+  "rune.automations.edit.code": "Skrip",
+  "rune.automations.edit.command": "Perintah",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Menit, jam, tanggal, bulan, dan hari dalam seminggu, dalam zona waktu {{zone}}",
+  "rune.automations.edit.ends": "Berakhir",
+  "rune.automations.edit.endsHint": "“in 8 hours” atau tanggal dan waktu. Biarkan kosong agar tetap berjalan.",
+  "rune.automations.edit.eventHint": "Untuk mengubah peristiwa atau tindakannya, mintalah di sesi yang membuat pemantauan ini.",
+  "rune.automations.edit.every": "Berulang",
+  "rune.automations.edit.everyHint": "Seberapa sering, misalnya “30 minutes” atau “2 hours”",
+  "rune.automations.edit.name": "Nama",
+  "rune.automations.edit.never": "Tidak pernah",
+  "rune.automations.edit.once": "Sekali",
+  "rune.automations.edit.onceHint": "“in 2 hours”, atau tanggal dan waktu seperti 2026-12-24T09:00 dalam zona waktu {{zone}}",
+  "rune.automations.edit.prompt": "Prompt",
+  "rune.automations.edit.saving": "Menyimpan…",
+  "rune.automations.edit.schedule": "Jadwal",
+  "rune.automations.edit.title": "Sunting otomatisasi"
 }

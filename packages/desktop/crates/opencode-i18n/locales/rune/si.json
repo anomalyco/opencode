@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "වෙනත් OpenCode අවස්ථාවක් දේශීය පසුබිම් සේවාව සඳහා තරඟ කරමින් සිටිනවා විය හැකිය.",
   "rune.sidecar.retrying": "දේශීය පසුබිම් සේවාව ආරම්භ කිරීමට නැවත උත්සාහ කරමින් සිටී (උත්සාහය #{{attempt}}). වෙනත් OpenCode අවස්ථාවක් එය ප්‍රතිස්ථාපනය කරමින් සිටිනවා විය හැකිය.",
   "rune.settings.shortcuts.recordKeys": "යතුරු පටිගත කරන්න",
-  "rune.settings.shortcuts.stopRecording": "පටිගත කිරීම නවත්වන්න"
+  "rune.settings.shortcuts.stopRecording": "පටිගත කිරීම නවත්වන්න",
+  "rune.automations.edit.code": "ස්ක්‍රිප්ට්",
+  "rune.automations.edit.command": "විධානය",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "මිනිත්තුව, පැය, මාසයේ දිනය, මාසය සහ සතියේ දිනය, {{zone}} අනුව",
+  "rune.automations.edit.ends": "අවසන් වේ",
+  "rune.automations.edit.endsHint": "“in 8 hours” හෝ දිනයක් සහ වේලාවක්. දිගටම ක්‍රියාත්මක වීමට හිස්ව තබන්න.",
+  "rune.automations.edit.eventHint": "සිදුවීම හෝ එය කරන දේ වෙනස් කිරීමට, මෙම නිරීක්ෂණය සෑදූ සැසියේදී අසන්න.",
+  "rune.automations.edit.every": "පුනරාවර්තනය",
+  "rune.automations.edit.everyHint": "කොපමණ කාලයකට වරක් ද, “30 minutes” හෝ “2 hours” වැනි",
+  "rune.automations.edit.name": "නම",
+  "rune.automations.edit.never": "කිසිදා නැත",
+  "rune.automations.edit.once": "එක් වරක්",
+  "rune.automations.edit.onceHint": "“in 2 hours”, හෝ {{zone}} අනුව 2026-12-24T09:00 වැනි දිනයක් සහ වේලාවක්",
+  "rune.automations.edit.prompt": "විමසුම",
+  "rune.automations.edit.saving": "සුරකිමින්…",
+  "rune.automations.edit.schedule": "කාලසටහන",
+  "rune.automations.edit.title": "ස්වයංක්‍රීයකරණය සංස්කරණය කරන්න"
 }

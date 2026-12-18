@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Өөр нэг OpenCode процесс дотоод арын үйлчилгээний төлөө өрсөлдөж байж магадгүй.",
   "rune.sidecar.retrying": "Дотоод арын үйлчилгээг эхлүүлэхээр дахин оролдож байна ({{attempt}}-р оролдлого). Өөр нэг OpenCode процесс үүнийг орлуулж байж магадгүй.",
   "rune.settings.shortcuts.recordKeys": "Товч бүртгэх",
-  "rune.settings.shortcuts.stopRecording": "Бүртгэлийг зогсоох"
+  "rune.settings.shortcuts.stopRecording": "Бүртгэлийг зогсоох",
+  "rune.automations.edit.code": "Скрипт",
+  "rune.automations.edit.command": "Команд",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Минут, цаг, сарын өдөр, сар болон гараг, {{zone}} цагийн бүсээр",
+  "rune.automations.edit.ends": "Дуусах",
+  "rune.automations.edit.endsHint": "«in 8 hours» эсвэл огноо ба цаг. Зогсоолгүй ажиллуулах бол хоосон үлдээнэ үү.",
+  "rune.automations.edit.eventHint": "Үйл явдал эсвэл түүний хийх үйлдлийг өөрчлөхийн тулд энэ хяналтыг үүсгэсэн сесс дээр асууна уу.",
+  "rune.automations.edit.every": "Давтах",
+  "rune.automations.edit.everyHint": "Хэр давтамжтай, жишээ нь «30 minutes» эсвэл «2 hours»",
+  "rune.automations.edit.name": "Нэр",
+  "rune.automations.edit.never": "Хэзээ ч үгүй",
+  "rune.automations.edit.once": "Нэг удаа",
+  "rune.automations.edit.onceHint": "«in 2 hours» эсвэл {{zone}} цагийн бүсээр 2026-12-24T09:00 гэх мэт огноо ба цаг",
+  "rune.automations.edit.prompt": "Промпт",
+  "rune.automations.edit.saving": "Хадгалж байна…",
+  "rune.automations.edit.schedule": "Хуваарь",
+  "rune.automations.edit.title": "Автоматжуулалтыг засварлах"
 }

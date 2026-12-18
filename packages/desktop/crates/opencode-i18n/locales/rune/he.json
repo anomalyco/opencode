@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "ייתכן שמופע אחר של OpenCode מתחרה על שירות הרקע המקומי.",
   "rune.sidecar.retrying": "מנסה שוב להפעיל את שירות הרקע המקומי (ניסיון מס' {{attempt}}). ייתכן שמופע אחר של OpenCode מחליף אותו.",
   "rune.settings.shortcuts.recordKeys": "הקלט מקשים",
-  "rune.settings.shortcuts.stopRecording": "עצור הקלטה"
+  "rune.settings.shortcuts.stopRecording": "עצור הקלטה",
+  "rune.automations.edit.code": "סקריפט",
+  "rune.automations.edit.command": "פקודה",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "דקה, שעה, יום בחודש, חודש ויום בשבוע, לפי אזור הזמן {{zone}}",
+  "rune.automations.edit.ends": "סיום",
+  "rune.automations.edit.endsHint": "\"in 8 hours\" או תאריך ושעה. השאר ריק כדי שהאוטומציה תמשיך לפעול.",
+  "rune.automations.edit.eventHint": "כדי לשנות את האירוע או את מה שהוא עושה, בקש זאת בסשן שיצר את המעקב הזה.",
+  "rune.automations.edit.every": "חוזר",
+  "rune.automations.edit.everyHint": "באיזו תדירות, למשל \"30 minutes\" או \"2 hours\"",
+  "rune.automations.edit.name": "שם",
+  "rune.automations.edit.never": "לעולם לא",
+  "rune.automations.edit.once": "פעם אחת",
+  "rune.automations.edit.onceHint": "\"in 2 hours\", או תאריך ושעה כמו 2026-12-24T09:00 לפי אזור הזמן {{zone}}",
+  "rune.automations.edit.prompt": "הנחיה",
+  "rune.automations.edit.saving": "שומר…",
+  "rune.automations.edit.schedule": "תזמון",
+  "rune.automations.edit.title": "ערוך אוטומציה"
 }

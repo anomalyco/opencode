@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Một tiến trình OpenCode khác có thể đang tranh chấp dịch vụ nền cục bộ.",
   "rune.sidecar.retrying": "Đang thử lại việc khởi động dịch vụ nền cục bộ (lần thử #{{attempt}}). Một tiến trình OpenCode khác có thể đang thay thế dịch vụ này.",
   "rune.settings.shortcuts.recordKeys": "Ghi phím",
-  "rune.settings.shortcuts.stopRecording": "Dừng ghi"
+  "rune.settings.shortcuts.stopRecording": "Dừng ghi",
+  "rune.automations.edit.code": "Tập lệnh",
+  "rune.automations.edit.command": "Lệnh",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Phút, giờ, ngày trong tháng, tháng và thứ trong tuần, theo múi giờ {{zone}}",
+  "rune.automations.edit.ends": "Kết thúc",
+  "rune.automations.edit.endsHint": "“in 8 hours” hoặc một ngày giờ cụ thể. Để trống để tiếp tục chạy không giới hạn.",
+  "rune.automations.edit.eventHint": "Để thay đổi sự kiện hoặc hành động của nó, hãy yêu cầu trong phiên đã tạo trình theo dõi này.",
+  "rune.automations.edit.every": "Lặp lại",
+  "rune.automations.edit.everyHint": "Tần suất, chẳng hạn “30 minutes” hoặc “2 hours”",
+  "rune.automations.edit.name": "Tên",
+  "rune.automations.edit.never": "Không bao giờ",
+  "rune.automations.edit.once": "Một lần",
+  "rune.automations.edit.onceHint": "“in 2 hours”, hoặc một ngày giờ cụ thể như 2026-12-24T09:00 theo múi giờ {{zone}}",
+  "rune.automations.edit.prompt": "Lời nhắc",
+  "rune.automations.edit.saving": "Đang lưu…",
+  "rune.automations.edit.schedule": "Lịch trình",
+  "rune.automations.edit.title": "Chỉnh sửa tự động hóa"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "O místní službu na pozadí možná soupeří jiná instance OpenCode.",
   "rune.sidecar.retrying": "Opakování spuštění místní služby na pozadí (pokus č. {{attempt}}). Možná ji nahrazuje jiná instance OpenCode.",
   "rune.settings.shortcuts.recordKeys": "Zaznamenat klávesy",
-  "rune.settings.shortcuts.stopRecording": "Zastavit záznam"
+  "rune.settings.shortcuts.stopRecording": "Zastavit záznam",
+  "rune.automations.edit.code": "Skript",
+  "rune.automations.edit.command": "Příkaz",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minuta, hodina, den v měsíci, měsíc a den v týdnu, v časovém pásmu {{zone}}",
+  "rune.automations.edit.ends": "Končí",
+  "rune.automations.edit.endsHint": "„in 8 hours“ nebo datum a čas. Pokud pole necháte prázdné, automatizace poběží dál.",
+  "rune.automations.edit.eventHint": "Chcete-li změnit událost nebo to, co dělá, požádejte o to v relaci, která toto sledování vytvořila.",
+  "rune.automations.edit.every": "Opakovaně",
+  "rune.automations.edit.everyHint": "Jak často, například „30 minutes“ nebo „2 hours“",
+  "rune.automations.edit.name": "Název",
+  "rune.automations.edit.never": "Nikdy",
+  "rune.automations.edit.once": "Jednou",
+  "rune.automations.edit.onceHint": "„in 2 hours“ nebo datum a čas, například 2026-12-24T09:00 v časovém pásmu {{zone}}",
+  "rune.automations.edit.prompt": "Výzva",
+  "rune.automations.edit.saving": "Ukládání…",
+  "rune.automations.edit.schedule": "Plán",
+  "rune.automations.edit.title": "Upravit automatizaci"
 }

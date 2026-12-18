@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Toinen OpenCode-instanssi saattaa kilpailla paikallisesta taustapalvelusta.",
   "rune.sidecar.retrying": "Yritetään paikallisen taustapalvelun käynnistystä uudelleen (yritys #{{attempt}}). Toinen OpenCode-instanssi saattaa korvata sen.",
   "rune.settings.shortcuts.recordKeys": "Tallenna näppäimet",
-  "rune.settings.shortcuts.stopRecording": "Lopeta tallennus"
+  "rune.settings.shortcuts.stopRecording": "Lopeta tallennus",
+  "rune.automations.edit.code": "Skripti",
+  "rune.automations.edit.command": "Komento",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minuutti, tunti, kuukauden päivä, kuukausi ja viikonpäivä (aikavyöhyke {{zone}})",
+  "rune.automations.edit.ends": "Päättyy",
+  "rune.automations.edit.endsHint": "”in 8 hours” tai päivämäärä ja kellonaika. Jätä tyhjäksi, niin automaatio jatkuu toistaiseksi.",
+  "rune.automations.edit.eventHint": "Jos haluat muuttaa tapahtumaa tai sitä, mitä se tekee, pyydä muutosta istunnossa, jossa tämä seuranta luotiin.",
+  "rune.automations.edit.every": "Toistuva",
+  "rune.automations.edit.everyHint": "Kuinka usein, esimerkiksi ”30 minutes” tai ”2 hours”",
+  "rune.automations.edit.name": "Nimi",
+  "rune.automations.edit.never": "Ei koskaan",
+  "rune.automations.edit.once": "Kerran",
+  "rune.automations.edit.onceHint": "”in 2 hours” tai päivämäärä ja kellonaika, esimerkiksi 2026-12-24T09:00 (aikavyöhyke {{zone}})",
+  "rune.automations.edit.prompt": "Kehote",
+  "rune.automations.edit.saving": "Tallennetaan…",
+  "rune.automations.edit.schedule": "Aikataulu",
+  "rune.automations.edit.title": "Muokkaa automaatiota"
 }

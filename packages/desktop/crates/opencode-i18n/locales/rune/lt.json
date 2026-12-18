@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Dėl vietinės foninės tarnybos gali konkuruoti kitas OpenCode egzempliorius.",
   "rune.sidecar.retrying": "Iš naujo bandoma paleisti vietinę foninę tarnybą (bandymas Nr. {{attempt}}). Ją gali pakeisti kitas OpenCode egzempliorius.",
   "rune.settings.shortcuts.recordKeys": "Įrašyti klavišus",
-  "rune.settings.shortcuts.stopRecording": "Sustabdyti įrašymą"
+  "rune.settings.shortcuts.stopRecording": "Sustabdyti įrašymą",
+  "rune.automations.edit.code": "Scenarijus",
+  "rune.automations.edit.command": "Komanda",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minutė, valanda, mėnesio diena, mėnuo ir savaitės diena, laiko juostoje {{zone}}",
+  "rune.automations.edit.ends": "Baigiasi",
+  "rune.automations.edit.endsHint": "„in 8 hours“ arba data ir laikas. Palikite tuščią, kad veiktų neribotai.",
+  "rune.automations.edit.eventHint": "Norėdami pakeisti įvykį ar jo atliekamus veiksmus, paprašykite to sesijoje, kurioje buvo sukurtas šis stebėjimas.",
+  "rune.automations.edit.every": "Kartoti",
+  "rune.automations.edit.everyHint": "Kaip dažnai, pvz., „30 minutes“ arba „2 hours“",
+  "rune.automations.edit.name": "Pavadinimas",
+  "rune.automations.edit.never": "Niekada",
+  "rune.automations.edit.once": "Vieną kartą",
+  "rune.automations.edit.onceHint": "„in 2 hours“ arba data ir laikas, pvz., 2026-12-24T09:00, laiko juostoje {{zone}}",
+  "rune.automations.edit.prompt": "Raginimas",
+  "rune.automations.edit.saving": "Išsaugoma…",
+  "rune.automations.edit.schedule": "Tvarkaraštis",
+  "rune.automations.edit.title": "Redaguoti automatizavimą"
 }

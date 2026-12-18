@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Druga OpenCode instanca možda se nadmeće za lokalni pozadinski servis.",
   "rune.sidecar.retrying": "Ponovni pokušaj pokretanja lokalnog pozadinskog servisa (pokušaj #{{attempt}}). Druga OpenCode instanca ga možda zamjenjuje.",
   "rune.settings.shortcuts.recordKeys": "Snimi tipke",
-  "rune.settings.shortcuts.stopRecording": "Zaustavi snimanje"
+  "rune.settings.shortcuts.stopRecording": "Zaustavi snimanje",
+  "rune.automations.edit.code": "Skripta",
+  "rune.automations.edit.command": "Naredba",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minuta, sat, dan u mjesecu, mjesec i dan u sedmici, u vremenskoj zoni {{zone}}",
+  "rune.automations.edit.ends": "Kraj",
+  "rune.automations.edit.endsHint": "„in 8 hours“ ili datum i vrijeme. Ostavite prazno da radi bez prekida.",
+  "rune.automations.edit.eventHint": "Da biste promijenili događaj ili ono što se tada radi, zatražite to u sesiji koja je kreirala ovo praćenje.",
+  "rune.automations.edit.every": "Ponavljanje",
+  "rune.automations.edit.everyHint": "Koliko često, npr. „30 minutes“ ili „2 hours“",
+  "rune.automations.edit.name": "Naziv",
+  "rune.automations.edit.never": "Nikad",
+  "rune.automations.edit.once": "Jednom",
+  "rune.automations.edit.onceHint": "„in 2 hours“ ili datum i vrijeme, npr. 2026-12-24T09:00, u vremenskoj zoni {{zone}}",
+  "rune.automations.edit.prompt": "Upit",
+  "rune.automations.edit.saving": "Čuvanje…",
+  "rune.automations.edit.schedule": "Raspored",
+  "rune.automations.edit.title": "Uredi automatizaciju"
 }

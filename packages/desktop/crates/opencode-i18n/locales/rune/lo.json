@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "OpenCode ອີກຕົວໜຶ່ງອາດກຳລັງຍາດໃຊ້ບໍລິການພື້ນຫຼັງໃນເຄື່ອງ.",
   "rune.sidecar.retrying": "ກຳລັງລອງເລີ່ມບໍລິການພື້ນຫຼັງໃນເຄື່ອງໃໝ່ (ຄັ້ງທີ {{attempt}}). OpenCode ອີກຕົວໜຶ່ງອາດກຳລັງແທນທີ່ມັນຢູ່.",
   "rune.settings.shortcuts.recordKeys": "ບັນທຶກປຸ່ມ",
-  "rune.settings.shortcuts.stopRecording": "ຢຸດການບັນທຶກ"
+  "rune.settings.shortcuts.stopRecording": "ຢຸດການບັນທຶກ",
+  "rune.automations.edit.code": "ສະຄຣິບ",
+  "rune.automations.edit.command": "ຄຳສັ່ງ",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "ນາທີ, ຊົ່ວໂມງ, ວັນທີຂອງເດືອນ, ເດືອນ ແລະ ວັນໃນອາທິດ, ຕາມເວລາ {{zone}}",
+  "rune.automations.edit.ends": "ສິ້ນສຸດ",
+  "rune.automations.edit.endsHint": "“in 8 hours” ຫຼື ວັນທີ ແລະ ເວລາ. ປ່ອຍຫວ່າງໄວ້ເພື່ອໃຫ້ມັນເຮັດວຽກຕໍ່ໄປ.",
+  "rune.automations.edit.eventHint": "ເພື່ອປ່ຽນເຫດການ ຫຼື ສິ່ງທີ່ມັນເຮັດ, ໃຫ້ຖາມໃນເຊດຊັນທີ່ສ້າງການເຝົ້າຕິດຕາມນີ້.",
+  "rune.automations.edit.every": "ເຮັດຊ້ຳ",
+  "rune.automations.edit.everyHint": "ຖີ່ປານໃດ, ເຊັ່ນ “30 minutes” ຫຼື “2 hours”",
+  "rune.automations.edit.name": "ຊື່",
+  "rune.automations.edit.never": "ບໍ່ສິ້ນສຸດ",
+  "rune.automations.edit.once": "ຄັ້ງດຽວ",
+  "rune.automations.edit.onceHint": "“in 2 hours” ຫຼື ວັນທີ ແລະ ເວລາ ເຊັ່ນ 2026-12-24T09:00 ຕາມເວລາ {{zone}}",
+  "rune.automations.edit.prompt": "ພຣອມ",
+  "rune.automations.edit.saving": "ກຳລັງບັນທຶກ…",
+  "rune.automations.edit.schedule": "ກຳນົດເວລາ",
+  "rune.automations.edit.title": "ແກ້ໄຂການເຮັດວຽກອັດຕະໂນມັດ"
 }

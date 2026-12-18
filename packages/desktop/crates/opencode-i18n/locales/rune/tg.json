@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Мумкин аст нусхаи дигари OpenCode барои хидмати маҳаллии пасзамина рақобат кунад.",
   "rune.sidecar.retrying": "Кӯшиши дубораи оғози хидмати маҳаллии пасзамина (кӯшиши №{{attempt}}). Мумкин аст нусхаи дигари OpenCode онро иваз кунад.",
   "rune.settings.shortcuts.recordKeys": "Сабти тугмаҳо",
-  "rune.settings.shortcuts.stopRecording": "Қатъи сабт"
+  "rune.settings.shortcuts.stopRecording": "Қатъи сабт",
+  "rune.automations.edit.code": "Скрипт",
+  "rune.automations.edit.command": "Фармон",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Дақиқа, соат, рӯзи моҳ, моҳ ва рӯзи ҳафта, бо вақти {{zone}}",
+  "rune.automations.edit.ends": "Анҷом",
+  "rune.automations.edit.endsHint": "«in 8 hours» ё сана ва вақт. Барои идома додани иҷро холӣ гузоред.",
+  "rune.automations.edit.eventHint": "Барои тағйир додани ҳодиса ё амали он, дар сессияе пурсед, ки ин назоратро эҷод кардааст.",
+  "rune.automations.edit.every": "Такрор",
+  "rune.automations.edit.everyHint": "Ҳар чанд вақт, масалан «30 minutes» ё «2 hours»",
+  "rune.automations.edit.name": "Ном",
+  "rune.automations.edit.never": "Ҳеҷ гоҳ",
+  "rune.automations.edit.once": "Як бор",
+  "rune.automations.edit.onceHint": "«in 2 hours» ё сана ва вақт, масалан 2026-12-24T09:00 бо вақти {{zone}}",
+  "rune.automations.edit.prompt": "Дастур",
+  "rune.automations.edit.saving": "Захира шуда истодааст…",
+  "rune.automations.edit.schedule": "Ҷадвал",
+  "rune.automations.edit.title": "Таҳрири худкорсозӣ"
 }

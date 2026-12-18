@@ -237,6 +237,7 @@ pub(crate) fn modal_open_below_popup(s: &App) -> bool {
         || (!s.narrow() && !s.picker_uses_presets() && s.pickers().open() == Some(crate::pickers::Kind::Model))
         || s.pickers().manage.is_some()
         || crate::surfaces::automations::delete_modal_open(s)
+        || crate::surfaces::automations::edit_modal_open(s)
         || crate::background_notice::is_open(s)
         || crate::deep_links::asking(s)
 }

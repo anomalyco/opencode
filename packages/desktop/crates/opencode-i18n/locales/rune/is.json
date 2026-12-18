@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Annað tilvik af OpenCode gæti verið að keppa um staðbundnu bakgrunnsþjónustuna.",
   "rune.sidecar.retrying": "Reyni aftur að ræsa staðbundnu bakgrunnsþjónustuna (tilraun #{{attempt}}). Annað tilvik af OpenCode gæti verið að skipta henni út.",
   "rune.settings.shortcuts.recordKeys": "Skrá lykla",
-  "rune.settings.shortcuts.stopRecording": "Stöðva skráningu"
+  "rune.settings.shortcuts.stopRecording": "Stöðva skráningu",
+  "rune.automations.edit.code": "Skrifta",
+  "rune.automations.edit.command": "Skipun",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Mínúta, klukkustund, dagur mánaðar, mánuður og vikudagur, í {{zone}}",
+  "rune.automations.edit.ends": "Lýkur",
+  "rune.automations.edit.endsHint": "„in 8 hours“ eða dagsetning og tími. Skildu reitinn eftir auðan til að hún keyri áfram.",
+  "rune.automations.edit.eventHint": "Til að breyta atburðinum eða því sem vöktunin gerir skaltu spyrja í lotunni sem stofnaði hana.",
+  "rune.automations.edit.every": "Endurtekið",
+  "rune.automations.edit.everyHint": "Hve oft, t.d. „30 minutes“ eða „2 hours“",
+  "rune.automations.edit.name": "Heiti",
+  "rune.automations.edit.never": "Aldrei",
+  "rune.automations.edit.once": "Einu sinni",
+  "rune.automations.edit.onceHint": "„in 2 hours“, eða dagsetning og tími á borð við 2026-12-24T09:00 í {{zone}}",
+  "rune.automations.edit.prompt": "Fyrirmæli",
+  "rune.automations.edit.saving": "Vistar…",
+  "rune.automations.edit.schedule": "Tímaáætlun",
+  "rune.automations.edit.title": "Breyta sjálfvirkni"
 }

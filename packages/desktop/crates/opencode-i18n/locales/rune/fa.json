@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "ممکن است نمونه دیگری از OpenCode در حال رقابت برای سرویس پس‌زمینه محلی باشد.",
   "rune.sidecar.retrying": "تلاش دوباره برای راه‌اندازی سرویس پس‌زمینه محلی (تلاش شماره {{attempt}}). ممکن است نمونه دیگری از OpenCode در حال جایگزین کردن آن باشد.",
   "rune.settings.shortcuts.recordKeys": "ضبط کلیدها",
-  "rune.settings.shortcuts.stopRecording": "توقف ضبط"
+  "rune.settings.shortcuts.stopRecording": "توقف ضبط",
+  "rune.automations.edit.code": "اسکریپت",
+  "rune.automations.edit.command": "فرمان",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "دقیقه، ساعت، روز ماه، ماه و روز هفته، به وقت {{zone}}",
+  "rune.automations.edit.ends": "پایان",
+  "rune.automations.edit.endsHint": "«in 8 hours» یا یک تاریخ و زمان. خالی بگذارید تا اجرا ادامه یابد.",
+  "rune.automations.edit.eventHint": "برای تغییر رویداد یا کاری که انجام می‌دهد، در نشستی که این پایش را ایجاد کرده است درخواست کنید.",
+  "rune.automations.edit.every": "تکرار",
+  "rune.automations.edit.everyHint": "هر چند وقت یک‌بار، مثلاً «30 minutes» یا «2 hours»",
+  "rune.automations.edit.name": "نام",
+  "rune.automations.edit.never": "هرگز",
+  "rune.automations.edit.once": "یک‌بار",
+  "rune.automations.edit.onceHint": "«in 2 hours»، یا یک تاریخ و زمان مانند 2026-12-24T09:00 به وقت {{zone}}",
+  "rune.automations.edit.prompt": "پرامپت",
+  "rune.automations.edit.saving": "در حال ذخیره…",
+  "rune.automations.edit.schedule": "زمان‌بندی",
+  "rune.automations.edit.title": "ویرایش خودکارسازی"
 }

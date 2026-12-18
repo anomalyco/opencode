@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "ሌላ የOpenCode ቅጂ ለአካባቢያዊ የጀርባ አገልግሎት እየተሻማ ሊሆን ይችላል።",
   "rune.sidecar.retrying": "አካባቢያዊ የጀርባ አገልግሎትን ማስጀመር እንደገና በመሞከር ላይ (ሙከራ #{{attempt}})። ሌላ የOpenCode ቅጂ እየተካው ሊሆን ይችላል።",
   "rune.settings.shortcuts.recordKeys": "ቁልፎችን ይቅረጹ",
-  "rune.settings.shortcuts.stopRecording": "መቅረጽ አቁም"
+  "rune.settings.shortcuts.stopRecording": "መቅረጽ አቁም",
+  "rune.automations.edit.code": "ስክሪፕት",
+  "rune.automations.edit.command": "ትዕዛዝ",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "ደቂቃ፣ ሰዓት፣ የወሩ ቀን፣ ወር እና የሳምንቱ ቀን፣ በ{{zone}} የሰዓት ሰቅ",
+  "rune.automations.edit.ends": "ማብቂያ",
+  "rune.automations.edit.endsHint": "«in 8 hours» ወይም ቀን እና ሰዓት። ሳያቋርጥ እንዲሠራ ባዶ ይተዉት።",
+  "rune.automations.edit.eventHint": "ክስተቱን ወይም የሚያደርገውን ለመቀየር፣ ይህን ክትትል በፈጠረው ክፍለ ጊዜ ውስጥ ይጠይቁ።",
+  "rune.automations.edit.every": "ተደጋጋሚ",
+  "rune.automations.edit.everyHint": "በየስንት ጊዜው፣ ለምሳሌ «30 minutes» ወይም «2 hours»",
+  "rune.automations.edit.name": "ስም",
+  "rune.automations.edit.never": "በጭራሽ",
+  "rune.automations.edit.once": "አንድ ጊዜ",
+  "rune.automations.edit.onceHint": "«in 2 hours»፣ ወይም በ{{zone}} የሰዓት ሰቅ እንደ 2026-12-24T09:00 ያለ ቀን እና ሰዓት",
+  "rune.automations.edit.prompt": "መጠየቂያ",
+  "rune.automations.edit.saving": "በማስቀመጥ ላይ…",
+  "rune.automations.edit.schedule": "መርሐግብር",
+  "rune.automations.edit.title": "ራስ-ሰር ተግባርን አርትዕ"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "ممکن ہے OpenCode کا کوئی دوسرا انسٹینس مقامی بیک گراؤنڈ سروس کے لیے مقابلہ کر رہا ہو۔",
   "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرنے کی دوبارہ کوشش کی جا رہی ہے (کوشش #{{attempt}})۔ ممکن ہے OpenCode کا کوئی دوسرا انسٹینس اس کی جگہ لے رہا ہو۔",
   "rune.settings.shortcuts.recordKeys": "کلیدیں ریکارڈ کریں",
-  "rune.settings.shortcuts.stopRecording": "ریکارڈنگ بند کریں"
+  "rune.settings.shortcuts.stopRecording": "ریکارڈنگ بند کریں",
+  "rune.automations.edit.code": "اسکرپٹ",
+  "rune.automations.edit.command": "کمانڈ",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "منٹ، گھنٹہ، مہینے کا دن، مہینہ اور ہفتے کا دن، {{zone}} میں",
+  "rune.automations.edit.ends": "اختتام",
+  "rune.automations.edit.endsHint": "“in 8 hours” یا کوئی تاریخ اور وقت۔ اسے مسلسل چلتا رکھنے کے لیے خالی چھوڑ دیں۔",
+  "rune.automations.edit.eventHint": "ایونٹ یا اس کا عمل تبدیل کرنے کے لیے، اس سیشن میں درخواست کریں جس میں یہ نگرانی بنائی گئی تھی۔",
+  "rune.automations.edit.every": "بار بار",
+  "rune.automations.edit.everyHint": "کتنے وقفے سے، جیسے “30 minutes” یا “2 hours”",
+  "rune.automations.edit.name": "نام",
+  "rune.automations.edit.never": "کبھی نہیں",
+  "rune.automations.edit.once": "ایک بار",
+  "rune.automations.edit.onceHint": "“in 2 hours”، یا {{zone}} میں کوئی تاریخ اور وقت، جیسے 2026-12-24T09:00",
+  "rune.automations.edit.prompt": "پرامپٹ",
+  "rune.automations.edit.saving": "محفوظ ہو رہا ہے…",
+  "rune.automations.edit.schedule": "شیڈول",
+  "rune.automations.edit.title": "آٹومیشن میں ترمیم کریں"
 }

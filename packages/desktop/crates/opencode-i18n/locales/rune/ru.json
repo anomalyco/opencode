@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Возможно, другой экземпляр OpenCode конкурирует за локальную фоновую службу.",
   "rune.sidecar.retrying": "Повторная попытка запуска локальной фоновой службы (попытка №{{attempt}}). Возможно, другой экземпляр OpenCode заменяет её.",
   "rune.settings.shortcuts.recordKeys": "Записать клавиши",
-  "rune.settings.shortcuts.stopRecording": "Остановить запись"
+  "rune.settings.shortcuts.stopRecording": "Остановить запись",
+  "rune.automations.edit.code": "Скрипт",
+  "rune.automations.edit.command": "Команда",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Минута, час, день месяца, месяц и день недели, в часовом поясе {{zone}}",
+  "rune.automations.edit.ends": "Окончание",
+  "rune.automations.edit.endsHint": "«in 8 hours» или дата и время. Оставьте пустым, чтобы автоматизация работала бессрочно.",
+  "rune.automations.edit.eventHint": "Чтобы изменить событие или выполняемые действия, попросите об этом в сессии, в которой было создано это отслеживание.",
+  "rune.automations.edit.every": "Повтор",
+  "rune.automations.edit.everyHint": "Как часто, например «30 minutes» или «2 hours»",
+  "rune.automations.edit.name": "Название",
+  "rune.automations.edit.never": "Никогда",
+  "rune.automations.edit.once": "Однократно",
+  "rune.automations.edit.onceHint": "«in 2 hours» или дата и время, например 2026-12-24T09:00, в часовом поясе {{zone}}",
+  "rune.automations.edit.prompt": "Промпт",
+  "rune.automations.edit.saving": "Сохранение…",
+  "rune.automations.edit.schedule": "Расписание",
+  "rune.automations.edit.title": "Редактировать автоматизацию"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "अर्को OpenCode इन्स्ट्यान्सले स्थानीय ब्याकग्राउन्ड सेवाका लागि प्रतिस्पर्धा गरिरहेको हुन सक्छ।",
   "rune.sidecar.retrying": "स्थानीय ब्याकग्राउन्ड सेवा सुरु गर्न पुनः प्रयास गरिँदैछ (प्रयास #{{attempt}})। अर्को OpenCode इन्स्ट्यान्सले यसलाई प्रतिस्थापन गरिरहेको हुन सक्छ।",
   "rune.settings.shortcuts.recordKeys": "कुञ्जीहरू रेकर्ड गर्नुहोस्",
-  "rune.settings.shortcuts.stopRecording": "रेकर्डिङ रोक्नुहोस्"
+  "rune.settings.shortcuts.stopRecording": "रेकर्डिङ रोक्नुहोस्",
+  "rune.automations.edit.code": "स्क्रिप्ट",
+  "rune.automations.edit.command": "कमान्ड",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "{{zone}} मा मिनेट, घण्टा, महिनाको दिन, महिना र हप्ताको दिन",
+  "rune.automations.edit.ends": "समाप्त हुने",
+  "rune.automations.edit.endsHint": "“in 8 hours” वा मिति र समय। चलिरहन दिन यसलाई खाली छोड्नुहोस्।",
+  "rune.automations.edit.eventHint": "घटना वा यसले गर्ने काम परिवर्तन गर्न, यो निगरानी सिर्जना गर्ने सत्रमा सोध्नुहोस्।",
+  "rune.automations.edit.every": "दोहोरिने",
+  "rune.automations.edit.everyHint": "कति अन्तरालमा, जस्तै “30 minutes” वा “2 hours”",
+  "rune.automations.edit.name": "नाम",
+  "rune.automations.edit.never": "कहिल्यै होइन",
+  "rune.automations.edit.once": "एक पटक",
+  "rune.automations.edit.onceHint": "“in 2 hours”, वा {{zone}} मा 2026-12-24T09:00 जस्तो मिति र समय",
+  "rune.automations.edit.prompt": "प्रम्प्ट",
+  "rune.automations.edit.saving": "बचत गर्दै…",
+  "rune.automations.edit.schedule": "तालिका",
+  "rune.automations.edit.title": "स्वचालन सम्पादन गर्नुहोस्"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Eine andere OpenCode-Instanz konkurriert möglicherweise um den lokalen Hintergrunddienst.",
   "rune.sidecar.retrying": "Start des lokalen Hintergrunddienstes wird erneut versucht (Versuch #{{attempt}}). Eine andere OpenCode-Instanz ersetzt ihn möglicherweise.",
   "rune.settings.shortcuts.recordKeys": "Tasten aufnehmen",
-  "rune.settings.shortcuts.stopRecording": "Aufnahme stoppen"
+  "rune.settings.shortcuts.stopRecording": "Aufnahme stoppen",
+  "rune.automations.edit.code": "Skript",
+  "rune.automations.edit.command": "Befehl",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minute, Stunde, Tag des Monats, Monat und Wochentag, in {{zone}}",
+  "rune.automations.edit.ends": "Endet",
+  "rune.automations.edit.endsHint": "„in 8 hours“ oder ein Datum mit Uhrzeit. Leer lassen, damit sie unbegrenzt weiterläuft.",
+  "rune.automations.edit.eventHint": "Um das Ereignis oder die Aktion zu ändern, bitte in der Sitzung nachfragen, in der diese Überwachung erstellt wurde.",
+  "rune.automations.edit.every": "Wiederholen",
+  "rune.automations.edit.everyHint": "Wie oft, z. B. „30 minutes“ oder „2 hours“",
+  "rune.automations.edit.name": "Name",
+  "rune.automations.edit.never": "Nie",
+  "rune.automations.edit.once": "Einmalig",
+  "rune.automations.edit.onceHint": "„in 2 hours“ oder ein Datum mit Uhrzeit wie 2026-12-24T09:00 in {{zone}}",
+  "rune.automations.edit.prompt": "Prompt",
+  "rune.automations.edit.saving": "Wird gespeichert…",
+  "rune.automations.edit.schedule": "Zeitplan",
+  "rune.automations.edit.title": "Automatisierung bearbeiten"
 }

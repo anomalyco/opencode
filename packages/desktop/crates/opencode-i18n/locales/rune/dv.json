@@ -187,5 +187,22 @@
   "rune.sidecar.competing": "OpenCode ގެ އެހެން އިންސްޓަންސްއެއް ލޯކަލް ބެކްގްރައުންޑް ސާވިސްއަށް ވާދަކުރަމުންދާ ކަމަށް ވެދާނެއެވެ.",
   "rune.sidecar.retrying": "ލޯކަލް ބެކްގްރައުންޑް ސާވިސް ފެށުމަށް އަލުން މަސައްކަތްކުރަނީ (މަސައްކަތް #{{attempt}}). OpenCode ގެ އެހެން އިންސްޓަންސްއަކުން އެ ރީޕްލޭސްކުރަމުންދާ ކަމަށް ވެދާނެއެވެ.",
   "rune.settings.shortcuts.recordKeys": "ކީތައް ރެކޯޑުކުރޭ",
-  "rune.settings.shortcuts.stopRecording": "ރެކޯޑުކުރުން ހުއްޓާލާ"
+  "rune.settings.shortcuts.stopRecording": "ރެކޯޑުކުރުން ހުއްޓާލާ",
+  "rune.automations.edit.code": "ސްކްރިޕްޓް",
+  "rune.automations.edit.command": "ކޮމާންޑް",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "މިނެޓް، ގަޑިއިރު، މަހުގެ ތާރީޚު، މަސް އަދި ހަފްތާގެ ދުވަސް، {{zone}} ގެ ވަގުތުން",
+  "rune.automations.edit.ends": "ނިމޭނީ",
+  "rune.automations.edit.endsHint": "“in 8 hours” ނުވަތަ ތާރީޚާއި ވަގުތެއް. ނުހުއްޓާ ހިނގަމުން ދިއުމަށް، މިތަން ހުސްކޮށް ބަހައްޓާ.",
+  "rune.automations.edit.eventHint": "އިވެންޓް ނުވަތަ މިއިން ކުރާ ކަންތައް ބަދަލުކުރުމަށް، މި ވޮޗް އުފެއްދި ސެޝަނުގައި އެދޭ.",
+  "rune.automations.edit.every": "ތަކުރާރު",
+  "rune.automations.edit.everyHint": "ކިހާ ވަގުތަކުން އެއްފަހަރު، މިސާލަކަށް “30 minutes” ނުވަތަ “2 hours”",
+  "rune.automations.edit.name": "ނަން",
+  "rune.automations.edit.never": "ދުވަހަކުވެސް ނޫން",
+  "rune.automations.edit.once": "އެއްފަހަރު",
+  "rune.automations.edit.onceHint": "“in 2 hours”، ނުވަތަ {{zone}} ގެ ވަގުތުން 2026-12-24T09:00 ފަދަ ތާރީޚާއި ވަގުތެއް",
+  "rune.automations.edit.prompt": "ޕްރޮމްޕްޓް",
+  "rune.automations.edit.saving": "ރައްކާކުރަނީ…",
+  "rune.automations.edit.schedule": "ތާވަލު",
+  "rune.automations.edit.title": "އޮޓޮމޭޝަނަށް ބަދަލު ގެނައުން"
 }

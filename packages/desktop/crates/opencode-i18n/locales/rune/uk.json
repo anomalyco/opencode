@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Інший екземпляр OpenCode може конкурувати за локальну фонову службу.",
   "rune.sidecar.retrying": "Повторна спроба запуску локальної фонової служби (спроба №{{attempt}}). Можливо, її замінює інший екземпляр OpenCode.",
   "rune.settings.shortcuts.recordKeys": "Записати клавіші",
-  "rune.settings.shortcuts.stopRecording": "Зупинити запис"
+  "rune.settings.shortcuts.stopRecording": "Зупинити запис",
+  "rune.automations.edit.code": "Скрипт",
+  "rune.automations.edit.command": "Команда",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Хвилина, година, день місяця, місяць і день тижня в часовому поясі {{zone}}",
+  "rune.automations.edit.ends": "Завершення",
+  "rune.automations.edit.endsHint": "«in 8 hours» або дата й час. Залиште поле порожнім, щоб автоматизація не зупинялася.",
+  "rune.automations.edit.eventHint": "Щоб змінити подію або дію, попросіть про це в сесії, яка створила це спостереження.",
+  "rune.automations.edit.every": "Повтор",
+  "rune.automations.edit.everyHint": "Як часто, наприклад «30 minutes» або «2 hours»",
+  "rune.automations.edit.name": "Назва",
+  "rune.automations.edit.never": "Ніколи",
+  "rune.automations.edit.once": "Один раз",
+  "rune.automations.edit.onceHint": "«in 2 hours» або дата й час, наприклад 2026-12-24T09:00, у часовому поясі {{zone}}",
+  "rune.automations.edit.prompt": "Промпт",
+  "rune.automations.edit.saving": "Збереження…",
+  "rune.automations.edit.schedule": "Розклад",
+  "rune.automations.edit.title": "Редагувати автоматизацію"
 }

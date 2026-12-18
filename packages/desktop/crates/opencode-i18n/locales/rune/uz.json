@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Boshqa OpenCode nusxasi mahalliy fon xizmati uchun raqobatlashayotgan bo‘lishi mumkin.",
   "rune.sidecar.retrying": "Mahalliy fon xizmatini ishga tushirishga qayta urinilmoqda ({{attempt}}-urinish). Boshqa OpenCode nusxasi uni almashtirayotgan bo‘lishi mumkin.",
   "rune.settings.shortcuts.recordKeys": "Tugmalarni yozib olish",
-  "rune.settings.shortcuts.stopRecording": "Yozib olishni to'xtatish"
+  "rune.settings.shortcuts.stopRecording": "Yozib olishni to'xtatish",
+  "rune.automations.edit.code": "Skript",
+  "rune.automations.edit.command": "Buyruq",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Daqiqa, soat, oyning kuni, oy va hafta kuni, {{zone}} vaqti boʻyicha",
+  "rune.automations.edit.ends": "Tugash",
+  "rune.automations.edit.endsHint": "«in 8 hours» yoki sana va vaqt. Toʻxtovsiz ishlashi uchun boʻsh qoldiring.",
+  "rune.automations.edit.eventHint": "Hodisani yoki u bajaradigan amalni oʻzgartirish uchun ushbu kuzatuvni yaratgan sessiyada soʻrang.",
+  "rune.automations.edit.every": "Takrorlash",
+  "rune.automations.edit.everyHint": "Qancha vaqtda bir marta, masalan, «30 minutes» yoki «2 hours»",
+  "rune.automations.edit.name": "Nomi",
+  "rune.automations.edit.never": "Hech qachon",
+  "rune.automations.edit.once": "Bir marta",
+  "rune.automations.edit.onceHint": "«in 2 hours» yoki {{zone}} vaqti boʻyicha 2026-12-24T09:00 kabi sana va vaqt",
+  "rune.automations.edit.prompt": "Soʻrov",
+  "rune.automations.edit.saving": "Saqlanmoqda…",
+  "rune.automations.edit.schedule": "Jadval",
+  "rune.automations.edit.title": "Avtomatlashtirishni tahrirlash"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "অন্য একটি OpenCode ইনস্ট্যান্স লোকাল ব্যাকগ্রাউন্ড সার্ভিসের জন্য প্রতিদ্বন্দ্বিতা করতে পারে।",
   "rune.sidecar.retrying": "লোকাল ব্যাকগ্রাউন্ড সার্ভিস পুনরায় চালু করার চেষ্টা করা হচ্ছে (চেষ্টা #{{attempt}})। অন্য একটি OpenCode ইনস্ট্যান্স এটি প্রতিস্থাপন করতে পারে।",
   "rune.settings.shortcuts.recordKeys": "কী রেকর্ড করুন",
-  "rune.settings.shortcuts.stopRecording": "রেকর্ডিং বন্ধ করুন"
+  "rune.settings.shortcuts.stopRecording": "রেকর্ডিং বন্ধ করুন",
+  "rune.automations.edit.code": "স্ক্রিপ্ট",
+  "rune.automations.edit.command": "কমান্ড",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "মিনিট, ঘণ্টা, মাসের দিন, মাস ও সপ্তাহের দিন, {{zone}} অনুযায়ী",
+  "rune.automations.edit.ends": "শেষ হবে",
+  "rune.automations.edit.endsHint": "“in 8 hours” অথবা একটি তারিখ ও সময়। চালু রাখতে এটি খালি রাখুন।",
+  "rune.automations.edit.eventHint": "ইভেন্ট বা এটি কী করে তা পরিবর্তন করতে, যে সেশন এই নজরদারি তৈরি করেছে সেখানে জিজ্ঞাসা করুন।",
+  "rune.automations.edit.every": "পুনরাবৃত্তি",
+  "rune.automations.edit.everyHint": "কত ঘন ঘন, যেমন “30 minutes” বা “2 hours”",
+  "rune.automations.edit.name": "নাম",
+  "rune.automations.edit.never": "কখনও না",
+  "rune.automations.edit.once": "একবার",
+  "rune.automations.edit.onceHint": "“in 2 hours”, অথবা {{zone}} অনুযায়ী একটি তারিখ ও সময়, যেমন 2026-12-24T09:00",
+  "rune.automations.edit.prompt": "প্রম্পট",
+  "rune.automations.edit.saving": "সংরক্ষণ করা হচ্ছে…",
+  "rune.automations.edit.schedule": "সময়সূচি",
+  "rune.automations.edit.title": "অটোমেশন সম্পাদনা করুন"
 }

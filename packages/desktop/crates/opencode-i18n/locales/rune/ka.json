@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "შესაძლოა, OpenCode-ის სხვა ეგზემპლარი ლოკალური ფონური სერვისის დაკავებას ცდილობდეს.",
   "rune.sidecar.retrying": "ლოკალური ფონური სერვისის ხელახლა გაშვება (მცდელობა #{{attempt}}). შესაძლოა, OpenCode-ის სხვა ეგზემპლარი მას ანაცვლებდეს.",
   "rune.settings.shortcuts.recordKeys": "ღილაკების ჩაწერა",
-  "rune.settings.shortcuts.stopRecording": "ჩაწერის შეჩერება"
+  "rune.settings.shortcuts.stopRecording": "ჩაწერის შეჩერება",
+  "rune.automations.edit.code": "სკრიპტი",
+  "rune.automations.edit.command": "ბრძანება",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "წუთი, საათი, თვის რიცხვი, თვე და კვირის დღე (სასაათო სარტყელი: {{zone}})",
+  "rune.automations.edit.ends": "დასრულება",
+  "rune.automations.edit.endsHint": "„in 8 hours“ ან თარიღი და დრო. დატოვეთ ცარიელი, რომ უწყვეტად იმუშაოს.",
+  "rune.automations.edit.eventHint": "მოვლენის ან მისი მოქმედების შესაცვლელად მიმართეთ იმ სესიაში, რომელშიც ეს მონიტორინგი შეიქმნა.",
+  "rune.automations.edit.every": "გამეორება",
+  "rune.automations.edit.everyHint": "რა სიხშირით, მაგალითად „30 minutes“ ან „2 hours“",
+  "rune.automations.edit.name": "სახელი",
+  "rune.automations.edit.never": "არასდროს",
+  "rune.automations.edit.once": "ერთხელ",
+  "rune.automations.edit.onceHint": "„in 2 hours“ ან თარიღი და დრო, მაგალითად 2026-12-24T09:00 (სასაათო სარტყელი: {{zone}})",
+  "rune.automations.edit.prompt": "მოთხოვნა",
+  "rune.automations.edit.saving": "ინახება…",
+  "rune.automations.edit.schedule": "განრიგი",
+  "rune.automations.edit.title": "ავტომატიზაციის რედაქტირება"
 }

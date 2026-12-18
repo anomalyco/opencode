@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Teine OpenCode'i eksemplar võib konkureerida kohaliku taustateenuse pärast.",
   "rune.sidecar.retrying": "Kohaliku taustateenuse käivitamist proovitakse uuesti (katse #{{attempt}}). Teine OpenCode'i eksemplar võib seda asendada.",
   "rune.settings.shortcuts.recordKeys": "Salvesta klahvid",
-  "rune.settings.shortcuts.stopRecording": "Peata salvestamine"
+  "rune.settings.shortcuts.stopRecording": "Peata salvestamine",
+  "rune.automations.edit.code": "Skript",
+  "rune.automations.edit.command": "Käsk",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minut, tund, kuu päev, kuu ja nädalapäev ajavööndis {{zone}}",
+  "rune.automations.edit.ends": "Lõpeb",
+  "rune.automations.edit.endsHint": "„in 8 hours“ või kuupäev ja kellaaeg. Jäta tühjaks, et see jääks tööle.",
+  "rune.automations.edit.eventHint": "Sündmuse või selle toimingu muutmiseks küsi seansis, kus see jälgimine loodi.",
+  "rune.automations.edit.every": "Korduv",
+  "rune.automations.edit.everyHint": "Kui tihti, näiteks „30 minutes“ või „2 hours“",
+  "rune.automations.edit.name": "Nimi",
+  "rune.automations.edit.never": "Mitte kunagi",
+  "rune.automations.edit.once": "Ühekordne",
+  "rune.automations.edit.onceHint": "„in 2 hours“ või kuupäev ja kellaaeg, näiteks 2026-12-24T09:00 ajavööndis {{zone}}",
+  "rune.automations.edit.prompt": "Juhis",
+  "rune.automations.edit.saving": "Salvestamine…",
+  "rune.automations.edit.schedule": "Ajakava",
+  "rune.automations.edit.title": "Muuda automatiseeringut"
 }

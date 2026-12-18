@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Başga bir OpenCode nusgasy ýerli fon hyzmaty üçin bäsleşýän bolup biler.",
   "rune.sidecar.retrying": "Ýerli fon hyzmatyny başlatmak üçin täzeden synanyşylýar (synanyşyk #{{attempt}}). Başga bir OpenCode nusgasy onuň ornuny tutýan bolup biler.",
   "rune.settings.shortcuts.recordKeys": "Düwmeleri ýazga al",
-  "rune.settings.shortcuts.stopRecording": "Ýazga almagy duruz"
+  "rune.settings.shortcuts.stopRecording": "Ýazga almagy duruz",
+  "rune.automations.edit.code": "Skript",
+  "rune.automations.edit.command": "Buýruk",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minut, sagat, aýyň güni, aý we hepdäniň güni, {{zone}} boýunça",
+  "rune.automations.edit.ends": "Gutarýar",
+  "rune.automations.edit.endsHint": "«in 8 hours» ýa-da sene we wagt. Işlemegini dowam etdirmek üçin boş goýuň.",
+  "rune.automations.edit.eventHint": "Wakany ýa-da onuň näme edýändigini üýtgetmek üçin bu gözegçiligi döreden sessiýada soraň.",
+  "rune.automations.edit.every": "Gaýtalanýan",
+  "rune.automations.edit.everyHint": "Näçe wagtdan bir, meselem, «30 minutes» ýa-da «2 hours»",
+  "rune.automations.edit.name": "Ady",
+  "rune.automations.edit.never": "Hiç haçan",
+  "rune.automations.edit.once": "Bir gezek",
+  "rune.automations.edit.onceHint": "«in 2 hours» ýa-da {{zone}} boýunça 2026-12-24T09:00 ýaly sene we wagt",
+  "rune.automations.edit.prompt": "Görkezme",
+  "rune.automations.edit.saving": "Saklanýar…",
+  "rune.automations.edit.schedule": "Meýilnama",
+  "rune.automations.edit.title": "Awtomatlaşdyrmany redaktirläň"
 }

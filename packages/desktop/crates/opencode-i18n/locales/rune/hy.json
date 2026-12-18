@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "OpenCode-ի մեկ այլ օրինակ կարող է մրցակցել տեղական ֆոնային ծառայության համար։",
   "rune.sidecar.retrying": "Տեղական ֆոնային ծառայության կրկնակի գործարկում (փորձ #{{attempt}})։ OpenCode-ի մեկ այլ օրինակ կարող է փոխարինել դրան։",
   "rune.settings.shortcuts.recordKeys": "Գրանցել ստեղները",
-  "rune.settings.shortcuts.stopRecording": "Դադարեցնել գրանցումը"
+  "rune.settings.shortcuts.stopRecording": "Դադարեցնել գրանցումը",
+  "rune.automations.edit.code": "Սկրիպտ",
+  "rune.automations.edit.command": "Հրաման",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Րոպե, ժամ, ամսվա օր, ամիս և շաբաթվա օր՝ {{zone}} ժամային գոտում",
+  "rune.automations.edit.ends": "Ավարտ",
+  "rune.automations.edit.endsHint": "«in 8 hours» կամ ամսաթիվ և ժամ։ Թողեք դատարկ, որպեսզի այն շարունակի աշխատել։",
+  "rune.automations.edit.eventHint": "Իրադարձությունը կամ կատարվող գործողությունը փոխելու համար գրեք այն սեսիայում, որում ստեղծվել է այս հսկումը։",
+  "rune.automations.edit.every": "Կրկնել",
+  "rune.automations.edit.everyHint": "Որքան հաճախ, օրինակ՝ «30 minutes» կամ «2 hours»",
+  "rune.automations.edit.name": "Անուն",
+  "rune.automations.edit.never": "Երբեք",
+  "rune.automations.edit.once": "Մեկ անգամ",
+  "rune.automations.edit.onceHint": "«in 2 hours» կամ ամսաթիվ և ժամ, օրինակ՝ 2026-12-24T09:00, {{zone}} ժամային գոտում",
+  "rune.automations.edit.prompt": "Պրոմպտ",
+  "rune.automations.edit.saving": "Պահվում է…",
+  "rune.automations.edit.schedule": "Ժամանակացույց",
+  "rune.automations.edit.title": "Խմբագրել ավտոմատացումը"
 }

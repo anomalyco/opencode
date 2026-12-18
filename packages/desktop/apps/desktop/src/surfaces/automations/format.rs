@@ -396,6 +396,15 @@ pub fn format_date(at_ms: i64) -> String {
     date::format(Style::DateTime, opencode_ui::style::moment(rune::LocalTime::at(at_ms)))
 }
 
+/// Unix milliseconds as the server reads a time with an offset, in the system's local time:
+/// `2026-12-24T09:00+01:00`.
+pub fn instant_input(at_ms: i64) -> String {
+    let t = rune::LocalTime::at(at_ms);
+    let sign = if t.offset < 0 { '-' } else { '+' };
+    let offset = t.offset.unsigned_abs() / 60;
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}{sign}{:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute, offset / 60, offset % 60)
+}
+
 /// Tooltip rows for an instant rendered in the system's local time so the displayed text and
 /// tooltip never contradict each other while still showing the automation's configured zone.
 pub fn instant_zone_tooltip(at_ms: i64, tz: &str) -> (String, Option<String>) {

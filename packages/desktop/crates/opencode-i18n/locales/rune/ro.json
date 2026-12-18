@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "O altă instanță OpenCode ar putea concura pentru serviciul local în fundal.",
   "rune.sidecar.retrying": "Se reîncearcă pornirea serviciului local în fundal (încercarea #{{attempt}}). Este posibil ca o altă instanță OpenCode să îl înlocuiască.",
   "rune.settings.shortcuts.recordKeys": "Înregistrează taste",
-  "rune.settings.shortcuts.stopRecording": "Oprește înregistrarea"
+  "rune.settings.shortcuts.stopRecording": "Oprește înregistrarea",
+  "rune.automations.edit.code": "Script",
+  "rune.automations.edit.command": "Comandă",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minut, oră, zi a lunii, lună și zi a săptămânii, în {{zone}}",
+  "rune.automations.edit.ends": "Se încheie",
+  "rune.automations.edit.endsHint": "„in 8 hours” sau o dată și o oră. Lasă câmpul gol ca să ruleze în continuare.",
+  "rune.automations.edit.eventHint": "Ca să schimbi evenimentul sau ce face, cere în sesiunea care a creat această monitorizare.",
+  "rune.automations.edit.every": "Repetat",
+  "rune.automations.edit.everyHint": "Cât de des, de exemplu „30 minutes” sau „2 hours”",
+  "rune.automations.edit.name": "Nume",
+  "rune.automations.edit.never": "Niciodată",
+  "rune.automations.edit.once": "O dată",
+  "rune.automations.edit.onceHint": "„in 2 hours” sau o dată și o oră, de exemplu 2026-12-24T09:00, în {{zone}}",
+  "rune.automations.edit.prompt": "Prompt",
+  "rune.automations.edit.saving": "Se salvează…",
+  "rune.automations.edit.schedule": "Planificare",
+  "rune.automations.edit.title": "Editează automatizarea"
 }

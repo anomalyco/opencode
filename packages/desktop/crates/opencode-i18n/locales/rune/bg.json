@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Друга инстанция на OpenCode може да се конкурира за локалната фонова услуга.",
   "rune.sidecar.retrying": "Повторен опит за стартиране на локалната фонова услуга (опит №{{attempt}}). Друга инстанция на OpenCode може да я заменя.",
   "rune.settings.shortcuts.recordKeys": "Запис на клавиши",
-  "rune.settings.shortcuts.stopRecording": "Спиране на записа"
+  "rune.settings.shortcuts.stopRecording": "Спиране на записа",
+  "rune.automations.edit.code": "Скрипт",
+  "rune.automations.edit.command": "Команда",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Минута, час, ден от месеца, месец и ден от седмицата, в часова зона {{zone}}",
+  "rune.automations.edit.ends": "Край",
+  "rune.automations.edit.endsHint": "„in 8 hours“ или дата и час. Оставете празно, за да продължи да работи.",
+  "rune.automations.edit.eventHint": "За да промените събитието или какво прави то, попитайте в сесията, която е създала това наблюдение.",
+  "rune.automations.edit.every": "Повтаряне",
+  "rune.automations.edit.everyHint": "Колко често, например „30 minutes“ или „2 hours“",
+  "rune.automations.edit.name": "Име",
+  "rune.automations.edit.never": "Никога",
+  "rune.automations.edit.once": "Еднократно",
+  "rune.automations.edit.onceHint": "„in 2 hours“ или дата и час, например 2026-12-24T09:00, в часова зона {{zone}}",
+  "rune.automations.edit.prompt": "Подкана",
+  "rune.automations.edit.saving": "Запазване…",
+  "rune.automations.edit.schedule": "График",
+  "rune.automations.edit.title": "Редактиране на автоматизация"
 }

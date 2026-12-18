@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Een andere OpenCode-instantie concurreert mogelijk om de lokale achtergrondservice.",
   "rune.sidecar.retrying": "Opstarten van lokale achtergrondservice wordt opnieuw geprobeerd (poging #{{attempt}}). Een andere OpenCode-instantie vervangt deze mogelijk.",
   "rune.settings.shortcuts.recordKeys": "Toetsen opnemen",
-  "rune.settings.shortcuts.stopRecording": "Opname stoppen"
+  "rune.settings.shortcuts.stopRecording": "Opname stoppen",
+  "rune.automations.edit.code": "Script",
+  "rune.automations.edit.command": "Opdracht",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minuut, uur, dag van de maand, maand en weekdag, in {{zone}}",
+  "rune.automations.edit.ends": "Eindigt",
+  "rune.automations.edit.endsHint": "“in 8 hours” of een datum en tijd. Laat dit leeg om de automatisering te laten doorlopen.",
+  "rune.automations.edit.eventHint": "Wil je de gebeurtenis of de actie wijzigen? Vraag dit in de sessie die deze bewaking heeft aangemaakt.",
+  "rune.automations.edit.every": "Herhalen",
+  "rune.automations.edit.everyHint": "Hoe vaak, bijvoorbeeld “30 minutes” of “2 hours”",
+  "rune.automations.edit.name": "Naam",
+  "rune.automations.edit.never": "Nooit",
+  "rune.automations.edit.once": "Eenmalig",
+  "rune.automations.edit.onceHint": "“in 2 hours”, of een datum en tijd zoals 2026-12-24T09:00 in {{zone}}",
+  "rune.automations.edit.prompt": "Prompt",
+  "rune.automations.edit.saving": "Opslaan…",
+  "rune.automations.edit.schedule": "Planning",
+  "rune.automations.edit.title": "Automatisering bewerken"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Un'altra istanza di OpenCode potrebbe essere in conflitto per il servizio locale in background.",
   "rune.sidecar.retrying": "Nuovo tentativo di avvio del servizio locale in background (tentativo #{{attempt}}). Un'altra istanza di OpenCode potrebbe sostituirlo.",
   "rune.settings.shortcuts.recordKeys": "Registra tasti",
-  "rune.settings.shortcuts.stopRecording": "Interrompi registrazione"
+  "rune.settings.shortcuts.stopRecording": "Interrompi registrazione",
+  "rune.automations.edit.code": "Script",
+  "rune.automations.edit.command": "Comando",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minuto, ora, giorno del mese, mese e giorno della settimana, nel fuso orario {{zone}}",
+  "rune.automations.edit.ends": "Termina",
+  "rune.automations.edit.endsHint": "«in 8 hours» o una data e ora. Lascia vuoto il campo per mantenerla sempre attiva.",
+  "rune.automations.edit.eventHint": "Per modificare l'evento o la sua azione, chiedi nella sessione che ha creato questo monitoraggio.",
+  "rune.automations.edit.every": "Ripeti",
+  "rune.automations.edit.everyHint": "Ogni quanto, ad esempio «30 minutes» o «2 hours»",
+  "rune.automations.edit.name": "Nome",
+  "rune.automations.edit.never": "Mai",
+  "rune.automations.edit.once": "Una volta",
+  "rune.automations.edit.onceHint": "«in 2 hours» o una data e ora come 2026-12-24T09:00 nel fuso orario {{zone}}",
+  "rune.automations.edit.prompt": "Prompt",
+  "rune.automations.edit.saving": "Salvataggio…",
+  "rune.automations.edit.schedule": "Pianificazione",
+  "rune.automations.edit.title": "Modifica automazione"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "ہو سکدا اے OpenCode دا کوئی ہور انسٹینس مقامی بیک گراؤنڈ سروس لئی مقابلہ کر رہیا ہووے۔",
   "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرن دی فیر کوشش کیتی جا رہی اے (کوشش #{{attempt}})۔ ہو سکدا اے OpenCode دا کوئی ہور انسٹینس ایہدی تھاں لے رہیا ہووے۔",
   "rune.settings.shortcuts.recordKeys": "ਕੁੰਜੀਆਂ ਰਿਕਾਰਡ ਕਰੋ",
-  "rune.settings.shortcuts.stopRecording": "ਰਿਕਾਰਡਿੰਗ ਰੋਕੋ"
+  "rune.settings.shortcuts.stopRecording": "ਰਿਕਾਰਡਿੰਗ ਰੋਕੋ",
+  "rune.automations.edit.code": "سکرپٹ",
+  "rune.automations.edit.command": "کمانڈ",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "منٹ، گھنٹہ، مہینے دا دن، مہینہ تے ہفتے دا دن، {{zone}} وچ",
+  "rune.automations.edit.ends": "اختتام",
+  "rune.automations.edit.endsHint": "“in 8 hours” یا کوئی تریخ تے ویلا۔ چلدا رکھن لئی اینوں خالی چھڈ دیو۔",
+  "rune.automations.edit.eventHint": "ایونٹ یا ایہدا کم بدلن لئی، اوس سیشن وچ پچھو جیہنے ایہ نگرانی بنائی سی۔",
+  "rune.automations.edit.every": "بار بار",
+  "rune.automations.edit.everyHint": "کنے چر بعد، جیویں “30 minutes” یا “2 hours”",
+  "rune.automations.edit.name": "ناں",
+  "rune.automations.edit.never": "کدے نہیں",
+  "rune.automations.edit.once": "اک واری",
+  "rune.automations.edit.onceHint": "“in 2 hours”، یا {{zone}} وچ کوئی تریخ تے ویلا، جیویں 2026-12-24T09:00",
+  "rune.automations.edit.prompt": "پرامپٹ",
+  "rune.automations.edit.saving": "محفوظ ہو رہیا اے…",
+  "rune.automations.edit.schedule": "شیڈول",
+  "rune.automations.edit.title": "آٹومیشن ترمیم کرو"
 }

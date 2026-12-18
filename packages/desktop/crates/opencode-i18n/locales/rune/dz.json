@@ -152,5 +152,22 @@
   "rune.sidecar.competing": "OpenCode དཔེ་ཚད་གཞན་ཅིག་གིས་ཉེ་གནས་རྒྱབ་གཞིའི་ཞབས་ཏོག་གི་དོན་ལུ་འགྲན་བསྡུར་འབད་དོ་འོང་།",
   "rune.sidecar.retrying": "ཉེ་གནས་རྒྱབ་གཞིའི་ཞབས་ཏོག་འགོ་བཙུགས་ནི་བསྐྱར་དུ་ཚོད་ལྟ་འབད་དོ་ (ཚོད་ལྟ་ #{{attempt}})། OpenCode དཔེ་ཚད་གཞན་ཅིག་གིས་དེ་གི་ཚབ་བཙུགས་དོ་འོང་།",
   "rune.settings.shortcuts.recordKeys": "ལྡེ་མིག་ཐོ་འགོད།",
-  "rune.settings.shortcuts.stopRecording": "ཐོ་འགོད་བཀག།"
+  "rune.settings.shortcuts.stopRecording": "ཐོ་འགོད་བཀག།",
+  "rune.automations.edit.code": "སི༌ཀིརིཔཊི",
+  "rune.automations.edit.command": "བརྡ༌བཀོད",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "{{zone}} ནང༌ སྐར༌མ༌ ཆུ༌ཚོད༌ ཟླ༌ཝའི༌ཚེས༌གྲངས༌ ཟླ༌ཝ༌ དང༌ བདུན༌ཕྲག༌གི༌གཟའ",
+  "rune.automations.edit.ends": "མཇུག༌བསྡུ",
+  "rune.automations.edit.endsHint": "“in 8 hours” ཡང༌ན༌ ཚེས༌གྲངས༌ དང༌ ཆུ༌ཚོད། འཕྲོ༌མཐུད༌དེ༌ གཡོག༌བཀོལ༌ནིའི༌དོན༌ལུ༌ འདི༌ སྟོངམ༌སྦེ༌ བཞག།",
+  "rune.automations.edit.eventHint": "བྱུང༌ལས༌ ཡང༌ན༌ དེ༌གིས༌ འབད༌མི༌ལཱ༌ བསྒྱུར༌བཅོས༌འབད༌ནི༌ཨིན༌པ༌ཅིན༌ ལྟ༌རྟོག༌འདི༌ གསར༌བསྐྲུན༌འབད༌མི༌ ལཱ༌ཡུན༌ནང༌ ཞུ༌བ༌འབད།",
+  "rune.automations.edit.every": "ཡང༌བསྐྱར",
+  "rune.automations.edit.everyHint": "བར༌མཚམས༌ག༌དེམ༌ཅིག༌ནང༌ ཚར༌རེ༌ དཔེར༌ན༌ “30 minutes” ཡང༌ན༌ “2 hours”",
+  "rune.automations.edit.name": "མིང",
+  "rune.automations.edit.never": "ནམ༌ཡང༌མེད",
+  "rune.automations.edit.once": "ཚར༌གཅིག",
+  "rune.automations.edit.onceHint": "“in 2 hours” ཡང༌ན༌ {{zone}} ནང༌ 2026-12-24T09:00 བཟུམ༌གྱི༌ ཚེས༌གྲངས༌ དང༌ ཆུ༌ཚོད",
+  "rune.automations.edit.prompt": "བཀོད༌རྒྱ",
+  "rune.automations.edit.saving": "སྲུང༌སྐྱོབས༌འབད༌དོ…",
+  "rune.automations.edit.schedule": "དུས༌ཐོ",
+  "rune.automations.edit.title": "རང༌འགུལ༌ལཱ༌ ཞུན༌དག"
 }

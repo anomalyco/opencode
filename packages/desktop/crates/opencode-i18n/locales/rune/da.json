@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "En anden OpenCode-instans konkurrerer muligvis om den lokale baggrundstjeneste.",
   "rune.sidecar.retrying": "Prøver at starte den lokale baggrundstjeneste igen (forsøg nr. {{attempt}}). En anden OpenCode-instans er muligvis ved at erstatte den.",
   "rune.settings.shortcuts.recordKeys": "Optag taster",
-  "rune.settings.shortcuts.stopRecording": "Stop optagelse"
+  "rune.settings.shortcuts.stopRecording": "Stop optagelse",
+  "rune.automations.edit.code": "Script",
+  "rune.automations.edit.command": "Kommando",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minut, time, dag i måneden, måned og ugedag i {{zone}}",
+  "rune.automations.edit.ends": "Slutter",
+  "rune.automations.edit.endsHint": "»in 8 hours« eller en dato og et klokkeslæt. Lad feltet være tomt for at lade den køre videre.",
+  "rune.automations.edit.eventHint": "Hvis du vil ændre hændelsen eller det, den gør, skal du spørge i den session, der oprettede denne overvågning.",
+  "rune.automations.edit.every": "Gentag",
+  "rune.automations.edit.everyHint": "Hvor ofte, f.eks. »30 minutes« eller »2 hours«",
+  "rune.automations.edit.name": "Navn",
+  "rune.automations.edit.never": "Aldrig",
+  "rune.automations.edit.once": "Én gang",
+  "rune.automations.edit.onceHint": "»in 2 hours« eller en dato og et klokkeslæt som 2026-12-24T09:00 i {{zone}}",
+  "rune.automations.edit.prompt": "Prompt",
+  "rune.automations.edit.saving": "Gemmer…",
+  "rune.automations.edit.schedule": "Tidsplan",
+  "rune.automations.edit.title": "Rediger automatisering"
 }

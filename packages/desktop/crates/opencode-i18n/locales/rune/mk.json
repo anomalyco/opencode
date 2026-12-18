@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Друга инстанца на OpenCode можеби се натпреварува за локалната заднинска услуга.",
   "rune.sidecar.retrying": "Повторен обид за стартување на локалната заднинска услуга (обид бр. {{attempt}}). Друга инстанца на OpenCode можеби ја заменува.",
   "rune.settings.shortcuts.recordKeys": "Сними копчиња",
-  "rune.settings.shortcuts.stopRecording": "Запри снимање"
+  "rune.settings.shortcuts.stopRecording": "Запри снимање",
+  "rune.automations.edit.code": "Скрипта",
+  "rune.automations.edit.command": "Команда",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Минута, час, ден од месецот, месец и ден од неделата, во {{zone}}",
+  "rune.automations.edit.ends": "Завршува",
+  "rune.automations.edit.endsHint": "„in 8 hours“ или датум и време. Оставете празно за да продолжи да работи.",
+  "rune.automations.edit.eventHint": "За да го промените настанот или она што го прави, прашајте во сесијата што го создаде ова следење.",
+  "rune.automations.edit.every": "Повторувај",
+  "rune.automations.edit.everyHint": "Колку често, на пр. „30 minutes“ или „2 hours“",
+  "rune.automations.edit.name": "Име",
+  "rune.automations.edit.never": "Никогаш",
+  "rune.automations.edit.once": "Еднаш",
+  "rune.automations.edit.onceHint": "„in 2 hours“ или датум и време, на пр. 2026-12-24T09:00 во {{zone}}",
+  "rune.automations.edit.prompt": "Промпт",
+  "rune.automations.edit.saving": "Се зачувува…",
+  "rune.automations.edit.schedule": "Распоред",
+  "rune.automations.edit.title": "Уреди автоматизација"
 }

@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងប្រជែងប្រើសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីន។",
   "rune.sidecar.retrying": "កំពុងព្យាយាមចាប់ផ្តើមសេវាកម្មផ្ទៃខាងក្រោយក្នុងម៉ាស៊ីនឡើងវិញ (លើកទី {{attempt}})។ កម្មវិធី OpenCode មួយផ្សេងទៀតអាចកំពុងជំនួសវា។",
   "rune.settings.shortcuts.recordKeys": "កត់ត្រាគ្រាប់ចុច",
-  "rune.settings.shortcuts.stopRecording": "បញ្ឈប់ការកត់ត្រា"
+  "rune.settings.shortcuts.stopRecording": "បញ្ឈប់ការកត់ត្រា",
+  "rune.automations.edit.code": "ស្គ្រីប",
+  "rune.automations.edit.command": "ពាក្យបញ្ជា",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "នាទី ម៉ោង ថ្ងៃនៃខែ ខែ និងថ្ងៃនៃសប្ដាហ៍ តាមល្វែងម៉ោង {{zone}}",
+  "rune.automations.edit.ends": "បញ្ចប់",
+  "rune.automations.edit.endsHint": "«in 8 hours» ឬកាលបរិច្ឆេទ និងម៉ោង។ ទុកឲ្យទទេ ដើម្បីឲ្យវាបន្តដំណើរការ។",
+  "rune.automations.edit.eventHint": "ដើម្បីផ្លាស់ប្ដូរព្រឹត្តិការណ៍ ឬអ្វីដែលវាធ្វើ សូមស្នើនៅក្នុងវគ្គដែលបានបង្កើតការតាមដាននេះ។",
+  "rune.automations.edit.every": "ដដែលៗ",
+  "rune.automations.edit.everyHint": "ញឹកញាប់ប៉ុណ្ណា ដូចជា «30 minutes» ឬ «2 hours»",
+  "rune.automations.edit.name": "ឈ្មោះ",
+  "rune.automations.edit.never": "មិនដែល",
+  "rune.automations.edit.once": "តែម្ដង",
+  "rune.automations.edit.onceHint": "«in 2 hours» ឬកាលបរិច្ឆេទ និងម៉ោង ដូចជា 2026-12-24T09:00 តាមល្វែងម៉ោង {{zone}}",
+  "rune.automations.edit.prompt": "ការណែនាំ",
+  "rune.automations.edit.saving": "កំពុងរក្សាទុក…",
+  "rune.automations.edit.schedule": "កាលវិភាគ",
+  "rune.automations.edit.title": "កែសម្រួលស្វ័យប្រវត្តិកម្ម"
 }

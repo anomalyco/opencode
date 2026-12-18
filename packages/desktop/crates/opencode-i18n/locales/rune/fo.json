@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "Eitt annað eintak av OpenCode kappast møguliga um lokalu bakgrundstænastuna.",
   "rune.sidecar.retrying": "Roynir aftur at byrja lokalu bakgrundstænastuna (roynd #{{attempt}}). Eitt annað eintak av OpenCode skiftir hana møguliga út.",
   "rune.settings.shortcuts.recordKeys": "Tak upp knøttar",
-  "rune.settings.shortcuts.stopRecording": "Steðga upptøku"
+  "rune.settings.shortcuts.stopRecording": "Steðga upptøku",
+  "rune.automations.edit.code": "Skript",
+  "rune.automations.edit.command": "Kommando",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "Minuttur, tími, mánaðardagur, mánaður og vikudagur, í {{zone}}",
+  "rune.automations.edit.ends": "Endar",
+  "rune.automations.edit.endsHint": "„in 8 hours“ ella ein dagur og klokkutíð. Lat tað standa tómt, um tað skal halda fram at koyra.",
+  "rune.automations.edit.eventHint": "Fyri at broyta hendingina ella tað, hon ger, spyr í teirri setuni, sum stovnaði hetta eftirlitið.",
+  "rune.automations.edit.every": "Endurtikið",
+  "rune.automations.edit.everyHint": "Hvussu ofta, t.d. „30 minutes“ ella „2 hours“",
+  "rune.automations.edit.name": "Navn",
+  "rune.automations.edit.never": "Ongantíð",
+  "rune.automations.edit.once": "Eina ferð",
+  "rune.automations.edit.onceHint": "„in 2 hours“ ella ein dagur og klokkutíð, t.d. 2026-12-24T09:00 í {{zone}}",
+  "rune.automations.edit.prompt": "Boð",
+  "rune.automations.edit.saving": "Goymir…",
+  "rune.automations.edit.schedule": "Tíðarætlan",
+  "rune.automations.edit.title": "Rætta sjálvvirkni"
 }

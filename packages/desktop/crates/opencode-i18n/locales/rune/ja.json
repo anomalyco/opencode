@@ -312,5 +312,22 @@
   "rune.sidecar.competing": "別の OpenCode インスタンスがローカルのバックグラウンドサービスをめぐって競合している可能性があります。",
   "rune.sidecar.retrying": "ローカルのバックグラウンドサービスの起動を再試行しています（{{attempt}}回目）。別の OpenCode インスタンスが置き換えている可能性があります。",
   "rune.settings.shortcuts.recordKeys": "キーを記録",
-  "rune.settings.shortcuts.stopRecording": "記録を停止"
+  "rune.settings.shortcuts.stopRecording": "記録を停止",
+  "rune.automations.edit.code": "スクリプト",
+  "rune.automations.edit.command": "コマンド",
+  "rune.automations.edit.cron": "Cron",
+  "rune.automations.edit.cronHint": "分、時、日、月、曜日（{{zone}}）",
+  "rune.automations.edit.ends": "終了",
+  "rune.automations.edit.endsHint": "「in 8 hours」または日時を指定します。空欄のままにすると実行し続けます。",
+  "rune.automations.edit.eventHint": "イベントや実行内容を変更するには、この監視を作成したセッションで依頼してください。",
+  "rune.automations.edit.every": "繰り返し",
+  "rune.automations.edit.everyHint": "実行間隔（例:「30 minutes」、「2 hours」）",
+  "rune.automations.edit.name": "名前",
+  "rune.automations.edit.never": "無期限",
+  "rune.automations.edit.once": "1回",
+  "rune.automations.edit.onceHint": "「in 2 hours」、または{{zone}}での日時（例: 2026-12-24T09:00）",
+  "rune.automations.edit.prompt": "プロンプト",
+  "rune.automations.edit.saving": "保存中…",
+  "rune.automations.edit.schedule": "スケジュール",
+  "rune.automations.edit.title": "オートメーションを編集"
 }
