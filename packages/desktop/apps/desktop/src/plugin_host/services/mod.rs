@@ -5,7 +5,6 @@
 //! out after the entry.
 
 pub(super) mod app;
-mod app_data_fs;
 pub mod mentions;
 pub mod app_meta;
 #[cfg(not(target_arch = "wasm32"))]

@@ -11,11 +11,11 @@ use opencode_plugin_runtime::bindings::{Bytes, TypedCompleter};
 use opencode_plugin_spec as spec;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::app_meta;
+use super::super::app_meta;
 #[cfg(not(target_arch = "wasm32"))]
-use super::workspace::{list_dir_confined, write_confined_atomic};
+use super::super::workspace::{list_dir_confined, write_confined_atomic};
 #[cfg(not(target_arch = "wasm32"))]
-use super::workspace_fs::{delete_confined, read_bytes_confined_limit};
+use super::super::workspace_fs::{delete_confined, read_bytes_confined_limit};
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_DATA_BYTES: u64 = 64 << 20;

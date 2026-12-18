@@ -12,6 +12,8 @@ use opencode_plugin_runtime::bindings::{
 use opencode_plugin_spec as spec;
 use rustc_hash::FxHashMap;
 
+mod data_fs;
+
 use super::app_meta;
 use super::{
     Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, lazy_signals, method, spec_half,
@@ -235,27 +237,27 @@ impl app_binding::Service for AppHost {
     }
 
     fn read_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()> {
-        super::app_data_fs::read_text(&self.vmx.half.id, rel_path, options, done);
+        data_fs::read_text(&self.vmx.half.id, rel_path, options, done);
         Ok(())
     }
 
     fn read_data_bytes_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Bytes>>) -> JsResult<()> {
-        super::app_data_fs::read_bytes(&self.vmx.half.id, rel_path, options, done);
+        data_fs::read_bytes(&self.vmx.half.id, rel_path, options, done);
         Ok(())
     }
 
     fn write_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, content: Vec<u8>, options: Option<spec::DataFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        super::app_data_fs::write_file(&self.vmx.half.id, rel_path, content, options, done);
+        data_fs::write_file(&self.vmx.half.id, rel_path, content, options, done);
         Ok(())
     }
 
     fn list_data_dir_async(&self, _ctx: &mut HostCtx<'_>, rel_path: Option<String>, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Vec<spec::DirEntry>>>) -> JsResult<()> {
-        super::app_data_fs::list_dir(&self.vmx.half.id, rel_path, options, done);
+        data_fs::list_dir(&self.vmx.half.id, rel_path, options, done);
         Ok(())
     }
 
     fn delete_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<bool>) -> JsResult<()> {
-        super::app_data_fs::delete_file(&self.vmx.half.id, rel_path, options, done);
+        data_fs::delete_file(&self.vmx.half.id, rel_path, options, done);
         Ok(())
     }
 
