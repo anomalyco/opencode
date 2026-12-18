@@ -1,16 +1,64 @@
 //! Placement geometry and popup spec for the native floating card.
 
 use rune::popup::{
-    PopupAnchorEdge, PopupAnchorRect, PopupGrabPolicy, PopupGravity, PopupPlacement, PopupSpec,
+    MAX_POPUP_SHADOW_INSETS, PopupAnchorEdge, PopupAnchorRect, PopupGrabPolicy, PopupGravity,
+    PopupPlacement, PopupSpec,
 };
-use rune::Direction;
+use rune::{Direction, WindowHandle};
 
-use super::super::card::{ANCHOR_GAP, CardContent, GAP, INNER_W, PAD, PROJECT, SERVER, TITLE, W};
+use super::super::card::{
+    ANCHOR_GAP, CardContent, FLOATING_SHADOW_INSET, GAP, INNER_W, PAD, PROJECT, SERVER, TITLE, W,
+};
 
-pub(in super::super) fn build_spec(placement: PopupPlacement) -> PopupSpec {
+/// Whether native popup shadow bleed is known to composite transparently on `parent`.
+///
+/// Pinned Rune's X11 backend (`x11/window.rs`) treats any 32-bit TrueColor ARGB visual as
+/// translucent without querying `_NET_WM_CM_S<screen>`, which paints a solid black margin on
+/// uncomposited X11. On non-Apple Unix, return `Some(true)` only when confirmed to be running on
+/// Wayland, `Some(false)` on X11, and `None` while no display has been reported yet (callers fail
+/// closed to `false` without caching until a display arrives).
+pub(in super::super) fn supports_shadow_bleed(parent: &WindowHandle) -> Option<bool> {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+    {
+        if let Some(id) = parent.display().and_then(|d| d.native_id()) {
+            return Some(matches!(id, rune::NativeDisplayId::Wayland(_)));
+        }
+        let backend = rune::env::var("RUNE_UNIX_BACKEND")
+            .or_else(|| rune::env::var("WINIT_UNIX_BACKEND"));
+        match backend.as_deref().map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("wayland") => Some(true),
+            Some(v) if v.eq_ignore_ascii_case("x11") => Some(false),
+            _ => None,
+        }
+    }
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+    {
+        let _ = parent;
+        Some(true)
+    }
+}
+
+/// Symmetric shadow bleed (in window logical points) requested from `PopupHost` at `zoom`,
+/// rounded up to whole points for Wayland integer geometry and capped at `MAX_POPUP_SHADOW_INSETS`.
+/// Returns `0.0` when `allow_bleed` is `false` (for example X11 without a verified compositor).
+pub(in super::super) fn requested_shadow_insets(zoom: f32, allow_bleed: bool) -> f32 {
+    if !allow_bleed {
+        return 0.0;
+    }
+    let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+    (FLOATING_SHADOW_INSET * z).ceil().min(MAX_POPUP_SHADOW_INSETS)
+}
+
+pub(in super::super) fn build_spec(
+    placement: PopupPlacement,
+    zoom: f32,
+    allow_bleed: bool,
+) -> PopupSpec {
     PopupSpec::new(placement)
         .grab(PopupGrabPolicy::None)
         .passive(true)
+        .native_shadow(false)
+        .shadow_insets(requested_shadow_insets(zoom, allow_bleed))
         .return_focus_on_dismiss(false)
         .dismiss_on_escape(false)
         .dismiss_on_outside_click(false)
