@@ -3,9 +3,10 @@
 //! file. Each is lines in the prompt's `text` and an entry in `metadata.comments`; a file
 //! comment also attaches its lines as a file.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 /// One comment a prompt carries (Desktop's `PromptComment`: quote, file line comment, or note).
@@ -640,20 +641,18 @@ pub fn parse_metadata(metadata: &Value) -> Option<(String, Vec<PromptComment>)> 
     Some((display.to_owned(), comments.iter().filter_map(PromptComment::parse).collect()))
 }
 
-static QUOTE_STORE: OnceLock<Mutex<HashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+static QUOTE_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+static QUOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_COMMENTS: OnceLock<Arc<[PromptComment]>> = OnceLock::new();
 
 /// User messages' comments, by message id, kept beside `Message::User` like its files.
-fn store() -> &'static Mutex<HashMap<String, Arc<[PromptComment]>>> {
-    QUOTE_STORE.get_or_init(Default::default)
-}
+fn store() -> &'static RwLock<FxHashMap<String, Arc<[PromptComment]>>> { QUOTE_STORE.get_or_init(Default::default) }
 
-pub(crate) fn has_entries() -> bool {
-    QUOTE_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-}
+pub(crate) fn has_entries() -> bool { QUOTE_COUNT.load(Ordering::Acquire) > 0 }
 
 pub(crate) fn estimated_bytes() -> usize {
     let Some(lock) = QUOTE_STORE.get() else { return 0 };
-    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = lock.read().unwrap_or_else(PoisonError::into_inner);
     let mut total = map
         .capacity()
         .saturating_mul(size_of::<String>() + size_of::<Arc<[PromptComment]>>() + 1);
@@ -696,32 +695,38 @@ pub(crate) fn estimated_bytes() -> usize {
 
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
 pub(crate) fn retain_user_comments(keep: &dyn Fn(&str) -> bool) {
-    store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
+    if QUOTE_COUNT.load(Ordering::Acquire) == 0 { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
+    store.retain(|id, _| keep(id));
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
 }
 
 /// The comments on user message `id` (empty when it has none).
 pub fn user_comments(id: &str) -> Arc<[PromptComment]> {
-    store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
+    let empty = || Arc::clone(EMPTY_COMMENTS.get_or_init(|| Arc::from([])));
+    if QUOTE_COUNT.load(Ordering::Acquire) == 0 { return empty(); }
+    store().read().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(empty)
 }
 
 /// Records the comments on user message `id`, as a local echo of a sent prompt has them.
 pub fn set_user_comments(id: &str, comments: Vec<PromptComment>) {
-    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    if comments.is_empty() && QUOTE_COUNT.load(Ordering::Acquire) == 0 { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).map_or(comments.is_empty(), |old| old.as_ref() == comments.as_slice()) { return; }
+    if comments.is_empty() { store.remove(id); } else { store.insert(id.to_owned(), comments.into()); }
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
     crate::model::extras_changed();
-    if comments.is_empty() {
-        store.remove(id);
-    } else {
-        store.insert(id.to_owned(), comments.into());
-    }
 }
 
 /// Seeds comments for `id` from a preview without overwriting an existing entry.
 pub(crate) fn restore_user_comments(id: &str, comments: Vec<PromptComment>) {
     if comments.is_empty() { return; }
-    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
     store.insert(id.to_owned(), comments.into());
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
     crate::model::extras_changed();
 }
 
