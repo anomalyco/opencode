@@ -39,8 +39,21 @@ impl RewindHost for App {
         self.transcripts.get(session)
     }
 
-    fn transcript_mut(&mut self, session: &str) -> Option<&mut Transcript> {
-        self.transcripts.get_mut(session)
+    fn truncate_transcript(&mut self, session: &str, keep: usize) {
+        if rune::Tracked::untracked(&self.transcripts)
+            .get(session)
+            .is_none_or(|t| keep >= t.messages.len())
+        {
+            return;
+        }
+        self.transcript_edits.edit(&mut self.transcripts, session, |t| {
+            t.messages.truncate(keep);
+            t.bump_structural_rev();
+            // Match `session.revert.committed` (`transcript.rs`) and `bridge.rs` with `Some(0)`
+            // so monotonic per-session caches (such as `stamps.rs`) cannot retain stale tail data
+            // when a truncate and append land before the next read; sibling sessions stay warm.
+            (Some(0), ())
+        });
     }
 
     fn inbox(&self, session: &str) -> Option<&Inbox> {
