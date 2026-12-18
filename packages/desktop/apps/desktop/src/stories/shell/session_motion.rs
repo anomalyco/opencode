@@ -130,7 +130,7 @@ fn pin(s: &mut App, tx: &mut Play<App>, id: &str, on: bool) {
 fn hide(s: &mut App, tx: &mut Play<App>, id: &str, how: &str) {
     tx.animated();
     let srv = crate::servers::runtime::active(s).clone();
-    let activity = s.session(id).map_or(0, opencode_kit::model::SessionInfo::activity_ms);
+    let activity = s.session(id).map_or(0, opencode_kit::model::SessionInfo::active_ms);
     crate::shell::navigation::apply_hide(s, &srv, id, activity, how, tx);
 }
 

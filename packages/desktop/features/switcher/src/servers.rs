@@ -214,7 +214,7 @@ impl Remote {
             .or_else(|| self.base_indexed.get(s.id.as_str()))
         {
             Some(&(indexed_activity, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_activity,
-            _ => s.activity_ms(),
+            _ => s.active_ms(),
         }
     }
 }
@@ -398,13 +398,13 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                             .entry(s.id.clone())
                             .and_modify(|(t, idle)| {
                                 if next_idle > *idle {
-                                    *t = s.activity_ms();
+                                    *t = s.active_ms();
                                     *idle = next_idle;
                                 }
                             })
                             .or_insert_with(|| match base {
                                 Some((bt, bi)) if next_idle <= bi => (bt, bi),
-                                _ => (s.activity_ms(), next_idle),
+                                _ => (s.active_ms(), next_idle),
                             });
                     }
                     if !roots.is_empty() {

@@ -205,18 +205,9 @@ impl SessionInfo {
         self.project.starts_with("scratch-") || (self.project.is_empty() && crate::path::is_scratch(&self.directory))
     }
 
-    /// When it was last active: `time.updated`, else `time.created` (`updated ?? created`).
+    /// When it was last active: `time.idle`, else `time.created` if it never ran. Recency and
+    /// sidebar activity use this so metadata updates to `time.updated` do not reorder or age rows.
     pub fn active_ms(&self) -> i64 {
-        if self.updated > 0 {
-            self.updated
-        } else {
-            self.created
-        }
-    }
-
-    /// When the session last went idle, else when it was created if it never ran. Sidebar activity
-    /// and recency use this so metadata updates to `time.updated` do not reorder or age rows.
-    pub fn activity_ms(&self) -> i64 {
         self.idle.get().unwrap_or(self.created)
     }
 
