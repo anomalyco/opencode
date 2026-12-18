@@ -252,21 +252,25 @@ pub fn join(directory: &str, path: &str) -> String {
     out
 }
 
-/// `encodeFilePath`: each segment percent-encoded as `encodeURIComponent` does, `/` kept, and
-/// a Windows drive rooted (`/C:/…`), for a `file://` URI.
+/// `encodeFilePath`: each segment percent-encoded as `encodeURIComponent` does, `/` kept,
+/// a Windows drive rooted (`/C:/…`), and a Windows UNC path (`\\server\share\…` or
+/// `//server/share/…`) placed in the authority (`server/share/…`), for a `file://` URI.
 pub fn encode_path(path: &str) -> String {
-    let is_drive = |s: &str| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
-    let prepend_slash = path.get(..2).is_some_and(is_drive);
-    let mut out = String::with_capacity(path.len() + usize::from(prepend_slash));
+    let is_unc = unc(path);
+    let body = if is_unc { &path[2..] } else { path };
+    let is_drive =
+        |s: &str| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
+    let prepend_slash = !is_unc && body.get(..2).is_some_and(is_drive);
+    let mut out = String::with_capacity(body.len() + usize::from(prepend_slash));
     if prepend_slash {
         out.push('/');
     }
     let drive_idx = usize::from(!prepend_slash);
-    for (i, seg) in path.split(SEPARATORS).enumerate() {
+    for (i, seg) in body.split(SEPARATORS).enumerate() {
         if i > 0 {
             out.push('/');
         }
-        if i == drive_idx && is_drive(seg) {
+        if !is_unc && i == drive_idx && is_drive(seg) {
             out.push_str(seg);
         } else {
             out.push_str(&crate::client::encode_component(seg));
