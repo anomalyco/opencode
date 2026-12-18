@@ -15,7 +15,7 @@ use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, Seq
 use crate::media::parse::{MediaTag, inline_media_tag};
 use crate::tools::{byte_lru_cache, byte_lru_cache_bytes, byte_lru_rest_trim};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct RenderMeta {
     pub(super) progress: Option<f32>,
     pub(super) message: Option<Box<str>>,
@@ -31,20 +31,30 @@ pub(super) struct RenderMeta {
     pub(super) previews: Box<[Box<str>]>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
+pub(super) struct ParsedInput {
+    pub(super) prompt_preview: Option<Box<str>>,
+    pub(super) duration: Option<f64>,
+}
+
+#[derive(Clone, Default)]
 pub(super) struct MediaMeta {
     pub(super) job_id: Option<Box<str>>,
     pub(super) saved_paths: Box<[Box<str>]>,
     pub(super) render: RenderMeta,
-    pub(super) prompt_preview: Option<Box<str>>,
-    pub(super) input_duration: Option<f64>,
+    pub(super) input: Option<ParsedInput>,
 }
 
 impl MediaMeta {
     fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>();
         bytes = bytes.saturating_add(self.job_id.as_ref().map_or(0, |s| s.len()));
-        bytes = bytes.saturating_add(self.prompt_preview.as_ref().map_or(0, |s| s.len()));
+        bytes = bytes.saturating_add(
+            self.input
+                .as_ref()
+                .and_then(|i| i.prompt_preview.as_deref())
+                .map_or(0, str::len),
+        );
         bytes = bytes.saturating_add(
             self.saved_paths
                 .len()
@@ -590,8 +600,7 @@ impl<'de> DeserializeSeed<'de> for WireMediaMetaSeed {
                     job_id,
                     saved_paths: saved_paths.into_boxed_slice(),
                     render,
-                    prompt_preview: None,
-                    input_duration: None,
+                    input: None,
                 })
             }
         }
@@ -645,25 +654,37 @@ fn parse_prompt_preview(input: &serde_json::Value) -> Option<Box<str>> {
     })
 }
 
-fn parse_input(payload: &ToolPayload) -> (Option<Box<str>>, Option<f64>) {
+fn parse_input(payload: &ToolPayload) -> ParsedInput {
     // `ToolPayload` exposes only `input(&self) -> Value` (no `raw_input(&self)`), delegating to
     // `opencode_kit::json::from_str` already compiled in `opencode-kit` (preserving lone-surrogate
     // sanitization, duplicate-key last-wins, and invalid-JSON semantics without adding a
     // `serde_json::Value` `Deserialize` monomorphization in `session-view`).
     let input = payload.input();
-    let prompt_preview = parse_prompt_preview(&input);
-    let input_duration = input["duration"]
-        .as_f64()
-        .filter(|v| v.is_finite() && *v > 0.0);
-    (prompt_preview, input_duration)
+    ParsedInput {
+        prompt_preview: parse_prompt_preview(&input),
+        duration: input["duration"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0),
+    }
 }
 
-/// Returns cached parsed media metadata, job ID, progress fields, completed saved paths, and
-/// input-derived `(prompt_preview, input_duration)` for `(kind, payload)` without repeating
-/// `ColdStr` decompression or JSON parsing across per-frame callers (`job_stamp`, `shows_body`,
-/// `own_media`, `saved_tool_paths`, `tool`). On metadata-only updates whose `input_hash` is still
-/// resident in `MEDIA_META_CACHE`, the previously extracted input fields are reused directly.
+/// Returns cached parsed media metadata, job ID, progress fields, and completed saved paths for
+/// `(kind, payload)` without touching `payload.input()` (used by `job_stamp`, `shows_body`,
+/// `own_media`, and `saved_tool_paths`). Preserves `input` if an entry was already upgraded via
+/// [`media_meta_with_input`].
 pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta> {
+    media_meta_inner(kind, payload, false)
+}
+
+/// Like [`media_meta`], also ensuring `MediaMeta::input` (`prompt_preview` and `duration`) is
+/// populated for `tool` row rendering. Reuses any resident `Some(ParsedInput)` sharing the same
+/// `input_hash` across metadata-only updates, and re-inserts upgraded entries through
+/// `byte_lru_cache` so byte accounting and eviction stay exact.
+pub(super) fn media_meta_with_input(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta> {
+    media_meta_inner(kind, payload, true)
+}
+
+fn media_meta_inner(kind: MediaTag, payload: &ToolPayload, need_input: bool) -> Rc<MediaMeta> {
     let summary = payload.summary();
     let completed_out_len = payload.output_len(&ToolStatus::Completed);
     let key = MediaMetaKey {
@@ -674,18 +695,28 @@ pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta>
         running_out_len: payload.output_len(&ToolStatus::Running),
         kind: kind_tag(kind),
     };
-    let mut cached_input = None;
+    let mut upgrade_meta: Option<Rc<MediaMeta>> = None;
+    let mut cached_input: Option<ParsedInput> = None;
     if let Some(hit) = MEDIA_META_CACHE.with_borrow_mut(|cache| {
         if let Some(pos) = cache.iter().rposition(|(k, _, _)| *k == key)
             && let Some(entry) = cache.remove(pos)
         {
-            let out = Rc::clone(&entry.2);
-            cache.push_back(entry);
-            return Some(out);
+            if !need_input || entry.2.input.is_some() {
+                let out = Rc::clone(&entry.2);
+                cache.push_back(entry);
+                return Some(out);
+            }
+            upgrade_meta = Some(entry.2);
         }
-        cached_input = cache.iter().rev().find_map(|(k, _, v)| {
-            (k.input_hash == key.input_hash).then(|| (v.prompt_preview.clone(), v.input_duration))
-        });
+        if need_input {
+            cached_input = cache.iter().rev().find_map(|(k, _, v)| {
+                if k.input_hash == key.input_hash {
+                    v.input.clone()
+                } else {
+                    None
+                }
+            });
+        }
         None
     }) {
         return hit;
@@ -698,21 +729,24 @@ pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta>
         MEDIA_META_MAX_BYTES,
         |k| *k == key,
         || {
-            let raw_meta = payload.raw_metadata();
-            let mut meta = parse_metadata(kind, &raw_meta);
-            let (prompt_preview, input_duration) =
-                cached_input.unwrap_or_else(|| parse_input(payload));
-            meta.prompt_preview = prompt_preview;
-            meta.input_duration = input_duration;
-            if meta.saved_paths.is_empty() && completed_out_len > 0 {
-                let out = payload.output(&ToolStatus::Completed);
-                let paths = output_paths(out.as_deref().unwrap_or(""));
-                if !paths.is_empty() {
-                    meta.saved_paths = paths.into_iter().map(String::into_boxed_str).collect();
+            let mut meta_rc = upgrade_meta.unwrap_or_else(|| {
+                let raw_meta = payload.raw_metadata();
+                let mut meta = parse_metadata(kind, &raw_meta);
+                if meta.saved_paths.is_empty() && completed_out_len > 0 {
+                    let out = payload.output(&ToolStatus::Completed);
+                    let paths = output_paths(out.as_deref().unwrap_or(""));
+                    if !paths.is_empty() {
+                        meta.saved_paths = paths.into_iter().map(String::into_boxed_str).collect();
+                    }
                 }
+                Rc::new(meta)
+            });
+            if need_input {
+                let parsed = cached_input.unwrap_or_else(|| parse_input(payload));
+                Rc::make_mut(&mut meta_rc).input = Some(parsed);
             }
-            let bytes = meta.retained_bytes();
-            (key, bytes, Rc::new(meta))
+            let bytes = meta_rc.retained_bytes();
+            (key, bytes, meta_rc)
         },
     )
 }

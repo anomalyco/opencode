@@ -262,11 +262,15 @@ pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         MediaTag::Video => opencode_i18n::t!("rune.mediaTool.video"),
         MediaTag::Audio => opencode_i18n::t!("rune.mediaTool.speech"),
     };
-    let meta = wire::media_meta(kind, c.payload);
+    let meta = wire::media_meta_with_input(kind, c.payload);
     let d = Display::of(s, cx, c, false);
     let t = Trigger {
         title: title.into(),
-        subtitle: meta.prompt_preview.as_deref().map(str::to_owned),
+        subtitle: meta
+            .input
+            .as_ref()
+            .and_then(|i| i.prompt_preview.as_deref())
+            .map(str::to_owned),
         ..Default::default()
     };
     let card = still(trigger(s, p, cx, c, d, t, Press::None, None));
@@ -534,9 +538,10 @@ fn running_body<S: TimelineHost>(
     meta: &wire::MediaMeta,
     job_progress: Option<&JobProgress>,
 ) -> El {
+    let input_duration = meta.input.as_ref().and_then(|i| i.duration);
     let r = match job_progress {
-        Some(jp) => render_from_job(jp, meta.input_duration),
-        None => render_from_meta(&meta.render, meta.input_duration),
+        Some(jp) => render_from_job(jp, input_duration),
+        None => render_from_meta(&meta.render, input_duration),
     };
     let preview_btn = r.previews.last().map(|url| {
         let target = url.clone();
