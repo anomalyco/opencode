@@ -14,9 +14,9 @@ use serde_json::Value;
 use crate::focus::{Anchor, focus_change};
 use crate::folders;
 use crate::{
-    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Load, Refresh,
-    RefreshEffect, RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane, ReviewReply,
-    SessionReview,
+    CachedReview, ChangeMode, DiffFetch, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Load,
+    Refresh, RefreshEffect, RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane,
+    ReviewReply, SessionReview,
 };
 
 pub use reads::{
@@ -73,9 +73,9 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         changed = true;
     }
     let mut pending_diff_action = None;
-    if let Some(fetched) = host.review().diff_fetch.take() {
+    if let Some(DiffFetch { fetched, refs }) = host.review().diff_fetch.take() {
         let sid = fetched.session_id.clone();
-        let (did_change, focus) = apply_fetched_diffs(host, fetched);
+        let (did_change, focus) = apply_fetched_diffs(host, fetched, refs);
         let r = host.review();
         if !r.diff_fetch.is_busy() && r.asked.is_some() {
             host.review_mut().asked = None;

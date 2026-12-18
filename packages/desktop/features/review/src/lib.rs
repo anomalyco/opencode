@@ -205,6 +205,22 @@ pub(crate) struct RefsAnswer {
     pub(crate) result: Result<Vec<ReferenceInfo>, WireError>,
 }
 
+/// Per-reference load state for one session's review (Asa Q2: substates live inside
+/// [`SessionReview`]; a failed reference never blocks the main root's changes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefState {
+    Ready { count: usize },
+    NoVcs,
+    Failed { why: String },
+}
+
+/// A landed diff fetch: the main root's answer plus the reference roots' outcomes, keyed by
+/// reference alias in the order they were asked for.
+pub struct DiffFetch {
+    pub(crate) fetched: FetchedDiffs,
+    pub(crate) refs: Vec<(String, RefState)>,
+}
+
 /// Cache key mirroring Desktop's query key (`packages/gui-plugins/src/review/model.ts:327-330`):
 /// Git/Branch diffs are shared per `(server_base, directory, mode)`; Turn diffs are per session.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -299,7 +315,7 @@ pub struct ReviewPane {
     pub expand_mode: ExpandMode,
     pub refresh: Refresh,
     pub revision: u64,
-    pub(crate) diff_fetch: AsyncLatest<FetchedDiffs>,
+    pub(crate) diff_fetch: AsyncLatest<DiffFetch>,
     pub(crate) vcs_fetch: AsyncLatest<(String, String, Option<FetchedVcs>)>,
     pub(crate) file_fetch: AsyncLatest<FetchedFileText>,
     pub(crate) file_fetch_session: Option<String>,
@@ -446,7 +462,7 @@ impl ReviewPane {
         self.asked = None;
         if self.diff_fetch.is_busy() {
             if let Some(fetched) = self.diff_fetch.take() {
-                if let Ok(prepared) = fetched.changes {
+                if let Ok(prepared) = fetched.fetched.changes {
                     drop_off_ui(prepared);
                 }
             } else {

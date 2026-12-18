@@ -19,7 +19,7 @@ use rune_kit::{FileNode, TreeModel};
 
 pub(crate) use file_text::FileTextFailure;
 use crate::{
-    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode,
+    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode, RefState,
     REVIEW_CACHE_MAX_BYTES, REVIEW_CACHE_MAX_LINES, SharedSlice, diff_bytes, folders, meta_lines,
     mobile,
 };
@@ -125,6 +125,8 @@ pub struct SessionReview {
     pub seeded_pane_width: std::cell::Cell<Option<u32>>,
     pub meta: SharedSlice<Arc<ReviewFileMeta>>,
     pub root_count: usize,
+    /// Per-reference load state of the session's last fetch, keyed by reference alias (Asa Q2).
+    pub ref_states: HashMap<String, RefState>,
     pub(crate) generation: u64,
     pub(crate) folders: HashMap<String, folders::Listing>,
     /// The changed files as the server listed them, newest change first.
@@ -168,7 +170,7 @@ impl Default for SessionReview {
             mode: ChangeMode::Git, server_base: String::new(), payloads: DiffPayloads::Empty, diffs: DiffDocState::default(),
             diff_width: DiffWidthMode::Wide, deferred_pane_width: std::cell::Cell::new(None),
             seeded_pane_width: std::cell::Cell::new(None),
-            meta: SharedSlice::default(), root_count: 0,
+            meta: SharedSlice::default(), root_count: 0, ref_states: HashMap::new(),
             generation: 0, folders: HashMap::new(), listed: SharedSlice::default(),
             tree: TreeModel::new().key("review-tree"), active_path: None,
             highlighted_filter_path: None, load: Load::Loading { focus: None },
