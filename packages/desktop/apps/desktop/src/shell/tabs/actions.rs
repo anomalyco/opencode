@@ -779,7 +779,7 @@ impl App {
         let order = match self.nav_surface() {
             NavSurface::Sessions => crate::shell::navigation::list::visible_uids(self),
             NavSurface::Tabs => crate::shell::navigation::tabs::visible_uids(self),
-            NavSurface::Narrow => self.tabs.iter().filter(|t| self.tab_in_strip(t)).map(Tab::uid).collect(),
+            NavSurface::Narrow => crate::shell::narrow::nav_order(self),
         };
         crate::tabs::strip_motion::without_closing(self, order)
     }

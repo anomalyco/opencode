@@ -35,6 +35,7 @@ pub struct NarrowTab {
     pub title: String,
     pub is_draft: bool,
     pub has_draft: bool,
+    pub pinned: bool,
     pub status: Option<NarrowTabStatus>,
 }
 
@@ -99,6 +100,10 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
         self.narrow_tabs().into_iter().find(|t| t.uid == uid)
     }
     /// Pure-data descriptors of every open tab, in strip order.
+    /// Optional pin glyph shown beside pinned session rows in the narrow tabs drawer.
+    fn pin_icon(&self) -> Option<&'static rune::Icon> {
+        None
+    }
     fn narrow_tabs(&self) -> Vec<NarrowTab> {
         Vec::new()
     }
