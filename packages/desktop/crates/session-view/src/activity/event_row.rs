@@ -6,6 +6,7 @@
 
 use opencode_ui::inline::InlineSwap;
 use opencode_ui::roll::SLIDE;
+use opencode_ui::virtual_key::{format_index_key, with_stack_key_parts};
 use rune::{Color, El, Icon, Spring, Transition, Tx, col, el, icon, row, text};
 
 use super::events::{self, Event, Verb};
@@ -36,7 +37,7 @@ fn has_bidi(s: &str) -> bool {
         })
 }
 
-fn counted_detail(odo_key: String, phrase: &str, count: usize, color: Color, animate: bool) -> El {
+fn counted_detail(odo_key: &str, phrase: &str, count: usize, color: Color, animate: bool) -> El {
     let plain = || {
         text(phrase.to_owned())
             .key("detail")
@@ -56,7 +57,7 @@ fn counted_detail(odo_key: String, phrase: &str, count: usize, color: Color, ani
     };
     let before = &phrase[..at];
     let after = &phrase[at + digits.len()..];
-    let num = crate::odometer::odometer(odo_key.clone(), digits, count as f64, UI, color);
+    let num = crate::odometer::odometer(odo_key, digits, count as f64, UI, color);
     let part_el = |slot: &'static str, part: &str| {
         (!part.is_empty()).then(|| {
             InlineSwap::new(format!("{slot}-{odo_key}"), part, UI, color)
@@ -138,16 +139,21 @@ fn build_grouped_words<'a>(
     let items: Vec<&Event> = events.iter().filter(|e| e.title.is_some()).collect();
     let (phrases, fail, label) = bucket_phrases(buckets, failed, events.len());
     let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).transition(Transition::none());
+    let mut key_buf = [0u8; 32];
     for (k, (b, (verb, detail))) in buckets.iter().zip(phrases).enumerate() {
         // A bucket whose every shell failed takes the cross, so "Ran 2 shells" never ticks.
         let all_failed = events.iter().filter(|e| e.kind == events::Kind::Shell && e.verb == b.verb).all(|e| e.failed);
         let m = if all_failed { Mark::Failed } else { Mark::of_verb(b.verb) };
-        let odo_key = format!("odo-ev-{session}-{id_key}-b{k}");
-        let mut bucket = row().key(format!("bucket-{k}")).gap(6.0).center_y().shrink().min_w(0.0);
+        let bucket_key = format_index_key(b"bucket-", k, &mut key_buf);
+        let mut bucket = row().key(&*bucket_key).gap(6.0).center_y().shrink().min_w(0.0);
         if k > 0 { bucket = bucket.child(text("\u{00b7}").key("sep").font(UI).color(p.muted)); }
+        let odo_suffix = format_index_key(b"-b", k, &mut key_buf);
+        let detail_el = with_stack_key_parts(&["odo-ev-", session, "-", id_key, odo_suffix.as_ref()], |odo_key| {
+            counted_detail(odo_key, &detail, b.count, p.text, animate)
+        });
         let body = row().key("body").gap(5.0).center_y().shrink().min_w(0.0)
             .child(mark_with(p, m, verb, animate))
-            .child(counted_detail(odo_key, &detail, b.count, p.text, animate));
+            .child(detail_el);
         words = words.child(bucket.child(body));
     }
     // Failures keep their count in words, in the danger colour; where every one failed it says
@@ -157,7 +163,9 @@ fn build_grouped_words<'a>(
             let el = text(words_failed).key("count").font(UI).color(p.danger);
             if animate { el.transition_motion(Spring::new(WORD_IN, 0.0), Spring::new(GLYPH_OUT, 0.0)) } else { el.transition(Transition::none()) }
         } else {
-            counted_detail(format!("odo-ev-{session}-{id_key}-failed"), &words_failed, failed, p.danger, animate)
+            with_stack_key_parts(&["odo-ev-", session, "-", id_key, "-failed"], |odo_key| {
+                counted_detail(odo_key, &words_failed, failed, p.danger, animate)
+            })
         };
         let failed_row = row().key("failed").gap(5.0).ml(4.0).center_y()
             .child(mark_with(p, Mark::Failed, opencode_i18n::t!("ui.toolErrorCard.failed"), animate))
@@ -220,7 +228,9 @@ fn item(p: &Pal, k: usize, e: &Event) -> El {
     let failed = opencode_i18n::t!("ui.toolErrorCard.failed");
     let said = if e.failed { format!("{shell} {command}, {failed}") } else { format!("{shell} {command}") };
     let line = shell_command_line(p, &command, TOOL_CODE);
-    row().key(format!("item-{k}")).h(28.0).w_full().gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"item-", k, &mut key_buf);
+    row().key(&*key).h(28.0).w_full().gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
         .child(text(shell).key("name").font(UI).color(p.muted))
         .child(line)
         .children(crate::tools::codemode::repeat_badge(p, e.count))
@@ -422,10 +432,15 @@ fn view_tiles<S: TimelineHost>(
     let items: Vec<&Event> = events.iter().filter(|e| e.title.is_some()).collect();
     let (phrases, fail, label) = bucket_phrases(&buckets, failed, events.len());
     let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).transition(Transition::none());
+    let mut key_buf = [0u8; 32];
     for (k, (verb, detail)) in phrases.into_iter().enumerate() {
-        if k > 0 { words = words.child(text("·").key(format!("sep-{k}")).font(UI).color(p.faint)); }
+        if k > 0 {
+            let sep_key = format_index_key(b"sep-", k, &mut key_buf);
+            words = words.child(text("·").key(&*sep_key).font(UI).color(p.faint));
+        }
+        let bucket_key = format_index_key(b"bucket-", k, &mut key_buf);
         words = words.child(
-            row().key(format!("bucket-{k}")).gap(4.0).center_y().shrink().min_w(0.0)
+            row().key(&*bucket_key).gap(4.0).center_y().shrink().min_w(0.0)
                 .child(text(verb).key("verb").font(UI).color(p.muted))
                 .child(text(detail).key("detail").font(UI.features("'tnum' 1")).color(p.text).shrink().min_w(0.0).truncate_fade()),
         );
@@ -455,7 +470,9 @@ fn item_tile(p: &Pal, k: usize, e: &Event) -> El {
     };
     let said = match word { Some((w, _)) => format!("{shell} {command}, {w}"), None => format!("{shell} {command}") };
     let line = shell_command_line(p, &command, tiles::CODE_LINE);
-    let mut r = row().key(format!("item-{k}")).h(tiles::ROW_H).w_full().gap(6.0).center_y().shrink().min_w(0.0)
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"item-", k, &mut key_buf);
+    let mut r = row().key(&*key).h(tiles::ROW_H).w_full().gap(6.0).center_y().shrink().min_w(0.0)
         .role("group").label(said).help(command)
         .child(line)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
