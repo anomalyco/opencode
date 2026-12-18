@@ -448,7 +448,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
             Param::Flag(boolean("demo", "").hidden()),
         ]),
         Spec::new("run", "Run OpenCode with a message").globals(SERVER_FLAGS).params(&[
-            Param::Arg(variadic("message", "Message to send", 0, None)),
+            Param::Arg(variadic("message", "Message to send. Piped stdin is appended to this message", 0, None)),
             CONTINUE,
             SESSION,
             Param::Flag(boolean("fork", "Fork the session before continuing")),
