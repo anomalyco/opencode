@@ -77,18 +77,39 @@ pub fn poll_viewed(s: &mut App, tx: &mut Tx) -> bool {
 /// didn't switch, the move rides the list's springs, whatever moved them (a manual unread mark
 /// cleared on open, a session loading). A page switch lands at once, its moves with it.
 pub fn settle_moves(s: &mut App, tx: &mut Tx) -> bool {
-    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
+    // Drop the previous snapshot while another surface is active or the sidebar is hidden so
+    // off-screen moves never trigger a stale animation when re-opening (and don't retain the old
+    // `ListView` in memory).
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions
+        || !(*s.sidebar_open || s.peek_state().shown())
+    {
         super::state(s).settled.replace(None);
         return false;
     }
     let (_, now) = super::cached_view(s);
-    let route = (*s.route).clone();
-    let before = super::state(s).settled.replace(Some((Rc::clone(&now), route.clone())));
-    if let Some((before, was)) = before
-        && was == route
-        && !Rc::ptr_eq(&before, &now)
-        && moved(&before, &now)
-    {
+    let route = &*s.route;
+    let animate = {
+        let mut settled = super::state(s).settled.borrow_mut();
+        match settled.as_mut() {
+            Some((before, was)) => {
+                let same_route = *was == *route;
+                let changed = !Rc::ptr_eq(before, &now);
+                let did_move = same_route && changed && moved(before, &now);
+                if changed {
+                    *before = now;
+                }
+                if !same_route {
+                    *was = route.clone();
+                }
+                did_move
+            }
+            None => {
+                *settled = Some((now, route.clone()));
+                false
+            }
+        }
+    };
+    if animate {
         tx.animated();
     }
     false
@@ -296,8 +317,20 @@ pub fn view(s: &App, p: &Pal) -> El {
         let row_count = lines.iter().filter(|l| matches!(l, NavLine::Row { .. })).count();
         let band = (row_count > rune_kit::shell::BAND_PAST)
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
-        // Pins are side tabs' pinned area, the same in both sorts.
-        let pinned = crate::view::sidebar::pinned_area::vertical(s, p, false);
+        // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
+        // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
+        // session list via `App::nav_order`.
+        let pinned = if crate::view::sidebar::pinned_area::has_visible_items(s) {
+            let mut shortcuts = [""; crate::view::sidebar::pinned_area::SHORTCUT_LIMIT];
+            let len = if crate::tab_hints::shown(s) {
+                crate::view::sidebar::pinned_area::take_shortcut_uids(s, &list_view.order, &mut shortcuts)
+            } else {
+                0
+            };
+            crate::view::sidebar::pinned_area::vertical_with_nav(s, p, false, &shortcuts[..len])
+        } else {
+            None
+        };
         let mut y = if band.is_some() && pinned.is_some() {
             rune::memo::layout_with("pinned-area", |r| r[3].max(0.0).round() as i32).unwrap_or(0) as f32
         } else {

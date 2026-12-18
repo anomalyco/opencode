@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::*;
 use crate::session_menu::Target;
-use crate::shell::navigation::row::{Design, LINE_GAP, Shown, TWO_LINE_H};
+use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H, stack_key};
 use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, action_bar, actions_clear, visible_action_count};
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
@@ -47,6 +47,7 @@ pub(super) struct RowCtx<'a> {
     menu_on: Option<&'a Target>,
     /// Show on row and Actions, as Recent's rows take them.
     shown: Shown,
+    now_minute_ms: Option<i64>,
     actions: &'a [RowAction],
 }
 
@@ -64,6 +65,8 @@ impl<'a> RowCtx<'a> {
         let reduced_motion = *s.appearance_state.reduced_motion;
         let current_tab = if s.settings_open() { None } else { s.current_tab_str() };
         let menu_on = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref();
+        let shown = super::look::shown(s);
+        let now_minute_ms = shown.time.then(|| s.now_minute_ms());
         Self {
             pal_key: (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             icons_ver: (
@@ -80,7 +83,8 @@ impl<'a> RowCtx<'a> {
             touch_caps,
             current_tab,
             menu_on,
-            shown: super::look::shown(s),
+            shown,
+            now_minute_ms,
             actions,
         }
     }
@@ -106,23 +110,6 @@ fn title_matches_ui_dir(title: &str) -> bool {
     })
 }
 const BADGE_FONT: TextStyle = TextStyle::new(11.0, 560.0).lh(14.0).features("\"tnum\"");
-
-#[inline]
-fn stack_key<'a>(buf: &'a mut [u8; 160], overflow: &'a mut String, prefix: &str, id: &str) -> &'a str {
-    let len = prefix.len().saturating_add(id.len());
-    if let Some(dst) = buf.get_mut(..len) {
-        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        dst[prefix.len()..].copy_from_slice(id.as_bytes());
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return s;
-        }
-    }
-    overflow.clear();
-    overflow.reserve(len);
-    overflow.push_str(prefix);
-    overflow.push_str(id);
-    overflow.as_str()
-}
 
 /// `what` centred in the slot, out of flow: the button that shares the slot can't push it aside.
 pub(super) fn in_slot(what: El) -> El {
@@ -210,14 +197,22 @@ pub(crate) fn status_mark(p: &Pal, status: TabItemStatus) -> El {
     }
 }
 
+/// Borrowed equivalent of `crate::view::project_or_dir`, avoiding a per-row `String` allocation.
+fn project_label<'a>(project: Option<&'a model::Project>, dir: &'a str) -> &'a str {
+    if opencode_kit::path::is_scratch(dir) {
+        return t!("navigation.section.noProject");
+    }
+    project.map_or_else(|| opencode_kit::path::basename(dir), |p| p.name.as_str())
+}
+
 /// What Show on row puts on a session tab's second line, in Recent's design for the row
 /// (`navigation/row/design.rs`): a draft's stays `Plain`, one line.
 #[derive(Hash)]
-struct Line2 {
+struct Line2<'a> {
     design: Design,
-    project: String,
+    project: &'a str,
     server: Option<String>,
-    age: Option<String>,
+    age: Option<AgeBucket>,
 }
 
 struct TabMeta<'a> {
@@ -233,7 +228,7 @@ struct TabMeta<'a> {
     has_draft: bool,
     heard: Option<u64>,
     shortcut: Option<usize>,
-    line2: Line2,
+    line2: Line2<'a>,
     /// The session the hover's actions act on, and the actions turned on; none on a draft or a
     /// drag preview.
     act: Option<(ActionRow<'a>, &'a [RowAction])>,
@@ -248,6 +243,7 @@ fn tab_meta<'a>(
     menu_on: Option<&Target>,
     preview_only: bool,
     shown: Shown,
+    now_minute_ms: Option<i64>,
     actions: &'a [RowAction],
     grouped: bool,
 ) -> TabMeta<'a> {
@@ -268,9 +264,9 @@ fn tab_meta<'a>(
     let (activity, archived) = if design.shows_time() || wants_act { session_facts(s, t) } else { (0, false) };
     let line2 = Line2 {
         design,
-        project: if design.shows_project() { project_or_dir(face.project, face.dir) } else { String::new() },
+        project: if design.shows_project() { project_label(face.project, face.dir) } else { "" },
         server: design.shows_server().then(|| crate::servers::registry::label_of(s, &t.server)),
-        age: design.shows_time().then(|| crate::shell::navigation::row::short_age(s.now_minute_ms(), activity)),
+        age: now_minute_ms.filter(|_| design.shows_time()).map(|now| AgeBucket::of(now, activity)),
     };
     let act = wants_act.then(|| {
         let row = ActionRow {
@@ -349,7 +345,7 @@ fn build_pill(
     let avatar = match (m.draft, m.shortcut) {
         (true, Some(n)) => draft_avatar(p, m.active, n, show_hints),
         (true, None) => icon(&crate::view::tab_strip::DRAFT_PENCIL, 16.0).color(if m.active { p.icon } else { p.icon_muted }),
-        (false, _) => crate::icons::tab_badge(s, p, m.face.project, &project_or_dir(m.face.project, m.face.dir), m.shortcut, show_hints),
+        (false, _) => crate::icons::tab_badge(s, p, m.face.project, project_label(m.face.project, m.face.dir), m.shortcut, show_hints),
     };
     let status = row_status(m).map(|st| status_mark(p, st));
     let has_status = status.is_some();
@@ -512,7 +508,8 @@ fn build_pill(
     // Show on row's second line, under the title, as on Recent's rows.
     let design = m.line2.design;
     let meta = if m.active || m.picked { p.muted } else { p.faint };
-    let line2 = design.second_line(p, &m.line2.project, m.line2.server.as_deref(), m.line2.age.as_deref(), meta);
+    let age = m.line2.age.map(AgeBucket::format);
+    let line2 = design.second_line(p, m.line2.project, m.line2.server.as_deref(), age.as_deref(), meta);
     let two = line2.is_some();
     let row_h = if two { TWO_LINE_H } else { super::ROW_H };
     let pill = row().w_full().h(row_h).px(8.0).gap(8.0);
@@ -559,7 +556,9 @@ pub(super) fn preview_tab(
     bare: bool,
 ) -> El {
     let active = !s.settings_open() && s.current_tab_str() == Some(t.uid_str());
-    let meta = tab_meta(s, t, nav_order, active, None, true, super::look::shown(s), &[], bare);
+    let shown = super::look::shown(s);
+    let now_minute_ms = shown.time.then(|| s.now_minute_ms());
+    let meta = tab_meta(s, t, nav_order, active, None, true, shown, now_minute_ms, &[], bare);
     let built = build_pill(s, p, &meta, 0.0, None, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
     let row_h = built.row_h;
     let two = row_h > super::ROW_H;
@@ -697,7 +696,7 @@ pub(super) fn tab_row(
     place: super::look::Place,
 ) -> El {
     let uid = t.uid_str();
-    let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, false, ctx.shown, ctx.actions, place.bare);
+    let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, false, ctx.shown, ctx.now_minute_ms, ctx.actions, place.bare);
     let editing = crate::session_menu_view::field(s, p, &meta.target, UI_MED);
     let shift = if place.hidden { 0.0 } else { sec::state(s).drag.tab_shift(uid) };
     let (mut slot_buf, mut slot_ov) = ([0u8; 160], String::new());

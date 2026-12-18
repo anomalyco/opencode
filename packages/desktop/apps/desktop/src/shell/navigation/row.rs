@@ -251,10 +251,11 @@ fn render_session_row(
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
     let muted = crate::session_menu::preferences::muted(&info.server, &info.id);
     let has_draft = crate::view::sidebar::pins::session_has_draft(s, &info.server, &info.id, selected);
-    let sel_key = format!("nav:{}", sr.session.key);
-    let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
+    let (mut sel_buf, mut sel_ov) = ([0u8; 160], String::new());
+    let sel_key = stack_key(&mut sel_buf, &mut sel_ov, "nav:", &sr.session.key);
+    let multi_selected = crate::view::sidebar::selection::is_selected(s, sel_key);
     let hover_none = session_view::style::hover_none();
-    let age_label = design.shows_time().then(|| short_age(s.now_minute_ms(), info.activity));
+    let age = design.shows_time().then(|| AgeBucket::of(s.now_minute_ms(), info.activity));
     let project_ref = tile.then(|| session_project(s, sr)).flatten();
     let project_key = project_ref
         .as_deref()
@@ -269,7 +270,8 @@ fn render_session_row(
     } else {
         (0.0, false)
     };
-    let row_key = format!("nav-row-{}", sr.uid());
+    let (mut row_buf, mut row_ov) = ([0u8; 160], String::new());
+    let row_key = stack_key(&mut row_buf, &mut row_ov, "nav-row-", sr.uid());
     let heard = s.session_browser_heard(&info.server, &info.id);
     let row_ver = {
         use std::hash::{Hash, Hasher};
@@ -286,14 +288,14 @@ fn render_session_row(
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
-            (design, actions, server_label.as_deref(), age_label.as_deref()),
+            (design, actions, server_label.as_deref(), age),
         )
             .hash(&mut h);
         h.finish()
     };
 
     let h = design.height();
-    let row_el = rune::memo(row_key.as_str(), row_ver, || {
+    let row_el = rune::memo(row_key, row_ver, || {
         let title = crate::tabs::tab_title(&info.title);
         // Reserve the trailing slot beside the status column; the title stays at its
         // usual depth when the last running subagent disappears.
@@ -387,6 +389,7 @@ fn render_session_row(
                 }
             })
             .children(inline);
+        let age_label = age.map(AgeBucket::format);
         let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), age_label.as_deref(), meta);
         let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));
         let stack = col().grow(1.0).shrink().min_w(0.0).gap(design.line_gap()).child(line1).children(line2).children(hidden);
@@ -394,10 +397,10 @@ fn render_session_row(
             el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project_ref.as_deref(), &info.project_name))
         });
 
-        let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
+        let (sel_press, sel_ctx) = (sel_key.to_owned(), sel_key.to_owned());
         let uid_press = sr.uid().to_owned();
         let row_el = row()
-            .key(row_key.clone())
+            .key(row_key.to_owned())
             .role("button")
             .label(title)
             .focus_selected(selected)
@@ -500,17 +503,71 @@ fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
     }
 }
 
-/// A row's age with no "ago": "now", then "5m", "2h", "3d", "2w", "4mo", "1y".
-pub(crate) fn short_age(now: i64, then: i64) -> String {
-    let s = (now - then).div_euclid(1000);
-    let (m, h, d) = (s.div_euclid(60), s.div_euclid(3600), s.div_euclid(86_400));
-    match () {
-        _ if s < 60 => t!("rune.navigation.age.now").into(),
-        _ if m < 60 => t!("rune.navigation.age.minutes", count = m),
-        _ if h < 24 => t!("rune.navigation.age.hours", count = h),
-        _ if d < 7 => t!("rune.navigation.age.days", count = d),
-        _ if d < 35 => t!("rune.navigation.age.weeks", count = d / 7),
-        _ if d / 30 < 12 => t!("rune.navigation.age.months", count = d / 30),
-        _ => t!("rune.navigation.age.years", count = (d / 365).max(1)),
+/// Formats `prefix + id` into a stack buffer, falling back to `overflow` only past 160 bytes.
+#[inline]
+pub(crate) fn stack_key<'a>(buf: &'a mut [u8; 160], overflow: &'a mut String, prefix: &str, id: &str) -> &'a str {
+    let len = prefix.len().saturating_add(id.len());
+    if let Some(dst) = buf.get_mut(..len) {
+        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        dst[prefix.len()..].copy_from_slice(id.as_bytes());
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return s;
+        }
+    }
+    overflow.clear();
+    overflow.reserve(len);
+    overflow.push_str(prefix);
+    overflow.push_str(id);
+    overflow.as_str()
+}
+
+/// Quantized age bucket for a row's relative timestamp ("now", "5m", "2h", "3d", "2w", "4mo",
+/// "1y"). Depends solely on the floor-minute delta `(now - then).div_euclid(60_000)`; formatted with
+/// the active locale inside `rune::memo` so memo hits allocate nothing and stay invariant across
+/// minute ticks that format to the same label.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum AgeBucket {
+    Now,
+    Minutes(i64),
+    Hours(i64),
+    Days(i64),
+    Weeks(i64),
+    Months(i64),
+    Years(i64),
+}
+
+impl AgeBucket {
+    #[inline]
+    pub(crate) fn of(now: i64, then: i64) -> Self {
+        let m = (now - then).div_euclid(60_000);
+        let (h, d) = (m.div_euclid(60), m.div_euclid(1_440));
+        if m < 1 {
+            Self::Now
+        } else if m < 60 {
+            Self::Minutes(m)
+        } else if h < 24 {
+            Self::Hours(h)
+        } else if d < 7 {
+            Self::Days(d)
+        } else if d < 35 {
+            Self::Weeks(d / 7)
+        } else if d / 30 < 12 {
+            Self::Months(d / 30)
+        } else {
+            Self::Years((d / 365).max(1))
+        }
+    }
+
+    /// Formats the bucket with no "ago": "now", then "5m", "2h", "3d", "2w", "4mo", "1y".
+    pub(crate) fn format(self) -> String {
+        match self {
+            Self::Now => t!("rune.navigation.age.now").into(),
+            Self::Minutes(count) => t!("rune.navigation.age.minutes", count = count),
+            Self::Hours(count) => t!("rune.navigation.age.hours", count = count),
+            Self::Days(count) => t!("rune.navigation.age.days", count = count),
+            Self::Weeks(count) => t!("rune.navigation.age.weeks", count = count),
+            Self::Months(count) => t!("rune.navigation.age.months", count = count),
+            Self::Years(count) => t!("rune.navigation.age.years", count = count),
+        }
     }
 }
