@@ -113,7 +113,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !s.shows_sidebar() {
         lv.dock.cancel();
-        return aside.w(GAP_ROOM).clip_soft(0.0);
+        return aside.w(GAP_ROOM).clip_soft(0.0).a11y_hidden();
     }
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
     let (w, open, peek) = (effective_w(s), *s.sidebar_open, s.peek_state());
@@ -201,7 +201,11 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             inner.a11y_hidden()
         };
     }
-    let aside = dock::width(s, aside, w, open);
+    let mut aside = dock::width(s, aside, w, open);
+    // Wait for closing dock flights and leaving peeks to settle before hiding the landmark.
+    if away && !peek_shown && !docked_flight(s) {
+        aside = aside.a11y_hidden();
+    }
     if open && dragging {
         lv.inner_w.snap(surface);
         inner = inner.live_width(&lv.inner_w);
