@@ -557,9 +557,10 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
         match fetch_change_list(server, &diff_url(&target.directory), scope).await {
             Ok(parsed) => {
                 let count = parsed.count;
-                // A reference root with no changes to show stays out of the diff tree: this is
-                // the changes view, and an empty root is noise (the main root is always shown).
-                if !parsed.meta.is_empty() || !parsed.folders.is_empty() {
+                // A reference root with no changed files stays out of the diff tree: this is the
+                // changes view, and a root holding only untracked-folder placeholders is noise
+                // (the main root is always shown).
+                if !parsed.meta.is_empty() {
                     ref_lists.push((target.name.clone(), parsed));
                 }
                 ref_states.push((target.name.clone(), RefFetchState::Ready { count }));
