@@ -14,7 +14,7 @@ use crate::plugin_host::images::load::Load;
 use crate::plugin_host::services::images::load_src;
 
 #[derive(Clone, Copy)]
-enum FitMode {
+pub(super) enum FitMode {
     Contain,
     Cover,
     Fill,
@@ -50,7 +50,7 @@ fn map_content_coords(x: f32, y: f32, w: f32, h: f32, image_size: Option<[u32; 2
     (f64::from(raw_nx.clamp(0.0, 1.0)), f64::from(raw_ny.clamp(0.0, 1.0)), inside)
 }
 
-fn button_info(button: PointerButton) -> (&'static str, i64) {
+pub(super) fn button_info(button: PointerButton) -> (&'static str, i64) {
     match button {
         PointerButton::Primary => ("left", 1),
         PointerButton::Secondary => ("right", 2),
@@ -62,7 +62,7 @@ fn button_info(button: PointerButton) -> (&'static str, i64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pointer_fields(
+pub(super) fn pointer_fields(
     kind: &'static str,
     x: f32,
     y: f32,
@@ -94,7 +94,7 @@ fn pointer_fields(
     ]
 }
 
-fn scroll_fields(ev: WheelEvent, size: [f32; 2], image_size: Option<[u32; 2]>, fit: FitMode) -> Vec<(&'static str, Data)> {
+pub(super) fn scroll_fields(ev: WheelEvent, size: [f32; 2], image_size: Option<[u32; 2]>, fit: FitMode) -> Vec<(&'static str, Data)> {
     let [w, h] = size;
     let (nx, ny, inside) = map_content_coords(ev.x, ev.y, w, h, image_size, fit);
     vec![

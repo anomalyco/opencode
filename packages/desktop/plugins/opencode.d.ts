@@ -2166,6 +2166,388 @@ interface SurfaceKeyEvent {
     mod: boolean;
 }
 
+/** Stroke line cap style for `ui.canvas`. */
+type CanvasCap = "butt" | "round" | "square";
+
+/** Stroke line join style for `ui.canvas`. */
+type CanvasJoin = "miter" | "round" | "bevel";
+
+/** Path fill rule for `ui.canvas`. */
+type CanvasFillRule = "nonzero" | "evenodd";
+
+/** One color stop in a `CanvasGradient`. */
+interface CanvasGradientStop {
+    /** Normalized stop position in `0..=1`. */
+    offset: number;
+    /** Stop color token or hex. */
+    color: Color;
+}
+
+/** Linear or radial gradient fill for `ui.canvas` shapes. */
+interface CanvasGradient {
+    /** Gradient geometry. */
+    kind: "linear" | "radial";
+    /** Linear start `[x, y]`. */
+    from?: number[];
+    /** Linear end `[x, y]`. */
+    to?: number[];
+    /** CSS-angled linear gradient in radians (overrides `from`/`to`). */
+    angle?: number;
+    /** Radial center `[x, y]`. */
+    center?: number[];
+    /** Radial radius. */
+    radius?: number;
+    /** Ordered gradient stops (up to 32). */
+    stops: CanvasGradientStop[];
+}
+
+/** One declarative vector draw command in `UiCanvasProps.shapes`. */
+interface CanvasOp {
+    /** Primitive kind. */
+    kind: "line" | "polyline" | "polygon" | "rect" | "circle" | "arc" | "path";
+    /** `line`: start `[x, y]`. */
+    from?: number[];
+    /** `line`: end `[x, y]`. */
+    to?: number[];
+    /** `polyline`/`polygon`: `[x, y][]` vertices. */
+    points?: number[][];
+    /** `polyline`: close last vertex to first. */
+    closed?: boolean;
+    /** `rect`: `[x, y, width, height]`. */
+    rect?: number[];
+    /** `rect` corner radius (or 4-tuple) or `circle`/`arc` radius. */
+    radius?: number | number[];
+    /** `circle`/`arc`: center `[x, y]`. */
+    center?: number[];
+    /** `arc`: start angle in radians. */
+    startAngle?: number;
+    /** `arc`: end angle in radians. */
+    endAngle?: number;
+    /** `path`: SVG path data string (capped at 32 KiB). */
+    d?: string;
+    /** Fill color. */
+    fill?: Color;
+    /** `path` fill rule. */
+    fillRule?: CanvasFillRule;
+    /** Gradient fill (takes precedence over `fill`). */
+    gradient?: CanvasGradient;
+    /** `line`/`polyline` stroke color. */
+    color?: Color;
+    /** `line`/`polyline` stroke width. */
+    width?: number;
+    /** `polygon`/`rect`/`circle`/`arc`/`path` stroke color. */
+    stroke?: Color;
+    /** Stroke width for filled primitives. */
+    strokeWidth?: number;
+    /** Stroke line cap. */
+    cap?: CanvasCap;
+    /** Stroke line join. */
+    join?: CanvasJoin;
+    /** Miter limit for `miter` joins. */
+    miterLimit?: number;
+    /** Dash pattern array (up to 32 entries). */
+    dash?: number[];
+    /** Dash pattern phase offset. */
+    dashOffset?: number;
+}
+
+/** `ui.canvas` props: GPU 2D vector canvas backed by `rune::shape::Shape`. */
+interface UiCanvasProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /** Space between children. */
+    gap?: number;
+    /** How children sit across the axis. */
+    align?: UiAlign;
+    /** How children sit along the axis. */
+    justify?: UiJustify;
+    /** Centers children on both axes. */
+    center?: boolean;
+    /** Children wrap onto more lines. */
+    wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
+    /** Background. */
+    fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
+    /** Background under the pointer. */
+    hover?: Color;
+    /** Background while pressed. */
+    press?: Color;
+    /** Draws the `surface-selected` fill and reports the selected state to assistive technology. */
+    selected?: boolean;
+    /** Border color. */
+    border?: Color;
+    /** Border width. Defaults to 1 when `border` is set. */
+    borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
+    /** Corner radius. */
+    radius?: number;
+    /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
+    corners?: number[];
+    /** A shadow from the app's elevation scale. */
+    shadow?: Elevation;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
+    /** Scrolls vertical overflow. */
+    scrollY?: boolean;
+    /** Scrolls horizontal overflow. */
+    scrollX?: boolean;
+    /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
+    stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
+    /** Takes keyboard focus. */
+    focusable?: boolean;
+    /** Takes no presses. */
+    disabled?: boolean;
+    /** Runs on a press. */
+    onPress?: UiHandler;
+    /** Its `onPress` opens a menu, as Kobalte's `Menu.Trigger` does: a mouse runs it as the button goes down, and that press's release runs nothing. A key, a screen reader's Invoke or a tap run it on the click. Contract 1.1; a 1.0 host ignores it with one warning and opens on the click. */
+    menuTrigger?: boolean;
+    /** Runs on a middle click, as a browser's `auxclick`: a tab closes, a row opens in the background. A `middle-press` event, with the modifier keys. */
+    onMiddlePress?: UiHandler;
+    /** Runs as the pointer enters and leaves. */
+    onHover?: UiHandler;
+    /**
+     * Fires on wheel scroll with `{ x, y, nx, ny, inside, dx, dy, precise, ... }`.
+     * @since 1.22
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
+    /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
+    hoverGroup?: boolean;
+    /** The text or icon color while the nearest hover group is hovered. */
+    hoverGroupColor?: Color;
+    /** Shows only while the nearest hover group is hovered or focused. */
+    revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
+    /** The default text and icon color for descendants. */
+    color?: Color;
+    /**
+     * Logical coordinate space `[width, height]` scaled to the element bounds.
+     * @since 1.22
+     */
+    viewBox?: number[];
+    /**
+     * Declarative vector draw commands (capped at 2,048 ops and 16,384 vertices).
+     * @since 1.22
+     */
+    shapes?: CanvasOp[];
+    /**
+     * Disable polygon/path edge antialiasing when true.
+     * @since 1.22
+     */
+    crisp?: boolean;
+    /**
+     * Fires on pointer press with normalized `{ x, y, nx, ny, inside, button, buttons, shift, ctrl, alt, meta, mod }`.
+     * @since 1.22
+     */
+    onPointerDown?: UiHandler;
+    /**
+     * Fires on pointer move with normalized coordinates.
+     * @since 1.22
+     */
+    onPointerMove?: UiHandler;
+    /**
+     * Fires on pointer release with normalized coordinates.
+     * @since 1.22
+     */
+    onPointerUp?: UiHandler;
+}
+
 /** `ui.surface` props: an interactive GPU media/framebuffer surface for live `Images.UpdateRgba` streams, simulators, VNC clients, and custom canvases. */
 interface UiSurfaceProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
@@ -12379,6 +12761,11 @@ interface UiLibrary {
     /** A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. */
     video(props: UiVideoProps): UiNode;
     /**
+     * A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks.
+     * @since 1.22
+     */
+    canvas(props: UiCanvasProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    /**
      * An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images.UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks.
      * @since 1.14
      */
@@ -12645,6 +13032,7 @@ declare namespace JSX {
         icon: UiIconProps & { children: IconName };
         image: UiImageProps & { children?: Child };
         video: UiVideoProps;
+        canvas: UiCanvasProps & { children?: Child };
         surface: UiSurfaceProps & { children?: Child };
         metric: UiMetricProps;
         shimmer: UiTextProps & { children?: TextChild };
@@ -12728,6 +13116,7 @@ declare module "@opencode/ui" {
         type IconProps = UiIconProps;
         type ImageProps = UiImageProps;
         type VideoProps = UiVideoProps;
+        type CanvasProps = UiCanvasProps;
         type SurfaceProps = UiSurfaceProps;
         type MetricProps = UiMetricProps;
         type ButtonProps = UiButtonProps;
@@ -12802,6 +13191,7 @@ declare module "@rune/ui" {
         type IconProps = UiIconProps;
         type ImageProps = UiImageProps;
         type VideoProps = UiVideoProps;
+        type CanvasProps = UiCanvasProps;
         type SurfaceProps = UiSurfaceProps;
         type MetricProps = UiMetricProps;
         type ButtonProps = UiButtonProps;

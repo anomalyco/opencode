@@ -799,6 +799,7 @@ OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, 
 | `ui.icon((name: IconName, props?: UiIconProps) => UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) => UiNode)` | content | [`UiIconProps`](#uiiconprops) | One of the app's icons. |
 | `ui.image((props: UiImageProps, fallback?: UiNode \| UiNode[]) => UiNode) & ((style: UiImageProps, props: UiImageProps, fallback?: UiNode \| UiNode[]) => UiNode)` | content | [`UiImageProps`](#uiimageprops) | An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon). |
 | `ui.video(props: UiVideoProps) => UiNode` | content | [`UiVideoProps`](#uivideoprops) | A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. |
+| `ui.canvas(props: UiCanvasProps, children?: UiNode[]) => UiNode` | content | [`UiCanvasProps`](#uicanvasprops) | A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks. Since 1.22. |
 | `ui.surface((props: UiSurfaceProps, fallback?: UiNode) => UiNode) & ((style: UiSurfaceProps, props: UiSurfaceProps, fallback?: UiNode) => UiNode)` | content | [`UiSurfaceProps`](#uisurfaceprops) | An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images.UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks. Since 1.14. |
 | `ui.metric(props: UiMetricProps) => UiNode` | content | [`UiMetricProps`](#uimetricprops) | A number shown as text. Hosts that can animate changed digits do. |
 | `ui.shimmer(content: string, props?: UiTextProps) => UiNode` | content | [`UiTextProps`](#uitextprops) | Text with the app's loading shimmer. |
@@ -2393,6 +2394,93 @@ Keyboard event delivered by `ui.surface` (`onKeyDown`, `onKeyUp`).
 | `alt` | `boolean` | Alt (Option) was held. |
 | `meta` | `boolean` | Meta (Command on macOS, Super/Win elsewhere) was held. |
 | `mod` | `boolean` | The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held. |
+
+### CanvasCap
+
+Stroke line cap style for `ui.canvas`.
+
+`type CanvasCap = "butt" | "round" | "square"`
+
+### CanvasJoin
+
+Stroke line join style for `ui.canvas`.
+
+`type CanvasJoin = "miter" | "round" | "bevel"`
+
+### CanvasFillRule
+
+Path fill rule for `ui.canvas`.
+
+`type CanvasFillRule = "nonzero" | "evenodd"`
+
+### CanvasGradientStop
+
+One color stop in a `CanvasGradient`.
+
+| Field | Type | Description |
+|---|---|---|
+| `offset` | `number` | Normalized stop position in `0..=1`. |
+| `color` | `Color` | Stop color token or hex. |
+
+### CanvasGradient
+
+Linear or radial gradient fill for `ui.canvas` shapes.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `"linear" \| "radial"` | Gradient geometry. |
+| `from` | `number[] \| undefined` | Linear start `[x, y]`. |
+| `to` | `number[] \| undefined` | Linear end `[x, y]`. |
+| `angle` | `number \| undefined` | CSS-angled linear gradient in radians (overrides `from`/`to`). |
+| `center` | `number[] \| undefined` | Radial center `[x, y]`. |
+| `radius` | `number \| undefined` | Radial radius. |
+| `stops` | `CanvasGradientStop[]` | Ordered gradient stops (up to 32). |
+
+### CanvasOp
+
+One declarative vector draw command in `UiCanvasProps.shapes`.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `"line" \| "polyline" \| "polygon" \| "rect" \| "circle" \| "arc" \| "path"` | Primitive kind. |
+| `from` | `number[] \| undefined` | `line`: start `[x, y]`. |
+| `to` | `number[] \| undefined` | `line`: end `[x, y]`. |
+| `points` | `number[][] \| undefined` | `polyline`/`polygon`: `[x, y][]` vertices. |
+| `closed` | `boolean \| undefined` | `polyline`: close last vertex to first. |
+| `rect` | `number[] \| undefined` | `rect`: `[x, y, width, height]`. |
+| `radius` | `number \| number[] \| undefined` | `rect` corner radius (or 4-tuple) or `circle`/`arc` radius. |
+| `center` | `number[] \| undefined` | `circle`/`arc`: center `[x, y]`. |
+| `startAngle` | `number \| undefined` | `arc`: start angle in radians. |
+| `endAngle` | `number \| undefined` | `arc`: end angle in radians. |
+| `d` | `string \| undefined` | `path`: SVG path data string (capped at 32 KiB). |
+| `fill` | `Color \| undefined` | Fill color. |
+| `fillRule` | `CanvasFillRule \| undefined` | `path` fill rule. |
+| `gradient` | `CanvasGradient \| undefined` | Gradient fill (takes precedence over `fill`). |
+| `color` | `Color \| undefined` | `line`/`polyline` stroke color. |
+| `width` | `number \| undefined` | `line`/`polyline` stroke width. |
+| `stroke` | `Color \| undefined` | `polygon`/`rect`/`circle`/`arc`/`path` stroke color. |
+| `strokeWidth` | `number \| undefined` | Stroke width for filled primitives. |
+| `cap` | `CanvasCap \| undefined` | Stroke line cap. |
+| `join` | `CanvasJoin \| undefined` | Stroke line join. |
+| `miterLimit` | `number \| undefined` | Miter limit for `miter` joins. |
+| `dash` | `number[] \| undefined` | Dash pattern array (up to 32 entries). |
+| `dashOffset` | `number \| undefined` | Dash pattern phase offset. |
+
+### UiCanvasProps
+
+`ui.canvas` props: GPU 2D vector canvas backed by `rune::shape::Shape`.
+
+Also takes every field of [`UiBoxProps`](#uiboxprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `viewBox` | `number[] \| undefined` | Logical coordinate space `[width, height]` scaled to the element bounds. Since 1.22. |
+| `shapes` | `CanvasOp[] \| undefined` | Declarative vector draw commands (capped at 2,048 ops and 16,384 vertices). Since 1.22. |
+| `crisp` | `boolean \| undefined` | Disable polygon/path edge antialiasing when true. Since 1.22. |
+| `onPointerDown` | `UiHandler \| undefined` | Fires on pointer press with normalized `{ x, y, nx, ny, inside, button, buttons, shift, ctrl, alt, meta, mod }`. Since 1.22. |
+| `onPointerMove` | `UiHandler \| undefined` | Fires on pointer move with normalized coordinates. Since 1.22. |
+| `onPointerUp` | `UiHandler \| undefined` | Fires on pointer release with normalized coordinates. Since 1.22. |
+| `onScroll` | `UiHandler \| undefined` | Fires on wheel scroll with `{ x, y, nx, ny, inside, dx, dy, precise, ... }`. Since 1.22. |
 
 ### UiSurfaceProps
 

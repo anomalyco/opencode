@@ -1,5 +1,6 @@
 //! Plugin UI: PsychoScript surfaces, host nodes, editors, panels, widgets, and settings view.
 
+pub(crate) mod canvas;
 pub(crate) mod code_field;
 pub(crate) mod code_node;
 pub(crate) mod dep_stamps;
