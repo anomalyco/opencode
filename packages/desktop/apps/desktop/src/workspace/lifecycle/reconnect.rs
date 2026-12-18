@@ -108,6 +108,10 @@ impl<P: Default> FetchSync<P> {
         }
     }
 
+    fn is_armed(&self) -> bool {
+        !matches!(self, Self::Idle { .. })
+    }
+
     fn is_due(&self, now: Instant) -> bool {
         match *self {
             Self::Retry { due, .. } => now >= due,
@@ -176,6 +180,10 @@ impl ActiveSync {
         self.active.release_owner(token, now)
             | self.sessions.release_owner(token, now)
             | self.projects.release_owner(token, now)
+    }
+
+    fn any_armed(&self) -> bool {
+        self.active.is_armed() || self.sessions.is_armed() || self.projects.is_armed()
     }
 
     fn any_due(&self, now: Instant) -> bool {
@@ -538,15 +546,32 @@ pub fn down(s: &App) -> bool {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = *s.clock;
     let mut changed = probed(s, tx);
-    let ticking: Vec<ServerId> = s.services.server_links.states.iter().filter(|(_, l)| l.ticks()).map(|(k, _)| k.clone()).collect();
-    for server in ticking {
-        changed |= step_link(s, &server, Event::Tick { now }, tx);
+    if rune::Tracked::untracked(&s.services.server_links)
+        .states
+        .values()
+        .any(Link::ticks)
+    {
+        let ticking: Vec<ServerId> = rune::Tracked::untracked(&s.services.server_links)
+            .states
+            .iter()
+            .filter(|(_, l)| l.ticks())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for server in ticking {
+            changed |= step_link(s, &server, Event::Tick { now }, tx);
+        }
     }
     // A `&mut` borrow of `stops` is a write that rebuilds every region reading it (the composer
-    // dock): borrow it only when a retry armed by `active_failed` or `shared_failed` is due.
-    let now_inst = Instant::now();
-    if matches!(&*s.source, Source::Live { requests: Some(_), .. })
-        && rune::Tracked::untracked(&s.stops).active_sync.any_due(now_inst)
+    // dock): skip `Instant::now()` unless a live sync slot is armed, and borrow mutably only when
+    // a retry or in-flight lease is due.
+    let armed = matches!(
+        rune::Tracked::untracked(&s.source),
+        Source::Live { requests: Some(_), .. }
+    ) && rune::Tracked::untracked(&s.stops).active_sync.any_armed();
+    if let Some(now_inst) = armed.then(Instant::now)
+        && rune::Tracked::untracked(&s.stops)
+            .active_sync
+            .any_due(now_inst)
     {
         let owner = crate::windows::peer::token(s);
         let sync = &mut s.stops.active_sync;
