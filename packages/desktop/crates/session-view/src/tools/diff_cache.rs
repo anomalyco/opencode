@@ -24,8 +24,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rune_kit::diff::{FileDiff, Hunk};
-use rune_kit::syntax::{LEXER_DIGEST, web_ready_generation};
+use rune_kit::syntax::{LEXER_DIGEST, SyntaxTheme, web_ready_generation};
 
+use super::diff::DiffEntry;
 pub(super) use chunks::DiffLineHighlights;
 use chunks::{PreparedChunk, PreparedHunk};
 use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
@@ -38,6 +39,11 @@ const DIFF_PREP_MAX_BYTES: usize = 4 << 20;
 /// Periodic maintenance trim limits; full rest clears completely.
 const DIFF_PREP_MAINT_CAP: usize = 4;
 const DIFF_PREP_MAINT_BYTES: usize = 256 << 10;
+
+/// Per-entry caps for cached virtualized band plans and interned `gap_prefix` strings so sibling
+/// cards or split panes sharing a [`PreparedDiff`] stay hot without unbounded growth.
+const DIFF_PLAN_CAP: usize = 2;
+const DIFF_GAP_PREFIX_CAP: usize = 4;
 
 /// Monotonic unique identifier assigned to each [`PreparedDiff`] so virtualized row `rune::memo`
 /// versions invalidate cleanly if a diff is evicted and rebuilt.
@@ -180,6 +186,13 @@ impl PreparedDiff {
         &self.gaps
     }
 
+    /// Whether this preparation's resolved language can emit any syntax highlights via
+    /// [`Self::hunk_line_highlights`] or [`Self::gap_line_highlights`].
+    #[inline]
+    pub(super) fn has_syntax(&self) -> bool {
+        self.key.lang.is_some_and(rune_kit::syntax::known)
+    }
+
     fn record_hunk_bytes(&self, bytes: usize) {
         if bytes > 0 {
             self.hunk_bytes.fetch_add(bytes, Ordering::Relaxed);
@@ -276,6 +289,146 @@ impl PreparedDiff {
     }
 }
 
+/// Weight-independent inputs to `tools::diff::band::plan_entries` for a fixed [`PreparedDiff`].
+///
+/// `PreparedDiff::id` already binds hunk/gap line text, `items`, `gaps`, `lang`,
+/// `highlighter_id`, `lexer_digest`, and `web_syntax_gen`. `max_cols` already folds in
+/// `rune::text::font_epoch()`, glyph metrics, gutter width, and the 16-pt floored card width.
+/// `expand_stamp` is only a fast-path pre-filter (`FxHasher` is 32-bit on `wasm32`); each cached
+/// plan stores exact sorted expanded-gap indices and checks set equality on lookup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PlanKey {
+    pub(super) expand_stamp: u64,
+    pub(super) item_count: usize,
+    pub(super) max_cols: usize,
+}
+
+/// Borrowed weight-sensitive portion of a virtualized diff plan lookup.
+///
+/// Set to [`Self::Weighted`] only when `max_cols > 0`, `theme.has_weights()`, and
+/// `prepared.has_syntax()`; otherwise planning never inspects highlights and plans are shared
+/// across palette and `web_ready_generation` changes without allocating or comparing a theme.
+#[derive(Clone, Copy)]
+pub(super) enum PlanWeights<'a> {
+    Unweighted,
+    Weighted {
+        web_syntax_gen: u64,
+        theme: &'a SyntaxTheme,
+    },
+}
+
+impl PlanWeights<'_> {
+    fn heap_bytes(self) -> usize {
+        match self {
+            Self::Unweighted => 0,
+            Self::Weighted { .. } => std::mem::size_of::<SyntaxTheme>(),
+        }
+    }
+}
+
+enum CachedWeights {
+    Unweighted,
+    Weighted {
+        web_syntax_gen: u64,
+        theme: Box<SyntaxTheme>,
+    },
+}
+
+impl CachedWeights {
+    fn from_borrowed(weights: PlanWeights<'_>) -> Self {
+        match weights {
+            PlanWeights::Unweighted => Self::Unweighted,
+            PlanWeights::Weighted {
+                web_syntax_gen,
+                theme,
+            } => Self::Weighted {
+                web_syntax_gen,
+                theme: Box::new(*theme),
+            },
+        }
+    }
+
+    fn matches(&self, weights: PlanWeights<'_>) -> bool {
+        match (self, weights) {
+            (Self::Unweighted, PlanWeights::Unweighted) => true,
+            (
+                Self::Weighted {
+                    web_syntax_gen: a,
+                    theme: ta,
+                },
+                PlanWeights::Weighted {
+                    web_syntax_gen: b,
+                    theme: tb,
+                },
+            ) => *a == b && ta.as_ref() == tb,
+            _ => false,
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Unweighted => 0,
+            Self::Weighted { .. } => std::mem::size_of::<SyntaxTheme>(),
+        }
+    }
+}
+
+struct CachedPlan {
+    key: PlanKey,
+    weights: CachedWeights,
+    expanded: Box<[usize]>,
+    entries: Rc<[DiffEntry]>,
+}
+
+impl CachedPlan {
+    fn heap_bytes(&self) -> usize {
+        let (ent, exp) = (self.entries.len(), self.expanded.len());
+        ent.saturating_mul(std::mem::size_of::<DiffEntry>())
+            .saturating_add(exp.saturating_mul(std::mem::size_of::<usize>()))
+            .saturating_add(self.weights.heap_bytes())
+    }
+}
+
+#[derive(Default)]
+struct CachedPlans {
+    entries: Vec<CachedPlan>,
+    gap_prefixes: Vec<Rc<str>>,
+}
+
+impl CachedPlans {
+    fn retained_bytes(&self) -> usize {
+        let mut total = std::mem::size_of::<Self>()
+            .saturating_add(
+                self.entries
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<CachedPlan>()),
+            )
+            .saturating_add(
+                self.gap_prefixes
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Rc<str>>()),
+            );
+        for plan in &self.entries {
+            total = total.saturating_add(plan.heap_bytes());
+        }
+        for prefix in &self.gap_prefixes {
+            total = total.saturating_add(prefix.len());
+        }
+        total
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.gap_prefixes.is_empty()
+    }
+}
+
+#[inline]
+fn promote_slice_mru<T>(items: &mut [T], pos: usize) {
+    if pos + 1 < items.len() {
+        items[pos..].rotate_left(1);
+    }
+}
+
 /// Cache slot pairing a [`PreparedDiff`] with non-owning [`Weak<FileDiff>`] handles for O(1)
 /// pointer-identity hits.
 ///
@@ -285,6 +438,7 @@ impl PreparedDiff {
 struct CacheEntry {
     owners: [Weak<FileDiff>; 2],
     prepared: Arc<PreparedDiff>,
+    plans: Option<Box<CachedPlans>>,
 }
 
 impl CacheEntry {
@@ -292,7 +446,13 @@ impl CacheEntry {
         Self {
             owners: [Rc::downgrade(fd), Weak::new()],
             prepared,
+            plans: None,
         }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let plan_bytes = self.plans.as_deref().map_or(0, CachedPlans::retained_bytes);
+        self.prepared.retained_bytes().saturating_add(plan_bytes)
     }
 
     #[inline]
@@ -360,20 +520,32 @@ fn promote_hit(cache: &mut VecDeque<CacheEntry>, pos: usize) -> Arc<PreparedDiff
 }
 
 fn trim_to_budget(cache: &mut VecDeque<CacheEntry>, cap: usize, max_bytes: usize) {
-    // Unlink any entry that exceeds `max_bytes` on its own first so an oversized entry never
-    // evicts smaller healthy entries before being evicted itself.
-    cache.retain(|entry| entry.prepared.retained_bytes() <= max_bytes);
+    // Drop derived band plans first (per oversized entry, then oldest-first when the cache total
+    // exceeds `max_bytes`) so a plan never evicts a [`PreparedDiff`] and its cached chunks.
     for entry in cache.iter_mut() {
+        if entry.retained_bytes() > max_bytes {
+            entry.plans = None;
+        }
         entry.prune_dead_owners();
     }
+    // Unlink any entry that exceeds `max_bytes` on its own before evicting smaller ones.
+    cache.retain(|entry| entry.retained_bytes() <= max_bytes);
     let mut total = cache.iter().fold(0usize, |acc, entry| {
-        acc.saturating_add(entry.prepared.retained_bytes())
+        acc.saturating_add(entry.retained_bytes())
     });
+    for entry in cache.iter_mut() {
+        if total <= max_bytes {
+            break;
+        }
+        if let Some(plans) = entry.plans.take() {
+            total = total.saturating_sub(plans.retained_bytes());
+        }
+    }
     while cache.len() > cap || total > max_bytes {
         let Some(evicted) = cache.pop_front() else {
             break;
         };
-        total = total.saturating_sub(evicted.prepared.retained_bytes());
+        total = total.saturating_sub(evicted.retained_bytes());
     }
 }
 
@@ -426,6 +598,166 @@ pub(super) fn prepare(fd: &Rc<FileDiff>, lang: Option<&'static str>) -> Arc<Prep
     })
 }
 
+/// Looks up a cached virtualized diff plan and/or interned `gap_prefix` for `prepared_id`.
+///
+/// Called before `plan_entries` outside any `DIFF_PREP_CACHE` borrow so lazy highlight lexing
+/// on a miss can invoke [`enforce_budget`] without `RefCell` contention.
+pub(super) fn lookup_plan(
+    prepared_id: u64,
+    key: &PlanKey,
+    weights: PlanWeights<'_>,
+    open_count: usize,
+    is_open: &dyn Fn(usize) -> bool,
+    gap_prefix: &str,
+) -> (Option<Rc<[DiffEntry]>>, Option<Rc<str>>) {
+    DIFF_PREP_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return (None, None);
+        };
+        let Some(entry) = cache
+            .iter_mut()
+            .rev()
+            .find(|e| e.prepared.id == prepared_id)
+        else {
+            return (None, None);
+        };
+        let Some(plans) = entry.plans.as_deref_mut() else {
+            return (None, None);
+        };
+        let entries = plans
+            .entries
+            .iter()
+            .rposition(|p| {
+                p.key == *key
+                    && p.expanded.len() == open_count
+                    && p.weights.matches(weights)
+                    && p.expanded.iter().all(|&gi| is_open(gi))
+            })
+            .and_then(|pos| {
+                promote_slice_mru(&mut plans.entries, pos);
+                plans.entries.last().map(|p| Rc::clone(&p.entries))
+            });
+        let prefix = plans
+            .gap_prefixes
+            .iter()
+            .rposition(|p| p.as_ref() == gap_prefix)
+            .and_then(|pos| {
+                promote_slice_mru(&mut plans.gap_prefixes, pos);
+                plans.gap_prefixes.last().map(Rc::clone)
+            });
+        (entries, prefix)
+    })
+}
+
+/// Stores a newly computed virtualized diff plan and/or interned `gap_prefix` on the cached
+/// entry for `prepared_id`, keeping every cached entry within `DIFF_PREP_MAX_BYTES` and
+/// enforcing the shared `DIFF_PREP_CACHE` budget.
+///
+/// If `prepared_id` is absent (for example an oversized uncached diff or one evicted while
+/// `plan_entries` lazily lexed chunks), or if retaining a plan would push the entry itself past
+/// `DIFF_PREP_MAX_BYTES`, the plan is left uncached so it never evicts [`PreparedDiff`].
+pub(super) fn store_plan(
+    prepared_id: u64,
+    new_plan: Option<(PlanKey, PlanWeights<'_>, Box<[usize]>, Rc<[DiffEntry]>)>,
+    new_prefix: Option<Rc<str>>,
+) {
+    if new_plan.is_none() && new_prefix.is_none() {
+        return;
+    }
+    DIFF_PREP_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(entry) = cache
+            .iter_mut()
+            .rev()
+            .find(|e| e.prepared.id == prepared_id)
+        else {
+            return;
+        };
+        let base = entry.prepared.retained_bytes();
+        if base.saturating_add(std::mem::size_of::<CachedPlans>()) > DIFF_PREP_MAX_BYTES {
+            return;
+        }
+        let plans = entry.plans.get_or_insert_default();
+        if let Some(prefix) = new_prefix {
+            if let Some(pos) = plans
+                .gap_prefixes
+                .iter()
+                .rposition(|p| p.as_ref() == prefix.as_ref())
+            {
+                promote_slice_mru(&mut plans.gap_prefixes, pos);
+            } else if base
+                .saturating_add(plans.retained_bytes())
+                .saturating_add(prefix.len())
+                <= DIFF_PREP_MAX_BYTES
+            {
+                while plans.gap_prefixes.len() >= DIFF_GAP_PREFIX_CAP {
+                    plans.gap_prefixes.remove(0);
+                }
+                if plans.gap_prefixes.len() == plans.gap_prefixes.capacity() {
+                    plans.gap_prefixes.reserve_exact(1);
+                }
+                plans.gap_prefixes.push(prefix);
+                if base.saturating_add(plans.retained_bytes()) > DIFF_PREP_MAX_BYTES {
+                    plans.gap_prefixes.pop();
+                    if plans.gap_prefixes.is_empty() {
+                        plans.gap_prefixes.shrink_to_fit();
+                    }
+                }
+            }
+        }
+        if let Some((key, weights, expanded, entries)) = new_plan {
+            let plan_bytes = entries
+                .len()
+                .saturating_mul(std::mem::size_of::<DiffEntry>())
+                .saturating_add(expanded.len().saturating_mul(std::mem::size_of::<usize>()))
+                .saturating_add(weights.heap_bytes());
+            let entries_heap = plans
+                .entries
+                .iter()
+                .fold(0usize, |acc, p| acc.saturating_add(p.heap_bytes()));
+            let fits_alone = base
+                .saturating_add(plans.retained_bytes().saturating_sub(entries_heap))
+                .saturating_add(plan_bytes)
+                <= DIFF_PREP_MAX_BYTES;
+            if fits_alone {
+                plans.entries.retain(|p| {
+                    p.key != key || p.expanded != expanded || !p.weights.matches(weights)
+                });
+                while plans.entries.len() >= DIFF_PLAN_CAP
+                    || (!plans.entries.is_empty()
+                        && base
+                            .saturating_add(plans.retained_bytes())
+                            .saturating_add(plan_bytes)
+                            > DIFF_PREP_MAX_BYTES)
+                {
+                    plans.entries.remove(0);
+                }
+                if plans.entries.len() == plans.entries.capacity() {
+                    plans.entries.reserve_exact(1);
+                }
+                plans.entries.push(CachedPlan {
+                    key,
+                    weights: CachedWeights::from_borrowed(weights),
+                    expanded,
+                    entries,
+                });
+                if base.saturating_add(plans.retained_bytes()) > DIFF_PREP_MAX_BYTES {
+                    plans.entries.pop();
+                    if plans.entries.is_empty() {
+                        plans.entries.shrink_to_fit();
+                    }
+                }
+            }
+        }
+        if base.saturating_add(plans.retained_bytes()) > DIFF_PREP_MAX_BYTES || plans.is_empty() {
+            entry.plans = None;
+        }
+        trim_to_budget(&mut cache, DIFF_PREP_CAP, DIFF_PREP_MAX_BYTES);
+    });
+}
+
 /// Evicts cached diff preparations: clears completely on full rest, or trims to maintenance
 /// entry and byte caps during periodic sweeps.
 pub(super) fn rest_trim(full_rest: bool) {
@@ -455,7 +787,7 @@ pub(super) fn cache_bytes() -> usize {
             v.capacity()
                 .saturating_mul(std::mem::size_of::<CacheEntry>())
                 .saturating_add(v.iter().fold(0usize, |acc, entry| {
-                    acc.saturating_add(entry.prepared.retained_bytes())
+                    acc.saturating_add(entry.retained_bytes())
                 }))
         })
     })
