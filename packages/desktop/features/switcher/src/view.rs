@@ -41,7 +41,7 @@ fn entry_height(stacked: bool) -> f32 {
 }
 
 /// `e`'s row height: with its line of context, stacked, or one line.
-fn height(s: &dyn SwitcherHost, e: &Entry, sq: Option<&SnippetQuery>, fulltext: &[FullTextRow]) -> f32 {
+fn height(s: &dyn SwitcherHost, e: &Entry, sq: Option<&SnippetQuery<'_>>, fulltext: &[FullTextRow]) -> f32 {
     if snippet(e, sq, fulltext).is_some() { SNIPPET_H.max(entry_height(false)) } else { entry_height(stacked(s, e)) }
 }
 
@@ -132,11 +132,11 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
                 .w(rows_w)
                 .h(sec_rows_h)
                 .retained(region, move |s: &H, cx: &mut Cx<H>| {
-                    s.with_retained_palette(cx, |pal| build_section_rows(s, pal, group, w, max_h))
+                    s.with_retained_palette(cx, |pal| build_section_rows(s, pal, group, sec_top, w, max_h))
                 });
             section = section.child(rows_host);
         } else {
-            section = section.child(build_section_rows(s, p, group, w, max_h));
+            section = section.child(build_section_rows(s, p, group, sec_top, w, max_h));
         }
         content_h = sec_top + sec_rows_h + if last { 0.0 } else { SECTION_PB };
         results = results.child(section);
@@ -157,66 +157,59 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
 
 /// Isolated [`rune::RetainedRegion`] builder for one section's rows (`sw-rows-{group}`), keeping
 /// sticky section headings, the search input, scroller, and modal outside the retained subtree.
-fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &'static str, w: f32, max_h: f32) -> El {
+/// `sec_top` is precomputed in [`dialog`] so building a section never re-measures earlier ones.
+fn build_section_rows<H: SwitcherHost + 'static>(
+    s: &H,
+    p: &Pal,
+    target_group: &'static str,
+    sec_top: f32,
+    w: f32,
+    max_h: f32,
+) -> El {
     let host: &dyn SwitcherHost = s;
-    let q = host.switcher().query();
     let rows = entries_cached(host);
+    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
+    let mut out = col().key(format!("sw-rows-{target_group}")).w_full().gap(dlg::COMPACT_ROW_GAP);
+    let Some(i) = rows.iter().position(|e| e.group == target_group) else {
+        host.switcher().band.built(&window);
+        return out;
+    };
+    let end = rows[i..].iter().position(|e| e.group != target_group).map_or(rows.len(), |n| i + n);
+    let q = host.switcher().query();
     let lit_key = active(host, &rows);
     let fulltext = crate::fulltext_rows_cached(host, q);
     let sq = SnippetQuery::new(q, &fulltext);
-    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
-    let mode = host.switcher().mode;
-    let mut out = col().key(format!("sw-rows-{target_group}")).w_full().gap(dlg::COMPACT_ROW_GAP);
-    let mut content_h = 0.0_f32;
-    let mut i = 0;
-    while i < rows.len() {
-        let group = rows[i].group;
-        let end = rows[i..].iter().position(|e| e.group != group).map_or(rows.len(), |n| i + n);
-        let last = end == rows.len();
-        let bare = i == 0 && last && matches!(mode, SwitcherMode::Commands | SwitcherMode::Sessions | SwitcherMode::Archived);
-        let mut top = content_h + if bare { 4.0 } else { dlg::COMPACT_SECTION_H + dlg::COMPACT_ROW_GAP };
-        if group == target_group {
-            let size = end - i;
-            let mut layout: Vec<(f32, bool, bool)> = Vec::with_capacity(size);
-            let mut visible_sessions: Vec<&str> = Vec::new();
-            let mut scan_top = top;
-            for e in &rows[i..end] {
-                let h = height(host, e, sq.as_ref(), &fulltext);
-                let lit = lit_key.as_deref() == Some(e.key.as_str());
-                let visible = lit || (scan_top < window.end && scan_top + h > window.start);
-                if visible
-                    && let Action::Session(id) = &e.action
-                {
-                    visible_sessions.push(id.as_str());
-                }
-                layout.push((h, lit, visible));
-                scan_top += h + dlg::COMPACT_ROW_GAP;
-            }
-            let _marks_guard = (!visible_sessions.is_empty())
-                .then(|| crate::begin_marks_cache(host, &visible_sessions));
-            let mut skipped = (0usize, 0.0_f32);
-            for (n, (e, &(h, lit, visible))) in rows[i..end].iter().zip(&layout).enumerate() {
-                if visible {
-                    if skipped.0 > 0 {
-                        out = out.child(gap_for(group, n, skipped));
-                        skipped = (0, 0.0);
-                    }
-                    out = out.child(memo_row(s, p, e, lit, q, sq.as_ref(), w, (n + 1, size), &fulltext));
-                } else {
-                    skipped = (skipped.0 + 1, skipped.1 + h);
-                }
-            }
+    let size = end - i;
+    let mut layout: Vec<(f32, bool, bool)> = Vec::with_capacity(size);
+    let mut visible_sessions: Vec<&str> = Vec::new();
+    let mut scan_top = sec_top;
+    for e in &rows[i..end] {
+        let h = height(host, e, sq.as_ref(), &fulltext);
+        let lit = lit_key.as_deref() == Some(e.key.as_str());
+        let visible = lit || (scan_top < window.end && scan_top + h > window.start);
+        if visible
+            && let Action::Session(id) = &e.action
+        {
+            visible_sessions.push(id.as_str());
+        }
+        layout.push((h, lit, visible));
+        scan_top += h + dlg::COMPACT_ROW_GAP;
+    }
+    let _marks_guard = (!visible_sessions.is_empty()).then(|| crate::begin_marks_cache(host, &visible_sessions));
+    let mut skipped = (0usize, 0.0_f32);
+    for (n, (e, &(h, lit, visible))) in rows[i..end].iter().zip(&layout).enumerate() {
+        if visible {
             if skipped.0 > 0 {
-                out = out.child(gap_for(group, size, skipped));
+                out = out.child(gap_for(target_group, n, skipped));
+                skipped = (0, 0.0);
             }
-            host.switcher().band.built(&window);
-            return out;
+            out = out.child(memo_row(s, p, e, lit, q, sq.as_ref(), w, (n + 1, size), &fulltext));
+        } else {
+            skipped = (skipped.0 + 1, skipped.1 + h);
         }
-        for e in &rows[i..end] {
-            top += height(host, e, sq.as_ref(), &fulltext) + dlg::COMPACT_ROW_GAP;
-        }
-        content_h = top - dlg::COMPACT_ROW_GAP + if last { 0.0 } else { SECTION_PB };
-        i = end;
+    }
+    if skipped.0 > 0 {
+        out = out.child(gap_for(target_group, size, skipped));
     }
     host.switcher().band.built(&window);
     out
