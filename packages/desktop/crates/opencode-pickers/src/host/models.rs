@@ -200,12 +200,3 @@ pub(crate) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
     let pb = POPULAR.iter().position(|p| *p == b.provider()).unwrap_or(POPULAR.len());
     pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
 }
-
-/// Where a model's provider goes: a popular one by its place, the rest after them by name.
-#[allow(dead_code)] // Re-exported by `super` (`host.rs`).
-pub(crate) fn provider_rank(m: &Model) -> (usize, String) {
-    match POPULAR.iter().position(|p| *p == m.provider()) {
-        Some(at) => (at, String::new()),
-        None => (POPULAR.len(), m.group.to_lowercase()),
-    }
-}
