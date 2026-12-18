@@ -253,7 +253,7 @@ pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::Plugin
     for dep in deps {
         let _probe = super::dep_stamps::probe(dep);
         match dep {
-            cx::Dep::TimelineActive => services::timeline::active_message(app).hash(&mut h),
+            cx::Dep::TimelineActive => services::timeline::active_anchor_stamp(app).hash(&mut h),
             _ => hash_dep_unprobed(app, plugins, dep, &mut h),
         }
     }

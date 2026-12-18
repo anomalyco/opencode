@@ -2,7 +2,8 @@
 //! anchor tracking, and programmatic scroll-to-message navigation with cross-session switching,
 //! history paging with deadlines, sticky header clearance, and optional pulse highlight.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Duration;
@@ -28,6 +29,8 @@ const PULSE_SECS: f64 = 1.5;
 const MAX_HISTORY_PAGES: usize = 20;
 /// Maximum wall-clock seconds to wait for a session open or history page before abandoning seek.
 const SEEK_TIMEOUT_SECS: f64 = 8.0;
+/// Maximum per-session turn summaries retained in the UI-thread LRU cache.
+const MAX_TURNS_CACHE: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeekQuery {
@@ -232,6 +235,9 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
     };
     let revert = app.session(sid).and_then(opencode_kit::model::SessionInfo::revert);
     let busy = app.busy(sid);
+    if t.messages.is_empty() { return Vec::new(); }
+    let stamp = (rune::Tracked::id(&app.transcripts), app.own_transcript_version(sid), opencode_kit::model::prompt_extras_generation(), busy);
+    if let Some(cached) = lookup_turns(sid, stamp, revert) { return cached.to_vec(); }
     let mut out = Vec::new();
     struct PendingAssistant {
         id: String,
@@ -297,6 +303,7 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
         }
     }
     flush(&mut cur, &mut out, true);
+    store_turns(sid, stamp, revert, &out);
     out
 }
 
@@ -332,8 +339,8 @@ fn seeking_prompt<'a>(app: &'a App, sid: &str) -> Option<&'a str> {
     }
 }
 
-/// Cheap O(1) anchor stamp read by `plugin_watched_stamp` and `surfaces_version` without ever
-/// projecting timeline rows on 120 Hz scroll ticks.
+/// Cheap O(1) anchor stamp read by `plugin_watched_stamp`, `surfaces_version`,
+/// `stamp_surface_deps`, and `dep_version` without projecting timeline rows on 120 Hz scroll ticks.
 pub fn active_anchor_stamp(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let Some(sid) = app.active_session_id() else {
@@ -356,7 +363,10 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
                     .and_then(opencode_kit::model::SessionInfo::revert),
             )
                 .hash(&mut h);
-            if row_key.starts_with("pending-footer-") {
+            let pending_gap = row_key.strip_prefix("gap-u-").or_else(|| row_key.strip_prefix("gap-ui-"));
+            if row_key.starts_with("pending-footer-") || row_key.starts_with("cmpq-")
+                || pending_gap.is_some_and(|id| rune::Tracked::untracked(&app.transcripts).get(sid).is_none_or(|t| !t.contains_hot_id(id)))
+            {
                 (rune::Tracked::id(&app.inboxes), rune::Tracked::version(&app.inboxes)).hash(&mut h);
             }
         }
@@ -599,12 +609,53 @@ pub fn highlighted_row<'a>(app: &'a App, session: &str) -> Option<&'a str> {
     }
 }
 
+type TurnsStamp = (u64, u64, u64, bool);
+struct TurnsEntry { session: String, stamp: TurnsStamp, revert: Option<Box<str>>, turns: Rc<[TurnSummary]> }
+
 thread_local! {
     /// Monotonic counter bumped when the visible anchor moves while a running plugin surface
     /// depends on `Dep::TimelineActive`. Keeps anchor scrolling off global `plugin_host::epoch()`.
-    static ACTIVE_VERSION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ACTIVE_VERSION: Cell<u64> = const { Cell::new(0) };
     /// Bumped whenever any plugin's `reads`, `titlebar_answers`, or `pill_answers` mutates.
-    static READER_CACHE_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    static READER_CACHE_GEN: Cell<u64> = const { Cell::new(1) };
+    /// Bounded UI-thread LRU of `TurnSummary` slices (at most one entry per `(cell, session)`).
+    static TURNS_CACHE: RefCell<VecDeque<TurnsEntry>> = const { RefCell::new(VecDeque::new()) };
+    static TURNS_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn lookup_turns(sid: &str, stamp: TurnsStamp, revert: Option<&str>) -> Option<Rc<[TurnSummary]>> {
+    TURNS_CACHE.with(|slot| {
+        let mut cache = slot.try_borrow_mut().ok()?;
+        let idx = cache.iter().position(|e| e.stamp == stamp && e.session == sid && e.revert.as_deref() == revert)?;
+        if idx + 1 == cache.len() { return Some(Rc::clone(&cache.back()?.turns)); }
+        let entry = cache.remove(idx)?;
+        let turns = Rc::clone(&entry.turns);
+        cache.push_back(entry);
+        Some(turns)
+    })
+}
+
+fn store_turns(sid: &str, stamp: TurnsStamp, revert: Option<&str>, out: &[TurnSummary]) {
+    if !TURNS_REST_REGISTERED.replace(true) { rune::register_thread_rest_hook(clear_turns_cache); }
+    TURNS_CACHE.with(|slot| {
+        let Ok(mut cache) = slot.try_borrow_mut() else { return };
+        if let Some(idx) = cache.iter().position(|e| e.stamp.0 == stamp.0 && e.session == sid) { cache.remove(idx); }
+        else if cache.len() >= MAX_TURNS_CACHE { cache.pop_front(); }
+        cache.push_back(TurnsEntry { session: sid.to_owned(), stamp, revert: revert.map(Box::from), turns: Rc::from(out) });
+    });
+}
+
+fn clear_turns_cache() { let _ = trim_turns_cache(&|_| false, true); }
+
+/// Drops cached `collect_turns` slices for closed sessions, or clears all entries when `clear_all`.
+pub(crate) fn trim_turns_cache(keep: &dyn Fn(&str) -> bool, clear_all: bool) -> bool {
+    TURNS_CACHE.with(|slot| {
+        let Ok(mut cache) = slot.try_borrow_mut() else { return false };
+        let before = cache.len();
+        if clear_all { cache.clear(); } else { cache.retain(|e| keep(&e.session)); }
+        if cache.is_empty() && cache.capacity() > 0 { cache.shrink_to_fit(); }
+        cache.len() != before
+    })
 }
 
 /// Invalidates cached `has_render_reader` answers after `reads` / pill / titlebar cache mutations.

@@ -648,7 +648,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
             timeline::turns_version_for(app, sid).hash(&mut h);
         }
         Dep::TimelineActive => {
-            timeline::active_message(app).hash(&mut h);
+            timeline::active_anchor_stamp(app).hash(&mut h);
         }
         Dep::ComposerFocus => {
             let edit = &*app.composer;

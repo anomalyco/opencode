@@ -180,7 +180,8 @@ impl PluginHostFeature {
         }
         let clear_code_node =
             full_rest && !s.any_other_live_window() && rune::Tracked::untracked(&s.tabs).is_empty();
-        let mut pruned = ui::code_node::trim_cache(clear_code_node);
+        let mut pruned = ui::code_node::trim_cache(clear_code_node)
+            | crate::plugin_host::services::timeline::trim_turns_cache(keep, full_rest);
         let mut observers_changed = false;
         {
             let mut last_usage = plugins.last_usage.borrow_mut();
