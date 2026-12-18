@@ -1516,6 +1516,7 @@ name = "opencode-feature-settings"
 version = "0.0.1"
 dependencies = [
  "harness-log",
+ "net-trust",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",

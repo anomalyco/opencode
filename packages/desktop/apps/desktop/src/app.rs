@@ -400,6 +400,8 @@ impl App {
     pub(crate) fn load_fixture(&mut self, _src: &str) {}
     pub(crate) fn load_live(&mut self, server: Server, fallback_fixture: bool) -> bool {
         *self.settings = appearance::load_cached_settings();
+        // The route this process launched on, before the first agent or sidecar reads it.
+        net_trust::proxy::configure(self.settings.proxy.config());
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
         let setting_changed = servers::sync_local_server_disabled(self.settings.disable_local_server, attended());
         appearance::reconcile_settings_renderer(&mut self.settings, attended());

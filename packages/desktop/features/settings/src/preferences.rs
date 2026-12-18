@@ -22,6 +22,7 @@ use crate::prefs::Choice;
 pub enum PreferencePage {
     General,
     Appearance,
+    Network,
     Notifications,
     Experimental,
 }
@@ -32,6 +33,7 @@ impl PreferencePage {
         match self {
             Self::General => Page::General,
             Self::Appearance => Page::Appearance,
+            Self::Network => Page::Network,
             Self::Notifications => Page::Notifications,
             Self::Experimental => Page::Experimental,
         }
@@ -397,6 +399,9 @@ pub const GROUPS: &[&[PreferenceRow]] = &[
     pages::timeline::PREFERENCES,
     pages::experimental::PREFERENCES,
     pages::appearance::PREFERENCES,
+    // Network is desktop-only (`crate::shell::groups_with`), so its rows are too.
+    #[cfg(not(target_arch = "wasm32"))]
+    pages::network::PREFERENCES,
     pages::notifications::NOTIFY_PREFERENCES,
     pages::notifications::SOUND_PREFERENCES,
 ];
