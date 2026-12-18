@@ -5,7 +5,7 @@
 //! file's bytes. Anything else is a [`WireError`] that says what answered instead.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::time::Duration;
 
 use rune_core::time::Instant;
@@ -47,9 +47,56 @@ fn inline_limit(path: &str) -> u64 {
     else { 64 << 20 }
 }
 
-/// How long an idle kept-alive connection is reused: under the server's own keep-alive (5 s), so
-/// a reused connection is never one the server has already closed.
-pub(crate) const IDLE_REUSE: Duration = Duration::from_secs(4);
+/// How long an idle kept-alive connection is reused: under the server's 60 s keep-alive and
+/// typical reverse-proxy timeouts; [`call_idempotent`] retries a single stale-socket drop on
+/// `GET`/`HEAD` against older 5 s servers or tight proxies.
+pub(crate) const IDLE_REUSE: Duration = Duration::from_secs(30);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_stale_socket_error(err: &ureq::Error) -> bool {
+    matches!(
+        err,
+        ureq::Error::Io(io)
+            if matches!(
+                io.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionAborted
+            )
+    )
+}
+
+/// Sends a bodyless, idempotent `GET` or `HEAD` request, retrying at most once on a fresh socket
+/// (`max_idle_age(Duration::ZERO)`) when the first attempt fails before response headers arrive
+/// with a stale-socket I/O error and `timeout` still has remaining budget.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn call_idempotent(
+    timeout: Option<Duration>,
+    mut build: impl FnMut() -> ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let deadline = timeout.map(|t| Instant::now() + t);
+    match build().call() {
+        Err(err) if is_stale_socket_error(&err) => {
+            let remaining = match deadline {
+                Some(dl) => {
+                    let rem = dl.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        return Err(err);
+                    }
+                    Some(rem)
+                }
+                None => None,
+            };
+            let mut cfg = build().config().max_idle_age(Duration::ZERO);
+            if let Some(rem) = remaining {
+                cfg = cfg.timeout_global(Some(rem));
+            }
+            cfg.build().call()
+        }
+        other => other,
+    }
+}
 
 /// Maximum idle kept-alive connections retained per [`Server`] agent (vs `ureq`'s `10` total /
 /// `3` per host defaults). Each server targets a single host and streams events over a separate
@@ -136,8 +183,12 @@ impl Server {
         let a = self.agent();
         #[cfg(not(target_arch = "wasm32"))]
         let sent = match (method, body) {
-            ("GET", _) => self.dress_with_limit(a.get(url), headers, timeout, limit).call(),
-            ("HEAD", _) => self.dress_with_limit(a.head(url), headers, timeout, limit).call(),
+            ("GET", _) => call_idempotent(timeout, || {
+                self.dress_with_limit(a.get(url.as_str()), headers, timeout, limit)
+            }),
+            ("HEAD", _) => call_idempotent(timeout, || {
+                self.dress_with_limit(a.head(url.as_str()), headers, timeout, limit)
+            }),
             ("DELETE", None) => self.dress_with_limit(a.delete(url), headers, timeout, limit).call(),
             ("DELETE", Some(b)) => self.dress_with_limit(a.delete(url).force_send_body(), headers, timeout, limit).header("Content-Type", "application/json").send(b),
             ("PATCH", b) => self.dress_with_limit(a.patch(url), headers, timeout, limit).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
