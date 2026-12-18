@@ -374,14 +374,17 @@ if [ -n "$tar_zst_out" ]; then
 fi
 
 if [ -n "$dmg_out" ]; then
-  mkdir -p "$(dirname "$dmg_out")" "$work/dmg"; rm -f "$dmg_out"
-  /usr/bin/ditto "$target" "$work/dmg/$bundle"
-  ln -s /Applications "$work/dmg/Applications"
+  mkdir -p "$(dirname "$dmg_out")"; rm -f "$dmg_out"
+  # dmgbuild lays out the installer window (background, icon positions) in the DMG's .DS_Store.
+  dmg_dir="$release_dir/dmg"
+  python3 -m venv "$work/dmgbuild"
+  "$work/dmgbuild/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "$dmg_dir/requirements.txt"
   (
     hdi_lock="${RUNNER_TEMP:-/tmp}/hdiutil-create.lock"
     until mkdir "$hdi_lock" 2>/dev/null; do sleep 1; done
     trap 'rmdir "$hdi_lock" 2>/dev/null || true' EXIT
-    hdiutil create -quiet -fs APFS -format ULFO -volname "${bundle%.app}" -srcfolder "$work/dmg" -ov "$dmg_out"
+    "$work/dmgbuild/bin/dmgbuild" -s "$dmg_dir/layout.py" -D app="$target" -D background="$dmg_dir/background.png" \
+      "${bundle%.app}" "$dmg_out"
   )
   if ! dry_run; then
     codesign --force --timestamp ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$dmg_out"
