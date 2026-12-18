@@ -1668,13 +1668,19 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("prunes old and oversized persisted REPL state while keeping fresh state", () =>
+  it.live("prunes old and idle oversized persisted REPL state while keeping fresh state", () =>
     Effect.gen(function* () {
       const fx = yield* setupDb
       const stale = Session.ID.make("ses_retention_stale")
       const fresh = Session.ID.make("ses_retention_fresh")
       const oversized = Session.ID.make("ses_retention_oversized")
-      yield* Effect.all([fx.insertSession(stale), fx.insertSession(fresh), fx.insertSession(oversized)])
+      const recent = Session.ID.make("ses_retention_recent")
+      yield* Effect.all([
+        fx.insertSession(stale),
+        fx.insertSession(fresh),
+        fx.insertSession(oversized),
+        fx.insertSession(recent),
+      ])
       const rt = makeToolRuntime()
       const run = (sessionID: Session.ID, runID: string, code: string) =>
         fx.repl
@@ -1695,9 +1701,11 @@ describe("CodeModeRepl", () => {
       yield* run(stale, "s2", "1")
       yield* run(fresh, "f1", "const freshValue = 1; freshValue")
       yield* run(oversized, "o1", "const big = 1; big")
+      yield* run(recent, "r1", "const recentValue = 1; recentValue")
 
       const now = Date.now()
       const old = now - Duration.toMillis(CodeModeRepl.RETENTION) - 1000
+      const idle = now - CodeModeRepl.IDLE_TTL_MS - 1000
       yield* fx.db
         .update(CodeModeReplSessionTable)
         .set({ time_updated: old })
@@ -1706,8 +1714,14 @@ describe("CodeModeRepl", () => {
         .pipe(Effect.orDie)
       yield* fx.db
         .update(CodeModeReplSessionTable)
-        .set({ bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
+        .set({ time_updated: idle, bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
         .where(eq(CodeModeReplSessionTable.session_id, oversized))
+        .run()
+        .pipe(Effect.orDie)
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
+        .where(eq(CodeModeReplSessionTable.session_id, recent))
         .run()
         .pipe(Effect.orDie)
 
@@ -1717,7 +1731,7 @@ describe("CodeModeRepl", () => {
         .from(CodeModeReplSessionTable)
         .all()
         .pipe(Effect.orDie)
-      expect(remaining.map((row) => row.sessionID)).toEqual([fresh])
+      expect(remaining.map((row) => row.sessionID).sort()).toEqual([fresh, recent].sort())
       expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
       expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
       expect(fx.repl.isWarm(stale)).toBe(false)
@@ -1725,7 +1739,10 @@ describe("CodeModeRepl", () => {
 
       fx.repl.forget(fresh)
       expect(yield* run(fresh, "f2", "freshValue")).toMatchObject({ ok: true, value: 1 })
+      fx.repl.forget(recent)
+      expect(yield* run(recent, "r2", "recentValue")).toMatchObject({ ok: true, value: 1 })
       yield* fx.repl.releaseSession(fx.db, fresh)
+      yield* fx.repl.releaseSession(fx.db, recent)
     }).pipe(Effect.scoped),
   )
 
@@ -1753,6 +1770,12 @@ describe("CodeModeRepl", () => {
       yield* run("b2", "1")
       const blob = (yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie))[0]
       if (blob === undefined) throw new Error("expected an unloaded REPL blob")
+      const now = Date.now()
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ time_updated: now - CodeModeRepl.IDLE_TTL_MS - 1000 })
+        .run()
+        .pipe(Effect.orDie)
       yield* fx.db
         .update(CodeModeReplBlobTable)
         .set({ bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
@@ -1760,10 +1783,54 @@ describe("CodeModeRepl", () => {
         .run()
         .pipe(Effect.orDie)
 
-      expect(yield* fx.repl.sweepPersisted(fx.db, Date.now())).toBe(1)
+      expect(yield* fx.repl.sweepPersisted(fx.db, now)).toBe(1)
       expect(yield* fx.db.select().from(CodeModeReplSessionTable).all().pipe(Effect.orDie)).toHaveLength(0)
       expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
       expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("skips persisting oversized snapshots and resets the warm REPL instead", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupDb
+      const sid = Session.ID.make("ses_persist_size_cap")
+      yield* fx.insertSession(sid)
+      const rt = makeToolRuntime()
+      const run = (runID: string, code: string) =>
+        fx.repl
+          .program({
+            db: fx.db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      yield* run("c1", `const big = "x".repeat(${BIG}); big.length`)
+      yield* run("c2", "1")
+      const blob = (yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie))[0]
+      if (blob === undefined) throw new Error("expected an unloaded REPL blob")
+      yield* fx.db
+        .update(CodeModeReplBlobTable)
+        .set({ bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
+        .where(eq(CodeModeReplBlobTable.hash, blob.hash))
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* run("c3", "const next = 2; next")).toMatchObject({ ok: true, value: 2 })
+      expect(yield* fx.db.select().from(CodeModeReplSessionTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(fx.repl.isWarm(sid)).toBe(false)
+      expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(true)
+
+      expect(yield* run("c4", "const recovered = 4; typeof big")).toMatchObject({ ok: true, value: "undefined" })
+      fx.repl.forget(sid)
+      expect(yield* run("c5", "recovered")).toMatchObject({ ok: true, value: 4 })
     }).pipe(Effect.scoped),
   )
 

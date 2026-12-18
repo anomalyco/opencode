@@ -30,6 +30,7 @@ export const SUBAGENT_IDLE_TTL_MS = 5 * 60_000
 export const RETENTION = Duration.days(7)
 /**
  * Maximum uncompressed bytes of persisted REPL state for one session (root snapshot plus unloaded blobs).
+ * Larger snapshots are not saved, and oversized rows are swept once the session has been idle past the warm TTL.
  * Deleting rows frees SQLite pages for reuse but does not shrink an existing database file; reclaiming disk
  * space needs a separate VACUUM, which is deliberately not run automatically.
  */
@@ -120,6 +121,8 @@ interface WarmEntry {
   epoch: number
   dirty: boolean
   persisted: boolean
+  /** Persistence is disabled for this warm entry after an oversized snapshot, while another live entry owns the session. */
+  persistenceDisabled: boolean
   /** Started in place of state that could not be kept, so the session must still be told its REPL is empty. */
   replaced: boolean
   pendingCleanup: boolean
@@ -211,8 +214,9 @@ export interface Interface {
   /** Evicts idle warm interpreters whose inactivity TTL elapsed without touching SQLite state. */
   readonly sweepIdle: (now?: number) => number
   /**
-   * Deletes persisted REPL state that is older than retention or larger than the per-session byte cap, unless its
-   * session has an active execution claim or a running Code Mode job, and cleans up references and orphaned blobs.
+   * Deletes persisted REPL state that is older than retention, or that is larger than the per-session byte cap after
+   * the warm TTL, unless its session has an active execution claim or a running Code Mode job, and cleans up
+   * references and orphaned blobs.
    */
   readonly sweepPersisted: (db: DB, now?: number) => Effect.Effect<number>
   /** Whether `sessionID` currently has a live interpreter cached in memory. */
@@ -462,9 +466,25 @@ const saveRow = Effect.fnUntraced(function* (
   for (const [hash, blob] of input.store.pending) {
     if (nextKeys.has(hash)) stagedBlobs.push({ hash, bytes: blob.bytes, data: blob.data })
   }
-  yield* db
+  const saved = yield* db
     .transaction(
       Effect.fnUntraced(function* (tx) {
+        let totalBytes = input.raw.byteLength
+        if (totalBytes <= MAX_PERSISTED_BYTES) {
+          const stored = new Map<string, number>()
+          for (const batch of DatabaseBatch.batches([...nextKeys], 1)) {
+            const rows = yield* tx
+              .select({ hash: CodeModeReplBlobTable.hash, bytes: CodeModeReplBlobTable.bytes })
+              .from(CodeModeReplBlobTable)
+              .where(inArray(CodeModeReplBlobTable.hash, batch))
+              .all()
+              .pipe(Effect.orDie)
+            for (const row of rows) stored.set(row.hash, row.bytes)
+          }
+          for (const hash of nextKeys) totalBytes += input.store.pending.get(hash)?.bytes ?? stored.get(hash) ?? 0
+        }
+        if (totalBytes > MAX_PERSISTED_BYTES) return { status: "too_large" as const, bytes: totalBytes }
+
         for (const batch of DatabaseBatch.batches(stagedBlobs, 3)) {
           yield* tx.insert(CodeModeReplBlobTable).values(batch).onConflictDoNothing().run().pipe(Effect.orDie)
         }
@@ -526,12 +546,14 @@ const saveRow = Effect.fnUntraced(function* (
             .pipe(Effect.orDie)
         }
         if (removed.length > 0) yield* deleteOrphanBlobs(tx as unknown as DB, removed)
+        return { status: "saved" as const }
       }),
     )
     .pipe(Effect.orDie)
+  if (saved.status === "too_large") return saved
   input.store.pending.clear()
   input.store.committedRefs = nextKeys
-  return WARM_SESSION_OVERHEAD_BYTES + input.raw.byteLength
+  return { status: "saved" as const, bytes: WARM_SESSION_OVERHEAD_BYTES + input.raw.byteLength }
 })
 
 const flushPendingBlobs = Effect.fnUntraced(function* (
@@ -601,6 +623,7 @@ export const make = Effect.gen(function* () {
     readonly epoch: number
     readonly dirty?: boolean
     readonly persisted?: boolean
+    readonly persistenceDisabled?: boolean
     readonly replaced?: boolean
     readonly maxVisibleSeq?: number
   }): WarmEntry => ({
@@ -619,6 +642,7 @@ export const make = Effect.gen(function* () {
     epoch: init.epoch,
     dirty: init.dirty ?? false,
     persisted: init.persisted ?? false,
+    persistenceDisabled: init.persistenceDisabled ?? false,
     replaced: init.replaced ?? false,
     pendingCleanup: false,
     maxVisibleSeq: init.maxVisibleSeq ?? 0,
@@ -745,8 +769,13 @@ export const make = Effect.gen(function* () {
   const sweepPersisted = Effect.fnUntraced(function* (db: DB, at?: number) {
     const now = at ?? nowMs()
     const cutoff = now - Duration.toMillis(RETENTION)
+    const idle = now - IDLE_TTL_MS
     const maxBytes = MAX_PERSISTED_BYTES
-    const staleOrLarge = () => or(lt(CodeModeReplSessionTable.time_updated, cutoff), gt(totalPersistedBytes, maxBytes))
+    const staleOrLarge = () =>
+      or(
+        lt(CodeModeReplSessionTable.time_updated, cutoff),
+        and(lt(CodeModeReplSessionTable.time_updated, idle), gt(totalPersistedBytes, maxBytes)),
+      )
     const candidates = yield* db
       .select({ sessionID: CodeModeReplSessionTable.session_id })
       .from(CodeModeReplSessionTable)
@@ -874,6 +903,13 @@ export const make = Effect.gen(function* () {
       evictIfNeeded(input.sessionID)
       return
     }
+    if (entry.db !== undefined && entry.persistenceDisabled) {
+      entry.dirty = false
+      entry.pendingMessageIDs.clear()
+      if (isCurrent()) touchWarm(input.sessionID, entry)
+      evictIfNeeded(input.sessionID)
+      return
+    }
     if (entry.db !== undefined) {
       yield* unloadCold(input.sessionID, entry)
       if (!isCurrent()) return
@@ -906,6 +942,7 @@ export const make = Effect.gen(function* () {
       // Never guess the keys: an empty list would drop the refs of every unloaded binding.
       const keys = snapshot.header.session?.storeKeys
       if (keys === undefined) return yield* Effect.die(new Error("The REPL snapshot lists no store keys."))
+      if (raw.byteLength > MAX_PERSISTED_BYTES) return { status: "too_large" as const, bytes: raw.byteLength }
       const compressed = yield* Effect.promise(() => Zstd.compress(raw, ZSTD_LEVEL))
       let visibleSeq = entry.maxVisibleSeq
       for (const batch of DatabaseBatch.batches([...entry.pendingMessageIDs], 1, 1)) {
@@ -918,7 +955,7 @@ export const make = Effect.gen(function* () {
         for (const row of rows) if (row.seq > visibleSeq) visibleSeq = row.seq
       }
       if (!isCurrent()) return undefined
-      const bytes = yield* saveRow(db, {
+      const saved = yield* saveRow(db, {
         sessionID: input.sessionID,
         modeKey: entry.modeKey,
         build: snapshot.header.build,
@@ -929,10 +966,34 @@ export const make = Effect.gen(function* () {
         store: entry.store,
         now: nowMs(),
       })
-      return { bytes, visibleSeq }
+      if (saved.status === "too_large") return saved
+      return { status: "saved" as const, bytes: saved.bytes, visibleSeq }
     }).pipe(Effect.exit)
     if (Exit.isSuccess(persisted)) {
       if (persisted.value === undefined) return
+      if (persisted.value.status === "too_large") {
+        yield* Effect.logWarning("Code Mode REPL state exceeds persistence limit", {
+          sessionID: input.sessionID,
+          bytes: persisted.value.bytes,
+          max: MAX_PERSISTED_BYTES,
+        })
+        entry.dirty = false
+        entry.pendingMessageIDs.clear()
+        entry.bytes = Math.max(entry.bytes, persisted.value.bytes)
+        const otherBusy = [...input.lock.liveEntries].some((other) => other !== entry && entryBusy(other))
+        if (otherBusy) {
+          entry.persistenceDisabled = true
+          if (isCurrent()) touchWarm(input.sessionID, entry)
+          evictIfNeeded(input.sessionID)
+          return
+        }
+        entry.store.pending.clear()
+        yield* deletePersisted(db, input.sessionID)
+        entry.store.committedRefs = undefined
+        entry.persisted = false
+        forget(input.sessionID)
+        return
+      }
       entry.maxVisibleSeq = persisted.value.visibleSeq
       entry.bytes = persisted.value.bytes
       entry.persisted = true
@@ -1424,6 +1485,7 @@ export const make = Effect.gen(function* () {
                       epoch,
                       dirty: cached.dirty,
                       persisted: cached.persisted,
+                      persistenceDisabled: cached.persistenceDisabled,
                       maxVisibleSeq: cached.maxVisibleSeq,
                     })
                     for (const id of cached.pendingMessageIDs) next.pendingMessageIDs.add(id)
