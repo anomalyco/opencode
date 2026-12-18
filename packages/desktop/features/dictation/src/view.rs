@@ -7,7 +7,7 @@ use hex_client::Fix;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
-use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, el, icon, row, text};
+use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, col, el, icon, row, text};
 
 use crate::machine::{Notice, Phase, Words};
 use crate::{DictationHost, apply_fix, dismiss_notice, resolve_backend, toggle};
@@ -23,6 +23,8 @@ const MIC: Icon = Icon {
 /// The notice stays inside the window on narrow composers and wraps long messages.
 const NOTICE_MAX_W: f32 = 360.0;
 const NOTICE_GAP: f32 = 8.0;
+const NOTICE_PAD_X: f32 = 10.0;
+const DISMISS_SIZE: f32 = 20.0;
 
 fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     let d = host.dictation();
@@ -116,26 +118,36 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
         Phase::Failed { problem, notice: Notice::Shown, .. } => match problem.fix {
             Some(fix) => {
                 let fix_w = rune::text::measure(fix.label(), &[], UI_SMALL, None).0 + 8.0;
-                // The message wraps before the action row does, leaving the fix and close whole.
-                let text_w = (max_w - 64.0 - fix_w).max(0.0);
+                // The message takes the full top width; the fix and close sit at the bottom right.
+                let inner_w = (max_w - NOTICE_PAD_X * 2.0).max(0.0);
+                let text_w = rune::text::measure(&problem.says, &[], UI_SMALL, None).0.ceil();
+                let actions_w = fix_w + NOTICE_GAP + DISMISS_SIZE;
+                let content_w = text_w.min(inner_w).max(actions_w).min(inner_w);
                 let message = text(problem.says.clone())
                     .key("dictation-error-text")
                     .font(UI_SMALL)
                     .color(p.danger)
                     .wrap_anywhere()
-                    .max_w(text_w);
+                    .w(content_w);
                 let fix_button = fix_button_el(p, fix)
                     .on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx));
                 let dismiss = dismiss_button_el(p).on_press(|s: &mut H, _: &mut Tx| {
                     dismiss_notice(s);
                 });
-                let card = notice_surface(p, "dictation-error", max_w)
+                let card = notice_stack(p, "dictation-error", max_w)
                     .role("dialog")
                     .label(problem.says.clone())
                     .on_press(|_: &mut H| {})
                     .child(message)
-                    .child(fix_button)
-                    .child(dismiss);
+                    .child(
+                        row()
+                            .w(content_w)
+                            .justify_end()
+                            .center_y()
+                            .gap(NOTICE_GAP)
+                            .child(fix_button)
+                            .child(dismiss),
+                    );
                 vec![anchored_notice(card, anchor)]
             }
             None => {
@@ -180,9 +192,8 @@ fn notice_max_w() -> f32 {
     rune::memo::layout_size("zoom").map_or(NOTICE_MAX_W, |[w, _]| (w - 16.0).clamp(0.0, NOTICE_MAX_W))
 }
 
-fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
-    row()
-        .key(key)
+fn notice_frame(el: El, p: &Pal, key: &str, max_w: f32) -> El {
+    el.key(key)
         .transition(Transition::none())
         .motion(Spring::NONE)
         .instant_changes()
@@ -190,11 +201,18 @@ fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
         .radius(8.0)
         .fill(p.layer1)
         .elevate(p.floating)
-        .px(10.0)
+        .px(NOTICE_PAD_X)
         .py(8.0)
-        .gap(8.0)
-        .center_y()
         .max_w(max_w)
+}
+
+fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
+    notice_frame(row(), p, key, max_w).gap(NOTICE_GAP).center_y()
+}
+
+/// Gives the message the full top width and tucks its actions at the bottom right.
+fn notice_stack(p: &Pal, key: &str, max_w: f32) -> El {
+    notice_frame(col(), p, key, max_w).gap(NOTICE_GAP).items_start()
 }
 
 fn anchored_notice(el: El, anchor: &str) -> El {
@@ -244,7 +262,7 @@ fn dismiss_button_el(p: &Pal) -> El {
         .role("button")
         .label_static(opencode_i18n::t!("common.dismiss"))
         .help(opencode_i18n::t!("common.dismiss"))
-        .size(20.0, 20.0)
+        .size(DISMISS_SIZE, DISMISS_SIZE)
         .radius(4.0)
         .center()
         .hover(p.hover)
