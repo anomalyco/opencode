@@ -26,6 +26,6 @@ export const Plugin = define({
       }).pipe(Effect.catch(() => Effect.void))
     yield* ctx.session.hook("context", hook)
     yield* ctx.session.hook("compaction", hook)
-    yield* ctx.session.hook("generate", (event) => (event.history ? hook(event) : Effect.void))
+    yield* ctx.session.hook("generate", hook)
   }),
 })

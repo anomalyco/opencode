@@ -25,10 +25,6 @@ export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx:
         kind,
         (event) =>
           Effect.gen(function* () {
-            if ("history" in event && event.history === false) {
-              event.options[ClaudeSystemPrompt.STANDALONE_OPTION] = true
-              return
-            }
             const agent = yield* ctx.agent.get({ agentID: event.agent }).pipe(Effect.orDie)
             // Read the role from the resolved agent, not by guessing which prompt text is a built-in.
             event.options[ClaudeSystemPrompt.AGENT_OPTION] = agent.data.system ?? ""

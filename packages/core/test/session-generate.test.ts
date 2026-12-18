@@ -439,7 +439,6 @@ it.effect(
         Effect.sync(() => {
           expect(event.sessionID).toBe(sessionID)
           expect(event.agent).toBe(Agent.ID.make("build"))
-          expect(event.history).toBe(true)
           expect(Object.keys(event.tools)).toEqual(["lookup"])
           event.system.push(SystemPart.make("Answer briefly."))
           event.messages = [Message.user("[redacted]")]
@@ -460,19 +459,6 @@ it.effect(
       expect(requests[0]?.native).toEqual({ reasoningEffort: "low" })
     }),
   { timeout: 15_000 },
-)
-
-it.effect("tells generate hooks when the caller omitted session context", () =>
-  Effect.gen(function* () {
-    const { session, instances } = yield* setup
-    const hooks = yield* PluginHooks.Service
-    const history: boolean[] = []
-    yield* hooks.register("session", "generate", (event) => Effect.sync(() => history.push(event.history)))
-    yield* SessionGenerate.generate({ session, history: false, prompt: "Save crashes." }).pipe(
-      Effect.provideService(Instance.Service, instances),
-    )
-    expect(history).toEqual([false])
-  }),
 )
 
 it.effect("regenerates a failed partial answer without mutating Session history", () =>

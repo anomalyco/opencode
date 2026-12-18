@@ -49,16 +49,18 @@ export class Model implements LanguageModelV3 {
     const instructions = typeof loaded === "string" ? loaded : undefined
     const effort = parseEffort(settings?.effort)
     const primary = kind === "primary"
-    const standalone = kind === "generate" && settings?.[ClaudeSystemPrompt.STANDALONE_OPTION] === true
-    const branch = kind === "compaction" || (kind === "generate" && !standalone)
+    const branch = kind === "generate" || kind === "compaction"
     const sessionID = primary ? session : undefined
     // Conversation branches copy their source session and keep the Claude prompt. OpenCode supplies their task as user input.
     const sourceID = primary ? headers[RequestKind.FORK_HEADER] : branch ? session : undefined
-    // Standalone generation can still use an output tool for a structured answer.
-    const offered = primary || branch || standalone ? tools : []
+    // Branches offer the chat's tools and system prompt so Claude reuses the chat's prompt cache.
+    const offered = primary || branch ? tools : []
     const convert = ConvertClaudeStream.make(offered)
+    // /btw and llm() both use "generate", but only /btw has a source session to reuse.
     const system =
-      primary || branch ? ClaudeSystemPrompt.make(agent, instructions) : ClaudeSystemPrompt.utility(options.prompt)
+      primary || sourceID !== undefined
+        ? ClaudeSystemPrompt.make(agent, instructions)
+        : ClaudeSystemPrompt.utility(options.prompt)
     let cancelled = false
     let task: Promise<void>
     const stream = new ReadableStream({
