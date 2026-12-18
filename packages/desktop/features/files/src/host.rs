@@ -471,7 +471,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = sid;
     }
 
-    /// Whether workspace-relative `path` should open as a live page in the embedded browser pane.
+    /// Whether workspace-relative `path` can open as a live page in the embedded browser pane
+    /// through the viewer's explicit Open in browser action.
     fn opens_as_page(&self, path: &str) -> bool {
         let _ = path;
         false
