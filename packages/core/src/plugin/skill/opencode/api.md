@@ -40,15 +40,30 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 
 - GET /api/form: List pending forms
 
-## api/generate.md
+## api/generate/decisions.md
+
+- POST /api/experimental/generate/decisions (experimental): Generate decisions
+
+## api/generate/image.md
+
+- POST /api/experimental/generate/image (experimental): Generate images
+
+## api/generate/speech.md
+
+- POST /api/experimental/generate/speech (experimental): Generate speech
+
+## api/generate/text.md
 
 - POST /api/experimental/generate/text (experimental): Generate text
-- POST /api/experimental/generate/image (experimental): Generate images
-- POST /api/experimental/generate/speech (experimental): Generate speech
+
+## api/generate/transcription.md
+
 - POST /api/experimental/generate/transcription (experimental): Transcribe audio
+
+## api/generate/video.md
+
 - POST /api/experimental/generate/video (experimental): Create a video generation
 - GET /api/experimental/generate/video/{id} (experimental): Read a video generation
-- POST /api/experimental/generate/decisions (experimental): Generate decisions
 
 ## api/info.md
 
