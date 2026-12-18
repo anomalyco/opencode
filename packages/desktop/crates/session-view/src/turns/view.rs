@@ -215,7 +215,7 @@ fn draw_group<S: TimelineHost>(
     }
     let words = match heading {
         Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
-        Heading::Notice(n) => n.words(p),
+        Heading::Notice(n) => n.words(s, p),
         Heading::Used(l) => used_words(s, p, key, l, live),
     };
     trigger = chrome::finish_group_trigger(p, trigger, words, open);
@@ -484,7 +484,7 @@ pub(super) fn step_foot<S: TimelineHost>(
         st if is_work(st) => TRIGGER_INSET,
         Step::Thought { .. } => TRIGGER_INSET,
         Step::Notice(_) => 0.0,
-        Step::Text { body } => body.with_str(crate::timeline::rhythm::prose_bottom_trim),
+        Step::Text { body } => crate::timeline::rhythm::prose_bottom_trim_prose(body),
         st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
         _ if file_like(first) => {
             if file_run_foot_is_flush(steps, output_after) {

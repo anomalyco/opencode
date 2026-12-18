@@ -1,4 +1,4 @@
-//! The model list's Favorites and Recent, each model's effort (`session_view::pickers::prefs`),
+//! The model list's Favorites and Recent, each model's effort (`opencode_pickers::prefs`),
 //! and the explicit state machine coordinating deferred post-Frame-0 launch hydration.
 //!
 //! Model preferences live in Desktop's global `model` and `model.presets` keys
@@ -13,7 +13,7 @@
 //! either `on_ready` runs immediately after Frame 0 or a caller demands them earlier.
 
 use opencode_kernel::Slot;
-pub use session_view::pickers::{ModelPrefs, ModelPresetsStore};
+pub use opencode_pickers::{ModelPrefs, ModelPresetsStore};
 
 use crate::pickers::Effort;
 use crate::{App, Route};
@@ -82,6 +82,7 @@ impl HydrationState {
 ///
 /// Order invariants:
 /// - `BootPreviews` runs first (before `storage::presented()` drops the boot packet).
+/// - `Pins` runs before `Sections` (`tabs::sections::restore` queries `tabs::pins::holds`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Store {
@@ -89,23 +90,21 @@ enum Store {
     ModelPrefs = 1,
     ModelPresets = 2,
     Pins = 3,
-    NavSections = 4,
-    NavGroups = 5,
-    NavSubagents = 6,
-    OpenIn = 7,
-    WrapPrefs = 8,
-    PanelSidebar = 9,
-    PromptHistory = 10,
+    Sections = 4,
+    NavSubagents = 5,
+    OpenIn = 6,
+    WrapPrefs = 7,
+    PanelSidebar = 8,
+    PromptHistory = 9,
 }
 
 impl Store {
-    const ALL: [Store; 11] = [
+    const ALL: [Store; 10] = [
         Self::BootPreviews,
         Self::ModelPrefs,
         Self::ModelPresets,
         Self::Pins,
-        Self::NavSections,
-        Self::NavGroups,
+        Self::Sections,
         Self::NavSubagents,
         Self::OpenIn,
         Self::WrapPrefs,
@@ -113,7 +112,7 @@ impl Store {
         Self::PromptHistory,
     ];
 
-    const LAYOUT: [Store; 4] = [Self::NavSections, Self::Pins, Self::NavGroups, Self::NavSubagents];
+    const LAYOUT: [Store; 3] = [Self::Pins, Self::Sections, Self::NavSubagents];
 }
 
 struct LaunchHydration {
@@ -185,8 +184,7 @@ fn hydrate_store(s: &mut App, store: Store) {
             s.composer_ext.pickers.clear_items_cache();
         }
         Store::Pins => crate::tabs::pins::restore(s),
-        Store::NavSections => crate::shell::navigation::section_state::restore(s),
-        Store::NavGroups => crate::shell::navigation::groups::restore(s),
+        Store::Sections => crate::tabs::sections::restore(s),
         Store::NavSubagents => crate::shell::navigation::subagents::restore(s),
         Store::OpenIn => s.load_open_in(),
         Store::WrapPrefs => {
@@ -255,13 +253,11 @@ pub(crate) fn hydrate_or_defer_launch(
     }
     load_or_defer(s, Store::PromptHistory, !deferred);
 
-    // Navigation stores: pins and groups show on Frame 0 in either layout.
+    // Navigation stores: pins and side-tab sections show on Frame 0.
     let need_nav_subagents =
         !is_settings && (eager_layout || crate::shell::navigation::subagents::enabled(s));
-    // Section state loads before groups so group restore prunes orphaned group keys in it.
     load_or_defer(s, Store::Pins, !is_settings);
-    load_or_defer(s, Store::NavSections, !is_settings);
-    load_or_defer(s, Store::NavGroups, !is_settings);
+    load_or_defer(s, Store::Sections, !is_settings);
     load_or_defer(s, Store::NavSubagents, need_nav_subagents);
 
 }

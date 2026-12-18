@@ -261,6 +261,7 @@ pub fn narrow(app: &App) -> bool {
 
 fn build_menu_entries(
     app: &App,
+    plugin_id: &str,
     mut menu: crate::popup::Menu,
     items: Vec<spec::MenuEntry>,
     depth: usize,
@@ -283,6 +284,7 @@ fn build_menu_entries(
                         .unwrap_or_else(|| format!("sub-{prefix}{idx}"));
                     let sub = build_menu_entries(
                         app,
+                        plugin_id,
                         crate::popup::Menu::new(title),
                         children,
                         depth + 1,
@@ -299,10 +301,14 @@ fn build_menu_entries(
                     menu.item(crate::popup::Item::new(capped_id, title).enabled(false))
                 } else {
                     let mut item = crate::popup::Item::new(e.id.as_deref().unwrap_or_default(), title);
+                    if let Some(icon_name) = e.icon.as_deref().filter(|s| !s.is_empty()) {
+                        item = item.icon(opencode_plugin_runtime::icons::resolve(plugin_id, icon_name));
+                    }
                     if let Some(detail) = e.detail.filter(|d| !d.is_empty()) {
                         item = item.note(detail);
                     }
-                    let strokes = match (&e.keys, &e.keybind) {
+                    let raw_keys = e.shortcut.as_deref().filter(|s| !s.is_empty()).or_else(|| e.keys.as_deref().filter(|s| !s.is_empty()));
+                    let strokes = match (raw_keys, &e.keybind) {
                         (Some(keys), _) => keys
                             .parse::<rune::Keybind>()
                             .ok()
@@ -312,6 +318,11 @@ fn build_menu_entries(
                         (None, Some(id)) => crate::keymap::command_strokes(app, id),
                         _ => Vec::new(),
                     };
+                    if strokes.is_empty()
+                        && let Some(raw) = raw_keys
+                    {
+                        item = item.shortcut(raw);
+                    }
                     // Desktop's menus show a shortcut as neutral `Keybind` chips, a plus or minus at a
                     // letter key's width (`fullWidth`); a chord shows one chip per stroke.
                     if !strokes.is_empty() {
@@ -360,7 +371,7 @@ pub(super) fn open_menu_spec(p: &Rc<str>, s: spec::MenuOpenSpec, done: Completer
     if let Some(w) = s.width.filter(|w| *w > 0.0) {
         menu = menu.width(w as f32);
     }
-    let menu = with_app("Menu.OpenAsync", |app| Ok(build_menu_entries(app, menu, s.items, 0, "")))?;
+    let menu = with_app("Menu.OpenAsync", |app| Ok(build_menu_entries(app, p, menu, s.items, 0, "")))?;
     cx::ask(p, Request::Menu { anchor, menu, done });
     Ok(())
 }

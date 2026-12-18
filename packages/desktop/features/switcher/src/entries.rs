@@ -81,9 +81,11 @@ struct MatchesStamp {
     search_ver: (u64, u64),
     host_rev: u64,
     loaded_rev: u64,
+    /// Guards against un-bumped external resizes of `pub Switcher::loaded`; every in-crate
+    /// writer bumps `loaded_rev`.
+    loaded_len: usize,
     files_settled_rev: u64,
     remotes_hash: u64,
-    loaded_hash: u64,
 }
 
 /// Per-switcher cache of ranked [`matches_for`] results and [`crate::order::Order::present`] output,
@@ -122,11 +124,6 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
     for r in &sw.remotes {
         r.rev.hash(&mut rh);
     }
-    let mut lh = DefaultHasher::new();
-    sw.loaded.len().hash(&mut lh);
-    for s in &sw.loaded {
-        (s.id.as_str(), s.updated, s.is_archived(), &*s.title, s.project.as_str(), &*s.directory).hash(&mut lh);
-    }
     Some(MatchesStamp {
         mode: sw.mode,
         is_home: host.is_home(),
@@ -136,9 +133,9 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
         search_ver: host.session_search().version(),
         host_rev,
         loaded_rev: sw.loaded_rev,
+        loaded_len: sw.loaded.len(),
         files_settled_rev: sw.files_settled_rev,
         remotes_hash: rh.finish(),
-        loaded_hash: lh.finish(),
     })
 }
 

@@ -197,9 +197,9 @@ panel.title = function (env, view, sid, key) {
         minW: 0,
     });
     if (sources.length <= 1) {
-        return ui.row({ key: `${key}-static`, h: 24, pl: 8, pr: 4, align: "center" }, [label]);
+        return ui.row({ key: `${key}-static`, h: 24, pl: 8, pr: 4, align: "center", shrink: true, minW: 0 }, [label]);
     }
-    const chevron = ui.icon("select-chevron", { size: 16, color: "icon-weak" });
+    const chevron = ui.icon("select-chevron", { size: 16, color: "icon-weak", shrink: false });
     return ui.row(
         {
             key,
@@ -244,7 +244,7 @@ function counts(added, removed) {
         parts.push(ui.text(`+${added}`, style("status-success")));
         parts.push(ui.text(`-${removed}`, style("status-danger")));
     }
-    return ui.row({ key: "stats", gap: 8, align: "center" }, parts);
+    return ui.row({ key: "stats", gap: 8, align: "center", shrink: false }, parts);
 }
 
 // Pre-blends `icon-base` at 35% alpha for disabled arrows instead of promoting the button row
@@ -274,6 +274,7 @@ function arrow(env, view, key, icon, help, go, themeKey) {
         h: 28,
         radius: 6,
         center: true,
+        shrink: false,
         role: "button",
         label: help,
         help,
@@ -507,12 +508,20 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
 
 // The toolbar: with the sidebar shut its title, totals and the file's place; the file arrows;
 // then Open in, the line folding and the layout, 12 apart.
-function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, compact) {
+function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, mainWidth) {
     const index = active != null ? order.indexOf(active) : -1;
     const expandMode = env.expand.Get().expandMode;
     const diffStyle = env.style.Get().diffStyle;
     const themeKey = `${env.Theme.Current().id}:${String(view.dark)}`;
     const look = `${env.I18n.Locale().id}:${themeKey}`;
+    // Single-row layout minimums inside the main pane (pt):
+    //   pad: opened 8+12=20, shut 46+12=58 (46 clears the pinned sidebar toggle)
+    //   gaps: 2*8=16 (flanking spacer) | arrows: 2*36=72
+    //   segments: 2*80=160 (two 2x40 segmented controls) + 12 gap = 172; +48 Open in (28+20) + 12 = 232
+    //   meta (shut): 220 (~118 title+chevron + 50 counts + 28 counter + 2*8 gaps + 8 pr)
+    // Totals: 340 pt open / 598 pt shut with Open in; 280 pt open / 538 pt shut without.
+    const minSingleRowW = (opened ? 20 : 58) + 16 + 72 + (active ? 232 : 172) + (opened ? 0 : 220);
+    const stacked = mainWidth > 0 && mainWidth < minSingleRowW;
     let shutMeta = "";
     if (!opened) {
         const totals = doc.Totals();
@@ -520,9 +529,10 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
     }
     return view.Memo(
         "review-toolbar-slot",
-        `${sid}:${active || ""}:${order.length}:${index}:${treeVer}:${String(opened)}:${side}:${String(compact)}:${expandMode}:${diffStyle}:${shutMeta}:${look}`,
+        `${sid}:${active || ""}:${order.length}:${index}:${treeVer}:${String(opened)}:${side}:${String(stacked)}:${expandMode}:${diffStyle}:${shutMeta}:${look}`,
         () => {
             const start = [];
+            let metaRow = null;
             if (!opened) {
                 const totals = doc.Totals();
                 const meta = [panel.title(env, view, sid, "review-mode-btn"), counts(totals.added, totals.removed)];
@@ -536,15 +546,19 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                             tabular: true,
                             color: "text-faint",
                             noWrap: true,
+                            shrink: false,
                         })
                     );
                 }
-                start.push(
-                    ui.row(
-                        { key: "review-collapsed-meta", gap: compact ? 4 : 8, pr: compact ? 4 : 8, align: "center", shrink: true, minW: 0 },
-                        meta
-                    )
+                metaRow = ui.row(
+                    stacked
+                        ? { key: "review-collapsed-meta", h: 24, gap: 6, align: "center", grow: 1, shrink: true, minW: 0, clip: true }
+                        : { key: "review-collapsed-meta", h: 24, gap: 8, pr: 8, align: "center", shrink: true, minW: 0, clip: true },
+                    meta
                 );
+                if (!stacked) {
+                    start.push(metaRow);
+                }
             }
             function step(by) {
                 if (order.length === 0) {
@@ -580,11 +594,12 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             );
             const segments = [];
             if (active) {
-                segments.push(ui.openInButton({ key: "review-open-in", path: active }));
+                segments.push(ui.openInButton({ key: "review-open-in", path: active, shrink: false }));
             }
             segments.push(
                 ui.segmented({
                     key: "review-expand-seg",
+                    shrink: false,
                     value: expandMode,
                     items: [
                         {
@@ -608,6 +623,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             segments.push(
                 ui.segmented({
                     key: "review-style-seg",
+                    shrink: false,
                     value: diffStyle,
                     items: [
                         {
@@ -630,8 +646,54 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
             );
             // 48 tall with its rule inside (`session-review-v2-toolbar`: `h-12`, border-box). Shut, it
             // leaves the toggle 46: at its start, or at its end with the sidebar on the end edge.
+            // When `mainWidth` cannot fit one row (`minSingleRowW` above), stack onto two rows with
+            // `wrap: true` on the action row so totals, counters, arrows, and Open in stay visible and
+            // clickable; `clip: true` remains a last-resort guard on ultra-tiny panes (< 144 pt). The
+            // action row's `pt: 1` keeps the segmented controls' 0.5 pt outer ring inside that clip.
             const shutEnd = !opened && side === "end";
-            return ui.col({ w: "full", h: 48 }, [
+            if (stacked) {
+                const startRow = ui.row({ key: "review-toolbar-start", align: "center", shrink: false }, start);
+                const segRow = ui.row(
+                    metaRow != null
+                        ? { key: "review-toolbar-segments", gap: 6, align: "center", shrink: true, minW: 0, wrap: true }
+                        : { key: "review-toolbar-segments", w: "full", gap: 6, align: "center", shrink: true, minW: 0, wrap: true },
+                    segments
+                );
+                return ui.col({ w: "full", shrink: false }, [
+                    ui.row(
+                        {
+                            key: "review-toolbar",
+                            w: "full",
+                            h: 48,
+                            pl: opened || shutEnd ? 8 : 46,
+                            pr: shutEnd ? 46 : 8,
+                            gap: 4,
+                            align: "center",
+                            fill: "bg-base",
+                            clip: true,
+                        },
+                        metaRow != null ? [metaRow] : [startRow]
+                    ),
+                    ui.row(
+                        {
+                            key: "review-toolbar-actions",
+                            w: "full",
+                            px: 8,
+                            pt: 1,
+                            pb: 8,
+                            gap: 6,
+                            align: "center",
+                            justify: "between",
+                            wrap: true,
+                            fill: "bg-base",
+                            clip: true,
+                        },
+                        metaRow != null ? [startRow, segRow] : [segRow]
+                    ),
+                    ui.divider({ color: "border-base" }),
+                ]);
+            }
+            return ui.col({ w: "full", h: 48, shrink: false }, [
                 ui.row(
                     {
                         key: "review-toolbar",
@@ -639,16 +701,16 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                         grow: 1,
                         minH: 0,
                         pl: opened || shutEnd ? 8 : 46,
-                        pr: shutEnd ? 46 : (compact ? 8 : 12),
-                        gap: compact ? 4 : 8,
+                        pr: shutEnd ? 46 : 12,
+                        gap: 8,
                         align: "center",
                         fill: "bg-base",
                         clip: true,
                     },
                     [
-                        ui.row({ key: "review-toolbar-start", align: "center", shrink: true, minW: 0 }, start),
+                        ui.row({ key: "review-toolbar-start", align: "center", shrink: true, minW: 0, clip: true }, start),
                         ui.spacer(),
-                        ui.row({ key: "review-toolbar-segments", gap: compact ? 6 : 12, align: "center" }, segments),
+                        ui.row({ key: "review-toolbar-segments", gap: 12, align: "center", shrink: false }, segments),
                     ]
                 ),
                 ui.divider({ color: "border-base" }),
@@ -667,10 +729,15 @@ panel.wide = function (env, view, props) {
     const active = doc.Active();
     const bar = env.Layout.PanelSidebar();
     const compact = props.width > 0 && props.width < 420;
+    const maxW = Math.min(480, Math.max(200, props.width * 0.6));
+    const sidebarW = bar.opened && !compact
+        ? Math.min(maxW, Math.max(200, Number.isFinite(bar.width) ? bar.width : 240))
+        : 0;
+    const mainWidth = props.width > 0 ? Math.max(0, props.width - sidebarW) : 0;
     const main = [];
     const hasRows = doc.Totals().files > 0;
     if (hasRows || !bar.opened) {
-        main.push(toolbar(env, view, sid, doc, order, active, bar.opened, cur.treeVersion, bar.side, compact));
+        main.push(toolbar(env, view, sid, doc, order, active, bar.opened, cur.treeVersion, bar.side, mainWidth));
     }
     if (status === "loading" && order.length === 0) {
         main.push(loading(env));
@@ -692,7 +759,6 @@ panel.wide = function (env, view, props) {
         }
         main.push(ui.diffView(diffProps));
     }
-    const maxW = Math.min(480, Math.max(200, props.width * 0.6));
     return ui.panelSidebar({ id: "review", maxWidth: maxW }, [
         bar.opened ? sidebar(env, view, sid, doc, cur.marks, active, cur.treeVersion, bar.side, compact) : ui.col({}, []),
         ui.col({ w: "full", h: "full" }, main),

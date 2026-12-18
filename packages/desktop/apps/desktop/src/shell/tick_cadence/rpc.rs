@@ -44,6 +44,7 @@ fn hash_pair(a: &str, b: &str) -> u64 {
 pub(crate) struct LineRevealStamp {
     watched_sid_hash: u64,
     transcript: (u64, u64),
+    expanded: (u64, u64),
     line_hold_ver: u64,
     liveness: [u64; 8],
     flags: u8,
@@ -140,6 +141,7 @@ pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, O
             LineRevealStamp {
                 watched_sid_hash: 0,
                 transcript: (0, 0),
+                expanded: (0, 0),
                 line_hold_ver,
                 liveness: [0; 8],
                 flags: u8::from(drip_enabled),
@@ -151,13 +153,20 @@ pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, O
     let reduced_motion = *Tracked::untracked(&s.appearance_state.reduced_motion);
     let sw_reduced = session_view::TimelineHost::software_decorative_reduced(s);
     let lineage = crate::session_cost::sessions_lineage_version(s);
+    let expanded = Tracked::untracked(&s.timeline_fx.expanded).session_stamp(sid);
+    let detail = s.settings.timeline_detail;
+    let thinking_shows = session_view::turns::live_thinking_shows(&detail);
+    let thinking_expanded = detail.expanded(session_view::detail::Category::Thinking);
     let flags = u8::from(drip_enabled)
         | (u8::from(has_transcript) << 1)
         | (u8::from(reduced_motion) << 2)
-        | (u8::from(sw_reduced) << 3);
+        | (u8::from(sw_reduced) << 3)
+        | (u8::from(thinking_shows) << 4)
+        | (u8::from(thinking_expanded) << 5);
     let stamp = LineRevealStamp {
         watched_sid_hash: hash_pair(srv, sid),
         transcript: (Tracked::id(&s.transcripts), s.own_transcript_version(sid)),
+        expanded,
         line_hold_ver,
         liveness: [
             Tracked::version(&s.running),

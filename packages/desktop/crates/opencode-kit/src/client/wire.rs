@@ -23,7 +23,9 @@ pub enum FlagsOutcome {
     Loaded { canonical: Option<String>, flags: std::collections::BTreeMap<String, bool> },
     /// Older server answered 404/405/501 without `LocationNotFoundError`: every flag is off.
     Unsupported,
-    /// Transient transport/5xx/malformed/location error: caller should retry rather than cache empty.
+    /// Directory is absent on the server (404 `LocationNotFoundError`): park without backoff polling.
+    LocationNotFound,
+    /// Transient transport/5xx/malformed error: caller should retry rather than cache empty.
     Failed,
 }
 
@@ -220,8 +222,6 @@ pub enum TicketKind {
     Inbox,
     /// `Write::View`, reporting a session viewed.
     View,
-    /// `Write::TakeBack`, after a Stop that came before the model answered.
-    TakeBack,
 }
 
 pub enum Request {
@@ -331,9 +331,6 @@ pub enum Write {
     RevertClear(String),
     /// Commits a staged revert (`POST /api/session/:id/revert/commit`).
     RevertCommit(String),
-    /// Takes the unanswered prompt `message` back after a Stop, as Desktop's `revert.takeBack`
-    /// does: waits for the run to settle, stages the revert without its files, commits it.
-    TakeBack { session: String, message: String },
     /// Sends `prompt` while `session` has a staged revert, committing the revert after the agent
     /// switch and before the model switch and admission, as Desktop's `composer/submit.ts` does.
     SendFromRevert { session: String, prompt: Prompt },
@@ -396,7 +393,6 @@ impl Write {
             | Self::Metadata { session, .. } | Self::Background { session, .. }
             | Self::Compact { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
-            | Self::TakeBack { session, .. }
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)
             | Self::Unarchive(session) | Self::RevertClear(session)

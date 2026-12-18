@@ -42,14 +42,11 @@ impl Pixels {
 }
 
 fn encode(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(rgba).map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())?;
-    Ok(out)
+    let opts = rune_codecs::png::EncodeOptions {
+        compression: 1,
+        srgb: Some(rune_codecs::png::SrgbIntent::Perceptual),
+        ..rune_codecs::png::EncodeOptions::default()
+    };
+    rune_codecs::png::encode_rgba8_with_options(width, height, rgba, &opts)
+        .map_err(|e| e.to_string())
 }

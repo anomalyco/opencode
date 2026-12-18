@@ -31,22 +31,28 @@ mod view;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
 
     use opencode_kernel::{Feature, KernelBuilder, Slot};
+    use opencode_kit::model::ToolStatus;
     use opencode_kit::servers::ServerKey;
     use rune::time::Instant;
     use rune::{El, Tx, Waker};
     use rustc_hash::{FxHashMap, FxHashSet};
     use serde_json::Value;
 
+    use super::lifecycle::{
+        CachedHostContext, HostContext, can_open_tab, current_host_context, evict_hidden_tabs,
+        is_drifted_url, is_entry_wanted, remove_keys, spawn_resource_load, teardown_entry,
+    };
     use super::machine::{Placement, ReadyView, TabEvent, TabPhase, ViewEffect, ViewEvent, ViewPhase, step_tab, step_view};
-    use super::lifecycle::{can_open_tab, current_host_context, evict_hidden_tabs, is_drifted_url, is_entry_wanted, remove_keys, spawn_resource_load, teardown_entry};
     use super::panel;
-    use super::protocol::McpAppCall;
+    use super::protocol::{ExtractedView, McpAppCall, extract_views};
     use super::server::McpAppHttpServer;
     use super::view;
     use crate::App;
@@ -61,6 +67,7 @@ mod native {
     pub(super) const MAX_ENTRIES: usize = 64;
     pub(super) const MAX_LIVE_TABS: usize = 16;
     const MAX_PENDING_ENSURE: usize = 64;
+    const MAX_EXTRACTED_CACHE: usize = MAX_ENTRIES;
 
     /// Stable key identifying one MCP App view across sessions and servers.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -82,8 +89,8 @@ mod native {
 
     pub(super) struct PendingEnsure {
         pub(super) key: ViewKey,
-        pub(super) call: McpAppCall,
-        pub(super) input: Value,
+        pub(super) call: Rc<McpAppCall>,
+        pub(super) input: Rc<Value>,
     }
 
     pub(super) struct LoadReply {
@@ -92,9 +99,18 @@ mod native {
         pub(super) result: Result<Value, String>,
     }
 
+    struct CachedViews {
+        call_id: Box<str>,
+        is_execute: bool,
+        status: ToolStatus,
+        metadata_hash: u64,
+        input_hash: u64,
+        views: Rc<[ExtractedView]>,
+    }
+
     pub(super) struct McpAppEntry {
-        pub(super) call: McpAppCall,
-        pub(super) input: Value,
+        pub(super) call: Rc<McpAppCall>,
+        pub(super) input: Rc<Value>,
         pub(super) phase: ViewPhase,
         pub(super) placement: Placement,
         pub(super) last_used: Instant,
@@ -128,6 +144,8 @@ mod native {
         pub(super) mounted_inline: RefCell<FxHashMap<ViewKey, u64>>,
         pub(super) pending_ensure: RefCell<Vec<PendingEnsure>>,
         pub(super) pending_ensure_count: AtomicUsize,
+        pub(super) host_context: RefCell<Option<CachedHostContext>>,
+        extracted_cache: RefCell<VecDeque<CachedViews>>,
         pub(super) load_tx: mpsc::Sender<LoadReply>,
         pub(super) load_rx: mpsc::Receiver<LoadReply>,
         pub(super) load_ready: Arc<AtomicUsize>,
@@ -150,6 +168,8 @@ mod native {
                 mounted_inline: RefCell::new(FxHashMap::default()),
                 pending_ensure: RefCell::new(Vec::new()),
                 pending_ensure_count: AtomicUsize::new(0),
+                host_context: RefCell::new(None),
+                extracted_cache: RefCell::new(VecDeque::new()),
                 load_tx,
                 load_rx,
                 load_ready: Arc::new(AtomicUsize::new(0)),
@@ -193,6 +213,57 @@ mod native {
             g
         }
 
+        pub(super) fn cached_views(
+            &self,
+            call: &session_view::tools::Call<'_>,
+        ) -> Rc<[ExtractedView]> {
+            let summary = call.summary();
+            let is_execute = call.name == "execute";
+            let metadata_hash = summary.metadata_hash;
+            let input_hash = summary.input.input_hash;
+            {
+                let mut cache = self.extracted_cache.borrow_mut();
+                if let Some(pos) = cache.iter().rposition(|entry| {
+                    entry.metadata_hash == metadata_hash
+                        && entry.input_hash == input_hash
+                        && entry.is_execute == is_execute
+                        && entry.status == *call.status
+                        && entry.call_id.as_ref() == call.id
+                }) {
+                    if pos + 1 != cache.len()
+                        && let Some(entry) = cache.remove(pos)
+                    {
+                        let views = Rc::clone(&entry.views);
+                        cache.push_back(entry);
+                        return views;
+                    }
+                    if let Some(entry) = cache.get(pos) {
+                        return Rc::clone(&entry.views);
+                    }
+                }
+            }
+            let views: Rc<[ExtractedView]> =
+                Rc::from(extract_views(call.name, call.status, call.payload));
+            let mut cache = self.extracted_cache.borrow_mut();
+            if let Some(old) = cache.iter().rposition(|entry| {
+                entry.call_id.as_ref() == call.id && entry.is_execute == is_execute
+            }) {
+                cache.remove(old);
+            }
+            if cache.len() >= MAX_EXTRACTED_CACHE {
+                cache.pop_front();
+            }
+            cache.push_back(CachedViews {
+                call_id: Box::from(call.id),
+                is_execute,
+                status: call.status.clone(),
+                metadata_hash,
+                input_hash,
+                views: Rc::clone(&views),
+            });
+            views
+        }
+
         #[cfg(feature = "perf-monitor")]
         pub(crate) fn estimated_bytes(&self) -> usize {
             use std::mem::size_of;
@@ -201,11 +272,46 @@ mod native {
                 + self.token_to_key.capacity() * (size_of::<(String, ViewKey)>() + 1)
                 + self.session_revs.capacity() * (size_of::<((ServerKey, String), u64)>() + 1)
                 + McpAppHttpServer::estimated_bytes_if_started();
+            if let Ok(ctx) = self.host_context.try_borrow()
+                && let Some(cached) = ctx.as_ref()
+            {
+                total = total.saturating_add(cached.estimated_bytes());
+            }
+            let mut seen_rc: FxHashSet<usize> = FxHashSet::default();
+            let mut account_payload =
+                |total: &mut usize, call: &Rc<McpAppCall>, input: &Rc<Value>| {
+                    if seen_rc.insert(Rc::as_ptr(call).addr()) {
+                        *total = total.saturating_add(call.estimated_bytes());
+                    }
+                    if seen_rc.insert(Rc::as_ptr(input).addr()) {
+                        *total = total.saturating_add(opencode_kit::json::value_heap_bytes(input));
+                    }
+                };
+            if let Ok(cache) = self.extracted_cache.try_borrow() {
+                total = total.saturating_add(cache.capacity() * size_of::<CachedViews>());
+                for entry in cache.iter() {
+                    total = total
+                        .saturating_add(entry.call_id.len())
+                        .saturating_add(entry.views.len() * size_of::<ExtractedView>());
+                    for v in entry.views.iter() {
+                        account_payload(&mut total, &v.call, &v.input);
+                    }
+                }
+            }
+            if let Ok(pending) = self.pending_ensure.try_borrow() {
+                total = total.saturating_add(pending.capacity() * size_of::<PendingEnsure>());
+                for item in pending.iter() {
+                    total = total
+                        .saturating_add(item.key.session.capacity())
+                        .saturating_add(item.key.tab_id.capacity());
+                    account_payload(&mut total, &item.call, &item.input);
+                }
+            }
             for (k, e) in &self.entries {
                 total = total
                     .saturating_add(k.session.capacity())
-                    .saturating_add(k.tab_id.capacity())
-                    .saturating_add(e.call.estimated_bytes());
+                    .saturating_add(k.tab_id.capacity());
+                account_payload(&mut total, &e.call, &e.input);
                 match &e.phase {
                     ViewPhase::Loading { .. } => {}
                     ViewPhase::Failed { message, .. } => {
@@ -301,36 +407,42 @@ mod native {
         })
     }
 
-    pub fn has_pending_work(app: &App) -> bool {
+    pub(super) enum PendingWork {
+        Idle,
+        Immediate,
+        WithContext(HostContext),
+    }
+
+    pub(super) fn pending_work(app: &App) -> PendingWork {
         let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) else {
-            return false;
+            return PendingWork::Idle;
         };
         if state.pending_ensure_count.load(Ordering::Acquire) > 0
             || state.load_ready.load(Ordering::Acquire) > 0
             || McpAppHttpServer::has_inbound()
         {
-            return true;
+            return PendingWork::Immediate;
         }
         if state.entries.is_empty() {
-            return false;
+            return PendingWork::Idle;
         }
         let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
         if state.last_status_seq != host.status_seq() {
-            return true;
+            return PendingWork::Immediate;
         }
         let active = crate::servers::runtime::active(app);
-        let (dark, bg_hex, locale) = current_host_context(app);
+        let ctx = current_host_context(app);
         let can_open = can_open_tab(app);
-        state.entries.iter().any(|(key, entry)| {
+        let has_work = state.entries.iter().any(|(key, entry)| {
             if key.server == *active && crate::session::meta::flags::mcp_apps_disabled(app, &key.session) {
                 return true;
             }
             let Some(ready) = entry.ready() else {
                 return false;
             };
-            if ready.sent_context.dark != dark
-                || ready.sent_context.bg_hex != bg_hex
-                || ready.sent_context.locale != locale
+            if ready.sent_context.dark != ctx.dark
+                || ready.sent_context.bg_hex.as_str() != &*ctx.bg_hex
+                || ready.sent_context.locale != ctx.locale
             {
                 return true;
             }
@@ -351,7 +463,16 @@ mod native {
                     None => can_open && is_entry_wanted(app, state, key, entry),
                 },
             }
-        })
+        });
+        if has_work {
+            PendingWork::WithContext(ctx)
+        } else {
+            PendingWork::Idle
+        }
+    }
+
+    pub fn has_pending_work(app: &App) -> bool {
+        !matches!(pending_work(app), PendingWork::Idle)
     }
 
     pub fn is_mcp_app_tab(app: &App, tab_id: u64) -> bool {
@@ -429,6 +550,10 @@ mod native {
     }
 
     pub fn close_all(app: &mut App) {
+        if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
+            state.extracted_cache.borrow_mut().clear();
+            *state.host_context.borrow_mut() = None;
+        }
         if is_empty(app) {
             return;
         }
@@ -451,6 +576,9 @@ mod native {
     }
 
     pub fn forget_session_on(app: &mut App, server: &ServerKey, sid: &str) {
+        if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
+            state.extracted_cache.borrow_mut().clear();
+        }
         if is_empty(app) {
             return;
         }
@@ -469,6 +597,9 @@ mod native {
     }
 
     pub fn on_flag_disabled(app: &mut App, server: &ServerKey, tx: &mut Tx) {
+        if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
+            state.extracted_cache.borrow_mut().clear();
+        }
         if is_empty(app) {
             return;
         }
@@ -487,6 +618,17 @@ mod native {
     }
 
     pub fn on_rest(app: &mut App) {
+        if let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) {
+            let mut cache = state.extracted_cache.borrow_mut();
+            if cache.capacity() > 0 {
+                cache.clear();
+                cache.shrink_to_fit();
+            }
+            if state.entries.is_empty() && state.pending_ensure_count.load(Ordering::Acquire) == 0
+            {
+                *state.host_context.borrow_mut() = None;
+            }
+        }
         if is_empty(app) {
             return;
         }
@@ -553,8 +695,8 @@ pub use native::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use native::{
-    LoadReply, MAX_ENTRIES, MAX_LIVE_TABS, McpAppEntry, PendingEnsure, bump_panel_rev,
-    bump_session_rev, retry_view,
+    LoadReply, MAX_ENTRIES, MAX_LIVE_TABS, McpAppEntry, PendingEnsure, PendingWork,
+    bump_panel_rev, bump_session_rev, pending_work, retry_view,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use lifecycle::{

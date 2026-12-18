@@ -29,6 +29,7 @@ pub use actions::{
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
+pub(crate) use actions::shut_side_region_left_empty;
 pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
 /// `PANE_HEIGHT_MIN` (`side-region.tsx`): each pane of a split side region keeps this much.
@@ -298,6 +299,8 @@ pub struct SideState {
     pub(crate) bottom_drag_h: Cell<Option<f32>>,
     /// One side panel open state shared across sessions while `sharedSidePanel` is on (#64950).
     pub shared_open: Option<bool>,
+    /// Last completed chat divider drag in this window, used until a session has its own size.
+    pub(crate) default_session_width: Option<f32>,
     /// Sessions that mounted the side region while `shared_open` was true (transient, for smooth close).
     pub shared_mounted: HashSet<String>,
     pub sessions: HashMap<String, SessionSideState>,
@@ -461,6 +464,7 @@ impl Default for SideState {
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),
             shared_open: None,
+            default_session_width: None,
             shared_mounted: HashSet::new(),
             sessions: HashMap::new(),
             closed_order: Vec::new(),
@@ -684,8 +688,11 @@ pub fn tab_state(host: &dyn PanelsHost, session: &str, key: &str) -> u64 {
 /// The tab pane `pane` of the routed session shows, if any.
 pub fn pane_shown_tab(host: &dyn PanelsHost, pane: SessionPane) -> Option<String> {
     let reg = resolve_side_region(host)?;
-    let empty = SessionTabs::default();
-    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(&reg.session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     reg.pane_active(pane, stored)
 }
 
@@ -696,7 +703,22 @@ pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
     }
     let Some(sid) = host.panel_session_id() else { return false };
     let Some(st) = host.side().sessions.get(sid) else { return false };
-    let pane = session_tab_pane(&st.tab_state.tabs, key);
-    let open = if pane == SessionPane::Bottom { st.bottom_open } else { session_side_open(host, sid) };
-    open && pane_shown_tab(host, pane).as_deref() == Some(key)
+    let tabs = &st.tab_state.tabs;
+    let pane = session_tab_pane(tabs, key);
+    let open = if pane == SessionPane::Bottom {
+        st.bottom_open
+    } else {
+        session_side_open(host, sid)
+    };
+    if !open {
+        return false;
+    }
+    // `resolve_side_region_for` only inserts tabs absent from `tabs.all` when `tab.pinned`, and
+    // pinned tabs always live in `SessionPane::Side`. Keep `Side` going through `pane_shown_tab`
+    // so `plugin_surfaces_version()` and `read.read()` tracked subscriptions remain intact for
+    // every `PanelsHost`.
+    if pane != SessionPane::Side && !tabs.all.iter().any(|k| k == key) {
+        return false;
+    }
+    pane_shown_tab(host, pane).as_deref() == Some(key)
 }

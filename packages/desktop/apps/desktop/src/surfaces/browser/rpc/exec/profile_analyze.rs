@@ -1,12 +1,7 @@
 //! Retained trace, CPU profile, and V8 heap snapshot analyzers (`trace.analyze`, `cpu.analyze`,
 //! `heap.summary`, `heap.query`, `heap.object`, `heap.compare`).
 
-use std::io::{Read, Write};
-
 use browser_pane::tools::profiling::{HeapSnapshot, analyze_cpu, analyze_trace};
-use flate2::Compression;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
 use opencode_kit::browser_rpc::{Command, MAX_FILE_BYTES, Outcome, TargetMeta, WireFile, failure_code, new_file_id};
 use rune::time::Instant;
 use serde_json::{Value, json};
@@ -25,10 +20,7 @@ fn load_capture_json(att: &SessionAttachment, host_id: u64, file_id: &str) -> Re
         .ok_or_else(|| "File ID not found in this tab. Call browser.files.list({tabID}).".to_owned())?;
     // A plain capture parses straight from its stored bytes: no copy of a multi-MiB buffer.
     let bytes: std::borrow::Cow<'_, [u8]> = if cap.mime == "application/gzip" || cap.name.ends_with(".gz") {
-        let dec = GzDecoder::new(cap.bytes.as_slice());
-        let mut out = Vec::new();
-        dec.take(64 * 1024 * 1024)
-            .read_to_end(&mut out)
+        let out = rune_deflate::decompress_gzip_limit(cap.bytes.as_slice(), 64 * 1024 * 1024)
             .map_err(|e| format!("Could not decompress capture file: {e}"))?;
         std::borrow::Cow::Owned(out)
     } else {
@@ -311,9 +303,7 @@ pub(super) fn finalize_cpu(
 }
 
 pub(super) fn gzip_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
-    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
-    enc.write_all(raw).map_err(|e| format!("Gzip compression failed: {e}"))?;
-    let out = enc.finish().map_err(|e| format!("Gzip finish failed: {e}"))?;
+    let out = rune_deflate::compress_gzip(raw, rune_deflate::DEFAULT_LEVEL);
     if out.len() > MAX_FILE_BYTES {
         return Err("Compressed capture exceeds the 5 MiB transfer limit.".into());
     }

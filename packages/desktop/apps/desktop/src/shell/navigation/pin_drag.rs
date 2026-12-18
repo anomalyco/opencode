@@ -199,6 +199,11 @@ pub(crate) fn note_rect(s: &App, uid: &str, rect: [f32; 4]) {
     }
 }
 
+/// Whether a pinned row was just let go after a drag, this frame or the last.
+pub(crate) fn dropped(s: &App) -> bool {
+    matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Dropped { .. })
+}
+
 /// Swallows the press that ends a drag on row `uid`.
 pub(crate) fn take_press(s: &mut App, uid: &str) -> bool {
     if s.kernel.slots.untracked(&PIN_DRAG) == &PinDrag::Idle {

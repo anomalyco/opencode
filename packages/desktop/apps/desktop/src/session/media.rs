@@ -167,27 +167,27 @@ pub(crate) fn poll(app: &mut App) -> bool {
     let Some(ticket) = app.kernel.slots.get_mut(&INDEX).step(Event::Show(&server, &session)) else {
         return false;
     };
-    app.job(move |srv| {
-        let rows = load(srv, &session);
-        Box::new(move |app, tx| {
+    app.job_async(move |srv| async move {
+        let rows = load(&srv, &session).await;
+        Box::new(move |app: &mut App, tx: &mut rune::Tx| {
             let state = app.kernel.slots.untracked(&INDEX);
             if state.revision != ticket || !matches!(state.phase, Phase::Reading(_) | Phase::RefreshAfterRead(_)) {
                 return;
             }
             app.kernel.slots.get_mut(&INDEX).step(Event::Loaded(ticket, rows));
             tx.instant();
-        })
+        }) as crate::jobs::Apply
     });
     false
 }
 
-fn load(server: &Server, session: &str) -> Option<ReplyIndex> {
+async fn load(server: &Server, session: &str) -> Option<ReplyIndex> {
     let id = percent_encode(session);
     let base = format!("/api/experimental/session/{id}/asset?source=reply&type=image&type=video&type=audio&limit=128");
     let mut url = base.clone();
     let mut rows = ReplyIndex::default();
     for _ in 0..8 {
-        let page = server.get(&url).ok()?;
+        let page = server.get(&url).await.ok()?;
         for row in page["data"].as_array()? {
             let message = row["messageID"].as_str()?;
             let text = row["text"].as_str()?;

@@ -6145,7 +6145,7 @@
             }
           }
         },
-        "description": "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model using the server's base configuration and return the text. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
+        "description": "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model or an audio-capable chat model using the server's base configuration and return the text. Dedicated transcription models also accept timestamps; chat-based models do not. Optional images are accepted by audio-capable chat models that also support image input. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
         "summary": "Transcribe audio",
         "requestBody": {
           "content": {
@@ -15886,6 +15886,20 @@
               "type": "string"
             },
             "required": true
+          },
+          {
+            "name": "quiet",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "When true, cancel without queuing a cancellation notice because the caller reports it itself."
           }
         ],
         "security": [],
@@ -15914,7 +15928,7 @@
             }
           }
         },
-        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. Experimental: may change without compatibility guarantees.",
+        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. With quiet=true, no cancellation notice is queued because the caller reports it itself. Experimental: may change without compatibility guarantees.",
         "summary": "Cancel background job"
       }
     },
@@ -24714,6 +24728,12 @@
           },
           "audio": {
             "$ref": "#/components/schemas/Generate.File"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.ImageFile"
+            }
           },
           "language": {
             "type": "string"

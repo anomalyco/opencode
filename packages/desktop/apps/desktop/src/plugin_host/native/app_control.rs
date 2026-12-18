@@ -215,8 +215,6 @@ fn public_settings_json(st: &Settings) -> Value {
         m.insert("snoozeTabs".into(), json!(st.snooze_tabs()));
         m.insert("newCodeModeTimeline".into(), json!(st.new_code_mode_timeline()));
         m.insert("transcriptMedia".into(), json!(st.transcript_media()));
-        m.insert("modelPresets".into(), json!(st.model_presets()));
-        m.insert("modelPresetsList".into(), json!(st.model_presets_list()));
         m.insert("modelRoles".into(), json!(st.model_roles()));
         m.insert("timelineTiles".into(), json!(st.timeline_tiles()));
         m.insert("sources".into(), json!(st.sources()));

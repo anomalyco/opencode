@@ -35,7 +35,7 @@ pub mod turn;
 
 pub use assistant::{Assistant, AssistantCold};
 pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, prompt_extras_generation, retain_user_files_grace_detached, set_user_files, user_file_mentions, user_files, user_files_bytes};
-pub use automation::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, parse_automation, parse_automations};
+pub use automation::{AutomationAction, AutomationExpiry, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, AutomationUpdate, parse_automation, parse_automations};
 pub use background_result::{BackgroundResult, BackgroundResultKind, parse_background_result};
 pub use catalog::{AttachmentInput, FREE_GROUP_KEY, FreeSplit, Model, ModelGroup, ModelGroupName, ModelInputs, ModelPromotion, ModelSpeed, split_free_models};
 pub use cold_chunks::{COLD_CHUNK_TARGET_BYTES, ColdChunk, PackEffect, PackEvent, Packing};
@@ -357,6 +357,13 @@ pub fn user_created(id: &str) -> Option<i64> {
 /// Records when user message `id` was sent (ms).
 pub fn set_user_created(id: &str, at: i64) {
     user_created_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), at);
+}
+
+/// Seeds `id`'s send time (ms) from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_created(id: &str, at: i64) {
+    let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if store.contains_key(id) { return; }
+    store.insert(id.to_owned(), at);
 }
 
 #[allow(clippy::large_enum_variant)]

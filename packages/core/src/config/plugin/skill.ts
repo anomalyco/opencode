@@ -27,26 +27,63 @@ const sourceWatches = Effect.fnUntraced(function* () {
   const watches = yield* FiberMap.make<string>()
   const changes = yield* PubSub.sliding<string>(1)
   const lock = Semaphore.makeUnsafe(1)
-  const key = (type: "file" | "directory", target: string) => `${type}:${path.resolve(target)}`
+  const key = (type: "file" | "directory", target: string, identity?: string) =>
+    identity ? `${type}\0${path.resolve(target)}\0${identity}` : `${type}\0${path.resolve(target)}`
+
+  let kept: Set<string> | undefined
+
+  const removeMatching = (type: "file" | "directory", target: string, except?: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const base = key(type, target)
+      const prefix = `${base}\0`
+      const matches = Array.from(watches, ([id]) => id).filter(
+        (id) => id !== except && (id === base || id.startsWith(prefix)),
+      )
+      for (const id of matches) kept?.delete(id)
+      if (except === undefined) kept?.delete(base)
+      return Effect.forEach(matches, (id) => FiberMap.remove(watches, id), { discard: true })
+    })
 
   const watch = Effect.fn("ConfigSkillPlugin.watch")(function* (target: string, type: "file" | "directory") {
     const resolved = path.resolve(target)
-    const updates = yield* watcher.subscribe(
-      type === "directory" ? { path: resolved, type, ignore: SkillScan.ignore } : { path: resolved, type },
-    )
-    yield* FiberMap.run(
-      watches,
-      key(type, resolved),
-      updates.pipe(Stream.runForEach((update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid))),
-      { onlyIfMissing: true, startImmediately: true },
-    )
+    const identity = type === "directory" ? yield* Watcher.directoryIdentity(resolved) : undefined
+    const id = key(type, resolved, identity)
+    kept?.add(id)
+    // Stop and await any stale watch for the same target before opening the replacement so
+    // @parcel/watcher finishes unsubscribing before the new subscription is created.
+    yield* removeMatching(type, resolved, id)
+    yield* watcher
+      .subscribe(type === "directory" ? { path: resolved, type, ignore: SkillScan.ignore } : { path: resolved, type })
+      .pipe(
+        Effect.flatMap(Stream.runForEach((update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid))),
+        FiberMap.run(watches, id, { onlyIfMissing: true, startImmediately: true }),
+      )
   })
 
   return {
     watch,
     /** Drops a watch for a target that disappeared, so its re-creation is watched again. */
-    forget: (type: "file" | "directory", target: string) => FiberMap.remove(watches, key(type, target)),
-    clear: FiberMap.clear(watches),
+    forget: (type: "file" | "directory", target: string) => removeMatching(type, target),
+    /** Retains watches recorded during `effect` and drops only stale entries once it completes. */
+    sync: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        const desired = new Set<string>()
+        kept = desired
+        return effect.pipe(
+          Effect.tap(() =>
+            Effect.forEach(
+              Array.from(watches, ([id]) => id).filter((id) => !desired.has(id)),
+              (id) => FiberMap.remove(watches, id),
+              { discard: true },
+            ),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (kept === desired) kept = undefined
+            }),
+          ),
+        )
+      }),
     /** Feeds one change into the rescan pipeline. */
     publish: (file: string) => PubSub.publish(changes, file).pipe(Effect.asVoid),
     /** Serializes rescans so two config updates cannot interleave their watch sets. */
@@ -193,13 +230,16 @@ export const Plugin = define({
           if (loaded.complete && isDeepStrictEqual(loaded.sources, next)) return false
           loaded.sources = next
         }
-        yield* sources.clear
         loaded.complete = true
         const skills = new Map<Skill.ID, Skill.Info>()
         const current = loaded.sources
-        for (const source of current) {
-          for (const skill of yield* load(source)) skills.set(skill.id, skill)
-        }
+        yield* sources.sync(
+          Effect.gen(function* () {
+            for (const source of current) {
+              for (const skill of yield* load(source)) skills.set(skill.id, skill)
+            }
+          }),
+        )
         loaded.skills = Array.from(skills.values())
         if (file) {
           yield* Effect.logInfo("skills rescanned", {
@@ -242,21 +282,24 @@ export const CompatibilityPlugin = define({
 
     const refresh = Effect.fn("ConfigCompatibilityPlugin.refresh")(
       function* () {
-        yield* sources.clear
         const roots = yield* compatibility()
         const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
         const loaded = new Map<Skill.ID, Skill.Info>()
-        for (const directory of directories) {
-          const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
-          if (!resolved) continue
-          yield* sources.watch(resolved, "directory")
-          for (const filepath of yield* SkillScan.scan(resolved)) {
-            const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
-            if (!content) continue
-            const parsed = SkillFile.parse(resolved, filepath, content)
-            if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
-          }
-        }
+        yield* sources.sync(
+          Effect.gen(function* () {
+            for (const directory of directories) {
+              const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+              if (!resolved) continue
+              yield* sources.watch(resolved, "directory")
+              for (const filepath of yield* SkillScan.scan(resolved)) {
+                const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
+                if (!content) continue
+                const parsed = SkillFile.parse(resolved, filepath, content)
+                if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
+              }
+            }
+          }),
+        )
         skills.splice(0, skills.length, ...loaded.values())
       },
       (effect) => sources.serialized(effect),

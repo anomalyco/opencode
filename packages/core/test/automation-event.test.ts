@@ -102,6 +102,7 @@ const it = testEffect(
           Effect.sync(() => {
             wakes.push(id)
           }).pipe(Effect.andThen(Wake), Effect.flatten),
+        recheckSubagentReports: () => Effect.void,
       }),
     ),
   ]),

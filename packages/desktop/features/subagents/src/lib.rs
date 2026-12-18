@@ -19,6 +19,7 @@ pub use cache::running_subagents;
 pub use marks::SubagentFailures;
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, el, row, text};
@@ -384,7 +385,7 @@ pub fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
 /// The session's counts as the shells, background jobs (scripts and media generations) and
 /// subagents stand right now.
 pub(crate) fn live_counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
-    let subs = running_subagents(host, id);
+    let subs = cache::running_subagents_rc(host, id);
     let scr = jobs::scripts(host, id);
     let media = jobs::media(host, id);
     let sh = shells::running_for(host, id);
@@ -586,7 +587,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     let layout = prepare_panel_layout(host, id)?;
     let clock = panel_clock(host);
     let mut list = col().key("activity-list").w_full().padding(PANEL_PAD);
-    for it in &layout.items {
+    for it in layout.items.iter() {
         let (parent, child, title, agent) = (id.to_owned(), it.session.clone(), it.label.clone(), it.agent.clone());
         let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
         let name = subagent_name(it);
@@ -624,7 +625,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
 }
 
 struct PanelLayout {
-    items: Vec<Running>,
+    items: Rc<[Running]>,
     scripts: Vec<jobs::Script>,
     media: Vec<jobs::Media>,
     shell_items: Vec<Shell>,
@@ -640,7 +641,7 @@ pub(crate) fn panel_width() -> f32 {
 }
 
 fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayout> {
-    let items = running_subagents(host, id);
+    let items = cache::running_subagents_rc(host, id);
     let scripts = jobs::scripts(host, id);
     let media = jobs::media(host, id);
     let shell_items: Vec<Shell> = shells::running_for(host, id).into_iter().cloned().collect();

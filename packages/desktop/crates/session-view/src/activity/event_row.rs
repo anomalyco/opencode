@@ -585,7 +585,7 @@ fn subagent_tile<S: TimelineHost>(
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
     let glyph = resolved.as_deref()
         .and_then(|child| s.subagent_model_ref(child))
-        .and_then(|m| crate::pickers::mark::icon_for(&m.provider, None, Some(&m.id)))
+        .and_then(|m| opencode_ui::provider_mark::icon_for(&m.provider, None, Some(&m.id)))
         .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
     let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
     let err = e.error.clone().or(run_err);

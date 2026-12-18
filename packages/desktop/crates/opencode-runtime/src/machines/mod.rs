@@ -5,4 +5,3 @@ pub mod pages;
 pub mod rewind;
 pub mod send_failed;
 pub mod send_reason;
-pub mod take_back;

@@ -39,15 +39,27 @@ fn is_open_in(expanded: &Disclosures, key: &str, default: bool) -> bool {
 
 #[inline(never)]
 fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
-    // Out of layout and drawing nothing: the row's top line, for a reader's heading keys.
-    // The count and place are in its words, true whether the other turns are mounted or not.
+    // Out of layout and drawing nothing: `rune-runtime-a11y` only emits `TextRun` children for
+    // inputs or `selectable(true)` text, so keep a single-line selectable transparent child so
+    // Windows UIA's `style_id_for_node` reports `StyleId_Heading2` instead of `StyleId_Normal`
+    // (avoid `opacity(0.0)`, which `in_tree_visible` drops from the tree).
+    let heading = turn_words(turn, more, text);
     el().key("turn-heading")
         .absolute(0.0, 0.0)
-        .w_full()
+        .w(1.0)
         .h(1.0)
+        .clip_soft(0.0)
         .role("heading")
         .level(2)
-        .label(turn_words(turn, more, text))
+        .label(heading.clone())
+        .child(
+            rune::text(heading)
+                .font(crate::style::UI)
+                .color(rune::Color::TRANSPARENT)
+                .nowrap()
+                .selectable(true)
+                .selection_color(rune::Color::TRANSPARENT),
+        )
 }
 
 struct WrapContext<'a> {
@@ -465,6 +477,34 @@ impl RowSpec {
         el: El,
     ) -> El {
         self.wrap_row(s, None, el, None, None, max_w, pl, streaming, landing)
+    }
+
+    pub(super) fn wrap_thought<S: TimelineHost>(
+        &self,
+        s: &S,
+        streaming: bool,
+        adaptive: bool,
+        release_floor: bool,
+        room: f32,
+        el: El,
+    ) -> El {
+        let active = streaming
+            && adaptive
+            && !release_floor
+            && !s.reduced_motion()
+            && !s.software_decorative_reduced();
+        let row = self.wrap_row(
+            s,
+            None,
+            el,
+            None,
+            None,
+            crate::style::content_w(),
+            0.0,
+            active,
+            None,
+        );
+        if active { row.adaptive_stream(room) } else { row }
     }
 
     pub(super) fn wrap_question<S: TimelineHost>(

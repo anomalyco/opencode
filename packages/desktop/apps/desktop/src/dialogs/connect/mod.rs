@@ -45,11 +45,11 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
     } else {
         let agent = s.composer_ext.pickers.effective_agent(session.map_or("", |i| i.agent.as_str()), s.settings.show_agent).to_owned();
         let effort = if session.and_then(|i| i.model.as_deref()).is_some_and(|m| !m.id.is_empty()) {
-            session_view::pickers::Effort::Chosen
+            opencode_pickers::Effort::Chosen
         } else {
-            session_view::pickers::Effort::Inherited
+            opencode_pickers::Effort::Inherited
         };
-        session_view::pickers::Selection { model: opencode_kit::model::ModelRef::default(), agent, effort }
+        opencode_pickers::Selection { model: opencode_kit::model::ModelRef::default(), agent, effort }
     };
     selection.model = opencode_kit::model::ModelRef { id, provider, variant };
     s.composer_ext.pickers.prefs.picked(key);
@@ -327,6 +327,12 @@ impl ConnectHost for App {
     }
 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
+        if let Some(focus) = self.kernel.overlays.take_dismissed_focus(opencode_feature_connect::UNPAID_OVERLAY_ID)
+            && focus != "prompt"
+        {
+            tx.return_focus(focus, tx.focus_visible());
+            return;
+        }
         if crate::auto_focus_composer(tx) { self.composer.focused = self.has_composer() && !self.settings_open(); }
     }
 

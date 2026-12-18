@@ -62,6 +62,11 @@ impl NewWorktreeHost for App {
         self.sidebar_inbox.branches.get(crate::servers::runtime::active(self), dir)
     }
 
+    fn enqueue_branch_dir(&mut self, directory: String) {
+        let server = crate::servers::runtime::active(self).clone();
+        self.sidebar_inbox.branches.enqueue(&server, [directory]);
+    }
+
     fn settings_open(&self) -> bool {
         App::settings_open(self)
     }
@@ -124,6 +129,15 @@ impl App {
         opencode_feature_workspace_tools::new_worktree::draft_creates(self)
     }
 
+    /// The checkout whose branch a new worktree starts from, or the draft folder otherwise.
+    pub(crate) fn draft_branch_dir(&self) -> &str {
+        if self.draft_creates() {
+            opencode_feature_workspace_tools::new_worktree::source_dir(self)
+        } else {
+            self.draft_dir()
+        }
+    }
+
     pub(crate) fn draft_base(&self) -> Option<&str> {
         opencode_feature_workspace_tools::new_worktree::draft_base(self)
     }
@@ -150,6 +164,13 @@ impl App {
 
     pub(crate) fn apply_default_destination(&mut self) {
         opencode_feature_workspace_tools::new_worktree::apply_default_destination(self);
+        if self.draft_creates() {
+            let branch_dir = self.draft_branch_dir().to_owned();
+            if branch_dir != self.draft_dir() {
+                let server = crate::servers::runtime::active(self).clone();
+                self.sidebar_inbox.branches.enqueue(&server, [branch_dir]);
+            }
+        }
     }
 
     pub(crate) fn forget_new_worktree(&mut self) {
@@ -216,13 +237,14 @@ impl App {
         if !first && !(force && !known) {
             return;
         }
-        self.job(move |srv| {
+        self.job_async(move |srv| async move {
             let body = serde_json::json!({ "projectID": pid });
-            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).is_ok() {
+            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).await.is_ok() {
                 srv.get_json_with(
                     &format!("/api/worktree?projectID={}", crate::switcher::encode(&pid)),
                     |bytes| opencode_kit::project::parse_worktrees_pair_bytes(bytes, &root),
                 )
+                .await
                 .ok()
             } else {
                 None
@@ -287,8 +309,8 @@ impl App {
         let dir_owned = raw_dir.trim().to_owned();
         let dir_key = dir.to_owned();
         self.new_worktree_mut().mark_refreshed(key.as_str(), &dir_key);
-        self.job(move |srv| {
-            let resolved = srv.resolve_location(&dir_owned).ok();
+        self.job_async(move |srv| async move {
+            let resolved = srv.resolve_location(&dir_owned).await.ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some(loc) = resolved else { return };
                 crate::servers::runtime::with_server(s, &key, |s| {
@@ -339,7 +361,7 @@ impl App {
     }
 }
 
-pub fn trigger(s: &App, p: &Pal, current: &str) -> El {
+pub fn trigger(s: &App, p: &Pal, current: TriggerBranch<'_>) -> El {
     opencode_feature_workspace_tools::new_worktree::trigger::<App>(s, p, current)
 }
 

@@ -296,11 +296,8 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
     match effect {
         Effect::ConnectHttp { attempt, http } => {
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let health = match http.password.as_ref() {
-                    Some(pw) => pw.expose_secret(|p| super::check(&http.url, http.username.as_deref(), Some(p), Duration::from_secs(30))),
-                    None => super::check(&http.url, http.username.as_deref(), None, Duration::from_secs(30)),
-                };
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
                 let event = match health {
                     super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
                     super::Health::Unauthorized => {
@@ -323,8 +320,8 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&DIALOG).session.redeemed_for(c));
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let (event, redeemed) = pair(attempt, &link, preferred, last);
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let (event, redeemed) = pair(attempt, &link, preferred, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&DIALOG).session;
@@ -450,7 +447,7 @@ pub(super) fn apply_page_server_auth(
 
 /// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
 /// then checks the server, the edited address first.
-pub(super) fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
+pub(super) async fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
     let failed = |error| (Event::SubmitFailed { attempt, error }, None);
     let Some(link) = pairing::pairing_link(value) else {
         if pairing::legacy_pairing_link(value) {
@@ -461,21 +458,21 @@ pub(super) fn pair(attempt: u64, value: &str, preferred: Option<String>, last: O
     let paired = match last.filter(|(code, _)| *code == link.code) {
         // The same code again: an address the user edited since wins.
         Some((_, p)) => pairing::Pairing { url: if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) }, password: p.password },
-        None => match pairing::redeem(&link) {
+        None => match pairing::redeem(&link).await {
             pairing::Redeemed::Paired(p) => p,
             pairing::Redeemed::Expired => return failed(Error::Redeem(t!("server.connect.link.expired").to_owned())),
             pairing::Redeemed::Unreachable => return failed(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")))),
         },
     };
     if let Some(url) = preferred.filter(|u| *u != paired.url)
-        && check_paired(&url, &paired.password) == super::Health::Healthy
+        && check_paired(&url, &paired.password).await == super::Health::Healthy
     {
         return (
             Event::SubmitSucceeded { attempt, http: machine::Http { url, username: None, password: Some(paired.password) } },
             None,
         );
     }
-    let error = match check_paired(&paired.url, &paired.password) {
+    let error = match check_paired(&paired.url, &paired.password).await {
         super::Health::Healthy => {
             return (
                 Event::SubmitSucceeded {
@@ -491,8 +488,8 @@ pub(super) fn pair(attempt: u64, value: &str, preferred: Option<String>, last: O
     (Event::SubmitFailed { attempt, error }, Some((link.code, paired)))
 }
 
-fn check_paired(url: &str, password: &SecretString) -> super::Health {
-    password.expose_secret(|pw| super::check(url, None, Some(pw), Duration::from_secs(30)))
+async fn check_paired(url: &str, password: &SecretString) -> super::Health {
+    super::check_secret(url, None, Some(password), Duration::from_secs(30)).await
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
@@ -522,17 +519,45 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let token = |name: &str, fallback| session_view::palette::token(p.dark, name).unwrap_or(fallback);
     let label = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
     let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
-    let error = v.error.as_ref().map(|e| text(error_words(e)).font(rune::TextStyle::new(11.0, 440.0).lh(16.0)).color(token("state-fg-danger", p.danger)).wrap().role("alert").key("dialog-server-error"));
-    let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).selection_style(p.field_selection).invalid(invalid).disabled(v.disabled)
+    let error_text = v.error.as_ref().map(error_words);
+    let error = error_text.as_deref().map(|words| {
+        text(words.to_owned())
+            .font(rune::TextStyle::new(11.0, 440.0).lh(16.0))
+            .color(token("state-fg-danger", p.danger))
+            .wrap()
+            .role("alert")
+            .key("dialog-server-error")
+    });
+    let field = |key: &str,
+                 edit: &TextEdit,
+                 name: &str,
+                 placeholder: &str,
+                 invalid: bool,
+                 pick: fn(&mut App) -> &mut TextEdit,
+                 which: Field| {
+        let mut input = TextInput::new(edit)
+            .large()
+            .width(None)
+            .placeholder(placeholder.to_owned())
+            .label(name.to_owned())
+            .selection_style(p.field_selection)
+            .invalid(invalid)
+            .disabled(v.disabled)
             .on_edit(move |s: &mut App| pick(s))
             .on_change(move |s: &mut App, tx: &mut Tx| {
                 let value = pick(s).text.clone();
                 dispatch(s, Event::FieldChanged(which, value), tx);
             })
-            .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
-            .build(k)
-            .key(key.to_owned())
+            .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx));
+        if invalid && let Some(msg) = error_text.as_deref() {
+            input = input.description(msg);
+        }
+        let built = input.build(k).key(key.to_owned());
+        if invalid && error_text.is_some() {
+            built.described_by("dialog-server-error")
+        } else {
+            built
+        }
     };
     let group = |children: Vec<El>| col().w_full().min_w(0.0).gap(8.0).children(children);
     let mut body = col().key("dialog-server-form").w_full().min_w(0.0).gap(24.0);
@@ -545,20 +570,21 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     let invalid = v.error.is_some();
     if state.method == Method::Password {
-        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
+        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
         g.extend(error);
         body = body.child(group(g));
     } else {
-        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
+        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link"), t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
         g.extend(error);
         body = body.child(group(g));
     }
-    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
+    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
     if state.method == Method::Password {
         let password_field = secret_field(
             k,
             p.field_selection,
             &d.password,
+            t!("dialog.server.add.password"),
             t!("dialog.server.add.passwordPlaceholder"),
             v.disabled,
             "dialog-server-password",
@@ -595,7 +621,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let submit = crate::widgets::button(submit_label, ButtonVariant::Contrast).disabled(v.disabled).on_press(|s: &mut App, tx: &mut Tx| submit_form(s, tx)).build(k).key("dialog-server-submit");
     // The clip goes on a child: on the card it would clip the card's own shadow too.
     let card = col().w_full().clip_rounded(12.0)
-        .child(row().key("dialog-server-header").w_full().padding(16.0).center_y().child(text(title).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
+        .child(row().key("dialog-server-header").w_full().padding(16.0).center_y().child(text(title).role("heading").level(2).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
         // `divider-v2`: a 1 point rule drawn at half its height (`scaleY(0.5)`).
         .child(rune::hairline(p.q.border_strong).w_full())
         .child(col().key("dialog-server-body").w_full().min_w(0.0).px(16.0).pt(16.0).pb(8.0).child(body))
@@ -618,6 +644,7 @@ pub(super) fn secret_field(
     k: &rune_kit::Kit,
     selection: rune::SelectionStyle,
     secret: &SecretInput,
+    label: &str,
     placeholder: &str,
     disabled: bool,
     key: &'static str,
@@ -644,7 +671,7 @@ pub(super) fn secret_field(
     }
     let field = rune_kit::headless::TextField::wrap(raw)
         .single_line()
-        .label(placeholder.to_owned())
+        .label(label.to_owned())
         .placeholder_text(placeholder.to_owned())
         .disabled(disabled)
         .invalid(false)

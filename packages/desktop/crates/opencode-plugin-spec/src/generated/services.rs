@@ -1,7 +1,7 @@
 //! Static service, method, signal, and field descriptors for every contract service.
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
-use crate::{FieldSpec, Half, MethodSpec, ParamSpec, ServiceName, ServiceSpec, SignalSpec};
+use crate::{Capability, FieldSpec, Half, MethodSpec, ParamSpec, ServiceName, ServiceSpec, SignalSpec};
 
 /// Static contract descriptor for the `Sessions` service.
 pub static SESSIONS_SERVICE: ServiceSpec = ServiceSpec {
@@ -13,6 +13,7 @@ pub static SESSIONS_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "options", ty: "SessionListOptions", optional: true }], ret: "{ Session }" },
         MethodSpec { name: "Routed", yields: false, halves: &[], params: &[], ret: "Session?" },
         MethodSpec { name: "Open", yields: false, halves: &[], params: &[], ret: "{ Session }" },
+        MethodSpec { name: "SetOwner", yields: false, halves: &[Half::Window], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "spec", ty: "SessionOwnerSpec", optional: true }], ret: "()" },
     ],
     signals: &[SignalSpec { name: "Changed", halves: &[] }, SignalSpec { name: "RoutedChanged", halves: &[] }],
 };
@@ -112,6 +113,9 @@ pub static CONTRACTS_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "Provide", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "value", ty: "any", optional: false }], ret: "Contribution" },
         MethodSpec { name: "Use", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "Live<any>" },
         MethodSpec { name: "Summary", yields: false, halves: &[], params: &[], ret: "{ [string]: LiveState }" },
+        MethodSpec { name: "Register", yields: false, halves: &[], params: &[ParamSpec { name: "registryId", ty: "string", optional: false }, ParamSpec { name: "item", ty: "any", optional: false }], ret: "Contribution" },
+        MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "registryId", ty: "string", optional: false }], ret: "{ any }" },
+        MethodSpec { name: "RegistryChanged", yields: false, halves: &[], params: &[ParamSpec { name: "registryId", ty: "string", optional: false }], ret: "Signal<string>" },
     ],
     signals: &[],
 };
@@ -271,6 +275,8 @@ pub static THEME_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "IsDark", yields: false, halves: &[], params: &[], ret: "boolean" },
         MethodSpec { name: "Resolve", yields: false, halves: &[], params: &[ParamSpec { name: "color", ty: "Color", optional: false }], ret: "string" },
         MethodSpec { name: "Font", yields: false, halves: &[], params: &[ParamSpec { name: "family", ty: "FontFamily", optional: false }], ret: "string" },
+        MethodSpec { name: "Scheme", yields: false, halves: &[], params: &[], ret: "ThemeScheme" },
+        MethodSpec { name: "SetScheme", yields: false, halves: &[Half::Window], params: &[ParamSpec { name: "scheme", ty: "ThemeScheme", optional: false }], ret: "()" },
     ],
     signals: &[SignalSpec { name: "Changed", halves: &[] }],
 };
@@ -292,9 +298,15 @@ pub static APP_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "PluginOptions", yields: false, halves: &[], params: &[], ret: "{ [string]: any }" },
         MethodSpec { name: "PluginDataDir", yields: false, halves: &[], params: &[], ret: "string" },
         MethodSpec { name: "TempDir", yields: false, halves: &[], params: &[], ret: "string" },
+        MethodSpec { name: "ReadDataFileAsync", yields: true, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: false }, ParamSpec { name: "options", ty: "DataFileOptions", optional: true }], ret: "string?" },
+        MethodSpec { name: "ReadDataBytesAsync", yields: true, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: false }, ParamSpec { name: "options", ty: "DataFileOptions", optional: true }], ret: "buffer?" },
+        MethodSpec { name: "WriteDataFileAsync", yields: true, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: false }, ParamSpec { name: "content", ty: "string | buffer", optional: false }, ParamSpec { name: "options", ty: "DataFileOptions", optional: true }], ret: "WriteFileResult" },
+        MethodSpec { name: "ListDataDirAsync", yields: true, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: true }, ParamSpec { name: "options", ty: "DataFileOptions", optional: true }], ret: "{ DirEntry }?" },
+        MethodSpec { name: "DeleteDataFileAsync", yields: true, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: false }, ParamSpec { name: "options", ty: "DataFileOptions", optional: true }], ret: "boolean" },
         MethodSpec { name: "SetBadge", yields: false, halves: &[], params: &[ParamSpec { name: "count", ty: "integer", optional: true }], ret: "()" },
+        MethodSpec { name: "Route", yields: false, halves: &[Half::Window], params: &[], ret: "RouteInfo" },
     ],
-    signals: &[SignalSpec { name: "LocaleChanged", halves: &[] }, SignalSpec { name: "ReducedMotionChanged", halves: &[] }, SignalSpec { name: "BeforeQuit", halves: &[Half::App] }, SignalSpec { name: "HostWindowClosed", halves: &[] }, SignalSpec { name: "VisibilityChanged", halves: &[Half::Window] }],
+    signals: &[SignalSpec { name: "LocaleChanged", halves: &[] }, SignalSpec { name: "ReducedMotionChanged", halves: &[] }, SignalSpec { name: "BeforeQuit", halves: &[Half::App] }, SignalSpec { name: "HostWindowClosed", halves: &[] }, SignalSpec { name: "RouteChanged", halves: &[Half::Window] }, SignalSpec { name: "VisibilityChanged", halves: &[Half::Window] }],
 };
 
 /// Static contract descriptor for the `System` service.
@@ -305,6 +317,7 @@ pub static SYSTEM_SERVICE: ServiceSpec = ServiceSpec {
     methods: &[
         MethodSpec { name: "CopyText", yields: false, halves: &[], params: &[ParamSpec { name: "text", ty: "string", optional: false }], ret: "()" },
         MethodSpec { name: "ClipboardImageAsync", yields: true, halves: &[Half::Window], params: &[], ret: "ClipboardImageResult?" },
+        MethodSpec { name: "ClipboardTextAsync", yields: true, halves: &[Half::Window], params: &[], ret: "string?" },
         MethodSpec { name: "OpenExternal", yields: false, halves: &[], params: &[ParamSpec { name: "url", ty: "string", optional: false }], ret: "()" },
         MethodSpec { name: "Reveal", yields: false, halves: &[], params: &[ParamSpec { name: "path", ty: "string", optional: false }], ret: "()" },
         MethodSpec { name: "Now", yields: false, halves: &[], params: &[], ret: "number" },
@@ -442,8 +455,14 @@ pub static COMPOSER_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "UpdateAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "patch", ty: "ComposerAttachmentPatch", optional: false }], ret: "boolean" },
         MethodSpec { name: "DetachAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
         MethodSpec { name: "SendAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "IsEmpty", yields: false, halves: &[], params: &[], ret: "boolean" },
+        MethodSpec { name: "Agent", yields: false, halves: &[], params: &[], ret: "string?" },
+        MethodSpec { name: "SetAgent", yields: false, halves: &[], params: &[ParamSpec { name: "agent", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "Selection", yields: false, halves: &[], params: &[], ret: "EditorSelection" },
+        MethodSpec { name: "SetSelection", yields: false, halves: &[], params: &[ParamSpec { name: "anchor", ty: "integer", optional: false }, ParamSpec { name: "focus", ty: "integer", optional: false }], ret: "boolean" },
+        MethodSpec { name: "RevealCaret", yields: false, halves: &[], params: &[], ret: "()" },
     ],
-    signals: &[SignalSpec { name: "PickerChanged", halves: &[] }, SignalSpec { name: "TextChanged", halves: &[] }, SignalSpec { name: "FocusChanged", halves: &[] }],
+    signals: &[SignalSpec { name: "PickerChanged", halves: &[] }, SignalSpec { name: "TextChanged", halves: &[] }, SignalSpec { name: "FocusChanged", halves: &[] }, SignalSpec { name: "Submitted", halves: &[] }],
 };
 
 /// Static contract descriptor for the `Office` service.
@@ -542,6 +561,8 @@ pub static IMAGES_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "FromRgba", yields: false, halves: &[], params: &[ParamSpec { name: "pixels", ty: "buffer | string", optional: false }, ParamSpec { name: "width", ty: "number", optional: false }, ParamSpec { name: "height", ty: "number", optional: false }], ret: "ImageId?" },
         MethodSpec { name: "CreateSurface", yields: false, halves: &[], params: &[ParamSpec { name: "width", ty: "integer", optional: false }, ParamSpec { name: "height", ty: "integer", optional: false }], ret: "ImageId?" },
         MethodSpec { name: "UpdateRgba", yields: false, halves: &[], params: &[ParamSpec { name: "image", ty: "ImageId", optional: false }, ParamSpec { name: "pixels", ty: "buffer | string", optional: false }, ParamSpec { name: "width", ty: "integer", optional: false }, ParamSpec { name: "height", ty: "integer", optional: false }], ret: "boolean" },
+        MethodSpec { name: "UpdateRgbaRect", yields: false, halves: &[], params: &[ParamSpec { name: "image", ty: "ImageId", optional: false }, ParamSpec { name: "x", ty: "integer", optional: false }, ParamSpec { name: "y", ty: "integer", optional: false }, ParamSpec { name: "width", ty: "integer", optional: false }, ParamSpec { name: "height", ty: "integer", optional: false }, ParamSpec { name: "bytes", ty: "buffer | string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "UpdateEncodedAsync", yields: true, halves: &[], params: &[ParamSpec { name: "image", ty: "ImageId", optional: false }, ParamSpec { name: "bytes", ty: "buffer | string", optional: false }], ret: "boolean" },
         MethodSpec { name: "Release", yields: false, halves: &[], params: &[ParamSpec { name: "image", ty: "ImageId", optional: false }], ret: "()" },
     ],
     signals: &[],
@@ -580,6 +601,7 @@ pub static AUDIO_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "Pause", yields: false, halves: &[], params: &[], ret: "()" },
         MethodSpec { name: "Resume", yields: false, halves: &[], params: &[], ret: "()" },
         MethodSpec { name: "Stop", yields: false, halves: &[], params: &[], ret: "()" },
+        MethodSpec { name: "SetVolume", yields: false, halves: &[], params: &[ParamSpec { name: "volume", ty: "number", optional: false }], ret: "()" },
         MethodSpec { name: "ListInputDevicesAsync", yields: true, halves: &[], params: &[], ret: "{ AudioInputDevice }" },
         MethodSpec { name: "StartCaptureAsync", yields: true, halves: &[], params: &[ParamSpec { name: "opts", ty: "AudioCaptureOptions", optional: true }], ret: "AudioCaptureHandle?" },
     ],
@@ -666,6 +688,8 @@ pub static WINDOWS_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "SetAlwaysOnTop", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "alwaysOnTop", ty: "boolean", optional: false }], ret: "()" },
         MethodSpec { name: "Focus", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "()" },
         MethodSpec { name: "List", yields: false, halves: &[], params: &[], ret: "{ WindowInfo }" },
+        MethodSpec { name: "Displays", yields: false, halves: &[], params: &[], ret: "{ DisplayInfo }" },
+        MethodSpec { name: "ParentBounds", yields: false, halves: &[], params: &[], ret: "WindowBounds?" },
     ],
     signals: &[SignalSpec { name: "Changed", halves: &[] }],
 };
@@ -697,6 +721,25 @@ pub static COMMENTS_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "SetFocused", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: true }], ret: "()" },
     ],
     signals: &[SignalSpec { name: "Changed", halves: &[] }],
+};
+
+/// Static contract descriptor for the `Shaders` service.
+pub static SHADERS_SERVICE: ServiceSpec = ServiceSpec {
+    name: "Shaders",
+    halves: &[Half::Window],
+    fields: &[],
+    methods: &[
+        MethodSpec { name: "Create", yields: false, halves: &[], params: &[ParamSpec { name: "source", ty: "string", optional: false }, ParamSpec { name: "entryPoint", ty: "string", optional: true }], ret: "string?" },
+        MethodSpec { name: "Load", yields: false, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: false }, ParamSpec { name: "entryPoint", ty: "string", optional: true }], ret: "string?" },
+        MethodSpec { name: "Release", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "Status", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "ShaderStatus" },
+        MethodSpec { name: "Uniforms", yields: false, halves: &[], params: &[ParamSpec { name: "values", ty: "{ number }", optional: true }], ret: "string?" },
+        MethodSpec { name: "SetUniforms", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "values", ty: "{ number }", optional: false }, ParamSpec { name: "offset", ty: "integer", optional: true }], ret: "boolean" },
+        MethodSpec { name: "ReleaseUniforms", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "SetWindowShader", yields: false, halves: &[], params: &[ParamSpec { name: "target", ty: "ShaderTarget", optional: false }, ParamSpec { name: "spec", ty: "WindowShaderSpec", optional: false }], ret: "Contribution" },
+        MethodSpec { name: "SetWindowFilter", yields: false, halves: &[], params: &[ParamSpec { name: "target", ty: "ShaderTarget", optional: false }, ParamSpec { name: "filter", ty: "ColorFilterSpec", optional: false }, ParamSpec { name: "order", ty: "number", optional: true }], ret: "Contribution" },
+    ],
+    signals: &[],
 };
 
 /// Static contract descriptor for the `Secrets` service.
@@ -759,6 +802,7 @@ impl ServiceName {
             Self::Windows => &WINDOWS_SERVICE,
             Self::Timeline => &TIMELINE_SERVICE,
             Self::Comments => &COMMENTS_SERVICE,
+            Self::Shaders => &SHADERS_SERVICE,
             Self::Secrets => &SECRETS_SERVICE,
         }
     }
@@ -798,7 +842,7 @@ impl ServiceName {
             Self::Commands => &[],
             Self::Theme => &["Changed"],
             Self::App => match half {
-                Half::Window => &["LocaleChanged", "ReducedMotionChanged", "HostWindowClosed", "VisibilityChanged"],
+                Half::Window => &["LocaleChanged", "ReducedMotionChanged", "HostWindowClosed", "RouteChanged", "VisibilityChanged"],
                 Half::App => &["LocaleChanged", "ReducedMotionChanged", "BeforeQuit", "HostWindowClosed"],
             },
             Self::System => &[],
@@ -814,7 +858,7 @@ impl ServiceName {
                 Half::App => &[],
             },
             Self::Composer => match half {
-                Half::Window => &["PickerChanged", "TextChanged", "FocusChanged"],
+                Half::Window => &["PickerChanged", "TextChanged", "FocusChanged", "Submitted"],
                 Half::App => &[],
             },
             Self::Office => &[],
@@ -848,8 +892,31 @@ impl ServiceName {
                 Half::Window => &["Changed"],
                 Half::App => &[],
             },
+            Self::Shaders => &[],
             Self::Secrets => &[],
         }
+    }
+
+    /// Capability declared in `contract.json` for acquiring this service, if any.
+    pub fn required_capability(self) -> Option<Capability> {
+        match self {
+            Self::Http => Some(Capability::Network),
+            Self::Process => Some(Capability::Process),
+            Self::Terminal => Some(Capability::Terminal),
+            Self::Browser => Some(Capability::Embeds),
+            Self::Power => Some(Capability::Power),
+            Self::Askpass => Some(Capability::Process),
+            Self::WebSocket => Some(Capability::Network),
+            Self::Embeds => Some(Capability::Embeds),
+            Self::Windows => Some(Capability::Windows),
+            Self::Secrets => Some(Capability::Secrets),
+            _ => None,
+        }
+    }
+
+    /// Whether acquiring this service requires a built-in/privileged plugin tier.
+    pub fn requires_builtin_tier(self) -> bool {
+        matches!(self, Self::Updater)
     }
 
     /// Static read-only field property names on this service.
@@ -897,6 +964,7 @@ impl ServiceName {
             Self::Windows => &[],
             Self::Timeline => &[],
             Self::Comments => &[],
+            Self::Shaders => &[],
             Self::Secrets => &[],
         }
     }

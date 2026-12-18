@@ -53,7 +53,7 @@ pub(crate) use log::INLINE as LOG_INLINE;
 
 /// Approximate UI-thread heap bytes retained in tool-view TLS caches
 /// (`FLAT_CALLS_CACHE` + `OPEN_DIFFS` + `DIFF_PREP_CACHE` + `EDIT_COUNTS`/`CHAINED_COUNTS` +
-/// `VIEWABLE` + `LOG_CACHE` + `HIGHLIGHT_CACHE` + `MEDIA_META_CACHE` +
+/// `VIEWABLE` + `LOG_CACHE` + `HIGHLIGHT_CACHE` + `MEDIA_META_CACHE` + `DETAILS_CACHE` +
 /// `turns::codemode::cache::CACHE`).
 pub fn tls_cache_bytes() -> usize {
     execute::flat_calls_cache_bytes()
@@ -64,6 +64,7 @@ pub fn tls_cache_bytes() -> usize {
         .saturating_add(log::cache_bytes())
         .saturating_add(console::highlight_cache_bytes())
         .saturating_add(media::cache_bytes())
+        .saturating_add(details::cache_bytes())
         .saturating_add(crate::turns::codemode::cache_bytes())
 }
 
@@ -76,6 +77,9 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     log::rest_trim(drop_all);
     console::rest_trim(drop_all);
     media::rest_trim(drop_all);
+    if drop_all {
+        details::clear_on_rest();
+    }
     crate::turns::codemode::rest_trim(drop_all);
 }
 

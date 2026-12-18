@@ -10,8 +10,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::path::{Component, Path, PathBuf};
 
 /// Validates `path` for a Linux browser IPC socket and returns its absolutized form.
 ///
@@ -103,6 +103,92 @@ pub(crate) fn validate(path: &Path, uid: u32) -> Result<PathBuf, String> {
     }
     path.file_name().ok_or_else(|| FALLBACK.to_owned())?;
     Ok(path)
+}
+/// Validates the primary Linux socket `path`, falling back fail-closed to a private `0700`
+/// `opencode` directory under `XDG_RUNTIME_DIR` when set to a non-empty absolute path without `..`.
+///
+/// Both `XDG_RUNTIME_DIR` (before directory creation) and the final socket path must pass
+/// [`validate`]; symlink, ownership, and permission checks are never bypassed. When both fail,
+/// returns an error naming the primary failure, the fallback failure, and configuration guidance.
+pub(crate) fn validate_or_xdg_runtime(
+    primary: &Path,
+    socket_name: &str,
+    uid: u32,
+    fit: impl FnOnce(PathBuf) -> Result<PathBuf, &'static str>,
+) -> Result<PathBuf, String> {
+    let primary_err = match validate(primary, uid) {
+        Ok(valid) => return Ok(valid),
+        Err(err) => err,
+    };
+    match try_xdg_runtime_socket(socket_name, uid, fit) {
+        Ok(valid) => Ok(valid),
+        Err(fallback_err) => Err(format!(
+            "{primary_err}; XDG_RUNTIME_DIR fallback failed ({fallback_err}); set XDG_RUNTIME_DIR or XDG_CACHE_HOME to a private 0700 directory (or OPENCODE_BROWSER_SOCKET in debug builds)"
+        )),
+    }
+}
+
+fn try_xdg_runtime_socket(
+    socket_name: &str,
+    uid: u32,
+    fit: impl FnOnce(PathBuf) -> Result<PathBuf, &'static str>,
+) -> Result<PathBuf, String> {
+    let Some(raw) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) else {
+        return Err("XDG_RUNTIME_DIR is unset or empty".to_owned());
+    };
+    let runtime_dir = PathBuf::from(raw);
+    if !is_clean_absolute(&runtime_dir) {
+        return Err(format!(
+            "XDG_RUNTIME_DIR {} must be a clean absolute path",
+            runtime_dir.display()
+        ));
+    }
+    let dir = runtime_dir.join("opencode");
+    // Validate `runtime_dir` (owned by `uid`, mode `0700`, real directory chain) before creating
+    // `opencode/` so we never traverse a symlink or create directories inside an untrusted folder.
+    validate(&dir, uid)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(&dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(format!("cannot create {}: {err}", dir.display())),
+    }
+    let candidate = validate(&dir.join(socket_name), uid)?;
+    let fitted = fit(candidate.clone()).map_err(str::to_owned)?;
+    if fitted == candidate {
+        Ok(candidate)
+    } else if !is_clean_absolute(&fitted) {
+        Err(format!(
+            "shortened socket path {} must be a clean absolute path",
+            fitted.display()
+        ))
+    } else {
+        validate(&fitted, uid)
+    }
+}
+
+fn is_clean_absolute(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Returns `true` when `path` is a clean absolute path (no `..`) whose existing components are
+/// all real directories (never symlinks, checked via `symlink_metadata`).
+pub(crate) fn is_symlink_free(path: &Path) -> bool {
+    if !is_clean_absolute(path) {
+        return false;
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component);
+        match prefix.symlink_metadata() {
+            Ok(meta) if !meta.is_dir() => return false,
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 /// Returns `true` only when `gid` is a verified local User Private Group for `uid`:

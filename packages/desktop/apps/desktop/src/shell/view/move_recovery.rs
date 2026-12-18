@@ -258,8 +258,8 @@ fn run(s: &mut App, effects: Vec<Effect>) {
                 }
                 let (srv_key, session, dir) = (server.clone(), session.clone(), dir.clone());
                 if with_server(s, &server, |s| {
-                    s.job(move |srv| {
-                        let moved = srv.move_session(&session, &dir);
+                    s.job_async(move |srv| async move {
+                        let moved = srv.move_session(&session, &dir).await;
                         Box::new(move |s: &mut App, tx: &mut Tx| {
                             if !rune::Tracked::untracked(&s.location)
                                 .recovery
@@ -285,8 +285,8 @@ fn run(s: &mut App, effects: Vec<Effect>) {
             Effect::Remove { attempt } => {
                 let (srv_key, project, dir) = (server.clone(), project.clone(), dir.clone());
                 if with_server(s, &server, |s| {
-                    s.job(move |srv| {
-                        let removed = srv.remove_worktree(&project, &dir);
+                    s.job_async(move |srv| async move {
+                        let removed = srv.remove_worktree(&project, &dir).await;
                         Box::new(move |s: &mut App, tx: &mut Tx| {
                             if !rune::Tracked::untracked(&s.location)
                                 .recovery
@@ -463,7 +463,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .clip_soft(0.0)
         .transition(Transition::none())
         .motion(Spring::NONE)
-        .modal(true, |s: &mut App| keep(s, &mut Tx::default()))
+        .modal_tx(true, keep)
         .child(header)
         .child(body);
     widgets::sized_modal("move-recovery", p, widgets::DialogSize::Normal, widgets::Fit::Content, widgets::dialog_window(cx, s.effective_zoom()), dialog)

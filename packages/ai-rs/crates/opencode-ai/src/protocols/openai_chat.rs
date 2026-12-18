@@ -1093,7 +1093,15 @@ fn lower_tool_result(
                         {
                             let mut mp = MediaPart::new(asset);
                             mp.filename = filename.clone();
-                            attachments.push(lower_media_part(&mp, hooks)?);
+                            let lowered = lower_media_part(&mp, hooks)?;
+                            // Image, video, and audio parts have no wire filename field, so label
+                            // hoisted attachments with their name; PDFs already carry file.filename.
+                            if let Some(name) = filename.as_deref().filter(|n| !n.is_empty())
+                                && lowered.get("type").and_then(Value::as_str) != Some("file")
+                            {
+                                attachments.push(json!({ "type": "text", "text": name }));
+                            }
+                            attachments.push(lowered);
                         }
                     }
                 }

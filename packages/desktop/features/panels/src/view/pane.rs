@@ -67,8 +67,11 @@ fn launchers_fill(reg: &ResolvedRegion, pane: SessionPane) -> bool {
 }
 
 pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> bool {
-    let empty_tabs = SessionTabs::default();
-    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = host.side().sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let held = closing_side_entry(host, reg, pane);
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
     if shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref()).is_some() {
@@ -101,9 +104,12 @@ pub(super) fn hash_side_region_stamp(
     body_w: f32,
 ) -> u64 {
     let side = host.side();
-    let empty_tabs = SessionTabs::default();
     let stored_state = side.sessions.get(&reg.session_id);
-    let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = stored_state {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
     let mut h = DefaultHasher::new();
     (
@@ -174,9 +180,12 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
 ) -> El {
     let (reserve_toggle, pane_visible, in_strip, unlisted) = flags;
     let side = host.side_untracked();
-    let empty_tabs = SessionTabs::default();
     let stored_state = side.sessions.get(&reg.session_id);
-    let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = stored_state {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
     let (shown_new, live_new) = {
@@ -227,10 +236,10 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         let (mut bar_key_buf, mut bar_key_owned) = ([0u8; 160], String::new());
         let bar_key = stack_region_key(&mut bar_key_buf, &mut bar_key_owned, prefix, &reg.session_id);
         rune::memo(bar_key, bar_hash, || {
+            let new_id = shown_new.map(|n| n.id.as_str());
             let inner = if side_pane && compact_bar {
-                super::strip::compact_side_bar(host, p, pane, &entries, active, focused)
+                super::strip::compact_side_bar(host, p, pane, &entries, active, new_id, focused)
             } else {
-                let new_id = shown_new.map(|n| n.id.as_str());
                 let size = (reg.session_id.as_str(), bar_w);
                 tab_bar(
                     host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
@@ -260,13 +269,50 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         empty_pane_view(p)
     };
 
-    let mut frame = col().key(format!("pane-{}", pane_slug(pane))).w_full().min_w(0.0).min_h(0.0)
+    let slug = pane_slug(pane);
+    let frame = col()
+        .key(format!("pane-{slug}"))
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
         .on_background_press(move |s: &mut H| focus_pane_background(s, pane));
+    // Keep `pane-panel-{slug}` mounted unconditionally so showing or hiding the tab bar, opening a
+    // launcher, or emptying the pane does not shift descendant key paths and drop focus or scroll.
+    let mut panel = col()
+        .key(format!("pane-panel-{slug}"))
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0);
     if let Some(bar) = bar {
+        let is_compact = side_pane && compact_bar;
+        let active_tab_key = if let Some(nt) = shown_new {
+            (!is_compact).then(|| format!("side-new-{}", nt.id))
+        } else {
+            pane_active
+                .as_deref()
+                .filter(|k| entries.iter().any(|e| e.key == *k))
+                .map(|k| {
+                    let prefix = if is_compact {
+                        "side-compact-tab-"
+                    } else {
+                        "side-tab-"
+                    };
+                    format!("{prefix}{}", super::strip::safe_id(k))
+                })
+        };
+        if let Some(tab_key) = active_tab_key {
+            panel = panel.role("tabpanel").labelled_by(tab_key);
+        }
         // `tabs.css:589`: `border-bottom: 0.5px solid border-base`, a device pixel of room.
-        frame = frame.child(bar).child(rune::rule(0.5, p.border));
+        frame
+            .child(bar)
+            .child(rune::rule(0.5, p.border))
+            .child(panel.child(content))
+    } else {
+        frame.child(panel.child(content))
     }
-    frame.child(content)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -310,6 +356,7 @@ fn compute_bar_hash(
             side.width_holds[pane as usize]
                 .active(session_id, pane_w, entries.len() + live_new.len())
                 .to_bits(),
+            host.panel_end_slots_version(),
         ),
     )
         .hash(&mut h);

@@ -53,6 +53,11 @@ fn toggle_file_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx
     }
 }
 
+/// Whether `path` shows as rendered Markdown or HTML, the previews capped at [`markdown::READ_W`].
+fn widenable(ws: &SessionFiles, path: &str, rendered: bool) -> bool {
+    rendered && (markdown::is_markdown(path) || ws.html.contains_key(path))
+}
+
 fn toggle_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
     if !host_session_matches(host, sid) {
         return;
@@ -82,8 +87,11 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
     let Some(path) = active_path.filter(|_| !placeholder) else {
         return files_placeholder(p);
     };
-    let empty = SessionFiles::default();
-    let ws = if session_matches(s, ws, session_id) { ws } else { &empty };
+    let ws = if session_matches(s, ws, session_id) {
+        ws
+    } else {
+        s.files_untracked().empty_session()
+    };
     let doc = ws.docs.get(path);
     if let Some(d) = doc
         && !ws.is_forced_source(path)
@@ -149,6 +157,18 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
             label,
             label,
             at(markdown::toggle_rendered),
+        ));
+    }
+    if widenable(ws, path, rendered) {
+        let lbl = opencode_i18n::t!("rune.files.fullWidth");
+        actions.push(tool::<H>(
+            p,
+            "files-width-btn",
+            &markdown::FULL_WIDTH_ICON,
+            s.files().read_width == markdown::ReadWidth::Full,
+            lbl,
+            lbl,
+            |s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx),
         ));
     }
     if lines {
@@ -236,8 +256,11 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
     route: Route,
 ) -> El {
-    let empty = SessionFiles::default();
-    let ws = if session_matches(s, ws, session_id) { ws } else { &empty };
+    let ws = if session_matches(s, ws, session_id) {
+        ws
+    } else {
+        s.files_untracked().empty_session()
+    };
     code_area_inner(
         s,
         p,
@@ -259,6 +282,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
                     source,
                     open,
                     meta,
+                    widenable(ws, path, rendered).then_some(s.files().read_width),
                 )
             },
             find_bar: &|edit, total, active, spellcheck| {
@@ -274,7 +298,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
                 find_bar(p, edit, total, active, spellcheck, bar)
             },
             html: &|page, pose_layer, find| {
-                html::view::<H>(session_id, path, p, page, pose_layer, find.painter(p))
+                html::view::<H>(session_id, path, p, page, s.files().read_width, pose_layer, find.painter(p))
             },
             table: &|table, doc_rev, find_stamp, painter| {
                 table_view::view::<H>(

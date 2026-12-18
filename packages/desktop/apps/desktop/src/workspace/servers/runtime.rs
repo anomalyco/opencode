@@ -181,7 +181,7 @@ pub fn listed() -> Vec<Listed> { RUNTIME.with_borrow(|r| r.listed.clone()) }
 pub fn version() -> u64 { RUNTIME.with_borrow(|r| r.version) }
 /// Changes whenever the sidecar's endpoint or credentials do, even before `sync` runs.
 pub(crate) fn sidecar_stamp() -> u64 { RUNTIME.with_borrow(|r| r.sidecar_gen) }
-pub(super) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
+pub(crate) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
 
 /// True when a managed local sidecar published a newer endpoint version that
 /// `servers::runtime::poll` has not yet consumed (lock-free atomic + TLS read).
@@ -411,7 +411,6 @@ pub fn active(s: &App) -> &ServerKey {
     &s.checkout.slot.active
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn parked_half<'a>(s: &'a App, key: &ServerKey) -> Option<&'a Half> {
     s.checkout.slot.parked.iter().find(|(k, ..)| k == key).map(|(_, _, h)| h)
 }
@@ -461,7 +460,6 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<Server> {
 }
 
 /// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_parked_session_data<R>(
     s: &App,
     key: &ServerKey,
@@ -472,7 +470,6 @@ pub(crate) fn with_parked_session_data<R>(
 
 /// Reads a parked server's browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
 /// `requests`) without swapping checkouts or subscribing.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_parked_browser_rpc_data<R>(
     s: &App,
     key: &ServerKey,

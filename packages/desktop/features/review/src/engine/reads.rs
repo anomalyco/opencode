@@ -31,7 +31,7 @@ pub fn prefetch_vcs(host: &mut dyn ReviewHost, directory: &str) {
     let dir = directory.to_owned();
     let review = host.review_mut();
     review.vcs_asked = Some(key.clone());
-    review.vcs_fetch.request((key, dir), move |((base, dkey), dir)| (base, dkey, fetch_live_vcs(&srv, &dir)));
+    review.vcs_fetch.request((key, dir), move |((base, dkey), dir)| async move { (base, dkey, fetch_live_vcs(&srv, &dir).await) });
 }
 
 /// Invalidates cached VCS metadata for `directory` when `vcs.branch.updated` arrives and refreshes
@@ -227,9 +227,11 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
         }
     };
     host.trace_review_asked(session_id, rev);
-    host.review_mut().diff_fetch.request(spec, move |spec| match scope {
-        ReviewFetchScope::SummaryOnly => fetch_live_summary_only(&srv, spec),
-        ReviewFetchScope::Full => fetch_live_diff_only(&srv, spec),
+    host.review_mut().diff_fetch.request(spec, move |spec| async move {
+        match scope {
+            ReviewFetchScope::SummaryOnly => fetch_live_summary_only(&srv, spec).await,
+            ReviewFetchScope::Full => fetch_live_diff_only(&srv, spec).await,
+        }
     });
 }
 

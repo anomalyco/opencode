@@ -18,6 +18,7 @@ use rustc_hash::FxHashSet;
 use session_view::palette::Pal;
 
 use crate::App;
+use crate::shell::navigation::{self, NavCacheStamp};
 use crate::tabs::actions::NavSurface;
 
 use machine::{SidebarSelectionEvent, SidebarSelectionState};
@@ -25,12 +26,54 @@ use model::SelectionSummary;
 
 pub(crate) const BULK_DELETE_OVERLAY_ID: &str = "dialog.sidebar_bulk_delete";
 
+type CellVer = (u64, u64);
+
+#[inline]
+fn cell_ver<T>(t: &rune::Tracked<T>) -> CellVer {
+    (rune::Tracked::id(t), rune::Tracked::version(t))
+}
+
+#[inline]
+fn slot_ver<T: 'static>(s: &App, slot: &'static Slot<T>) -> CellVer {
+    (s.kernel.slots.cell_id(slot), s.kernel.slots.version(slot))
+}
+
+#[derive(PartialEq, Eq)]
+struct TabsPruneStamp {
+    source: CellVer,
+    tabs: CellVer,
+    pins: CellVer,
+    checkout: CellVer,
+    route: CellVer,
+    settings_open: bool,
+    servers_ver: u64,
+    sidecar_stamp: u64,
+    plugin_servers_ver: u64,
+    home_store_ver: u64,
+    owners_ver: u64,
+    strip_motion: CellVer,
+    sessions_lineage: CellVer,
+    session_states: CellVer,
+    local_server_disabled: bool,
+}
+
+/// Version stamp of every input that can change the key set returned by `model::collect_items` for
+/// the active `NavSurface` (`NavSurface::Narrow` is rejected by `enabled` before stamping).
+/// `Sessions` reuses `shell::navigation::NavCacheStamp` directly so it stays in lockstep with
+/// `cached_view`. Both variants are boxed to keep `SidebarSelectionStore` compact while idle and
+/// prevent enum-variant size skew; cache hits compare against stack values without allocating.
+enum PruneStamp {
+    Tabs(Box<TabsPruneStamp>),
+    Sessions(Box<NavCacheStamp>),
+}
+
 #[derive(Default)]
 pub(crate) struct SidebarSelectionStore {
     pub(crate) state: SidebarSelectionState,
     pub(crate) last_mode: Option<NavSurface>,
     pub(crate) confirm_delete: Option<Vec<(ServerKey, String)>>,
     pub(crate) mod_held: bool,
+    prune_stamp: Option<PruneStamp>,
 }
 
 pub(crate) static SIDEBAR_SELECTION: Slot<SidebarSelectionStore> = Slot::new();
@@ -59,10 +102,12 @@ impl Feature<App> for SidebarSelectionFeature {
     }
 }
 
-/// Whether sidebar multi-select is enabled for the active sidebar surface.
+/// Whether sidebar multi-select is enabled for the active sidebar surface. Side tabs have their
+/// own (`tabs::sections`).
 pub(crate) fn enabled(s: &App) -> bool {
     s.shows_sidebar()
         && s.nav_surface() != NavSurface::Narrow
+        && !crate::tabs::sections::on(s)
         && crate::session::meta::flags::any_server_flag(s, "sidebar_multi_select")
 }
 
@@ -111,7 +156,9 @@ pub(crate) fn clear(s: &mut App, tx: &mut Tx) {
     if !s.kernel.slots.untracked(&SIDEBAR_SELECTION).state.is_active() {
         return;
     }
-    if s.kernel.slots.get_mut(&SIDEBAR_SELECTION).state.step(SidebarSelectionEvent::Clear) {
+    let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
+    store.prune_stamp = None;
+    if store.state.step(SidebarSelectionEvent::Clear) {
         tx.instant();
     }
 }
@@ -153,6 +200,7 @@ pub(crate) fn handle_press(s: &mut App, key: &str, tx: &mut Tx) -> bool {
     let mode = s.nav_surface();
     let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
     store.last_mode = Some(mode);
+    store.prune_stamp = None;
     if store.state.step(event) {
         tx.instant();
     }
@@ -186,6 +234,40 @@ pub(crate) fn bar(s: &App, p: &Pal) -> Option<El> {
     view::bar(s, p)
 }
 
+fn tabs_prune_stamp(s: &App) -> TabsPruneStamp {
+    TabsPruneStamp {
+        source: cell_ver(&s.source),
+        tabs: cell_ver(&s.tabs),
+        pins: slot_ver(s, &crate::tabs::pins::PINS),
+        checkout: cell_ver(s.checkout.tracked()),
+        route: cell_ver(&s.route),
+        settings_open: s.settings_open(),
+        servers_ver: crate::servers::version(),
+        sidecar_stamp: crate::servers::runtime::sidecar_stamp(),
+        plugin_servers_ver: crate::plugin_host::server_sources::version(),
+        home_store_ver: crate::projects::home::store_version(),
+        owners_ver: crate::plugin_host::services::session::owners::version(s),
+        strip_motion: slot_ver(s, &crate::tabs::strip_motion::STRIP_MOTION),
+        sessions_lineage: crate::session_cost::sessions_lineage_version(s),
+        session_states: cell_ver(&s.services.session_states),
+        local_server_disabled: crate::servers::local_server_disabled(),
+    }
+}
+
+fn prune_now(
+    s: &mut App,
+    mode: NavSurface,
+    next_stamp: impl FnOnce(Option<PruneStamp>) -> PruneStamp,
+) -> bool {
+    let available: FxHashSet<String> = model::collect_items(s).into_iter().map(|i| i.key).collect();
+    let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
+    store.last_mode = Some(mode);
+    let changed = store.state.step(SidebarSelectionEvent::Prune { available: &available });
+    let prev = store.prune_stamp.take();
+    store.prune_stamp = store.state.is_active().then(|| next_stamp(prev));
+    changed
+}
+
 /// Clears selection on mode switch or flag disable, and prunes rows that left the list.
 fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
     if !s.kernel.slots.untracked(&SIDEBAR_SELECTION).state.is_active() {
@@ -196,15 +278,48 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
         let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
         store.last_mode = Some(mode);
         store.mod_held = false;
+        store.prune_stamp = None;
         return store.state.step(SidebarSelectionEvent::Clear);
     }
     if s.kernel.slots.untracked(&SIDEBAR_SELECTION).last_mode.is_some_and(|prev| prev != mode) {
         let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
         store.last_mode = Some(mode);
+        store.prune_stamp = None;
         return store.state.step(SidebarSelectionEvent::Clear);
     }
-    let available: FxHashSet<String> = model::collect_items(s).into_iter().map(|i| i.key).collect();
-    let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
-    store.last_mode = Some(mode);
-    store.state.step(SidebarSelectionEvent::Prune { available: &available })
+    match mode {
+        NavSurface::Narrow => false,
+        NavSurface::Tabs => {
+            let stamp = tabs_prune_stamp(s);
+            let store = s.kernel.slots.untracked(&SIDEBAR_SELECTION);
+            if store.last_mode == Some(mode)
+                && matches!(store.prune_stamp.as_ref(), Some(PruneStamp::Tabs(prev)) if **prev == stamp)
+            {
+                return false;
+            }
+            prune_now(s, mode, |prev| match prev {
+                Some(PruneStamp::Tabs(mut boxed)) => {
+                    *boxed = stamp;
+                    PruneStamp::Tabs(boxed)
+                }
+                _ => PruneStamp::Tabs(Box::new(stamp)),
+            })
+        }
+        NavSurface::Sessions => {
+            let stamp = navigation::read_cache_stamp(s);
+            let store = s.kernel.slots.untracked(&SIDEBAR_SELECTION);
+            if store.last_mode == Some(mode)
+                && matches!(store.prune_stamp.as_ref(), Some(PruneStamp::Sessions(prev)) if **prev == stamp)
+            {
+                return false;
+            }
+            prune_now(s, mode, |prev| match prev {
+                Some(PruneStamp::Sessions(mut boxed)) => {
+                    *boxed = stamp;
+                    PruneStamp::Sessions(boxed)
+                }
+                _ => PruneStamp::Sessions(Box::new(stamp)),
+            })
+        }
+    }
 }

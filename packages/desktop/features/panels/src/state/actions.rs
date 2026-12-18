@@ -17,6 +17,7 @@ use super::{
 };
 
 pub use close::{close_side_tab, close_side_tab_for_session, reopen_closed_side_tab};
+pub(crate) use close::shut_side_region_left_empty;
 pub use place::{open_side_tab, open_side_tab_for_session, show_side_tab};
 
 /// Begins a background open (`BackgroundOpen::Active`) and snapshots current keyboard focus.
@@ -84,8 +85,11 @@ fn pane_enter_target(
     pane: SessionPane,
 ) -> Option<(PanelRegistration, String)> {
     let r = resolve_side_region(host)?;
-    let empty = SessionTabs::default();
-    let stored = host.side().sessions.get(sid).map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(sid) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let act_key = r.pane_active(pane, stored)?;
     if shown_new_tab(host, sid, pane, Some(act_key.as_str())).is_some() {
         return None;
@@ -216,8 +220,11 @@ pub fn open_side_new_tab(host: &mut dyn PanelsHost, pane: SessionPane) -> String
     };
     host.wake_pane_plugins(&sid, pane == SessionPane::Bottom);
     let over = resolve_side_region(host).and_then(|reg| {
-        let empty = SessionTabs::default();
-        let stored = host.side().sessions.get(&sid).map_or(&empty, |s| &s.tab_state.tabs);
+        let stored = if let Some(s) = host.side().sessions.get(&sid) {
+            &s.tab_state.tabs
+        } else {
+            SessionTabs::empty()
+        };
         reg.pane_active(pane, stored)
     });
     let shared = host.shared_side_panel();
@@ -358,9 +365,10 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
 }
 
 /// Desktop's New tab `sync` (`new-tab-machine.ts`): a side region open with nothing in its
-/// strip, hidden tabs included, shows a New tab once per such span. That covers opening it
-/// empty and its last tab leaving without closing it (a terminal that exits). A side region
-/// whose only tabs are in the bottom pane shows the empty pane, as Desktop's does.
+/// strip, hidden tabs included, shows a New tab once per such span, as when it opens empty. A
+/// region whose last side tab leaves on its own (a terminal that exits) shuts instead, as
+/// closing that tab does (`shut_side_region_left_empty`). A side region whose only tabs are in
+/// the bottom pane shows the empty pane, as Desktop's does.
 /// Whether the server hasn't listed the routed session yet (a subagent's page at launch): what a
 /// plugin keeps for it can't be read, so the tabs it lists for it aren't known.
 pub fn routed_unlisted(host: &dyn PanelsHost) -> bool {

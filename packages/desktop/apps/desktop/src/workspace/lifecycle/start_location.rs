@@ -64,6 +64,7 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     let unchanged = s.kernel.slots.untracked(&SERVER_DIRECTORIES).dirs.get(&server) == Some(&directory);
     let is_first = !unchanged
         && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone()).is_none();
+    crate::connect::picker_reads::set_server_directory(s, &directory);
     // Web has no local home. Its first draft can open without a directory before the
     // server replies, even when that server already lists projects.
     if is_first && crate::arg("--directory").is_none() {
@@ -85,12 +86,13 @@ pub(crate) fn answered(s: &mut App, directory: String) {
         }
     }
     // Retry empty model catalogs at most once per server on initial `DefaultDirectory` so a server
-    // with zero configured models does not fire four catalog GETs on every reconnect.
+    // with zero configured models does not fire four catalog GETs on every reconnect, while
+    // skipping when `Models` is already in flight (such as deferred Tier-1 boot reads).
     if s.composer_ext.pickers.catalog.models.is_empty()
         && !s.kernel.slots.untracked(&SERVER_DIRECTORIES).refreshed_empty.contains(&server)
     {
         s.kernel.slots.get_mut(&SERVER_DIRECTORIES).refreshed_empty.insert(server);
-        crate::connect::picker_reads::refresh(s);
+        crate::connect::picker_reads::refresh_if_models_idle(s);
     }
 }
 
@@ -194,8 +196,8 @@ impl App {
             }
             return;
         }
-        self.job(move |srv| {
-            let result = srv.scratch();
+        self.job_async(move |srv| async move {
+            let result = srv.scratch().await;
             Box::new(move |s: &mut App, tx: &mut rune::Tx| {
                 if route != rune::Tracked::version(&s.route) || crate::servers::runtime::active(s) != &server {
                     return;

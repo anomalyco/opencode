@@ -17,9 +17,9 @@ use crate::shell::app_state::{
 };
 use crate::tabs::Tab;
 use crate::{
-    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, find,
-    history, inbox_model, jobs, keymap, knobs, launch, layout_state, model_prefs, plugin_host,
-    popup, projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
+    Route, appearance, context_window, demo, dirs, events,
+    history, inbox_model, jobs, knobs, launch, layout_state, model_prefs, plugin_host, popup,
+    projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
     session_status, settings, shortcuts, start_location, status_toast, stop, switcher, tabs,
     telemetry, turn_diffs, view, wall_ms, windows,
 };
@@ -34,7 +34,7 @@ pub use opencode_runtime::TabStatus;
 
 #[derive(Default)]
 pub enum Source {
-    Live { server: Server, requests: Option<rune::task::Queue<Request>>, writes: Option<rune::task::Queue<Write>>, allow_send: bool },
+    Live { server: Server, requests: Option<opencode_kit::async_task::AsyncQueue<Request>>, writes: Option<opencode_kit::async_task::AsyncQueue<Write>>, allow_send: bool },
     #[default]
     Fixture,
 }
@@ -297,12 +297,13 @@ impl App {
     fn finish_bootstrap(&mut self, allow_knob_args: bool) {
         appearance::apply_args(self);
         if let Some(layout) = arg("--tab-layout") {
-            // `horizontal` shows Tabs at the top, `vertical` Tabs at the side.
-            self.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
-            self.settings.new_navigation.tab_position = match layout_state::TabLayout::parse(Some(&layout)) {
-                layout_state::TabLayout::Horizontal => crate::settings::new_navigation::TabPosition::Top,
-                layout_state::TabLayout::Vertical => crate::settings::new_navigation::TabPosition::Side,
-            };
+            // `horizontal` shows Tabs, `vertical` the Sidebar sorted by Manual (side tabs).
+            use crate::settings::new_navigation::{NavMode, SidebarSort};
+            let side = layout_state::TabLayout::parse(Some(&layout)) == layout_state::TabLayout::Vertical;
+            self.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+            if side {
+                self.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
+            }
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
         self.apply_appearance();
@@ -418,7 +419,7 @@ impl App {
         let first = if local_disabled || deferred {
             None
         } else {
-            match launch::First::fetch(&server) {
+            match launch::First::fetch_sync(&server) {
                 Ok(f) => Some(f),
                 Err(_) if fallback_fixture => return false,
                 // No answer before the first frame: the launch tries again from `poll`.
@@ -572,32 +573,10 @@ impl App {
     /// (between `key_band::MID` and `knobs::key`) and calls [`Self::shortcut_without_dictation`] so
     /// one key press never evaluates `dictation::key` twice.
     pub fn shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        // A key chord in progress, or one this key starts, takes the key before any shortcut.
-        crate::key_sequence::field_key(self, ev, tx) || self.shortcut_inner(ev, tx, true)
+        shortcuts::dispatch_shortcut(self, ev, tx, true)
     }
     pub(crate) fn shortcut_without_dictation(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        self.shortcut_inner(ev, tx, false)
-    }
-
-    fn shortcut_inner(&mut self, ev: &KeyEvent, tx: &mut Tx, check_dictation: bool) -> bool {
-        if settings::pages::shortcuts::run_bound(self, ev, tx)
-            || (check_dictation && dictation::key(self, ev, tx))
-            || background::key(self, ev, tx)
-            || find::shortcut(self, ev, tx)
-            || commands::key(self, ev, tx)
-            || plugin_host::key(self, ev, tx)
-        {
-            return true;
-        }
-        if tx.focused().is_some() && keymap::Bind::PastePlain.matches_tx(ev, tx) {
-            tx.request_paste();
-            return true;
-        }
-        if let Some(forward) = history::bracket(ev, tx) {
-            self.navigate(forward, tx);
-            return true;
-        }
-        shortcuts::run(self, ev, tx)
+        shortcuts::dispatch_shortcut(self, ev, tx, false)
     }
 
     pub fn live(&self) -> bool { matches!(*self.source, Source::Live { .. }) }
@@ -682,7 +661,7 @@ impl App {
 
     fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a Message> {
         t.messages.iter().rev().find(|m| {
-            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle))
+            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle(_)))
                 && !matches!(
                     self.unsent.state(m.id()),
                     Some(send_failed::State::Waiting | send_failed::State::Unconfirmed | send_failed::State::Failed),

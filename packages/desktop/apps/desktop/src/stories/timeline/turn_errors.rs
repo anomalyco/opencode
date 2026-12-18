@@ -304,7 +304,7 @@ fn silent_wakes(s: &mut App, open: bool) {
             json!({ "exit": 0, "output": "canary healthy: error_rate=0.02% p99=41ms\n" }),
         ),
     );
-    let idle = |k: &str| Message::Notice(Notice { id: format!("msg_storywake_i{k}"), kind: NoticeKind::Idle });
+    let idle = |k: &str| Message::Notice(Notice { id: format!("msg_storywake_i{k}"), kind: NoticeKind::Idle(None) });
     let mut msgs = vec![
         Message::User { id: "msg_storywake_u".into(), text: "Watch the canary rollout and only interrupt if an error rate check trips.".into() },
         Message::Assistant(Assistant {

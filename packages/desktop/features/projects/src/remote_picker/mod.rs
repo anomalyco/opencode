@@ -17,8 +17,7 @@ use std::rc::Rc;
 use opencode_kit::client::Server;
 use opencode_kit::model::{Project, parse_project, project_git};
 use opencode_kit::servers::ServerKey;
-use opencode_kit::servers::fs::{absolute_path, canonical};
-use opencode_search::query::percent_encode;
+use opencode_kit::servers::fs::{Kind, canonical, list_server_dir};
 use rune::machine::{Attempt, Seq};
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
@@ -368,8 +367,8 @@ pub(crate) fn apply_located(
     navigate(host, start, tx);
 }
 
-fn spawn_list_dirs(host: &mut dyn ProjectsHost, server: Option<Server>, location: Option<String>, dir: String, attempt: Attempt) {
-    let request = RemoteRequest::ListDirs { location, dir, attempt };
+fn spawn_list_dirs(host: &mut dyn ProjectsHost, server: Option<Server>, location: Option<String>, dir: String, attempt: Attempt, fresh: bool) {
+    let request = RemoteRequest::ListDirs { location, dir, attempt, fresh };
     match server {
         Some(server) => host.spawn_job(ProjectsJob::Remote { server, request }),
         None => host.spawn_job(ProjectsJob::Local {
@@ -391,7 +390,7 @@ pub fn navigate(host: &mut dyn ProjectsHost, root: String, tx: &mut Tx) {
         (o.conn.clone(), o.location.clone(), root, attempt)
     };
     tx.instant();
-    spawn_list_dirs(host, conn, location, root, attempt);
+    spawn_list_dirs(host, conn, location, root, attempt, true);
 }
 
 /// A folder's row: it's selected, and opens or shuts; opening reads it once.
@@ -406,33 +405,32 @@ pub fn toggle(host: &mut dyn ProjectsHost, dir: &str, tx: &mut Tx) {
             None
         } else {
             b.expanded.insert(dir.to_owned());
-            matches!(b.nodes.get(dir), None | Some(Node::Failed)).then(|| {
+            let fresh = match b.nodes.get(dir) {
+                None => Some(false),
+                Some(Node::Failed) => Some(true),
+                _ => None,
+            };
+            fresh.map(|fresh| {
                 let attempt = o.seq.next();
                 b.nodes.insert(dir.to_owned(), Node::Loading { attempt });
-                (o.conn.clone(), o.location.clone(), dir.to_owned(), attempt)
+                (o.conn.clone(), o.location.clone(), dir.to_owned(), attempt, fresh)
             })
         }
     };
-    if let Some((conn, location, dir, attempt)) = job { spawn_list_dirs(host, conn, location, dir, attempt); }
+    if let Some((conn, location, dir, attempt, fresh)) = job { spawn_list_dirs(host, conn, location, dir, attempt, fresh); }
 }
 
 /// Lists subdirectories of `dir` under the fixed server `location` resolved on picker open,
 /// varying only `path` so browsing folders never boots a new Location per directory
 /// (`packages/app/src/workspaces/selection/dialog.tsx:131-139, 255-278`,
 /// `packages/protocol/src/groups/fs.ts:53-66`).
-pub(crate) fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Option<Vec<Dir>> {
-    let url = match location.filter(|l| !l.is_empty()) {
-        Some(loc) => format!("/api/fs/list?location%5Bdirectory%5D={}&path={}", percent_encode(loc), percent_encode(dir)),
-        None => format!("/api/fs/list?path={}", percent_encode(dir)),
-    };
-    let v = conn.get(&url).ok()?;
-    let base = v["location"]["directory"].as_str().or(location).unwrap_or(dir).to_owned();
-    let mut dirs: Vec<Dir> = v["data"].as_array()?.iter()
-        .filter(|e| e["type"].as_str() == Some("directory"))
-        .filter_map(|e| {
-            let absolute = absolute_path(e["path"].as_str()?, &base);
-            Some(Dir { name: opencode_kit::path::basename(&absolute).to_owned(), absolute })
-        })
+pub(crate) async fn read_dirs(conn: &Server, location: Option<&str>, dir: &str, fresh: bool) -> Option<Vec<Dir>> {
+    let listing = list_server_dir(conn, location.filter(|l| !l.is_empty()), dir, fresh).await.ok()?;
+    let mut dirs: Vec<Dir> = listing
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == Kind::Directory)
+        .map(|e| Dir { name: e.name, absolute: e.absolute })
         .collect();
     dirs.sort_unstable_by(|a, b| rune::text::compare_names(&a.name, &b.name));
     Some(dirs)
@@ -519,7 +517,7 @@ pub fn typed(host: &mut dyn ProjectsHost, tx: &mut Tx) {
         o.suggest = Suggest::Searching { attempt, prefix };
         (o.conn.clone(), o.location.clone(), parent, attempt)
     };
-    spawn_list_dirs(host, job.0, job.1, job.2, job.3);
+    spawn_list_dirs(host, job.0, job.1, job.2, job.3, false);
 }
 
 enum InputAction {

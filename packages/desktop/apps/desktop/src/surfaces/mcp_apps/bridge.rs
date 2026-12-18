@@ -1,6 +1,7 @@
 //! JSON-RPC 2.0 request and notification dispatch between loopback MCP App wrapper pages and the
 //! OpenCode server (`POST /api/experimental/mcp/:server/app/{resource,call}`).
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_kit::servers::ServerKey;
@@ -68,11 +69,11 @@ fn handle_notification(
                 if let Some(ready) = entry.ready_mut() {
                     ready.initialized = true;
                 }
-                (entry.input.clone(), entry.call.tool_result_json())
+                (Rc::clone(&entry.input), entry.call.tool_result_json())
             };
             srv.push_rpc(
                 token,
-                &rpc_notification("ui/notifications/tool-input", json!({ "arguments": payload.0 })),
+                &rpc_notification("ui/notifications/tool-input", json!({ "arguments": &*payload.0 })),
             );
             srv.push_rpc(token, &rpc_notification("ui/notifications/tool-result", payload.1));
             true
@@ -226,7 +227,7 @@ fn dispatch_tool_call(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-call".into())
         .spawn(move || {
-            let reply = match client.mcp_app_call(&mcp_server, dir.as_deref(), &sid, &tool_name, args) {
+            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_call(&mcp_server, dir.as_deref(), &sid, &tool_name, args)) {
                 Ok(data) => rpc_result(&rid, data),
                 Err(err) => rpc_error(&rid, -32000, err),
             };
@@ -263,7 +264,7 @@ fn dispatch_resource_read(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-read".into())
         .spawn(move || {
-            let reply = match client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &res_uri) {
+            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &res_uri)) {
                 Ok(data) => rpc_result(&rid, strip_resource_types(data)),
                 Err(err) => rpc_error(&rid, -32000, err),
             };

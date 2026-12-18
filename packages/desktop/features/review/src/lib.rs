@@ -24,9 +24,10 @@ use opencode_code_view::SharedFileDiffs;
 use opencode_code_view::prepared::{drop_off_ui, into_send_files};
 use opencode_code_view::{DiffDocState, ExpandMode};
 use opencode_kit::client::Server;
+use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::wire_error::WireError;
 use rune::time::Instant;
-use rune::{Latest, Tx, Waker};
+use rune::{Tx, Waker};
 use rune_kit::diff::{DiffMode, FileDiff};
 use serde_json::Value;
 
@@ -290,9 +291,9 @@ pub struct ReviewPane {
     pub expand_mode: ExpandMode,
     pub refresh: Refresh,
     pub revision: u64,
-    pub(crate) diff_fetch: Latest<FetchedDiffs>,
-    pub(crate) vcs_fetch: Latest<(String, String, Option<FetchedVcs>)>,
-    pub(crate) file_fetch: Latest<FetchedFileText>,
+    pub(crate) diff_fetch: AsyncLatest<FetchedDiffs>,
+    pub(crate) vcs_fetch: AsyncLatest<(String, String, Option<FetchedVcs>)>,
+    pub(crate) file_fetch: AsyncLatest<FetchedFileText>,
     pub(crate) file_fetch_session: Option<String>,
     pub(crate) asked: Option<(String, ChangeMode, u64, ReviewFetchScope)>,
     /// Desktop's `waiting` (`packages/gui-plugins/src/review/machine.ts:22-28, 50, 92`): sessions
@@ -316,7 +317,7 @@ impl Default for ReviewPane {
             sessions: HashMap::new(), empty_diffs: DiffDocState::default(),
             // Desktop's `review.diffStyle` starts split; `FILESYSTEM_DEBOUNCE` runs in `Refresh`.
             diff_mode: DiffMode::Split, expand_mode: ExpandMode::Collapse, refresh: Refresh::Idle, revision: 1,
-            diff_fetch: Latest::default(), vcs_fetch: Latest::default(), file_fetch: Latest::default(),
+            diff_fetch: AsyncLatest::default(), vcs_fetch: AsyncLatest::default(), file_fetch: AsyncLatest::default(),
             file_fetch_session: None, asked: None, waiting: HashSet::new(), vcs_asked: None,
             vcs_cache: HashMap::new(), cache: HashMap::new(), cache_seq: 0, session_seq: 0,
             wake_due: std::cell::Cell::new(None),

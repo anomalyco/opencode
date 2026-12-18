@@ -133,7 +133,7 @@ pub(super) fn half_matches_any_event(
 }
 
 fn build_event_val(hctx: &mut HostCtx<'_>, srv: &str, ty: &str, data: &serde_json::Value) -> Val {
-    let event = hctx.new_object(3);
+    let event = hctx.new_object(4);
     let ty_val = hctx.new_str(ty);
     hctx.obj_set(event, KEY_EVENT_TYPE, ty_val);
     if !data.is_null() {
@@ -142,6 +142,8 @@ fn build_event_val(hctx: &mut HostCtx<'_>, srv: &str, ty: &str, data: &serde_jso
     }
     let srv_val = hctx.new_str(srv);
     hctx.obj_set(event, KEY_EVENT_SERVER_ID, srv_val);
+    const KEY_EVENT_SERVER: rune_psychoscript::bridge::Key = rune_psychoscript::bridge::Key::new("server");
+    hctx.obj_set(event, KEY_EVENT_SERVER, srv_val);
     event
 }
 

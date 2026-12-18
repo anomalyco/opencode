@@ -54,10 +54,11 @@ pub(super) fn dispatch_server_response(
             let clean = stripped.unwrap_or(path);
             match super::super::session::live_server(app, &key) {
                 Some(srv) => {
-                    crate::plugin_host::tasks::run(move || {
+                    crate::plugin_host::tasks::run_async(async move {
                         finish_server_request(
                             &srv, &method, &clean, body, &params, done, None, None,
-                        );
+                        )
+                        .await;
                     });
                 }
                 None => done.complete(server_err(format!("Server {target:?} is not connected"))),
@@ -74,10 +75,11 @@ pub(super) fn dispatch_server_response(
         let stripped = path.strip_prefix("local:").map(str::to_owned);
         match (stripped, own) {
             (Some(local), Some(own)) => {
-                crate::plugin_host::tasks::run(move || {
+                crate::plugin_host::tasks::run_async(async move {
                     finish_server_request(
                         &own, &method, &local, body, &params, done, None, None,
-                    );
+                    )
+                    .await;
                 });
             }
             (local, _) => {
@@ -113,10 +115,11 @@ pub(super) fn dispatch_server_response(
                                 return;
                             }
                         };
-                        crate::plugin_host::tasks::run(move || {
+                        crate::plugin_host::tasks::run_async(async move {
                             finish_server_request(
                                 &srv, &method, &path, body, &params, done, None, choice,
-                            );
+                            )
+                            .await;
                         });
                     }));
                     return;
@@ -139,10 +142,11 @@ pub(super) fn dispatch_server_response(
                     Some((srv_id, sid, epoch, queue))
                 })
                 .flatten();
-                crate::plugin_host::tasks::run(move || {
+                crate::plugin_host::tasks::run_async(async move {
                     finish_server_request(
                         &srv, &method, &path, body, &params, done, goal_probe, None,
-                    );
+                    )
+                    .await;
                 });
             }
         }
@@ -212,15 +216,17 @@ fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> DispatchPlan {
     })
 }
 
-fn apply_goal_resume_choice(
+async fn apply_goal_resume_choice(
     srv: &opencode_kit::client::Server,
-    choice: &GoalResumeChoice,
+    session: &str,
+    agent: Option<&str>,
+    model: Option<&ModelRef>,
 ) -> Result<(), String> {
-    if let Some(agent) = &choice.agent {
-        srv.switch_agent(&choice.session, agent).map_err(|e| e.to_string())?;
+    if let Some(agent) = agent {
+        srv.switch_agent(session, agent).await.map_err(|e| e.to_string())?;
     }
-    if let Some(model) = &choice.model {
-        srv.switch_model(&choice.session, model).map_err(|e| e.to_string())?;
+    if let Some(model) = model {
+        srv.switch_model(session, model).await.map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -265,7 +271,7 @@ fn goal_response_is_empty(json: Option<&serde_json::Value>) -> Option<bool> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish_server_request(
+async fn finish_server_request(
     srv: &opencode_kit::client::Server,
     method: &str,
     path: &str,
@@ -281,6 +287,7 @@ fn finish_server_request(
     if m == "GET" && !custom {
         let answer = srv
             .get_text_ready(path)
+            .await
             .map(|text| (opencode_kit::json::from_str::<serde_json::Value>(&text).ok(), text))
             .map_err(|e| e.to_string());
         done.complete(match answer {
@@ -295,7 +302,7 @@ fn finish_server_request(
         return;
     }
     if let Some(choice) = resume_choice
-        && let Err(e) = apply_goal_resume_choice(srv, &choice)
+        && let Err(e) = apply_goal_resume_choice(srv, &choice.session, choice.agent.as_deref(), choice.model.as_ref()).await
     {
         if let Some(on_fail) = choice.on_switch_fail {
             on_fail();
@@ -310,7 +317,7 @@ fn finish_server_request(
         params.directory.as_deref(),
         &params.headers,
         params.timeout,
-    ) {
+    ).await {
         Ok((status, json, text)) => {
             let ok = (200..300).contains(&status);
             if ok

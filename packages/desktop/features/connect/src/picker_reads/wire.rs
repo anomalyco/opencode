@@ -179,9 +179,9 @@ fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool
     }
 }
 
-pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
+pub(crate) async fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
     let path = list.path(dir.as_deref());
-    let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+    let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
         Ok(Some(preparsed)) => (Some(stash_preparsed(list, preparsed)), false),
         Ok(None) => (None, false),
         Err(e) => (None, !is_retryable_catalog_error(&e)),
@@ -192,9 +192,9 @@ pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, di
 /// Streams a single boot-time default-location catalog (`/api/{provider,config,model,agent}`) off
 /// the UI thread with zero intermediate root `Value` DOM, staging the pre-interned payload as a
 /// `Value::Number` ticket for [`super::first`].
-pub fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
+pub async fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
     let path = list.path(None);
-    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
         Ok(Some(preparsed)) => Some(stash_preparsed(list, preparsed)),
         Ok(None) | Err(_) => None,
     }
@@ -202,9 +202,9 @@ pub fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
 
 /// Streams a single catalog sync read off the UI thread and stages the pre-interned payload as a
 /// `Value::Number` ticket (or `Value::Null` on a valid non-array 2xx reply).
-pub(crate) fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>) -> Option<Value> {
+pub(crate) async fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>) -> Option<Value> {
     let path = list.path(dir);
-    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
         Ok(Some(preparsed)) => Some(stash_preparsed(list, preparsed)),
         Ok(None) => Some(Value::Null),
         Err(_) => None,
@@ -212,9 +212,9 @@ pub(crate) fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>)
 }
 
 /// Streams `/api/integration` directly into `Vec<Integration>` without building a root `Value` DOM.
-pub(crate) fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
+pub(crate) async fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
     let path = format!("/api/integration{}", location_query(dir));
-    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).ok()
+    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).await.ok()
 }
 
 pub(crate) struct PickerReadReply {

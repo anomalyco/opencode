@@ -46,7 +46,7 @@ pub enum RemoteRequest {
     /// `GET /api/location` to infer the server's home and initial directory.
     Locate { attempt: Attempt },
     /// `GET /api/fs/list` for subdirectories under `dir`, scoped to the picker's fixed server `location`.
-    ListDirs { location: Option<String>, dir: String, attempt: Attempt },
+    ListDirs { location: Option<String>, dir: String, attempt: Attempt, fresh: bool },
 }
 
 /// Result of a [`ProjectsJob`], applied on the UI thread by [`apply_reply`].
@@ -71,20 +71,22 @@ pub enum ProjectsReply {
 
 /// Executes a session-import upload off the UI thread against `srv`, carrying `token` into the
 /// returned reply so [`crate::import::poll`] treats the import as live until [`apply_reply`] runs.
-pub fn execute_import(srv: &Server, attempt: Attempt, payload: Map<String, Value>, token: Arc<()>) -> ProjectsReply {
+pub async fn execute_import(srv: &Server, attempt: Attempt, payload: Map<String, Value>, token: Arc<()>) -> ProjectsReply {
     let result = srv
         .write("POST", "/api/experimental/session/import", Some(Value::Object(payload)))
+        .await
         .map(|v| parse_session(v.get("data").unwrap_or(&v)));
     ProjectsReply::SessionImported { attempt, result: Box::new(result), token }
 }
 
 /// Executes a remote directory picker request off the UI thread against `srv`.
-pub fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
+pub async fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
     match request {
         RemoteRequest::Locate { attempt } => {
             // `bootstrapGlobal`: the home is inferred from the server's location or its project's.
             let (location, project_dir) = srv
                 .get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes)
+                .await
                 .ok()
                 .unwrap_or((None, None));
             let home = [location.as_deref(), project_dir.as_deref()]
@@ -94,8 +96,8 @@ pub fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
                 .find(|h| !h.is_empty());
             ProjectsReply::RemoteLocated { attempt, home, location }
         }
-        RemoteRequest::ListDirs { location, dir, attempt } => {
-            let dirs = remote_picker::read_dirs(srv, location.as_deref(), &dir);
+        RemoteRequest::ListDirs { location, dir, attempt, fresh } => {
+            let dirs = remote_picker::read_dirs(srv, location.as_deref(), &dir, fresh).await;
             ProjectsReply::RemoteDirsListed { dir, attempt, dirs }
         }
     }
@@ -118,10 +120,10 @@ pub fn execute_local(home: String, start: String, request: RemoteRequest) -> Pro
 
 /// Executes any [`ProjectsJob`] off the UI thread, returning `None` if an active-server job has no
 /// live server handle.
-pub fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Option<ProjectsReply> {
+pub async fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Option<ProjectsReply> {
     match job {
-        ProjectsJob::ImportSession { attempt, payload, token } => Some(execute_import(active_server?, attempt, payload, token)),
-        ProjectsJob::Remote { server, request } => Some(execute_remote(&server, request)),
+        ProjectsJob::ImportSession { attempt, payload, token } => Some(execute_import(active_server?, attempt, payload, token).await),
+        ProjectsJob::Remote { server, request } => Some(execute_remote(&server, request).await),
         ProjectsJob::Local { home, start, request } => Some(execute_local(home, start, request)),
     }
 }

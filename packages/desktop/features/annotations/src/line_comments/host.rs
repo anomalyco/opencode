@@ -145,6 +145,13 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
         super::view::annotations::<H>(s, p, &self.spot(s, path), side, line)
     }
 
+    fn has_annotations(&self, s: &H, _p: &Pal, path: &str, side: Side, line: u32) -> bool {
+        s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)).is_some_and(|c| {
+            c.on_file(path).any(|it| it.selection.anchor_side() == side && it.selection.anchor_line() == line)
+                || c.mode(self.surface, path).draft_range().is_some_and(|r| r.anchor_side() == side && r.anchor_line() == line)
+        })
+    }
+
     fn handoff(&self, s: &mut H, path: &str, h: Handoff, tx: &mut Tx) {
         handoff_impl(self, s, path, h, tx);
     }

@@ -14,7 +14,11 @@
 //! shared.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 #[cfg(target_arch = "wasm32")]
@@ -36,45 +40,86 @@ const REST_MAX_ITEM_BYTES: usize = 512 << 10;
 const MAX_BYTES: usize = 4 << 20;
 const MAX_REDIRECTS: usize = 5;
 
+struct ReadingSlot {
+    done: AtomicBool,
+    waiters: Mutex<Vec<Waker>>,
+}
+
+impl ReadingSlot {
+    fn new() -> Self {
+        Self { done: AtomicBool::new(false), waiters: Mutex::new(Vec::new()) }
+    }
+
+    fn finish(&self) {
+        let waiters = {
+            let mut guard = self.waiters.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.done.store(true, Ordering::Release);
+            std::mem::take(&mut *guard)
+        };
+        for waker in waiters {
+            waker.wake();
+        }
+    }
+}
+
+struct WaitReading(Arc<ReadingSlot>);
+
+impl Future for WaitReading {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0.done.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        let mut waiters = self.0.waiters.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.0.done.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
+            waiters.push(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+
 #[derive(Default)]
 struct Cache {
     done: HashMap<String, Arc<[u8]>>,
     /// Oldest first, for eviction.
     order: VecDeque<String>,
     bytes: usize,
-    /// URLs being read now.
-    reading: Vec<String>,
+    /// URLs being read now, mapped to their async wakeup slot.
+    reading: HashMap<String, Arc<ReadingSlot>>,
 }
 
-static CACHE: OnceLock<(Mutex<Cache>, Condvar)> = OnceLock::new();
+static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
-/// Clears `url` from `Cache::reading` and wakes waiting threads if `fetch` or allocation unwinds.
+/// Clears `url` from `Cache::reading` and wakes waiting tasks if `fetch` is cancelled or unwinds.
 struct ReadingGuard<'a> {
     lock: &'a Mutex<Cache>,
-    landed: &'a Condvar,
-    url: Option<&'a str>,
+    entry: Option<(&'a str, Arc<ReadingSlot>)>,
 }
 
 impl ReadingGuard<'_> {
     fn disarm(&mut self) {
-        self.url = None;
+        self.entry = None;
     }
 }
 
 impl Drop for ReadingGuard<'_> {
     fn drop(&mut self) {
-        let Some(url) = self.url.take() else { return };
+        let Some((url, slot)) = self.entry.take() else { return };
         let mut cache = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.reading.retain(|u| u != url);
+        cache.reading.remove(url);
         drop(cache);
-        self.landed.notify_all();
+        slot.finish();
     }
 }
 
 /// Drops cached fetched payloads and releases excess map/deque capacity on rest without
 /// disturbing in-flight reads (`Cache::reading`).
 pub fn clear() {
-    let Some((lock, _)) = CACHE.get() else { return };
+    let Some(lock) = CACHE.get() else { return };
     let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let shrink_reading = cache.reading.is_empty() && cache.reading.capacity() > 0;
     if cache.done.is_empty()
@@ -108,7 +153,7 @@ pub fn trim_expired_or_rest() {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some((lock, _)) = CACHE.get() else { return };
+        let Some(lock) = CACHE.get() else { return };
         let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut dropped: Vec<Arc<[u8]>> = Vec::new();
         {
@@ -162,7 +207,7 @@ pub fn trim_expired_or_rest() {
 
 /// Non-blocking approximate heap bytes retained by the process-wide web-fetch cache.
 pub fn estimated_bytes() -> usize {
-    let Some((lock, _)) = CACHE.get() else { return 0 };
+    let Some(lock) = CACHE.get() else { return 0 };
     let Ok(cache) = lock.try_lock() else { return 0 };
     let done_table = hashbrown_table_bytes::<String, Arc<[u8]>>(cache.done.capacity());
     let done_keys = cache.done.keys().fold(0usize, |acc, k| acc.saturating_add(k.capacity()));
@@ -172,12 +217,8 @@ pub fn estimated_bytes() -> usize {
         .fold(cache.order.capacity().saturating_mul(size_of::<String>()), |acc, k| {
             acc.saturating_add(k.capacity())
         });
-    let reading_bytes = cache
-        .reading
-        .iter()
-        .fold(cache.reading.capacity().saturating_mul(size_of::<String>()), |acc, k| {
-            acc.saturating_add(k.capacity())
-        });
+    let reading_bytes = hashbrown_table_bytes::<String, Arc<ReadingSlot>>(cache.reading.capacity())
+        .saturating_add(cache.reading.keys().fold(0usize, |acc, k| acc.saturating_add(k.capacity())));
     done_table
         .saturating_add(done_keys)
         .saturating_add(cache.bytes)
@@ -197,41 +238,48 @@ fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
         .saturating_add(16)
 }
 
-pub fn get(url: &str) -> Result<Vec<u8>, String> {
+pub async fn get(url: &str) -> Result<Vec<u8>, String> {
     if !browser_policy::is_public_http_url(url) {
         return Err(format!("GET {url}: refused non-public destination"));
     }
-    let (lock, landed) = CACHE.get_or_init(Default::default);
-    let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    loop {
-        if let Some(bytes) = cache.done.get(url) {
-            return Ok(bytes.to_vec());
+    let lock = CACHE.get_or_init(Default::default);
+    let slot = loop {
+        let step = {
+            let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(bytes) = cache.done.get(url) {
+                return Ok(bytes.to_vec());
+            }
+            if let Some(existing) = cache.reading.get(url) {
+                Err(Arc::clone(existing))
+            } else {
+                let slot = Arc::new(ReadingSlot::new());
+                cache.reading.reserve(1);
+                cache.reading.insert(url.to_owned(), Arc::clone(&slot));
+                Ok(slot)
+            }
+        };
+        match step {
+            Ok(slot) => break slot,
+            Err(existing) => WaitReading(existing).await,
         }
-        if !cache.reading.iter().any(|u| u == url) {
-            break;
-        }
-        cache = landed.wait(cache).unwrap_or_else(std::sync::PoisonError::into_inner);
-    }
-    let reading_url = url.to_owned();
-    cache.reading.reserve(1);
-    cache.reading.push(reading_url);
-    drop(cache);
-    let mut guard = ReadingGuard { lock, landed, url: Some(url) };
-    let read = fetch(url);
+    };
+    let mut guard = ReadingGuard { lock, entry: Some((url, Arc::clone(&slot))) };
+    let read = fetch(url).await;
     let prepared = match &read {
         Ok(bytes) if bytes.len() <= MAX_BYTES => {
             Some((url.to_owned(), url.to_owned(), Arc::<[u8]>::from(bytes.as_slice())))
         }
         _ => None,
     };
-    let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((key_done, key_order, val)) = prepared {
-        keep(&mut cache, key_done, key_order, val);
+    {
+        let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((key_done, key_order, val)) = prepared {
+            keep(&mut cache, key_done, key_order, val);
+        }
+        cache.reading.remove(url);
     }
-    cache.reading.retain(|u| u != url);
     guard.disarm();
-    drop(cache);
-    landed.notify_all();
+    slot.finish();
     read
 }
 
@@ -308,7 +356,7 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     Some([base_dir, loc].concat())
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+async fn fetch(url: &str) -> Result<Vec<u8>, String> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
         let config = net_trust::with_external_buffers(net_trust::agent_config())
@@ -344,7 +392,12 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         if !browser_policy::is_public_http_url(&current) {
             return Err(format!("GET {current}: refused non-public destination"));
         }
-        let mut resp = agent.get(&current).call().map_err(|e| format!("GET {current}: {e}"))?;
+        let req = agent.get(&current);
+        #[cfg(target_arch = "wasm32")]
+        let sent = req.call_async().await;
+        #[cfg(not(target_arch = "wasm32"))]
+        let sent = req.call();
+        let mut resp = sent.map_err(|e| format!("GET {current}: {e}"))?;
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
@@ -362,11 +415,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         if !(200..300).contains(&status) {
             return Err(format!("GET {current}: http status: {status}"));
         }
-        return resp
-            .body_mut()
-            .with_config()
-            .limit(8 << 20)
-            .read_to_vec()
+        return net_trust::read_body_bytes_limited(resp.body_mut(), 8 << 20)
             .map_err(|e| format!("GET {current}: {e}"));
     }
     Err(format!("GET {url}: too many redirects"))

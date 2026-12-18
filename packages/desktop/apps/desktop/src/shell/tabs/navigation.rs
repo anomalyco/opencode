@@ -225,53 +225,16 @@ impl App {
         }
     }
 
-    /// ⌥J, Next needs you: the next row in displayed order that waits on an approval or
-    /// question, wrapping; skips unread, failed and working rows. Rows inside collapsed
-    /// sections keep their displayed position without expanding any section. With no current
-    /// row (Home), starts at the top.
-    pub(crate) fn select_next_attention(&mut self, tx: &mut Tx) {
-        if !self.settings.new_navigation.enabled {
-            return;
-        }
-        let (order, attention) = if self.nav_surface() == NavSurface::Sessions {
-            // Project with sections expanded locally so rows hidden inside collapsed sections keep
-            // their displayed position without changing the window's collapsed state.
-            let input = crate::shell::navigation::cached_or_collect_input(self);
-            let mut expanded = (*input).clone();
-            expanded.collapsed = Default::default();
-            let view = crate::shell::navigation::view_model::project(&expanded, &self.settings.new_navigation);
-            let order = crate::tabs::strip_motion::without_closing(self, view.order.to_vec());
-            (order, attention_uids_in(&view))
-        } else {
-            let (_, view) = crate::shell::navigation::cached_view(self);
-            (self.nav_order(), attention_uids_in(&view))
-        };
-        if order.is_empty() {
-            return;
-        }
-        let needs_you = |uid: &str| {
-            attention.contains(uid)
-                || self.tab_by_uid(uid).is_some_and(|t| {
-                    !t.is_draft() && matches!(self.tab_status_of(t), Some(TabStatus::Attention))
-                })
-        };
-        let current = self.navigation_current().filter(|c| order.contains(c));
-        let order_refs: Vec<&str> = order.iter().map(String::as_str).collect();
-        let next = match current.as_deref() {
-            Some(current) => shortcuts::adjacent(&order_refs, Some(current), 1, needs_you),
-            None => order.iter().find(|uid| needs_you(uid.as_str())).cloned(),
-        };
-        if let Some(id) = next {
-            self.request_navigation(id, true, tx);
-        }
-    }
-
     /// ⌥⇧↑ and ⌥⇧↓, Previous and Next unread session: the nearest tab or list row that way
-    /// whose dot shows, a question or permission waiting on you or something new, wrapping; none
-    /// without an open tab (`session.previous.unseen`, tab-strip.tsx:578-591, `adjacentTabKey`).
+    /// with a question, permission or unread result, wrapping at the ends. From Home or a
+    /// hidden tab, start at the first or last visible match.
+    /// (`session.previous.unseen`, tab-strip.tsx:578-591, `adjacentTabKey`).
     pub(crate) fn select_unread(&mut self, offset: i32, tx: &mut Tx) {
+        if self.window.is_settings() || crate::servers::connect_screen::should_show(self) {
+            return;
+        }
         let order = self.nav_order();
-        let Some(current) = self.navigation_current().filter(|c| order.contains(c)) else { return };
+        let current = self.navigation_current();
         let order: Vec<&str> = order.iter().map(String::as_str).collect();
         let nav_unread: Option<FxHashSet<String>> = (self.nav_surface() == NavSurface::Sessions).then(|| {
             use crate::shell::navigation::view_model::Status;
@@ -299,26 +262,10 @@ impl App {
             };
             matches!(status, Some(TabStatus::Attention | TabStatus::Unread | TabStatus::Failed))
         };
-        if let Some(id) = shortcuts::adjacent(&order, Some(&current), offset, dot) {
+        if let Some(id) = shortcuts::adjacent(&order, current.as_deref(), offset, dot) {
             self.request_navigation(id, false, tx);
         }
     }
-}
-
-/// UIDs of session rows waiting on an approval or a question, across eligible servers.
-fn attention_uids_in(view: &crate::shell::navigation::view_model::ListView) -> FxHashSet<String> {
-    use crate::shell::navigation::view_model::{Row, Status};
-    let mut out = FxHashSet::default();
-    for sec in &view.sections {
-        for row in &sec.rows {
-            if let Row::Session(sr) = row
-                && matches!(sr.status, Status::Approval | Status::Question)
-            {
-                out.insert(sr.uid().to_owned());
-            }
-        }
-    }
-    out
 }
 
 pub(crate) fn flush(s: &mut App, tx: &mut Tx) -> bool {
@@ -332,7 +279,7 @@ pub(crate) fn flush(s: &mut App, tx: &mut Tx) -> bool {
 
 /// Finish navigation before the next unrelated key (typing must reach the chosen session).
 pub(crate) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !tx.key_repeat() || !shortcuts::is_navigation(s, ev, tx) { return flush(s, tx); }
+    if !tx.key_repeat() || !shortcuts::is_navigation(ev, tx) { return flush(s, tx); }
     false
 }
 

@@ -57,7 +57,11 @@ pub fn terminal_waker(host: &dyn TerminalSurfaceHost) -> Waker {
     let dirty = host.terminal().dirty_flag.clone();
     let app_waker = host.waker();
     Arc::new(move || {
-        dirty.store(true, Ordering::Release);
+        // Use an `AcqRel` RMW rather than a plain `store` so concurrent workers preserve a single
+        // release/acquire chain (a plain `store` breaks the release sequence in C++20/Rust);
+        // `poll_terminal`'s `swap(false, AcqRel)` then synchronizes with every prior worker's
+        // `has_events` store, not only the last writer's.
+        dirty.swap(true, Ordering::AcqRel);
         if let Some(w) = &app_waker {
             w();
         }
@@ -344,30 +348,39 @@ pub fn start_terminal(
     command: Option<String>,
     args: Vec<String>,
 ) -> Result<PersistentPtyInfo, String> {
-    let Some((srv, false)) = live_terminals(host) else {
-        return Err("This window can't start terminals".into());
-    };
-    let wk = terminal_workspace_key_for_session(host, sid);
-    let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
-        format!(
-            "Terminal {}",
-            host.terminal().workspaces.get(&wk).map_or(1, TerminalWorkspace::next_title_number)
-        )
-    });
-    let cwd = cwd
-        .filter(|c| !c.is_empty())
-        .or_else(|| host.session_directory(sid).map(str::to_owned));
-    let create = terminal_launch(
-        host,
-        &srv,
-        TerminalCreate::new(title).cwd(cwd).size(Some(estimated_terminal_grid(host))),
-        command,
-        args,
-    );
-    srv.terminal_create(sid, &create).map_err(|e| e.to_string())
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (host, sid, title, cwd, command, args);
+        Err("Terminal.Create is unsupported in the browser; use Terminal.OpenAsync or Terminal.New".into())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some((srv, false)) = live_terminals(host) else {
+            return Err("This window can't start terminals".into());
+        };
+        let wk = terminal_workspace_key_for_session(host, sid);
+        let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
+            format!(
+                "Terminal {}",
+                host.terminal().workspaces.get(&wk).map_or(1, TerminalWorkspace::next_title_number)
+            )
+        });
+        let cwd = cwd
+            .filter(|c| !c.is_empty())
+            .or_else(|| host.session_directory(sid).map(str::to_owned));
+        let create = terminal_launch(
+            host,
+            &srv,
+            TerminalCreate::new(title).cwd(cwd).size(Some(estimated_terminal_grid(host))),
+            command,
+            args,
+        );
+        opencode_kit::async_task::block_on_fast(srv.terminal_create(sid, &create)).map_err(|e| e.to_string())
+    }
 }
 
 /// [`calls::launch`] on this thread, for a plugin's `Terminal:Create`, which answers at once.
+#[cfg(not(target_arch = "wasm32"))]
 fn terminal_launch(
     host: &dyn TerminalSurfaceHost,
     srv: &Server,
@@ -375,7 +388,8 @@ fn terminal_launch(
     command: Option<String>,
     args: Vec<String>,
 ) -> TerminalCreate {
-    let (create, shell) = calls::launch(srv, &calls::launch_inputs(host, srv), create, command, args);
+    let inputs = calls::launch_inputs(host, srv);
+    let (create, shell) = opencode_kit::async_task::block_on_fast(calls::launch(srv, &inputs, create, command, args));
     if let Some(shell) = shell {
         host.terminal().server_shells.borrow_mut().insert(srv.base.clone(), shell);
     }
@@ -519,18 +533,18 @@ fn insert_stream_with(
 }
 
 /// Runs a [`TerminalJob`] off-thread against the live OpenCode [`Server`].
-pub fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
+pub async fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
     match job {
         TerminalJob::Rename { ws, pty_id, title, attempt } => {
-            let result = srv.terminal_rename(&pty_id, title.as_deref()).map_err(|e| e.to_string());
+            let result = srv.terminal_rename(&pty_id, title.as_deref()).await.map_err(|e| e.to_string());
             TerminalReply::Renamed { ws, pty_id, attempt, result }
         }
         TerminalJob::Remove { pty_id } => {
-            drop(srv.terminal_remove(&pty_id));
+            drop(srv.terminal_remove(&pty_id).await);
             TerminalReply::Removed { pty_id }
         }
-        TerminalJob::List { ws, session, order, active } => calls::list_now(srv, ws, &session, order, active),
-        TerminalJob::Create { ws, session, create, launch, after } => calls::create_now(srv, ws, &session, create, &launch, after),
+        TerminalJob::List { ws, session, order, active } => calls::list_now(srv, ws, &session, order, active).await,
+        TerminalJob::Create { ws, session, create, launch, after } => calls::create_now(srv, ws, &session, create, &launch, after).await,
     }
 }
 

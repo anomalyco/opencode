@@ -1,5 +1,6 @@
 //! The outbox's statements, run on the storage thread (`native::writer`).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -67,6 +68,7 @@ pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], 
                 }
             }
             for (id, data) in blobs {
+                // `rusqlite` binds `&[u8]` with `SQLITE_TRANSIENT`, so the cached PK probe avoids copying already-stored draft blobs inside `BEGIN IMMEDIATE`.
                 if !blob_stored(c, id)? && sql::insert_blob(c, id, data, now_ms)? {
                     counts.blobs += 1;
                     counts.blob_bytes += data.len();
@@ -155,24 +157,40 @@ pub(crate) fn adopt(c: &Connection, server: &str, adopt: &[String], now_ms: i64)
 pub(crate) fn read(c: &Connection, server: &str) -> rusqlite::Result<Vec<OutboxEntry>> {
     let rows = sql::read_outbox_server(c, server)?;
     let mut out = Vec::with_capacity(rows.len());
-    let mut loaded: Vec<(String, Arc<[u8]>)> = Vec::new();
+    let mut loaded: HashMap<String, Arc<[u8]>> = HashMap::new();
     for row in rows {
-        let mut ids: Vec<String> = row.attachments.iter().filter_map(|a| a.blob.clone()).collect();
-        if let Some(p) = row.prompt_json.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) {
-            ids.extend(p["files"].as_array().into_iter().flatten().filter_map(|f| f["uri"].as_str()?.strip_prefix("blob:").map(str::to_owned)));
-        }
+        let prompt = row
+            .prompt_json
+            .as_deref()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
         let mut blobs = Vec::new();
-        for id in ids {
-            if blobs.iter().any(|(b, _): &(String, Arc<[u8]>)| *b == id) {
-                continue;
-            }
-            let data = match loaded.iter().find(|(b, _)| *b == id) {
-                Some((_, d)) => Some(d.clone()),
-                None => sql::read_blob(c, &id)?.map(Arc::<[u8]>::from),
-            };
-            if let Some(d) = data {
-                loaded.push((id.clone(), d.clone()));
-                blobs.push((id, d));
+        {
+            let mut seen: HashSet<&str> = HashSet::with_capacity(row.attachments.len());
+            let prompt_ids = prompt
+                .as_ref()
+                .and_then(|p| p["files"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f["uri"].as_str()?.strip_prefix("blob:"));
+            for id in row
+                .attachments
+                .iter()
+                .filter_map(|a| a.blob.as_deref())
+                .chain(prompt_ids)
+            {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let data = if let Some(d) = loaded.get(id) {
+                    d.clone()
+                } else if let Some(bytes) = sql::read_blob(c, id)? {
+                    let d = Arc::<[u8]>::from(bytes);
+                    loaded.insert(id.to_owned(), d.clone());
+                    d
+                } else {
+                    continue;
+                };
+                blobs.push((id.to_owned(), data));
             }
         }
         out.push(OutboxEntry { row, blobs });

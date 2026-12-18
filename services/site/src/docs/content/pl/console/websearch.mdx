@@ -1,18 +1,22 @@
 ---
 title: "Wyszukiwanie w internecie w Console"
-description: "Hostowane wyszukiwanie w internecie dla OpenCode przez Console."
+description: "Hostowane wyszukiwanie w internecie dla OpenCode i Twojego własnego kodu przez Console."
 ---
 
-Console udostępnia hostowane wyszukiwanie w internecie podłączonym użytkownikom OpenCode. Właściciel lub administrator
-obszaru roboczego włącza je raz dla całego obszaru, bez przekazywania członkom osobnego klucza dostawcy wyszukiwania.
+Console udostępnia hostowane wyszukiwanie w internecie, **OpenCode Web Search**, podłączonym użytkownikom OpenCode
+oraz Twojemu własnemu kodowi przez [HTTP](#http-api). Członkowie nie potrzebują osobnego klucza dostawcy wyszukiwania.
 
-Każde udane wyszukiwanie kosztuje **$0.01**. Opłatę pobieramy z salda obszaru roboczego i wliczamy ją do limitu wydatków członka.
+Każde udane wyszukiwanie kosztuje **$0.01**. Opłatę pobieramy z salda obszaru roboczego i wliczamy ją do limitów wydatków.
 
 ## Włączanie
 
+OpenCode Web Search jest domyślnie włączone. Obszar roboczy, który ma lub kiedyś miał subskrypcję [Go](/console/go),
+zaczyna z wyłączonym wyszukiwaniem.
+
+Właściciele i administratorzy obszaru roboczego mogą je włączyć lub wyłączyć w dowolnym momencie:
+
 1. Zaloguj się do [Console](https://opencode.ai/console) jako właściciel lub administrator obszaru roboczego.
-2. Otwórz **Integrations** i kliknij **Set up** przy **Hosted Web Search**.
-3. Kliknij **Enable**.
+2. Otwórz **Settings › Workspace** i w sekcji **General** włącz lub wyłącz **OpenCode Web Search**.
 
 Następnie każdy członek podłącza OpenCode do obszaru roboczego poleceniem `/connect`.
 
@@ -21,7 +25,8 @@ Następnie każdy członek podłącza OpenCode do obszaru roboczego poleceniem `
 ```
 
 Konfiguracja obszaru roboczego wybiera **OpenCode Web Search** jako domyślnego dostawcę. Członkowie nie muszą ustawiać
-`websearch.provider` ani dodawać klucza API dostawcy. Członek, który ustawi własne `websearch.provider`, zachowuje ten wybór.
+`websearch.provider` ani dodawać klucza API dostawcy. Członek, który ustawi własne `websearch.provider`, zachowuje ten
+wybór.
 
 ## Wyszukiwanie
 
@@ -37,14 +42,155 @@ na prompt i podać źródła.
 
 Zobacz [przewodnik po wyszukiwaniu w internecie](/websearch), aby skonfigurować uprawnienia lub wyłączyć narzędzie.
 
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` uruchamia jedno wyszukiwanie z Twojego własnego kodu, z tym samym
+dostawcą, ceną i limitami co w OpenCode.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+API służy tylko do wyszukiwania. Nie ma endpointu do pobierania stron, więc jeśli potrzebujesz więcej niż zwrócone
+fragmenty, pobierz `url` wyniku samodzielnie.
+
+### Uwierzytelnianie
+
+Wyślij [osobisty klucz API](/console/api#personal-api-keys) lub [klucz konta usługowego](/console/api#service-accounts) jako
+token typu bearer. Wyszukiwania są rozliczane w obszarze roboczym, w którym utworzono klucz, i wliczają się do
+[budżetu](/console/budgets) członka lub konta usługowego, w którego imieniu działa klucz.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Klucz potrzebuje uprawnienia **Models › Request**. Mają je klucze z **Models only** lub **Full access**. Klucz
+**Read only** nie może wyszukiwać i zwraca `403`. Klucz **Custom** potrzebuje:
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### Żądanie
+
+Wyślij treść JSON z zapytaniem.
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| Pole         | Wymagane | Wartość                                                        |
+| ------------ | -------- | -------------------------------------------------------------- |
+| `query`      | Tak      | Od 1 do 500 znaków, bez białych znaków na początku i na końcu. |
+| `providerID` | Nie      | `opencode`, jedyny dostawca. Każda inna wartość zwraca `400`.  |
+
+- Inne pola, treść większa niż 4 KB lub zapytanie, które łamie te zasady, zwracają `400`.
+- Zapytania trafiają do publicznej wyszukiwarki, więc nie umieszczaj w nich sekretów ani prywatnego kodu.
+
+### Odpowiedź
+
+Udane wyszukiwanie zwraca `200` i do ośmiu wyników. Lista może być pusta.
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| Pole                       | Znaczenie                                                                               |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| `providerID`               | Zawsze `opencode`.                                                                      |
+| `results[].url`            | Adres URL strony (HTTPS).                                                               |
+| `results[].title`          | Tytuł strony. Może go brakować.                                                         |
+| `results[].content`        | Fragmenty strony najlepiej pasujące do zapytania, do 16 000 znaków. Może ich brakować.  |
+| `results[].time.published` | Czas publikacji strony w milisekundach od epoki Uniksa. Brak, jeśli czas jest nieznany. |
+
+### Sprawdzanie dostępności
+
+`GET https://opencode.ai/console/api/websearch/provider` zwraca listę dostawców bez uruchamiania wyszukiwania i bez
+żadnych opłat. Zwraca `404`, gdy wyszukiwanie w internecie jest wyłączone dla obszaru roboczego. Może go wywołać klucz
+**Read only**.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### Użycie jako narzędzia
+
+Aby dać dowolnemu modelowi wyszukiwanie w internecie, zdefiniuj zwykłe narzędzie funkcyjne o nazwie `web_search`, które
+przyjmuje `query`. Gdy model je wywoła, wyślij zapytanie do tego endpointu i zwróć wyniki jako wynik narzędzia.
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### Limity
+
+- Każdy obszar roboczy może wykonać do 5 wyszukiwań na sekundę, wspólnie dla wszystkich swoich członków i kluczy.
+- Po przekroczeniu limitu lub gdy usługa jest przeciążona, wyszukiwanie zwraca `429` z nagłówkiem `Retry-After`
+  podającym liczbę sekund.
+- Console nigdy nie ponawia wyszukiwań za Ciebie. Każde ponowione żądanie to nowe wyszukiwanie.
+
+### Błędy
+
+| Status | Znaczenie                                                                                                                                                                                                             |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Treść żądania jest nieprawidłowa. Zobacz [Żądanie](#request).                                                                                                                                                         |
+| `401`  | Brak danych uwierzytelniających albo klucz wygasł lub został unieważniony.                                                                                                                                            |
+| `402`  | Obszar roboczy nie może zapłacić za wyszukiwanie. Mogło zabraknąć środków lub kredytu, mógł zostać przekroczony budżet albo jest zaległa faktura. Odpowiedź nie podaje przyczyny, więc sprawdź rozliczenia w Console. |
+| `403`  | Klucz nie ma uprawnienia **Models › Request**.                                                                                                                                                                        |
+| `404`  | Wyszukiwanie w internecie jest wyłączone dla obszaru roboczego albo reguła obszaru roboczego nie pozwala na nie członkowi lub kontu usługowemu, do którego należy klucz.                                              |
+| `429`  | Przekroczono limit zapytań. Spróbuj ponownie po liczbie sekund podanej w nagłówku `Retry-After`.                                                                                                                      |
+| `451`  | Wyszukiwanie w internecie nie jest dostępne w Twoim regionie.                                                                                                                                                         |
+| `503`  | Dostawca wyszukiwania jest chwilowo niedostępny. Spróbuj ponownie później, po upływie liczby sekund z nagłówka `Retry-After`, jeśli jest obecny.                                                                      |
+
 ## Rozliczenia
 
 Console pobiera **$0.01**, gdy wyszukiwanie zwróci prawidłowy zestaw wyników. Nie pobiera opłat za nieudane wyszukiwania
 ani za te odrzucone z powodu limitu zapytań.
+Przez HTTP opłata jest pobierana tylko za odpowiedź `200`, a każde wysłane przez Ciebie ponowienie jest rozliczane jako
+nowe wyszukiwanie.
 
-Wyszukiwanie w internecie jest pokazywane osobno od użycia modeli w **Activity › Usage**, **Activity › Overview**,
-aktywności członków, fakturach i eksportach CSV. Obowiązujące zasady budżetu obejmujące wszystkie wydatki uwzględniają
-opłaty za wyszukiwanie w internecie.
+Otwórz **Usage › My usage** (lub **Usage**, jeśli ta pozycja występuje sama), aby zobaczyć opłaty za wyszukiwanie
+w internecie osobno od użycia modeli. Budżety obejmujące wszystkie wydatki uwzględniają wyszukiwanie w internecie.
+[API eksportu użycia](/console/api/usage-export) obejmuje tylko użycie modeli.
 
 ## Prywatność
 

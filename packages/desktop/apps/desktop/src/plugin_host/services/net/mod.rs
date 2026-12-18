@@ -61,7 +61,7 @@ pub(super) fn attach_server_asyncs(
 ) -> JsResult<()> {
     let half = vmx.half.clone();
     let app_half = half.kind == Kind::App;
-    let is_builtin_goal = !app_half && half.is_builtin("goal");
+    let is_builtin_goal = !app_half && half.is_builtin_or_override("goal");
     async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
         request(ctx, args, done, &half, app_half, is_builtin_goal)
     })
@@ -106,7 +106,7 @@ fn dispatch_server(
     app_half: bool,
     explicit_server: Option<String>,
     path: String,
-    work: impl FnOnce(&opencode_kit::client::Server, String) + Send + 'static,
+    work: impl FnOnce(opencode_kit::client::Server, String) -> opencode_kit::async_task::BoxFuture<'static, ()> + Send + 'static,
     on_unavailable: impl FnOnce(String),
 ) -> JsResult<()> {
     let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") {
@@ -125,7 +125,7 @@ fn dispatch_server(
             let stripped = path.strip_prefix("local:").map(str::to_owned);
             let clean = stripped.unwrap_or(path);
             match super::session::live_server(app, &key) {
-                Some(srv) => crate::plugin_host::tasks::run(move || work(&srv, clean)),
+                Some(srv) => crate::plugin_host::tasks::run_async(async move { work(srv, clean).await }),
                 None => on_unavailable(format!("Server {target:?} is not connected")),
             }
             return;
@@ -140,14 +140,14 @@ fn dispatch_server(
         let stripped = path.strip_prefix("local:").map(str::to_owned);
         match (stripped, own) {
             (Some(local), Some(own)) => {
-                crate::plugin_host::tasks::run(move || work(&own, local));
+                crate::plugin_host::tasks::run_async(async move { work(own, local).await });
             }
             (local, _) => {
                 let is_local = local.is_some();
                 let path = local.unwrap_or(path);
                 match app.live_server_cloned() {
                     Some(srv) => {
-                        crate::plugin_host::tasks::run(move || work(&srv, path));
+                        crate::plugin_host::tasks::run_async(async move { work(srv, path).await });
                     }
                     None => {
                         let error = if is_local {
@@ -205,7 +205,7 @@ pub(super) fn pair_spec(
         app_half,
         explicit_server,
         "/api/pair".to_owned(),
-        move |srv, clean| {
+        move |srv, clean| Box::pin(async move {
             let res = srv
                 .plugin_request(
                     "POST",
@@ -215,6 +215,7 @@ pub(super) fn pair_spec(
                     &params.headers,
                     params.timeout,
                 )
+                .await
                 .ok()
                 .filter(|(status, _, _)| (200..300).contains(status))
                 .and_then(|(_, json, _)| json)
@@ -232,7 +233,7 @@ pub(super) fn pair_spec(
             if let Some(d) = done.lock().ok().and_then(|mut g| g.take()) {
                 d.resolve(res);
             }
-        },
+        }),
         move |_| {
             if let Some(d) = done_err.lock().ok().and_then(|mut g| g.take()) {
                 d.resolve(None);
@@ -259,7 +260,9 @@ pub(super) fn rpc_spec(
     done: TypedCompleter<spec::ServerResponse>,
     app_half: bool,
 ) -> JsResult<()> {
-    half.require(spec::Capability::ServerWrite, "Server.RpcAsync")?;
+    if !half.allows(spec::Capability::ServerRpc) && !half.allows(spec::Capability::ServerWrite) {
+        half.require(spec::Capability::ServerRpc, "Server.RpcAsync")?;
+    }
     let (rpc_id, method) = (rpc_id.trim(), method.trim());
     if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
         done.resolve(spec::ServerResponse {

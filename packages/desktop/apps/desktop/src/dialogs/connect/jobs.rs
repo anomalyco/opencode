@@ -28,15 +28,15 @@ fn connect_job_needs_module(job: &ConnectJob) -> bool {
     )
 }
 
-fn execute_connect_request_split(srv: &Server, request: ConnectRequest) -> ConnectReply {
-    match run::execute_catalog_request(srv, request) {
+async fn execute_connect_request_split(srv: &Server, request: ConnectRequest) -> ConnectReply {
+    match run::execute_catalog_request(srv, request).await {
         Ok(reply) => reply,
         Err(other) => {
             if let Some(m) = split::loaded_module() {
-                (m.execute_connect_request)(srv, other)
+                (m.execute_connect_request)(srv, other).await
             } else {
                 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-                { connect_execute_request(srv, other) }
+                { connect_execute_request(srv, other).await }
                 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                 { ConnectReply::None }
             }
@@ -65,8 +65,8 @@ pub(crate) fn spawn_connect_job_on(s: &mut App, server: &ServerKey, job: Connect
         ConnectJob::Server { delay, request } => {
             let key = target.clone();
             crate::servers::runtime::with_server_no_snap(s, &key, |s| {
-                s.job_after(delay, move |srv| {
-                    let reply = execute_connect_request_split(srv, request);
+                s.job_after_async(delay, move |srv| async move {
+                    let reply = execute_connect_request_split(&srv, request).await;
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_connect_reply_split(s, &target, reply, tx)) as Apply
                 });
             });
@@ -100,15 +100,15 @@ fn mcp_job_needs_module(job: &McpJob) -> bool {
     )
 }
 
-fn execute_mcp_request_split(srv: &Server, request: McpRequest) -> McpReply {
-    match execute_list_request(srv, request) {
+async fn execute_mcp_request_split(srv: &Server, request: McpRequest) -> McpReply {
+    match execute_list_request(srv, request).await {
         Ok(reply) => reply,
         Err(other) => {
             if let Some(m) = split::loaded_module() {
-                (m.execute_mcp_request)(srv, other)
+                (m.execute_mcp_request)(srv, other).await
             } else {
                 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-                { mcp_execute_request(srv, other) }
+                { mcp_execute_request(srv, other).await }
                 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                 { McpReply::None }
             }
@@ -136,8 +136,8 @@ pub(crate) fn spawn_mcp_job_on(s: &mut App, server: &ServerKey, job: McpJob) {
     match job {
         McpJob::Server { delay, request } => {
             crate::servers::runtime::with_server_no_snap(s, server, |s| {
-                s.job_after(delay, move |srv| {
-                    let reply = execute_mcp_request_split(srv, request);
+                s.job_after_async(delay, move |srv| async move {
+                    let reply = execute_mcp_request_split(&srv, request).await;
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_mcp_reply_split(s, &target, reply, tx)) as Apply
                 });
             });

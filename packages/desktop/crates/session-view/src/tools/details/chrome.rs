@@ -2,7 +2,10 @@
 //! compiled once in `session-view` rather than into every host's codegen. The generic
 //! [`super::overlay`] only reads host state and attaches `on_press` handlers.
 
-use rune::{El, Spring, col, el, icon, row, text};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use rune::{El, Spring, TextStyle, col, el, icon, row, text};
 
 use super::zone::{OversizedZone, SheetPal, ZoneContent, ZoneSpec, split_height};
 use super::{
@@ -11,7 +14,7 @@ use super::{
 };
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
-use crate::scroller::border_width;
+use crate::scroller::{border_width, device_scale};
 use crate::style::{INSTANT, TOOL_CODE, activity_ring_sized};
 use opencode_kit::model::ToolStatus;
 
@@ -23,20 +26,60 @@ pub(super) struct SheetSize {
     pub(super) metrics: Metrics,
 }
 
+#[derive(Clone, Copy)]
+struct CharWidths {
+    font_epoch: u64,
+    scale_bits: u32,
+    readability: u16,
+    code_font: TextStyle,
+    gutter_font: TextStyle,
+    ch: f32,
+    gutter_ch: f32,
+}
+
+thread_local! {
+    static CHAR_WIDTHS: Cell<Option<CharWidths>> = const { Cell::new(None) };
+}
+
+pub(super) fn clear_char_widths() {
+    CHAR_WIDTHS.try_with(|cell| cell.set(None)).unwrap_or_default();
+}
+
+/// Cached `"0"` advances for `code_font` and `gutter_font`, keyed on `font_epoch`, display scale,
+/// readability stamp, and both full `TextStyle` values, cleared on thread rest.
+fn char_widths(code_font: TextStyle, gutter_font: TextStyle) -> (f32, f32, u64) {
+    let font_epoch = rune::text::font_epoch();
+    let scale_bits = device_scale().to_bits();
+    let readability = opencode_ui::readability::stamp();
+    CHAR_WIDTHS.with(|cell| {
+        if let Some(hit) = cell.get()
+            && hit.font_epoch == font_epoch
+            && hit.scale_bits == scale_bits
+            && hit.readability == readability
+            && hit.code_font == code_font
+            && hit.gutter_font == gutter_font
+        {
+            return (hit.ch, hit.gutter_ch, font_epoch);
+        }
+        super::ensure_details_rest_hook();
+        let ch = rune::text::measure("0", &[], code_font, None).0;
+        let gutter_ch = rune::text::measure("0", &[], gutter_font, None).0;
+        cell.set(Some(CharWidths { font_epoch, scale_bits, readability, code_font, gutter_font, ch, gutter_ch }));
+        (ch, gutter_ch, font_epoch)
+    })
+}
+
 #[inline(never)]
 pub(super) fn sheet_size(win_w: f32, win_h: f32) -> SheetSize {
     let size = crate::dialog::DialogSize::Large;
     let w = size.width(win_w);
+    let (ch, gutter_ch, font_epoch) = char_widths(CODE_FONT, GUTTER_FONT);
     SheetSize {
         w,
         max_dialog_h: size.height(win_h),
         top: size.top(win_h),
         hairline: border_width(0.5),
-        metrics: Metrics {
-            text_w: w - CODE_PL - CODE_PR - BAR_GUTTER,
-            ch: rune::text::measure("0", &[], CODE_FONT, None).0,
-            gutter_ch: rune::text::measure("0", &[], GUTTER_FONT, None).0,
-        },
+        metrics: Metrics { text_w: w - CODE_PL - CODE_PR - BAR_GUTTER, ch, gutter_ch, font_epoch },
     }
 }
 
@@ -91,7 +134,7 @@ pub(super) fn heights(prep: &PreparedDetails, size: &SheetSize, f: &Folds, calls
 
 #[inline(never)]
 pub(super) fn result_spec<'a>(prep: &'a PreparedDetails, size: &SheetSize, h: &Heights) -> ZoneSpec<'a> {
-    let is_error = matches!(prep.shown, Shown::Error);
+    let is_error = matches!(prep.shown, Shown::Error(_));
     ZoneSpec {
         dialog_w: size.w,
         max_h: h.result,
@@ -106,6 +149,7 @@ pub(super) fn result_spec<'a>(prep: &'a PreparedDetails, size: &SheetSize, h: &H
         copy_text: prep.copy_text(),
         copy_label: if is_error { opencode_i18n::t!("ui.toolErrorCard.copyError") } else { opencode_i18n::t!("ui.tool.execute.copyOutput") },
         is_error,
+        lines: prep.result_lines(),
     }
 }
 
@@ -113,16 +157,16 @@ pub(super) fn result_spec<'a>(prep: &'a PreparedDetails, size: &SheetSize, h: &H
 pub(super) fn result_content<'a>(prep: &'a PreparedDetails, p: &Pal, session: &str, call_id: &str) -> ZoneContent<'a> {
     match &prep.shown {
         Shown::Nothing => unreachable!("has_result"),
-        Shown::Error => ZoneContent::Ink { raw: prep.details.error.as_deref().unwrap_or(""), color: p.danger },
-        Shown::Text(t) => ZoneContent::Plain(t),
-        Shown::Json { text, limit } if *limit <= MAX_SYNTAX_BYTES => ZoneContent::Syntax { raw: text, lang: "json", limit: *limit },
-        Shown::Json { text, .. } => ZoneContent::Plain(text),
+        Shown::Error(lines) => ZoneContent::Ink { raw: lines.raw(), color: p.danger },
+        Shown::Text(lines) => ZoneContent::Plain(lines.raw()),
+        Shown::Json { lines, limit } if *limit <= MAX_SYNTAX_BYTES => ZoneContent::Syntax { raw: lines.raw(), lang: "json", limit: *limit },
+        Shown::Json { lines, .. } => ZoneContent::Plain(lines.raw()),
         Shown::Tree { lines, .. } => ZoneContent::Tree(lines),
         Shown::Oversized { first, last, bytes, .. } => ZoneContent::Oversized(Box::new(OversizedZone {
             session: session.to_owned(),
             call_id: call_id.to_owned(),
-            first: first.clone(),
-            last: last.clone(),
+            first: Rc::clone(first),
+            last: Rc::clone(last),
             bytes: *bytes,
         })),
     }
@@ -141,9 +185,10 @@ pub(super) fn code_spec<'a>(prep: &'a PreparedDetails, size: &SheetSize, h: &Hei
         id: &prep.details.id,
         part: "code",
         region_label: opencode_i18n::t!("ui.tool.execute.code"),
-        copy_text: &prep.details.code,
+        copy_text: Rc::clone(&prep.details.code),
         copy_label: opencode_i18n::t!("ui.tool.execute.copyCode"),
         is_error: false,
+        lines: Some(&prep.code_lines),
     }
 }
 

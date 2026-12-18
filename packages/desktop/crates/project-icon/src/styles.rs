@@ -2,7 +2,9 @@
 //! built from the palette's avatar colours, and drawn on the CPU into a rounded tile at the
 //! device size it shows at.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use rune::{Color, Image};
 
@@ -492,18 +494,45 @@ fn quilt(h: u64, x: f32, y: f32) -> f32 {
 }
 
 /// Seed identity for a rasterized mark tile in [`crate::Icons::marks`].
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Eq)]
 pub(crate) enum MarkSeed {
-    /// Single-character `Style::Desktop` monogram initial (zero heap allocation on lookup).
+    /// Single-character `Style::Desktop` monogram initial.
     Initial(char),
     /// Project name/id seed for procedural styles (`Gradient`, `Mesh`, `Pixel`, ...).
     Seed(String),
 }
 
+/// Borrowed seed identity for probing [`Marks`] without allocating a [`String`].
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(crate) enum MarkSeedRef<'a> {
+    Initial(char),
+    Seed(&'a str),
+}
+
+impl MarkSeed {
+    #[inline]
+    fn as_seed_ref(&self) -> MarkSeedRef<'_> {
+        match self {
+            Self::Initial(c) => MarkSeedRef::Initial(*c),
+            Self::Seed(s) => MarkSeedRef::Seed(s.as_str()),
+        }
+    }
+}
+
+impl PartialEq for MarkSeed {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool { self.as_seed_ref() == other.as_seed_ref() }
+}
+
+impl Hash for MarkSeed {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) { self.as_seed_ref().hash(state); }
+}
+
 /// Cache key for a rasterized mark tile in [`crate::Icons::marks`].
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct MarkKey {
-    pub(crate) seed: MarkSeed,
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(crate) struct MarkKey<S = MarkSeed> {
+    pub(crate) seed: S,
     pub(crate) dark: bool,
     /// Chosen avatar colour (`0..8`) or neutral (`8`).
     pub(crate) variant: usize,
@@ -517,6 +546,67 @@ pub(crate) struct MarkKey {
     pub(crate) look: (Style, i32, i32),
     /// 64-bit hash of every palette colour consumed by this tile.
     pub(crate) palette_hash: u64,
+}
+
+impl MarkKey<MarkSeedRef<'_>> {
+    #[inline]
+    pub(crate) fn into_owned(self) -> MarkKey {
+        MarkKey {
+            seed: match self.seed {
+                MarkSeedRef::Initial(c) => MarkSeed::Initial(c),
+                MarkSeedRef::Seed(s) => MarkSeed::Seed(s.to_owned()),
+            },
+            dark: self.dark,
+            variant: self.variant,
+            px: self.px,
+            pad_px: self.pad_px,
+            pt_bits: self.pt_bits,
+            look: self.look,
+            palette_hash: self.palette_hash,
+        }
+    }
+}
+
+trait MarkKeyLookup {
+    fn key_ref(&self) -> MarkKey<MarkSeedRef<'_>>;
+}
+
+impl MarkKeyLookup for MarkKey {
+    #[inline]
+    fn key_ref(&self) -> MarkKey<MarkSeedRef<'_>> {
+        MarkKey {
+            seed: self.seed.as_seed_ref(),
+            dark: self.dark,
+            variant: self.variant,
+            px: self.px,
+            pad_px: self.pad_px,
+            pt_bits: self.pt_bits,
+            look: self.look,
+            palette_hash: self.palette_hash,
+        }
+    }
+}
+
+impl MarkKeyLookup for MarkKey<MarkSeedRef<'_>> {
+    #[inline]
+    fn key_ref(&self) -> MarkKey<MarkSeedRef<'_>> { *self }
+}
+
+impl<'a> Borrow<dyn MarkKeyLookup + 'a> for MarkKey {
+    #[inline]
+    fn borrow(&self) -> &(dyn MarkKeyLookup + 'a) { self }
+}
+
+impl PartialEq for dyn MarkKeyLookup + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool { self.key_ref() == other.key_ref() }
+}
+
+impl Eq for dyn MarkKeyLookup + '_ {}
+
+impl Hash for dyn MarkKeyLookup + '_ {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) { self.key_ref().hash(state); }
 }
 
 struct MarkEntry {
@@ -541,9 +631,10 @@ fn entry_bytes(img: &Image, canvas_px: u32) -> usize {
 }
 
 impl Marks {
-    pub(crate) fn touch(&mut self, key: &MarkKey) -> Option<Image> {
+    pub(crate) fn touch(&mut self, key: &MarkKey<MarkSeedRef<'_>>) -> Option<Image> {
         let (image, grew) = {
-            let entry = self.entries.get_mut(key)?;
+            let lookup: &dyn MarkKeyLookup = key;
+            let entry = self.entries.get_mut(lookup)?;
             self.tick = self.tick.wrapping_add(1);
             entry.last_used = self.tick;
             let actual = entry.image.decoded_bytes();

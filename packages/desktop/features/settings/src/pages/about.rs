@@ -478,9 +478,10 @@ mod brush_web {
     }
 
     fn spawn_fetch() {
-        let started = rune::task::spawn("about-brush", || {
+        let started = opencode_kit::async_task::spawn_async("about-brush", async {
             let fetched = opencode_kit::client::Server::anonymous("")
                 .get_bytes_with_limit(URL, MAX_BYTES)
+                .await
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .and_then(|body| {

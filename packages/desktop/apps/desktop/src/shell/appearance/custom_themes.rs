@@ -81,6 +81,7 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
 mod native {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, PoisonError, mpsc};
 
     use opencode_ui::themes::ThemeEntry;
@@ -96,6 +97,11 @@ mod native {
     /// Process-wide custom-theme discovery state shared between the pre-window `theme-warm`
     /// thread and live windows (matching `opencode_ui::themes`'s process-wide catalog).
     static STATE: Mutex<State> = Mutex::new(State::Unloaded);
+
+    /// Lock-free mirror of `matches!(STATE, State::Scanning { .. })`, updated under `STATE` in
+    /// `step_locked` with `Release` so steady-state `poll` ticks skip locking `STATE` when no
+    /// background scan is in flight.
+    static SCANNING: AtomicBool = AtomicBool::new(false);
 
     #[derive(Default, PartialEq, Eq)]
     pub(crate) enum ObservedDir {
@@ -421,7 +427,7 @@ mod native {
             .collect()
     }
 
-    fn active_project_dir(app: &App) -> Option<PathBuf> {
+    fn active_project_dir_str(app: &App) -> Option<&str> {
         if app.live() {
             let active = crate::servers::runtime::active(app);
             if !crate::servers::runtime::is_local_sidecar(active) {
@@ -441,7 +447,11 @@ mod native {
                 .or(fallback),
             crate::Route::Home | crate::Route::Automations => fallback,
         };
-        dir.filter(|d| !d.is_empty()).map(PathBuf::from)
+        dir.filter(|d| !d.is_empty())
+    }
+
+    fn active_project_dir(app: &App) -> Option<PathBuf> {
+        active_project_dir_str(app).map(PathBuf::from)
     }
 
     fn spawn_job(app: &App, job: SpawnJob) {
@@ -478,7 +488,9 @@ mod native {
 
     fn step_locked(event: Event) -> (bool, UnlockedEffect) {
         let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        match step(&mut state, event) {
+        let effect = step(&mut state, event);
+        SCANNING.store(matches!(*state, State::Scanning { .. }), Ordering::Release);
+        match effect {
             Effect::None => (false, UnlockedEffect::None),
             Effect::ScanSync { scan_id, project_dir } => {
                 (false, UnlockedEffect::ScanSync { scan_id, project_dir })
@@ -556,7 +568,7 @@ mod native {
 
     pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let mut changed = false;
-        let incoming = {
+        let incoming = if SCANNING.load(Ordering::Acquire) {
             let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
             match &*state {
                 State::Scanning { scan_id, rx, .. } => match rx.try_recv() {
@@ -574,16 +586,22 @@ mod native {
                 | State::Syncing { .. }
                 | State::Ready { .. } => None,
             }
+        } else {
+            None
         };
         if let Some(event) = incoming {
             changed |= dispatch(event, EffectTarget::App(app, Some(tx)));
         }
-        let project_dir = active_project_dir(app);
-        let observed = app.kernel.slots.get_or_default_mut_untracked(&CUSTOM_THEMES);
-        if !matches!(observed, ObservedDir::Dir(current) if *current == project_dir) {
-            *observed = ObservedDir::Dir(project_dir.clone());
-            changed |= dispatch(Event::ProjectObserved { project_dir }, EffectTarget::App(app, Some(tx)));
+        let dir = active_project_dir_str(app);
+        if matches!(
+            app.kernel.slots.try_untracked(&CUSTOM_THEMES),
+            Some(ObservedDir::Dir(cur)) if cur.as_deref() == dir.map(Path::new)
+        ) {
+            return changed;
         }
+        let project_dir = dir.map(PathBuf::from);
+        *app.kernel.slots.get_or_default_mut_untracked(&CUSTOM_THEMES) = ObservedDir::Dir(project_dir.clone());
+        changed |= dispatch(Event::ProjectObserved { project_dir }, EffectTarget::App(app, Some(tx)));
         changed
     }
 }

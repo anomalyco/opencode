@@ -72,7 +72,6 @@ pub enum Bind {
     SessionNext,
     UnseenPrev,
     UnseenNext,
-    NextAttention,
     JumpToMessage,
     MessagePrev,
     MessageNext,
@@ -246,8 +245,6 @@ fn table() -> Vec<Binding> {
         row(SessionNext, "session.next", key!("command.session.next"), Session, on("alt+down")),
         row(UnseenPrev, "session.previous.unseen", key!("command.session.previous.unseen"), Session, on("shift+alt+up")),
         row(UnseenNext, "session.next.unseen", key!("command.session.next.unseen"), Session, on("shift+alt+down")),
-        // `model.ts` `NEXT_ATTENTION_COMMAND`: skips unread rows; approval/question only.
-        row(NextAttention, "session.next.attention", key!("command.session.next.attention"), Session, on("alt+j")),
         // `use-session-commands.tsx:674-681`.
         row(JumpToMessage, "session.jumpToMessage", key!("dialog.jump.title"), Session, on("mod+alt+g")),
         // `use-session-commands.tsx:636-653`.
@@ -271,8 +268,8 @@ fn table() -> Vec<Binding> {
         unlisted(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
         scoped(Background, "session.background", key!("command.session.background"), Session, on("ctrl+b")),
         scoped(Rename, "session.rename", key!("command.session.rename"), Session, on("ctrl+r")),
-        // `use-session-commands.tsx` `session.archive` (opencode#65428).
-        row(ArchiveSession, "session.archive", key!("command.session.archive"), Session, on("mod+shift+s")),
+        // `use-session-commands.tsx` `session.archive` (opencode#65428), which hides until reply here.
+        row(ArchiveSession, "session.archive", key!("rune.navigation.hide.verb.reply"), Session, on("mod+shift+s")),
         row(Model, "model.choose", key!("command.model.choose"), Models, view(base::Bind::Model)),
         row(Agent, "agent.cycle", key!("command.agent.cycle"), Models, view(base::Bind::Agent)),
         row(AgentBack, "agent.cycle.reverse", key!("command.agent.cycle.reverse"), Models, view(base::Bind::AgentBack)),
@@ -445,16 +442,33 @@ impl Bind {
         Self::TABS.iter().position(|b| b.matches_tx(ev, tx))
     }
 
+    fn with_strokes<R>(self, f: impl FnOnce(&[Chord]) -> R) -> R {
+        if overrides::has_table()
+            && let Some(kb) = overrides::bindings(self.id())
+        {
+            let strokes = match kb.first() {
+                Some(seq) => seq.chords(),
+                None => &[],
+            };
+            return f(strokes);
+        }
+        let strokes = match self.default_keybind().chords().first() {
+            Some(chord) => std::slice::from_ref(chord),
+            None => &[],
+        };
+        f(strokes)
+    }
+
     /// How the first chord reads here: "⇧⌘T" on macOS, "Ctrl+Shift+T" elsewhere, and a chord of
     /// several strokes with a space between them ("Ctrl+K Ctrl+C"). "" when unbound.
     pub fn label(self) -> String {
-        sequence::label(&self.strokes())
+        self.with_strokes(sequence::label)
     }
 
     /// One string per keycap, modifiers first, as Desktop's keybind chips draw it; a chord of
     /// several strokes gives one per stroke.
     pub fn keycaps(self) -> Vec<String> {
-        sequence::caps(&self.strokes())
+        self.with_strokes(sequence::caps)
     }
 
     /// The first chord here, if any.
@@ -465,10 +479,7 @@ impl Bind {
     /// The strokes its labels show: its first saved alternative when overridden, else its first
     /// default chord alone. Empty when unbound.
     pub fn strokes(self) -> Vec<Chord> {
-        overrides::bindings(self.id()).map_or_else(
-            || self.default_keybind().chords().first().copied().into_iter().collect(),
-            |kb| kb.first().map_or_else(Vec::new, |s| s.chords().to_vec()),
-        )
+        self.with_strokes(|s| s.to_vec())
     }
 
     /// The first chord as a menu item's key equivalent.

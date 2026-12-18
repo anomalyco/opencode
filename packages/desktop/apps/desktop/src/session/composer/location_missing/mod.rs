@@ -242,12 +242,12 @@ fn run_sync(s: &mut App, effects: Effects<sync::Effect>, tx: &mut Tx) {
         match effect {
             sync::Effect::WakeAt(at) => wake(s, at, tx),
             // Off this thread: the server looks at its disk, which a dead network drive can hold.
-            sync::Effect::Ask { attempt, location } => s.job(move |srv| {
+            sync::Effect::Ask { attempt, location } => s.job_async(move |srv| async move {
                 // `LOCATION_SYNC_TIMEOUT = 30_000` (`packages/app/src/session/composer/location-missing-machine.ts`).
                 let answer = match srv.get_within(
                     &format!("/api/location?location%5Bdirectory%5D={}", crate::switcher::encode(&location.directory)),
                     Duration::from_secs(30),
-                ) {
+                ).await {
                     Ok(_) => Answer::Found,
                     Err(WireError { kind: WireKind::Status { tag: Some(tag), .. }, .. }) if tag == "LocationNotFoundError" => Answer::Missing,
                     Err(_) => Answer::Failed,
@@ -281,6 +281,9 @@ fn answered(s: &mut App, location: &sync::Location, attempt: Attempt, answer: An
 /// without waiting for a reconnect (matching `Incoming::Reconnected`).
 fn recover_location(s: &mut App, location: &sync::Location) {
     let dir = (!location.directory.is_empty()).then_some(location.directory.as_str());
+    if let crate::Source::Live { server, .. } = rune::Tracked::untracked(&s.source) {
+        server.invalidate_inflight_gets();
+    }
     if s.live() {
         crate::connect::picker_reads::refresh(s);
         if s.settings_open() {
@@ -563,9 +566,9 @@ fn run_create(s: &mut App, subject: &Subject, attempt: Attempt) {
     if !s.live() || !same_peer_key(&server, s.checkout.active_untracked()) {
         return fail_later(s, server, session, attempt);
     }
-    s.job(move |srv| {
+    s.job_async(move |srv| async move {
         let made = match checkout.as_ref() {
-            Some((project, from)) => srv.create_worktree(project, from, None),
+            Some((project, from)) => srv.create_worktree(project, from, None).await,
             // The project hasn't loaded yet, so there is no checkout to make the worktree from.
             None => Err(WireError::new("POST", "/api/worktree", WireKind::Other(t!("common.requestFailed").to_owned()))),
         };
@@ -590,8 +593,8 @@ fn run_move(s: &mut App, subject: &Subject, attempt: Attempt, directory: String)
     if !s.live() || !same_peer_key(&server, s.checkout.active_untracked()) {
         return fail_later(s, server, session, attempt);
     }
-    s.job(move |srv| {
-        let result = srv.move_session_within(&session, &directory, Duration::from_secs_f64(card::MOVE_TIMEOUT));
+    s.job_async(move |srv| async move {
+        let result = srv.move_session_within(&session, &directory, Duration::from_secs_f64(card::MOVE_TIMEOUT)).await;
         Box::new(move |s: &mut App, tx: &mut Tx| {
             let event = match result {
                 Ok(()) => {

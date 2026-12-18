@@ -123,10 +123,24 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
 /// The drawer's contents (`mobile-tabs-drawer`): 8 below the handle, its sections 8 apart.
 pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     let current = s.current_tab_uid();
-    let tabs = s
-        .narrow_tabs()
-        .iter()
-        .fold(col().key("narrow-tabs-list").w_full().gap(2.0), |list, t| list.child(tab_row(s, p, t, current.as_deref())));
+    let all_tabs = s.narrow_tabs();
+    let pinned_count = all_tabs.iter().take_while(|t| t.pinned).count();
+    let has_unpinned = pinned_count < all_tabs.len();
+    let hairline = s.chrome().hairline;
+    let mut tabs = col().key("narrow-tabs-list").w_full().gap(2.0);
+    for (i, t) in all_tabs.iter().enumerate() {
+        if i == pinned_count && pinned_count > 0 && has_unpinned {
+            tabs = tabs.child(
+                el().key("narrow-tabs-pinned-rule")
+                    .w_full()
+                    .h(hairline)
+                    .my(4.0)
+                    .fill(p.border_muted)
+                    .a11y_hidden(),
+            );
+        }
+        tabs = tabs.child(tab_row(s, p, t, current.as_deref()));
+    }
     let new = button("narrow-tabs-new", None, &ic::PLUS, 16.0, t!("command.session.new"), p.text, p.icon)
         .focus_inset(p)
         .hover(p.layer2)
@@ -147,7 +161,6 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .focus_inset(p)
         .hover(p.layer2)
         .on_press(|s: &mut H, tx: &mut Tx| press_help(s, tx));
-    let hairline = s.chrome().hairline;
     col()
         .key("narrow-tabs-drawer")
         .w_full()
@@ -201,8 +214,20 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
     let status = t.status.filter(|_| !active);
     // Trust host's Settings-aware `has_draft` so an open session covered by Settings still shows its pencil.
     let show_draft = t.has_draft;
-    let title_mr = 32.0 + if status.is_some() { 20.0 } else { 0.0 } + if show_draft { 22.0 } else { 0.0 };
-    let draft_end = if status.is_some() { 64.0 } else { 44.0 };
+    let pin_glyph = t.pinned.then(|| s.pin_icon()).flatten();
+    let mut badge_end = 44.0_f32;
+    if status.is_some() {
+        badge_end += 20.0;
+    }
+    let draft_end = badge_end;
+    if show_draft {
+        badge_end += 22.0;
+    }
+    let pin_end = badge_end;
+    if pin_glyph.is_some() {
+        badge_end += 20.0;
+    }
+    let title_mr = 32.0 + (badge_end - 44.0);
     let (select, close, middle, menu_uid) = (uid.clone(), uid.clone(), uid.clone(), uid.clone());
     let mut r = row()
         .key(format!("narrow-tab-{uid}"))
@@ -232,6 +257,20 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
                 .min_w(0.0)
                 .mr(title_mr),
         )
+        .children(pin_glyph.map(|pin| {
+            row()
+                .key("pin-badge")
+                .size(16.0, 16.0)
+                .center()
+                .pin(None, Some(14.0), Some(pin_end), None)
+                .child(
+                    icon(pin, 12.0)
+                        .key("pinned-icon")
+                        .color(p.icon_faint)
+                        .help(t!("sidebar.recent.pinned")),
+                )
+                .a11y_hidden()
+        }))
         .children(show_draft.then(|| {
             row()
                 .key("draft-badge")
@@ -254,8 +293,17 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
                 .on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &close, tx))
                 .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint)),
         );
-    if show_draft {
-        r = r.description_static(t!("rune.sidebar.unsentDraft"));
+    match (t.pinned, show_draft) {
+        (true, true) => {
+            r = r.description(format!(
+                "{}, {}",
+                t!("sidebar.recent.pinned"),
+                t!("rune.sidebar.unsentDraft")
+            ));
+        }
+        (true, false) => r = r.description_static(t!("sidebar.recent.pinned")),
+        (false, true) => r = r.description_static(t!("rune.sidebar.unsentDraft")),
+        (false, false) => {}
     }
     if active {
         r = r.fill(p.bg_deep);

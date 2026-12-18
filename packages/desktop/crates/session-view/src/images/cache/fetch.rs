@@ -202,8 +202,8 @@ impl Media {
                 hash.to_owned(),
             );
             let wake = waker.cloned().unwrap_or_else(|| Arc::new(|| {}));
-            rune::task::spawn("opencode-media", move || {
-                fetch_into_state_web(&fetch, hash, &state, &landed, &version, &visibility, &wake);
+            opencode_kit::async_task::spawn_async("opencode-media", async move {
+                fetch_into_state_web(&fetch, hash, &state, &landed, &version, &visibility, &wake).await;
             })
             .ok();
             Fetched::Loading
@@ -301,7 +301,7 @@ fn spawn_fetcher(queue: Arc<FetchQueue>, state: Arc<Mutex<FxHashMap<String, Fetc
 
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_into_state(fetch: &Fetch, hash: String, state: &Mutex<FxHashMap<String, Fetched>>, landed: &AtomicBool, version: &AtomicU64, wake: &Waker) {
-    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&hash))) {
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| opencode_kit::async_task::block_on_fast(fetch(&hash)))) {
         Ok(Ok(bytes)) => Fetched::Ready(bytes.into()),
         Ok(Err(e)) => Fetched::Failed(e),
         Err(_) => Fetched::Failed("image fetch panicked".into()),
@@ -313,7 +313,7 @@ fn fetch_into_state(fetch: &Fetch, hash: String, state: &Mutex<FxHashMap<String,
 }
 
 #[cfg(target_arch = "wasm32")]
-fn fetch_into_state_web(
+async fn fetch_into_state_web(
     fetch: &Fetch,
     hash: String,
     state: &Mutex<FxHashMap<String, Fetched>>,
@@ -328,8 +328,19 @@ fn fetch_into_state_web(
         return;
     }
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&hash))) {
-        Ok(Ok(bytes)) => Fetched::Ready(bytes.into()),
-        Ok(Err(e)) => Fetched::Failed(e),
+        Ok(fut) => {
+            let mut fut = std::pin::pin!(fut);
+            match std::future::poll_fn(|cx| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(cx)))
+                    .map_or_else(|e| std::task::Poll::Ready(Err(e)), |p| p.map(Ok))
+            })
+            .await
+            {
+                Ok(Ok(bytes)) => Fetched::Ready(bytes.into()),
+                Ok(Err(e)) => Fetched::Failed(e),
+                Err(_) => Fetched::Failed("image fetch panicked".into()),
+            }
+        }
         Err(_) => Fetched::Failed("image fetch panicked".into()),
     };
     if is_hidden() {

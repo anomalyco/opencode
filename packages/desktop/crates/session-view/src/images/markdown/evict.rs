@@ -1,12 +1,13 @@
 //! LRU pixel and encoded-byte eviction for [`MdStore`].
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use rustc_hash::FxHashMap;
+
 #[cfg(target_arch = "wasm32")]
 use super::Fetcher;
-use super::{MdStore, Slot, Source, image_source};
+use super::{MdStore, Slot, Source, SourceCow, SourceRef, image_source};
 #[cfg(target_arch = "wasm32")]
 use super::super::budget::{VisibilityEffect, VisibilityEvent, step_visibility};
 use super::super::budget::{
@@ -84,7 +85,7 @@ impl MdStore {
         let bumped = self.trim_with_global_protected(
             0,
             bytes_budget,
-            pin_src.as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             0,
             budget::HIDDEN_MD_BYTES_BUDGET,
             EvictProtection::None,
@@ -110,10 +111,11 @@ impl MdStore {
     /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings while preserving
     /// recent-frame entries, mounted memoized rows (`live`), and any open lightbox image (`pin`).
     pub(in crate::images) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) {
+        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
         self.trim_with_global(
             MD_REST_PIXEL_BUDGET,
             MD_REST_BYTES_BUDGET,
-            pin.and_then(|(d, s)| image_source(d, s)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             GLOBAL_MD_REST_PIXEL_BUDGET,
             GLOBAL_MD_REST_BYTES_BUDGET,
             true,
@@ -127,10 +129,11 @@ impl MdStore {
     /// while preserving any active lightbox (`pin`) and mounted-row `live` retention tokens.
     pub(in crate::images) fn trim_tab_switch(&self, pin: Option<(Option<&str>, &str)>) {
         let _ = budget::trim_peer_markdown(self.id, usize::MAX, 0, PeerScope::ParkedOnly);
+        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
         self.trim_with_global_protected(
             MD_TAB_SWITCH_PIXEL_BUDGET,
             MD_REST_BYTES_BUDGET,
-            pin.and_then(|(d, s)| image_source(d, s)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             GLOBAL_MD_TAB_SWITCH_PIXEL_BUDGET,
             GLOBAL_MD_REST_BYTES_BUDGET,
             EvictProtection::MountedBytesOnly,
@@ -147,10 +150,11 @@ impl MdStore {
         pin: Option<(Option<&str>, &str)>,
         pixel_scope: PeerScope,
     ) {
+        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
         self.trim_with_global(
             pixel_budget,
             bytes_budget,
-            pin.and_then(|(d, s)| image_source(d, s)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             global_pixel_budget,
             GLOBAL_MD_BYTES_BUDGET,
             true,
@@ -175,10 +179,11 @@ impl MdStore {
         } else {
             (usize::MAX, usize::MAX)
         };
+        let pin_src = pin.and_then(|(dir, src)| image_source(dir, src));
         self.trim_with_global(
             pixel_budget,
             local,
-            pin.and_then(|(dir, src)| image_source(dir, src)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             global_px,
             global,
             protect_frame,
@@ -224,7 +229,7 @@ impl MdStore {
         &self,
         pixel_budget: usize,
         bytes_budget: usize,
-        pin: Option<&Source>,
+        pin: Option<SourceRef<'_>>,
         global_px: usize,
         global_bytes: usize,
         protect_frame: bool,
@@ -253,7 +258,7 @@ impl MdStore {
         &self,
         pixel_budget: usize,
         bytes_budget: usize,
-        pin: Option<&Source>,
+        pin: Option<SourceRef<'_>>,
         global_px: usize,
         global_bytes: usize,
         protection: EvictProtection,
@@ -322,7 +327,7 @@ impl MdStore {
     }
 }
 
-fn slot_totals(slots: &HashMap<Source, Slot>, export: bool) -> (usize, usize) {
+fn slot_totals(slots: &FxHashMap<Source, Slot>, export: bool) -> (usize, usize) {
     let (mut pixels, mut bytes_total) = (0usize, 0usize);
     for s in slots.values() {
         match s {
@@ -341,10 +346,10 @@ fn slot_totals(slots: &HashMap<Source, Slot>, export: bool) -> (usize, usize) {
 }
 
 fn trim_slots(
-    slots: &mut HashMap<Source, Slot>,
+    slots: &mut FxHashMap<Source, Slot>,
     pixel_budget: usize,
     bytes_budget: usize,
-    pin: Option<&Source>,
+    pin: Option<SourceRef<'_>>,
     cur_frame: Option<u64>,
     protect_live: bool,
     shrink_floor: usize,
@@ -358,7 +363,7 @@ fn trim_slots(
             .iter()
             .filter_map(|(k, s)| match s {
                 Slot::Decoding { last_used, last_frame, image, .. }
-                    if pin != Some(k)
+                    if pin != Some(k.as_key())
                         && !is_recent_frame(*last_frame, cur_frame)
                         && (reload > reload_limit && s.reload_charge() > 0
                             || pixels > pixel_budget
@@ -382,12 +387,12 @@ fn trim_slots(
         bytes_budget,
         |k, s| match s {
             Slot::Held { last_used, live, .. }
-                if pin != Some(k) && !(protect_live && Arc::strong_count(live) > 1) =>
+                if pin != Some(k.as_key()) && !(protect_live && Arc::strong_count(live) > 1) =>
             {
                 Some((false, *last_used))
             }
             Slot::Decoding { last_used, last_frame, live, .. }
-                if pin != Some(k)
+                if pin != Some(k.as_key())
                     && !is_recent_frame(*last_frame, cur_frame)
                     && !(protect_live && Arc::strong_count(live) > 1) =>
             {

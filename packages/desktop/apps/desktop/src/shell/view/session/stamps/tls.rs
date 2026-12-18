@@ -61,6 +61,7 @@ pub(super) struct SessionScanEntry {
     pub(super) own_ver: u64,
     pub(super) msg_len: usize,
     pub(super) extras_gen: u64,
+    pub(super) files_stamp: u64,
     pub(super) media_flags: u8,
     pub(super) tail_msg_id: String,
     pub(super) tail_settled_parts: usize,
