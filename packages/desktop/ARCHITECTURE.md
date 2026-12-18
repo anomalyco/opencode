@@ -31,6 +31,7 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | `features/history` | `opencode-feature-history` | Session timeline message navigation, Jump to message dialog, Rewind (`/undo`, `/redo`), and Fork from message dialog |
 | `features/inbox` | `opencode-feature-inbox` | Session prompt queue strip, drag/edit/rewrite state machines, durable prompt outbox, and delivery receipt checks |
 | `features/mcp` | `opencode-feature-mcp` | MCP server toggle state machine, MCPs dialog, and browser OAuth sign-in dialog |
+| `features/mcp-apps` | `opencode-feature-mcp-apps` | Experimental MCP Apps (`io.modelcontextprotocol/ui`) sandboxed loopback host, JSON-RPC 2.0 bridge, state machines, and inline/side-panel views (`#![forbid(unsafe_code)]`) |
 | `features/mentions` | `opencode-feature-mentions` | Composer `@` mentions popover, search state machine, badges, session chips, and wire encoding |
 | `features/narrow` | `opencode-feature-narrow` | Narrow-window (`< 768` px) layout mode, view switcher, tabs/More drawers, and draggable sheets |
 | `features/notifications` | `opencode-feature-notifications` | System notifications, actionable permission/question toasts, coordinator, and activation helpers |
@@ -116,7 +117,7 @@ apps/desktop/src/
 ├── shell/          # Window chrome, `app_state.rs` (App field clusters), appearance, commands, diag, input, menus, narrow, nav, panels, tabs, view
 ├── session/        # Composer, SSE/WS events, inbox/queue, session menu, meta, pages, timeline adapters
 ├── workspace/      # Lifecycle (launch, restore, storage, jobs, reconnect, rune_mcp, tips, new_worktree), projects, search, servers, system, windows
-├── surfaces/       # Thin host adapters for browser, code_view, egg, files, glitch, office, review, terminal, updater
+├── surfaces/       # Thin host adapters for browser, code_view, egg, files, glitch, mcp_apps, office, review, terminal, updater
 ├── dialogs/        # Thin host adapters for connect, mcp, model_picker, model_prefs, settings
 ├── plugin_host/    # Psychoscript JS plugin host split into `runtime/`, `ui/`, `bridge/`, `services/`, and `native/`
 └── stories/        # Storybook playground, scenes, demo playback, and standalone story modules (`stories` Cargo feature)

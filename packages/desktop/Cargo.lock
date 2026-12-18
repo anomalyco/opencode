@@ -1020,6 +1020,7 @@ dependencies = [
  "opencode-feature-history",
  "opencode-feature-inbox",
  "opencode-feature-mcp",
+ "opencode-feature-mcp-apps",
  "opencode-feature-mentions",
  "opencode-feature-narrow",
  "opencode-feature-notifications",
@@ -1329,6 +1330,26 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
+]
+
+[[package]]
+name = "opencode-feature-mcp-apps"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "browser-pane",
+ "getrandom 0.4.3",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "rustc-hash",
+ "serde_json",
+ "session-view",
+ "url",
 ]
 
 [[package]]

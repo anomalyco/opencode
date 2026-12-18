@@ -19,6 +19,7 @@ members = [
     "features/history",
     "features/inbox",
     "features/mcp",
+    "features/mcp-apps",
     "features/mentions",
     "features/narrow",
     "features/notifications",
