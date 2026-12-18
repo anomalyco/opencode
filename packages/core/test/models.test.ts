@@ -22,7 +22,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v8:catalog"
+const cacheKey = "models-dev:v9:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -832,6 +832,44 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("only advertises a declared default when the API offers that variant, including on speeds", () =>
+    Effect.gen(function* () {
+      const model = (id: string, reasoning: Record<string, unknown>) =>
+        sourceModel(id, {
+          capabilities: {
+            tools: { supported: true },
+            reasoning: { supported: true, ...reasoning },
+            service_tier: ["priority"],
+          },
+        })
+      const effort = ["low", "medium", "high"]
+      const models = {
+        precise: model("precise", { effort, default: { type: "effort", value: "high" } }),
+        toggle: {
+          ...model("toggle", { toggle: true, default: { type: "toggle", value: false } }),
+          api: {
+            "chat-completions": {
+              base_url: "https://api.acme.test/v1",
+              sdk: { opencodeai: "@opencode/ai/providers/deepseek" },
+            },
+          },
+        },
+        unavailable: model("unavailable", { effort, default: { type: "effort", value: "max" } }),
+        unknown: model("unknown", { effort }),
+      }
+      const snapshots = yield* ModelsDev.decodeSnapshot(JSON.stringify({ acme: { ...fixture.acme, models } }))
+      const listed = ModelsDev.view(snapshots, true)[0]!.models
+      const defaults: Record<string, string | undefined> = Object.fromEntries(
+        listed.map((m) => [m.id, m.experimental?.defaultVariant]),
+      )
+      expect(defaults.precise).toBe("high")
+      expect(defaults["precise-fast"]).toBe("high")
+      expect(defaults.toggle).toBe("none")
+      expect(defaults.unavailable).toBeUndefined()
+      expect(defaults.unknown).toBeUndefined()
+    }),
+  )
+
   it.effect("lists each service tier as a model of its own, marked as a speed of the model", () =>
     Effect.gen(function* () {
       const api = (protocol: string, opencodeai: string) => ({
@@ -1139,6 +1177,41 @@ describe("ModelsDev Service", () => {
                   },
                 },
               }),
+              // A transcription model with only a chat-completions entrypoint runs through the language model.
+              "transcribe-chat": sourceModel("transcribe-chat", {
+                type: "transcription",
+                modalities: { input: ["audio/wav"], output: ["text"] },
+                api: {
+                  "chat-completions": {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/alibaba/chat" },
+                  },
+                },
+              }),
+              // A dedicated transcriptions entrypoint wins over a chat-completions one.
+              "transcribe-both": sourceModel("transcribe-both", {
+                type: "transcription",
+                api: {
+                  "chat-completions": {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible" },
+                  },
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai/transcriptions" },
+                  },
+                },
+              }),
+              // Only realtime has no callable transcription entrypoint.
+              "transcribe-realtime": sourceModel("transcribe-realtime", {
+                type: "transcription",
+                api: {
+                  realtime: {
+                    base_url: "wss://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai/transcriptions" },
+                  },
+                },
+              }),
               // A media-only provider module, not a loadable entrypoint.
               "transcribe-unloadable": sourceModel("transcribe-unloadable", {
                 type: "transcription",
@@ -1162,6 +1235,8 @@ describe("ModelsDev Service", () => {
         ["chat", "chat", undefined],
         ["embed", "embedding", "@opencode/ai/providers/openai-compatible/embeddings"],
         ["transcribe", "transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
+        ["transcribe-chat", "transcription", "@opencode/ai/providers/alibaba/chat"],
+        ["transcribe-both", "transcription", "@opencode/ai/providers/openai/transcriptions"],
       ])
     }),
   )

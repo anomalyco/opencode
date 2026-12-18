@@ -53,6 +53,13 @@ impl Default for State {
     }
 }
 
+fn default_dir_for(s: &dyn SettingsHost, server: &ServerKey) -> Option<String> {
+    if *server != s.active_server_key() {
+        return None;
+    }
+    s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned)
+}
+
 /// Reads the server's plugins, skills, MCPs, integrations, and Console extension sources.
 pub fn load(s: &mut dyn SettingsHost) {
     let key = s.settings_pages().server.key.clone();
@@ -72,10 +79,11 @@ pub fn load(s: &mut dyn SettingsHost) {
         s.sync_mcp(dir);
     }
     s.sync_catalogs(active_dir.as_deref());
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadExtensions {
-        server: key,
-        active_dir,
-    }));
+    let default_dir = default_dir_for(s, &key);
+    s.spawn_job(SettingsJob::ForServer {
+        server: key.clone(),
+        request: SettingsRequest::LoadExtensions { server: key, active_dir, default_dir },
+    });
 }
 
 /// Steps the plugin-update state machine and executes its returned side effects.
@@ -85,22 +93,31 @@ pub fn dispatch_update(s: &mut dyn SettingsHost, event: UpdateEvent, _tx: &mut T
     for effect in effects {
         match effect {
             UpdateEffect::Check { attempt } => {
-                s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckPluginUpdates {
+                s.spawn_job(SettingsJob::ForServer {
                     server: server.clone(),
-                    attempt,
-                }));
+                    request: SettingsRequest::CheckPluginUpdates {
+                        server: server.clone(),
+                        attempt,
+                    },
+                });
             }
             UpdateEffect::Update { id, target } => {
-                s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::UpdatePlugin {
+                s.spawn_job(SettingsJob::ForServer {
                     server: server.clone(),
-                    id,
-                    target,
-                }));
+                    request: SettingsRequest::UpdatePlugin {
+                        server: server.clone(),
+                        id,
+                        target,
+                    },
+                });
             }
             UpdateEffect::Refresh => {
-                s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins {
+                s.spawn_job(SettingsJob::ForServer {
                     server: server.clone(),
-                }));
+                    request: SettingsRequest::ReloadPlugins {
+                        server: server.clone(),
+                    },
+                });
             }
             UpdateEffect::Failed { message } => {
                 s.toast_fail(t!("common.requestFailed").into(), message);
@@ -118,28 +135,41 @@ fn on_extensions_page(s: &dyn SettingsHost) -> bool {
 
 /// Called on `plugin.updated` SSE: refreshes the plugin list when Settings › Extensions is open.
 pub fn on_plugin_updated(s: &mut dyn SettingsHost) {
-    if on_extensions_page(s) {
-        let server = s.settings_pages().extensions.server.clone();
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins { server }));
+    if !on_extensions_page(s) || s.settings_pages().extensions.server != s.active_server_key() {
+        return;
     }
+    let server = s.settings_pages().extensions.server.clone();
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadPlugins { server },
+    });
 }
 
 /// Called on `skill.updated` SSE: refreshes the skill list when Settings › Extensions is open
 /// (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
 pub fn on_skill_updated(s: &mut dyn SettingsHost) {
-    if on_extensions_page(s) {
-        let server = s.settings_pages().extensions.server.clone();
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadSkills { server }));
+    if !on_extensions_page(s) || s.settings_pages().extensions.server != s.active_server_key() {
+        return;
     }
+    let server = s.settings_pages().extensions.server.clone();
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadSkills { server },
+    });
 }
 
 /// Called on `config.updated` SSE: refreshes Console extension sources when Extensions is open.
 pub fn on_config_updated(s: &mut dyn SettingsHost) {
-    if on_extensions_page(s) {
-        let st = &s.settings_pages().extensions;
-        let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadConsoleSources { server, active_dir }));
+    if !on_extensions_page(s) || s.settings_pages().extensions.server != s.active_server_key() {
+        return;
     }
+    let st = &s.settings_pages().extensions;
+    let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
+    let default_dir = default_dir_for(s, &server);
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadConsoleSources { server, active_dir, default_dir },
+    });
 }
 
 /// Clears cached `Unsupported` update state for `server` on reconnect so an upgraded server can
@@ -163,24 +193,59 @@ fn select_tab(s: &mut dyn SettingsHost, tab: ExtensionsTab, tx: &mut Tx) {
 fn retry_sources(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     let st = &s.settings_pages().extensions;
     let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadConsoleSources { server, active_dir }));
+    let default_dir = default_dir_for(s, &server);
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadConsoleSources { server, active_dir, default_dir },
+    });
 }
 
 fn retry_plugins(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     let server = s.settings_pages().extensions.server.clone();
     s.settings_pages_mut().extensions.plugins = None;
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins { server }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadPlugins { server },
+    });
 }
 
 #[inline(never)]
-fn extensions_page_frame(p: &Pal, switcher: Option<El>, tabs_el: El, link: El, content: Vec<El>, extra: Option<El>) -> El {
-    let heading = row().w_full().min_h(24.0).gap(8.0).center_y().wrap()
-        .child(text(t!("settings.extensions.availableAll")).font(LINE).color(p.text).grow(1.0).shrink().min_w(0.0))
+fn extensions_page_frame(
+    p: &Pal,
+    switcher: Option<El>,
+    tabs_el: El,
+    tab_id: &'static str,
+    link: El,
+    content: Vec<El>,
+    extra: Option<El>,
+) -> El {
+    let heading = row()
+        .w_full()
+        .min_h(24.0)
+        .gap(8.0)
+        .center_y()
+        .wrap()
+        .child(
+            text(t!("settings.extensions.availableAll"))
+                .font(LINE)
+                .color(p.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
         .child(link);
-    let body = col().key("settings-extensions").w_full()
-        .child(tabs_el)
+    let panel = col()
+        .key("settings-extensions-panel")
+        .role("tabpanel")
+        .labelled_by(format!("settings-extensions-tab-{tab_id}"))
+        .w_full()
         .child(col().w_full().pt(24.0).gap(16.0).child(heading).children(content))
         .children(extra.map(|e| e.mt(32.0)));
+    let body = col()
+        .key("settings-extensions")
+        .w_full()
+        .child(tabs_el)
+        .child(panel);
     page(p, "settings-extensions-page", header_with(p, t!("settings.tab.extensions"), t!("settings.extensions.description"), switcher), body)
 }
 
@@ -192,19 +257,68 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         ExtensionsTab::Skills => (skills_link::<H>(p, LINE), skills_body::<H>(s, p)),
     };
     let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
-    extensions_page_frame(p, super::servers::switcher(s, p), tabs::<H>(p, tab), link, content, extra)
+    let tab_id = match tab {
+        ExtensionsTab::Mcps => "mcps",
+        ExtensionsTab::Plugins => "plugins",
+        ExtensionsTab::Skills => "skills",
+    };
+    extensions_page_frame(
+        p,
+        super::servers::switcher(s, p),
+        tabs::<H>(p, tab),
+        tab_id,
+        link,
+        content,
+        extra,
+    )
 }
 
 #[inline(never)]
 fn tab_pill_face(p: &Pal, id: &'static str, label: &'static str, picked: bool) -> El {
-    let edge = if picked { p.border_muted } else { rune::Color::TRANSPARENT };
-    let label_el = text(label).font(TAB).color(if picked { p.text } else { p.muted });
-    let label_el = if picked { label_el } else { label_el.group_color(p.text) };
-    let pill = row().key(format!("settings-extensions-tab-{id}")).role("tab").label(label)
-        .focusable(true).focus_selected(picked).focus_default(p).hover_group_focus()
-        .h(24.0).center().radius(6.0).border(0.5, edge).border_layout()
-        .child(row().px(8.0).border(0.5, rune::Color::TRANSPARENT).border_layout().center().child(label_el));
-    if picked { pill.fill(p.layer3) } else { pill.hover(p.layer3) }
+    let edge = if picked {
+        p.border_muted
+    } else {
+        rune::Color::TRANSPARENT
+    };
+    let label_el = text(label)
+        .font(TAB)
+        .color(if picked { p.text } else { p.muted });
+    let label_el = if picked {
+        label_el
+    } else {
+        label_el.group_color(p.text)
+    };
+    let pill = row()
+        .key(format!("settings-extensions-tab-{id}"))
+        .role("tab")
+        .label(label)
+        .focusable(true)
+        .focus_selected(picked)
+        .controls(if picked {
+            "settings-extensions-panel"
+        } else {
+            ""
+        })
+        .focus_default(p)
+        .hover_group_focus()
+        .h(24.0)
+        .center()
+        .radius(6.0)
+        .border(0.5, edge)
+        .border_layout()
+        .child(
+            row()
+                .px(8.0)
+                .border(0.5, rune::Color::TRANSPARENT)
+                .border_layout()
+                .center()
+                .child(label_el),
+        );
+    if picked {
+        pill.fill(p.layer3)
+    } else {
+        pill.hover(p.layer3)
+    }
 }
 
 #[inline(never)]

@@ -19,17 +19,22 @@ use crate::App;
 /// followable shell console outputs (running or ended, including forked transcripts) so shell
 /// activity in Session B changes zero bits for Session A without freezing expanded consoles.
 pub(super) fn running_shells_stamp(s: &App, shown: &str) -> (bool, u64) {
+    use opencode_feature_subagents::SubagentsHost;
     use std::hash::{DefaultHasher, Hash, Hasher};
     let on = s.settings.timeline_tiles();
     let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
     let _paused = rune::tracked::Paused::new();
+    let scope = SubagentsHost::server_scope(s);
     let mut sum = 0u64;
     let mut live_ids: Vec<&str> = Vec::new();
-    for sh in shells.running().iter().filter(|sh| sh.session == shown || s.descends(&sh.session, shown)) {
+    for sh in shells
+        .running_in(scope, |a, b| SubagentsHost::same_server_scope(s, a, b))
+        .filter(|sh| sh.session == shown || s.descends(&sh.session, shown))
+    {
         live_ids.push(sh.id.as_str());
         if on { let mut h = DefaultHasher::new(); sh.id.hash(&mut h); sum = sum.wrapping_add(h.finish()); }
     }
-    if on && let Some(tr) = shells.jobs.get(opencode_feature_subagents::SubagentsHost::server_scope(s)) {
+    if on && let Some(tr) = shells.jobs.get(scope) {
         for j in tr.running() {
             if let opencode_kit::model::JobKind::Shell { shell_id, .. } = &j.kind
                 && (j.session_id == shown || s.descends(&j.session_id, shown))
@@ -451,7 +456,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     // Read `s.pending` through `Tracked` so reactivity is preserved while skipping `pending_for`
     // (zero `Vec` allocation and zero lineage walk) whenever no pending requests exist.
     let pending_empty = s.pending.is_empty();
-    let (live, executing, waiting, awaited, pending_stamp, has_secret_form) = {
+    let (live, executing, waiting, pending_stamp, has_secret_form) = {
         let _paused = rune::tracked::Paused::new();
         let (pending_stamp, secret) = if pending_empty {
             (0, false)
@@ -470,7 +475,6 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             session_view::TimelineHost::is_session_live(s, shown),
             session_view::TimelineHost::is_session_executing(s, shown),
             session_view::TimelineHost::session_waiting(s, shown),
-            session_view::TimelineHost::subagents_awaited(s, shown),
             pending_stamp,
             secret,
         )
@@ -542,7 +546,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     (
         (expanded, copied, working, line_hold, diagram_open),
         (media_id, media_content, at_end, due),
-        (stopped, stop_pending, start_label, live, executing, waiting, awaited, pending_stamp),
+        (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
         (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
     )
@@ -603,11 +607,37 @@ fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry
     }
 }
 
+/// Per-session fingerprint of inline/ref user-message attachments stored outside `Transcript`.
+/// Invalidates `session-content-*` when a server page fills in `> INLINE_MAX` bytes omitted from a
+/// preview while keeping unrelated tabs unchanged (`opencode#72415`).
+fn user_files_stamp(messages: &[opencode_kit::model::Message]) -> (bool, u64) {
+    use opencode_kit::model::{Message, has_user_files, user_files};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if !has_user_files() {
+        return (false, 0);
+    }
+    let mut any = false;
+    let mut h = DefaultHasher::new();
+    for m in messages {
+        let Message::User { id, .. } = m else { continue };
+        let files = user_files(id);
+        if files.is_empty() {
+            continue;
+        }
+        any = true;
+        (id.as_str(), files.len()).hash(&mut h);
+        for f in files.iter() {
+            (f.mime.as_str(), f.name.as_str(), f.bytes.as_ptr() as usize, f.bytes.len(), f.media.as_deref()).hash(&mut h);
+        }
+    }
+    (any, if any { h.finish() } else { 0 })
+}
+
 /// Incremental per-session transcript metadata cache (media channels + followable shell IDs).
 /// Uses `transcript_changed_from` so streaming ticks inspect only newly added/updated messages and
 /// live parts without rescanning or decompressing settled history.
 fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEntry) -> R) -> R {
-    use opencode_kit::model::{Message, Part, prompt_extras_generation, user_files};
+    use opencode_kit::model::{Message, Part, prompt_extras_generation};
     const CAP: usize = 32;
     let (t_cell_id, own_ver, extras_gen) = (rune::Tracked::id(&s.transcripts), s.own_transcript_version(shown), prompt_extras_generation());
     let transcript = rune::Tracked::untracked(&s.transcripts).get(shown);
@@ -634,11 +664,17 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         let from = (pos.is_some() && t.messages.len() >= e.msg_len)
             .then(|| s.transcript_changed_from(shown, e.own_ver)).flatten().unwrap_or(0).min(t.messages.len());
         if from == 0 {
-            e.media_flags = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
-        } else if e.extras_gen != extras_gen && e.media_flags & MEDIA_FILES == 0 {
-            for m in &t.messages[..from] {
-                if let Message::User { id, .. } = m && !user_files(id).is_empty() { e.media_flags |= MEDIA_FILES; break; }
-            }
+            e.media_flags = 0; e.files_stamp = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
+        }
+        let need_files = pos.is_none()
+            || from == 0
+            || e.extras_gen != extras_gen
+            || !same_len
+            || t.messages[from..].iter().any(|m| matches!(m, Message::User { .. }));
+        if need_files {
+            let (has_files, stamp) = user_files_stamp(&t.messages);
+            if has_files { e.media_flags |= MEDIA_FILES; }
+            e.files_stamp = stamp;
         }
         let prev_shells = (e.follow_shells.len(), e.follow_overflow);
         let last_mi = t.messages.len().checked_sub(1);
@@ -647,9 +683,8 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         for (off, m) in t.messages[from..].iter().enumerate() {
             let is_last = Some(from + off) == last_mi;
             match m {
-                Message::User { id, text } => {
-                    if e.media_flags & MEDIA_FILES == 0 && !user_files(id).is_empty() { e.media_flags |= MEDIA_FILES; }
-                    if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.with_str(|b| b.contains("www."))) {
+                Message::User { text, .. } => {
+                    if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.may_have_www()) {
                         e.media_flags |= MEDIA_MD;
                     }
                 }
@@ -659,11 +694,12 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
                         match part {
                             Part::Text { text } => {
                                 if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url()) { e.media_flags |= MEDIA_MD; }
-                                if e.media_flags & MEDIA_VIDEO == 0 && text.with_str(|b| b.contains('[') && opencode_kit::path::mentions_video(b)) {
+                                if e.media_flags & MEDIA_VIDEO == 0 && text.may_have_video_link() {
                                     e.media_flags |= MEDIA_VIDEO;
                                 }
-                                if e.media_flags & MEDIA_GALLERY == 0 && text.may_have_tick()
-                                    && text.with_str(|b| !session_view::media::parse::media_mentions(b).is_empty())
+                                if e.media_flags & MEDIA_GALLERY == 0
+                                    && text.may_have_inline_media()
+                                    && text.with_str(session_view::media::parse::has_media_mentions)
                                 {
                                     e.media_flags |= MEDIA_GALLERY;
                                 }
@@ -691,7 +727,7 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
 /// standalone video links, inline media galleries, and pending prompt Markdown.
 fn session_media_content_stamp(s: &App, shown: &str) -> (u64, u64) {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut flags = with_session_scan(s, shown, |e| e.media_flags);
+    let (mut flags, files_stamp) = with_session_scan(s, shown, |e| (e.media_flags, e.files_stamp));
     if let Some(ib) = rune::Tracked::untracked(&s.inboxes).get(shown) {
         for it in &ib.items {
             if !it.files.is_empty() { flags |= MEDIA_FILES; }
@@ -709,6 +745,7 @@ fn session_media_content_stamp(s: &App, shown: &str) -> (u64, u64) {
     };
     let mut h = DefaultHasher::new();
     eff.hash(&mut h);
+    if eff & MEDIA_FILES != 0 { files_stamp.hash(&mut h); }
     if rich {
         if active_self || store.viewing.is_none() { store.content_stamp().hash(&mut h); }
         else { (store.markdown.version(), store.media.version()).hash(&mut h); }

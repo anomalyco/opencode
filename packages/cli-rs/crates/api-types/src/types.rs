@@ -5873,6 +5873,8 @@ pub struct ModelInfoExperimental {
     pub speed: Option<ModelSpeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promotion: Option<ModelPromotion>,
+    #[serde(rename = "defaultVariant", default, skip_serializing_if = "Option::is_none")]
+    pub default_variant: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -6063,13 +6065,39 @@ pub struct ExperimentalGenerateSpeechInput {
     pub instructions: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GenerateImageFile {
+    pub data: PromptBase64,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+literal_enum! {
+ExperimentalGenerateTranscriptionInputTimestamps {
+    Segment => "segment",
+    Word => "word",
+}
+}
+
 /// Input of `Client::experimental_generate_transcription`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalGenerateTranscriptionInput {
     pub model: ModelRef,
     pub audio: GenerateFile,
+    pub images: Option<Vec<GenerateImageFile>>,
     pub language: Option<String>,
     pub prompt: Option<String>,
+    pub timestamps: Option<ExperimentalGenerateTranscriptionInputTimestamps>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GenerateTranscriptionTiming {
+    pub text: String,
+    #[serde(rename = "startSeconds", serialize_with = "crate::ser::number")]
+    pub start_seconds: f64,
+    #[serde(rename = "endSeconds", serialize_with = "crate::ser::number")]
+    pub end_seconds: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -6079,6 +6107,10 @@ pub struct GenerateTranscriptionResult {
     pub language: Option<String>,
     #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<GenerateTranscriptionTiming>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<GenerateTranscriptionTiming>>,
     #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
     pub cost: Option<MoneyUSD>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6089,14 +6121,6 @@ pub struct GenerateTranscriptionResult {
 
 /// Output of `Client::experimental_generate_transcription`.
 pub type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResult;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct GenerateImageFile {
-    pub data: PromptBase64,
-    pub mime: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
 
 /// Input of `Client::experimental_generate_video_create`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -12655,6 +12679,7 @@ pub type ExperimentalJobListOutput = Vec<JobInfo>;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalJobCancelInput {
     pub id: String,
+    pub quiet: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

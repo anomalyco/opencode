@@ -70,6 +70,7 @@ pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
             Effect::FocusTrigger => tx.focus(TRIGGER_KEY, true),
             Effect::ScrollIntoView(id) => tx.scroll_into_view(option_key(&id)),
             Effect::OverlayOpened => {
+                host.refresh_custom_themes();
                 host.on_overlay_opened(OVERLAY_ID, Some(TRIGGER_KEY.to_owned()))
             }
             Effect::OverlayClosed => host.on_overlay_closed(OVERLAY_ID),
@@ -88,18 +89,22 @@ pub fn dispose(host: &mut dyn SettingsHost) {
 
 /// Advances hover warmup / settle timers so live theme previews apply smoothly.
 pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
+    let due = match &host.settings_pages().theme_picker {
+        State::Open { preview, .. } => preview.next_due(),
+        State::Closed => None,
+    };
+    let Some(due) = due else {
+        return false;
+    };
+    if now + 1e-6 < due {
+        tx.wake_at(due);
+        return false;
+    }
     let before = host
         .settings_pages()
         .theme_picker
         .preview_id()
         .map(str::to_owned);
-    let has_timer = match &host.settings_pages().theme_picker {
-        State::Open { preview, .. } => preview.next_due().is_some(),
-        State::Closed => false,
-    };
-    if !has_timer {
-        return false;
-    }
     dispatch(host, Event::Tick { now }, tx);
     let after = host
         .settings_pages()
@@ -173,8 +178,10 @@ fn trigger_shell(p: &Pal, open: bool, committed_id: &str, committed_name: &str) 
     let swatch = theme_swatch::resolve(committed_id, p.dark, p);
     row()
         .key(TRIGGER_KEY)
-        .role("button")
+        .role("combobox")
         .label_static(t!("settings.general.row.theme.title"))
+        .a11y_value(committed_name)
+        .has_popup(rune::HasPopup::Listbox)
         .expanded(open)
         .h(28.0)
         .pl(8.0)
@@ -268,12 +275,16 @@ fn popover_portals_inner(
     let filtered = filtered_theme_ids(&query.text);
     let has_query = !query.text.is_empty();
 
-    let input = (hooks.wire_input)(popover::search_field(
+    let mut input = popover::search_field(
         p,
         INPUT_KEY,
         query,
         t!("settings.appearance.theme.search"),
-    ));
+    );
+    if !active_id.is_empty() && filtered.iter().any(|id| id == active_id) {
+        input = input.active_descendant(option_key(active_id));
+    }
+    let input = (hooks.wire_input)(input);
 
     let clear = has_query.then(|| {
         (hooks.wire_clear)(
@@ -330,6 +341,7 @@ fn popover_portals_inner(
                     .key(option_key(id))
                     .role("option")
                     .label(name.clone())
+                    .checked(selected)
                     .w_full()
                     .h(28.0)
                     .px(8.0)

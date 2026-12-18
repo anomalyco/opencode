@@ -110,9 +110,33 @@ fn relaunched() -> bool {
 }
 /// The last frame drawn after `content.live`, until the window has been still for [`STILL`].
 static LAST_DRAWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+/// Runtime counters proving no commit, paint build, live-layout/text update, or `live_only`
+/// event ran since the last settled walk (`IdleBuildSkip` in `rune-runtime`).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FrameStamp { commits: u64, build_gen: u64, paint_count: u64, live_layout_gen: u64, live_text_gen: u64, live_only_events: u64 }
+
+/// Sampling state of the last frame walked for a window in [`drawn`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SampledFrame {
+    /// Walked before GPU handover, while animating, or on a frame with a live latch mutation.
+    Pending,
+    /// Walked after GPU handover with `!rt.animating()` and `!rt.frame.last_latch_mutated`.
+    Settled(FrameStamp),
+}
+
+/// What a window's last walked frame showed ([`drawn`]).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct ShownWindow {
+    hash: u64,
+    sample: SampledFrame,
+}
+
 /// What each window's last frame showed, hashed (`drawn`), by window id.
 #[cfg(not(target_arch = "wasm32"))]
-static SHOWN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
+static SHOWN: std::sync::Mutex<Option<std::collections::HashMap<String, ShownWindow>>> = std::sync::Mutex::new(None);
 /// When it was: `pixels.stable`.
 static STABLE: OnceLock<Instant> = OnceLock::new();
 /// How long the window draws nothing before its last frame counts as the stable one.
@@ -290,10 +314,45 @@ pub fn drawn(rt: &rune::Runtime<App>) {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = LIVE_IO.get_or_init(io_counters);
     }
-    if STABLE.get().is_none() && rune::marks::marks().iter().any(|(n, _)| *n == "content.live") {
+    if STABLE.get().is_none() {
+        record_shown(rt);
+    }
+    echo();
+}
+
+/// Hashes what `rt`'s window currently shows and advances `LAST_DRAWN` when it changed. Once
+/// GPU handover has completed and `--launch-trace-why` is off, skips walking `rt.elements()`
+/// whenever the previous walk was already settled at the same [`FrameStamp`].
+#[cfg(not(target_arch = "wasm32"))]
+fn record_shown(rt: &rune::Runtime<App>) {
+    let marks = rune::marks::marks();
+    if !marks.iter().any(|(n, _)| *n == "content.live") {
+        return;
+    }
+    let s = &rt.state;
+    let why = crate::flag("--launch-trace-why");
+    let handed = marks.iter().any(|(n, _)| *n == "gpu.window.handed");
+    let sample = if handed && !rt.animating() && !rt.frame.last_latch_mutated {
+        SampledFrame::Settled(FrameStamp {
+            commits: rt.stats.commits,
+            build_gen: rt.tree.build_gen,
+            paint_count: rt.paint_count(),
+            live_layout_gen: rt.frame.live_layout_gen,
+            live_text_gen: rt.frame.live_text_gen,
+            live_only_events: rt.live_only_events(),
+        })
+    } else {
+        SampledFrame::Pending
+    };
+    let unchanged = !why
+        && matches!(sample, SampledFrame::Settled(_))
+        && SHOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(s.window.id.as_str())).is_some_and(|prev| prev.sample == sample);
+    if unchanged {
+        return;
+    }
+    {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let why = crate::flag("--launch-trace-why");
         let mut each = std::collections::HashMap::new();
         for e in rt.elements() {
             let mut one = std::collections::hash_map::DefaultHasher::new();
@@ -310,7 +369,13 @@ pub fn drawn(rt: &rune::Runtime<App>) {
                 each.insert(e.path.clone(), (one, e.rect, e.opacity, e.text.clone()));
             }
         }
-        let changed = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(s.window.id.to_string(), h.finish()) != Some(h.finish());
+        let hash = h.finish();
+        let changed = SHOWN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(Default::default)
+            .insert(s.window.id.clone(), ShownWindow { hash, sample })
+            .is_none_or(|prev| prev.hash != hash);
         if changed {
             *LAST_DRAWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             // `--launch-trace-why`: which elements changed, to stderr, so a change no one sees can be named.
@@ -331,7 +396,6 @@ pub fn drawn(rt: &rune::Runtime<App>) {
             }
         }
     }
-    echo();
 }
 
 /// `pixels.stable`, once the window has drawn nothing for [`STILL`] after content went live;

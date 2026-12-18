@@ -117,7 +117,7 @@ fn count_clean_lines(s: &str) -> u32 {
     breaks.saturating_add(1).min(u32::MAX as usize) as u32
 }
 
-fn strip_ansi_cow(text: &str) -> Cow<'_, str> {
+pub(super) fn strip_ansi_cow(text: &str) -> Cow<'_, str> {
     if !text.contains(['\u{1b}', '\u{9b}']) {
         return Cow::Borrowed(text);
     }

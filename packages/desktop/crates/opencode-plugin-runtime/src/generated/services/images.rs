@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -35,6 +35,8 @@ pub const KEY_FROM_SVG: Key = Key::new("FromSvg");
 pub const KEY_FROM_RGBA: Key = Key::new("FromRgba");
 pub const KEY_CREATE_SURFACE: Key = Key::new("CreateSurface");
 pub const KEY_UPDATE_RGBA: Key = Key::new("UpdateRgba");
+pub const KEY_UPDATE_RGBA_RECT: Key = Key::new("UpdateRgbaRect");
+pub const KEY_UPDATE_ENCODED_ASYNC: Key = Key::new("UpdateEncodedAsync");
 pub const KEY_RELEASE: Key = Key::new("Release");
 
 /// Typed host implementation trait for `Images`.
@@ -60,6 +62,10 @@ pub trait Service: 'static {
     fn create_surface(&self, ctx: &mut HostCtx<'_>, width: i64, height: i64) -> JsResult<Option<spec::ImageId>>;
     /// Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success.
     fn update_rgba(&self, ctx: &mut HostCtx<'_>, image: spec::ImageId, pixels: Vec<u8>, width: i64, height: i64) -> JsResult<bool>;
+    /// Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface by copying and resubmitting the updated full frame (not a partial GPU upload). Returns `false` without mutating the surface when bounds overflow or existing pixel readback is unavailable.
+    fn update_rgba_rect(&self, ctx: &mut HostCtx<'_>, image: spec::ImageId, x: i64, y: i64, width: i64, height: i64, bytes: Vec<u8>) -> JsResult<bool>;
+    /// Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`.
+    fn update_encoded_async(&self, ctx: &mut HostCtx<'_>, image: spec::ImageId, bytes: Vec<u8>, done: TypedCompleter<bool>) -> JsResult<()>;
     /// Frees an image once nothing draws it.
     fn release(&self, ctx: &mut HostCtx<'_>, image: spec::ImageId) -> JsResult<()>;
 }
@@ -120,6 +126,22 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         let p3 = arg_i64(args, 3)?;
         Ok(svc_8.update_rgba(ctx, p0, p1, p2, p3)?.encode_val(ctx))
     });
+    let svc_9 = Rc::clone(&svc);
+    method(ctx, obj, KEY_UPDATE_RGBA_RECT.as_str(), move |ctx, args| {
+        let p0 = spec::ImageId(arg_u64(args, 0)? as u32);
+        let p1 = arg_i64(args, 1)?;
+        let p2 = arg_i64(args, 2)?;
+        let p3 = arg_i64(args, 3)?;
+        let p4 = arg_i64(args, 4)?;
+        let p5 = arg_bytes(ctx, args, 5)?;
+        Ok(svc_9.update_rgba_rect(ctx, p0, p1, p2, p3, p4, p5)?.encode_val(ctx))
+    });
+    let svc_10 = Rc::clone(&svc);
+    async_method(ctx, obj, KEY_UPDATE_ENCODED_ASYNC.as_str(), move |ctx, args, done| {
+        let p0 = spec::ImageId(arg_u64(args, 0)? as u32);
+        let p1 = arg_bytes(ctx, args, 1)?;
+        svc_10.update_encoded_async(ctx, p0, p1, TypedCompleter::new(done))
+    })?;
     method(ctx, obj, KEY_RELEASE.as_str(), move |ctx, args| {
         let p0 = spec::ImageId(arg_u64(args, 0)? as u32);
         Ok(svc.release(ctx, p0)?.encode_val(ctx))

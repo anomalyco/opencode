@@ -38,7 +38,12 @@ pub fn highlight(k: &Knobs, fill: Color, look: Look, y: f32, query: &str) -> El 
     });
     AT.with(|at| at.set([0.0, y]));
     let secs = k.get(&SLIDE);
-    let spring = if secs <= 0.0 || JUMP.take() { Spring::NONE } else { Spring::new(secs, 0.0) };
+    let jump = JUMP.take();
+    let spring = if secs <= 0.0 || jump || crate::style::settled_software() {
+        Spring::NONE
+    } else {
+        Spring::new(secs, 0.0)
+    };
     AT.with(|at| {
         el().key(format!("lit-{generation}"))
             .absolute(0.0, 0.0)

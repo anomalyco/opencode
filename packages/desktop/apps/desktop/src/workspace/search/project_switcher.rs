@@ -64,7 +64,10 @@ impl ProjectSwitcherHost for App {
     }
 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
-        if self.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+        if self.fixture_run.stage.is_none()
+            && !crate::location_missing::replaces_composer(self)
+            && crate::auto_focus_composer(tx)
+        {
             self.composer.focused = true;
         }
     }
@@ -140,9 +143,9 @@ impl ProjectSwitcherHost for App {
             if !s.live() {
                 return false;
             }
-            s.job(move |srv| {
-                let result = srv.branches(&directory, &query).ok();
-                Box::new(move |s: &mut App, _| apply_branch_answer(s, attempt, result))
+            s.job_async(move |srv| async move {
+                let result = srv.branches(&directory, &query).await.ok();
+                Box::new(move |s: &mut App, _: &mut rune::Tx| apply_branch_answer(s, attempt, result)) as crate::jobs::Apply
             });
             true
         });
@@ -260,7 +263,11 @@ impl ProjectSwitcherHost for App {
     }
 
     fn after_project_switcher_close(&mut self, restore_composer: bool) {
-        if restore_composer && self.has_composer() && self.fixture_run.stage.is_none() {
+        if restore_composer
+            && self.has_composer()
+            && !crate::location_missing::replaces_composer(self)
+            && self.fixture_run.stage.is_none()
+        {
             self.composer.focused = true;
         }
     }

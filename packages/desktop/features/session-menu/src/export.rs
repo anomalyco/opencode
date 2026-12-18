@@ -88,8 +88,8 @@ pub fn export_session_on(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
         return failed(host, &target, t!("toast.session.export.failed.description").to_owned());
     };
     let job = target.clone();
-    if let Err(e) = rune::task::spawn("session-export", move || {
-        let result = client.export_session(&job.1);
+    if let Err(e) = opencode_kit::async_task::spawn_async("session-export", async move {
+        let result = client.export_session(&job.1).await;
         deliver(Box::new(move |h, tx| match result {
             Ok((name, json)) if h.menus_mut().exports.step(&job, Event::Fetched) => save(h, tx, job, name, json),
             Err(e) => failed(h, &job, e.to_string()),
@@ -115,7 +115,8 @@ fn saved(host: &mut dyn SessionMenuHost, target: &ExportTarget, name: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn save(host: &mut dyn SessionMenuHost, tx: &mut Tx, target: ExportTarget, name: String, json: String) {
-    let opts = rune::FileDialogOptions { title: t!("desktop.dialog.saveFile").into(), file_name: Some(name.clone()), ..Default::default() };
+    let opts = rune::FileDialogOptions { title: t!("desktop.dialog.saveFile").into(), file_name: Some(name.clone()), ..Default::default() }
+        .filter("JSON", &["json"]);
     host.save_file(
         opts,
         tx,
@@ -128,11 +129,16 @@ fn save(host: &mut dyn SessionMenuHost, tx: &mut Tx, target: ExportTarget, name:
                 let Some(deliver) = h.deliverer() else {
                     return failed(h, &target, t!("toast.session.export.failed.description").to_owned());
                 };
+                let saved_name = path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name);
                 let job = target.clone();
                 if let Err(e) = rune::task::spawn("session-export-save", move || {
                     let result = std::fs::write(&path, json);
                     deliver(Box::new(move |h, _| match result {
-                        Ok(()) => saved(h, &job, &name),
+                        Ok(()) => saved(h, &job, &saved_name),
                         Err(e) => failed(h, &job, format!("{}: {e}", path.display())),
                     }));
                 }) {

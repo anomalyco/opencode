@@ -1,16 +1,16 @@
 //! The pickers on screen: the toolbar's triggers, the open menu, and the layer a host mounts
 //! over its window ([`layer`]). The model picker is a dialog of its own ([`super::dialog`]).
 
-use crate::focus::FocusExt;
 use opencode_kit::model::{ModelRef, capitalize, effort_label, is_default_effort};
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Pal;
+use opencode_ui::popover::{self as pop, MENU, Opt};
+use opencode_ui::style::UI;
 use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::provider_box::Look;
 use super::{ADD_PROJECT_KEY, Item, Kind, PickerHost, Pickers};
-use crate::palette::Pal;
-use crate::popover::{self as pop, MENU, Opt};
-use crate::style::UI;
 
 /// The open picker over everything: the model dialog, or a menu over a scrim that closes it.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
@@ -28,7 +28,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // Kobalte's non-modal menu (`modal={false}`, `editor.tsx:1152`) dismisses on an outside
         // `pointerdown` and leaves focus where that press landed (`outside.interacted`).
         Some(_) => vec![
-            pop::scrim::<S>("picker-dismiss", |s: &mut S, tx| {
+            pop::scrim_with::<S>("picker-dismiss", |s: &S| s.knobs(), |s: &mut S, tx| {
                 s.close_picker_with(super::menu::CloseReason::Outside, tx)
             })
             .press_on_down()
@@ -125,6 +125,7 @@ pub fn trigger<S: PickerHost>(
         s,
         p,
         kind,
+        label,
         trigger_button(p, kind, label, color, chevron, open),
     )
 }
@@ -270,7 +271,53 @@ pub fn model_trigger<S: PickerHost>(
             chevron,
         },
     );
-    wrap(s, p, Kind::Model, button)
+    let current = model_current_label(s.knobs(), provider, model, badge);
+    wrap(s, p, Kind::Model, &current, button)
+}
+
+fn model_current_label(
+    knobs: &rune_knobs::Knobs,
+    provider: Option<&str>,
+    model: &str,
+    badge: Option<(&str, bool)>,
+) -> String {
+    let (_, path) = chrome(knobs);
+    let model = model.trim();
+    let provider = (path == 0)
+        .then_some(provider)
+        .flatten()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let mut out = match (provider, model.is_empty()) {
+        (Some(p), false) => format!("{p} / {model}"),
+        (Some(p), true) => p.to_owned(),
+        (None, false) => model.to_owned(),
+        (None, true) => String::new(),
+    };
+    if let Some((words, _)) = badge {
+        push_label_part(&mut out, words);
+    }
+    out
+}
+
+pub(super) fn push_label_part(out: &mut String, part: &str) {
+    let part = part.trim();
+    if part.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(part);
+}
+
+pub(super) fn apply_trigger_label(button: El, base: &'static str, current: &str) -> El {
+    let trimmed = current.trim();
+    if trimmed.is_empty() || trimmed == base {
+        button.label_static(base)
+    } else {
+        button.label(format!("{base}: {trimmed}"))
+    }
 }
 
 /// A boxed glyph's inset in the model button, against the ghost's 11.
@@ -327,12 +374,23 @@ pub fn model_label_w(
 }
 
 #[inline(never)]
-fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, uses_drawer: bool, button: El) -> El {
+fn wrap_button_face(
+    p: &Pal,
+    kind: Kind,
+    current: &str,
+    open_here: bool,
+    uses_drawer: bool,
+    button: El,
+) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
-    let mut button = button.label(kind.choose_label()).motion(Spring::NONE);
-    if kind != Kind::Model {
-        button = button.expanded(open_here);
-    }
+    let mut button = apply_trigger_label(button, kind.choose_label(), current)
+        .has_popup(if kind == Kind::Model || uses_drawer {
+            rune::HasPopup::Dialog
+        } else {
+            rune::HasPopup::Menu
+        })
+        .expanded(open_here)
+        .motion(Spring::NONE);
     if open_here && kind != Kind::Model {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
     }
@@ -355,9 +413,9 @@ fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, uses_drawer: bool, but
 /// A trigger's states: pressed while its list is open (the
 /// ghost's `[data-expanded]`, `button.css:259-278`, which drops the hover), and opening its
 /// list on a press.
-fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
+fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, current: &str, button: El) -> El {
     let open_here = s.pickers().open() == Some(kind);
-    let button = wrap_button_face(p, kind, open_here, s.picker_uses_drawer(kind), button)
+    let button = wrap_button_face(p, kind, current, open_here, s.picker_uses_drawer(kind), button)
         .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
     // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
     // dialog opens on the click.
@@ -369,11 +427,14 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
 }
 
 #[inline(never)]
-fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
-    let b = el()
-        .key(Kind::Agent.key())
-        .role("button")
-        .label_static(opencode_i18n::t!("ui.promptInput.chooseAgent"))
+fn agent_icon_face(p: &Pal, name: &str, open_here: bool, uses_drawer: bool) -> El {
+    let choose = opencode_i18n::t!("ui.promptInput.chooseAgent");
+    let b = apply_trigger_label(el().key(Kind::Agent.key()).role("button"), choose, name)
+        .has_popup(if uses_drawer {
+            rune::HasPopup::Dialog
+        } else {
+            rune::HasPopup::Menu
+        })
         .expanded(open_here)
         .size(28.0, 28.0)
         .radius(6.0)
@@ -398,7 +459,7 @@ fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
 /// The agent's picker folded to its mark; it still opens the agent list.
 pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
     let open_here = s.pickers().open() == Some(Kind::Agent);
-    agent_icon_face(p, name, open_here)
+    agent_icon_face(p, name, open_here, s.picker_uses_drawer(Kind::Agent))
         .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
 }
 
@@ -506,31 +567,76 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
         effort_label(variant)
     };
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
-    let shown = crate::style::hover_none()
+    let shown = opencode_ui::style::hover_none()
         || !default
         || s.pickers().open() == Some(Kind::Effort)
         || s.pickers().composer_hovered;
     effort_trigger_wrap(button, shown)
 }
 
+/// Invalidation key for `picker_menu_width`. Pinned `rune` does not publicly expose
+/// `TextSystem::text_epoch` on `Cx` or `rune::text`, so `font_epoch()` is paired with locale,
+/// the system-fonts toggle, sanitized display scale, and readability stamp.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PickerWidthKey {
+    kind: u8,
+    len: usize,
+    labels_hash: u64,
+    locale: &'static str,
+    font_epoch: u64,
+    system_fonts: bool,
+    scale_bits: u32,
+    readability: u16,
+}
+
 #[inline(never)]
 fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
+    if kind == Kind::Project {
+        return 240.0;
+    }
+    use std::cell::Cell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    thread_local! {
+        static CACHE: Cell<Option<(PickerWidthKey, f32)>> = const { Cell::new(None) };
+    }
+    let mut h = DefaultHasher::new();
+    for item in items {
+        item.label.hash(&mut h);
+    }
+    let scale = opencode_ui::scroller::device_scale();
+    let key = PickerWidthKey {
+        kind: kind as u8,
+        len: items.len(),
+        labels_hash: h.finish(),
+        locale: opencode_i18n::locale().id(),
+        font_epoch: rune::text::font_epoch(),
+        system_fonts: rune::text::system_fonts_enabled(),
+        scale_bits: if scale.is_finite() && scale > 0.0 { scale.to_bits() } else { 0 },
+        readability: opencode_ui::readability::stamp(),
+    };
+    if let Some((cached_key, width)) = CACHE.get()
+        && cached_key == key
+    {
+        return width;
+    }
     // The widest option with `gap` before its check, the row's padding and the surface's inset.
     let hug = |gap: f32| {
         let label = items
             .iter()
-            .map(|i| rune::text::measure(&i.label, &[], crate::style::UI, None).0)
+            .map(|i| rune::text::measure(&i.label, &[], opencode_ui::style::UI, None).0)
             .fold(0.0, f32::max);
         label + gap + pop::SLOT + MENU.pad_l + MENU.pad_r + 2.0 * MENU.inset
     };
-    match kind {
+    let width = match kind {
         Kind::Project => 240.0,
         // `fitMenuToOptions` (`packages/app/src/composer/editor/editor.tsx`, opencode#60026): the
         // agent menu is as wide as its longest option, with 24 pt before the check.
         Kind::Agent => hug(24.0),
         // `min-width: 160px` (`packages/ui/src/navigation/menu/menu.css`), wider for a longer option.
         Kind::Effort | Kind::Speed | Kind::Model => hug(MENU.gap).max(160.0),
-    }
+    };
+    CACHE.set(Some((key, width)));
+    width
 }
 
 #[inline(never)]
@@ -547,18 +653,18 @@ fn picker_item_opt(
         .checked(!is_add && item.key == selected);
     if is_add {
         let tone = if is_active {
-            crate::keycap::Tone::Selected
+            opencode_ui::keycap::Tone::Selected
         } else {
-            crate::keycap::Tone::Row
+            opencode_ui::keycap::Tone::Row
         };
         o = o
             .role("menuitem")
             .lead(icon(&ic::PLUS, 16.0).color(p.icon_muted))
             .trailing(
-                crate::keycap::chord(
+                opencode_ui::keycap::chord(
                     p,
-                    crate::keymap::Bind::OpenProject.keycaps(),
-                    crate::keycap::Size::Md,
+                    opencode_ui::keymap::base::Bind::OpenProject.keycaps(),
+                    opencode_ui::keycap::Size::Md,
                     tone,
                 )
                 .key("hint"),

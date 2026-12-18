@@ -145,7 +145,7 @@ fn fetch_session_info(server: &Server, id: &str, timeout: Duration) -> Option<Se
     if timeout.is_zero() {
         return None;
     }
-    let v = server.get_timeout(&format!("/api/session/{id}"), timeout).ok()?;
+    let v = opencode_kit::async_task::block_on_fast(server.get_timeout(&format!("/api/session/{id}"), timeout)).ok()?;
     let info = parse_session(v.get("data").unwrap_or(&v));
     (!info.id.is_empty()).then_some(info)
 }
@@ -309,8 +309,14 @@ pub(super) fn poll_session_lookups(s: &mut App, tx: &mut Tx) -> bool {
     s.kernel.slots.get_mut(&LOOKUPS).state = next_state;
     match outcome {
         LookupOutcome::Found { server, session_id, fetched } => {
-            if crate::servers::runtime::signed_out(&server) {
-                return false;
+            let available = !crate::servers::runtime::signed_out(&server)
+                && (crate::servers::runtime::listed()
+                    .iter()
+                    .any(|l| crate::servers::runtime::same_peer_key(&l.key, &server) && !l.signed_out)
+                    || (server.is_sidecar() && crate::servers::runtime::own_server().is_some()));
+            if !available {
+                crate::status_toast::say(s, opencode_i18n::t!("session.error.notFound"), "");
+                return true;
             }
             s.close_settings();
             crate::servers::runtime::switch(s, &server);

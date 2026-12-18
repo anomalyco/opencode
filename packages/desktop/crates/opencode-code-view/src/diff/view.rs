@@ -253,7 +253,8 @@ fn diff_look(p: &Pal, k: &rune_kit::Kit) -> DiffLook {
 fn diff_label(label: DiffLabel<'_>) -> Option<String> {
     Some(match label {
         DiffLabel::List => opencode_i18n::t!("rune.diff.label").to_owned(),
-        DiffLabel::CommentLine => opencode_i18n::t!("ui.lineComment.submit").to_owned(),
+        // `DiffLabel::CommentLine` is a unit variant in `rune-kit-core` (no file/line payload).
+        DiffLabel::CommentLine => opencode_i18n::t!("ui.lineComment.add").to_owned(),
         DiffLabel::NoNewlineAtEndOfFile => opencode_i18n::t!("rune.diff.noNewline").to_owned(),
         DiffLabel::ShowHiddenLines(n) => opencode_i18n::t!("rune.diff.showHidden", count = n),
         DiffLabel::ShowMoreLinesAbove(n) => opencode_i18n::t!("rune.diff.showAbove", count = n),
@@ -320,6 +321,20 @@ fn fmt_u32(mut n: u32, buf: &mut [u8; 16]) -> &str {
     std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 
+#[inline]
+fn prefixed_row_key<'a>(prefix: Option<&str>, raw: &'a str, buf: &'a mut [u8; 96]) -> std::borrow::Cow<'a, str> {
+    let Some(p) = prefix else { return std::borrow::Cow::Borrowed(raw) };
+    let (pb, rb) = (p.as_bytes(), raw.as_bytes());
+    if let Some(len) = pb.len().checked_add(rb.len()) && len <= buf.len() {
+        buf[..pb.len()].copy_from_slice(pb);
+        buf[pb.len()..len].copy_from_slice(rb);
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return std::borrow::Cow::Borrowed(s);
+        }
+    }
+    std::borrow::Cow::Owned([p, raw].concat())
+}
+
 fn flat_offset(doc: &DiffDocState) -> usize { usize::from(doc.hide_file_headers && doc.row_meta(0).is_some_and(|m| m.kind == DiffRowKind::FileHeader)) }
 pub fn row_count(doc: &DiffDocState) -> usize { doc.row_count().saturating_sub(flat_offset(doc)) }
 pub fn row_key_into<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> { state_row_key_into(doc, i + flat_offset(doc), buf) }
@@ -371,7 +386,8 @@ impl<S: 'static> DiffRowRenderer<S> {
         let (Some(meta), mut buf) = (doc.row_meta(idx), [0u8; 32]) else { return el() };
         let Some(file) = doc.files().get(meta.file) else { return el() };
         let raw = state_row_key_into(doc, idx, &mut buf).unwrap_or("df-stale");
-        let key = self.key_prefix.as_ref().map_or_else(|| raw.to_owned(), |p| [&**p, raw].concat());
+        let mut key_buf = [0u8; 96];
+        let key = prefixed_row_key(self.key_prefix.as_deref(), raw, &mut key_buf);
         let (gutter, locale) = (self.look.number_w(file.last_line().max(1).ilog10().saturating_add(1).max(3)), opencode_i18n::locale().id());
         match meta.kind {
             DiffRowKind::FileHeader => el(),
@@ -462,9 +478,17 @@ fn build_narrow_line<S: 'static>(
     let mut line_el = row().w_full().min_h(LINE_H).items_start().fill(bg).child(num).child(code);
     if let (Some(nc), Some(ln)) = (&r.notes, line_no) && !nc.plus_quiet_on(s, path) {
         let (nc, po) = (nc.clone(), path.to_owned());
-        line_el = line_el.hover_group().child(crate::notes::plus_button(&r.pal, gutter, opencode_i18n::t!("ui.lineComment.submit"), move |s: &mut S, tx: &mut Tx| nc.plus(s, &po, Some(side), ln, tx)));
+        let comment_label = format!("{}: {path}:{ln}", opencode_i18n::t!("ui.lineComment.add"));
+        line_el = line_el.hover_group().child(crate::notes::plus_button(
+            &r.pal,
+            gutter,
+            &comment_label,
+            move |s: &mut S, tx: &mut Tx| nc.plus(s, &po, Some(side), ln, tx),
+        ));
     }
-    if !selected && kind == LineKind::Context { line_el = line_el.hover(l.hover).hover_motion(INSTANT, INSTANT); }
+    if !selected && kind == LineKind::Context {
+        line_el = line_el.hover(l.hover).hover_motion(INSTANT, INSTANT);
+    }
     let row_el = match &r.notes {
         Some(nc) => {
             let items: Vec<_> = meta.old_line.into_iter().flat_map(|n| nc.annotations(s, &r.pal, path, Side::Old, n)).chain(meta.new_line.into_iter().flat_map(|n| nc.annotations(s, &r.pal, path, Side::New, n))).collect();

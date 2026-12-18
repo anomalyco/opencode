@@ -16,6 +16,7 @@ use opencode_ui::dialog as dlg;
 use opencode_ui::widgets::{DialogSize, button, dialog_window};
 use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, text};
 use rune_kit::ButtonVariant;
+use rune_kit::search::Fold;
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::palette::{Pal, kit};
@@ -198,13 +199,13 @@ fn load_history(host: &mut dyn MessageNavHost, attempt: u32, tx: &mut Tx) {
 }
 
 /// Executes [`HistoryRequest`] off the UI thread against the live [`Server`].
-pub fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
+pub async fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
     let attachment = opencode_i18n::t!("common.attachment");
     HistoryReply {
         server: request.server.clone(),
         session: request.session.clone(),
         attempt: request.attempt,
-        result: history(server, &request.session, attachment),
+        result: history(server, &request.session, attachment).await,
     }
 }
 
@@ -235,11 +236,11 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
     };
     let sid = open.session.as_str();
     let mut all: Vec<Prompt> = host.jump().machine.history().to_vec();
-    let shown = super::prompt_ids(host, sid);
+    let shown = super::prompt_list(host, sid);
     if let Some(t) = host.transcript(sid) {
         for m in &t.messages {
             if let Message::User { id, text } = m
-                && shown.contains(id)
+                && shown.iter().any(|(s, _)| s == id)
             {
                 let p = Prompt { id: id.clone(), text: text.as_cow().into_owned(), created: created(id) };
                 match all.iter_mut().find(|x| x.id == *id) {
@@ -268,12 +269,11 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
 /// The prompts whose words hold the query, newest first, each as a snippet: 16 before the
 /// match (from a word's start) to 90 on or 16 past it, with `…` where it was cut.
 fn rows(host: &dyn MessageNavHost) -> Vec<Row> {
-    let needle = host.jump().search.text.trim().to_lowercase();
-    let needle_chars = needle.chars().count();
+    let query = host.jump().search.text.trim();
+    let fold = Fold::for_language(opencode_i18n::locale().tag());
     let mut list = prompts(host);
     list.sort_by_key(|a| std::cmp::Reverse(a.created));
     let mut words_buf = String::new();
-    let mut lower_buf = String::new();
     list.into_iter()
         .filter_map(|prompt| {
             words_buf.clear();
@@ -283,39 +283,18 @@ fn rows(host: &dyn MessageNavHost) -> Vec<Row> {
                 }
                 words_buf.push_str(word);
             }
-            let (at, words_chars) = if needle.is_empty() {
+            let (at, match_chars, words_chars) = if query.is_empty() {
                 let len = if words_buf.is_ascii() { words_buf.len() } else { words_buf.chars().count() };
-                (0, len)
+                (0, 0, len)
             } else {
-                lower_buf.clear();
-                let mut one_to_one = true;
-                let mut words_chars = 0usize;
-                if words_buf.is_ascii() {
-                    lower_buf.push_str(&words_buf);
-                    lower_buf.make_ascii_lowercase();
-                    words_chars = words_buf.len();
-                } else {
-                    for c in words_buf.chars() {
-                        words_chars += 1;
-                        let mut lc = c.to_lowercase();
-                        if let Some(first) = lc.next() {
-                            lower_buf.push(first);
-                            for extra in lc {
-                                one_to_one = false;
-                                lower_buf.push(extra);
-                            }
-                        }
-                    }
-                }
-                // A letter that lowers to more than one keeps the text's own places only when none do.
-                if !one_to_one {
-                    return None;
-                }
-                let match_byte = lower_buf.find(needle.as_str())?;
-                let at = if words_buf.is_ascii() { match_byte } else { lower_buf[..match_byte].chars().count() };
-                (at, words_chars)
+                let matches = fold.find(&words_buf, query);
+                let m = matches.first()?;
+                let at = words_buf[..m.start].chars().count();
+                let match_chars = words_buf[m.start..m.end].chars().count();
+                let words_chars = at + match_chars + words_buf[m.end..].chars().count();
+                (at, match_chars, words_chars)
             };
-            let snippet = snippet_window(&words_buf, words_chars, at, needle_chars);
+            let snippet = snippet_window(&words_buf, words_chars, at, match_chars);
             Some(Row { prompt, snippet })
         })
         .collect()
@@ -375,30 +354,33 @@ pub fn key(host: &mut dyn MessageNavHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !host.jump().open() || host.jump().search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Escape => {
-            tx.instant();
-            close(host, true);
-            true
+    if ev.key == Key::Escape {
+        tx.instant();
+        close(host, true);
+        return true;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if host.jump().machine.opening() {
+            return true;
         }
+        tx.instant();
+        let list = rows(host);
+        if !list.is_empty() {
+            let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
+            let next = cycle(list.len(), cur, step);
+            let id = list[next].prompt.id.clone();
+            if next == 0 {
+                tx.scroll_to_y("jump-scroll", 0.0);
+            } else {
+                tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
+            }
+            host.jump_mut().set_active(Some(id));
+        }
+        return true;
+    }
+    match ev.key {
         // While a prompt opens the list holds still (`disabled={props.opening}`).
         Key::Down | Key::Up | Key::Enter if host.jump().machine.opening() => true,
-        Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-            tx.instant();
-            let list = rows(host);
-            if !list.is_empty() {
-                let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
-                let next = cycle(list.len(), cur, if ev.key == Key::Down { 1 } else { -1 });
-                let id = list[next].prompt.id.clone();
-                if next == 0 {
-                    tx.scroll_to_y("jump-scroll", 0.0);
-                } else {
-                    tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
-                }
-                host.jump_mut().set_active(Some(id));
-            }
-            true
-        }
         Key::Enter if !ev.mods.shift => {
             let list = rows(host);
             let chosen = host
@@ -429,7 +411,7 @@ fn created(id: &str) -> i64 {
 
 /// Every sent prompt of session `sid`, 200 a page (`loadHistory`): its words, then its files,
 /// agents and skills that aren't mentions in them.
-pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
+pub async fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut cursor_retried = false;
@@ -439,6 +421,7 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
         // with `experimental-media-uri` so large attachments stay refs).
         let page = match server
             .read_media_refs_within(&format!("/api/session/{sid}/message?type=user&limit=200{after}"), Duration::from_secs(30))
+            .await
         {
             Ok(page) => page,
             Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {
@@ -521,10 +504,8 @@ pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         State::Opening { attempt, target, due, .. } => (*attempt, target.clone(), *due),
         _ => return false,
     };
-    let shown = super::prompt_ids(host, &sid).contains(&target);
-    let held = host
-        .transcript(&sid)
-        .is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id, .. } if *id == target)));
+    let shown = super::has_prompt(host, &sid, &target);
+    let held = !shown && host.transcript(&sid).is_some_and(|t| super::is_hot_user(t, &target));
     let event = if shown {
         Event::Opened { attempt }
     } else if held || host.clock() >= due || host.all_pages_loaded(&sid) {
@@ -601,13 +582,21 @@ fn relative_time(now: i64, then: i64) -> String {
     opencode_i18n::date::format(style, session_view::turn_errors::moment(at))
 }
 
-fn row_shell(p: &Pal, r: &Row, query: &str, is_active: bool, now_ms: i64) -> El {
+fn row_shell(p: &Pal, r: &Row, fold: &Fold, query: &str, is_active: bool, now_ms: i64) -> El {
     let at = r.prompt.created;
     let time = (at > 0).then(|| {
         let full = opencode_i18n::date::format(opencode_i18n::date::Style::MonthDayYearTime, session_view::turn_errors::moment(LocalTime::at(at)));
         text(relative_time(now_ms, at)).key("time").font(dlg::COMPACT_TIME_STYLE).color(p.muted).help(full)
     });
-    let line = dlg::highlight_match(&r.snippet, query, UI, p.text, p.accent).key("text").grow(1.0).shrink().min_w(0.0);
+    let base = text(r.snippet.clone()).font(UI).color(p.text).truncate_fade();
+    let line = match fold.find(&r.snippet, query).first() {
+        Some(m) => base.spans(vec![rune::Span::new(m.start, m.end).color(p.accent)]),
+        None => base,
+    }
+    .key("text")
+    .grow(1.0)
+    .shrink()
+    .min_w(0.0);
     dlg::compact_option_row(p, format!("jump-row-{}", r.prompt.id), r.snippet.clone(), is_active, 12.0).child(line).children(time)
 }
 
@@ -640,11 +629,12 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
         let empty = status.unwrap_or(if any { opencode_i18n::t!("dialog.jump.noMatches") } else { opencode_i18n::t!("dialog.jump.empty") });
         (dlg::compact_empty_results(p, "jump-results", "jump-empty", empty), dlg::COMPACT_EMPTY_H)
     } else {
+        let fold = Fold::for_language(opencode_i18n::locale().tag());
         let mut el = dlg::compact_results_col("jump-results");
         for r in &list_rows {
             let is_active = active == Some(r.prompt.id.as_str());
             let (pick, hover_id) = (r.prompt.id.clone(), r.prompt.id.clone());
-            let item = row_shell(p, r, &query, is_active, now_ms)
+            let item = row_shell(p, r, &fold, &query, is_active, now_ms)
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| choose(s, &pick, tx));
             el = el.child(item);

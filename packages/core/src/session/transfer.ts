@@ -170,6 +170,8 @@ const layer = Layer.effect(
                   yield* db
                     .update(SessionTable)
                     .set({
+                      fork_session_id: input.data.info.fork?.sessionID ?? null,
+                      fork_boundary: input.data.info.fork?.boundary ?? null,
                       cost: input.data.info.cost,
                       tokens_input: input.data.info.tokens.input,
                       tokens_output: input.data.info.tokens.output,

@@ -14,6 +14,8 @@ opencode-runtime = { path = "../../crates/opencode-runtime" }
 rune.workspace = true
 rune-notify.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 win-install = { path = "../../crates/win-install" }
 
 [lints]

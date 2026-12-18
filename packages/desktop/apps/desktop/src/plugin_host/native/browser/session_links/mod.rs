@@ -293,7 +293,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                     record(&v.url, None, (!v.title.is_empty()).then(|| v.title.clone()), v.icon.clone());
                 }
             }
-            if let Some(tab_ids) = app.workspace_panes.browser.session_tabs.get(&sid) {
+            if let Some(tab_ids) = app.workspace_panes.browser.tabs_for(active_server, &sid) {
                 for &tid in tab_ids {
                     if let Some(tab) = app.workspace_panes.browser.host.tab(tid) {
                         record(

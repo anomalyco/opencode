@@ -305,6 +305,7 @@ const POPULATE_GC_REFS_SQL: &str = "
 const DELETE_ORPHAN_BLOBS_SQL: &str = "DELETE FROM blob WHERE rowid IN (SELECT rowid FROM blob WHERE touched_at < ?1 AND id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT ?2)";
 
 const OLDEST_ORPHAN_BLOB_SQL: &str = "SELECT touched_at FROM blob WHERE id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT 1";
+const OLDEST_IN_GRACE_ORPHAN_BLOB_SQL: &str = "SELECT touched_at FROM blob WHERE touched_at >= ?1 AND id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT 1";
 
 /// How many blobs one sweep drops at most: a sweep is one writer turn, and a profile with
 /// thousands of orphans shouldn't hold the writer (or a quit behind it) for seconds.
@@ -323,7 +324,15 @@ pub fn collect_blobs(conn: &Connection, before_ms: i64) -> rusqlite::Result<(Opt
     tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS _gc_refs (id TEXT PRIMARY KEY) WITHOUT ROWID; DELETE FROM temp._gc_refs;")?;
     tx.prepare_cached(POPULATE_GC_REFS_SQL)?.execute([])?;
     let deleted = tx.prepare_cached(DELETE_ORPHAN_BLOBS_SQL)?.execute(params![before_ms, COLLECT_BATCH])?;
-    let oldest = tx.prepare_cached(OLDEST_ORPHAN_BLOB_SQL)?.query_row([], |r| r.get::<_, i64>(0)).optional()?;
+    // `draft_gc` needs the oldest remaining orphan's `touched_at` to arm the next wake timer
+    // (`oldest + BLOB_GRACE_MS + 1`), so this query cannot be skipped when `deleted < COLLECT_BATCH`.
+    // Below the batch cap no expired orphan (`touched_at < before_ms`) remains, so bound the scan
+    // to `touched_at >= before_ms` to skip re-walking older referenced blobs.
+    let oldest = if deleted < COLLECT_BATCH as usize {
+        tx.prepare_cached(OLDEST_IN_GRACE_ORPHAN_BLOB_SQL)?.query_row([before_ms], |r| r.get::<_, i64>(0)).optional()?
+    } else {
+        tx.prepare_cached(OLDEST_ORPHAN_BLOB_SQL)?.query_row([], |r| r.get::<_, i64>(0)).optional()?
+    };
     tx.prepare_cached("DELETE FROM temp._gc_refs")?.execute([])?;
     tx.commit()?;
     Ok((oldest, deleted))

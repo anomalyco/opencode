@@ -124,7 +124,7 @@ pub(in super::super) fn stash_preserved(
         }
         return;
     }
-    let Some(sids) = browser.session_tabs.get(&key.1) else {
+    let Some(sids) = browser.session_tabs.get(&key) else {
         offload_map(raw_captures);
         if let Some(old) = preserved.remove(&key) {
             offload_preserved(old);
@@ -208,7 +208,7 @@ pub(in super::super) fn has_stale_preserved(
     browser: &crate::surfaces::browser::BrowserPane,
 ) -> bool {
     preserved.iter().any(|(key, entry)| {
-        browser.session_tabs.get(&key.1).is_none_or(|sids| {
+        browser.session_tabs.get(key).is_none_or(|sids| {
             entry
                 .captures
                 .keys()
@@ -225,7 +225,7 @@ pub(in super::super) fn prune_preserved(
 ) {
     let mut dropped: Vec<CapturedFile> = Vec::new();
     preserved.retain(|key, entry| {
-        let Some(sids) = browser.session_tabs.get(&key.1) else {
+        let Some(sids) = browser.session_tabs.get(key) else {
             for (_, list) in entry.captures.drain() {
                 dropped.extend(list);
             }

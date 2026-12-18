@@ -64,7 +64,7 @@ fn suppress_in_text_field(chord: Chord) -> bool {
 /// a dialog is open.
 fn is_blocked(s: &App) -> bool {
     let recording = s.settings_open()
-        && s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).shortcuts.capture.recording().is_some();
+        && s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).shortcuts.capture.is_capturing();
     recording || s.kernel.overlays.has_kind(OverlayKind::Dialog)
 }
 
@@ -292,7 +292,7 @@ fn dispatch_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
 }
 
 fn dispatch_leader_candidate(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::terminal::dispatch_terminal_leader_chrome(s, ev, tx)
+    crate::terminal::split::dispatch_leader_chrome(s, ev, tx)
         || super::keys::on_key_from_leader(s, ev, tx)
 }
 
@@ -359,6 +359,11 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
     // Ctrl+K Ctrl+C runs only with Ctrl held from the first key to the last. That is a bug there
     // (opencode#65734, draft fix opencode#65735), not copied: letting the modifier go is fine here.
     if matches!(ev.key, Key::Modifier { .. }) {
+        return false;
+    }
+    if !s.kernel.slots.untracked(&SEQUENCE).machine.is_pending()
+        && crate::keys::yields_to_layout_text(ev, tx)
+    {
         return false;
     }
     let bare = ev.mods == Mods::default();

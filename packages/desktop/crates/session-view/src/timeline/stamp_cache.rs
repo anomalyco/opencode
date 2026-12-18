@@ -12,7 +12,9 @@ mod inner;
 #[path = "sig.rs"]
 mod sig;
 
-pub(super) use sig::{is_subagent_running, spec_sig, turn_tail_ver_hash, user_mentions_hash};
+pub(super) use sig::{
+    files_steps_wrap, is_subagent_running, spec_sig, turn_tail_ver_hash, user_mentions_hash,
+};
 
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};

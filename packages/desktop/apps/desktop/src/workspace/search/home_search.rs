@@ -48,7 +48,7 @@ impl HomeSearchHost for App {
     }
 
     fn search_archived(&self) -> bool {
-        self.settings.new_navigation_enabled() && self.settings.new_navigation.archived
+        self.settings.new_navigation.archived
     }
 
     fn home_server(&self) -> ServerKey {

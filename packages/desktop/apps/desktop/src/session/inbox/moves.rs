@@ -63,6 +63,11 @@ pub enum Effect {
 }
 
 impl Moves {
+    /// Whether `session` on `server` has an archive or unarchive move still in flight.
+    pub(crate) fn pending(&self, server: &ServerKey, session: &str) -> bool {
+        self.0.iter().any(|m| m.server == *server && m.session == session)
+    }
+
     pub fn step(&mut self, event: Event<'_>) -> Option<Effect> {
         match event {
             Event::Sent { server, session, was } => {
@@ -97,11 +102,22 @@ impl App {
             crate::tabs::strip_motion::restore(self, &server, &session, tab, tx);
             return;
         }
+        let active_server = if self.live() {
+            crate::servers::runtime::desired(self)
+        } else {
+            crate::servers::runtime::active(self).clone()
+        };
         crate::servers::runtime::with_server(self, &server, |s| match was {
             Was::Listed { .. } => {}
             Was::Archived(at) => {
                 // Search sessions' copies too, which its row's Unarchive cleared.
-                opencode_feature_switcher::SwitcherHost::switcher_mut(s).set_archived(&session, Some(at));
+                opencode_feature_switcher::SwitcherHost::switcher_mut(s).set_archived_on(
+                    &active_server,
+                    &server,
+                    &session,
+                    Some(at),
+                    crate::servers::runtime::same_peer_key,
+                );
                 let Some(info) = s.sessions.iter_mut().find(|i| i.id == session) else { return };
                 info.set_archived(opencode_kit::model::OptTimestamp::some(at));
                 let info = info.clone();

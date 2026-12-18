@@ -13,11 +13,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use opencode_kit::async_task::AsyncLatest;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
 use opencode_kit::model::{OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::upsert_latest;
-use rune::{Latest, Tx};
+use rune::Tx;
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
@@ -103,7 +106,7 @@ pub(crate) struct Remote {
     /// Which of its sessions its server is asked for.
     asked: Listed,
     source: search::Source<()>,
-    fetch: Latest<Reply<SessionInfo>>,
+    fetch: AsyncLatest<Reply<SessionInfo>>,
     /// Monotonic revision bumped on construction, live answers, and `set_archived` updates.
     pub(crate) rev: u64,
 }
@@ -252,7 +255,7 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
         other: seed.other,
         asked,
         source: search::Source::default(),
-        fetch: waker.map_or_else(Latest::default, Latest::new),
+        fetch: waker.map_or_else(AsyncLatest::default, AsyncLatest::new),
         rev: next_remote_rev(),
     }
 }
@@ -345,15 +348,42 @@ pub(crate) fn remotes_searching(host: &dyn SwitcherHost, q: &str) -> bool {
 
 /// Each poll: their answers land, a due debounce or timeout steps, and a new query goes out.
 pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
+    if host.switcher().remotes.is_empty() {
+        return false;
+    }
+    let h: &dyn SwitcherHost = host;
+    let q = h.switcher().query();
+    let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
+    let mut needs_mut = false;
+    for (idx, r) in h.switcher().remotes.iter().enumerate() {
+        if let Some(reply) = r.fetch.take() {
+            landed.push((idx, reply));
+            needs_mut = true;
+        }
+        if let Some(due) = r.source.next_due() {
+            if now + 1e-9 >= due {
+                needs_mut = true;
+            } else {
+                tx.wake_at(due);
+            }
+        }
+        if !needs_mut && r.source.query() != Some(q) {
+            needs_mut = true;
+        }
+    }
+    if !needs_mut {
+        return false;
+    }
     let mut changed = false;
-    let q = host.switcher().query().to_owned();
+    let q = q.to_owned();
     let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
     let sw = host.switcher_mut();
     let mut seq = std::mem::take(&mut sw.seq);
-    for (r, ok) in sw.remotes.iter_mut().zip(healthy) {
+    let mut landed = landed.into_iter().peekable();
+    for (idx, (r, ok)) in sw.remotes.iter_mut().zip(healthy).enumerate() {
         let before = r.source.status();
-        if let Some(reply) = r.fetch.take() {
+        if let Some((_, reply)) = landed.next_if(|(i, _)| *i == idx) {
             let exact_id = crate::parse_session_id(&q);
             let event = match reply.items {
                 Ok(sessions) => {
@@ -390,7 +420,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                                 .collect()
                         };
                         r.extra_known.extend(to_seed);
-                        upsert_latest(&mut r.extra_known, roots, |a, b| a.id == b.id, |s| s.updated);
+                        upsert_latest(&mut r.extra_known, roots, |s| s.id.clone(), |s| s.updated);
                         r.rev = next_remote_rev();
                     }
                     search::Event::Answered { attempt: reply.attempt, items: Vec::new() }
@@ -403,8 +433,9 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         }
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
         run(r, fx, tx);
-        let ask = ask_base && ok;
-        if r.source.query() != Some(q.as_str()) || (!ask && r.source.loading()) {
+        // `search::step` ignores same-query `Event::Query` even when `!ask`.
+        if r.source.query() != Some(q.as_str()) {
+            let ask = ask_base && ok;
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
             run(r, fx, tx);
@@ -423,7 +454,7 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
             search::Effect::Fetch { attempt, query } => {
                 let server = r.conn.clone();
                 let asked = r.asked;
-                r.fetch.request(query, move |q| Reply { attempt, items: found(&server, &q, asked) });
+                r.fetch.request(query, move |q| async move { Reply { attempt, items: found(&server, &q, asked).await } });
             }
         }
     }
@@ -436,28 +467,40 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
 /// others out of its 50; and that page failing drops only the archived rows
 /// (`session-search.tsx:34-42`). Err when the list failed and no id was found
 /// (`palette.ts:344-347`).
-pub(crate) fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
-    let page = |archived: bool| {
-        server
-            .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
-            .map_err(|_| ())
-    };
-    let exact = || crate::parse_session_id(q).and_then(|id| server.fetch_session(id).ok());
+async fn fetch_page(server: &Server, q: &str, archived: bool) -> Result<Vec<SessionInfo>, ()> {
+    server
+        .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
+        .await
+        .map_err(|_| ())
+}
+
+async fn fetch_exact(server: &Server, q: &str) -> Option<SessionInfo> {
+    let id = crate::parse_session_id(q)?;
+    server.fetch_session(id).await.ok()
+}
+
+pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
     let (listed, exact) = match asked {
-        Listed::Active => (page(false), exact()),
-        Listed::Archived => (page(true), exact()),
+        Listed::Active => (fetch_page(server, q, false).await, fetch_exact(server, q).await),
+        Listed::Archived => (fetch_page(server, q, true).await, fetch_exact(server, q).await),
         // A page has no threads: one request after another.
         #[cfg(target_arch = "wasm32")]
-        Listed::Both => (page(false).map(|mut active| {
-            active.extend(page(true).unwrap_or_default());
-            active
-        }), exact()),
+        Listed::Both => {
+            let listed = match fetch_page(server, q, false).await {
+                Ok(mut active) => {
+                    active.extend(fetch_page(server, q, true).await.unwrap_or_default());
+                    Ok(active)
+                }
+                Err(()) => Err(()),
+            };
+            (listed, fetch_exact(server, q).await)
+        }
         // Both pages and the id at once, as official's `Promise.all`.
         #[cfg(not(target_arch = "wasm32"))]
         Listed::Both => std::thread::scope(|scope| {
-            let archived = scope.spawn(|| page(true));
-            let named = scope.spawn(exact);
-            let active = page(false);
+            let archived = scope.spawn(|| block_on_fast(fetch_page(server, q, true)));
+            let named = scope.spawn(|| block_on_fast(fetch_exact(server, q)));
+            let active = block_on_fast(fetch_page(server, q, false));
             let archived = archived.join().unwrap_or(Err(())).unwrap_or_default();
             (active.map(|mut active| {
                 active.extend(archived);

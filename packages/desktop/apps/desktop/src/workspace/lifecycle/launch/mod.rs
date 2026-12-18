@@ -414,7 +414,7 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
-    s.hydrate_deferred_launch(tx);
+    s.hydrate_deferred_launch();
     crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);

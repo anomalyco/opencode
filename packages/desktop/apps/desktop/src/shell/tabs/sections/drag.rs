@@ -14,9 +14,10 @@
 //!   the pressed element itself.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::model::{
-    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, ROW_H, RowPos, SECTION_GAP, SectionStyle,
+    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, RowPos, SECTION_GAP, SectionStyle,
 };
 
 const MOUSE_SLOP: f32 = 4.0;
@@ -54,6 +55,8 @@ pub struct TabDragSpec {
     pub end: SectionStyle,
     pub grab_y: f32,
     pub start_scroll: f32,
+    /// Group by Project: a tab only lands in its own project's group.
+    pub grouping: Rc<model::Grouping>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +82,7 @@ pub enum DragState {
         end: SectionStyle,
         grab_y: f32,
         start_scroll: f32,
+        grouping: Rc<model::Grouping>,
         dy: f32,
         raw_zone: Option<Drop>,
         drop: Option<Drop>,
@@ -185,8 +189,8 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
             *state = DragState::PendingSection { spec: SectionDragSpec { id, items, end, start_scroll }, touch };
             Effect::None
         }
-        (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, .. }, Event::Park) => {
-            *state = DragState::Pending { spec: TabDragSpec { lead, uids, items, end, grab_y, start_scroll }, touch: false };
+        (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, grouping, .. }, Event::Park) => {
+            *state = DragState::Pending { spec: TabDragSpec { lead, uids, items, end, grab_y, start_scroll, grouping }, touch: false };
             Effect::Redraw
         }
         (s @ DragState::Pending { .. }, Event::Park) => {
@@ -202,9 +206,9 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
             *state = update_tab_drag(spec, vdy, viewport, reduced_motion, None);
             Effect::Redraw
         }
-        (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, raw_zone, .. }, Event::Move { dy, scroll_y, viewport, reduced_motion }) => {
+        (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, grouping, raw_zone, .. }, Event::Move { dy, scroll_y, viewport, reduced_motion }) => {
             let vdy = dy + (scroll_y - start_scroll);
-            *state = update_tab_drag(TabDragSpec { lead, uids, items, end, grab_y, start_scroll }, vdy, viewport, reduced_motion, raw_zone);
+            *state = update_tab_drag(TabDragSpec { lead, uids, items, end, grab_y, start_scroll, grouping }, vdy, viewport, reduced_motion, raw_zone);
             Effect::Redraw
         }
         (DragState::PendingSection { spec, touch }, Event::MoveSection { dy, scroll_y, viewport, reduced_motion }) => {
@@ -326,15 +330,16 @@ fn clamp_drag_dy(
 }
 
 fn update_tab_drag(spec: TabDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, reduced_motion: bool, prev_raw: Option<Drop>) -> DragState {
-    let TabDragSpec { lead, uids, items, end, grab_y, start_scroll } = spec;
+    let TabDragSpec { lead, uids, items, end, grab_y, start_scroll, grouping } = spec;
     let before = model::measure(&items, end);
     let (dy, hit_dy, base_y) = match before.tab(&lead) {
         Some(r) => {
             let mut end_items = items.clone();
             model::land(&mut end_items, &uids, &Drop::End);
-            let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(before.total_h - REACH - ROW_H, |er| er.pill[0]);
-            let last_top = end_pill_top.max(before.total_h - REACH - ROW_H).max(REACH);
-            let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, REACH, last_top, viewport, |_, _| ROW_H, reduced_motion);
+            let row_h = r.pill[1] - r.pill[0];
+            let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(before.total_h - REACH - row_h, |er| er.pill[0]);
+            let last_top = end_pill_top.max(before.total_h - REACH - row_h).max(REACH);
+            let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, REACH, last_top, viewport, |_, _| row_h, reduced_motion);
             (dy, hit_dy, (r.pill[0] + r.pill[1]) * 0.5)
         }
         None => (raw_dy, raw_dy, grab_y),
@@ -348,12 +353,36 @@ fn update_tab_drag(spec: TabDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, r
         _ => next_raw,
     };
     let mut after_items = items.clone();
-    let drop = raw_zone.clone().filter(|d| {
+    let drop = raw_zone.clone().filter(|d| fits_group(&items, &uids, d, &grouping)).filter(|d| {
         model::land(&mut after_items, &uids, d);
+        model::regroup(&mut after_items, &grouping);
         after_items != items
     });
     let shifts = drop.as_ref().map_or_else(Shifts::default, |d| tab_shifts(&before, &model::measure(&after_items, end), &uids, d));
-    DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, dy, raw_zone, drop, shifts }
+    DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, grouping, dy, raw_zone, drop, shifts }
+}
+
+/// Under Group by Project a tab's group comes from its project: it lands in a section, in its own
+/// project's group, or out of a section among the groups (which puts it in its own); never in
+/// another project's group, nor out of its group into none.
+fn fits_group(items: &[Item], uids: &[String], drop: &Drop, g: &model::Grouping) -> bool {
+    if g.groups.is_empty() {
+        return true;
+    }
+    let holder = |u: &str| items.iter().find_map(|it| match it {
+        Item::Section(s) if s.members.iter().any(|m| m == u) => Some(s.id.as_str()),
+        _ => None,
+    });
+    let target = match drop {
+        Drop::Into { id, .. } => Some(id.as_str()),
+        Drop::Before(u) | Drop::After(u) => holder(u),
+        Drop::BeforeSection(_) | Drop::End => None,
+    };
+    match target {
+        Some(id) if model::is_group(id) => uids.iter().all(|u| g.group_of(u) == id),
+        Some(_) => true,
+        None => uids.iter().all(|u| !holder(u).is_some_and(model::is_group)),
+    }
 }
 
 fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, reduced_motion: bool, prev_raw: usize) -> DragState {
@@ -368,10 +397,19 @@ fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32
     model::place_section(&mut end_items, &id, items.len() - 1);
     let last_top = model::measure(&end_items, end).visual_block_span(&id, end).map_or(before.total_h - sec_h, |s| s[0]).max(REACH);
     let (dy, hit_dy) = clamp_drag_dy(own[0], raw_dy, REACH, last_top, viewport, |vt, vb| sec_h.min((vb - vt - HEAD_H).max(HEAD_H)), reduced_motion);
-    let next_raw = section_slot(&before, end, from, own, hit_dy);
+    // Project groups stay below a person's sections: a section moves among the sections, a
+    // group among the groups.
+    let grouped = |it: &Item| matches!(it, Item::Section(s) if model::is_group(&s.id));
+    let (lo, hi) = if model::is_group(&id) {
+        (items.iter().position(grouped).unwrap_or(from), items.len() - 1)
+    } else {
+        (0, items.iter().rposition(|it| !grouped(it)).unwrap_or(0))
+    };
+    let slot = |dy: f32| section_slot(&before, end, from, own, dy).clamp(lo, hi.max(lo));
+    let next_raw = slot(hit_dy);
     let raw_to = if next_raw != prev_raw
-        && (section_slot(&before, end, from, own, hit_dy - HYST) == prev_raw
-            || section_slot(&before, end, from, own, hit_dy + HYST) == prev_raw)
+        && (slot(hit_dy - HYST) == prev_raw
+            || slot(hit_dy + HYST) == prev_raw)
     {
         prev_raw
     } else {

@@ -53,7 +53,7 @@ pub(crate) use log::INLINE as LOG_INLINE;
 
 /// Approximate UI-thread heap bytes retained in tool-view TLS caches
 /// (`FLAT_CALLS_CACHE` + `OPEN_DIFFS` + `DIFF_PREP_CACHE` + `EDIT_COUNTS`/`CHAINED_COUNTS` +
-/// `VIEWABLE` + `LOG_CACHE` + `HIGHLIGHT_CACHE` + `MEDIA_META_CACHE` +
+/// `VIEWABLE` + `LOG_CACHE` + `HIGHLIGHT_CACHE` + `MEDIA_META_CACHE` + `DETAILS_CACHE` +
 /// `turns::codemode::cache::CACHE`).
 pub fn tls_cache_bytes() -> usize {
     execute::flat_calls_cache_bytes()
@@ -64,6 +64,7 @@ pub fn tls_cache_bytes() -> usize {
         .saturating_add(log::cache_bytes())
         .saturating_add(console::highlight_cache_bytes())
         .saturating_add(media::cache_bytes())
+        .saturating_add(details::cache_bytes())
         .saturating_add(crate::turns::codemode::cache_bytes())
 }
 
@@ -76,6 +77,9 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     log::rest_trim(drop_all);
     console::rest_trim(drop_all);
     media::rest_trim(drop_all);
+    if drop_all {
+        details::clear_on_rest();
+    }
     crate::turns::codemode::rest_trim(drop_all);
 }
 
@@ -89,7 +93,7 @@ pub(crate) fn forget_sessions(session_ids: &[String]) {
     files::forget_sessions(session_ids);
     diff_cache::rest_trim(false);
 }
-pub(crate) use lists::{column_below, column_min};
+pub(crate) use lists::{column_below, column_layout, column_min};
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
 
@@ -145,7 +149,7 @@ impl<'a> Call<'a> {
 
     #[inline]
     pub fn is_script_error(&self) -> bool {
-        self.name == "execute" && self.summary().script_error
+        self.name == "execute" && self.summary().script_error()
     }
 
     pub(crate) fn script_failed(&self) -> bool {
@@ -243,7 +247,28 @@ pub fn key(id: &str) -> String {
 /// The key that holds part `part` of call `id` open: one file of a patch, a nested call of an
 /// execute, its output.
 pub fn sub_key(id: &str, part: impl std::fmt::Display) -> String {
-    format!("tool:{id}/{part}")
+    let mut buf = String::new();
+    write_sub_key(&mut buf, id, part);
+    buf
+}
+
+/// Writes `tool:{id}/{part}` into `buf`, clearing it first, and returns the formatted slice.
+pub(crate) fn write_sub_key(buf: &mut String, id: impl std::fmt::Display, part: impl std::fmt::Display) -> &str {
+    buf.clear();
+    std::fmt::Write::write_fmt(buf, format_args!("tool:{id}/{part}")).ok();
+    buf.as_str()
+}
+
+/// Writes the file-accordion disclosure key `tool:{id}/file:{shown}` into `buf`, clearing it first.
+pub(crate) fn write_file_disclosure_key<'a>(buf: &'a mut String, id: impl std::fmt::Display, shown: &str) -> &'a str {
+    write_sub_key(buf, id, format_args!("file:{shown}"))
+}
+
+/// Writes a script change's file-accordion disclosure key into `buf`, clearing it first.
+pub(crate) fn write_script_file_disclosure_key<'a>(
+    buf: &'a mut String, msg: &str, script: &str, index: usize, shown: &str,
+) -> &'a str {
+    write_file_disclosure_key(buf, script::ChangeId(msg, script, index), shown)
 }
 
 /// Whether call `c` shows a body below its 28 pt trigger line (so its visual foot sits at its

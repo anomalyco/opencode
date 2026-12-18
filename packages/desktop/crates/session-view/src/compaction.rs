@@ -416,9 +416,9 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         let (width, bool_code_ov) = crate::timeline::group_hash::markdown_width(s, body);
         let wrap = crate::style::CodeWrap::default()
             .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
-        crate::style::markdown_styled_wrap::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
+        crate::style::markdown_styled_wrap::<S>(
             p, body, 0.0, false, crate::style::markdown_style(p, p.muted, width),
-            Vec::new(), Vec::new(), None, &[], None, None, wrap,
+            &[], Vec::new(), None, &[], None, None, wrap,
         )
     });
     quiet_layout_frame(p, c, run, divider, [expandable, open, shutting], summary_md)

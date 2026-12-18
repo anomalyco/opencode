@@ -104,13 +104,13 @@ impl PickerHost for App {
             && (session_view::style::narrow() || (kind == Kind::Agent && self.web_touch_composer()))
     }
     fn picker_model_presets(&self) -> bool {
-        self.settings.model_presets()
-            && !self.narrow()
+        // Narrow windows use the drawer. Empty and free-only catalogs keep the connection flow.
+        !self.narrow()
             && !self.composer_ext.pickers.catalog.models.is_empty()
             && self.composer_ext.pickers.has_paid_provider()
     }
-    fn picker_presets_single_list(&self) -> bool {
-        self.settings.model_presets_list()
+    fn picker_number_hints(&self) -> bool {
+        crate::tab_hints::picker_numbers(self)
     }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
@@ -238,7 +238,7 @@ impl PickerHost for App {
         }
     }
     fn picker_open_unpaid(&mut self, tx: &mut Tx) -> bool {
-        crate::connect::unpaid::open(self, tx);
+        crate::connect::open_unpaid(self, tx);
         true
     }
     fn picker_projects(&self) -> Vec<Item> {
@@ -433,25 +433,45 @@ impl App {
         self.refresh_catalog_if_model_unavailable(&sid);
     }
 
+    /// Resolves and tracks the in-flight [`CommitTarget`] for a matching held selection on
+    /// `scope`, returning the held edit so callers can cancel or settle it later.
+    pub(crate) fn track_pick_commit(
+        &mut self,
+        scope: &str,
+        agent: Option<&str>,
+        model: Option<&ModelRef>,
+    ) -> Option<Arc<Selection>> {
+        let held = self.composer_ext.pickers.selections.submitted(scope, agent, model)?;
+        let resolved = self.composer_ext.pickers.resolve_selection((*held).clone());
+        let agent_enabled = self.picker_agent_enabled() || self.subagent_page().is_some();
+        let target_agent = match agent.filter(|a| !a.is_empty()) {
+            Some(a) => a.to_owned(),
+            None => self.composer_ext.pickers.effective_agent(&resolved.agent, agent_enabled).to_owned(),
+        };
+        let mut target_model = model.filter(|m| !m.id.is_empty()).cloned().unwrap_or(resolved.model);
+        target_model.variant = normalized_variant(&target_model.variant).to_owned();
+        self.composer_ext.pickers.selections.track_commit(
+            scope,
+            CommitTarget { agent: target_agent, model: target_model },
+        );
+        Some(held)
+    }
+
     /// Notes the pick prompt `id` goes out with. A queued prompt is left out: it only records a
     /// choice, without switching the running session, so its pick stays held.
     pub(crate) fn note_pick(&mut self, id: &str, prompt: &Prompt) {
         let scope = self.picker_scope();
-        let pick = self.composer_ext.pickers.selections.submitted(&scope, prompt.agent.as_deref(), prompt.model.as_ref());
-        if let Some(held) = &pick
-            && prompt.delivery != Some(opencode_kit::model::Delivery::Queue)
+        let pick = if prompt.delivery != Some(opencode_kit::model::Delivery::Queue)
             && matches!(*self.route, Route::Session { .. })
         {
-            let resolved = self.composer_ext.pickers.resolve_selection((**held).clone());
-            let agent_enabled = self.picker_agent_enabled() || self.subagent_page().is_some();
-            let agent = match prompt.agent.as_deref().filter(|a| !a.is_empty()) {
-                Some(a) => a.to_owned(),
-                None => self.composer_ext.pickers.effective_agent(&resolved.agent, agent_enabled).to_owned(),
-            };
-            let mut model = prompt.model.clone().filter(|m| !m.id.is_empty()).unwrap_or(resolved.model);
-            model.variant = normalized_variant(&model.variant).to_owned();
-            self.composer_ext.pickers.selections.track_commit(&scope, CommitTarget { agent, model });
-        }
+            self.track_pick_commit(&scope, prompt.agent.as_deref(), prompt.model.as_ref())
+        } else {
+            self.composer_ext.pickers.selections.submitted(
+                &scope,
+                prompt.agent.as_deref(),
+                prompt.model.as_ref(),
+            )
+        };
         self.kernel.slots.get_or_default(&SENT_PICKS).record(id, &scope, pick);
         self.note_switched(&scope, prompt);
     }

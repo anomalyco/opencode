@@ -78,6 +78,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
                 .focusable(true)
                 .tab_index(-1)
                 .no_focus_ring()
+                .scroll_margin(16.0)
                 .w_full()
                 .grow(1.0)
                 .shrink()
@@ -127,8 +128,28 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .pl(pad_start)
         .pr(pad_end)
         .sticky_top(0.0)
-        .child(rune::region_with("settings-nav", nav_inputs, || nav(s, p, nav_w, height)));
-    let page = col().key("settings-content").grow(1.0).shrink().min_w(0.0).max_w(728.0).ml(margin.0).mr(margin.1).child(content);
+        .child(rune::region_with("settings-nav", nav_inputs, || {
+            nav(s, p, nav_w, height)
+        }));
+    let mut page = col()
+        .key("settings-content")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .max_w(728.0)
+        .ml(margin.0)
+        .mr(margin.1);
+    if tabpanel_visible(s) {
+        let resolved = pages::resolved_page(s);
+        let has_tab = matches!(resolved, Page::Project(..))
+            || groups(s).iter().any(|group| group.contains(&resolved));
+        if has_tab {
+            page = page
+                .role("tabpanel")
+                .labelled_by(format!("settings-nav-{}", resolved.id()));
+        }
+    }
+    let page = page.child(content);
     col()
         .key("settings-page")
         .w_full()
@@ -323,7 +344,7 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
         list = list.child(items);
     }
     let groups = opencode_ui::scroller::scroller("settings-nav-groups")
-        .build::<H>(p, col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::feather(24.0)), list);
+        .build::<H>(p, col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::feather(24.0)).scroll_margin(24.0), list);
     nav.child(col().key("settings-nav-room").w_full().max_h(room).child(groups))
 }
 
@@ -344,8 +365,15 @@ fn drag_nav_item(host: &mut dyn SettingsHost, to: &Page, d: &Drag, tx: &mut Tx) 
     }
 }
 
+/// Whether the wide `settings-content` container is mounted with `role("tabpanel")`: suppressed
+/// while search is active (including when widening a project page past 800 px with an active query).
+fn tabpanel_visible(s: &dyn SettingsHost) -> bool {
+    !search::active(s)
+}
+
 fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
-    let on = &s.settings_pages().page == page;
+    let on = &pages::resolved_page(s) == page;
+    let controls_panel = on && tabpanel_visible(s);
     let ink = if on { p.text } else { p.muted };
     let label = label(s, page);
     let to = page.clone();
@@ -356,6 +384,11 @@ fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
         .label(label.clone())
         .focusable(true)
         .focus_selected(on)
+        .controls(if controls_panel {
+            "settings-content"
+        } else {
+            ""
+        })
         .w_full()
         .h(28.0)
         .px(6.0)

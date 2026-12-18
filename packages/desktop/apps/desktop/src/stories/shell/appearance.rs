@@ -29,6 +29,7 @@ pub const KEYS: &[Trigger] = &[
 ];
 
 fn open(s: &mut App, _: &mut Play<App>) {
+    crate::appearance::custom_themes::ensure_initial_loaded(s);
     s.settings.theme = THEMES[s.fixture_run.variant.min(THEMES.len() - 1)].into();
 }
 

@@ -35,6 +35,9 @@ pub(super) const MIN_OVERVIEW_ROWS: usize = 24;
 pub(super) const MIN_VIEW_W: f32 = 240.0;
 /// Minimum visual height of the live viewport lens on very long diffs.
 const MIN_THUMB_H: f32 = 16.0;
+/// Vertical bucket size (in points) for rebuilding static overview marker bands while the live
+/// viewport thumb continues tracking exact sub-pixel track height.
+pub(super) const RAIL_H_BUCKET: f32 = 16.0;
 
 /// Semantic change classification for a merged vertical hunk band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -363,18 +366,18 @@ impl DiffOverview {
         prev != Some(now_overflow)
     }
 
-    /// Records the laid-out height of the overview track; returns `true` when height changed
-    /// materially (`>= 0.5pt`) and bands need re-snapping.
+    /// Records the exact laid-out height of the overview track and snaps the live viewport thumb
+    /// in place; returns `true` only when crossing visibility (`<= 1.0pt`) or a [`RAIL_H_BUCKET`]
+    /// boundary so continuous drag-resizes stay `Tx::live_only()`.
     pub(super) fn on_rail_height(&self, h: f32, st: &DiffState) -> bool {
-        if !h.is_finite() || h <= 0.0 {
+        if !h.is_finite() || h < 0.0 {
             return false;
         }
-        if (h - self.viewport.rail_h.get()).abs() < 0.5 {
-            return false;
-        }
+        let prev = self.viewport.rail_h.get();
         self.viewport.rail_h.set(h);
         self.sync_viewport_fallback(st, true);
-        true
+        (prev <= 1.0) != (h <= 1.0)
+            || (prev / RAIL_H_BUCKET).floor() as i32 != (h / RAIL_H_BUCKET).floor() as i32
     }
 
     /// Seeds or re-snaps the viewport lens using the latest scroll offset if available, else
@@ -496,12 +499,17 @@ impl DiffOverview {
         None
     }
 
-    /// Resolves a click position `frac` (`0.0..=1.0`) to a logical row, snapping to nearby narrow
-    /// hunk bands, comment ticks, or Find ticks and using exact proportional mapping inside wide
-    /// hunks or context regions.
-    pub(super) fn resolve_click_row(&self, doc: &DiffDocState, frac: f32) -> usize {
-        self.resolve_marker_row(doc, frac)
-            .unwrap_or_else(|| resolve_scrub_row(doc.row_count(), frac))
+    /// Resolves a pointer position to a logical row, snapping `marker_frac` (`0.0..=1.0`) in the
+    /// bucketed marker layout to nearby narrow hunk bands, comment ticks, or Find ticks and using
+    /// exact proportional mapping on `scrub_frac` inside wide hunks or context regions.
+    pub(super) fn resolve_click_row(
+        &self,
+        doc: &DiffDocState,
+        marker_frac: f32,
+        scrub_frac: f32,
+    ) -> usize {
+        self.resolve_marker_row(doc, marker_frac)
+            .unwrap_or_else(|| resolve_scrub_row(doc.row_count(), scrub_frac))
     }
 }
 

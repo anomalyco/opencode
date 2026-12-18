@@ -333,23 +333,6 @@ impl Branches {
         !(self.loading() < BRANCH_BATCH && self.queue.iter().any(|((srv, _), _)| srv == server_key))
     }
 
-    /// Tri-state readiness probe for parked servers (`inbox_model::poll_branches`).
-    pub(crate) fn parked_readiness(
-        &self,
-        server_key: &ServerKey,
-        s: &Source,
-        now: f64,
-        now_inst: rune::time::Instant,
-    ) -> crate::tick::ParkedReadiness {
-        if !self.is_quiet(server_key, s, now) {
-            return crate::tick::ParkedReadiness::ReadyNow;
-        }
-        match self.wake {
-            BranchWake::Armed(due) => crate::tick::ParkedReadiness::from_clock_due(due, now, now_inst),
-            BranchWake::Idle => crate::tick::ParkedReadiness::Idle,
-        }
-    }
-
     /// Merely showing a row must not boot its server location: booting advances project recency.
     /// On a local server, [`poll`] resolves observed folders directly from `.git/HEAD` off-thread
     /// so Inbox and Home show the same branch mark as official without touching `/api/vcs`.
@@ -667,7 +650,7 @@ impl Branches {
             *slot = Branch::Loading { failures, since, skeleton };
             let (server, landed, wake) = (server.clone(), Arc::clone(&self.landed), waker.cloned());
             let (srv_spawn, dir_spawn) = (server_key.clone(), dir.clone());
-            let spawned = rune::task::spawn_background("inbox-branch", move || {
+            let spawned = opencode_kit::async_task::spawn_async_background("inbox-branch", async move {
                 let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir_spawn));
                 // Non-git folders answer HTTP 200 with `{ branch: {} }` and no provider: settle
                 // immediately as `Ok(None)` instead of retrying 3× (and 3× again on reconnect).
@@ -679,6 +662,7 @@ impl Branches {
                         opencode_kit::project::VCS_TIMEOUT,
                         opencode_kit::project::parse_vcs_bytes,
                     )
+                    .await
                     .map_err(|_| ())
                     .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
                         // A cold server can answer before the VCS plugin registers. Use the

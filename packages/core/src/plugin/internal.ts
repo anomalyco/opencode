@@ -17,7 +17,7 @@ import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Database } from "../database/database.js"
 import { EnvSecret } from "../env-secret.js"
-import { aiClient } from "../effect/app-node-platform.js"
+import { aiClient, aiHttpClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
@@ -65,6 +65,7 @@ import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
+import { SessionContext } from "../session/context.js"
 import { SessionInstructions } from "../session/instructions.js"
 import { SessionSearch } from "../session/search.js"
 import { SessionSearchBuild } from "../session/search-build.js"
@@ -178,6 +179,7 @@ const nodes = [
   Job.node,
   KV.node,
   aiClient,
+  aiHttpClient,
   Location.node,
   Machines.node,
   ModelsDev.node,
@@ -193,6 +195,7 @@ const nodes = [
   Automation.node,
   Session.node,
   SessionCompaction.node,
+  SessionContext.node,
   SessionInstructions.node,
   SessionSearch.node,
   SessionSearchBuild.node,

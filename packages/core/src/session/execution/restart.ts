@@ -180,7 +180,11 @@ export const layer = (options?: Options) =>
         return true
       })
 
-      const restartMessage = (background: Job.Background, recovery: Exclude<Job.Recovery, { kind: "subagent" }>) => {
+      const restartMessage = (
+        background: Job.Background,
+        recovery: Exclude<Job.Recovery, { kind: "subagent" }>,
+        failure?: string,
+      ) => {
         if (recovery.kind === "codemode") return CodeModeJob.notice(background)
         const state = background.status === "running" ? "cancelled" : background.status
         if (recovery.kind === "shell") {
@@ -206,7 +210,7 @@ export const layer = (options?: Options) =>
         if (recovery.kind === "video") {
           const body =
             background.status === "running"
-              ? `Video request for ${recovery.path} couldn't be saved after the server restarted: its project folder no longer exists.`
+              ? `Video request for ${recovery.path} couldn't be saved after the server restarted: ${failure ?? "an unexpected recovery error"}.`
               : state === "completed"
                 ? (background.output ?? `Video request finished. Saved video: ${recovery.path}.`)
                 : state === "error"
@@ -243,12 +247,14 @@ export const layer = (options?: Options) =>
         recovery: Exclude<Job.Recovery, { kind: "subagent" }>,
         /** A Code Mode interruption notice wakes its idle owner, which has no execution left to report it. */
         notice?: { readonly notices: Notices; readonly resume: boolean },
+        /** Why a still-running video job could not be recovered, reported instead of guessing a cause. */
+        failure?: string,
       ) {
         const delivered = yield* (notice?.notices ?? sessions)
           .synthetic({
             id: background.notificationID,
             sessionID: recovery.sessionID,
-            ...restartMessage(background, recovery),
+            ...restartMessage(background, recovery, failure),
             // Restart notices must not revive idle owners of long-lived background tools.
             // Interrupted executions resume separately after their notices are admitted.
             resume: notice?.resume ?? false,
@@ -291,10 +297,10 @@ export const layer = (options?: Options) =>
       ) {
         if (background.status !== "running") return yield* recoverToolJob(background, recovery)
         const session = yield* store.get(recovery.sessionID)
-        if (!session) return yield* recoverToolJob(background, recovery)
+        if (!session) return yield* recoverToolJob(background, recovery, undefined, "its session no longer exists")
         const optional = <I, S>(service: Context.Service<I, S>) =>
           Effect.map(Effect.serviceOption(service), Option.getOrUndefined)
-        const services = yield* Effect.all([
+        const recovered = yield* Effect.all([
           optional(VideoGeneration.Service),
           optional(BlobStore.Service),
           optional(Environment.Service),
@@ -303,11 +309,16 @@ export const layer = (options?: Options) =>
           optional(Permission.Service),
         ]).pipe(
           instances.provide(session),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.undefined),
+          Effect.map((services) => ({ _tag: "Available" as const, services })),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () =>
+            Effect.succeed({ _tag: "DirectoryNotFound" as const }),
+          ),
         )
-        if (!services) return yield* recoverToolJob(background, recovery)
-        const [videos, blobs, environment, environments, access, permission] = services
-        if (!videos || !blobs || !environment) return yield* recoverToolJob(background, recovery)
+        if (recovered._tag === "DirectoryNotFound")
+          return yield* recoverToolJob(background, recovery, undefined, "its project folder no longer exists")
+        const [videos, blobs, environment, environments, access, permission] = recovered.services
+        if (!videos || !blobs || !environment)
+          return yield* recoverToolJob(background, recovery, undefined, "an unexpected recovery error")
         const trackBase = {
           jobs,
           sessions: notices,
@@ -320,7 +331,8 @@ export const layer = (options?: Options) =>
           path: recovery.path,
         }
         if (!recovery.target) return yield* VideoGenerateTool.track({ ...trackBase, files: environment.files })
-        if (!environments || !access || !permission) return yield* recoverToolJob(background, recovery)
+        if (!environments || !access || !permission)
+          return yield* recoverToolJob(background, recovery, undefined, "an unexpected recovery error")
         const target = recovery.target
         const environmentOf = (id: Environment.ID) =>
           id === environment.id ? Effect.succeed(environment) : environments.get(id)

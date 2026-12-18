@@ -328,7 +328,7 @@ export const make = (deps: Deps) => {
     wakeOverride?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
   ) {
     const record = held.get(sessionID)
-    if (!record) return
+    if (!record || CodeModeAgents.isStopping(sessionID)) return
     if (yield* deps.isActive(sessionID)) {
       if (!deps.awaitIdle || pendingRechecks.has(sessionID)) return
       pendingRechecks.add(sessionID)
@@ -351,10 +351,12 @@ export const make = (deps: Deps) => {
       )
       return
     }
-    const pending = yield* pendingFor(sessionID)
-    if (pending.length > 0) {
-      yield* (wakeOverride ?? deps.wake)(sessionID)
-      return
+    if (wakeOverride) {
+      const pending = yield* pendingFor(sessionID)
+      if (pending.some((item) => item.sessionID === sessionID)) {
+        yield* wakeOverride(sessionID)
+        return
+      }
     }
     const blocking = yield* blockingFor(sessionID)
     if (blocking.length > 0) return

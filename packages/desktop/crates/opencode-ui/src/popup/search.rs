@@ -21,8 +21,14 @@ pub(super) fn search_field<S: PopupHost + 'static>(s: &S, p: &Pal, placeholder: 
     let k = kit(p);
     let edit = &s.popup().query;
     let typed = !edit.text.is_empty();
+    let search_label = if placeholder.is_empty() {
+        opencode_i18n::t!("common.search.placeholder")
+    } else {
+        placeholder
+    };
     let input = crate::style::field(edit, INPUT)
         .key("popup-search-input")
+        .label(search_label.to_owned())
         .single_line()
         .grow(1.0)
         .shrink()
@@ -45,6 +51,7 @@ pub(super) fn search_field<S: PopupHost + 'static>(s: &S, p: &Pal, placeholder: 
     let mut field = row()
         .key("popup-search")
         .role("search")
+        .label(search_label.to_owned())
         .w_full()
         .h(28.0)
         .pl(8.0)

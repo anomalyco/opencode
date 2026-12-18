@@ -9,7 +9,7 @@ use opencode_kit::client::{Mention, PathAttachment};
 use opencode_kit::model::{Attachment, PromptComment};
 use opencode_runtime::ContextFile;
 use opencode_runtime::DehydratedFile;
-use opencode_runtime::machines::{fork as fork_m, rewind as rewind_m, take_back as tb_m};
+use opencode_runtime::machines::{fork as fork_m, rewind as rewind_m};
 
 use crate::fork::ForkModal;
 use crate::message_nav::jump::machine as jump_m;
@@ -181,16 +181,11 @@ impl ForkState {
 }
 
 impl RewindState {
-    /// Approximate heap bytes owned by per-session rewind/take-back state machines and recalled
-    /// refusal keys, deduplicating shared `Attachment` payloads against `seen_bytes`.
+    /// Approximate heap bytes owned by per-session rewind state machines and recalled refusal
+    /// keys, deduplicating shared `Attachment` payloads against `seen_bytes`.
     pub fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
-        let mut total = hash_table_bytes::<String, rewind_m::SessionRevert<SavedDraft>>(
+        let mut total = hash_table_bytes::<(String, String), rewind_m::SessionRevert<SavedDraft>>(
             self.sessions.capacity(),
-        )
-        .saturating_add(
-            self.taking
-                .capacity()
-                .saturating_mul(size_of::<tb_m::TakeBack<SavedDraft>>()),
         )
         .saturating_add(hash_table_bytes::<String, ()>(self.recalled.capacity()));
         if let Some((s, m)) = &self.menu {
@@ -198,11 +193,13 @@ impl RewindState {
                 .saturating_add(s.capacity())
                 .saturating_add(m.capacity());
         }
-        for (sid, rev) in &self.sessions {
-            total = total.saturating_add(sid.capacity()).saturating_add(
-                rev.echoes_capacity()
-                    .saturating_mul(size_of::<Option<String>>()),
-            );
+        for ((srv, sid), rev) in &self.sessions {
+            total = total
+                .saturating_add(srv.capacity().saturating_add(sid.capacity()))
+                .saturating_add(
+                    rev.echoes_capacity()
+                        .saturating_mul(size_of::<Option<String>>()),
+                );
             for e in rev.echoes() {
                 total = total.saturating_add(opt_str_bytes(e.as_ref()));
             }
@@ -267,16 +264,6 @@ impl RewindState {
                             .saturating_add(saved_draft_bytes(draft, seen_bytes));
                     }
                 },
-            }
-        }
-        for tb in &self.taking {
-            total = total
-                .saturating_add(tb.owner.server.capacity())
-                .saturating_add(tb.owner.session.capacity())
-                .saturating_add(tb.owner.message.capacity())
-                .saturating_add(opt_str_bytes(tb.owner.previous.as_ref()));
-            if let tb_m::State::Committing(d) | tb_m::State::HistoryOnly(d) = &tb.state {
-                total = total.saturating_add(saved_draft_bytes(d, seen_bytes));
             }
         }
         for key in &self.recalled {

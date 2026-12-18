@@ -9,11 +9,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
-use rune::{Chord, Cx, El, Latest, TextEdit, Tx, Waker};
+use rune::{Chord, Cx, El, Mark, MarkRange, TextEdit, Tx, Waker};
 use session_view::palette::Pal;
 
 use crate::suggestions::machine::Popover;
@@ -214,7 +215,7 @@ pub struct Slash {
     clock: Cell<u64>,
     seq: Seq,
     popover: PopoverState,
-    fetch: Latest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
+    fetch: AsyncLatest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
     fetch_gate: Cell<FetchGate>,
     projection: RefCell<Option<(u64, Rc<[Item]>, opencode_search::SearchArena)>>,
 }
@@ -242,7 +243,7 @@ impl Slash {
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
-        self.fetch = Latest::new(waker);
+        self.fetch = AsyncLatest::new(waker);
         self.step_gate(FetchGateEvent::Reset);
     }
 
@@ -289,6 +290,7 @@ impl Slash {
                 .map(|(k, _)| k.clone())
             else { break };
             self.slots.remove(&victim);
+            *self.projection.get_mut() = None;
         }
     }
 
@@ -540,15 +542,33 @@ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx)
         return;
     }
     let composer = host.slash_composer_mut();
-    let draft = composer.text.trim().to_owned();
-    let text = if menu && !draft.is_empty() {
-        format!("/{} {draft}", item.name)
-    } else {
-        format!("/{} ", item.name)
-    };
     let len = composer.text.len();
-    composer.set_selection(0, len);
-    composer.insert(&text);
+    let trimmed_start = composer.text.trim_start();
+    let trim_start = len - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end();
+    let trim_end = trim_start + trimmed.len();
+    let prefix = format!("/{} ", item.name);
+    let (text, shifted_marks) = if menu && trim_start < trim_end {
+        let marks: Vec<MarkRange> = composer
+            .pills()
+            .filter(|(r, _)| r.start >= trim_start && r.end <= trim_end)
+            .map(|(r, id)| {
+                let start = prefix.len() + (r.start - trim_start);
+                let end = prefix.len() + (r.end - trim_start);
+                MarkRange::new(start..end, Mark::Pill(id.to_owned()))
+            })
+            .collect();
+        (format!("{prefix}{trimmed}"), marks)
+    } else {
+        (prefix, Vec::new())
+    };
+    composer.undo_group(|c| {
+        c.set_selection(0, len);
+        c.insert(&text);
+        if !shifted_marks.is_empty() {
+            c.set_marks(shifted_marks);
+        }
+    });
 }
 
 /// A sent `/name` naming an app command and no server one runs it, and the draft clears; a
@@ -667,9 +687,9 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
     if inserted { slash.evict_lru(&key); }
     let Some(attempt) = attempt else { return changed };
     slash.step_gate(FetchGateEvent::Armed);
-    slash.fetch.request(active_dir, move |directory| {
+    slash.fetch.request(active_dir, move |directory| async move {
         let path = format!("/api/command{}", location_query((!directory.is_empty()).then_some(directory.as_str())));
-        let result = server.get_json_within_with(&path, wire::COMMANDS_TIMEOUT, wire::parse_commands_bytes).ok();
+        let result = server.get_json_within_with(&path, wire::COMMANDS_TIMEOUT, wire::parse_commands_bytes).await.ok();
         (active_server, directory, attempt, result)
     });
     changed
@@ -725,7 +745,9 @@ fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>
 /// in words at the end (`editor.tsx:1400-1402`: `keybind.join("+")`, muted).
 pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
     s.slash_suggest().state.commands()?;
-    let width = cx.layout_size("composer").map_or(0.0, |[w, _]| w);
+    let width = cx
+        .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
+        .map_or(0.0, f32::from_bits);
     let (mut spec, rows, active, has_search) = prepare_commands_view(s, width, boundary(cx))?;
     // The commands menu searches in a field of its own, its placeholder the slash (`editor.tsx:201-211`).
     if has_search {

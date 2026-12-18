@@ -6,13 +6,13 @@ mod models;
 mod selection;
 
 use opencode_kit::model::{ModelRef, capitalize, effort_label};
+use opencode_ui::palette::Pal;
+use opencode_ui::popover::{self as pop, cycle};
 use rune::{El, KeyEvent, Side, TextEdit, Tx};
 
 use super::hover::ModelHover;
 use super::{ADD_PROJECT_KEY, Effort, Item, Kind, ModelAction, PickerItems, Pickers, Selection, hover, menu};
 use crate::composer::ComposerHost;
-use crate::palette::Pal;
-use crate::popover::{self as pop, cycle};
 
 pub(super) use models::{cmp_provider_rank, provider_rank};
 
@@ -70,7 +70,7 @@ pub trait PickerHost: ComposerHost {
     /// also open the agent picker in a drawer on wider viewports (`opencode#62332`).
     fn picker_uses_drawer(&self, kind: Kind) -> bool {
         kind != Kind::Project
-            && (crate::style::narrow() || (kind == Kind::Agent && self.composer_docked_actions()))
+            && (opencode_ui::style::narrow() || (kind == Kind::Agent && self.composer_docked_actions()))
     }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
@@ -91,15 +91,15 @@ pub trait PickerHost: ComposerHost {
     /// Opens the unpaid free-model dialog (`DialogSelectModelUnpaid`, `#64927`) when no paid
     /// provider is connected; returns `true` when the host handled the open.
     fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool { false }
-    /// Whether the experimental model preset menu stands in for the model dialog (`opencode#69456`).
+    /// Whether the model preset menu stands in for the model dialog (`opencode#69456`).
     fn picker_model_presets(&self) -> bool { false }
     /// Whether the open model overlay renders the preset popover rather than `DialogSelectModel`:
     /// provider-filtered opens (`opencode#69823`) always use the full searchable dialog.
     fn picker_uses_presets(&self) -> bool {
         self.picker_model_presets() && self.pickers().provider_filter.is_none()
     }
-    /// Whether the preset menu is one list (`presets::list`), with no Favorites and All views.
-    fn picker_presets_single_list(&self) -> bool { false }
+    /// Reveal the numbered shortcuts while the platform modifier is held.
+    fn picker_number_hints(&self) -> bool { false }
     /// The side of its trigger the preset menu opens on: under a new session's composer, which
     /// sits high on its page with the room below it, and above the composer docked under a
     /// session.
@@ -120,7 +120,7 @@ pub trait PickerHost: ComposerHost {
         let info = self.picker_running();
         let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
-            return Selection { model, agent, effort: Effort::Chosen };
+            return self.with_inherited(Selection { model, agent, effort: Effort::Chosen });
         }
         let model = pk
             .catalog
@@ -145,7 +145,16 @@ pub trait PickerHost: ComposerHost {
     /// and the configured one may have changed since it was kept (`composer/selection.ts`
     /// `variant.current`).
     fn with_inherited(&self, pick: Selection) -> Selection {
-        self.pickers().resolve_selection(pick)
+        let mut pick = self.pickers().resolve_selection(pick);
+        // Only the Model favorites composer turns an implicit effort into a concrete choice.
+        // The classic picker (including provider-filtered opens) keeps its Default entry.
+        if opencode_kit::model::is_default_effort(&pick.model.variant)
+            && self.picker_uses_presets()
+            && let Some(level) = self.pickers().catalog.models.find_key(&pick.model.key()).and_then(|m| m.starting_effort())
+        {
+            level.clone_into(&mut pick.model.variant);
+        }
+        pick
     }
 
     /// What the next prompt switches the session to (`packages/app/src/composer/submit.ts`
@@ -203,6 +212,10 @@ pub trait PickerHost: ComposerHost {
             ),
             Kind::Effort => {
                 let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);
+                if self.picker_uses_presets() {
+                    let levels = variants.into_iter().flat_map(|m| m.effort_levels());
+                    return PickerItems::from_vec(levels.map(|v| Item::new(v.to_owned(), effort_label(v))).collect());
+                }
                 PickerItems::from_vec(
                     std::iter::once(Item::new("default", opencode_i18n::t!("common.default")))
                         .chain(variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v))))
@@ -480,7 +493,12 @@ pub trait PickerHost: ComposerHost {
         if items.is_empty() { return; }
         let cur = self.picker_current(kind);
         let at = items.iter().position(|i| i.key == cur);
-        let next = items[cycle(items.len(), at, if backwards { -1 } else { 1 })].key.clone();
+        let next = if kind == Kind::Effort && at.is_none() && !backwards && self.picker_uses_presets() {
+            0
+        } else {
+            cycle(items.len(), at, if backwards { -1 } else { 1 })
+        };
+        let next = items[next].key.clone();
         self.apply_selection_for(kind, &next);
     }
 }

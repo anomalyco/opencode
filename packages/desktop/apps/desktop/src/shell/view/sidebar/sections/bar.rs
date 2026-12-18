@@ -90,7 +90,7 @@ pub(super) fn bar(s: &App, p: &Pal) -> El {
         .center_y()
         .radius(6.0)
         .fill(if p.dark { p.layer1 } else { p.layer2 })
-        .child(text(t!("rune.sections.selected", count = n)).key("count").font(COUNT).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(text(t!("rune.sections.selected", count = n)).key("count").font(COUNT).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate_fade_width(super::super::section_head::FADE / COUNT.size))
         .child(group_button(p, BUTTON_H))
         .child(clear_button(p))
         .transition(rune::Transition::none())

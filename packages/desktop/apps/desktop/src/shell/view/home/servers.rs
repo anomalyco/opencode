@@ -277,6 +277,13 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
     if can_hide {
         menu = menu.item(Item::new("hide", t!("server.menu.hide")));
     }
+    let plugin_items = crate::plugin_host::commands::server_row_menu_items(s, key.as_str());
+    if !plugin_items.is_empty() {
+        menu = menu.separator();
+        for (item_key, title, enabled) in plugin_items {
+            menu = menu.item(Item::new(format!("plugin:{item_key}"), title).enabled(enabled));
+        }
+    }
     if http.is_some() {
         menu = menu.separator().item(Item::new("remove", [t!("dialog.server.menu.remove"), "…"].concat()));
     }
@@ -288,6 +295,7 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
             s.set_server_hidden_tx(&key, true, tx);
         }
         (Some("remove"), Some(url)) => crate::servers::remove::ask(s, url, tx),
+        (Some(p), _) if let Some(item_key) = p.strip_prefix("plugin:") => crate::plugin_host::run_menu_item(s, item_key, key.as_str(), tx),
         _ => {}
     });
 }

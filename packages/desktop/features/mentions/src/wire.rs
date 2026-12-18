@@ -32,6 +32,16 @@ pub fn context_input(directory: &str, path: &str, start: u32, end: u32) -> FileI
     }
 }
 
+/// A whole file sent as context without a line range (`file://<path>`).
+pub fn whole_file_input(directory: &str, path: &str) -> FileInput {
+    FileInput {
+        uri: format!("file://{}", encode_path(&absolute(directory, path))),
+        name: filename(path).to_owned(),
+        mime: Some("text/plain".into()),
+        ..Default::default()
+    }
+}
+
 /// What a prompt sends for its pills.
 #[derive(Debug, Default, PartialEq)]
 pub struct Wire {
@@ -173,7 +183,11 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     let pills: Vec<_> = composer.pills().collect();
     let directory = host.active_directory();
     let server = host.server_key();
-    let skills = host.mentions().skills(&server);
+    let skills = if host.is_live() {
+        host.mentions().skills_for_matching(&server, &directory, |a, b| host.same_peer_key(a, b))
+    } else {
+        host.mentions().fixture_skills(&server)
+    };
     let attached = if pills.iter().any(|(_, pid)| pid.starts_with("attachment:")) {
         host.mention_attachments()
     } else {

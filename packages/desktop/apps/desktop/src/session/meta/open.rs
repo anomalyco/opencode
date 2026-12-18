@@ -188,6 +188,12 @@ fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx
     }
 }
 
+/// Whether the open page came from a held key's repeats (`OpenMode::RapidRepeat`) that haven't
+/// settled yet.
+pub(crate) fn repeating(s: &App) -> bool {
+    matches!(s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS), PendingRouteSideEffects::Armed { .. })
+}
+
 /// Whether background route side effects are currently deferred for `(server, session)`.
 pub(crate) fn is_side_effects_armed(
     s: &App,
@@ -402,10 +408,26 @@ impl App {
     /// Opens a session as a tab behind the page that shows (Desktop's `open` with `background`,
     /// `home/sessions/controller.tsx:567-586`): the page stays, its messages aren't read yet and
     /// its project isn't touched.
-    pub fn open_in_background(&mut self, id: &str) {
-        if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
+    /// Requests missing session metadata (`Request::Lookup` for `id` itself so a 404 yields
+    /// `Incoming::LookupMissing` without an error toast, or `Request::Info` for an unloaded
+    /// ancestor) so newly opened nested sessions resolve their title and root tab.
+    fn fetch_missing_lineage(&self, id: &str) {
+        if id.is_empty() || self.queue.starts.has(id) {
             return;
         }
+        let Source::Live { requests: Some(r), .. } = &*self.source else {
+            return;
+        };
+        if self.session_untracked(id).is_none() {
+            if !crate::session_state::is_missing(self, id) {
+                r.send(Request::Lookup(id.to_owned())).ok();
+            }
+        } else if let Some(missing) = self.missing_ancestor(id) {
+            r.send(Request::Info(missing)).ok();
+        }
+    }
+
+    pub fn open_in_background(&mut self, id: &str) {
         let root = self.root_of(id).to_owned();
         let here = crate::servers::runtime::active(self);
         if self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
@@ -414,26 +436,7 @@ impl App {
         let (title, directory) = self.session(&root).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
         self.tabs.push(Tab::session(root, title, directory));
         self.save_tabs();
-    }
-
-    /// Leaving the Inbox layout opens a tab for the currently routed session's root
-    /// (`packages/app/src/shell/titlebar/route-machine.ts:136`, `opencode#66496`).
-    pub(crate) fn ensure_routed_session_tab(&mut self) {
-        let Route::Session { id, server } = (*self.route).clone() else { return };
-        let root = crate::servers::runtime::with_server_no_snap(self, &server, |s| s.root_of(&id).to_owned())
-            .unwrap_or_else(|| id.clone());
-        if self.tabs.iter().any(|t| t.is(&server, &root) && !t.is_draft()) {
-            return;
-        }
-        let (title, directory) = crate::servers::runtime::with_server_no_snap(self, &server, |s| {
-            s.session(&root)
-                .or_else(|| s.inbox_archived().iter().find(|a| a.id == root))
-                .map(|i| (i.title.clone(), i.directory.clone()))
-        })
-        .flatten()
-        .unwrap_or_default();
-        self.tabs.push(Tab::session(root, title, directory).on(server));
-        self.save_tabs();
+        self.fetch_missing_lineage(id);
     }
 
     /// Commits the input destination immediately, settling incoming layout and flights.
@@ -476,6 +479,7 @@ impl App {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
             self.timeline_fx.ends.reopen(id);
             *self.route = target_route;
+            crate::surfaces::split::on_navigation(self);
             let side = self.kernel.slots.untracked(&crate::panels::SIDE);
             if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
                 let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
@@ -526,15 +530,12 @@ impl App {
             crate::notifications::seen_if_shown(self, &root);
         }
         crate::windows::peer::touch(self);
-        // The Inbox layout lists sessions in place of tabs, so routing to a session opens no tab
-        // (`packages/app/src/shell/titlebar/route-sync.ts:186`, `opencode#66496`).
         let here = crate::servers::runtime::active(self);
-        if self.tab_layout() != crate::layout_state::TabLayout::Inbox && !self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
+        if !self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
             let (title, directory) = self.session(&root).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
             self.tabs.push(Tab::session(root.clone(), title, directory));
             self.save_tabs();
         }
-        self.record_inbox_shown();
         if let Some(pid) = self.session(&root).and_then(|s| self.project_for_session(s)).map(|p| p.id.clone()) {
             self.touch_project(&pid);
         }
@@ -565,6 +566,7 @@ impl App {
                 {
                     r.send(Request::Session(id.to_owned())).ok();
                 }
+                self.fetch_missing_lineage(id);
                 // Keep context-window registration synchronous (pure in-memory map insert,
                 // zero HTTP/RPC) so `open_page` and history-expansion `window_read`s are
                 // never dropped.
@@ -685,6 +687,7 @@ impl App {
         self.forget_refreshed_worktrees();
         crate::subagents::shells::forget_lists(self);
         crate::subagents::jobs::reset(self);
+        crate::subagents::jobs::list_all(self);
         crate::subagents::marks::reset(self);
         let active_srv = crate::servers::runtime::active(self).clone();
         let open_id = match &*self.route {
@@ -695,7 +698,6 @@ impl App {
             crate::subagents::shells::list(self, &dir);
         }
         if let Some(id) = &open_id {
-            crate::subagents::jobs::list(self, id);
             self.send_inbox_request(id);
             self.list_children(id);
             self.read_open_requests(id);

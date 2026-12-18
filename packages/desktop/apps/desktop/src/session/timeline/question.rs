@@ -116,25 +116,15 @@ mod story {
             let q = s.fixture_run.fixture["question"].clone();
             s.apply_event("form.created", &q);
         }),
-        ("question-custom-multiline", |s| {
-            crate::open_scene(s);
-            s.finish_stream();
-            s.settings.question_composer = Some(false);
-            let q = s.fixture_run.fixture["question"].clone();
-            s.apply_event("form.created", &q);
-            s.question_type(MULTILINE_CUSTOM);
-        }),
         ("question-composer", |s| {
             crate::open_scene(s);
             s.finish_stream();
-            s.settings.question_composer = Some(true);
             let q = s.fixture_run.fixture["question"].clone();
             s.apply_event("form.created", &q);
         }),
         ("question-composer-multiline", |s| {
             crate::open_scene(s);
             s.finish_stream();
-            s.settings.question_composer = Some(true);
             let q = s.fixture_run.fixture["question"].clone();
             s.apply_event("form.created", &q);
             s.question_type(MULTILINE_CUSTOM);
@@ -142,7 +132,6 @@ mod story {
         ("question-composer-many", |s| {
             crate::open_scene(s);
             s.finish_stream();
-            s.settings.question_composer = Some(true);
             let mut q = s.fixture_run.fixture["question"].clone();
             let fields: Vec<serde_json::Value> = (0..38)
                 .map(|i| {

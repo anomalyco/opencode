@@ -83,11 +83,22 @@ pub(super) fn reconcile_window_packages(
                         app.plugins.list[idx].trust,
                         Trust::Unknown { .. } | Trust::Deferred { .. }
                     );
+                let hot_reload_same_digest = same_files_and_valid
+                    && app.plugins.list[idx].running()
+                    && app.plugins.list[idx].trust.allows();
                 if idle_for_options_only {
                     *app.plugins.list[idx].half.provenance.borrow_mut() =
                         Some(snap.provenance.clone());
                     *app.plugins.list[idx].half.options.borrow_mut() = Arc::clone(&snap.options);
                     changed = true;
+                } else if hot_reload_same_digest {
+                    let expected_hash = snap.hash.clone().unwrap_or_default();
+                    *app.plugins.list[idx].half.provenance.borrow_mut() =
+                        Some(snap.provenance.clone());
+                    *app.plugins.list[idx].half.options.borrow_mut() = Arc::clone(&snap.options);
+                    super::super::lifecycle::reload_package_same_digest(app, idx, expected_hash, ver);
+                    changed = true;
+                    continue;
                 } else {
                     // Barrier already drained any previous running generation; swap cleanly.
                     let _ = reap::remove_package_plugin(app, &id);

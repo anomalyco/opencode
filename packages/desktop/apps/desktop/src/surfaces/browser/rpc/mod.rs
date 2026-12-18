@@ -13,7 +13,7 @@ mod frames;
 mod hold;
 mod idle_prune;
 mod pending_previews;
-mod reconcile;
+pub(super) mod reconcile;
 mod router;
 mod session;
 mod stamp;
@@ -60,7 +60,7 @@ pub(crate) use self::reconcile::has_active_rpc_work;
 pub use self::reconcile::{dispose_all, on_server_replaced};
 pub(crate) use self::session::trim_cold_captures;
 use self::session::SessionAttachment;
-pub use self::tunnel::grant_remote_navigation;
+pub use self::tunnel::grant_remote_navigation_for;
 pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
 use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
@@ -756,12 +756,10 @@ impl BrowserRpcState {
         self.reconcile_scratch.borrow().retained_bytes()
     }
 
-    /// Whether any attached session matching `sid` currently holds a wire tab matching `pred`.
-    pub(super) fn has_wire_tab_for(&self, sid: &str, pred: impl Fn(u64) -> bool) -> bool {
-        self.sessions.values().any(|att| {
-            !att.host_to_wire.is_empty()
-                && att.session_id == sid
-                && att.host_to_wire.keys().copied().any(&pred)
+    /// Whether any attached session matching `(server, sid)` holds a wire tab matching `pred`.
+    pub(super) fn has_wire_tab_for(&self, server: &ServerKey, sid: &str, pred: impl Fn(u64) -> bool) -> bool {
+        self.sessions.iter().any(|((k, s), att)| {
+            k == server && s == sid && !att.host_to_wire.is_empty() && att.host_to_wire.keys().copied().any(&pred)
         })
     }
 
@@ -771,11 +769,12 @@ impl BrowserRpcState {
         if !stamp::session_summary(self, app.kernel.slots.version(&BROWSER_RPC)).any_wire_tabs {
             return (0, 0);
         }
+        let active_srv = crate::servers::runtime::active(app);
         let (mut xor, mut cnt) = (0u64, 0u32);
         for ((srv, key_sid), att) in &self.sessions {
             if !att.host_to_wire.is_empty()
                 && att.host_to_wire.keys().copied().any(&pred)
-                && reconcile::session_busy_on(app, srv, &att.session_id)
+                && (reconcile::session_busy_on(app, srv, &att.session_id) || (srv != active_srv && reconcile::parked_session_busy(app, srv, &att.session_id)))
             {
                 xor ^= stamp::hash_pair(srv.as_str(), key_sid.as_str());
                 cnt = cnt.wrapping_add(1);

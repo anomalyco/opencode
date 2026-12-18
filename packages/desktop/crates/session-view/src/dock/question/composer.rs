@@ -6,7 +6,7 @@ mod inner;
 
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col};
 
-use super::classic::{
+use super::shared::{
     CustomInputSpec, build_custom_input, dock_fade, max_dock_h, options_scroll, press_option,
     set_modality, wrap_body_card,
 };
@@ -44,21 +44,18 @@ fn active_option<S: DockHost>(
     }
 }
 
-pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let f = asking(s)?;
-    let (tab, _) = place(s, &f);
+pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
+    let (tab, _) = place(s, f);
     let (field, multi, k) = (&f.fields[tab], f.multi(tab), f.key(tab));
-    let editing_here = editing(s, &f, tab);
-    let list = rows(field);
-    let n = list.len();
-    let picks = s.dock().picks.get(&k).cloned().unwrap_or_default();
+    let editing_here = editing(s, f, tab);
+    let n = row_count(field);
     let (minimized, reduced, max, live) = (
         s.dock().is_minimized(&f.id),
         s.reduced_motion(),
         max_dock_h(s),
-        !busy(s, &f),
+        !busy(s, f),
     );
-    let active = active_option(s, &f, tab, n, editing_here);
+    let active = active_option(s, f, tab, n, editing_here);
     let header_tint = composer_fold::header_tint(s, &f.id, live);
 
     let text_of = field_prompt(field);
@@ -76,21 +73,21 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let checked = (!minimized)
         .then(|| s.dock().state.for_form(&f.id).and_then(|a| a.checked))
         .flatten();
-    let prob = (checked == Some(tab))
-        .then(|| problem(s, &f, tab))
-        .flatten();
+    let prob = (checked == Some(tab)).then(|| problem(s, f, tab)).flatten();
     let details = build_details(p, tab, max, text_of, minimized, markdown_el, prob);
-    let header = composer_fold::header(s, p, &f, tab, details, minimized, live);
+    let header = composer_fold::header(s, p, f, tab, details, minimized, live);
 
-    let first_has_desc = list.first().is_some_and(|(_, _, desc)| !desc.is_empty());
-    let options = (!minimized && n > 0).then(|| {
+    let (first_has_desc, options) = if !minimized && n > 0 {
+        let list = rows(field);
+        let picks: &[String] = s.dock().picks.get(&k).map_or(&[], Vec::as_slice);
+        let first_has_desc = list.first().is_some_and(|(_, _, desc)| !desc.is_empty());
         let answers = build_options_list(
             p,
             OptionsListParams {
                 tab,
                 text_of,
                 list: &list,
-                picks: &picks,
+                picks,
                 multi,
                 reduced,
                 live,
@@ -114,18 +111,21 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                             );
                         }
                     })
-                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, true, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, tx))
             },
         );
         // Negative inline margins reach 6 pt from card edges (`question-answer-composer.css:93-105`).
-        options_scroll(
+        let scroll = options_scroll(
             s,
             &f.id,
             tab,
             col().shrink().min_h(0.0).ml(-10.0).mr(-6.0),
             answers,
-        )
-    });
+        );
+        (first_has_desc, Some(scroll))
+    } else {
+        (false, None)
+    };
 
     let allow_custom = has_custom(field);
     let (body_pad, body_gap, body_max) =
@@ -133,7 +133,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     // `question-body` (`question-answer-composer.css:21`, `packages/session-ui/src/components/question-prompt.css:23`).
     let body = wrap_body_card(s, p, header, options, None, body_pad, body_gap, body_max);
     if minimized {
-        return Some(vec![body]);
+        return vec![body];
     }
 
     // Bottom composer card & kept faint draft + custom mark (`question-answer-composer.css:70-75,139-171,216-262`,
@@ -150,7 +150,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let input = build_custom_input::<S>(
         s,
         p,
-        &f,
+        f,
         tab,
         live,
         CustomInputSpec {
@@ -176,7 +176,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         let btn = custom_mark_face(p, multi, custom_chosen, mark_shown, reduced);
         if live && mark_shown && has_text {
             btn.on_key(|s: &mut S, ev, tx| {
-                if enter(ev, SubmitKey::Enter) != Some(Enter::Submit) {
+                if enter(ev) != Some(Enter::Submit) {
                     return false;
                 }
                 if let Some(f) = asking(s) {
@@ -243,7 +243,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 tx.focus("q-input", false);
             });
     }
-    Some(vec![body, footer])
+    vec![body, footer]
 }
 
 /// Composer question dock keys (`listKeys` + `nav`, `packages/app/src/session/requests/session-question-dock-classic.tsx:346-465,524-530`, `opencode#67989`, `opencode#68047`).
@@ -255,7 +255,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if busy(s, &f) {
-        return is_busy_key(ev);
+        return is_busy_key(ev, tx);
     }
     if ev.key == Key::Escape {
         if editing_here {
@@ -282,7 +282,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let field = &f.fields[tab];
-    let (n, allow_custom) = (rows(field).len(), has_custom(field));
+    let (n, allow_custom) = (row_count(field), has_custom(field));
     let active = active_option(s, &f, tab, n, false);
     match classify_option_key(
         ev,
@@ -386,7 +386,7 @@ fn jump_to_field<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
 /// Escapes `q-input` back to listbox/Dismiss while keeping draft (`packages/app/src/session/requests/session-question-dock-classic.tsx:891-900`).
 fn leave_composer_field<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     blur_typing(s, f, tab);
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if n == 0 {
         set_modality(s, f, InputModality::Keyboard);
         tx.focus("q-dismiss", true);
@@ -405,7 +405,7 @@ fn enter_answer<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
         .is_some_and(|k| k.starts_with("q-options-") || k.starts_with("q-opt-"))
         || (tx.focused().is_none() && !has_typed);
     if in_list
-        && let Some(i) = active_option(s, f, tab, rows(&f.fields[tab]).len(), editing_here)
+        && let Some(i) = active_option(s, f, tab, row_count(&f.fields[tab]), editing_here)
         && !f.multi(tab)
     {
         select(s, f, tab, i);
@@ -415,7 +415,7 @@ fn enter_answer<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
 
 /// Composer focus landing on arrival/tab switch (`session-question-dock-classic.tsx:274-284,337-343,392`).
 pub(super) fn land<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if has_custom(&f.fields[tab])
         && (n == 0 || (s.dock().custom_on(&f.key(tab)) && has_typed_text(s, f, tab, false)))
     {
@@ -433,7 +433,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(f) = asking(s) else { return false };
     let (tab, _) = place(s, &f);
     if busy(s, &f) {
-        return is_busy_key(ev);
+        return is_busy_key(ev, tx);
     }
     if ev.key == Key::Escape {
         leave_composer_field(s, &f, tab, tx);
@@ -445,7 +445,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl {
         return s.dock_shortcut(ev, tx);
     }
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if ev.key == Key::Up && !ev.mods.shift && !ev.mods.alt && n > 0 {
         let collapsed = s
             .dock()
@@ -459,7 +459,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    handle_typed_enter(s, &f, tab, ev, SubmitKey::Enter, tx)
+    handle_typed_enter(s, &f, tab, ev, tx)
 }
 
 fn reveal_option(form_id: &str, tab: usize, i: usize, tx: &mut Tx) {

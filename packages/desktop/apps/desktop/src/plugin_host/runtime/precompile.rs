@@ -299,11 +299,15 @@ mod imp {
 mod imp {
     use std::time::Duration;
 
+    use opencode_plugin_runtime::dormant::Wait;
     use rune::time::Instant;
 
     use super::Prepared;
+    use super::super::psbc_web;
     use crate::App;
-    use crate::plugin_host::Origin;
+    use crate::plugin_host::{Life, Origin};
+
+    const MAX_IN_FLIGHT: usize = 2;
 
     #[derive(Default)]
     pub(in crate::plugin_host::runtime) struct Precompiler;
@@ -311,9 +315,13 @@ mod imp {
     impl Precompiler {
         pub(in crate::plugin_host::runtime) fn clear_all(&self) {}
         pub(in crate::plugin_host::runtime) fn clear(&self, _id: &str) {}
-        pub(in crate::plugin_host::runtime) fn is_in_flight(&self, _id: &str) -> bool { false }
+        pub(in crate::plugin_host::runtime) fn is_in_flight(&self, id: &str) -> bool {
+            psbc_web::is_loading(id)
+        }
         pub(in crate::plugin_host::runtime) fn remaining_wait(&self, _id: &str, _now: Instant) -> Option<Duration> { None }
-        pub(in crate::plugin_host::runtime) fn available_slots(&self) -> usize { 0 }
+        pub(in crate::plugin_host::runtime) fn available_slots(&self) -> usize {
+            MAX_IN_FLIGHT.saturating_sub(psbc_web::in_flight_count())
+        }
         pub(in crate::plugin_host::runtime) fn pool_wait(&self, _now: Instant) -> Option<Duration> { None }
         pub(in crate::plugin_host::runtime) fn peek(&self, _id: &str, _origin: &Origin) -> Option<Prepared> { None }
         pub(in crate::plugin_host::runtime) fn take(&self, _id: &str, _origin: &Origin) -> Option<Prepared> { None }
@@ -322,8 +330,25 @@ mod imp {
         pub(in crate::plugin_host::runtime) fn estimated_bytes(&self) -> usize { 0 }
     }
 
-    pub(super) fn needs(_app: &App, _id: &str) -> bool { false }
-    pub(super) fn start(_app: &App, _id: &str, _now: Instant) {}
+    /// Prefetch only `Wait::Next` dormant externalized packs (never during initial idle settle)
+    /// and never automatically retry failed fetches.
+    pub(super) fn needs(app: &App, id: &str) -> bool {
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        let Some(i) = plugins.find(id) else { return false };
+        let p = &plugins.list[i];
+        matches!(p.life, Life::Dormant)
+            && plugins.dormant.asleep.get(id).is_some_and(|a| a.wait == Wait::Next)
+            && psbc_web::needs_pack(app, i)
+            && psbc_web::is_unloaded(id)
+    }
+
+    pub(super) fn start(app: &App, id: &str, _now: Instant) {
+        if !needs(app, id) {
+            return;
+        }
+        let waker = rune::Tracked::untracked(&app.plugins).waker.clone();
+        psbc_web::prefetch(id, waker);
+    }
 }
 
 pub(super) use imp::Precompiler;
@@ -356,9 +381,23 @@ pub(super) fn resolve_app_half(
         .and_then(|c| c.with_entry(entry).ok());
     let sources = match (compiled.is_some(), prepared) {
         (true, Some(prep)) => prep.sources.entry(entry),
-        _ => origin.own_scripts(&lifecycle::plugin_folder(origin, id), entry),
+        _ => origin_scripts(id, origin, &lifecycle::plugin_folder(origin, id), entry),
     };
     (catalogs, sources, compiled)
+}
+
+/// Assembles `Sources` for `id` from `origin`, attaching any lazily fetched `.psbcpack` modules
+/// on `wasm32`.
+pub(super) fn origin_scripts(id: &str, origin: &Origin, folder: &str, entry: &str) -> Sources {
+    #[cfg(target_arch = "wasm32")]
+    if matches!(origin, Origin::Embedded { psbc, .. } if psbc.is_empty())
+        && let Some(pack) = super::psbc_web::get_loaded(id)
+    {
+        return origin.own_scripts_with_psbc(folder, entry, &pack);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = id;
+    origin.own_scripts(folder, entry)
 }
 
 /// Takes any off-thread `Prepared` bundle for `lifecycle::start_loaded`, returning `(catalogs,
@@ -374,7 +413,7 @@ pub(super) fn take_for_start(
     if let Some(prep) = take(app, id, origin) {
         (prep.catalogs, prep.sources, precompiled.or(Some(prep.bundle)))
     } else {
-        (origin.own_catalogs(), origin.own_scripts(folder, entry), precompiled)
+        (origin.own_catalogs(), origin_scripts(id, origin, folder, entry), precompiled)
     }
 }
 

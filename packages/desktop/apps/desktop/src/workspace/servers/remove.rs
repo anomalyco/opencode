@@ -82,6 +82,7 @@ impl App {
     /// preview on `key` for the next visible tab (or Home), and switches checkout to the first
     /// visible server (mirroring `App::leave_hidden_server` in `shell/tabs/actions.rs`).
     pub(crate) fn remove_server_tabs(&mut self, key: &opencode_kit::servers::ServerKey, tx: &mut Tx) {
+        crate::surfaces::split::cancel_for_server(self, key);
         if self.previewed_tab().and_then(|uid| self.tab(uid)).is_some_and(|t| t.server == *key) {
             self.clear_preview(tx);
         }
@@ -111,7 +112,6 @@ impl App {
         let mut removed_drafts = Vec::new();
         for i in removed_indices.into_iter().rev() {
             let tab = self.tabs.remove(i);
-            self.notify_tab_closed_groups(&tab);
             match tab.kind {
                 crate::tabs::TabKind::Session => closed_sessions.push(tab.into_server_id()),
                 crate::tabs::TabKind::Draft => {
@@ -149,24 +149,62 @@ impl App {
         }
         for (server, id) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, on_removed, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
+                || matches!(&*self.route, crate::Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                self.leave_session_queue_edit(&id);
-                self.hibernate_browser_tabs_for_session(&id);
+                self.hibernate_browser_tabs_for_session(&server, &id);
             }
         }
         if !removed_uids.is_empty() {
             self.save_tabs();
         }
-        if *crate::servers::runtime::active(self) == *key
-            && let Some(first) = crate::servers::registry::visible(self).first()
-        {
-            crate::servers::runtime::switch(self, &first.key());
+        let _ = super::snap::prune_closed_for_server(self, key);
+        let next_visible = crate::servers::registry::visible(self)
+            .iter()
+            .map(crate::servers::registry::Entry::key)
+            .find(|k| k != key);
+        if let Some(ref next_key) = next_visible {
+            if self
+                .kernel
+                .slots
+                .try_untracked(&crate::settings::SETTINGS_PAGES)
+                .is_some_and(|sp| sp.server.key == *key)
+            {
+                self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = next_key.clone();
+            }
+            if crate::projects::home::server(self) == *key {
+                crate::projects::home::focus(self, next_key);
+            }
+            if *crate::servers::runtime::active(self) == *key {
+                crate::servers::runtime::switch(self, next_key);
+            }
         }
-        self.forget_server_queues(key);
-        if rune::Tracked::untracked(&self.location).has_server(key) {
-            self.location.forget_server(key);
+        let old_base = if self.checkout.slot.active == *key {
+            self.checkout.slot.meta.base.clone()
+        } else {
+            self.checkout
+                .slot
+                .parked
+                .iter()
+                .find(|(k, ..)| k == key)
+                .map(|(_, meta, _)| meta.base.clone())
+                .or_else(|| {
+                    super::runtime::listed()
+                        .into_iter()
+                        .find(|l| l.key == *key)
+                        .map(|l| l.server.base)
+                })
+                .or_else(|| {
+                    (!key.is_sidecar()
+                        && (key.as_str().starts_with("http://") || key.as_str().starts_with("https://")))
+                        .then(|| key.as_str().to_owned())
+                })
+                .unwrap_or_default()
+        };
+        if rune::Tracked::untracked(&self.location).has_server(key)
+            && self.location.forget_server(key)
+        {
+            opencode_kernel::AppOverlays::on_overlay_closed(self, crate::view::move_recovery::OVERLAY_ID);
         }
         if rune::Tracked::untracked(&self.sidebar_inbox.branches).has_server(key) {
             self.sidebar_inbox.branches.forget_server(key);
@@ -176,14 +214,7 @@ impl App {
                 half.branches.forget_server(key);
             }
         }
-        if self
-            .kernel
-            .slots
-            .try_untracked(&crate::add_menu::ADD_MENU)
-            .is_some_and(|m| m.slash.has_server(key))
-        {
-            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
-        }
+        self.forget_server_state(key, &old_base, true, tx);
     }
 }
 

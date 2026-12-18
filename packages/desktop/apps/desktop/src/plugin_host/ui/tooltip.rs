@@ -197,9 +197,14 @@ thread_local! {
     static SURFACE_CTX: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
 }
 
+/// Borrows the currently rendering plugin surface key, or `""` outside a render, without cloning.
+pub(crate) fn with_current_surface<R>(f: impl FnOnce(&str) -> R) -> R {
+    SURFACE_CTX.with_borrow(|ctx| f(ctx.as_ref().map_or("", |(s, _)| s.as_str())))
+}
+
 /// Returns the currently rendering plugin surface key, or an empty string outside a render.
 pub(crate) fn current_surface() -> String {
-    SURFACE_CTX.with_borrow(|ctx| ctx.as_ref().map_or_else(String::new, |(s, _)| s.clone()))
+    with_current_surface(str::to_owned)
 }
 
 /// Scopes deterministic anchor keys for `ui.tooltip` calls within one surface render.
@@ -390,6 +395,10 @@ fn forced_key(state: &TooltipState) -> Option<String> {
 
 /// Hides any open rich plugin tooltip on Escape without consuming the key for layers below.
 pub(crate) fn on_key(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    crate::plugin_host::runtime::engine::ready(app).is_some_and(|e| (e.tooltip_on_key)(app, ev, tx))
+}
+
+pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != rune::Key::Escape || matches!(app.kernel.slots.untracked(&TOOLTIP).state, TooltipState::Closed) {
         return false;
     }
@@ -427,6 +436,10 @@ pub(crate) fn clear_plugin(app: &mut App, id: &str) {
 /// auto-clears stale `Forced` tooltips on route change, and schedules a follow-up frame when
 /// a `virtual_rows` row deposited tooltip content after `overlay()` ran.
 pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    crate::plugin_host::runtime::engine::ready(app).is_some_and(|e| (e.tooltip_poll)(app, tx))
+}
+
+pub(in crate::plugin_host) fn poll_impl(app: &mut App, tx: &mut Tx) -> bool {
     let route_ver = Tracked::version(&app.route);
     let (has_deferred, needs_redraw, route_changed) = {
         let rt = app.kernel.slots.untracked(&TOOLTIP);
@@ -502,6 +515,10 @@ pub(crate) fn slot_version_any(app: &App, prefixes: &[&str]) -> u64 {
 
 /// Renders the active rich plugin tooltip card in the `PLUGIN_TOP` overlay layer.
 pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.tooltip_overlay)(app, p))
+}
+
+pub(in crate::plugin_host) fn overlay_impl(app: &App, p: &Pal) -> Vec<El> {
     let rt = app.kernel.slots.get(&TOOLTIP);
     let Some(desired_key) = rt.state.key().map(str::to_owned) else {
         if rt.deferred.borrow().is_empty() {

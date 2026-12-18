@@ -105,11 +105,11 @@ function layoutTreemap(items, x0, y0, w0, h0) {
 // ============================================================================
 // COMPACT PROPORTIONAL MAP
 // ============================================================================
-function getMapLayout(state, snap, pal, innerW) {
+function getMapLayout(env, state, snap, pal, localeId, innerW) {
     const c = state._mapCache;
-    if (c && c.snap === snap && c.palKey === pal.key && c.innerW === innerW) return c;
+    if (c && c.snap === snap && c.palKey === pal.key && c.localeId === localeId && c.innerW === innerW) return c;
 
-    const mapDenom = Math.max(1, snap.measured);
+    const mapDenom = Math.max(1, snap.measured > 0 ? snap.measured : snap.estTotal);
     const knownItems = [];
     let unattrTok = 0;
     let smallSum = 0;
@@ -127,7 +127,7 @@ function getMapLayout(state, snap, pal, innerW) {
         knownItems.push({
             id: `c-${b.id}`,
             cat: b.id,
-            label: analyze.bucketLabel(b, palette.cat(pal, b.id).short, snap.media),
+            label: analyze.bucketLabel(env, b, palette.catShort(env, palette.cat(pal, b.id)), snap.media),
             value: b.displayTok,
             share: b.shareUsed,
             kind: b.items.length > 0 ? "cat" : "leaf",
@@ -138,7 +138,7 @@ function getMapLayout(state, snap, pal, innerW) {
         knownItems.push({
             id: "c-small",
             cat: SMALL_KEY,
-            label: smallAllSetup ? "Setup" : "Other",
+            label: env.I18n.T(smallAllSetup ? "chart.map.setup" : "chart.map.other"),
             value: smallSum,
             share: smallSum / mapDenom,
             kind: "small",
@@ -158,7 +158,7 @@ function getMapLayout(state, snap, pal, innerW) {
     const rects = layoutTreemap(knownItems, 0, 0, knownW, mapH);
     if (unattrW > 2) {
         rects.push({
-            item: { id: "c-other", cat: "unattributed", label: "Unattributed", value: unattrTok, share: unattrTok / mapDenom, kind: "other" },
+            item: { id: "c-other", cat: "unattributed", label: env.I18n.T("category.unattributed"), value: unattrTok, share: unattrTok / mapDenom, kind: "other" },
             x: knownW,
             y: 0,
             w: unattrW,
@@ -166,6 +166,8 @@ function getMapLayout(state, snap, pal, innerW) {
         });
     }
 
+    const estimated = !(snap.measured > 0) && snap.estTotal > 0;
+    const pfx = estimated ? "~" : "";
     const specs = new Array(rects.length);
     for (let i = 0; i < rects.length; i++) {
         const r = rects[i];
@@ -185,8 +187,8 @@ function getMapLayout(state, snap, pal, innerW) {
         const st = palette.cat(pal, styleCat);
         const dispLabel = r.item.label;
         const needW = Math.ceil((dispLabel || "").length * 7.2) + 34;
-        const pctText = analyze.fmtPct(r.item.share);
-        const tokText = analyze.fmtTok(r.item.value);
+        const pctText = `${pfx}${analyze.fmtPct(r.item.share)}`;
+        const tokText = `${pfx}${analyze.fmtTok(r.item.value)}`;
         specs[i] = {
             id: r.item.id,
             cat: r.item.cat,
@@ -210,14 +212,14 @@ function getMapLayout(state, snap, pal, innerW) {
         };
     }
 
-    const layout = { snap, palKey: pal.key, innerW, trayPad, mapW, mapH, specs };
+    const layout = { snap, palKey: pal.key, localeId, innerW, trayPad, mapW, mapH, specs };
     state._mapCache = layout;
     return layout;
 }
 
 function buildMap(env, view, pal, localeId, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg) {
     const focus = hov || sel;
-    const layout = getMapLayout(env.state, snap, pal, innerW);
+    const layout = getMapLayout(env, env.state, snap, pal, localeId, innerW);
     const { trayPad, mapW, mapH, specs } = layout;
 
     const tiles = new Array(specs.length);
@@ -232,8 +234,8 @@ function buildMap(env, view, pal, localeId, snap, innerW, smallSet, sel, hov, sh
         const bgFit = t.isOther ? "cover" : "fill";
 
         // Per-tile memo: sweeping hover from tile A to tile B keeps all other tiles cached.
-        tiles[i] = view.Memo(`ctx-tile-${t.id}`, `${snap.rev}:${pal.key}:${innerW}:${bgImg || 0}:${tileState}`, () => {
-            const actionHint = isPinned ? " \u00b7 click again for all" : " \u00b7 click to filter";
+        tiles[i] = view.Memo(`ctx-tile-${t.id}`, `${snap.rev}:${pal.key}:${localeId}:${innerW}:${bgImg || 0}:${tileState}`, () => {
+            const actionHint = ` \u00b7 ${env.I18n.T(isPinned ? "chart.map.clickAll" : "chart.map.clickFilter")}`;
             const bw = isPinned ? 1 : isFocused ? 0.75 : 0.5;
             const dimAlpha = dimKind === 2 ? 0.62 : dimKind === 1 ? 0.42 : 1;
             const tileFill = dimKind === 2 ? t.fillDimHoverHex : dimKind === 1 ? t.fillDimSelHex : t.fillHex;
@@ -444,16 +446,17 @@ function getAddedBins(state, snap, cols, innerH, smallSet) {
         cols,
         innerH,
         bins,
+        peak,
         peakIdx,
+        count: n,
         leftText: n > 0 ? `#${firstIdx} \u00b7 ${analyze.fmtTok(steps[0].prompt)}` : "",
-        midText: n > 1 ? `peak +${analyze.fmtTok(peak)}` : "",
         rightText: n > 0 ? `#${lastIdx} \u00b7 ${analyze.fmtTok(steps[n - 1].prompt)}` : "",
     };
     state._binsCache = out;
     return out;
 }
 
-function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedDot, totalImg) {
+function buildTemporal(env, view, pal, localeId, snap, innerW, smallSet, focusKey, sharedDot, totalImg) {
     const steps = snap.steps || [];
     const mode = env.state.timeMode;
     const chartH = 44;
@@ -463,14 +466,14 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
     const padT = 3, padB = 1;
     const innerH = chartH - padT - padB;
 
-    const hdrNode = view.Memo("ctx-time-hdr", `${mode}:${pal.key}`, () => {
-        const title = mode === "added" ? "Added over time" : mode === "total" ? "Cumulative growth" : "Cache hit rate";
+    const hdrNode = view.Memo("ctx-time-hdr", `${mode}:${pal.key}:${localeId}`, () => {
+        const titleKey = mode === "added" ? "chart.mode.addedTitle" : mode === "total" ? "chart.mode.totalTitle" : "chart.mode.cacheTitle";
         return ui.row({ w: "full", h: 20, align: "center", justify: "between" }, [
-            ui.text(title, { ...SUB, color: "text-muted" }),
+            ui.text(env.I18n.T(titleKey), { ...SUB, color: "text-muted" }),
             ui.row({ gap: 2 }, [
-                modeBtn(view, "ut-a", "Added", mode === "added", () => { env.state.timeMode = "added"; bump(env); }),
-                modeBtn(view, "ut-t", "Total", mode === "total", () => { env.state.timeMode = "total"; bump(env); }),
-                modeBtn(view, "ut-c", "Cache", mode === "cache", () => { env.state.timeMode = "cache"; bump(env); }),
+                modeBtn(view, "ut-a", env.I18n.T("chart.mode.added"), mode === "added", () => { env.state.timeMode = "added"; bump(env); }),
+                modeBtn(view, "ut-t", env.I18n.T("chart.mode.total"), mode === "total", () => { env.state.timeMode = "total"; bump(env); }),
+                modeBtn(view, "ut-c", env.I18n.T("chart.mode.cache"), mode === "cache", () => { env.state.timeMode = "cache"; bump(env); }),
             ]),
         ]);
     });
@@ -478,10 +481,12 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
     let cardNode;
     if (mode === "cache") {
         // Cache mode has zero hover dependency: memoize the entire card.
-        cardNode = view.Memo("ctx-time-body-c", `${snap.rev}:${pal.key}:${cols}:${sharedDot || 0}`, () => {
+        cardNode = view.Memo("ctx-time-body-c", `${snap.rev}:${pal.key}:${localeId}:${cols}:${sharedDot || 0}`, () => {
             const leftText = "0\u2013100%";
-            const midText = snap.cacheMissCount > 0 ? `${snap.sessCachePctText} \u00b7 ${snap.cacheMissCount} misses` : snap.sessCachePctText;
-            const rightText = `last ${snap.cachePct}%`;
+            const midText = snap.cacheMissCount > 0
+                ? `${snap.sessCachePctText} \u00b7 ${env.I18n.T("tab.cache.miss", { count: snap.cacheMissCount })}`
+                : snap.sessCachePctText;
+            const rightText = env.I18n.T("chart.axis.lastPct", { pct: snap.cachePct });
             const barNodes = [];
             forEachBin(cols, n, (b, s0, s1) => {
                 let sumRead = 0, sumPrompt = 0, hadMiss = false;
@@ -513,11 +518,11 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
         });
     } else if (mode === "total") {
         // Total cumulative mode has zero hover dependency: memoize the entire card.
-        cardNode = view.Memo("ctx-time-body-t", `${snap.rev}:${pal.key}:${sharedDot || 0}:${totalImg || 0}`, () => {
+        cardNode = view.Memo("ctx-time-body-t", `${snap.rev}:${pal.key}:${localeId}:${sharedDot || 0}:${totalImg || 0}`, () => {
             const firstIdx = n > 0 ? (steps[0].index || 1) : 1;
             const lastIdx = n > 0 ? (steps[n - 1].index || n) : 0;
             const leftText = n > 0 ? `#${firstIdx} \u00b7 ${analyze.fmtTok(steps[0].prompt)}` : "";
-            const midText = snap.compactionTrigger ? `compact ${analyze.fmtTok(snap.compactionTrigger)}` : "";
+            const midText = snap.compactionTrigger ? env.I18n.T("chart.axis.compactAt", { tokens: analyze.fmtTok(snap.compactionTrigger) }) : "";
             const rightText = n > 0 ? `#${lastIdx} \u00b7 ${analyze.fmtTok(steps[n - 1].prompt)}` : "";
             const plotNode = ui.frame({ key: "ut-total", w: "full", h: chartH, shrink: false }, compact([
                 sharedDot && ui.image({ image: sharedDot, fit: "cover", opacity: 0.5, pin: { left: 0, top: 0, right: 0, bottom: 0 } }),
@@ -582,10 +587,10 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
             }
             return buildBarPlot("ut-bars", sharedDot, chartH, padT, padB, n, barNodes);
         });
-        const axisNode = view.Memo("ctx-time-axis-a", `${snap.rev}:${pal.key}:${cols}`, () =>
+        const axisNode = view.Memo("ctx-time-axis-a", `${snap.rev}:${pal.key}:${localeId}:${cols}`, () =>
             ui.row({ w: "full", align: "center", justify: "between" }, [
                 ui.text(cached.leftText, { size: 10, tabular: true, color: "text-faint" }),
-                ui.text(cached.midText, { size: 10, tabular: true, color: "text-faint" }),
+                ui.text(cached.count > 1 ? env.I18n.T("chart.axis.peak", { tokens: analyze.fmtTok(cached.peak) }) : "", { size: 10, tabular: true, color: "text-faint" }),
                 ui.text(cached.rightText, { size: 10, tabular: true, color: "text-muted" }),
             ])
         );

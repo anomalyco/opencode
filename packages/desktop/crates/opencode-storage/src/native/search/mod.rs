@@ -73,6 +73,48 @@ pub(super) fn ensure_tuned(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Maximum uncompressed byte length accepted when decoding `search_meta.snippet_zstd`.
+const SNIPPET_DECOMPRESS_CAP: usize = 4096;
+
+/// Reusable bulk zstd decoder and 4 KiB scratch buffer for decoding stored snippets across rows.
+///
+/// Initialized lazily on the first row so zero-hit queries and delete-only batches allocate
+/// neither a `ZSTD_DCtx` nor a scratch buffer, and dropped with its owner (`select` or
+/// `FtsWriter`) so idle threads retain zero extra C heap.
+#[derive(Default)]
+enum SnippetDecompressor {
+    #[default]
+    Idle,
+    Ready {
+        zstd: zstd::bulk::Decompressor<'static>,
+        scratch: Vec<u8>,
+    },
+    Failed,
+}
+
+impl SnippetDecompressor {
+    /// Decompresses `packed` into the reusable scratch buffer, returning `None` on
+    /// initialization failure, invalid frames, or outputs larger than
+    /// [`SNIPPET_DECOMPRESS_CAP`].
+    fn decompress(&mut self, packed: &[u8]) -> Option<&[u8]> {
+        if matches!(self, Self::Idle) {
+            *self = match zstd::bulk::Decompressor::new() {
+                Ok(zstd) => Self::Ready {
+                    zstd,
+                    scratch: Vec::with_capacity(SNIPPET_DECOMPRESS_CAP),
+                },
+                Err(_) => Self::Failed,
+            };
+        }
+        let Self::Ready { zstd, scratch } = self else {
+            return None;
+        };
+        scratch.clear();
+        let written = zstd.decompress_to_buffer(packed, scratch).ok()?;
+        Some(&scratch[..written])
+    }
+}
+
 /// Whose the file is, for schema 2: made by this open, or found (an existing profile, which is
 /// this build's when it has its journal).
 #[derive(Clone, Copy, PartialEq, Eq)]

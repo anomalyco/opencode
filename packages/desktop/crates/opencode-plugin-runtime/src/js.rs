@@ -205,9 +205,16 @@ pub(crate) fn opt_arg<T>(
     if v.is_nullish() { Ok(None) } else { parse(v).map(Some) }
 }
 
+/// Decodes `data` through `&serde_json::Value` so callers share the borrowed-value deserializer
+/// family (used by `dormant::contribs_of`) instead of instantiating owned-`Value` visitors.
+pub fn decode_data<T: DeserializeOwned>(data: &Data) -> Result<T, serde_json::Error> {
+    let json = data.to_json();
+    T::deserialize(&json)
+}
+
 #[inline]
 pub(crate) fn decode_val_as<T: DeserializeOwned>(ctx: &HostCtx<'_>, val: Val, label: &str) -> JsResult<T> {
-    Data::from_val(ctx, val).decode().map_err(|e| JsError::runtime(format!("{label}: {e}")))
+    decode_data(&Data::from_val(ctx, val)).map_err(|e| JsError::runtime(format!("{label}: {e}")))
 }
 
 fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {

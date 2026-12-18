@@ -82,6 +82,7 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
     stream.set_nodelay(true).ok();
     let mut reader = BufReader::new(stream);
     let mut keep_alive_iter = 0u32;
+    let mut http_abort: Option<AbortHandle> = None;
 
     loop {
         let timeout = if keep_alive_iter == 0 { HEADER_TIMEOUT } else { KEEP_ALIVE_IDLE_TIMEOUT };
@@ -131,7 +132,11 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
         };
 
         let client_id = guard.client_id;
-        let io_abort = AbortHandle::new();
+        let io_abort = if !is_connect && !is_ws {
+            http_abort.get_or_insert_with(AbortHandle::new).clone()
+        } else {
+            http_abort.take().unwrap_or_else(AbortHandle::new)
+        };
         if !guard.track_abort(&io_abort) {
             return;
         }

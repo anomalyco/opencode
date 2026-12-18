@@ -171,7 +171,24 @@ pub fn server_for(conn: &ServerConn) -> Option<opencode_kit::client::Server> {
         return crate::servers::runtime::own_server().map(|s| s.with_scope(key.as_str()));
     }
     let http = conn.http()?;
-    let server = http.apply_auth(opencode_kit::client::Server::anonymous(&http.url)).with_scope(key.as_str());
-    let own = crate::servers::runtime::own_server();
-    Some(if conn.local(own.as_ref().map(|o| o.base.as_str())) { server } else { server.with_remote_files() })
+    let expected = http.apply_auth(opencode_kit::client::Server::anonymous(&http.url));
+    let (reused, local) = crate::servers::runtime::with_runtime_listed(|listed, own| {
+        let local = conn.local(own.map(|o| o.base.as_str()));
+        let found = listed.iter().find_map(|item| {
+            let s = &item.server;
+            let same_local =
+                s.is_local() == (local && opencode_kit::servers::loopback_origin(&s.base).is_some());
+            (item.key == key && s.base == expected.base && s.auth_header() == expected.auth_header() && same_local)
+                .then(|| {
+                    let s = s.clone().with_scope(key.as_str());
+                    if local { s } else { s.with_remote_files() }
+                })
+        });
+        (found, local)
+    });
+    if let Some(server) = reused {
+        return Some(server);
+    }
+    let server = expected.with_scope(key.as_str());
+    Some(if local { server } else { server.with_remote_files() })
 }

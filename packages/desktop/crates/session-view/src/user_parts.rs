@@ -177,7 +177,10 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink:
         .filter(|_| s.can_open_session())
         .filter_map(|m| {
             let sid = m.session.as_deref()?;
-            let link = rune::Link::new(m.range.clone(), session_link(sid)).role("button").help(session_tip(sid, m.title.as_deref()));
+            let mut link = rune::Link::new(m.range.clone(), session_link(sid)).role("button");
+            if !S::HAS_CHIP_PREVIEW {
+                link = link.help(session_tip(sid, m.title.as_deref()));
+            }
             Some((m.range.start, link))
         })
         .collect();

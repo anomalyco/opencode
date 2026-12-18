@@ -1,9 +1,16 @@
 //! Plugin discovery, staged startup (first screen before first frame, dormant records, and
 //! one-per-turn deferred loading), plugin folder scanning, and tier adoption.
 
+mod deferred;
 mod later;
 #[cfg(target_arch = "wasm32")]
 mod page_later;
+pub(crate) mod watch;
+
+pub(crate) use watch::PLUGIN_ROOT_WATCHER;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use watch::poll_root_watcher;
+pub(super) use watch::refresh_watcher;
 
 pub use later::{ensure_plugin_running, has_more_mobile_views, wake_narrow_tab_panels};
 pub(in crate::plugin_host) use later::{
@@ -14,6 +21,11 @@ pub(in crate::plugin_host) use later::{
 #[cfg(target_arch = "wasm32")]
 pub(super) use later::merge_fresh_dormant_records;
 pub(super) use later::{adopt_asked_later, adopt_later_for_session, has_ready_asked};
+#[cfg(not(target_arch = "wasm32"))]
+use deferred::{TurnCommit, run_later_slice};
+use deferred::spawn_read_folders;
+#[cfg(target_arch = "wasm32")]
+use deferred::start_one_later;
 use later::visible_session_tab_plugins;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use page_later::PageLater;
@@ -21,10 +33,10 @@ pub(crate) use opencode_plugin_runtime::boot::{Boot, BootEffect, BootEvent, Doze
 use opencode_plugin_spec::Manifest;
 use rune::{Tx, Waker};
 
-use super::{app_half, dormant, first_screen, hot, plugin, sources};
+use super::{app_half, dormant, first_screen, plugin, sources};
 use crate::App;
 use crate::plugin_host::{
-    Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores, tasks,
+    Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores,
 };
 
 /// Starts a single built-in plugin synchronously on `app` when not yet running (used by
@@ -45,7 +57,7 @@ pub fn boot_builtin(app: &mut App, id: &str) {
         }
     }
     stores::begin();
-    if let Some(found) = sources::builtins().into_iter().find(|f| f.manifest.id == id) {
+    if let Some(found) = sources::builtin_by_id(id) {
         adopt_one(app, found, None, None);
     }
 }
@@ -164,7 +176,7 @@ pub(super) fn save_record(app: &App, id: &str, then: Option<SaveRecordCallback>)
         "{} enabled={} trusted={}",
         who,
         record.enabled.is_none(),
-        record.trusted.as_deref().map_or("none", |h| &h[..h.len().min(12)])
+        record.trusted.as_deref().map_or("none", |h| &h[..h.floor_char_boundary(12)])
     );
     eprintln!("plugins: record saving: {line}");
     crate::storage::plugin_record(
@@ -185,7 +197,7 @@ pub(super) fn save_record(app: &App, id: &str, then: Option<SaveRecordCallback>)
 }
 
 /// Starts the plugins waiting for their values: one read for all of them on the storage thread,
-/// then one per turn ([`start_one_later`]).
+/// then within a bounded per-turn slice ([`deferred`]).
 fn start_later(app: &mut App) {
     // Hydrate non-bundled plugins unconditionally (`plugin.schema.json:116`); for bundled plugins,
     // skip store-less/lazy namespaces unless a restored session holds an open `terminal:*` tab.
@@ -247,7 +259,9 @@ fn start_later(app: &mut App) {
         #[cfg(target_arch = "wasm32")]
         schedule_page_later(app, page_later::PAGE_LATER_AFTER);
         #[cfg(not(target_arch = "wasm32"))]
-        start_one_later(app, tx);
+        if run_later_slice(app, tx) == TurnCommit::Visible {
+            tx.instant();
+        }
     });
 }
 
@@ -261,9 +275,7 @@ fn settle_later(app: &mut App) {
         return;
     }
     for found in app.plugins.boot.take_later() {
-        let hash = (found.tier == Tier::Bundled)
-            .then(|| sources::files_hash(&found.manifest.id, &found.origin, found.tier))
-            .flatten();
+        let hash = sources::files_hash(&found.manifest.id, &found.origin, found.tier);
         match hash.and_then(|h| app.plugins.dormant.record(&found.manifest.id, &h)) {
             Some(record) => adopt_one(app, found, Some(record), None),
             None => app.plugins.boot.push_later(found),
@@ -280,7 +292,18 @@ pub(super) fn background(id: &str) -> bool {
 
 /// Arms the single-flight `wasm32` deferred-boot timer via [`page_later::PageLater`].
 #[cfg(target_arch = "wasm32")]
+pub(super) fn resume_page_later(app: &App) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.boot.is_started() && !plugins.boot.later().is_empty() && crate::storage::is_ready() {
+        schedule_page_later(app, page_later::PAGE_LATER_GAP);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn schedule_page_later(app: &App, after: std::time::Duration) {
+    if super::engine::is_failed(app) {
+        return;
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let has_more = !plugins.boot.later().is_empty();
     if let page_later::PageLaterEffect::ArmTimer { token, after } =
@@ -346,110 +369,11 @@ pub fn first_frame(app: &mut App) -> bool {
 
 /// Both first-frame boot and the last macOS window can start a plugin before its window half.
 pub(super) fn start_deferred_app_half(app: &App, found: &sources::Found, entry: &str) {
-    let catalogs = found.origin.own_catalogs();
-    let folder = super::lifecycle::plugin_folder(&found.origin, &found.manifest.id);
-    let sources = found.origin.own_scripts(&folder, entry);
-    let opts = std::sync::Arc::new(found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
-    app_half::ensure(app, found.tier, &found.manifest, catalogs, &found.origin, sources, None, opts, found.provenance.clone());
-}
-
-/// Advances deferred post-first-frame boot by one piece: starts the front plugin's `app_half`
-/// first when needed, otherwise pops and adopts the front plugin (putting newly-recorded bundled
-/// built-ins straight to sleep and persisting partial records immediately on `wasm32`).
-fn step_one_later(app: &mut App, tx: &mut Tx) {
-    let Some(first) = app.plugins.boot.later().first() else { return };
-    if let Some(entry) = first.manifest.app.as_deref()
-        && first.error.is_none()
-        && runs_here(&first.manifest)
-        && !app.plugins.disabled.contains(&first.manifest.id)
-        && first.manifest.id != "opencode"
-        && !(matches!(first.tier, Tier::User | Tier::Package) && sources::builtin_ids().any(|b| b == first.manifest.id.as_str()))
-        && Trust::at_launch(
-            first.tier.needs_trust(),
-            first.hash.as_deref().unwrap_or_default(),
-            app.plugins.trusted.get(&first.manifest.id),
-        )
-        .allows()
-        && !app_half::runs(&first.manifest.id)
-        && stores::answers_for(&first.manifest.id)
-    {
-        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id);
-        start_deferred_app_half(app, first, entry);
-        tx.instant();
-        return;
-    }
-    let Some(found) = app.plugins.boot.pop_front_later() else { return };
-    let (id, bundled) = (found.manifest.id.clone(), found.tier == Tier::Bundled);
-    adopt(app, vec![found]);
-    if bundled {
-        super::dormant_sweep::sleep_recorded(app, &id);
-        #[cfg(target_arch = "wasm32")]
-        dormant::save(app);
-    }
-    tx.instant();
-}
-
-/// Starts the next built-in the first screen didn't show, pacing one step per quiet timer turn on
-/// `wasm32` through [`page_later::PageLater`] so browser input, paint, scrolling, and transcript
-/// loads are never stalled behind back-to-back JS VM boots.
-#[cfg(target_arch = "wasm32")]
-fn start_one_later(app: &mut App, tx: &mut Tx, token: u64) {
-    let has_more = !rune::Tracked::untracked(&app.plugins).boot.later().is_empty();
-    let defer = if has_more { page_later::defer_reason(app, tx) } else { page_later::DeferReason::None };
-    let effect = rune::Tracked::untracked(&app.plugins).page_later.step(
-        page_later::PageLaterEvent::TimerFired { token, has_more, defer },
-    );
-    match effect {
-        page_later::PageLaterEffect::None => {}
-        page_later::PageLaterEffect::ArmTimer { token, after } => spawn_page_later(app, token, after),
-        page_later::PageLaterEffect::RunStep => {
-            step_one_later(app, tx);
-            let has_more = !rune::Tracked::untracked(&app.plugins).boot.later().is_empty();
-            if let page_later::PageLaterEffect::ArmTimer { token, after } =
-                rune::Tracked::untracked(&app.plugins)
-                    .page_later
-                    .step(page_later::PageLaterEvent::StepFinished { has_more })
-            {
-                spawn_page_later(app, token, after);
-            }
-        }
+    if let Some(eng) = super::engine::ready(app) {
+        (eng.start_deferred_app_half)(app, found, entry);
     }
 }
 
-/// Starts the next built-in the first screen didn't show, and queues the one after for the next turn.
-#[cfg(not(target_arch = "wasm32"))]
-fn start_one_later(app: &mut App, tx: &mut Tx) {
-    if app.plugins.boot.later().is_empty() {
-        return;
-    }
-    // The user's input waiting for this frame goes first: the start waits a turn, so the
-    // input's frame comes without it.
-    if tx.input_waiting() {
-        app.later(Box::new(start_one_later));
-        return;
-    }
-    step_one_later(app, tx);
-    if !app.plugins.boot.later().is_empty() {
-        app.later(Box::new(start_one_later));
-    } else {
-        super::poll_state::mark_dirty(app);
-        crate::purge_free_pages_soft();
-    }
-}
-
-fn spawn_read_folders(app: &mut App) {
-    let deliver = app.deliverer();
-    tasks::run(move || {
-        let found = sources::folders();
-        deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-            adopt(app, found);
-            folders_read(app);
-            app.plugins.boot.step(BootEvent::FoldersLoaded);
-            super::poll_state::mark_dirty(app);
-            tx.instant();
-        }));
-    });
-}
 
 /// Explicit per-slot compilation state for [`adopt_pipelined`], avoiding nested `Option`s and
 /// ensuring every slot terminates in either `Ready` or `Failed` so the UI thread can never hang.
@@ -633,7 +557,7 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
                     CompileSlot::Pending | CompileSlot::Failed => None,
                 }
             });
-            adopt_one(app, f, None, compiled);
+            adopt_one(app, f, None, compiled.map(super::engine::box_compiled));
         }
     });
 }
@@ -656,7 +580,7 @@ pub(super) fn adopt_one(
     app: &mut App,
     found: sources::Found,
     record: Option<dormant::Record>,
-    precompiled: Option<rune_psychoscript::Compiled>,
+    precompiled: Option<super::engine::ErasedCompiled>,
 ) {
     let builtins: Vec<&str> = sources::builtin_ids().collect();
     let id = found.manifest.id.clone();
@@ -706,6 +630,8 @@ pub(super) fn adopt_one(
     };
     let i = match replaces {
         Some(i) => {
+            #[cfg(target_arch = "wasm32")]
+            super::psbc_web::cancel_loading(app, &id, "plugin replaced");
             dormant::forget(app, &id);
             drive(app, i, LifeEvent::Disable);
             app_half::stop(&id);
@@ -724,33 +650,6 @@ pub(super) fn adopt_one(
         (LifeEvent::Load, Some(record)) => dormant::doze(app, i, record, background(&id)),
         (first, _) => drive(app, i, first),
     }
-}
-
-/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
-/// non-package owner of each plugin ID (`Tier::Package` directories—including failed reads—are
-/// watched by the coordinator's resync-only watcher in `runtime::sidecar`).
-pub(super) fn refresh_watcher(app: &mut App) {
-    if !(crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())) {
-        app.plugins.watcher = None;
-        return;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut dirs = Vec::new();
-    for p in &app.plugins.list {
-        if matches!(p.life, Life::Refused(_)) {
-            continue;
-        }
-        if !seen.insert(p.manifest.id.as_str()) {
-            continue;
-        }
-        if p.tier == Tier::Package {
-            continue;
-        }
-        if let Some(dir) = p.origin.dir() {
-            dirs.push((p.manifest.id.clone(), dir.to_owned()));
-        }
-    }
-    app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
 }
 
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.

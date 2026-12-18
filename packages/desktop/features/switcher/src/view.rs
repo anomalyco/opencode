@@ -87,7 +87,14 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     }
     let placeholder = dialog_placeholder(host);
     // The highlighted row is the field's active descendant (`SearchList`'s `aria-activedescendant`).
-    let input = dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder).label(placeholder);
+    let input =
+        dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder)
+            .label(placeholder)
+            .role("combobox")
+            .has_popup(rune::HasPopup::Listbox)
+            .auto_complete(rune::AutoComplete::List)
+            .expanded(true)
+            .controls("switcher-scroll");
     let input = match lit_key.as_deref() {
         Some(k) => input.active_descendant(format!("sw-{k}")),
         None => input,
@@ -178,7 +185,7 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
                 let lit = lit_key.as_deref() == Some(e.key.as_str());
                 let visible = lit || (scan_top < window.end && scan_top + h > window.start);
                 if visible
-                    && let Action::Session(id) | Action::RemoteSession { id, .. } = &e.action
+                    && let Action::Session(id) = &e.action
                 {
                     visible_sessions.push(id.as_str());
                 }

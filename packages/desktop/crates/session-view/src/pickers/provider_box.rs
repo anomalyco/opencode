@@ -1,9 +1,8 @@
 //! The model button's provider glyph (⌘⇧K › Composer chrome › Provider icon): bare, or in a
 //! 20 pt whisper squircle box. A provider without a glyph shows its initial.
 
+use opencode_ui::palette::Pal;
 use rune::{Color, El, TextStyle, el, icon, text};
-
-use crate::palette::Pal;
 
 /// The box: 20 pt, a quarter of that for its corners (`project-icon` `RADIUS`), the glyph 13.
 pub const BOX: f32 = 20.0;
