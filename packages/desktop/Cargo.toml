@@ -133,6 +133,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c
 rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", features = ["ui"] }
 rune-register = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
 base64 = "0.23"
 polling = "3.11"
@@ -359,7 +360,7 @@ codegen-units = 64
 [profile.release-thin]
 inherits = "release"
 lto = "thin"
-codegen-units = 4
+codegen-units = 16
 
 [profile.perf]
 inherits = "release-quick"
