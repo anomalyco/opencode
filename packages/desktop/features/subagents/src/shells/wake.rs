@@ -114,9 +114,21 @@ pub(super) fn is_quiet(
 /// Syncs the keyed timer and 1 Hz activity-clock wakes for `host`, seeding and ticking the
 /// host's dedicated activity-clock slot while the panel is open over running work (`ours.md` §3.2).
 /// Returns `true` iff the activity clock slot was updated.
-pub(super) fn sync_poll_wakes(host: &mut dyn SubagentsHost, now_ms: i64, tx: &mut Tx) -> bool {
+pub(super) fn sync_poll_wakes(host: &mut dyn SubagentsHost, now_ms: Option<i64>, tx: &mut Tx) -> bool {
+    let (next_timer, clock_active, wakes_idle) = {
+        let sh = host.shells();
+        (
+            sh.timers.iter().map(|(at, _)| *at).min(),
+            sh.activity.is_open() && sh.has_running_work(),
+            matches!(sh.timer_wake.get(), WakeState::Idle)
+                && matches!(sh.clock_wake.get(), WakeState::Idle),
+        )
+    };
+    if next_timer.is_none() && !clock_active && wakes_idle {
+        return false;
+    }
+    let now_ms = now_ms.unwrap_or_else(|| host.now_ms());
     let now_clock = host.clock();
-    let next_timer = host.shells().timers.iter().map(|(at, _)| *at).min();
     sync_wake(
         &host.shells().timer_wake,
         SHELL_TIMER_WAKE_KEY,
@@ -125,7 +137,7 @@ pub(super) fn sync_poll_wakes(host: &mut dyn SubagentsHost, now_ms: i64, tx: &mu
         now_clock,
         tx,
     );
-    if host.shells().activity.is_open() && host.shells().has_running_work() {
+    if clock_active {
         let second = now_ms.div_euclid(1000);
         sync_wake(
             &host.shells().clock_wake,
