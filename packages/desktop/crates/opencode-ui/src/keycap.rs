@@ -198,15 +198,34 @@ fn fallback_offset(upper: &str, ratio: f32) -> (f32, f32) {
 
 /// Renders a single keycap (`"⌘"`, `"`"`, `"Esc"`, `"Ctrl"`).
 pub fn cap(p: &Pal, label: &str, size: Size, tone: Tone) -> El {
-    let upper = if label.is_ascii() {
-        label.to_ascii_uppercase()
-    } else {
-        label.to_uppercase()
-    };
     let (side, pad, radius, _, font) = size.metrics();
-    let (dx, dy) = optical_offset(&upper, font);
-    let single = is_at_most_one_char(&upper);
-    let glyph = text(upper).font(font).color(ink(p, tone)).offset(dx, dy);
+    let (glyph, dx, dy, single) = if let &[byte] = label.as_bytes()
+        && byte.is_ascii()
+    {
+        let buf = [byte.to_ascii_uppercase()];
+        // A single ASCII byte is always valid UTF-8.
+        let upper = std::str::from_utf8(&buf).unwrap_or(label);
+        let (dx, dy) = optical_offset(upper, font);
+        (text(upper), dx, dy, true)
+    } else if label.is_empty() {
+        (text(""), 0.0, 0.0, true)
+    } else if label.is_ascii() && label.len() <= 32 {
+        let mut buf = [0u8; 32];
+        for (dst, &src) in buf.iter_mut().zip(label.as_bytes()) {
+            *dst = src.to_ascii_uppercase();
+        }
+        // All bytes are ASCII, so UTF-8 validation always succeeds.
+        let upper = std::str::from_utf8(&buf[..label.len()]).unwrap_or(label);
+        (text(upper), 0.0, 0.0, false)
+    } else if label.is_ascii() {
+        (text(label.to_ascii_uppercase()), 0.0, 0.0, false)
+    } else {
+        let upper = label.to_uppercase();
+        let (dx, dy) = optical_offset(&upper, font);
+        let single = is_at_most_one_char(&upper);
+        (text(upper), dx, dy, single)
+    };
+    let glyph = glyph.font(font).color(ink(p, tone)).offset(dx, dy);
     let box_el = if single {
         row().w(side).h(side)
     } else {
