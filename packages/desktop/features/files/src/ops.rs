@@ -300,7 +300,8 @@ pub fn toggle_workspace_dir(host: &mut dyn FilesHost, dir_path: &str) {
         let ws = host.files_mut().sessions.entry(sid.clone()).or_default();
         let added = !ws.expanded_dirs.remove(dir_path);
         if added { ws.expanded_dirs.insert(dir_path.to_owned()); }
-        ws.rebuild_tree();
+        // `known_files`/`known_dirs` (and `build_workspace_tree` placeholders) are unchanged here.
+        if ws.tree_load.is_ready() { ws.set_dir_expanded(dir_path, added); } else { ws.rebuild_tree(); }
         added && is_live && !ws.listed_dirs.contains(dir_path)
     };
     if need_fetch && let Some((srv, directory)) = live_server_and_dir(host, &sid) {
@@ -739,29 +740,33 @@ pub(crate) fn prune_closed_tabs(host: &mut dyn FilesHost, sid: &str, keep_path: 
     }
 }
 
+pub(crate) fn filtered_sidebar_files_cached(host: &dyn FilesHost, session_id: &str) -> Option<std::rc::Rc<[String]>> {
+    let files = host.files();
+    files.sessions.get(session_id).map(|ws| ws.filtered_files_cached(&files.filter.text))
+}
+
 pub fn filtered_sidebar_files(host: &dyn FilesHost, session_id: &str) -> Vec<String> {
-    filtered_files(host, session_id, &host.files().filter.text)
+    filtered_sidebar_files_cached(host, session_id).map_or_else(Vec::new, |list| list.to_vec())
 }
 
 /// The files of `session_id`'s workspace whose path holds `query`, best first: the server's
 /// finds, then the files the tree has listed.
 pub fn filtered_files(host: &dyn FilesHost, session_id: &str, query: &str) -> Vec<String> {
-    let Some(ws) = host.files().sessions.get(session_id) else {
-        return Vec::new();
-    };
-    ws.filtered_files_cached(query).to_vec()
+    host.files().sessions.get(session_id).map_or_else(Vec::new, |ws| ws.filtered_files_cached(query).to_vec())
 }
 
 pub fn submit_files_filter(host: &mut dyn FilesHost, tx: &mut Tx) {
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
-    let filtered = filtered_sidebar_files(host, &sid);
-    let pick = host
-        .files()
-        .sessions
-        .get(&sid)
-        .and_then(|w| w.highlighted_filter_path.clone())
-        .filter(|p| filtered.contains(p))
-        .or_else(|| filtered.first().cloned());
+    let pick = {
+        let files = host.files();
+        let Some(ws) = files.sessions.get(&sid) else { return };
+        let filtered = ws.filtered_files_cached(&files.filter.text);
+        ws.highlighted_filter_path
+            .as_deref()
+            .filter(|&p| filtered.iter().any(|f| f.as_str() == p))
+            .map(str::to_owned)
+            .or_else(|| filtered.first().cloned())
+    };
     if let Some(path) = pick {
         host.files_mut().filter.focused = false;
         open_workspace_file_or_page(host, &path, false, tx);
@@ -777,20 +782,14 @@ pub fn request_sidebar_file_search(host: &mut dyn FilesHost) {
 /// Asks the server for `session_id`'s files that match `query`, once per query.
 pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
     let (sid, q) = (session_id.to_owned(), query.trim().to_owned());
-    if q.is_empty() {
-        return;
-    }
+    if q.is_empty() { return; }
     let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
     let server_base = watch::normalize_server_base(&srv.base).to_owned();
-    if server_base.is_empty() {
-        return;
-    }
+    if server_base.is_empty() { return; }
     let pane = host.files_mut();
     let seq = {
         let ws = pane.sessions.entry(sid.clone()).or_default();
-        if !ws.search.ask(&q) {
-            return;
-        }
+        if !ws.ask_search(&q) { return; }
         pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
         ws.search_seq = pane.find_seq;
         pane.find_seq
