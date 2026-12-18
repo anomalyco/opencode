@@ -1,10 +1,9 @@
 // Desktop's built-in Session details plugin (`packages/gui-plugins/src/details`): the floating
 // content popover opened from the native session header button (order 20) or `mod+shift+y`, with
 // the session's server, its changes and branch, its automations, and the server's Extensions
-// (MCP, plugins, skills) as buttons. A button stacks that service's content popover underneath
-// the main one, with the MCP error and sign-in dialogs; in a narrow window the same information
-// is More > Session details, each section opening as a view of the drawer. Offered for sessions
-// of a project only.
+// (MCP, plugins, skills) as rows, each list beside its row, with the MCP error and sign-in
+// dialogs; in a narrow window the same information is More > Session details, each section
+// opening as a view of the drawer. Offered for sessions of a project only.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
@@ -51,19 +50,13 @@ const CARD = Object.freeze({
     fill: "surface-1",
     shadow: "floating",
 });
-const STACKED = Object.freeze({
-    key: "session-stacked-popover",
-    role: "group",
+const FLYOUT = Object.freeze({
+    key: "details-flyout",
     w: 280,
-    pad: 2,
-    gap: 2,
+    py: 2,
     radius: 6,
     fill: "surface-1",
     shadow: "floating",
-    // The stacked card emerges from just under the primary card and slides down into place:
-    // in Rune, `slide-down` enters from above rest and `slide-up` exits upward.
-    enter: "fade slide-down:8 scale:0.98 spring:0.26:0.06",
-    exit: "fade slide-up:6 scale:0.98 spring:0.18",
 });
 const SERVER_ROW = Object.freeze({ w: "full", minH: 44, pl: 10, pr: 10, py: 6, gap: 8, align: "center" });
 const CAPTION = Object.freeze({
@@ -150,41 +143,7 @@ const REMOVED = Object.freeze({
     noWrap: true,
     shrink: true,
 });
-const BUTTON_LABEL = Object.freeze({
-    size: 13,
-    weight: "regular",
-    lineHeight: 16,
-    color: "text-chrome",
-    truncate: true,
-    shrink: true,
-    minW: 0,
-});
-const BUTTON_COUNT = Object.freeze({
-    size: 11,
-    weight: "regular",
-    lineHeight: 16,
-    color: "text-faint",
-    noWrap: true,
-});
 const ICON = Object.freeze({ size: 16, color: "icon-weak", shrink: false });
-const CAPABILITY = Object.freeze({
-    role: "button",
-    w: "full",
-    minH: 32,
-    pl: 8,
-    pr: 8,
-    py: 5,
-    gap: 8,
-    align: "center",
-    radius: 5,
-    fill: "surface-2",
-    border: "border-weak",
-    borderWidth: 1,
-    hover: "surface-hover",
-    press: "surface-press",
-    hoverTransition: "instant",
-});
-const ALERT_DOT = Object.freeze({ w: 6, h: 6, radius: 3, fill: "status-danger", shrink: false });
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
@@ -211,7 +170,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const changed = ctx.CreateSignal();
     const editor = ctx.CreateEditor();
-    const state = { opens: 0, parsed: {}, dirOrder: [], actions: {}, stack: getMachine().stackInitial() };
+    const state = { opens: 0, parsed: {}, dirOrder: [], actions: {} };
     let routeState = null;
     let routeTimer = null;
     let disposed = false;
@@ -237,6 +196,7 @@ module.exports = plugin.defineWindow((ctx) => {
     function isSurfaceOpen() {
         return (
             Popover.IsOpen("main") ||
+            Popover.IsOpen("list") ||
             Layout.PanelState("main") === "visible" ||
             Layout.Narrow()
         );
@@ -388,7 +348,6 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!Popover.IsOpen("main")) {
             clearRouteIfActive();
             state.opens += 1;
-            state.stack = getMachine().stackInitial();
             for (const [key, action] of Object.entries(state.actions)) {
                 if (action.status === "copied") {
                     state.actions[key] = { status: "idle", issued: action.attempt };
@@ -406,16 +365,6 @@ module.exports = plugin.defineWindow((ctx) => {
             align: "end",
             gap: 8,
         });
-    }
-
-    // Toggles (or switches) the service content popover stacked under the main card.
-    function dispatchStack(event) {
-        if (disposed) {
-            return;
-        }
-        const [next] = getMachine().stack(state.stack, event);
-        state.stack = next;
-        redraw();
     }
 
     // The server this window works with, named at the top of the card.
@@ -538,34 +487,6 @@ module.exports = plugin.defineWindow((ctx) => {
         ]);
     }
 
-    // A crisp capability button: icon, label and count beside it, an alert dot on failure, and an
-    // active fill while its stacked content popover shows.
-    function capabilityButton(service, active, load) {
-        const [failed, count] = getLists().summary(load);
-        const children = [
-            ui.icon(getLists().icon(service), ICON, { color: active ? "icon-strong" : "icon-weak" }),
-            ui.row({ gap: 5, align: "center", shrink: true, minW: 0 }, [
-                ui.text(I18n.T(service), BUTTON_LABEL),
-                ui.text(load.kind === "ready" ? String(count) : "…", BUTTON_COUNT),
-            ]),
-            ui.spacer(),
-        ];
-        if (failed) {
-            children.push(ui.box(ALERT_DOT, { key: "details-alert-" + service, help: I18n.T("failed") }));
-        }
-        return ui.row(
-            CAPABILITY,
-            {
-                key: "details-" + service,
-                label: I18n.T(service),
-                selected: active,
-                fill: active ? "accent-subtle" : "surface-2",
-                onPress: () => dispatchStack({ type: "toggle", service }),
-            },
-            children
-        );
-    }
-
     // Present while the routed session belongs to a project, as Desktop's popover owns it.
     ctx.AddCommand({
         id: "toggle",
@@ -583,7 +504,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     // The floating content popover: server, session details, automations and the Extensions
-    // buttons, with the selected service's content popover stacked underneath it.
+    // rows. Each row shows its list beside the card (`list`).
     ctx.AddPopover({
         id: "main",
         title: I18n.T("title"),
@@ -598,9 +519,6 @@ module.exports = plugin.defineWindow((ctx) => {
             const server = serverDetails();
             const children = [];
             const serverChildren = [
-                ui.box({ w: 28, h: 28, radius: 6, fill: "surface-2", center: true }, [
-                    ui.icon("server", { size: 16, color: "icon-base" }),
-                ]),
                 ui.col({ gap: 1, grow: 1, shrink: true, minW: 0 }, [
                     ui.text(I18n.T("server.label"), CAPTION),
                     ui.text(server.name, SERVER_NAME),
@@ -635,20 +553,41 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             children.push(rule("details-rule-extensions"));
             children.push(sectionTitle("details-section-extensions", I18n.T("group.extensions")));
-            const stack = state.stack;
-            const activeService = stack.kind === "open" ? stack.service : null;
             for (const service of lists.all()) {
                 const [load] = lists.read(env, service, directory);
-                children.push(capabilityButton(service, activeService === service, load));
+                const [failed, count] = lists.summary(load);
+                children.push(
+                    ui.flyoutRow({
+                        key: `details-${service}`,
+                        text: I18n.T(service),
+                        icon: lists.icon(service),
+                        detail: count > 0 ? String(count) : null,
+                        alert: failed,
+                        popover: "list",
+                        props: { service },
+                        side: "left",
+                    })
+                );
             }
             const primary = ui.col(CARD, { label: I18n.T("title") }, children);
-            let stacked = null;
-            if (activeService != null) {
-                stacked = ui.col(STACKED, { label: I18n.T(activeService) }, [
-                    lists.stacked(env, view, activeService, directory),
-                ]);
+            return ui.col(POPOVER, [primary]);
+        },
+    });
+
+    // A row's list, beside the card (`session-service-flyout`).
+    ctx.AddPopover({
+        id: "list",
+        render: (view, props) => {
+            const session = Sessions.Routed();
+            const data = props.data;
+            if (session == null || data == null) {
+                if (session == null) {
+                    clearRouteIfActive();
+                }
+                return null;
             }
-            return ui.col(POPOVER, stacked != null ? [primary, stacked] : [primary]);
+            const directory = resolveDirectory(session.directory);
+            return ui.col(FLYOUT, [getLists().pane(env, view, data.service, directory)]);
         },
     });
 

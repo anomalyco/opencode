@@ -252,25 +252,4 @@ machine.mcp = function (state, event) {
     return [{ issued: state.issued, toggles: state.toggles, dialog: open }, []];
 };
 
-// Which section's content popover is stacked under Session details: closed, or one service open.
-machine.stackInitial = function () {
-    return { kind: "closed" };
-};
-
-machine.stack = function (state, event) {
-    if (event.type === "close") {
-        return [{ kind: "closed" }, []];
-    }
-    if (event.type !== "toggle" || typeof event.service !== "string") {
-        return [state, []];
-    }
-    if (event.service !== "mcp" && event.service !== "plugins" && event.service !== "skills") {
-        return [state, []];
-    }
-    if (state.kind === "open" && state.service === event.service) {
-        return [{ kind: "closed" }, []];
-    }
-    return [{ kind: "open", service: event.service }, []];
-};
-
 module.exports = machine;
