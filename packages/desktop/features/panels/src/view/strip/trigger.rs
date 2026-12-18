@@ -78,6 +78,7 @@ fn tab_pill_shell(p: &Pal, key: String, width: f32, pl: f32, pr: f32, active: bo
     row()
         .key(key)
         .role("tab")
+        .focus_selected(active)
         .h(28.0)
         .w(width)
         .pl(pl)

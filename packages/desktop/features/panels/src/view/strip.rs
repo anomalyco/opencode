@@ -167,6 +167,7 @@ fn prepare_tab_bar(
 fn tab_list_base(slug: &'static str) -> El {
     row()
         .key(format!("side-tab-list-{slug}"))
+        .role("tablist")
         .gap(8.0)
         .center_y()
 }
@@ -487,6 +488,7 @@ fn compact_grip_face(p: &Pal, entry: &ResolvedEntry, focused: bool) -> El {
     let mut grip = el()
         .key(format!("side-compact-tab-{}", safe_id(&entry.key)))
         .role("tab")
+        .focus_selected(true)
         .label(entry.tab.title.clone())
         .help(entry.tab.file.as_ref().unwrap_or(&entry.tab.title).clone())
         .size(22.0, 22.0)
