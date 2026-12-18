@@ -79,11 +79,6 @@ pub(super) fn compress_smaller(body: &[u8]) -> Option<(u8, Vec<u8>)> {
     }
 }
 
-fn try_compress(body: &[u8]) -> Option<(u8, Vec<u8>)> {
-    if !(COMPRESS_MIN_BYTES..=MAX_DECOMPRESSED_BYTES).contains(&body.len()) { return None; }
-    compress_smaller(body)
-}
-
 fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     if src.is_empty() { return None; }
     let cap = src.len().saturating_mul(4).min(max_bytes).min(64 * 1024);
@@ -104,20 +99,6 @@ fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
         let consumed = rune_deflate::decompress_raw_into(src, &mut out, max_bytes).ok()?;
         (consumed == src.len()).then_some(out)
     }
-}
-
-fn pack_body(count: usize, body: &[u8]) -> Vec<u8> {
-    let packed = try_compress(body);
-    let (codec, slice) = match &packed {
-        Some((tag, c)) => (*tag, c.as_slice()),
-        None => (CODEC_RAW, body),
-    };
-    let mut w = W::with_capacity(HEADER_FIXED + varint_len(count) + slice.len());
-    w.push(VERSION);
-    w.n(count);
-    w.push(codec);
-    w.extend_slice(slice);
-    w.into_inner()
 }
 
 /// Uncompressed wire-format preview (`[VERSION, count_varint, CODEC_RAW, body...]`) serialized
@@ -206,12 +187,31 @@ fn finish_packed(raw: Vec<u8>, header_len: usize) -> Vec<u8> {
     try_pack_raw(&raw, header_len).unwrap_or(raw)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_scratch(scratch: &mut Vec<u8>, header_len: usize) -> Vec<u8> {
+    try_pack_raw(scratch, header_len).unwrap_or_else(|| {
+        if scratch.capacity() > super::tool::ColdStr::MAX_TLS_SCRATCH_CAP { std::mem::take(scratch) } else { scratch.to_vec() }
+    })
+}
+
 /// Encodes `messages`, oldest first.
 pub fn encode(messages: &[Message]) -> Vec<u8> {
     if messages.is_empty() { return vec![VERSION, 0, CODEC_RAW]; }
-    let mut body = W::with_capacity(4096);
-    for m in messages { message(&mut body, m); }
-    pack_body(messages.len(), &body.into_inner())
+    let header_len = HEADER_FIXED + varint_len(messages.len());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        super::tool::ColdStr::with_preview_raw_scratch(|scratch| {
+            super::tool::ColdStr::reserve_tls_scratch(scratch, header_len);
+            let (raw, header_len, _) = write_suffix_within(std::mem::take(scratch), messages, 0, usize::MAX);
+            *scratch = raw;
+            finish_scratch(scratch, header_len)
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (raw, header_len, _) = write_suffix_within(Vec::with_capacity(header_len.max(4096)), messages, 0, usize::MAX);
+        finish_packed(raw, header_len)
+    }
 }
 
 /// Returns `(start, header_len, body_len)` for the longest suffix of non-empty `messages` whose
@@ -278,13 +278,7 @@ pub fn encode_suffix_within(messages: &[Message], max_bytes: usize) -> Vec<u8> {
             super::tool::ColdStr::reserve_tls_scratch(scratch, header_len.saturating_add(body_len));
             let (raw, header_len, _) = write_suffix_within(std::mem::take(scratch), messages, start, max_bytes);
             *scratch = raw;
-            try_pack_raw(scratch, header_len).unwrap_or_else(|| {
-                if scratch.capacity() > super::tool::ColdStr::MAX_TLS_SCRATCH_CAP {
-                    std::mem::take(scratch)
-                } else {
-                    scratch.to_vec()
-                }
-            })
+            finish_scratch(scratch, header_len)
         })
     }
     #[cfg(target_arch = "wasm32")]
@@ -513,18 +507,14 @@ impl W {
     pub(super) fn b(&mut self, v: bool) { self.push(u8::from(v)); }
     pub(super) fn f(&mut self, v: f64) { self.extend_slice(&v.to_le_bytes()); }
     pub(super) fn s(&mut self, v: &str) { self.bytes(v.as_bytes()); }
-    pub(super) fn s_or_len<'a>(&mut self, len: usize, get: impl FnOnce() -> std::borrow::Cow<'a, str>) {
-        if let WireSink::Count(n) = &mut self.0 { *n = n.saturating_add(varint_len(len)).saturating_add(len); } else { self.s(&get()); }
-    }
-    pub(super) fn cold_str(&mut self, s: &super::tool::ColdStr) {
-        if let Some(plain) = s.as_plain_str() { self.s(plain); return; }
+    fn write_cold<'a>(&mut self, expected: usize, write: impl FnOnce(&mut Vec<u8>) -> bool, cow: impl FnOnce() -> std::borrow::Cow<'a, str>) {
         let mut hdr = [0u8; 10];
         match &mut self.0 {
             WireSink::Buf(v) => {
-                let (expected, prefix_pos) = (s.raw_len(), v.len());
+                let prefix_pos = v.len();
                 v.extend_from_slice(encode_varint(expected as u64, &mut hdr));
                 let data_start = v.len();
-                if s.write_into_vec(v) {
+                if write(v) {
                     debug_assert_eq!(v.len() - data_start, expected);
                 } else {
                     // Corrupt compressed payload degrades to `""` identically to `ColdStr::as_cow()`.
@@ -532,13 +522,18 @@ impl W {
                     v.push(0);
                 }
             }
-            WireSink::Count(n) => { let len = s.raw_len(); *n = n.saturating_add(varint_len(len)).saturating_add(len); }
-            WireSink::Hash(h) => {
-                let cow = s.as_cow();
-                h.write_slice(encode_varint(cow.len() as u64, &mut hdr));
-                h.write_slice(cow.as_bytes());
-            }
+            WireSink::Count(n) => { *n = n.saturating_add(varint_len(expected)).saturating_add(expected); }
+            WireSink::Hash(h) => { let c = cow(); h.write_slice(encode_varint(c.len() as u64, &mut hdr)); h.write_slice(c.as_bytes()); }
         }
+    }
+    pub(super) fn cold_str(&mut self, s: &super::tool::ColdStr) {
+        if let Some(p) = s.as_plain_str() { self.s(p); } else { self.write_cold(s.raw_len(), |v| s.write_into_vec(v), || s.as_cow()); }
+    }
+    pub(super) fn prose(&mut self, s: &ProseText) {
+        if let Some(p) = s.as_live_str() { self.s(p); } else { self.write_cold(s.len(), |v| s.write_into_vec(v), || s.as_cow()); }
+    }
+    pub(super) fn reasoning(&mut self, s: &super::ReasoningText) {
+        if let Some(p) = s.as_live_str() { self.s(p); } else { self.write_cold(s.len(), |v| s.write_into_vec(v), || s.as_cow()); }
     }
     pub(super) fn opt_cold_str(&mut self, v: Option<&super::tool::ColdStr>) {
         self.b(v.is_some());
@@ -588,7 +583,7 @@ impl<'a> R<'a> {
 
 fn message(w: &mut W, m: &Message) {
     match m {
-        Message::User { id, text } => { w.push(0); w.s(id); w.s_or_len(text.len(), || text.as_cow()); user_extras(w, id); }
+        Message::User { id, text } => { w.push(0); w.s(id); w.prose(text); user_extras(w, id); }
         Message::Assistant(a) => { w.push(1); write_assistant_core(w, a, false); }
         Message::Note { id, text, failed, step } => { w.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, false); }
         Message::Compaction(c) => { w.push(3); write_compaction(w, c); }

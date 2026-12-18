@@ -485,6 +485,22 @@ impl ProseText {
         }
     }
 
+    /// Appends the uncompressed UTF-8 bytes of `self` directly into `dst`, delegating settled
+    /// bodies to [`ColdStr::write_into_vec`] so native zstd payloads skip an intermediate `String`
+    /// allocation. Returns `false` (leaving `dst` unchanged) when decompression or UTF-8 validation
+    /// fails, matching [`Self::as_cow`]'s `""` fallback.
+    #[inline]
+    pub(crate) fn write_into_vec(&self, dst: &mut Vec<u8>) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => true,
+            ProseStorage::Live(s) => {
+                dst.extend_from_slice(s.as_bytes());
+                true
+            }
+            ProseStorage::Settled(sp) => sp.body.write_into_vec(dst),
+        }
+    }
+
     /// Calls `f` with the uncompressed `&str`, borrowing directly when live/plain and
     /// decompressing transiently only when compressed.
     #[inline]
