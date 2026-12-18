@@ -1,6 +1,9 @@
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { TextAttributes } from "@opentui/core"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import { useTheme } from "../../../context/theme"
+import { useData } from "../../../context/data"
+import { Locale } from "../../../util/locale"
 import { SplitBorder } from "../../../ui/border"
 import { Keymap } from "../../../context/keymap"
 import { SubagentsTab } from "./subagents-tab"
@@ -19,13 +22,25 @@ export type ComposerProps = {
   visibleTerminalID?: string
 }
 
+const usageMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+
 export function Composer(props: ComposerProps) {
   const theme = useTheme()
+  const data = useData()
 
   const tabs = createComposerTabs({ open: () => props.open, defaultTab: () => props.defaultTab })
   const tabList = tabs.list
   const activeTab = createMemo(() => tabList().find((t) => t.id === tabs.active()))
   const footerHints = createMemo(() => activeTab()?.hints?.() ?? [])
+  const usage = createMemo(() => {
+    const session = data.session.get(props.sessionID)
+    if (!session?.parentID) return ""
+    const tokens = TokenUsage.total(session.tokens)
+    return [
+      ...(tokens > 0 ? [`${Locale.number(tokens)} tokens`] : []),
+      ...(session.cost > 0 ? [usageMoney.format(session.cost)] : []),
+    ].join(" · ")
+  })
 
   function close() {
     props.onClose?.()
@@ -105,9 +120,16 @@ export function Composer(props: ComposerProps) {
                   </For>
                 </box>
               </Show>
-              <text fg={theme.text.muted} onMouseUp={close}>
-                esc
-              </text>
+              <box flexDirection="row" gap={2}>
+                <Show when={usage()}>
+                  <text fg={theme.text.muted} wrapMode="none">
+                    {usage()}
+                  </text>
+                </Show>
+                <text fg={theme.text.muted} onMouseUp={close}>
+                  esc
+                </text>
+              </box>
             </box>
             <SubagentsTab sessionID={props.sessionID} />
             <ShellTab sessionID={props.sessionID} />

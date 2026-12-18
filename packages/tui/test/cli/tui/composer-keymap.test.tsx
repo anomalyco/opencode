@@ -23,7 +23,11 @@ import { until } from "../../fixture/turn"
 
 const sessions = {
   parent: session("parent", "Parent"),
-  "child-a": session("child-a", "First", "parent"),
+  "child-a": {
+    ...session("child-a", "First", "parent"),
+    cost: 0.12,
+    tokens: { input: 1000, output: 200, reasoning: 100, cache: { read: 200, write: 0 } },
+  },
   "child-b": session("child-b", "Second", "parent"),
   "child-c": session("child-c", "Third", "parent"),
 }
@@ -156,6 +160,7 @@ async function renderComposer(
   await app.renderOnce()
   return {
     app,
+    events,
     interrupted,
     removed,
     viewed,
@@ -235,6 +240,37 @@ test("a closed composer does not list subagents", async () => {
     setOpen(true)
     await composer.app.renderOnce()
     expect(composer.app.captureCharFrame()).toContain("First")
+  } finally {
+    composer.app.renderer.destroy()
+  }
+})
+
+test("subagent tokens update while running and stay visible in its composer", async () => {
+  const composer = await renderComposer("subagents", {})
+  try {
+    expect(composer.app.captureCharFrame()).toContain("1.5K tokens · $0.12 · Running")
+
+    composer.events.emit({
+      id: "evt_usage_child_a",
+      created: 1,
+      type: "session.usage.updated",
+      location: { directory },
+      data: {
+        sessionID: "child-a",
+        cost: 0.5,
+        tokens: { input: 2000, output: 400, reasoning: 100, cache: { read: 0, write: 0 } },
+      },
+    })
+    await composer.app.waitFor(() => composer.app.captureCharFrame().includes("2.5K tokens · $0.50 · Running"))
+
+    composer.dispatch("composer.subagent.select")
+    expect(composer.route()).toMatchObject({ type: "session", sessionID: "child-a" })
+    await composer.app.renderOnce()
+    const header = composer.app
+      .captureCharFrame()
+      .split("\n")
+      .find((line) => line.includes("Subagents"))
+    expect(header).toContain("2.5K tokens · $0.50")
   } finally {
     composer.app.renderer.destroy()
   }
