@@ -1,17 +1,24 @@
-//! Edit automation: the form, its save machine, and the changes it sends
+//! Edit automation: the dialog's save machine and the changes it sends
 //! (`PATCH /api/experimental/automation/:id`, `Automation.Update`).
+
+mod dialog;
+mod schedule;
+mod schedule_view;
 
 use std::rc::Rc;
 
-use opencode_kit::model::{AutomationAction, AutomationExpiry, AutomationInfo, AutomationTrigger, AutomationUpdate};
+use opencode_kit::model::{AutomationAction, AutomationExpiry, AutomationInfo, AutomationTarget, AutomationTrigger, AutomationUpdate};
 use opencode_kit::servers::ServerKey;
-use rune::{TextEdit, Tx};
+use rune::Tx;
 
 use crate::App;
 
 use super::AUTOMATIONS;
-use super::format::{at_trigger_instant, instant_input};
 use super::source::{self, Entry, ProbeToken};
+
+pub use dialog::view;
+pub use schedule::{Fields, fixture_next_run};
+use schedule::{Kind, Problem, Unit};
 
 pub const OVERLAY_ID: &str = "automations.edit";
 
@@ -31,33 +38,17 @@ impl Edit {
     }
 }
 
-/// How a timer runs: the segments of the dialog's schedule control.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Once,
-    Every,
-    Cron,
-}
-
-impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Once, Kind::Every, Kind::Cron];
-
-    pub fn index(self) -> usize {
-        self as usize
-    }
-}
-
-/// The schedule as the dialog edits it. A new event trigger or action is authorized only from a
-/// tool call in the watch's session (`Automation.update`), so an event watch keeps both here.
+/// What the schedule part of the dialog edits. A new event trigger or action is authorized only
+/// from a tool call in the watch's session (`Automation.update`), so an event watch keeps both.
 pub enum Schedule {
     Timer {
-        kind: Kind,
         /// The kind the automation has now.
         saved: Kind,
         /// The trigger's own zone, kept on a new trigger.
         tz: Option<String>,
-        /// The zone its times are read in.
+        /// The zone its cron runs in.
         zone: String,
+        units: &'static [Unit],
     },
     Event {
         label: Rc<str>,
@@ -69,117 +60,133 @@ pub enum Phase {
     Saving(ProbeToken),
     /// The server refused the last save, with its reason.
     Rejected(String),
+    /// Escape or a press outside asked to close it with changes not saved.
+    Discard,
 }
 
 pub struct Form {
     pub server: ServerKey,
     pub id: String,
     pub schedule: Schedule,
-    pub name: TextEdit,
-    /// One field per [`Kind`], so switching kinds keeps what was typed in each.
-    pub when: [TextEdit; 3],
-    pub body: TextEdit,
-    pub ends: TextEdit,
     pub phase: Phase,
     action: AutomationAction,
     initial: Initial,
 }
 
-/// The fields as they opened, to send only what changed.
+/// The automation as the fields first wrote it, to send only what changed.
 struct Initial {
     name: String,
-    when: String,
     body: String,
-    ends: String,
+    trigger: Option<AutomationTrigger>,
+    ends: Option<String>,
 }
 
 impl Form {
-    fn new(entry: &Entry) -> Form {
+    fn new(entry: &Entry, now: i64) -> (Form, Fields) {
         let row = &entry.row;
-        let timer = |kind: Kind, tz: &Option<String>| Schedule::Timer { kind, saved: kind, tz: tz.clone(), zone: row.tz.clone() };
-        let (schedule, when) = match &row.trigger {
-            AutomationTrigger::At { at, tz } => (timer(Kind::Once, tz), at_input(row, at)),
-            AutomationTrigger::Every { every, tz } => (timer(Kind::Every, tz), every.clone()),
-            AutomationTrigger::Cron { cron, tz } => (timer(Kind::Cron, tz), cron.clone()),
-            AutomationTrigger::Event { .. } => (Schedule::Event { label: Rc::clone(&entry.trigger) }, String::new()),
+        let body = entry.action_body().to_string();
+        let fields = Fields::new(row, &body, now);
+        let schedule = match &row.trigger {
+            AutomationTrigger::Event { .. } => Schedule::Event { label: Rc::clone(&entry.trigger) },
+            AutomationTrigger::At { tz, .. } | AutomationTrigger::Every { tz, .. } | AutomationTrigger::Cron { tz, .. } => Schedule::Timer {
+                saved: fields.kind,
+                tz: tz.clone(),
+                zone: row.tz.clone(),
+                units: units(row, &fields),
+            },
         };
-        let mut fields: [TextEdit; 3] = Default::default();
-        if let Schedule::Timer { kind, .. } = &schedule {
-            fields[kind.index()] = TextEdit::new(&when);
+        let trigger = match &schedule {
+            Schedule::Timer { tz, .. } => fields.trigger(tz).ok(),
+            Schedule::Event { .. } => None,
+        };
+        let initial = Initial { name: fields.name.text.clone(), body, trigger, ends: ends_text(&fields) };
+        let form = Form { server: entry.server.clone(), id: row.id.clone(), schedule, phase: Phase::Editing, action: row.action.clone(), initial };
+        (form, fields)
+    }
+
+    /// The changes to send (empty when nothing changed), or the first thing that blocks the save.
+    pub fn changes(&self, f: &Fields, now: i64) -> Result<AutomationUpdate, Problem> {
+        let name = f.name.text.trim();
+        if name.is_empty() {
+            return Err(Problem::NoName);
         }
-        let initial = Initial {
-            name: row.name.trim().to_owned(),
-            when,
-            body: entry.action_body().to_string(),
-            ends: row.expires.map(instant_input).unwrap_or_default(),
+        if f.body.text.trim().is_empty() {
+            return Err(Problem::NoBody);
+        }
+        let trigger = self.trigger_change(f, now)?;
+        let expires = self.ends_change(f, now)?;
+        let action = self.body_changed(f).then(|| self.action_with(f.body.text.clone()));
+        Ok(AutomationUpdate { name: (name != self.initial.name).then(|| name.to_owned()), trigger, action, expires })
+    }
+
+    /// A new trigger, `None` when the schedule is as it was.
+    pub fn trigger_change(&self, f: &Fields, now: i64) -> Result<Option<AutomationTrigger>, Problem> {
+        let Schedule::Timer { saved, tz, .. } = &self.schedule else { return Ok(None) };
+        let made = match (f.trigger(tz), &self.initial.trigger) {
+            (Ok(made), Some(was)) if made == *was => return Ok(None),
+            // A one-time trigger whose time can't be read here stays as it is until one is picked.
+            (Err(_), None) if f.kind == *saved => return Ok(None),
+            (made, _) => made?,
         };
-        let mut name = TextEdit::new(&initial.name);
-        name.focused = true;
-        Form {
-            server: entry.server.clone(),
-            id: row.id.clone(),
-            schedule,
-            name,
-            when: fields,
-            body: TextEdit::new(&initial.body),
-            ends: TextEdit::new(&initial.ends),
-            phase: Phase::Editing,
-            action: row.action.clone(),
-            initial,
+        f.check(now, matches!(self.action, AutomationAction::Code { .. }))?;
+        Ok(Some(made))
+    }
+
+    /// A new end, `None` when it is as it was.
+    pub fn ends_change(&self, f: &Fields, now: i64) -> Result<Option<AutomationExpiry>, Problem> {
+        let text = ends_text(f);
+        if text == self.initial.ends {
+            return Ok(None);
+        }
+        match (text, f.ends_ms()) {
+            (None, _) if !f.ends_on => Ok(Some(AutomationExpiry::Never)),
+            (Some(at), Some(ms)) if ms > now => Ok(Some(AutomationExpiry::At(at))),
+            (Some(_), Some(_)) => Err(Problem::Past),
+            _ => Err(Problem::NoTime),
         }
     }
 
-    /// The changes to send (empty when nothing changed), or `None` while a required field is blank.
-    pub fn update(&self) -> Option<AutomationUpdate> {
-        let name = self.name.text.trim();
-        let body = self.body.text.as_str();
-        if name.is_empty() || body.trim().is_empty() {
-            return None;
-        }
-        let trigger = match &self.schedule {
-            Schedule::Timer { kind, saved, tz, .. } => {
-                let value = self.when[kind.index()].text.trim();
-                if value.is_empty() {
-                    return None;
-                }
-                let (value, tz) = (value.to_owned(), tz.clone());
-                (kind != saved || value != self.initial.when).then(|| match kind {
-                    Kind::Once => AutomationTrigger::At { at: value, tz },
-                    Kind::Every => AutomationTrigger::Every { every: value, tz },
-                    Kind::Cron => AutomationTrigger::Cron { cron: value, tz },
-                })
-            }
-            Schedule::Event { .. } => None,
-        };
-        let action = (body != self.initial.body).then(|| match &self.action {
-            AutomationAction::Prompt { to, .. } => AutomationAction::Prompt { prompt: body.to_owned(), to: to.clone() },
-            AutomationAction::Code { args, .. } => AutomationAction::Code { code: body.to_owned(), args: args.clone() },
-            AutomationAction::Shell { .. } => AutomationAction::Shell { command: body.to_owned() },
-        });
-        let ends = self.ends.text.trim();
-        Some(AutomationUpdate {
-            name: (name != self.initial.name).then(|| name.to_owned()),
-            trigger,
-            action,
-            expires: (ends != self.initial.ends).then(|| match ends {
-                "" => AutomationExpiry::Never,
-                at => AutomationExpiry::At(at.to_owned()),
-            }),
-        })
+    pub fn body_changed(&self, f: &Fields) -> bool {
+        f.body.text != self.initial.body
+    }
+
+    /// Whether a changed body needs approval the dialog can't give: a script, a command, or a
+    /// prompt to a subagent, which the server authorizes again.
+    pub fn needs_approval(&self) -> bool {
+        matches!(
+            self.action,
+            AutomationAction::Code { .. } | AutomationAction::Shell { .. } | AutomationAction::Prompt { to: AutomationTarget::Subagent { .. }, .. }
+        )
     }
 
     pub fn action(&self) -> &AutomationAction {
         &self.action
     }
+
+    fn dirty(&self, f: &Fields, now: i64) -> bool {
+        !matches!(self.changes(f, now), Ok(update) if update.is_empty())
+    }
+
+    fn action_with(&self, body: String) -> AutomationAction {
+        match &self.action {
+            AutomationAction::Prompt { to, .. } => AutomationAction::Prompt { prompt: body, to: to.clone() },
+            AutomationAction::Code { args, .. } => AutomationAction::Code { code: body, args: args.clone() },
+            AutomationAction::Shell { .. } => AutomationAction::Shell { command: body },
+        }
+    }
 }
 
-/// A one-time trigger the server stored as a UTC instant (it does for "in 10 minutes") reads
-/// better in local time with its offset; a wall-clock time stays as written.
-fn at_input(row: &AutomationInfo, at: &str) -> String {
-    match at_trigger_instant(row) {
-        Some(ms) if at.ends_with(['Z', 'z']) => instant_input(ms),
-        _ => at.to_owned(),
-    }
+/// The end as the server reads it, `None` for no end.
+fn ends_text(f: &Fields) -> Option<String> {
+    f.ends_on.then(|| f.ends_ms().map(super::format::instant_input)).flatten()
+}
+
+/// The interval units on offer: seconds only for code, which may run every 15 seconds, or an
+/// interval that is already in seconds.
+fn units(row: &AutomationInfo, f: &Fields) -> &'static [Unit] {
+    const ALL: &[Unit] = &[Unit::Seconds, Unit::Minutes, Unit::Hours, Unit::Days];
+    let seconds = matches!(row.action, AutomationAction::Code { .. }) || (f.kind == Kind::Interval && f.unit == Unit::Seconds);
+    if seconds { ALL } else { &ALL[1..] }
 }
 
 pub enum Event {
@@ -187,17 +194,22 @@ pub enum Event {
     Submit(ProbeToken),
     Saved { token: ProbeToken, row: Option<Box<AutomationInfo>> },
     Failed { token: ProbeToken, message: String },
+    /// Escape or a press outside the dialog.
+    Dismiss,
+    KeepEditing,
+    /// Cancel, or Discard once asked.
     Close,
 }
 
 pub enum Effect {
     None,
+    Redraw,
     Send { server: ServerKey, id: String, update: Box<AutomationUpdate>, token: ProbeToken },
     Saved { server: ServerKey, id: String, row: Option<Box<AutomationInfo>> },
     Closed,
 }
 
-pub fn step(edit: &mut Edit, event: Event) -> Effect {
+pub fn step(edit: &mut Edit, fields: &Fields, now: i64, event: Event) -> Effect {
     let Edit::Open(form) = edit else { return Effect::None };
     match event {
         Event::Changed => {
@@ -207,10 +219,10 @@ pub fn step(edit: &mut Edit, event: Event) -> Effect {
             Effect::None
         }
         Event::Submit(token) => {
-            if matches!(form.phase, Phase::Saving(_)) {
+            if !matches!(form.phase, Phase::Editing | Phase::Rejected(_)) {
                 return Effect::None;
             }
-            let Some(update) = form.update() else { return Effect::None };
+            let Ok(update) = form.changes(fields, now) else { return Effect::None };
             if update.is_empty() {
                 *edit = Edit::Closed;
                 return Effect::Closed;
@@ -232,6 +244,27 @@ pub fn step(edit: &mut Edit, event: Event) -> Effect {
             }
             Effect::None
         }
+        Event::Dismiss => match form.phase {
+            Phase::Discard => {
+                form.phase = Phase::Editing;
+                Effect::Redraw
+            }
+            Phase::Saving(_) => Effect::None,
+            Phase::Editing | Phase::Rejected(_) if form.dirty(fields, now) => {
+                form.phase = Phase::Discard;
+                Effect::Redraw
+            }
+            Phase::Editing | Phase::Rejected(_) => {
+                *edit = Edit::Closed;
+                Effect::Closed
+            }
+        },
+        Event::KeepEditing => {
+            if matches!(form.phase, Phase::Discard) {
+                form.phase = Phase::Editing;
+            }
+            Effect::Redraw
+        }
         Event::Close => {
             *edit = Edit::Closed;
             Effect::Closed
@@ -240,8 +273,16 @@ pub fn step(edit: &mut Edit, event: Event) -> Effect {
 }
 
 pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
-    match step(&mut s.kernel.slots.get_mut(&AUTOMATIONS).edit, event) {
+    let now = *s.now_ms;
+    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+    let effect = step(&mut st.edit, &st.edit_fields, now, event);
+    if matches!(effect, Effect::Saved { .. } | Effect::Closed) {
+        st.edit_fields = Fields::default();
+    }
+    match effect {
         Effect::None => {}
+        Effect::Redraw => tx.instant(),
+        Effect::Closed => tx.animated(),
         Effect::Send { server, id, update, token } => {
             if s.kernel.slots.get(&AUTOMATIONS).fixture_mode {
                 let row = source::fixture_edit(s, &server, &id, &update);
@@ -257,21 +298,33 @@ pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
             source::apply_edit(s, &server, &id, row);
             tx.instant();
         }
-        Effect::Closed => tx.instant(),
     }
 }
 
 /// Opens the dialog on `entry`, its name focused.
 pub fn open(s: &mut App, entry: &Entry) {
-    s.kernel.slots.get_mut(&AUTOMATIONS).edit = Edit::Open(Box::new(Form::new(entry)));
+    let (form, fields) = Form::new(entry, *s.now_ms);
+    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+    st.edit_fields = fields;
+    st.edit = Edit::Open(Box::new(form));
 }
 
+/// Closes the dialog without asking, as Cancel does.
 pub fn close(s: &mut App, tx: &mut Tx) -> bool {
     let open = matches!(s.kernel.slots.get(&AUTOMATIONS).edit, Edit::Open(_));
     if open {
         dispatch(s, Event::Close, tx);
     }
     open
+}
+
+/// Escape or a press outside: closes it, or asks first when there are changes.
+pub fn dismiss(s: &mut App, tx: &mut Tx) {
+    dispatch(s, Event::Dismiss, tx);
+}
+
+pub fn keep_editing(s: &mut App, tx: &mut Tx) {
+    dispatch(s, Event::KeepEditing, tx);
 }
 
 pub fn submit(s: &mut App, tx: &mut Tx) {
@@ -282,18 +335,43 @@ pub fn changed(s: &mut App, tx: &mut Tx) {
     dispatch(s, Event::Changed, tx);
 }
 
+/// A field changed where its hook has no `Tx`; a change only ever clears a refusal.
+pub fn touched(s: &mut App) {
+    let now = *s.now_ms;
+    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+    step(&mut st.edit, &st.edit_fields, now, Event::Changed);
+}
+
 /// Switches the timer to `Kind::ALL[i]`.
 pub fn pick(s: &mut App, i: usize, tx: &mut Tx) {
     let Some(next) = Kind::ALL.get(i).copied() else { return };
-    if let Some(Form { schedule: Schedule::Timer { kind, .. }, .. }) = form_mut(s) {
-        *kind = next;
-    }
-    dispatch(s, Event::Changed, tx);
+    fields_mut(s).switch(next);
+    changed(s, tx);
 }
 
-pub fn form_mut(s: &mut App) -> Option<&mut Form> {
-    match &mut s.kernel.slots.get_mut(&AUTOMATIONS).edit {
-        Edit::Open(form) => Some(form),
-        Edit::Closed => None,
+/// Switches the interval to the dialog's `i`th unit.
+pub fn pick_unit(s: &mut App, i: usize, tx: &mut Tx) {
+    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+    let Edit::Open(form) = &st.edit else { return };
+    let Schedule::Timer { units, .. } = &form.schedule else { return };
+    let Some(unit) = units.get(i).copied() else { return };
+    st.edit_fields.unit = unit;
+    changed(s, tx);
+}
+
+/// Turns cron weekday `day` (0 is Sunday) on or off.
+pub fn toggle_day(s: &mut App, day: usize, tx: &mut Tx) {
+    if let Some(on) = fields_mut(s).days.get_mut(day) {
+        *on = !*on;
     }
+    changed(s, tx);
+}
+
+pub fn set_ends(s: &mut App, on: bool, tx: &mut Tx) {
+    fields_mut(s).ends_on = on;
+    changed(s, tx);
+}
+
+pub fn fields_mut(s: &mut App) -> &mut Fields {
+    &mut s.kernel.slots.get_mut(&AUTOMATIONS).edit_fields
 }

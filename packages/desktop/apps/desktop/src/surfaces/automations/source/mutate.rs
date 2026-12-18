@@ -153,24 +153,26 @@ pub fn apply_edit(s: &mut App, server: &ServerKey, id: &str, row: Option<Box<Aut
     st.note_rows_changed();
 }
 
-/// A fixture's edit: the row with `update` applied. A fixture can't work out the next run of a
-/// new trigger or read a new end time, so it drops the next run and keeps the end time.
+/// A fixture's edit: the row with `update` applied, its next run worked out in UTC.
 pub fn fixture_edit(s: &App, server: &ServerKey, id: &str, update: &AutomationUpdate) -> Option<Box<AutomationInfo>> {
     let mut row = s.kernel.slots.get(&AUTOMATIONS).servers.get(server)?.rows.iter().find(|r| r.id == id)?.clone();
+    let now = *s.now_ms;
     if let Some(name) = &update.name {
         row.name.clone_from(name);
     }
     if let Some(trigger) = &update.trigger {
         row.trigger = trigger.clone();
-        row.next_due_at = None;
+        row.next_due_at = super::super::edit::fixture_next_run(trigger, now);
     }
     if let Some(action) = &update.action {
         row.action = action.clone();
     }
-    if update.expires == Some(AutomationExpiry::Never) {
-        row.expires = None;
+    match &update.expires {
+        Some(AutomationExpiry::Never) => row.expires = None,
+        Some(AutomationExpiry::At(at)) => row.expires = super::super::format::parse_iso_instant(at, "UTC"),
+        None => {}
     }
-    row.time.updated = *s.now_ms;
+    row.time.updated = now;
     Some(Box::new(row))
 }
 

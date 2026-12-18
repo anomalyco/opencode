@@ -8,7 +8,6 @@
 mod delete_dialog;
 mod detail;
 mod edit;
-mod edit_dialog;
 mod fold;
 pub mod format;
 mod list;
@@ -65,6 +64,7 @@ pub struct State {
     pub mutate: MutatePhase,
     pub delete_modal: DeleteModal,
     edit: edit::Edit,
+    edit_fields: edit::Fields,
     pub results: Arc<Mutex<Vec<BgResult>>>,
     /// Lock-free flag set after pushing into `results` so idle polls skip locking the mutex.
     pub has_results: Arc<AtomicBool>,
@@ -107,6 +107,7 @@ impl Default for State {
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,
             edit: edit::Edit::Closed,
+            edit_fields: edit::Fields::default(),
             results: Arc::new(Mutex::new(Vec::new())),
             has_results: Arc::new(AtomicBool::new(false)),
             wake: std::cell::Cell::new(source::PollWake::Idle),
@@ -293,7 +294,7 @@ impl Feature<App> for AutomationsFeature {
             OverlayRegistration::<App>::new(edit::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    edit_dialog::view(s, p, cx)
+                    edit::view(s, p, cx)
                 })
                 .with_dismiss(|s, tx| { edit::close(s, tx); }),
         );
