@@ -125,6 +125,20 @@ thread_local! {
         RefCell::new(SessionLru::new());
 }
 
+/// Detects code blocks nested inside blockquotes or list items where leading container markers
+/// stop the byte scan's column-4 indentation check before the code block's own indentation.
+fn blocks_have_code(blocks: &[Block], rem: usize) -> bool {
+    if rem == 0 {
+        return true;
+    }
+    blocks.iter().any(|b| match b {
+        Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) => true,
+        Block::Quote(inner) => blocks_have_code(inner, rem - 1),
+        Block::List { items, .. } => items.iter().any(|item| blocks_have_code(item, rem - 1)),
+        _ => false,
+    })
+}
+
 /// Fused single-pass byte scan + at most one `parse_cached_with` call for all user-bubble flags.
 fn compute_scan(src: &str) -> UserMarkdownScan {
     if src.is_empty() {
@@ -357,6 +371,9 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
         }
         if has_block {
             flags |= HAS_BLOCK;
+            if (flags & (HAS_FENCE | HAS_INDENTED_CODE) == 0) && blocks_have_code(&blocks, 256) {
+                flags |= HAS_INDENTED_CODE;
+            }
         }
     }
 
