@@ -6,9 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["install", "use-rune-sha"]
+default = ["install"]
 install = ["dep:icu_normalizer", "dep:net-trust", "dep:ring", "dep:rune-deflate", "dep:ureq"]
-use-rune-sha = []
 
 [dependencies]
 base64.workspace = true

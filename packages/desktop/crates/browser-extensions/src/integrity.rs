@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine as _;
-#[cfg(feature = "use-rune-sha")]
+#[cfg(use_rune_sha)]
 use rune_sha::Sha256;
 use serde_json::Value;
 // `apps/browser-engine` includes this file via `#[path]` without `rune-sha`.
-#[cfg(not(feature = "use-rune-sha"))]
+#[cfg(not(use_rune_sha))]
 use sha2::{Digest, Sha256};
 
 use super::manifest::{constant_time_eq, derive_id_from_key_b64, is_valid_ext_id};
