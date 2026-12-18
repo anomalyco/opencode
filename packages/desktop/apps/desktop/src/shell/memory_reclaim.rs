@@ -139,6 +139,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     let _ = win_compact_event(s, now, false);
     let input_waiting = tx.input_waiting();
+    if input_waiting || (tx.window_visible() && (changed || !s.running.is_empty())) {
+        crate::rune_mcp::on_active(s);
+    }
     let slice_active = slice::is_active(s);
     // O(1) steady-state short-circuit when nothing changed, no input is waiting, no incremental
     // maintenance slice is in flight, and the active sweep deadline has not arrived.

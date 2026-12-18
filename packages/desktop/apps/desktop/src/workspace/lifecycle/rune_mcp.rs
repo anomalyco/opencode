@@ -229,21 +229,39 @@ fn sync_grace_wake(s: &App, now: f64, tx: &mut Tx) {
     apply_grace_wake(slot, GraceWakeEvent::Sync { now, now_inst, next_due }, tx);
 }
 
-/// Drops idle leave-grace `client-mcp` connections and cancels any armed grace-sweep wake on
-/// `App::on_rest`.
+/// Marks this window as resting, drops idle leave-grace `client-mcp` connections once all
+/// registered windows are resting, and cancels the armed grace-sweep wake if none remain.
 pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
-    let still_has_grace = if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
-        opencode_feature_workspace_tools::rune_mcp::drop_idle_grace(s);
-        opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s)
+    let (rested, still_has_grace) = if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+        let rested = opencode_feature_workspace_tools::rune_mcp::drop_idle_grace(s);
+        (rested, opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s))
     } else {
-        false
+        (false, false)
     };
-    if !still_has_grace
-        && let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP)
-    {
-        apply_grace_wake(slot, GraceWakeEvent::Clear, tx);
+    if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        if rested {
+            slot.is_rested.set(true);
+        }
+        if !still_has_grace {
+            apply_grace_wake(slot, GraceWakeEvent::Clear, tx);
+        }
     }
 }
+
+/// Clears this window's resting state on real resume/activity (single `Cell<bool>` check when
+/// already active; not called on pure timer wakes such as a 10 s `GraceWake` sweep).
+pub(crate) fn on_active(s: &App) {
+    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+        return;
+    };
+    if !slot.is_rested.replace(false) {
+        return;
+    }
+    if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+        opencode_feature_workspace_tools::rune_mcp::mark_window_active(s);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PollStamp {
     sync: std::cell::Cell<Option<SyncInputs>>,
@@ -251,6 +269,7 @@ pub(crate) struct PollStamp {
     mcp_wake: std::cell::Cell<McpWake>,
     sync_defer: std::cell::Cell<SyncDefer>,
     grace_wake: std::cell::Cell<GraceWake>,
+    is_rested: std::cell::Cell<bool>,
 }
 
 pub(crate) static RUNE_MCP_STAMP: opencode_kernel::Slot<PollStamp> = opencode_kernel::Slot::new();
@@ -608,6 +627,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .try_untracked(&RUNE_MCP_STAMP)
         .and_then(|c| c.held_call.borrow_mut().take());
     let first = held.or_else(|| opencode_feature_workspace_tools::rune_mcp::try_recv_call(s));
+    if first.is_some() {
+        on_active(s);
+    }
     if !is_deferring_route_sync(s) || first.is_some() {
         let inputs = sync_inputs(s);
         let prev = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).and_then(|c| c.sync.get());
@@ -651,6 +673,7 @@ impl App {
             cell.sync.set(None);
             cell.sync_defer.set(SyncDefer::Idle);
             cell.grace_wake.set(GraceWake::Idle);
+            cell.is_rested.set(false);
         }
     }
 
@@ -661,6 +684,7 @@ impl App {
             cell.mcp_wake.set(McpWake::Idle);
             cell.sync_defer.set(SyncDefer::Idle);
             cell.grace_wake.set(GraceWake::Idle);
+            cell.is_rested.set(false);
             drop(cell.held_call.borrow_mut().take());
         }
     }

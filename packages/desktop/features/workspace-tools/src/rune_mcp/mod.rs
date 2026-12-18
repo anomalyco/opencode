@@ -242,6 +242,8 @@ pub struct RuneMcpHub {
     inner: Mutex<HubInner>,
     /// Lock-free mirror of `inner.next_grace_due.is_some()` so quiet ticks skip locking `inner`.
     has_grace: AtomicBool,
+    /// Lock-free mirror of `!inner.rested_windows.is_empty()` so resume checks skip locking `inner`.
+    has_rested: AtomicBool,
 }
 
 impl RuneMcpHub {
@@ -265,6 +267,7 @@ impl RuneMcpHub {
                 unsupported_retry,
             }),
             has_grace: AtomicBool::new(false),
+            has_rested: AtomicBool::new(false),
         })
     }
 
@@ -348,7 +351,9 @@ impl RuneMcpHub {
                 drop(inner);
                 return close_later(Vec::new(), [entry], retired);
             };
-            inner.rested_windows.remove(&window_id);
+            if inner.rested_windows.remove(&window_id) {
+                self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
+            }
             let dropped = take_windows(&mut inner.windows, |w, k, win| {
                 w == window_id && (!keep.contains(&win.runtime) || (win.runtime == entry.runtime && *k != key))
             });
@@ -416,7 +421,9 @@ impl RuneMcpHub {
     fn remove_window(self: &Arc<Self>, window_id: u64, retired: Vec<parents::ParentsMap>) {
         let (to_drop, dropped) = {
             let mut inner = lock(&self.inner);
-            inner.rested_windows.remove(&window_id);
+            if inner.rested_windows.remove(&window_id) {
+                self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
+            }
             inner.browser_rpc_attached.retain(|(w, _), _| *w != window_id);
             let dropped = take_windows(&mut inner.windows, |w, _, _| w == window_id);
             if dropped.is_empty() && (!inner.windows.is_empty() || inner.next_grace_due.is_none()) {
@@ -444,23 +451,36 @@ impl RuneMcpHub {
         next_due
     }
 
-    fn drop_idle_grace_for_window(self: &Arc<Self>, window_id: u64, now: Instant) {
+    fn mark_window_active_id(&self, window_id: u64) {
+        if !self.has_rested.load(Ordering::Acquire) {
+            return;
+        }
+        let mut inner = lock(&self.inner);
+        if inner.rested_windows.remove(&window_id) {
+            self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
+        }
+    }
+
+    fn drop_idle_grace_for_window(self: &Arc<Self>, window_id: u64, now: Instant) -> bool {
         let to_drop = {
             let mut inner = lock(&self.inner);
             if !inner.windows.keys().any(|(w, _)| *w == window_id) {
-                return;
+                return false;
             }
-            inner.rested_windows.insert(window_id);
+            if inner.rested_windows.insert(window_id) {
+                self.has_rested.store(true, Ordering::Release);
+            }
             if inner.next_grace_due.is_none() {
-                return;
+                return true;
             }
             let all_rested = inner.windows.keys().all(|(w, _)| inner.rested_windows.contains(w));
             if !all_rested && inner.next_grace_due.is_none_or(|due| now < due) {
-                return;
+                return true;
             }
             Self::reconcile_locked(self, &mut inner, now, !all_rested, &[])
         };
         close_later(to_drop, std::iter::empty(), Vec::new());
+        true
     }
 
     fn reconcile_locked(
@@ -667,13 +687,24 @@ pub fn sweep_expired_grace(host: &dyn RuneMcpHost, now: Instant) -> Option<Insta
 }
 
 /// Marks the calling window as resting and drops all leave-grace `client-mcp` connections once
-/// every registered window is resting (a no-op for unregistered windows so they never evict
-/// another window's active leave grace).
-pub fn drop_idle_grace(host: &dyn RuneMcpHost) {
+/// every registered window is resting. Returns `true` if the window was registered (a no-op
+/// returning `false` for unregistered windows so they never evict another window's leave grace).
+pub fn drop_idle_grace(host: &dyn RuneMcpHost) -> bool {
     let mcp = host.rune_mcp();
-    mcp.hub.drop_idle_grace_for_window(mcp.window_id, Instant::now());
+    mcp.hub.drop_idle_grace_for_window(mcp.window_id, Instant::now())
 }
+
+/// Clears the calling window's resting flag on real activity/resume (lock-free when no window is
+/// resting) so another window resting later will not prematurely evict unexpired grace.
+pub fn mark_window_active(host: &dyn RuneMcpHost) {
+    let mcp = host.rune_mcp();
+    mcp.hub.mark_window_active_id(mcp.window_id);
+}
+
 pub fn poll(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
+    if tx.input_waiting() {
+        mark_window_active(host);
+    }
     sync_window(host);
     if has_idle_grace(host) {
         let now = Instant::now();
