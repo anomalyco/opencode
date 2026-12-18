@@ -31,6 +31,7 @@ import artifactMigration from "@opencode/core/database/migration/20261125001949_
 import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
 import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
 import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
+import rehomeAutomationsMigration from "@opencode/core/database/migration/20261217171500_rehome_stranded_automations"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -841,6 +842,45 @@ describe("DatabaseMigration", () => {
         ])
         expect(yield* db.all(sql`SELECT * FROM session_v2`)).toEqual([{ id: "session" }])
         expect(yield* db.all(sql`SELECT * FROM blob_v2`)).toEqual([{ id: "blob" }])
+      }),
+    )
+  })
+
+  test("moves automations left behind when their directory got a new project", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL)`)
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL)`)
+        yield* db.run(
+          sql`CREATE TABLE automation (id text PRIMARY KEY, project_id text NOT NULL, session_id text, directory text NOT NULL)`,
+        )
+        yield* db.run(sql`INSERT INTO project VALUES
+          ('plain', '/work/repo'), ('nested', '/work/repo/sub'), ('git', '/work/repo'),
+          ('other', '/elsewhere'), ('sibling', '/work/repository')`)
+        yield* db.run(
+          sql`INSERT INTO session_v2 VALUES ('root', 'git'), ('child', 'git'), ('moved', 'other'), ('kept', 'plain')`,
+        )
+        yield* db.run(sql`INSERT INTO automation VALUES
+          ('stranded', 'plain', 'root', '/work/repo'),
+          ('stranded_nested', 'nested', 'child', '/work/repo/sub'),
+          ('other_project', 'plain', 'moved', '/work/repo'),
+          ('sibling_project', 'sibling', 'root', '/work/repository'),
+          ('in_sync', 'plain', 'kept', '/work/repo'),
+          ('no_session', 'plain', NULL, '/work/repo'),
+          ('missing_session', 'plain', 'gone', '/work/repo')`)
+
+        yield* DatabaseMigration.applyOnly(db, [rehomeAutomationsMigration])
+
+        expect(yield* db.all(sql`SELECT id, project_id FROM automation ORDER BY id`)).toEqual([
+          { id: "in_sync", project_id: "plain" },
+          { id: "missing_session", project_id: "plain" },
+          { id: "no_session", project_id: "plain" },
+          { id: "other_project", project_id: "plain" },
+          { id: "sibling_project", project_id: "sibling" },
+          { id: "stranded", project_id: "git" },
+          { id: "stranded_nested", project_id: "git" },
+        ])
       }),
     )
   })
