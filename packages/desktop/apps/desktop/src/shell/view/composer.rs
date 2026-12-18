@@ -679,7 +679,8 @@ pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: C
 pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
     let dir = info.map_or(String::new(), |i| s.tilde(crate::servers::runtime::active(s), &i.directory));
     let live = s.live();
-    let conn_label = if live { t!("dialog.provider.connected") } else { t!("rune.send.disconnected") };
+    let connected = live && !crate::reconnect::down(s) && !crate::launch::offline(s);
+    let conn_label = if connected { t!("dialog.provider.connected") } else { t!("rune.send.disconnected") };
     row()
         .key("status")
         .role("contentinfo")
