@@ -1,5 +1,7 @@
 //! Edge-to-edge automation list and workbench, stacked in narrow panes.
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
@@ -17,12 +19,12 @@ const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
-    let all = source::entries(s);
-    let filtered = source::filtered_entries(s, &all);
+    let proj = source::projection(s);
+    let filtered = source::filtered_entries(s, &proj.entries);
     let selected = source::selected_entry(s, &filtered);
-    let target = source::draft_target(s, selected);
+    let target = source::draft_target(s, selected.map(Rc::as_ref));
 
-    if all.is_empty() {
+    if proj.entries.is_empty() {
         return col()
             .key("automations-panel")
             .w_full()
@@ -53,7 +55,7 @@ pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
             .child(parts::rule(p))
     };
     panel.key("automations-panel").w_full().h_full().min_h(0.0).children(selected.map(|entry| {
-        detail::inspector(s, p, entry, source::multi_project(&all), detail_width)
+        detail::inspector(s, p, entry, proj.multi_project, detail_width)
     }))
 }
 

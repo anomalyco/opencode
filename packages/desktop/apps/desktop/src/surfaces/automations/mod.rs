@@ -19,6 +19,7 @@ pub(super) mod story;
 pub mod view;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -69,6 +70,26 @@ pub struct State {
     pub wake: std::cell::Cell<source::PollWake>,
     /// Last checked input version stamp gating open and background Automations polling.
     pub poll_stamp: std::cell::Cell<Option<source::PollStamp>>,
+    /// Monotonic revision bumped whenever `servers` keys or any server's `rows` change so the
+    /// projected entries cache stays warm across query, selection, fold, and poll-phase updates.
+    rows_version: u64,
+    /// Per-window cached projected entries and `multi_project` flag (interior mutability avoids
+    /// dirtying the tracked slot when reading inside a view).
+    entries_cache: std::cell::RefCell<Option<source::EntriesCache>>,
+}
+
+impl State {
+    #[inline]
+    fn note_rows_changed(&mut self) {
+        self.rows_version = self.rows_version.wrapping_add(1);
+    }
+
+    #[inline]
+    fn clear_entries_cache(&self) {
+        if let Ok(mut cache) = self.entries_cache.try_borrow_mut() {
+            *cache = None;
+        }
+    }
 }
 
 impl Default for State {
@@ -86,6 +107,8 @@ impl Default for State {
             has_results: Arc::new(AtomicBool::new(false)),
             wake: std::cell::Cell::new(source::PollWake::Idle),
             poll_stamp: std::cell::Cell::new(None),
+            rows_version: 0,
+            entries_cache: std::cell::RefCell::new(None),
         }
     }
 }
@@ -157,7 +180,7 @@ pub fn open_new_automation(s: &mut App, prompt: Option<&str>, tx: &mut Tx) {
     let all = source::entries(s);
     let filtered = source::filtered_entries(s, &all);
     let selected = source::selected_entry(s, &filtered);
-    let Some((server, directory)) = source::draft_target(s, selected) else { return };
+    let Some((server, directory)) = source::draft_target(s, selected.map(Rc::as_ref)) else { return };
     if server != *crate::servers::runtime::active(s) {
         crate::servers::runtime::switch(s, &server);
     }
@@ -222,7 +245,10 @@ pub fn cancel_delete(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub fn confirm_delete(s: &mut App, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
-    let entry = source::entries(s).into_iter().find(|e| e.key == key && e.server == *server && e.row.id == id);
+    let entry = source::entries(s)
+        .iter()
+        .find(|e| e.key == key && e.server == *server && e.row.id == id)
+        .map(Rc::clone);
     s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Closed;
     if let Some(entry) = entry {
         source::mutate(s, &entry, Operation::Delete, tx);
