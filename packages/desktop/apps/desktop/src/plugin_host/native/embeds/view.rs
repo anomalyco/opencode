@@ -1,19 +1,18 @@
 //! `ui.embed` host node rendering: live isolated browser surface (main window or auxiliary
 //! window forwarding) with clean fallback status frame on unsupported / `wasm32` / error states.
 
+use opencode_ui::palette::{self, Pal};
+use opencode_ui::style::{UI_MED, UI_SMALL};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::el;
 use rune::{Align, El, col, icon, text};
 use rune_psychoscript::NodeArgs;
 use rune_theme_opencode::icons as ic;
 
-use super::{EMBEDS, EmbedPhase, UNAVAILABLE_MSG};
+use super::{EmbedPhase, UNAVAILABLE_MSG};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::App;
-use crate::palette::Pal;
 use crate::plugin_host::cx::{self, Dep};
-use crate::plugin_host::native::p;
-use crate::view::{UI_MED, UI_SMALL};
 
 /// `ui.embed` host node: renders a plugin-owned isolated web surface inside any panel, dialog,
 /// slot, or floating auxiliary window.
@@ -23,11 +22,12 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     let label = a.string("label").map(str::to_owned);
     let plugin = cx::rendering().ok_or("ui.embed draws only in a plugin render")?;
     let dark = a.dark();
-    let pal = p(a);
+    let pal = *palette::pal(dark);
     cx::read(Dep::Embed(plugin.clone(), embed_id.clone()));
     cx::read(Dep::EmbedEngine);
     cx::with_app(|app| {
-        let embeds = app.kernel.slots.get(&EMBEDS);
+        let host: &dyn super::host::EmbedsHost = app;
+        let embeds = host.embeds();
         let Some(entry) = embeds.get_owned(&plugin, &embed_id) else {
             let heading = label.as_deref().unwrap_or("Web Embed");
             return Ok(fallback_frame(&pal, &embed_id, heading, "Embed closed or unavailable.", radius, pal.bg_base));
@@ -41,13 +41,13 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             .unwrap_or("Web Embed");
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let engine_status = app.workspace_panes.browser.host.status();
+            let engine_status = host.engine_status();
             use browser_pane::EngineStatus as Es;
-            let engine_live = app.use_mock_browser() || matches!(engine_status, Es::Unchecked | Es::Installed | Es::Connecting | Es::Ready);
+            let engine_live = host.use_mock_browser() || matches!(engine_status, Es::Unchecked | Es::Installed | Es::Connecting | Es::Ready);
             if let Some(tab_id) = entry.phase.tab_id()
                 && !matches!(entry.phase, EmbedPhase::Error { .. })
                 && engine_live
-                && app.workspace_panes.browser.host.tab(tab_id).is_some()
+                && host.has_tab(tab_id)
             {
                 super::note_embed_drawn(tab_id);
                 let (surface, node_key) = if let Some((parent_handle, aux_waker)) = crate::plugin_host::aux_windows::aux_render_context() {
@@ -66,14 +66,14 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                     let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
                     let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
                     let focus = |s: &mut App, tid: u64| {
-                        s.kernel.slots.get_mut(&EMBEDS).focused_embed_tab = Some(tid);
+                        super::host::EmbedsHost::embeds_mut(s).focused_embed_tab = Some(tid);
                         s.workspace_panes.browser.host.focus_embed_tab(tid);
                     };
                     let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), app.effective_zoom());
                     let surface = app.workspace_panes.browser.host
                         .surface_el(key, surface_id, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
                         .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
-                            let embeds = s.kernel.slots.get_mut(&EMBEDS);
+                            let embeds = super::host::EmbedsHost::embeds_mut(s);
                             if focused {
                                 embeds.focused_embed_tab = Some(tab_id);
                             } else if embeds.focused_embed_tab == Some(tab_id) {
