@@ -14,6 +14,10 @@ use crate::{App, Source};
 pub(crate) static REWIND: opencode_kernel::Slot<RewindState> = opencode_kernel::Slot::new();
 
 impl RewindHost for App {
+    fn assistive(&self) -> bool {
+        crate::speech::listening(self)
+    }
+
     fn rewind(&self) -> &RewindState {
         self.kernel.slots.get(&REWIND)
     }

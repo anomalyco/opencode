@@ -138,6 +138,7 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn stop_running_family(&mut self, _session: &str) -> Vec<String> { Vec::new() }
     fn restore_running(&mut self, _sessions: Vec<String>) {}
     fn is_simulated(&self) -> bool { false }
+    fn assistive(&self) -> bool { false }
     fn clear_playback(&mut self, _session: &str) {}
     fn send_write(&mut self, _write: Write) -> bool { false }
     fn status_text(&self) -> &str { "" }
@@ -537,7 +538,7 @@ pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, i
     if session.is_empty() || !can_rewind_session(host, session) { return None; }
     let busy = host.rewind().busy_on(host.rewind_server(), session);
     let latest = is_latest_user(host, session, id);
-    let turn = opencode_ui::style::a11y_active()
+    let turn = host.assistive()
         .then(|| host.transcript(session).and_then(|t| t.hot_index_of(id).map(|i| session_view::timeline::turn_of(t, i).0)))
         .flatten();
     let button = |key: &str, label: &'static str, glyph: &'static rune::Icon, item: &'static str| {
@@ -564,7 +565,7 @@ pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, i
 pub fn user_actions_version(host: &dyn RewindHost, session: &str, id: &str) -> u64 {
     if session.is_empty() || !can_rewind_session(host, session) { return 0; }
     let latest = is_latest_user(host, session, id);
-    1 | (u64::from(latest) << 1) | (u64::from(host.rewind().busy_on(host.rewind_server(), session)) << 2)
+    1 | (u64::from(latest) << 1) | (u64::from(host.rewind().busy_on(host.rewind_server(), session)) << 2) | (u64::from(host.assistive()) << 3)
 }
 
 const MAX_LATEST_USER: usize = 16;

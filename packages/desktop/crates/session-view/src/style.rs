@@ -441,14 +441,19 @@ pub fn markdown_styled_wrap<S: TimelineHost>(
         code_wrap,
         None,
         None,
+        0,
     )
 }
+
+/// Accessibility heading-level shift placing transcript reply headings under session `h1` + turn `h2`.
+pub(crate) const REPLY_HEADING_OFFSET: u8 = 2;
 
 /// Split-render options threaded from `timeline::stream_prefix` into [`markdown_styled_wrap_split`].
 #[derive(Clone, Copy)]
 pub(crate) struct SplitMarkdownOpts {
     pub(crate) table_key: Option<crate::table_fmt::TableCacheKey>,
     pub(crate) code_index_offset: usize,
+    pub(crate) heading_level_offset: u8,
 }
 
 #[inline]
@@ -499,6 +504,7 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
     code_wrap: CodeWrap,
     hints: Option<MarkdownHints>,
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    heading_level_offset: u8,
 ) -> El {
     let table_key = stream_key.map(|k| {
         crate::table_fmt::TableCacheKey::new(k.source_id, crate::table_fmt::StreamRole::Full)
@@ -520,10 +526,7 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
         code_wrap,
         hints,
         stream_key,
-        SplitMarkdownOpts {
-            table_key,
-            code_index_offset: 0,
-        },
+        SplitMarkdownOpts { table_key, code_index_offset: 0, heading_level_offset },
     )
 }
 
@@ -635,7 +638,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
         });
         let md = configure_markdown_offset::<S>(
             p,
-            base,
+            base.heading_level_offset(split_opts.heading_level_offset),
             MarkdownExtras {
                 style,
                 highlights,
