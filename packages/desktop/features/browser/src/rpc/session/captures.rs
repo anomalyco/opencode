@@ -374,7 +374,7 @@ pub(in super::super) fn prune_captures_to_budget(
 /// Trims cold non-protected browser RPC captures (`att.captures` + `preserved_captures`) down to
 /// [`MAX_REST_IDLE_CAPTURE_BYTES`] (`4 MiB`) on `Maintenance` and `FullRest` sweeps, offloading
 /// dropped `Vec<u8>` buffers via `opencode_ui::drop_off_ui`. O(1) no-op when already under budget.
-pub(crate) fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
+pub fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
     let active_server = app.active_server().clone();
     let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
     let needs_trim = {

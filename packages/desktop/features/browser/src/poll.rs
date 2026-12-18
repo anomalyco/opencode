@@ -334,10 +334,10 @@ pub struct BrowserVisibilityState {
     /// Last laid-out `(width_pt, height_pt, scale)` observed per `BrowserPaneTarget` for pre-resizing
     /// newly revealed hidden tabs ahead of `SetVisibleTabs`.
     pub pane_viewports: std::cell::Cell<[Option<(f32, f32, f32)>; 3]>,
-    pub(crate) cache: super::poll_fast::BrowserPollCache,
+    pub cache: super::poll_fast::BrowserPollCache,
 }
 
-pub(crate) fn prune_panel_surface_tab(app: &dyn BrowserSurfaceHost, id: u64) {
+pub fn prune_panel_surface_tab(app: &dyn BrowserSurfaceHost, id: u64) {
     let mut changed = false;
     app.browser().panel_surfaces.borrow_mut().retain(|_, ids| {
         let before = ids.len();
@@ -421,7 +421,7 @@ pub(super) fn is_browser_hard_hidden(app: &dyn BrowserSurfaceHost) -> bool {
 /// Snapshots an active closing browser tab's laid-out viewport into `pane_viewports` before
 /// close so the replacement tab revealed by middle-click / close pre-resizes before waking.
 /// Ignores inactive tabs so closing a hidden tab never poisons `pane_viewports` with stale data.
-pub(crate) fn note_closing_browser_tab_viewport(app: &dyn BrowserSurfaceHost, pane: BrowserPaneTarget, tab_id: u64) {
+pub fn note_closing_browser_tab_viewport(app: &dyn BrowserSurfaceHost, pane: BrowserPaneTarget, tab_id: u64) {
     let host = &app.browser().host;
     if !host.visible_tabs().contains(&tab_id) {
         return;
@@ -571,7 +571,7 @@ fn sync_visible_browser_tabs_at(app: &mut dyn BrowserSurfaceHost, now: Instant, 
     vis.cache.set_vis_stamp(can_stamp.then(|| super::poll_fast::vis_stamp(app)), sibling_guards);
 }
 
-pub(crate) fn browser_visibility_wake_at(app: &dyn BrowserRpcHost, now: Instant, connected: bool) -> Option<Instant> {
+pub fn browser_visibility_wake_at(app: &dyn BrowserRpcHost, now: Instant, connected: bool) -> Option<Instant> {
     let b = app.browser_untracked();
     [b.visibility.slide.wake_at(), super::residency::browser_residency_wake_at(app, now, connected), b.host.drawn_viewport_wake_at()]
         .into_iter()
@@ -610,7 +610,7 @@ pub fn poll_browser(app: &mut dyn BrowserRpcHost) -> bool {
 }
 
 /// Single-clock, single-lock poll returning `(changed, engine_connected, engine_ready)`.
-pub(crate) fn poll_browser_at(app: &mut dyn BrowserRpcHost, now: Instant) -> (bool, bool, bool) {
+pub fn poll_browser_at(app: &mut dyn BrowserRpcHost, now: Instant) -> (bool, bool, bool) {
     super::poll_fast::reconcile_drawn_viewports(app, now);
     super::audio::sync_browser_audio_prefs(app);
     // Every poll comes here: the pane is written only when the engine has something.

@@ -533,7 +533,7 @@ pub(in super::super) fn is_dormant_poll(
 
 /// O(1) quiet-settled probe for `tick_cadence` (`SKIP_BROWSER_RPC_QUIET`).
 #[inline]
-pub(crate) fn is_quiet_settled_poll(app: &dyn BrowserRpcHost, browser_dormant: bool) -> bool {
+pub fn is_quiet_settled_poll(app: &dyn BrowserRpcHost, browser_dormant: bool) -> bool {
     is_quiet_settled_poll_at(app, None, browser_dormant)
 }
 
@@ -541,7 +541,7 @@ pub(crate) fn is_quiet_settled_poll(app: &dyn BrowserRpcHost, browser_dormant: b
 /// plus a pending-worker-message bit) read by `CadenceCleanCert` so off-thread completions
 /// invalidate cached quiet certificates in 0 ms without dropping messages.
 #[inline]
-pub(crate) fn cert_epochs(app: &dyn BrowserRpcHost) -> (u64, u64) {
+pub fn cert_epochs(app: &dyn BrowserRpcHost) -> (u64, u64) {
     let mut worker_pending = 0u64;
     if let Some(st) = app.try_rpc_untracked() {
         let cell_id = app.rpc_cell().0;
@@ -560,7 +560,7 @@ pub(crate) fn cert_epochs(app: &dyn BrowserRpcHost) -> (u64, u64) {
 
 /// Earliest window-clock deadline (`f64`, or `f64::INFINITY` when zero timers are armed) for
 /// `BROWSER_RPC`, or `None` if an armed deadline is imminent (`<= 1 ms`).
-pub(crate) fn next_due_clock(app: &dyn BrowserRpcHost, now_clock: f64) -> Option<f64> {
+pub fn next_due_clock(app: &dyn BrowserRpcHost, now_clock: f64) -> Option<f64> {
     let Some(st) = app.try_rpc_untracked() else {
         return Some(f64::INFINITY);
     };

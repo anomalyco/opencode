@@ -58,7 +58,7 @@ fn has_idle_tab_blockers(browser: &super::BrowserPane, t: &browser_pane::Browser
 /// True when `tab_id` is currently selected in an open pane (`Side`, `Split`, `Bottom`) of the
 /// active panel session (including while temporarily covered by Settings, narrow layout, or OS
 /// window occlusion/minimization) so its Frame-0 snapshot must remain retained across occlusion.
-pub(super) fn is_selected_in_open_pane(app: &dyn BrowserSurfaceHost, browser: &super::BrowserPane, tab_id: u64) -> bool {
+pub fn is_selected_in_open_pane(app: &dyn BrowserSurfaceHost, browser: &super::BrowserPane, tab_id: u64) -> bool {
     let (side_open, bottom_open) = (app.side_open(), app.bottom_open());
     if !side_open && !bottom_open {
         return false;
@@ -174,14 +174,14 @@ pub fn hibernate_browser_tab(app: &mut dyn BrowserSurfaceHost, tab_id: u64) -> b
 }
 
 /// Hibernates previously resolved browser tab IDs using strictly window-wide state.
-pub(crate) fn hibernate_browser_tab_ids(app: &mut dyn BrowserSurfaceHost, tab_ids: &[u64]) {
+pub fn hibernate_browser_tab_ids(app: &mut dyn BrowserSurfaceHost, tab_ids: &[u64]) {
     for &tab_id in tab_ids {
         hibernate_browser_tab(app, tab_id);
     }
 }
 
 /// Collects eligible live browser tab IDs for `(server, sid)` and its subagent family on `server`.
-pub(crate) fn eligible_browser_tabs_to_hibernate(app: &dyn BrowserSurfaceHost, server: &ServerKey, sid: &str) -> Vec<u64> {
+pub fn eligible_browser_tabs_to_hibernate(app: &dyn BrowserSurfaceHost, server: &ServerKey, sid: &str) -> Vec<u64> {
     app.browser().session_tabs
         .iter()
         .filter(|((owner_srv, owner), _)| {
@@ -327,7 +327,7 @@ fn lookup_residency_cache(app: &dyn BrowserRpcHost, now: Instant, connected: boo
 /// `Hidden` tabs reaching [`FREEZE_AFTER`], and hibernates eligible `Hidden`/`Frozen` tabs
 /// reaching [`HIBERNATE_AFTER`]. Read-only fast exit when no tab is due so
 /// `Tracked<BrowserPane>` is never dirtied needlessly.
-pub(crate) fn tick_browser_residency_at(app: &mut dyn BrowserRpcHost, now: Instant, connected: bool) {
+pub fn tick_browser_residency_at(app: &mut dyn BrowserRpcHost, now: Instant, connected: bool) {
     let ResidencyCacheLookup::Miss(stamp) = lookup_residency_cache(&*app, now, connected) else { return };
     let browser = app.browser_untracked();
     let host = &browser.host;
@@ -419,7 +419,7 @@ pub(crate) fn tick_browser_residency_at(app: &mut dyn BrowserRpcHost, now: Insta
 
 /// Earliest deadline at which a hidden/frozen browser tab reaches [`DROP_HIDDEN_SURFACE_AFTER`],
 /// [`FREEZE_AFTER`], or [`HIBERNATE_AFTER`].
-pub(crate) fn browser_residency_wake_at(app: &dyn BrowserRpcHost, now: Instant, connected: bool) -> Option<Instant> {
+pub fn browser_residency_wake_at(app: &dyn BrowserRpcHost, now: Instant, connected: bool) -> Option<Instant> {
     let stamp = match lookup_residency_cache(app, now, connected) {
         ResidencyCacheLookup::Skip => return None,
         ResidencyCacheLookup::Hit(wake) => return wake,

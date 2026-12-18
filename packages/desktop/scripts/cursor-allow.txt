@@ -51,7 +51,7 @@ features/terminal-surface/src/grid/mod.rs | Pointer+Text | 1 | the terminal: the
 features/terminal-surface/src/grid/mod.rs | Text | 1 | the terminal viewport padding around the retained screen region: matches the terminal's I-beam (official's is the ghostty-web widget's own)
 features/terminal-surface/src/grid/pointer.rs | Default | 1 | the terminal's scroll bar, over the terminal's I-beam: packages/ui/src/components/scroll-view.css:34 default
 crates/browser-pane/src/surface.rs | dynamic | 1 | the web page's own cursor, as the engine reports it
-apps/desktop/src/surfaces/browser/comment.rs | Default | 1 | a page note's editor, over the page's cursor
+features/browser/src/comment.rs | Default | 1 | a page note's editor, over the page's cursor
 
 # not-allowed on a disabled control: Desktop's reset is `:not(:disabled)`, so official's `cursor: not-allowed` stays
 crates/opencode-ui/src/widgets.rs | NotAllowed | 1 | `not_allowed`, for a disabled button-v2 that is not loading: packages/ui/src/actions/button/button.css:112-344, submit.css:79 (a loading one keeps the arrow, button.css:232)
@@ -108,6 +108,6 @@ features/connect/src/steps/auth.rs | selectable | 2 | the code and the command's
 apps/desktop/src/workspace/servers/connect_screen/view.rs | selectable | 1 | the `opencode pair` command a person copies: packages/app/src/servers/connect/screen.css:106 user-select: all
 features/connect/src/usage_limit.rs | selectable | 1 | the usage limit's detail: packages/app/src/providers/connect/chatgpt-usage-limit.tsx:73 select-text
 apps/desktop/src/plugin_host/runtime/trust.rs | selectable | 1 | a plugin's origin in the trust prompt: ours only (no official counterpart); kept so the path can be copied
-apps/desktop/src/surfaces/browser/prompts/view.rs | selectable | 1 | a page prompt's message: packages/gui-plugins/src/browser/refusal-bar.tsx:102 select-text
+features/browser/src/prompts/view.rs | selectable | 1 | a page prompt's message: packages/gui-plugins/src/browser/refusal-bar.tsx:102 select-text
 apps/desktop/src/session/composer/location_missing/view.rs | selectable | 1 | the missing location's path: packages/app/src/session/composer/location-missing.css:46 user-select: text
 features/automations/src/parts.rs | selectable | 1 | Automations inspector content box (prompt/code/output): packages/app/src/automations/view.tsx:251 select-text

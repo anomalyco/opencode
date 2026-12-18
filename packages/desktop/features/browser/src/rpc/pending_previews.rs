@@ -108,7 +108,7 @@ impl PendingPreviews {
 /// `BrowserRpcState::sessions` visibility. Callers running during `rpc` poll dispatch (while
 /// `sessions` is temporarily taken via `std::mem::take`) also forward `att.location.directory`
 /// via `fallback_dir`.
-pub(crate) fn browser_rpc_session_directory(app: &dyn BrowserRpcHost, key: &ServerKey, sid: &str) -> Option<String> {
+pub fn browser_rpc_session_directory(app: &dyn BrowserRpcHost, key: &ServerKey, sid: &str) -> Option<String> {
     app.try_rpc_untracked()
         .and_then(|st| st.sessions.get(&(key.clone(), sid.to_owned())))
         .map(|att| att.location.directory.as_str())

@@ -6,50 +6,21 @@
 //! On `wasm32`, no CEF sidecar engine exists (`EngineStatus::Unsupported`), so `browser-pane` is
 //! omitted and this module exposes zero-sized no-op stubs.
 
-pub mod host;
-pub mod links;
-pub mod persist;
+pub use opencode_feature_browser::{PLUGIN, host, links};
 #[cfg(not(target_arch = "wasm32"))]
-mod activity;
+pub use opencode_feature_browser::{
+    BrowserPane, PendingDevtools, activity, audio, comment, context_menu, cookie_import,
+    extensions, keys, openers, persist, poll, poll_fast, preview, prompts, residency, view,
+};
 #[cfg(not(target_arch = "wasm32"))]
-mod audio;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod app_icons;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod comment;
-#[cfg(not(target_arch = "wasm32"))]
-mod comment_describe;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod context_menu;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod cookie_import;
-#[cfg(not(target_arch = "wasm32"))]
-mod cookie_migration;
-#[cfg(not(target_arch = "wasm32"))]
-mod keys;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod extensions;
-#[cfg(not(target_arch = "wasm32"))]
-mod openers;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod preview;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod poll;
-#[cfg(not(target_arch = "wasm32"))] pub(crate) mod poll_fast;
-#[cfg(not(target_arch = "wasm32"))]
-mod preview_pool;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod prompts;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod residency;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod rpc;
+pub mod rpc {
+    pub use opencode_feature_browser::rpc::*;
+    pub use super::rpc_host::BROWSER_RPC;
+}
 #[cfg(not(target_arch = "wasm32"))]
 mod rpc_host;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod view;
 mod host_impl;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use host_impl::from_session_pane as pane_target;
@@ -57,10 +28,6 @@ pub(crate) use host_impl::from_session_pane as pane_target;
 pub use host_impl::{BrowserFeature, claims_app_shortcut_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub use rpc_host::BrowserRpcFeature;
-
-/// The browser plugin's id: its tabs key as `browser:<page id>`.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub const PLUGIN: &str = "browser";
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -116,84 +83,13 @@ pub use web::BrowserPane;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::collections::HashMap;
-    use rune::time::Instant;
-
-    use browser_pane::{BrowserHost, EngineStatus, bare_url};
+    use browser_pane::{EngineStatus, bare_url};
     use opencode_kit::servers::ServerKey;
     use rune::{Tx, Waker};
 
     use super::PLUGIN;
     use crate::App;
     use crate::panels::{SessionPane, panel_key, split_panel_key};
-
-    /// One DevTools call in flight for a plugin or MCP tool.
-    pub struct PendingDevtools {
-        pub done: rune_psychoscript::Completer,
-        pub deadline: Instant,
-        pub tab_id: u64,
-        pub is_dialog: bool,
-    }
-
-    #[derive(Default)]
-    pub struct BrowserPane {
-        pub host: BrowserHost,
-        /// Each `(server, session)` pair's pages, oldest first.
-        pub session_tabs: HashMap<(ServerKey, String), Vec<u64>>,
-        /// DevTools calls a plugin waits on, by the engine's request id.
-        pub devtools: HashMap<u64, PendingDevtools>,
-        /// Settings > Browser's cookie import, Clear browsing data and cookie count (`cookie_import`).
-        pub cookies: super::cookie_import::CookieJobs,
-        /// Each other browser's icon and the browsers' list for Settings > Browser, read off the UI thread (`app_icons`).
-        pub app_icons: super::app_icons::AppIcons,
-        /// Last observed plugin store version for `plugin.browser/rune.sitePermissions`.
-        pub site_permissions_version: u64,
-        /// The store generation `plugin.browser/preferences`' mute rules were last read at.
-        pub audio_prefs_gen: Option<u64>,
-        /// Async preview proxy errors `(tab_id, binding_generation, code)` (e.g. artifact 404).
-        pub preview_errors: Option<(
-            std::sync::mpsc::Sender<(u64, u64, String)>,
-            std::sync::mpsc::Receiver<(u64, u64, String)>,
-        )>,
-        /// Per-tab server & grant-liveness bindings for `PreviewFetch` (strictly bound by `tab_id`
-        /// to the owning session's live server — never consulting the window's active server).
-        pub(crate) preview_bindings: HashMap<u64, super::preview::PreviewTabBinding>,
-        /// Monotonic generation assigned to each `PreviewTabBinding` to guard `preview_errors`.
-        pub(crate) next_preview_gen: u64,
-        /// Active host-owned app-scheme link reviews keyed by `tab_id` (rendered natively above
-        /// the browser panel with a 128-bit CSPRNG token and 500 ms visible+stationary guard).
-        pub active_app_reviews: std::cell::RefCell<HashMap<u64, super::links::AppLinkReview>>,
-        /// Persistent SQLite browsing history store (`history.sqlite`, lazily opened).
-        pub history: std::cell::RefCell<Option<browser_pane::history::HistoryStore>>,
-        /// Serializes human download OS Save dialogs (`EngineMsg::DownloadSaveRequest`) one at a time.
-        pub save_dialog_open: bool,
-        /// Tabs an agent opened or drove while hidden (`machine.ts` `unseen`, blue `tab.activity` dot).
-        pub unseen_tabs: std::collections::HashSet<u64>,
-        /// Tabs whose strip close is in flight (`UP-148` `strip.closing`) so reconciliation never re-adds them.
-        pub closing_tabs: std::collections::HashSet<u64>,
-        /// Tabs a page opened (`PopupOpen`): one whose first navigation only became a download
-        /// closes itself once the download has its place (official `closesUnshown`).
-        pub page_opened_tabs: std::collections::HashSet<u64>,
-        /// Chrome-style opener chains and initial `"New tab"` title holds (`UP-118`).
-        pub openers: super::openers::TabOpeners,
-        /// Floating element-comment spotlight/editor and whole-page note editor (`panel.tsx:1525-1665`).
-        pub overlay: super::comment::BrowserOverlay,
-        /// True while Site information popover is on View 2 ("Site settings") so Escape steps back.
-        pub site_detailed: bool,
-        /// Live Shift key state tracked in `home_modifiers` for synchronous Shift+Click checks.
-        pub shift_held: bool,
-        /// Window visibility and close-slide grace state for multi-pane browser throttling.
-        pub visibility: super::poll::BrowserVisibilityState,
-        /// Browser tab IDs rendered via `ui.browserSurface` inside each visible `(panel_sid, panel_key)`
-        /// (ensures third-party plugins rendering browser surfaces stay awake while visible).
-        pub panel_surfaces: std::cell::RefCell<HashMap<(String, String), Vec<u64>>>,
-        /// One-shot auto-wake retry guard for hibernated `RemoteServer` tabs refused with
-        /// `browser.proxy.required`, keyed by `tab_id -> "host:port"` so persistent engine refusals
-        /// never loop while a fresh tunnel port still auto-recovers once.
-        pub(crate) proxy_wake_tried: HashMap<u64, String>,
-        /// Saved tab ID -> rekeyed runtime tab ID while Stage B lazy favicons hydrate.
-        pub(crate) restored_id_map: HashMap<u64, u64>,
-    }
 
     use super::keys::claims_app_shortcut;
 
@@ -766,7 +662,5 @@ mod native {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::{BrowserPane, PendingDevtools};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::permission_store;

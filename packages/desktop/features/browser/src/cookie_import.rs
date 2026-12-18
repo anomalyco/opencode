@@ -59,7 +59,7 @@ struct PreparedImport {
 /// (`packages/gui-plugins/src/browser/profile/index.ts:102`). On a thread of its own when the
 /// scratch directory exists: it reads a folder and may delete files. Called once the launch is over
 /// (`launch::engine_fetch`).
-pub(crate) fn sweep_left_copies() {
+pub fn sweep_left_copies() {
     let dir = SnapshotScratch::default_dir();
     if !dir.is_dir() {
         return;
@@ -97,7 +97,7 @@ impl CookieJobs {
     /// True when no cookie import, clear, live engine cookie count request, or active Electron
     /// cookie migration is in flight.
     #[inline]
-    pub(crate) fn is_idle(&self) -> bool {
+    pub fn is_idle(&self) -> bool {
         self.import.is_none()
             && self.clear.is_none()
             && self.count.asked.is_none()
@@ -107,7 +107,7 @@ impl CookieJobs {
     /// True when the engine is live & ready with cookie support and the one-shot lazy Electron
     /// cookie migration has not yet checked or started.
     #[inline]
-    pub(crate) fn needs_migration_start(&self, connected: bool, ready: bool, engine_cookies: bool) -> bool {
+    pub fn needs_migration_start(&self, connected: bool, ready: bool, engine_cookies: bool) -> bool {
         connected
             && ready
             && engine_cookies
@@ -248,7 +248,7 @@ pub(super) fn batches(cookies: Vec<WireCookie>) -> Vec<Vec<WireCookie>> {
 
 /// Opens the picker titled `title` and imports the chosen file; `done` gets
 /// `{ imported, failed, protected, skipped }`, `{ error }` or `{ cancelled = true }`.
-pub(crate) fn start_cookie_file_import(app: &mut dyn BrowserSurfaceHost, title: String, done: Completer, tx: &mut Tx) {
+pub fn start_cookie_file_import(app: &mut dyn BrowserSurfaceHost, title: String, done: Completer, tx: &mut Tx) {
     if app.browser().cookies.import.is_some() {
         return done.complete(failure("busy"));
     }
@@ -327,7 +327,7 @@ fn start_import_worker(
 /// store), then the cookies take the file's path: `prepare_for_import`, batches, the engine.
 /// `done` gets what a file import's does, with `error` one of `key`, `access`, `locked`, `read`,
 /// `storage`, `busy`, `failed`.
-pub(crate) fn start_browser_import(app: &mut dyn BrowserSurfaceHost, source: String, profile: String, sites: Option<Vec<String>>, done: Completer) {
+pub fn start_browser_import(app: &mut dyn BrowserSurfaceHost, source: String, profile: String, sites: Option<Vec<String>>, done: Completer) {
     start_import_worker(app, "browser-signin-import", true, "failed", done, move || {
         let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
         read_source_cookies_with_status(&source, &profile, &scratch, sites.as_deref())
@@ -340,7 +340,7 @@ pub(crate) fn start_browser_import(app: &mut dyn BrowserSurfaceHost, source: Str
 /// the cookies' hosts alone on a worker thread, so no OS key store is asked. `done` gets `sites`
 /// (`{ site, cookies }`, most recently used first, else by name) and `order`, or `error` as a
 /// browser import's.
-pub(crate) fn start_source_sites( source: String, profile: String, done: Completer) {
+pub fn start_source_sites( source: String, profile: String, done: Completer) {
     let slot = Arc::new(Mutex::new(Some(done)));
     let filled = slot.clone();
     let spawned = std::thread::Builder::new().name("browser-source-sites".into()).spawn(move || {
@@ -376,7 +376,7 @@ pub(crate) fn start_source_sites( source: String, profile: String, done: Complet
 
 /// The profile's cookie count for Settings > Browser, `None` while the engine is idle or before
 /// the first read lands. Asks the engine again (on the next turn) when the count is old.
-pub(crate) fn browser_cookie_count(app: &dyn BrowserSurfaceHost) -> Option<usize> {
+pub fn browser_cookie_count(app: &dyn BrowserSurfaceHost) -> Option<usize> {
     let b = app.browser();
     let jobs = &b.cookies;
     let host = &b.host;
@@ -444,7 +444,7 @@ fn disk_cookie_count(app: &dyn BrowserSurfaceHost) -> Option<usize> {
 /// idle; `done` gets whether the engine did and found nothing left. One clear runs at a time.
 /// With no engine to run it (none in this build, not installed, or failed to start) it answers
 /// at once: done when the profile was never made on disk (nothing to clear), else failed.
-pub(crate) fn start_profile_clear(app: &mut dyn BrowserSurfaceHost, done: Completer) {
+pub fn start_profile_clear(app: &mut dyn BrowserSurfaceHost, done: Completer) {
     if app.browser().cookies.clear.is_some() {
         return done.complete(Data::Bool(false));
     }
@@ -473,7 +473,7 @@ fn clear_without_engine(app: &dyn BrowserSurfaceHost) -> Option<bool> {
 }
 
 /// When the clear or an import next needs a look without anything else waking the app.
-pub(crate) fn cookie_jobs_deadline(app: &dyn BrowserSurfaceHost) -> Option<Instant> {
+pub fn cookie_jobs_deadline(app: &dyn BrowserSurfaceHost) -> Option<Instant> {
     let jobs = &app.browser().cookies;
     [
         jobs.clear.as_ref().map(|j| j.deadline),
@@ -487,7 +487,7 @@ pub(crate) fn cookie_jobs_deadline(app: &dyn BrowserSurfaceHost) -> Option<Insta
 
 /// Moves the cookie import, the clear, the one-shot Electron migration and the count on.
 /// True when one of them changed.
-pub(crate) fn pump_cookie_import_with_engine(app: &mut dyn BrowserSurfaceHost, connected: bool, ready: bool) -> bool {
+pub fn pump_cookie_import_with_engine(app: &mut dyn BrowserSurfaceHost, connected: bool, ready: bool) -> bool {
     let imported = pump_import(app);
     let cleared = pump_clear(app);
     let migrated = super::cookie_migration::pump_electron_cookie_migration(app, connected, ready);
