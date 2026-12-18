@@ -96,14 +96,14 @@ pub(crate) static EYE_OFF: rune::Icon = rune::Icon {
     body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
 
-/// Resolves the live activity time (last idle, or creation before the first run) for `(server, id)`
-/// at click time so cached sidebar rows never write a stale build-time `hidden_at` timestamp into
+/// Resolves the live `recent_page` activity time (derived from `time.idle`) for `(server, id)` at
+/// click time so cached sidebar rows never write a stale build-time `hidden_at` timestamp into
 /// "Hide until reply".
 pub(super) fn live_activity(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, fallback: i64) -> i64 {
     crate::servers::runtime::with_server(s, server, |s| {
         s.session_untracked(id)
             .or_else(|| s.inbox_archived().iter().find(|a| a.id == id))
-            .map(|i| i.activity_ms())
+            .map(|i| s.recent_page.time(i))
     })
     .flatten()
     .unwrap_or(fallback)

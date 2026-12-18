@@ -20,7 +20,7 @@ pub(super) struct CleanReclaimStamp {
 
 #[derive(Clone, Default)]
 pub struct Page {
-    /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, keyed by
+    /// Indexed `(activity_ms, idle_ms)` per session from the latest listed page, keyed by
     /// inline-SSO [`SharedStr`] (`0 B` heap for `<= 30 B` session IDs).
     pub(super) entries: HashMap<SharedStr, (i64, i64)>,
     pub(super) range: Option<(i64, i64)>,
@@ -33,7 +33,7 @@ pub struct Page {
 /// After catch-up, keep the server's time as a floor for a stale page.
 #[derive(Clone, Copy)]
 pub(super) enum SendTime {
-    Accepted { sent_at: i64, server_updated_at: i64 },
+    Accepted { sent_at: i64, server_activity_at: i64 },
     CaughtUp(i64),
 }
 
@@ -83,7 +83,7 @@ impl Page {
         for session in list {
             self.observe(session);
             self.entries
-                .insert(session.id.clone(), (session.active_ms(), session.idle.unwrap_or(0)));
+                .insert(session.id.clone(), (session.activity_ms(), session.idle.unwrap_or(0)));
         }
         let mut min = i64::MAX;
         let mut max = i64::MIN;
@@ -112,35 +112,35 @@ impl Page {
         };
         let next_idle = info.idle.unwrap_or(0);
         if next_idle > entry.1 {
-            *entry = (info.active_ms(), next_idle);
+            *entry = (info.activity_ms(), next_idle);
         }
     }
 
     fn clamped_ms(&self, session: &SessionInfo) -> i64 {
-        let Some(&(indexed_updated, indexed_idle)) = self.entries.get(session.id.as_str()) else {
-            return session.active_ms();
+        let Some(&(indexed_activity, indexed_idle)) = self.entries.get(session.id.as_str()) else {
+            return session.activity_ms();
         };
         if session.idle.unwrap_or(0) > indexed_idle {
-            session.active_ms()
+            session.activity_ms()
         } else {
-            indexed_updated
+            indexed_activity
         }
     }
 
     pub fn would_observe(&self, session: &SessionInfo) -> bool {
         matches!(
             self.sends.get(session.id.as_str()),
-            Some(SendTime::Accepted { server_updated_at, .. })
-                if session.active_ms() > *server_updated_at
+            Some(SendTime::Accepted { server_activity_at, .. })
+                if session.activity_ms() > *server_activity_at
         )
     }
 
     pub fn observe(&mut self, session: &SessionInfo) {
         if let Some(state) = self.sends.get_mut(session.id.as_str())
-            && let SendTime::Accepted { server_updated_at, .. } = *state
-            && session.active_ms() > server_updated_at
+            && let SendTime::Accepted { server_activity_at, .. } = *state
+            && session.activity_ms() > server_activity_at
         {
-            *state = SendTime::CaughtUp(session.active_ms());
+            *state = SendTime::CaughtUp(session.activity_ms());
         }
     }
 
@@ -157,16 +157,16 @@ impl Page {
             self.sends.remove(&old);
         }
         let previous = match self.sends.get(session) {
-            Some(SendTime::Accepted { server_updated_at, .. }) => *server_updated_at,
+            Some(SendTime::Accepted { server_activity_at, .. }) => *server_activity_at,
             Some(SendTime::CaughtUp(time)) => *time,
             None => 0,
         };
-        let server_updated_at = raw
+        let server_activity_at = raw
             .max(previous)
             .max(self.entries.get(session).map_or(0, |&(t, _)| t));
         self.sends.insert(
             session.to_owned(),
-            SendTime::Accepted { sent_at, server_updated_at },
+            SendTime::Accepted { sent_at, server_activity_at },
         );
         true
     }
@@ -186,17 +186,17 @@ impl Page {
     pub fn time(&self, session: &SessionInfo) -> i64 {
         // A known session past the page stays behind its oldest row. A new one may join it.
         let snapshot = match (self.entries.get(session.id.as_str()), self.range) {
-            (Some(&(indexed_updated, indexed_idle)), _) => {
+            (Some(&(indexed_activity, indexed_idle)), _) => {
                 if session.idle.unwrap_or(0) > indexed_idle {
-                    session.active_ms()
+                    session.activity_ms()
                 } else {
-                    indexed_updated
+                    indexed_activity
                 }
             }
             (None, Some((oldest, newest))) if session.created <= newest => {
-                session.active_ms().min(oldest)
+                session.activity_ms().min(oldest)
             }
-            _ => session.active_ms(),
+            _ => session.activity_ms(),
         };
         self.project(session.id.as_str(), snapshot)
     }

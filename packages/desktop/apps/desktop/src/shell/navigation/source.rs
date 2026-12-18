@@ -142,6 +142,7 @@ struct ServerSnapshot<'a> {
     projects: &'a [Project],
     sessions: &'a [SessionInfo],
     archived_extra: &'a [SessionInfo],
+    recent_page: &'a crate::recent_page::Page,
     running: &'a std::collections::HashSet<String>,
     requests: &'a std::collections::HashSet<(String, String)>,
     pending: &'a [Pending],
@@ -409,7 +410,7 @@ fn collect_server<'a>(
                 .or_else(|| info.busy.get())
                 .unwrap_or(info.created)
         });
-        let activity = info.activity_ms();
+        let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
         // A timed hide holds until `hide::show_expired` clears it, so the row comes back on the
         // list's springs rather than the moment the minute turns.
@@ -635,6 +636,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             let snap = ServerSnapshot {
                 server: &here, projects: rune::Tracked::untracked(&s.projects),
                 sessions: rune::Tracked::untracked(&s.sessions), archived_extra,
+                recent_page: rune::Tracked::untracked(&s.recent_page),
                 running: rune::Tracked::untracked(&s.running), requests: rune::Tracked::untracked(&s.requests),
                 pending: rune::Tracked::untracked(&s.pending), inboxes: rune::Tracked::untracked(&s.inboxes),
                 closed: rune::Tracked::untracked(&s.project_state.closed),
@@ -649,10 +651,10 @@ pub fn collect_input(s: &App) -> ViewInput {
             continue;
         }
         let collected = s.checkout.with_parked_nav(key, |link, closed, branches, new_worktree, nw_ver| {
-            link.with_nav_data(|projects, raw_sessions, _recent_page, running, requests, pending, inboxes, projects_ver| {
+            link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, inboxes, projects_ver| {
                 let projects_stamp: ProjectStamp = (projects_ver, nw_ver, sandboxes_ver);
                 let snap = ServerSnapshot {
-                    server: key, projects, sessions: raw_sessions, archived_extra,
+                    server: key, projects, sessions: raw_sessions, archived_extra, recent_page,
                     running, requests, pending, inboxes, closed, branches, new_worktree,
                     projects_stamp, is_active: false,
                 };

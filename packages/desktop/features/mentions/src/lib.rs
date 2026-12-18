@@ -129,7 +129,7 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// All loaded session metadata.
     fn sessions(&self) -> &[SessionInfo];
     /// Effective clamped recency timestamp for ordering `session` (`recent_page.active_ms`).
-    fn session_active_ms(&self, session: &SessionInfo) -> i64 { session.active_ms() }
+    fn session_active_ms(&self, session: &SessionInfo) -> i64 { session.activity_ms() }
     /// Whether session `id` is currently running (used for session chips).
     fn is_session_live(&self, _id: &str) -> bool { false }
     /// Project ID associated with `dir`, if any.

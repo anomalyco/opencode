@@ -136,8 +136,6 @@ pub struct NavSession {
     pub status: Status,
     pub request_since: Option<i64>,
     pub run_since: Option<i64>,
-    /// Last idle time, or creation time before the first run. Metadata updates to `time.updated`
-    /// do not move this.
     pub activity: i64,
     pub archived: bool,
     pub hidden: bool,

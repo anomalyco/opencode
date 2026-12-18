@@ -90,7 +90,7 @@ impl App {
             let vanished = old.parent.is_none()
                 && !old.is_archived()
                 && prev_listed.contains(old.id.as_str())
-                && (complete || new_oldest.is_some_and(|oldest| old.active_ms() >= oldest));
+                && (complete || new_oldest.is_some_and(|oldest| old.activity_ms() >= oldest));
             if vanished {
                 let open = self.tabs.iter().any(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, &here) && t.id == old.id)
                     || matches!(&*self.route, crate::Route::Session { id, server } if crate::servers::runtime::same_peer_key(server, &here) && *id == old.id);
@@ -486,7 +486,7 @@ impl App {
         if archived_roots.len() > arch_limit {
             archived_roots.select_nth_unstable_by_key(arch_limit, |&i| {
                 let s = &list[i];
-                (std::cmp::Reverse(s.archived().unwrap_or(0)), std::cmp::Reverse(s.active_ms()), i)
+                (std::cmp::Reverse(s.archived().unwrap_or(0)), std::cmp::Reverse(s.activity_ms()), i)
             });
             archived_roots.truncate(arch_limit);
         }
@@ -595,7 +595,7 @@ impl App {
                 unprotected.select_nth_unstable_by_key(extra_budget, |&i| {
                     let s = &list[i];
                     let tier: u8 = if s.parent.is_some() { 2 } else { 1 };
-                    (tier, std::cmp::Reverse(s.active_ms()), i)
+                    (tier, std::cmp::Reverse(s.activity_ms()), i)
                 });
                 unprotected.truncate(extra_budget);
             }
@@ -618,7 +618,7 @@ impl App {
     }
 
     pub(crate) fn prompt_accepted(&mut self, session: &str, prompt: &str) -> bool {
-        let raw = self.session(session).map_or(0, SessionInfo::active_ms);
+        let raw = self.session(session).map_or(0, SessionInfo::activity_ms);
         self.recent_page.accepted(session, prompt, *self.now_ms, raw)
     }
 
