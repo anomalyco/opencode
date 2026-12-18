@@ -127,7 +127,7 @@ impl Design {
             Self::ProjectServer | Self::All => line
                 .gap(5.0)
                 .pr(22.0)
-                .child(host(p, server, false, p.muted).max_w(HOST_MAX))
+                .child(host(p, server, false, meta).max_w(HOST_MAX))
                 .child(text("/").font(SUB_META).color(p.icon_faint))
                 .child(meta_text(project, meta)),
             Self::Plain | Self::Time | Self::Project | Self::Server => return None,
