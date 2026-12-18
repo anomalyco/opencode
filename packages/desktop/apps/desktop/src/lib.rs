@@ -300,6 +300,8 @@ pub(crate) fn init_features() {
         settings::init();
         #[cfg(feature = "office")]
         office::init();
+        #[cfg(not(target_arch = "wasm32"))]
+        servers::init_sidecar();
     });
 }
 

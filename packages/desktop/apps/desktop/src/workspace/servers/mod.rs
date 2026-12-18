@@ -377,3 +377,108 @@ pub fn remove_offering(s: &mut App, url: &str) {
         crate::undo::offer(s, opencode_i18n::t!("rune.undo.serverRemoved"), crate::undo::Undoable::Server { server, index });
     }
 }
+
+/// Wires desktop's process-wide directory and local-server policy resolvers into [`sidecar`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn init_sidecar() {
+    sidecar_adapter::init();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod sidecar_adapter {
+    use std::cell::RefCell;
+
+    use opencode_kit::servers::ServerKey;
+    use rune::{LiveRegion, Tx};
+
+    use super::sidecar::VERSION_NOTICE;
+    use super::sidecar::host::{
+        NoticeToast, NoticeToastKind, SidecarEnv, SidecarHost, WindowNotice, configure,
+    };
+    use super::{has_local_server_slot, health, local_server_disabled};
+    use crate::App;
+    use crate::status_toast::{self, DesktopToastAction, Entry, ToastButton, ToastHost};
+
+    pub(super) fn init() {
+        configure(SidecarEnv {
+            data_dir: crate::dirs::data,
+            official_dirs: crate::dirs::official,
+            #[cfg(unix)]
+            rooted: crate::dirs::rooted,
+            managed_allowed: || !crate::headless() && has_local_server_slot(),
+            local_server_disabled,
+        });
+    }
+
+    fn toast_entry(toast: NoticeToast) -> Entry {
+        let restart_button = || {
+            ToastButton::primary(
+                opencode_i18n::t!("rune.sidecar.versionMismatch.restart"),
+                DesktopToastAction::RestartLocalServer,
+            )
+            .with_key("toast-restart-local-server")
+        };
+        match toast.kind {
+            NoticeToastKind::Mismatch | NoticeToastKind::Failed => Entry {
+                icon: Some(&rune_theme_opencode::icons::CIRCLE_EXCLAMATION),
+                buttons: vec![restart_button()],
+                ..Entry::new(toast.title, Some(toast.description), true)
+            },
+            NoticeToastKind::Restarting => Entry {
+                loading: true,
+                ..Entry::new(toast.title, Some(toast.description), true)
+            },
+            NoticeToastKind::Restarted => Entry {
+                icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
+                ..Entry::new(toast.title, Some(toast.description), false)
+            },
+        }
+    }
+
+    impl SidecarHost for App {
+        fn version_notice_slot(&self) -> Option<&RefCell<WindowNotice>> {
+            self.kernel.slots.try_untracked(&VERSION_NOTICE)
+        }
+
+        fn show_retry_toast(&mut self, title: &str, description: String) {
+            status_toast::say(self, title, description);
+        }
+
+        fn show_notice_toast(&mut self, replace_id: Option<u64>, toast: NoticeToast) -> Option<u64> {
+            let urgent = toast.kind == NoticeToastKind::Failed;
+            let secs = (toast.kind == NoticeToastKind::Restarted).then_some(status_toast::DURATION);
+            let entry = toast_entry(toast);
+            if let Some(id) = replace_id
+                && status_toast::update_id(self, id, entry.clone(), secs)
+            {
+                let Entry { title, description, .. } = entry;
+                let words = match description.as_deref() {
+                    Some(d) if !d.is_empty() => format!("{title}. {d}"),
+                    _ => title,
+                };
+                ToastHost::announce(self, words, LiveRegion::Polite);
+                if urgent {
+                    ToastHost::announce_urgent(self);
+                }
+                return None;
+            }
+            *self.diag.status = match entry.description.as_deref() {
+                Some(d) if !d.is_empty() => format!("{}: {d}", entry.title),
+                _ => entry.title.clone(),
+            };
+            let id = status_toast::show(self, entry, secs);
+            if urgent {
+                ToastHost::announce_urgent(self);
+            }
+            Some(id)
+        }
+
+        fn dismiss_toast(&mut self, id: u64) {
+            status_toast::dismiss_id(self, id);
+        }
+
+        fn nudge_sidecar_health(&self, tx: &mut Tx) {
+            health::nudge(self, &ServerKey::sidecar(), tx);
+        }
+    }
+}

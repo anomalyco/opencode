@@ -585,7 +585,7 @@ fn same_file_meta(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 /// single-pass copy+hash over one open handle (so concurrent replacements cannot mismatch the
 /// fingerprint), with a metadata + 192 KiB sample cache in `stage-cache.json` for large binaries.
 fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
-    let data = crate::dirs::data().ok_or_else(|| "App data directory unavailable".to_owned())?;
+    let data = super::host::data_dir().ok_or_else(|| "App data directory unavailable".to_owned())?;
     let cli_root = data.join("cli");
     let mut file = File::open(source).map_err(|e| format!("Failed opening bundled CLI: {e}"))?;
     let meta = file.metadata().map_err(|e| format!("Failed reading bundled CLI metadata: {e}"))?;
@@ -743,7 +743,7 @@ fn command_for_path(path: &Path) -> Vec<String> {
 fn find_official_staged_cli() -> Option<PathBuf> {
     let exe_name = executable_name();
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for dir in crate::dirs::official() {
+    for dir in super::host::official_dirs() {
         let cli_root = dir.join("cli");
         let Ok(entries) = std::fs::read_dir(&cli_root) else { continue };
         for entry in entries.flatten() {
