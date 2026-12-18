@@ -16,10 +16,14 @@
 //! - Inspects ONLY the first (`unlocked`) list returned by `SearchItems`; locked items fail
 //!   closed silently. If an unlocked item relocks before `GetSecrets`, `GetSecrets` returns empty
 //!   or `IsLocked` with zero GUI prompt.
-//! - Enforces a strict 2-second total deadline across all D-Bus calls, reserves tail budget for
-//!   `Session.Close` + `Connection::close` (capping `GetSecrets` to `min(remaining, 1700ms)`),
-//!   caps secret payloads at 4 KiB, enables `zeroize_buffers` on `GetSecrets` so raw wire buffers
-//!   are wiped on drop, and zeroizes all returned secret/parameter byte buffers before returning.
+//! - Uses a best-effort 2-second budget across D-Bus call timeouts (`rune-dbus` dispatches
+//!   incoming calls while waiting using its own 5-second reply timeout, so worst-case wall time is
+//!   not strictly bounded if a peer sends inbound calls), reserves tail budget for `Session.Close`
+//!   + `Connection::close` (capping `GetSecrets` to `min(remaining, 1700ms)`), caps secret
+//!   payloads at 4 KiB, sets `zeroize_buffers = true` on `GetSecrets` to ask `rune-dbus` to
+//!   zeroize the copied reply `Message` body on drop (not its internal receive scratch/frame
+//!   buffers in `connection/io.rs`), and explicitly wipes all decoded secret/parameter byte
+//!   buffers before returning.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -150,7 +154,8 @@ fn read_item_secret_key(
     timeout: Duration,
 ) -> SecretRead {
     let items = std::slice::from_ref(item_path);
-    // Zeroize marshaled request/reply wire buffers on drop so plaintext secrets do not linger.
+    // Ask `rune-dbus` to zeroize the copied reply `Message` body on drop (not its internal receive
+    // scratch/frame buffers in `connection/io.rs`); decoded secret buffers are wiped below.
     let secrets = match conn.call_with_options::<_, HashMap<ObjectPath, SecretTuple>>(
         Some(owner),
         SECRET_SERVICE_PATH,
