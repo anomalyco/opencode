@@ -7,7 +7,7 @@ use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL, touch_controls};
 use opencode_ui::widgets::DialogSize;
-use rune::{Cx, Direction, El, Span, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cx, Direction, El, Span, TextStyle, Tx, col, el, row, text};
 
 mod entry_row;
 mod memo;
@@ -17,13 +17,24 @@ mod snippet;
 use memo::memo_row;
 use snippet::{SNIPPET_H, SnippetQuery, snippet};
 
-pub use opencode_ui::dialog::highlight_match as highlighted;
 pub use parts::relative_time;
 pub use snippet::{snippet_line, snippet_line_parts};
 
 use crate::entries::{Action, Entry, active, empty, entries_cached};
 use crate::shown::Empty;
 use crate::{FullTextRow, SwitcherHost, SwitcherMode, SwitcherPalette};
+
+/// Where `q` matches `s`, accent-coloured: as written, run together across separators
+/// (`bloodmo` in `blood-motion`) or word by word; never scattered letters, which another
+/// field's match would light in every row.
+pub fn match_spans(s: &str, q: &str, accent: Color) -> Vec<Span> {
+    opencode_search::spans(s, q, false).into_iter().map(|r| Span::new(r.start, r.end).color(accent)).collect()
+}
+
+/// `s` with fade truncation and its [`match_spans`] in `accent` (`SearchHighlight`).
+pub fn highlighted(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
+    text(s.to_owned()).font(style).color(color).truncate_fade().spans(match_spans(s, q, accent))
+}
 
 /// Non-last section bottom padding (`dialog.css:185-187`: `padding-bottom: 4px`).
 const SECTION_PB: f32 = 4.0;

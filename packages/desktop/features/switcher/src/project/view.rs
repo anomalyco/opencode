@@ -10,10 +10,11 @@ use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, hover_reveal};
 use opencode_ui::widgets::DialogSize;
-use rune::{Cx, Direction, El, PointerEvent, Tx, el, icon, row, text};
+use rune::{Color, Cx, Direction, El, PointerEvent, Span, Tx, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, active, branches, rows, servers};
+use crate::search_fold;
 
 static DASHED_SQUARE: rune::Icon = rune::Icon {
     name: "dashed-square",
@@ -175,11 +176,18 @@ fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, a
     }
 }
 
+/// `s` truncated with where `q` matches it in `accent`: the locale's fold as written, else as
+/// the search matched it, run together across separators or word by word.
+fn highlight(s: &str, q: &str, color: Color, accent: Color) -> El {
+    let found = search_fold().find(s, q.trim()).first().map(|r| vec![r.clone()]).unwrap_or_else(|| opencode_search::spans(s, q, false));
+    text(s.to_owned()).font(UI).color(color).truncate().spans(found.into_iter().map(|r| Span::new(r.start, r.end).color(accent)).collect::<Vec<_>>())
+}
+
 fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f32) -> El {
     let option = matches!(r.kind, RowKind::Other { .. } | RowKind::Add);
     let title_ink = if option { p.muted } else { p.text };
-    let title = dlg::highlight_folded(&r.title, q, UI, title_ink, p.accent);
-    let description = |t: &str| dlg::highlight_folded(t, q, UI, p.faint, p.accent).grow(1.0).shrink().min_w(0.0);
+    let title = highlight(&r.title, q, title_ink, p.accent);
+    let description = |t: &str| highlight(t, q, p.faint, p.accent).grow(1.0).shrink().min_w(0.0);
     // The name keeps up to 55% of its text (a worktree's title 60%) while the folder gives way:
     // the row less its insets, glyph and chevron.
     let text_w = w - 12.0 - 12.0 - 24.0 - if matches!(r.kind, RowKind::Project { drillable: true, .. }) { 24.0 } else { 0.0 };
