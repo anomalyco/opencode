@@ -20,11 +20,11 @@ use crate::{
 };
 
 pub use reads::{
-    ensure_session, ensure_session_summary, note_branch_updated, prefetch_vcs, refresh,
-    refresh_on_open, set_mode, set_session_mode,
+    ensure_session, ensure_session_summary, note_branch_updated, note_references_updated,
+    prefetch_vcs, refresh, refresh_on_open, set_mode, set_session_mode,
 };
 use reads::{
-    apply_fetched_diffs, apply_fetched_vcs, set_session_mode_with_scope,
+    apply_fetched_diffs, apply_fetched_refs, apply_fetched_vcs, set_session_mode_with_scope,
     take_next_deferred_file_text,
 };
 
@@ -62,6 +62,12 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
     };
     if let Some((server_base, dkey, vcs)) = host.review().vcs_fetch.take()
         && apply_fetched_vcs(host, server_base, dkey, vcs)
+    {
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = host.review().refs_fetch.take()
+        && apply_fetched_refs(host, answer)
     {
         tx.instant();
         changed = true;
