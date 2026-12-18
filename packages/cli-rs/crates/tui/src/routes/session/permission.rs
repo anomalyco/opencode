@@ -765,8 +765,8 @@ fn paint_hint(hint: &Text, theme: &Theme, key: &str, label: &str) {
 /// A plain column there shrinks its text rows to nothing and leaves only the gaps.
 fn always_body(tui: &Tui, theme: &Theme, lines: &[String]) -> View {
     let app = &tui.app;
-    // Without a height the box is as tall as its laid-out (wrapped) content, so a short list keeps the prompt short;
-    // the cap shrinks the box past that.
+    // Under the prompt's maximum height the scroll box fills it, so it is held to its laid-out (wrapped) content's
+    // height and a short list keeps the prompt short; the cap shrinks the box past that.
     let scroll = ScrollBox::new(app).shrink(1.0).min_height(0);
     opencode_tui_ui::scroll::apply(&scroll, crate::dialogs::scroll_config(&tui.settings.info()));
     let list = View::new(app).column().gap(1).padding_edge(Edge::Left, 1);
@@ -774,6 +774,15 @@ fn always_body(tui: &Tui, theme: &Theme, lines: &[String]) -> View {
         let color = if index == 0 { theme.text.muted } else { theme.text.base };
         list.add(&Text::new(app, line.clone()).fg(color).shrink(0.0));
     }
+    let weak = scroll.downgrade();
+    let held = Cell::new(None);
+    list.on_resize(move |cx, rect| {
+        let Some(scroll) = weak.upgrade() else { return };
+        if held.replace(Some(rect.height)) != Some(rect.height) {
+            scroll.max_height(Length::Cells(rect.height.ceil()));
+            cx.app().request_redraw();
+        }
+    });
     View::new(app).column().min_height(0).child(&scroll.child(&list))
 }
 
