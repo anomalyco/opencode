@@ -9,6 +9,7 @@ use net_trust::sidecar::is_reparse_or_symlink;
 use serde_json::{Value, json};
 
 use super::diagnostics::{self, DiagnosticBundle};
+use super::host::WorkerHooks;
 use super::redact::Redactor;
 use super::trace_sanitize::sanitize_perf_v1_trace;
 use super::updater;
@@ -36,6 +37,7 @@ pub(super) struct ExportInputs {
     pub(super) updates_dir: Option<PathBuf>,
     pub(super) home: String,
     pub(super) bundle: DiagnosticBundle,
+    pub(super) worker: WorkerHooks,
 }
 
 /// Panic- and error-safe unlink guard for staging or partial export archives.
@@ -194,6 +196,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
         updates_dir,
         home,
         bundle,
+        worker,
     } = inputs;
 
     let redactor = Redactor::new(&home);
@@ -235,7 +238,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
     let mut excluded_binary_count: usize = 0;
 
     // Write structured diagnostic JSONs first so they are always present even under tight size caps.
-    let structured = diagnostics::finalize(bundle, &iso, data_dir, logs_dir, &redactor);
+    let structured = diagnostics::finalize(bundle, &iso, data_dir, logs_dir, &redactor, worker);
     for (name, bytes) in structured {
         used_names.insert(name.to_owned());
         zip.add(name, &bytes)?;
@@ -354,10 +357,10 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
     let mut manifest = json!({
         "schema": "opencode.debug.manifest.v2",
         "generated": iso,
-        "version": crate::updater::build_version(),
-        "channel": crate::updater::build_channel(),
-        "commit": crate::updater::build_commit(),
-        "name": crate::launch::window_title(),
+        "version": worker.build.version,
+        "channel": worker.build.channel,
+        "commit": worker.build.commit,
+        "name": worker.build.name,
         "packaged": !cfg!(debug_assertions),
         "platform": platform(),
         "arch": arch(),

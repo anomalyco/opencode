@@ -2,7 +2,7 @@
 //!
 //! Reads only existing public, read-only host APIs (`procwatch::usage`, `procwatch::alloc::heap`,
 //! `WindowHandle::{surface_stats, residency_sample, gpu_resource_usage}`, `rune::marks`, and
-//! `crate::shell::perf::snapshot_for_window`) without starting sampling leases or mutating perf
+//! `ExportLogsHost::perf_snapshot`) without starting sampling leases or mutating perf
 //! panel state.
 
 use rune::present::{PoseRejectReason, PoseTelemetry};
@@ -11,19 +11,18 @@ use rune::render::residency::{
     WindowResidency,
 };
 use rune::render::{residency_ledger_snapshot, residency_tracking_enabled};
-use rune::{FrameStage, Pacing, SurfaceCounts, SurfaceStats, Tracked};
+use rune::{FrameStage, Pacing, SurfaceCounts, SurfaceStats};
 use rune_perf_monitor::ui::{
     BinMetrics, CacheMetrics, FrameDetail, FramePoint, LatencyMetrics, MemoryPoint, ProcessMetrics,
     StageBreakdown, WindowMetrics, launch_origin,
 };
 use rune_perf_monitor::{
-    Activity, CacheCounts, FastPathsReport, PoseDirtySubreason, PoseNoArmedReason, Readiness,
-    STAGE_NAMES,
+    Activity, CacheCounts, Capture, FastPathsReport, PoseDirtySubreason, PoseNoArmedReason,
+    Readiness, STAGE_NAMES,
 };
 use serde_json::{Map, Value, json};
 
-use crate::App;
-use crate::shell::perf;
+use super::host::{PerfSnapshot, WindowSnapshot};
 
 const MAX_EXPORTED_FRAMES: usize = 120;
 const MAX_EXPORTED_MEM_SAMPLES: usize = 120;
@@ -32,31 +31,26 @@ const MAX_EXPORTED_MEM_SAMPLES: usize = 120;
 ///
 /// The returned `Value` still runs through [`super::redact::Redactor::redact_json`] off the UI
 /// thread before being written into the archive.
-pub(super) fn build_perf_json_with(app: &App, iso: &str, snap: &perf::snapshot::PerfSnapshot) -> Value {
+pub(super) fn build_perf_json_with(
+    iso: &str,
+    window: &WindowSnapshot,
+    snap: &PerfSnapshot,
+) -> Value {
     let usage = procwatch::usage();
     let heap = procwatch::alloc::heap();
     let uptime_secs = finite(launch_origin().elapsed().as_secs_f64());
     let logical_cpus = std::thread::available_parallelism().ok().map(std::num::NonZeroUsize::get);
 
-    let win_id = Tracked::untracked(&app.window).id.clone();
-    let handle = crate::windows::handle(&win_id);
+    let handle = &window.handle;
     let surface_stats = handle.as_ref().map(|h| h.surface_stats());
     let residency = handle.as_ref().and_then(|h| h.residency_sample());
     let gpu_resources = handle.as_ref().and_then(|h| h.gpu_resource_usage());
     let window_failure = handle.as_ref().and_then(|h| h.failure());
 
-    let display_hz = app
-        .kernel
-        .slots
-        .try_untracked(&crate::app::DISPLAY_HZ)
-        .and_then(|d| d.0.get());
-    let plugins = Tracked::untracked(&app.plugins);
-    let tab_count = Tracked::untracked(&app.tabs).len();
-
-    let pub_version = perf::pub_version(app);
-    let panel_open = perf::active_edge(app).is_some();
-    let has_window_metrics = snap.window.observed || snap.window.has_frames();
-    let has_process_metrics = snap.process.revision > 0 || !snap.process.samples.is_empty();
+    let w = &snap.panel.window;
+    let p = &snap.panel.process;
+    let has_window_metrics = snap.observed || w.has_frames();
+    let has_process_metrics = p.revision > 0 || !p.samples.is_empty();
 
     json!({
         "schema": "opencode.export.perf.v1",
@@ -75,13 +69,13 @@ pub(super) fn build_perf_json_with(app: &App, iso: &str, snap: &perf::snapshot::
             "heap": heap.map(heap_json),
         },
         "window": {
-            "windowCount": crate::windows::host_window_count(),
-            "tabCount": tab_count,
-            "scaleFactor": crate::windows::view_scale(app),
-            "displayHz": display_hz,
+            "windowCount": window.window_count,
+            "tabCount": snap.tab_count,
+            "scaleFactor": window.window_scale,
+            "displayHz": window.display_hz,
             "pluginSurfaceMemo": {
-                "hits": plugins.hits.get(),
-                "renders": plugins.renders.get(),
+                "hits": snap.plugin_memo_hits,
+                "renders": snap.plugin_renders,
             },
             "surfaceStats": surface_stats.as_ref().map(surface_stats_json),
             "residency": residency.as_ref().map(residency_sample_json),
@@ -91,18 +85,14 @@ pub(super) fn build_perf_json_with(app: &App, iso: &str, snap: &perf::snapshot::
         },
         "marks": marks_json(),
         "perfMonitor": {
-            "panelOpen": panel_open,
-            "perf_panel_observed": snap.window.observed,
-            "has_frames": snap.window.has_frames(),
-            "pubVersion": pub_version,
+            "panelOpen": snap.panel_open,
+            "perf_panel_observed": snap.observed,
+            "has_frames": w.has_frames(),
+            "pubVersion": snap.pub_version,
             "windowMetrics": has_window_metrics.then(|| {
-                window_metrics_json(
-                    &snap.window,
-                    snap.window.pose_telemetry,
-                    snap.window.fast_paths.as_deref(),
-                )
+                window_metrics_json(w, snap.pose_telemetry, snap.fast_paths.as_deref())
             }),
-            "processMetrics": has_process_metrics.then(|| process_metrics_json(&snap.process)),
+            "processMetrics": has_process_metrics.then(|| process_metrics_json(p)),
         },
     })
 }
@@ -506,6 +496,14 @@ pub(super) fn fast_paths_json(fp: &FastPathsReport) -> Value {
     })
 }
 
+fn capture_str(c: Capture) -> &'static str {
+    match c {
+        Capture::Live => "live",
+        Capture::ArmedTrigger => "armed",
+        Capture::Frozen => "frozen",
+    }
+}
+
 fn window_metrics_json(
     w: &WindowMetrics,
     pose: PoseTelemetry,
@@ -515,7 +513,7 @@ fn window_metrics_json(
     let recent_frames: Vec<Value> = w.frames[start..].iter().map(frame_point_json).collect();
     json!({
         "revision": w.revision,
-        "capture": perf::snapshot::capture_str(w.capture),
+        "capture": capture_str(w.capture),
         "readiness": readiness_json(w.readiness),
         "activity": activity_json(w.activity),
         "latency": latency_json(&w.latency),

@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use super::archive::{open_regular_nofollow, read_small_file_nofollow, read_tail_capped};
 use super::diagnostics::sanitize_version_str;
+use super::host::{UpdaterDiagnostic, WorkerHooks};
 use super::redact::Redactor;
-use crate::updater::DiagnosticSnapshot;
 
 /// Tail cap for `<updates>/apply.log` (`256 KiB`).
 const MAX_APPLY_LOG_BYTES: u64 = 256 * 1024;
@@ -40,8 +40,12 @@ pub(super) struct UpdaterFiles {
 /// Builds the anonymized `opencode.export.updater.v1` JSON payload on the export worker thread.
 ///
 /// The returned `Value` still runs through [`Redactor::redact_json`] in `diagnostics::finalize`.
-pub(super) fn build_updater_json(ui: &DiagnosticSnapshot, iso: &str) -> Value {
-    let store = crate::updater::read_store_diagnostic_with(read_small_file_nofollow).map(|s| {
+pub(super) fn build_updater_json(
+    ui: &UpdaterDiagnostic,
+    iso: &str,
+    worker: WorkerHooks,
+) -> Value {
+    let store = (worker.read_updater_store)(read_small_file_nofollow).map(|s| {
         let installed_release = s.installed_release.map(|r| {
             json!({
                 "version": sanitize_version_str(&r.version),
@@ -68,9 +72,9 @@ pub(super) fn build_updater_json(ui: &DiagnosticSnapshot, iso: &str) -> Value {
     json!({
         "schema": "opencode.export.updater.v1",
         "capturedAt": iso,
-        "channel": crate::updater::build_channel(),
-        "version": crate::updater::build_version(),
-        "commit": crate::updater::build_commit(),
+        "channel": worker.build.channel,
+        "version": worker.build.version,
+        "commit": worker.build.commit,
         "phase": ui.phase,
         "targetVersion": ui.version.as_deref().and_then(sanitize_version_str),
         "stagingVersion": ui.staging_version.as_deref().and_then(sanitize_version_str),
