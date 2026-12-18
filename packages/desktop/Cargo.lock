@@ -249,7 +249,6 @@ dependencies = [
  "rune",
  "rusqlite",
  "rusty-leveldb",
- "security-framework",
  "serde",
  "serde_json",
  "sha2",
@@ -1440,7 +1439,6 @@ dependencies = [
  "opencode-kernel",
  "opencode-kit",
  "opencode-runtime",
- "opencode-search",
  "opencode-ui",
  "rune",
  "rune-kit-core",
@@ -1544,7 +1542,6 @@ dependencies = [
  "opencode-ui",
  "rune",
  "rune-kit-core",
- "rune-theme-opencode",
  "session-view",
 ]
 
