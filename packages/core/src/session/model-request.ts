@@ -5,7 +5,6 @@ import {
   AssistantMessage,
   GenerationOptions,
   type GenerationOptionsFields,
-  type LLMRequestInput,
   type LLMRequest,
   Media,
   type MediaPart,
@@ -95,7 +94,6 @@ export interface Input {
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
-  readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
@@ -448,9 +446,14 @@ type Definitions = PluginHooks.Domains["session"]["context"]["tools"]
 
 /** Builds the model request for each session flow. Each entry runs its own plugin hook. */
 export interface Interface {
+  /** Apply provider routing and HTTP hooks to a prepared request without changing its prompt. */
+  readonly provider: (
+    scope: Omit<PluginHooks.Domains["session"]["model.request"], "baseURL" | "headers">,
+    base: LLMRequest,
+  ) => Effect.Effect<Pick<Prepared, "request" | "options">>
   readonly primary: (input: Input) => Effect.Effect<Prepared<SessionContext>>
   readonly compaction: (input: Input) => Effect.Effect<Prepared<SessionCompaction>>
-  readonly generate: (input: Input & { readonly history: boolean }) => Effect.Effect<Prepared<SessionGenerate>>
+  readonly generate: (input: Input) => Effect.Effect<Prepared<SessionGenerate>>
   readonly title: (input: Input) => Effect.Effect<Prepared<SessionTitle>>
 }
 
@@ -564,58 +567,11 @@ export const layer = Layer.effect(
           mediaLimits?.bounds(session.id, model),
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: input.toolChoice,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
 
-      const baseURL = base.model.api.baseURL
-      const modelHook = yield* hooks.trigger("session", "model.request", {
-        ...scope,
-        baseURL,
-        headers: { ...base.http?.headers },
-      })
-      const request = {
-        ...base,
-        model:
-          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
-            ? { ...base.model, api: base.model.api.with({ baseURL: modelHook.baseURL }) }
-            : base.model,
-        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
-      }
-      const hasHttpHooks =
-        (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
-        (yield* hooks.has("session", "http.response", model.ref.providerID))
-      const http: StreamOptions["http"] = hasHttpHooks
-        ? (req, handler) =>
-            Effect.gen(function* () {
-              const request = yield* HttpClientRequest.toWeb(req)
-              const before = yield* hooks.trigger("session", "http.request", { ...scope, request, response: undefined })
-              const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
-                hooks
-                  .trigger("session", "http.response", { ...scope, request: before.request, response })
-                  .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
-              if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
-              // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
-              // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
-              const sent =
-                before.request === request
-                  ? HttpClientRequest.setBody(HttpClientRequest.fromWeb(request), req.body)
-                  : before.request.body
-                    ? HttpClientRequest.bodyUint8Array(
-                        HttpClientRequest.fromWeb(before.request),
-                        new Uint8Array(yield* Effect.promise(() => before.request.clone().arrayBuffer())),
-                        before.request.headers.get("content-type") ?? undefined,
-                      )
-                    : HttpClientRequest.fromWeb(before.request)
-              const res = yield* handler(sent)
-              const response = new Response(
-                [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
-                { status: res.status, headers: res.headers },
-              )
-              return yield* reply(sent, response)
-            })
-        : undefined
+      const prepared = yield* provider(scope, base)
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
       const interceptor: SessionModelTransport.Interceptor | undefined =
@@ -642,9 +598,9 @@ export const layer = Layer.effect(
 
       return {
         event: system === shaped.system ? shaped : { ...shaped, system },
-        request,
+        request: prepared.request,
         options: {
-          ...(http ? { http } : {}),
+          ...prepared.options,
           ...(interceptor
             ? {
                 webSocket: {
@@ -679,17 +635,66 @@ export const layer = Layer.effect(
       }
     })
 
+    const provider: Interface["provider"] = Effect.fnUntraced(function* (scope, base) {
+      const baseURL = base.model.api.baseURL
+      const modelHook = yield* hooks.trigger("session", "model.request", {
+        ...scope,
+        baseURL,
+        headers: { ...base.http?.headers },
+      })
+      const request = {
+        ...base,
+        model:
+          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
+            ? { ...base.model, api: base.model.api.with({ baseURL: modelHook.baseURL }) }
+            : base.model,
+        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
+      }
+      const hasHttpHooks =
+        (yield* hooks.has("session", "http.request", scope.model.providerID)) ||
+        (yield* hooks.has("session", "http.response", scope.model.providerID))
+      const http: StreamOptions["http"] = hasHttpHooks
+        ? (req, handler) =>
+            Effect.gen(function* () {
+              const request = yield* HttpClientRequest.toWeb(req)
+              const before = yield* hooks.trigger("session", "http.request", { ...scope, request, response: undefined })
+              const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
+                hooks
+                  .trigger("session", "http.response", { ...scope, request: before.request, response })
+                  .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
+              if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
+              // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
+              // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
+              const sent =
+                before.request === request
+                  ? HttpClientRequest.setBody(HttpClientRequest.fromWeb(request), req.body)
+                  : before.request.body
+                    ? HttpClientRequest.bodyUint8Array(
+                        HttpClientRequest.fromWeb(before.request),
+                        new Uint8Array(yield* Effect.promise(() => before.request.clone().arrayBuffer())),
+                        before.request.headers.get("content-type") ?? undefined,
+                      )
+                    : HttpClientRequest.fromWeb(before.request)
+              const res = yield* handler(sent)
+              const response = new Response(
+                [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
+                { status: res.status, headers: res.headers },
+              )
+              return yield* reply(sent, response)
+            })
+        : undefined
+      return { request, options: http ? { http } : {} }
+    })
+
     const agentHook =
-      (name: "context" | "compaction", agent: Agent.ID) => (draft: SessionRequest, tools: Definitions) =>
+      (name: "context" | "compaction" | "generate", agent: Agent.ID) => (draft: SessionRequest, tools: Definitions) =>
         hooks.trigger("session", name, { ...draft, agent, tools })
 
     return Service.of({
+      provider,
       primary: (input) => prepare("primary", input, agentHook("context", input.agent)),
       compaction: (input) => prepare("compaction", input, agentHook("compaction", input.agent)),
-      generate: (input) =>
-        prepare("generate", input, (draft, tools) =>
-          hooks.trigger("session", "generate", { ...draft, agent: input.agent, tools, history: input.history }),
-        ),
+      generate: (input) => prepare("generate", input, agentHook("generate", input.agent)),
       title: (input) => prepare("title", input, (draft) => hooks.trigger("session", "title", draft)),
     })
   }),

@@ -476,11 +476,6 @@ describe("OptimizePlugin", () => {
         SessionSystemPrompt.render(PROMPT_GPT, Object.keys(unknown.tools)),
         IdentityPlugin.identity({ name: "unknown-gpt-5", ref: unknown.model }),
       ])
-
-      const task = { ...context("unknown-gpt-5", "Classify the issue."), history: false }
-      yield* hooks.trigger("session", "generate", task)
-      expect(task.system.map((part) => part.text)).toEqual(["Classify the issue."])
-      expect(listCalls).toBe(2)
     }),
   )
 

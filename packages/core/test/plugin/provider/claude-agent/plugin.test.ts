@@ -570,7 +570,6 @@ describe("ClaudeAgentPlugin connection", () => {
 describe("ClaudeAgentPlugin session hooks", () => {
   const hookEvent = (sessionID: Session.ID, agent = "build") => ({
     sessionID,
-    history: true,
     agent: Agent.ID.make(agent),
     model: haiku,
     system: [] as SystemPart[],
@@ -671,7 +670,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
     }),
   )
 
-  it.live("passes the agent's role to Claude only on requests with session context", () =>
+  it.live("passes the agent's role to Claude on every kind of request", () =>
     Effect.gen(function* () {
       yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
       yield* addAgents
@@ -683,9 +682,6 @@ describe("ClaudeAgentPlugin session hooks", () => {
         const build = yield* hooks.trigger("session", kind, hookEvent(session.id, "build"))
         expect(build.options[ClaudeSystemPrompt.AGENT_OPTION]).toBe("")
       }
-      const task = yield* hooks.trigger("session", "generate", { ...hookEvent(session.id, "reviewer"), history: false })
-      expect(task.options[ClaudeSystemPrompt.STANDALONE_OPTION]).toBe(true)
-      expect(task.options[ClaudeSystemPrompt.AGENT_OPTION]).toBeUndefined()
     }),
   )
 
