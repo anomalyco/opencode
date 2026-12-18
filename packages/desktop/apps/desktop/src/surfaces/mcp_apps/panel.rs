@@ -1,40 +1,40 @@
 //! Native transient `"mcp-app"` side-panel provider (parity with
 //! `packages/gui-plugins/src/mcp-app/renderer.tsx` and `packages/session-ui/src/tools/mcp-app-panel.ts`).
 
-use opencode_feature_panels::{
-    CloseButtonMode, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane,
-};
 use opencode_i18n::t;
 use opencode_ui::palette::Pal;
 use rune::{El, Tx, col};
-use rune_theme_opencode::icons as ic;
 
+use super::host::McpAppsHost;
 use super::machine::Placement;
+use super::state::{ViewKey, bump_panel_rev, bump_session_rev};
 use super::view;
-use super::{MCP_APPS, ViewKey, bump_panel_rev, bump_session_rev};
-use crate::App;
 
 /// Panel namespace for moved MCP App tabs (`mcp-app:<tab_id>`).
 pub const PLUGIN: &str = "mcp-app";
+/// Display order tie-breaker for the transient MCP App panel provider.
+pub const PANEL_ORDER: i32 = 42;
+/// Preferred default side-panel width in points for moved MCP App views.
+pub const PANEL_DEFAULT_WIDTH: f32 = 520.0;
+
+/// Pure-data descriptor of one moved MCP App tab offered in a session's side-panel strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelTab {
+    pub id: String,
+    pub title: String,
+}
 
 pub fn panel_key(tab_id: &str) -> String {
-    opencode_feature_panels::panel_key(PLUGIN, tab_id)
+    format!("{PLUGIN}:{tab_id}")
 }
 
-pub fn panel_registration() -> PanelRegistration {
-    PanelRegistration::new(PLUGIN, 42, SessionPane::Side, true).with_default_width(520.0)
+pub fn panel_version(host: &dyn McpAppsHost) -> u64 {
+    host.try_mcp_apps_untracked().map_or(0, |s| s.panel_rev)
 }
 
-pub fn panel_version(app: &App) -> u64 {
-    app.kernel
-        .slots
-        .try_untracked(&MCP_APPS)
-        .map_or(0, |s| s.panel_rev)
-}
-
-pub fn panel_tab_on_active_server(app: &App, tab_id: &str) -> bool {
-    let active = crate::servers::runtime::active(app);
-    let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) else {
+pub fn panel_tab_on_active_server(host: &dyn McpAppsHost, tab_id: &str) -> bool {
+    let active = host.active_server();
+    let Some(state) = host.try_mcp_apps_untracked() else {
         return true;
     };
     let mut found_any = false;
@@ -49,17 +49,21 @@ pub fn panel_tab_on_active_server(app: &App, tab_id: &str) -> bool {
     !found_any
 }
 
-pub fn panel_list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
-    let Some(state) = app.kernel.slots.try_untracked(&MCP_APPS) else {
+pub fn list_panel_tabs(
+    host: &dyn McpAppsHost,
+    session_id: &str,
+    open_ids: &[String],
+) -> Vec<PanelTab> {
+    let Some(state) = host.try_mcp_apps_untracked() else {
         return Vec::new();
     };
     if state.entries.is_empty() {
         return Vec::new();
     }
-    let active = crate::servers::runtime::active(app);
+    let active = host.active_server();
     let mut out = Vec::new();
-    for id in ctx.open_ids {
-        let key = ViewKey::new(active.clone(), ctx.session_id.to_owned(), id.clone());
+    for id in open_ids {
+        let key = ViewKey::new(active.clone(), session_id.to_owned(), id.clone());
         let Some(entry) = state.entries.get(&key) else {
             continue;
         };
@@ -67,26 +71,29 @@ pub fn panel_list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
             continue;
         }
         let title = t!("rune.mcpApp.title", server = entry.call.server.as_str());
-        let mut desc = PanelTabDesc::new(id.clone(), title).icon(&ic::LAYOUT_RIGHT);
-        desc.closable = CloseButtonMode::Standard;
-        out.push(desc);
+        out.push(PanelTab {
+            id: id.clone(),
+            title,
+        });
     }
     out
 }
 
-pub fn panel_render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
-    let active = crate::servers::runtime::active(app);
-    let key = ViewKey::new(active.clone(), ctx.session_id.to_owned(), ctx.tab.id.clone());
-    let content = app
-        .kernel
-        .slots
-        .try_untracked(&MCP_APPS)
-        .and_then(|state| {
-            let entry = state.entries.get(&key)?;
-            (entry.placement == Placement::SidePanel).then(|| view::render_card(app, p, &key, entry, true))
-        });
+pub fn render_panel<H: McpAppsHost + 'static>(
+    host: &H,
+    p: &Pal,
+    session_id: &str,
+    tab_id: &str,
+) -> El {
+    let active = host.active_server();
+    let key = ViewKey::new(active.clone(), session_id.to_owned(), tab_id.to_owned());
+    let content = host.try_mcp_apps_untracked().and_then(|state| {
+        let entry = state.entries.get(&key)?;
+        (entry.placement == Placement::SidePanel)
+            .then(|| view::render_card(host, p, &key, entry, true))
+    });
     col()
-        .key(["mcp-app-panel-", ctx.session_id, "-", ctx.tab.id.as_str()].concat())
+        .key(["mcp-app-panel-", session_id, "-", tab_id].concat())
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -97,10 +104,10 @@ pub fn panel_render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
 
 /// Moves an MCP App view from the timeline into the side panel and selects its tab, remembering
 /// whether this action opened the side region.
-pub fn move_to_panel(app: &mut App, key: &ViewKey, tx: &mut Tx) {
-    let was_open = opencode_feature_panels::side_open(app);
+pub fn move_to_panel(host: &mut dyn McpAppsHost, key: &ViewKey, tx: &mut Tx) {
+    let was_open = host.side_panel_open();
     let updated = {
-        let state = app.kernel.slots.get_mut(&MCP_APPS);
+        let state = host.mcp_apps_mut();
         let Some(entry) = state.entries.get_mut(key) else {
             return;
         };
@@ -116,71 +123,67 @@ pub fn move_to_panel(app: &mut App, key: &ViewKey, tx: &mut Tx) {
         changed
     };
     let pkey = panel_key(&key.tab_id);
-    opencode_feature_panels::show_side_tab(app, &key.session, &pkey, Some(SessionPane::Side));
+    host.show_side_tab(&key.session, &pkey);
     if updated || !was_open {
-        bump_session_rev(app, &key.server, &key.session);
-        bump_panel_rev(app);
+        bump_session_rev(host, &key.server, &key.session);
+        bump_panel_rev(host);
     }
-    app.sync_visible_browser_tabs();
+    host.sync_visible_browser_tabs();
     tx.instant();
 }
 
 /// Reveals an MCP App tab already parked in the side panel.
-pub fn show_in_panel(app: &mut App, key: &ViewKey, tx: &mut Tx) {
-    let exists = app
-        .kernel
-        .slots
-        .try_untracked(&MCP_APPS)
+pub fn show_in_panel(host: &mut dyn McpAppsHost, key: &ViewKey, tx: &mut Tx) {
+    let exists = host
+        .try_mcp_apps_untracked()
         .and_then(|s| s.entries.get(key))
         .is_some_and(|e| e.placement == Placement::SidePanel);
     if !exists {
         return;
     }
-    if !opencode_feature_panels::side_open(app) {
-        app.kernel
-            .slots
-            .get_mut(&MCP_APPS)
+    if !host.side_panel_open() {
+        host.mcp_apps_mut()
             .opened_side_sessions
             .insert((key.server.clone(), key.session.clone()));
     }
     let pkey = panel_key(&key.tab_id);
-    opencode_feature_panels::show_side_tab(app, &key.session, &pkey, Some(SessionPane::Side));
-    bump_panel_rev(app);
-    app.sync_visible_browser_tabs();
+    host.show_side_tab(&key.session, &pkey);
+    bump_panel_rev(host);
+    host.sync_visible_browser_tabs();
     tx.instant();
 }
 
 /// Brings a view back from the side panel into the timeline, closing its tab and collapsing the
 /// side region again if moving an MCP App opened it and no other MCP App tabs remain there.
-pub fn return_to_timeline(app: &mut App, key: &ViewKey, tx: &mut Tx) {
-    let (released, should_collapse) = release_entry(app, key);
+pub fn return_to_timeline(host: &mut dyn McpAppsHost, key: &ViewKey, tx: &mut Tx) {
+    let (released, should_collapse) = release_entry(host, key);
     if !released {
         return;
     }
     let pkey = panel_key(&key.tab_id);
-    opencode_feature_panels::close_side_tab_for_session(app, &key.session, &pkey, true, tx);
-    if should_collapse && opencode_feature_panels::side_open(app) {
-        opencode_feature_panels::toggle_side_region(app, tx);
+    host.close_side_tab(&key.session, &pkey, tx);
+    if should_collapse && host.side_panel_open() {
+        host.toggle_side_panel(tx);
     }
-    app.sync_visible_browser_tabs();
+    host.sync_visible_browser_tabs();
     tx.instant();
 }
 
 /// Invoked when the user closes an `mcp-app:<tab_id>` tab from the panel strip: returns the view
 /// to the timeline without collapsing the side region (matching `renderer.tsx::close`).
-pub fn panel_closed(app: &mut App, session: &str, tab: &str, tx: &mut Tx) {
-    let active = crate::servers::runtime::active(app).clone();
+pub fn panel_closed(host: &mut dyn McpAppsHost, session: &str, tab: &str, tx: &mut Tx) {
+    let active = host.active_server().clone();
     let key = ViewKey::new(active, session.to_owned(), tab.to_owned());
-    let (released, _) = release_entry(app, &key);
+    let (released, _) = release_entry(host, &key);
     if released {
-        app.sync_visible_browser_tabs();
+        host.sync_visible_browser_tabs();
         tx.instant();
     }
 }
 
-fn release_entry(app: &mut App, key: &ViewKey) -> (bool, bool) {
+fn release_entry(host: &mut dyn McpAppsHost, key: &ViewKey) -> (bool, bool) {
     let (released, remaining, opened_by_us) = {
-        let state = app.kernel.slots.get_mut(&MCP_APPS);
+        let state = host.mcp_apps_mut();
         let Some(entry) = state.entries.get_mut(key) else {
             return (false, false);
         };
@@ -189,10 +192,11 @@ fn release_entry(app: &mut App, key: &ViewKey) -> (bool, bool) {
         }
         entry.placement = Placement::Inline;
         entry.last_used = rune::time::Instant::now();
-        let remaining = state
-            .entries
-            .iter()
-            .any(|(k, e)| k.server == key.server && k.session == key.session && e.placement == Placement::SidePanel);
+        let remaining = state.entries.iter().any(|(k, e)| {
+            k.server == key.server
+                && k.session == key.session
+                && e.placement == Placement::SidePanel
+        });
         let opened_by_us = !remaining
             && state
                 .opened_side_sessions
@@ -200,7 +204,7 @@ fn release_entry(app: &mut App, key: &ViewKey) -> (bool, bool) {
         (true, remaining, opened_by_us)
     };
     let _ = remaining;
-    bump_session_rev(app, &key.server, &key.session);
-    bump_panel_rev(app);
+    bump_session_rev(host, &key.server, &key.session);
+    bump_panel_rev(host);
     (released, opened_by_us)
 }
