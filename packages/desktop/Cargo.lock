@@ -1367,6 +1367,7 @@ dependencies = [
  "rune-codecs",
  "rune-deflate",
  "rune-drive",
+ "rune-jpeg",
  "rune-kit-core",
  "rune-knobs",
  "rune-mac",
@@ -1391,8 +1392,6 @@ dependencies = [
  "web-sys",
  "win-install",
  "windows-sys 0.61.2",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -2452,9 +2451,8 @@ version = "0.0.1"
 dependencies = [
  "opencode-kit",
  "rune",
+ "rune-jpeg",
  "serde_json",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -5032,21 +5030,6 @@ checksum = "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3"
 dependencies = [
  "cc",
  "pkg-config",
-]
-
-[[package]]
-name = "zune-core"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
-
-[[package]]
-name = "zune-jpeg"
-version = "0.5.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
-dependencies = [
- "zune-core",
 ]
 
 [[package]]
