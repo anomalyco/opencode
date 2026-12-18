@@ -101,6 +101,7 @@ it.live("authenticates API requests behind the frontend transform while allowing
     )
     expect(event.status).toBe(200)
     expect(event.headers.get("content-encoding")).toBeNull()
+    expect(event.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
     const body = event.body
     if (!body) return yield* Effect.die(new Error("Event response has no body"))
     const reader = body.getReader()
@@ -143,6 +144,7 @@ it.live("authenticates API requests behind the frontend transform while allowing
         )
         expect(plainEvent.status).toBe(200)
         expect(plainEvent.headers.get("content-encoding")).toBeNull()
+        expect(plainEvent.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
         const plainBody = plainEvent.body
         if (!plainBody) return yield* Effect.die(new Error("Plain event response has no body"))
         const plainReader = plainBody.getReader()

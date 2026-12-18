@@ -94,7 +94,10 @@ const compressEventStream = HttpMiddleware.make((app) =>
     if (response.headers["content-encoding"] !== undefined) return response
     const contentType = response.headers["content-type"] ?? body.contentType
     if (!isEventStream(contentType)) return response
-    if (!acceptsExplicitGzip(request.headers["accept-encoding"])) return response
+    const vary = varyWithAcceptEncoding(response.headers["vary"])
+    if (!acceptsExplicitGzip(request.headers["accept-encoding"])) {
+      return HttpServerResponse.setHeader(response, "vary", vary)
+    }
     const compressed = HttpBody.stream(
       NodeStream.pipeThroughDuplex(body.stream, {
         evaluate: () => NodeHttpCompression.compressTransform("gzip", { level: 6 }),
@@ -105,7 +108,7 @@ const compressEventStream = HttpMiddleware.make((app) =>
       HttpServerResponse.removeHeader(HttpServerResponse.setBody(response, compressed), "content-length"),
       {
         "content-encoding": "gzip",
-        vary: varyWithAcceptEncoding(response.headers["vary"]),
+        vary,
       },
     )
   }),
