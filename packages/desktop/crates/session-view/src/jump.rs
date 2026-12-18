@@ -6,6 +6,7 @@ pub mod styles;
 
 use std::collections::{HashMap, HashSet};
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Live, Tx, col, el, row, spacer, text};
 use rune_kit::ScrollBar;
 use rune_knobs::Group;
@@ -570,8 +571,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
     });
     // Matched images inherit the stage clip as they lift and land. Keep the scrollport
     // full-height so its header spacer, scroll anchors and scrollbar stay in place.
-    let stage = col()
-        .key(format!("timeline-stage-{id}"))
+    let stage = with_prefixed_key("timeline-stage-", id, |k| col().key(k))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -579,8 +579,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         .mt(top)
         .clip_fade_linear(0.0, if landing { TOP_FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
         .child(scroll.mt(-top));
-    let fade = col()
-        .key(format!("timeline-fade-{id}"))
+    let fade = with_prefixed_key("timeline-fade-", id, |k| col().key(k))
         .grow(1.0)
         .shrink()
         .min_h(0.0)

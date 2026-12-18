@@ -17,7 +17,7 @@ pub mod inline;
 
 use std::ops::Range;
 
-use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_u64_key};
 use rune::{El, col};
 use rune_kit::markdown::{self, Block, Case};
 use rune_parts::Node;
@@ -206,7 +206,7 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
                     heading_offset,
                 );
                 // The first run is the root and keeps its blocks' keys from before any fence.
-                let el = if i == 0 { el } else { el.key(format!("md-{}", r.start)) };
+                let el = if i == 0 { el } else { with_u64_key("md-", r.start as u64, |k| el.key(k)) };
                 (el, md_edges(&src[r]))
             }
             Seg::Ui { at, src_at, line, nodes, code, open } => {
@@ -227,7 +227,7 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
                 // The plugin that renders `ui` blocks places the outline (`ui.genUi`), or keeps the code.
                 let outline = s.code_block(p, "ui", outline_key, &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S>(p, &src[at.clone()], ui_fade, false, markdown_style(p, p.text, width), &[], crate::copied::current(s), None, chips, None, links.clone()));
                 // A pane that gains a sibling while it streams springs to its new width.
-                let slot = col().key(format!("ui-{line}")).w_full();
+                let slot = with_u64_key("ui-", line as u64, |k| col().key(k)).w_full();
                 let slot = if animate && streaming && open { slot.animate_layout() } else { slot };
                 (slot.child(outline), UI_EDGES)
             }

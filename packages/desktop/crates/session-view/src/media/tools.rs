@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use opencode_kit::model::Attachment;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, SurfaceFit, col, el, row};
 
 use crate::TimelineHost;
@@ -53,7 +54,7 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
             TileState::Ready(img) => {
                 has_tiles = true;
                 let thumb = base.pixels_fit(img.pixels(), SurfaceFit::Fill).child(ring);
-                let held = el().key(format!("{k}-held")).size(w, h);
+                let held = with_prefixed_key(&k, "-held", |hk| el().key(hk)).size(w, h);
                 items = items.child(opens(s, thumb, held, LightboxStrip::new(key, strip.clone(), i), img, None));
             }
             TileState::Loading => {
@@ -88,7 +89,7 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
         out = out.child(items);
     }
     if !chips.is_empty() {
-        out = out.child(row().key(format!("{key}-chips")).w_full().gap(8.0).flex_wrap().children(chips));
+        out = out.child(with_prefixed_key(key, "-chips", |k| row().key(k)).w_full().gap(8.0).flex_wrap().children(chips));
     }
     Some(out)
 }
