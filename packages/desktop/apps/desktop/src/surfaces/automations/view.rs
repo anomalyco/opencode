@@ -1,22 +1,33 @@
-//! Edge-to-edge automation list and workbench, stacked in narrow panes.
+//! The Automations page: the list beside the automation it selects, the two centred as Settings
+//! centres its rail and page. In a window with room for both, nothing is below the fold.
 
 use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
-use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, TextInput};
+use rune::{Align, El, TextStyle, Tx, col, icon, row, text};
+use rune_kit::{ButtonVariant, ControlSize, Loader, TextInput};
 use rune_theme_opencode::icons as ic;
 
 use crate::App;
 
 use super::AUTOMATIONS;
-use super::{detail, list, parts, source};
+use super::source::Entry;
+use super::{detail, find, fit, list, parts, source};
 
-const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+
+/// The page runs the panel's whole width: the list against its start, `EDGE` in, and the
+/// automation over the rest, `GUTTER` from its end.
+const EDGE: f32 = 12.0;
+pub(super) const GUTTER: f32 = 24.0;
+/// The list at its widest: it holds names, and the automation takes all the width past it.
+const LIST_W: f32 = 340.0;
+const GAP: f32 = 32.0;
+/// The row over the page, for the collapsed sidebar's toggle.
+const TOP: f32 = 48.0;
 
 pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
     let proj = source::projection(s);
@@ -34,29 +45,66 @@ pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
             .child(empty_state(s, p, target.is_some()));
     }
 
-    let w = panel_sz[0];
-    let beside = w >= 760.0;
-    let list_width = (w * 0.22).clamp(250.0, 390.0);
-    let detail_width = if beside { w - list_width } else { w };
-    let viewport = col().w_full().grow(1.0).shrink().min_h(0.0).scroll_fade(rune::ScrollFade::strength(16.0));
+    let [w, h] = panel_sz;
+    // With room for both columns nothing is below the fold: each group and each of the
+    // automation's bodies scrolls in a box of its own.
+    let fits = w >= 760.0 && h >= 560.0;
+    let top = row()
+        .key("automations-header")
+        .w_full()
+        .h(TOP)
+        .pl(14.0)
+        .center_y()
+        .window_drag()
+        .child(crate::view::sidebar::collapsed_slot(s));
+    let panel = col().key("automations-panel").w_full().h_full().min_h(0.0).child(top);
     let sidebar = col()
         .key("automations-sidebar")
         .min_h(0.0)
-        .fill(p.bg_base.mix(p.bg_deep, 0.25))
-        .child(sidebar_header(s, p, target.is_some()))
-        .child(list::pane(s, p, viewport, &filtered, selected));
-    let panel = if beside {
-        row()
-            .child(sidebar.w(list_width).h_full())
-            .child(el().w(0.5).h_full().fill(p.border).a11y_hidden())
-    } else {
-        col()
-            .child(sidebar.w_full().h_frac(0.4).min_h(166.0))
+        // Opened on an automation, by a link or from where it was left: its row is in view.
+        .on_mount(|s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            find::reveal(s, tx);
+        })
+        .child(list::head(s, p, target.is_some()))
+        .child(list::groups(s, p, &filtered, selected, fits.then_some(h - TOP - list::HEAD)));
+    if w < 760.0 {
+        // Too narrow for two columns: the list over the automation.
+        return panel
+            .child(sidebar.w_full().h_frac(0.42).min_h(166.0).px(GUTTER - 8.0))
             .child(parts::rule(p))
-    };
-    panel.key("automations-panel").w_full().h_full().min_h(0.0).children(selected.map(|entry| {
-        detail::inspector(s, p, entry, proj.multi_project, detail_width)
-    }))
+            .children(selected.map(|entry| scrolled(s, p, entry, proj.multi_project, w - 2.0 * GUTTER, GUTTER, 16.0)));
+    }
+    let list_w = (w * 0.22).clamp(250.0, LIST_W);
+    let width = w - EDGE - list_w - GAP - GUTTER;
+    let body = row()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .pl(EDGE)
+        .child(sidebar.w(list_w).h_full())
+        .children(selected.map(|entry| match fits {
+            true => fit::article(s, p, entry, proj.multi_project, width, h - TOP, GAP),
+            false => scrolled(s, p, entry, proj.multi_project, width, GAP, 4.0),
+        }));
+    panel.child(body)
+}
+
+/// The selected automation in a scroll view of its own, for a window too small to show it whole:
+/// `inset` from what is before it, with the view's bar at the panel's edge.
+fn scrolled(s: &App, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32, inset: f32, top: f32) -> El {
+    let column = detail::column(s, p, entry, multi_project, width).w_full().max_w(width);
+    let content = row().w_full().pl(inset).pr(GUTTER).pt(top).pb(48.0).child(column);
+    let viewport = col().min_w(0.0).min_h(0.0).grow(1.0).shrink().scroll_fade(rune::ScrollFade::strength(16.0));
+    col()
+        .key("auto-detail-article")
+        .role("article")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(session_view::scroller::scroller("automations-detail-scroll").bar(session_view::scroller::Bar::ScrollView).build::<App>(p, viewport, content))
 }
 
 fn empty_header(s: &App, p: &Pal) -> El {
@@ -69,36 +117,13 @@ fn empty_header(s: &App, p: &Pal) -> El {
         .center_y()
         .window_drag()
         .child(crate::view::sidebar::collapsed_slot(s))
-        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(list::HEADING).color(p.text).truncate())
 }
 
-fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
+/// The search field over the automations. Down and Up step through the rows it left, and Escape
+/// clears it.
+pub(super) fn search_field(s: &App, p: &Pal) -> El {
     let st = s.kernel.slots.get(&AUTOMATIONS);
-    let k = &kit(p);
-    let mut title_row = row()
-        .key("automations-header")
-        .w_full()
-        .h(64.0)
-        .pl(16.0)
-        .pr(10.0)
-        .center_y()
-        .window_drag()
-        .child(crate::view::sidebar::collapsed_slot(s))
-        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
-        .child(spacer());
-    if has_draft {
-        let new_btn = IconButton::new(&ic::PLUS)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
-            .label(t!("automations.new"))
-            .on_press(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
-            .build(k)
-            .key("automations-new")
-            .help(t!("automations.new"))
-            .no_window_drag();
-        title_row = title_row.child(new_btn);
-    }
-
     // Only show the clear glyph when a query is present (packages/app/src/automations/route.tsx).
     let mut search = TextInput::new(&st.query)
         .placeholder(t!("automations.search"))
@@ -106,7 +131,7 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
         .leading_icon(&ic::MAGNIFYING_GLASS)
         .spellcheck(false)
         .width(None)
-        .height(28.0)
+        .height(32.0)
         .plain()
         .selection_style(p.field_selection);
     if !st.query.text.is_empty() {
@@ -117,21 +142,12 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
             tx.instant();
         });
     }
-    let search = search
+    search
+        .on_key_preview(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| find::key(s, ev, tx))
         .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&AUTOMATIONS).query)
-        .build(k)
+        .build(&kit(p))
         .key("automations-search")
-        .radius(6.0)
-        .fill(if st.query.text.is_empty() { Color::TRANSPARENT } else { p.hover })
-        .hover(p.hover);
-
-    col().w_full()
-        .child(title_row)
-        .child(parts::rule(p))
-        .child(col().w_full().px(10.0).py(7.0).child(search))
-        .child(parts::rule(p))
 }
-
 fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
     let loading = source::is_loading(s);
     let failed = source::is_failed(s);

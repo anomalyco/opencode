@@ -224,7 +224,7 @@ pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str
     st.clear_entries_cache();
     st.query = Default::default();
     st.selected = None;
-    st.show_done = false;
+    st.show_done = true;
     st.folds = Default::default();
     st.mutate = MutatePhase::Idle;
     st.delete_modal = DeleteModal::Closed;

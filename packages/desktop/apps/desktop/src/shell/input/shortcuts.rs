@@ -238,6 +238,7 @@ pub(crate) fn dispatch_shortcut(
     if crate::settings::pages::shortcuts::run_bound(s, ev, tx)
         || (with_field_sequence && crate::dictation::key(s, ev, tx))
         || crate::background::key(s, ev, tx)
+        || crate::automations::find_shortcut(s, ev, tx)
         || crate::find::shortcut(s, ev, tx)
         || crate::commands::key(s, ev, tx)
         || crate::plugin_host::key(s, ev, tx)
