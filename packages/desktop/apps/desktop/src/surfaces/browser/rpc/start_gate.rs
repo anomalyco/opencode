@@ -8,8 +8,8 @@ use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
 use super::session::SessionAttachment;
-use super::{BROWSER_RPC, apply_batch_effects, is_base_connected, live_server_clone, session_directory};
-use crate::{App, Route};
+use super::{apply_batch_effects, is_base_connected, session_directory};
+use super::super::host::BrowserRpcHost;
 
 /// Ephemeral one-shot waiter for a new-session start (`POST /api/session` -> `attach` -> `/prompt`).
 ///
@@ -38,11 +38,11 @@ impl Drop for StartWaiter {
 
 /// Releases all pending new-session prompt-gate waiters immediately (called on window close so
 /// closing a window mid-hold wakes the worker thread in 0 ms to post the prompt on its own server).
-pub fn release_start_waiters(app: &mut App) {
-    if app.kernel.slots.untracked(&BROWSER_RPC).start_waiters.is_empty() {
+pub fn release_start_waiters(app: &mut dyn BrowserRpcHost) {
+    if app.rpc_untracked().start_waiters.is_empty() {
         return;
     }
-    app.kernel.slots.get_mut(&BROWSER_RPC).start_waiters.clear();
+    app.rpc_mut().start_waiters.clear();
 }
 
 /// Handles `Incoming::PromptGate` (new-session start only): begins `experimental.browser` attach
@@ -50,20 +50,20 @@ pub fn release_start_waiters(app: &mut App) {
 /// enforced fail-open inside the worker thread). Releases in 0 ms when the window is not showing
 /// this server, SSE is down, or attach is already settled (`Attached`/`Backoff`/`Unsupported`/
 /// `Unavailable`/`Blocked`).
-pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release: Sender<()>) {
-    if !app.live() || !app.browser_rpc_enabled() || session_id.is_empty() {
+pub fn hold_start_gate(app: &mut dyn BrowserRpcHost, session_id: &str, directory: &str, release: Sender<()>) {
+    if !app.is_live() || !app.browser_rpc_enabled() || session_id.is_empty() {
         let _ = release.send(());
         return;
     }
-    let Some(server) = live_server_clone(app) else {
+    let Some(server) = app.live_server_cloned() else {
         let _ = release.send(());
         return;
     };
-    let active_server = crate::servers::runtime::active(app).clone();
+    let active_server = app.active_server().clone();
     // `show_start` promotes the draft's tab to the new session and routes to it, so the start is
     // on this window when its tab (or route) is still there on the active server.
-    let on_this_window = matches!(&*app.route, Route::Session { server: rk, id } if *rk == active_server && id == session_id)
-        || app.tabs.iter().any(|t| !t.is_draft() && t.server == active_server && t.id == session_id);
+    let on_this_window = app.routed_session().is_some_and(|(rk, id)| *rk == active_server && id == session_id)
+        || app.has_open_non_draft_tab(&active_server, session_id);
     if !on_this_window {
         let _ = release.send(());
         return;
@@ -81,12 +81,12 @@ pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release
     let now = Instant::now();
     let key = (active_server.clone(), session_id.to_owned());
     let same_machine = active_server.is_sidecar() && server.is_local();
-    let engine_known = app.workspace_panes.browser.host.engine_caps_known();
-    let engine_remote_proxy = app.workspace_panes.browser.host.engine_remote_proxy();
+    let engine_known = app.browser().host.engine_caps_known();
+    let engine_remote_proxy = app.browser().host.engine_remote_proxy();
     let mut pending_effects = Vec::new();
     let mut hold = false;
     {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        let st = app.rpc_mut();
         st.created_starts.insert(key.clone());
         st.routed_sessions.insert(key.clone());
         let sse_ready = st.sse_connected.get(&active_server).copied().unwrap_or(false)
@@ -121,10 +121,10 @@ pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release
     if !pending_effects.is_empty() {
         apply_batch_effects(app, pending_effects, None);
     } else {
-        app.kernel.slots.untracked(&BROWSER_RPC).sync_ui_tracked();
+        app.rpc_untracked().sync_ui_tracked();
     }
     if hold {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        let st = app.rpc_mut();
         let still_waiting = st
             .sessions
             .get(&key)
@@ -141,19 +141,16 @@ pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release
     let _ = release.send(());
 }
 
-pub(super) fn drain_start_waiters(app: &mut App) {
-    if app.kernel.slots.untracked(&BROWSER_RPC).start_waiters.is_empty() {
+pub(super) fn drain_start_waiters(app: &mut dyn BrowserRpcHost) {
+    if app.rpc_untracked().start_waiters.is_empty() {
         return;
     }
-    let bases: Vec<Option<String>> = app
-        .kernel
-        .slots
-        .untracked(&BROWSER_RPC)
+    let bases: Vec<Option<String>> = app.rpc_untracked()
         .start_waiters
         .iter()
         .map(|w| super::reconcile::resolve_server(app, &w.server_key).map(|s| s.base))
         .collect();
-    let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+    let st = app.rpc_mut();
     let mut idx = 0usize;
     st.start_waiters.retain(|w| {
         let base = bases.get(idx).and_then(Option::as_deref);

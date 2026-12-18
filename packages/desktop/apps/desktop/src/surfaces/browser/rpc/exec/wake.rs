@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::super::hold;
 use super::super::session::SessionAttachment;
 use super::{ExecPhase, StepOutcome, engine_failure_outcome};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 /// Maximum time to wait for a hibernated tab to confirm and settle its initial load.
 const WAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -221,11 +221,8 @@ impl WakeState {
         }
     }
 
-    pub fn cancel_cleanup(&mut self, att: &SessionAttachment, app: &mut App, other_waking: bool) {
-        let visible = app
-            .workspace_panes
-            .browser
-            .host
+    pub fn cancel_cleanup(&mut self, att: &SessionAttachment, app: &mut dyn BrowserRpcHost, other_waking: bool) {
+        let visible = app.browser().host
             .visible_tabs()
             .contains(&self.host_id);
         let still_waking = other_waking
@@ -235,9 +232,9 @@ impl WakeState {
                 .any(|c| c.is_waking_tab(self.host_id));
         if !visible
             && !still_waking
-            && app.workspace_panes.browser.host.tab_open_in_engine(self.host_id)
+            && app.browser().host.tab_open_in_engine(self.host_id)
         {
-            app.workspace_panes.browser.host.stop(self.host_id);
+            app.browser_mut().host.stop(self.host_id);
         }
     }
 }
@@ -245,25 +242,19 @@ impl WakeState {
 /// Begins waking a hibernated (or already-waking) tab for a `WakeBeforeDispatch` command.
 pub(super) fn begin_wake(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     host_id: u64,
     cmd: Command,
     now: Instant,
 ) -> StepOutcome {
     hold::acquire_now(att, app, host_id);
-    let is_hibernated = app
-        .workspace_panes
-        .browser
-        .host
+    let is_hibernated = app.browser().host
         .tab(host_id)
         .is_some_and(|t| t.residency().is_hibernated());
     if is_hibernated {
         let focus = cmd.action_type() == Some("tabs.focus") && !cmd.is_inspect();
         if !app.wake_browser_tab(host_id, focus) {
-            let reason = app
-                .workspace_panes
-                .browser
-                .host
+            let reason = app.browser().host
                 .tab(host_id)
                 .and_then(|t| t.refusal.clone())
                 .unwrap_or_else(|| "browser.wake.failed".to_owned());
@@ -279,14 +270,14 @@ pub(super) fn begin_wake(
 /// Advances a pending [`WakeState`] by one poll tick.
 pub(super) fn step_wake(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut WakeState,
     now: Instant,
 ) -> WakePoll {
     if let Some(fail) = engine_failure_outcome(app) {
         return WakePoll::Failed(fail);
     }
-    match app.workspace_panes.browser.host.status() {
+    match app.browser().host.status() {
         browser_pane::EngineStatus::Ready => {}
         _ => {
             if now >= st.deadline {
@@ -299,10 +290,7 @@ pub(super) fn step_wake(
         }
     }
 
-    let Some((residency, confirmed, loading, refusal)) = app
-        .workspace_panes
-        .browser
-        .host
+    let Some((residency, confirmed, loading, refusal)) = app.browser().host
         .tab(st.host_id)
         .map(|t| (t.residency(), t.has_engine_tab() && t.engine_confirmed(), t.loading, t.refusal.clone()))
     else {
@@ -358,8 +346,8 @@ pub(super) fn step_wake(
 
 /// Returns `true` when `host_id` is hibernated or waking so `WaitLoad` treats the navigation
 /// as a fresh engine tab load rather than settling on a prior wake's commit.
-pub(super) fn is_fresh_residency(app: &App, host_id: u64) -> bool {
-    app.workspace_panes.browser.host.tab(host_id).is_some_and(|t| {
+pub(super) fn is_fresh_residency(app: &dyn BrowserRpcHost, host_id: u64) -> bool {
+    app.browser().host.tab(host_id).is_some_and(|t| {
         t.residency().is_hibernated()
             || t.residency().is_waking()
             || (!app.use_mock_browser() && t.has_engine_tab() && !t.engine_confirmed())
@@ -368,11 +356,8 @@ pub(super) fn is_fresh_residency(app: &App, host_id: u64) -> bool {
 
 /// Reloads `host_id`, waking a hibernated tab at its saved URL (and avoiding a duplicate reload
 /// if the tab is already waking or requeued for a respawning engine).
-pub(super) fn reload_or_wake(app: &mut App, host_id: u64, ignore_cache: bool) -> Result<(), Outcome> {
-    let (residency, unconfirmed) = app
-        .workspace_panes
-        .browser
-        .host
+pub(super) fn reload_or_wake(app: &mut dyn BrowserRpcHost, host_id: u64, ignore_cache: bool) -> Result<(), Outcome> {
+    let (residency, unconfirmed) = app.browser().host
         .tab(host_id)
         .map_or((None, false), |t| {
             (
@@ -382,10 +367,7 @@ pub(super) fn reload_or_wake(app: &mut App, host_id: u64, ignore_cache: bool) ->
         });
     if matches!(residency, Some(browser_pane::TabResidency::Hibernated { .. })) {
         if !app.wake_browser_tab(host_id, false) {
-            let reason = app
-                .workspace_panes
-                .browser
-                .host
+            let reason = app.browser().host
                 .tab(host_id)
                 .and_then(|t| t.refusal.clone())
                 .unwrap_or_else(|| "browser.wake.failed".to_owned());
@@ -397,9 +379,9 @@ pub(super) fn reload_or_wake(app: &mut App, host_id: u64, ignore_cache: bool) ->
     } else if !matches!(residency, Some(browser_pane::TabResidency::Waking)) && !unconfirmed {
         let before_takeovers = super::super::agent_tabs::tab_user_takeovers(app, host_id);
         if ignore_cache {
-            app.workspace_panes.browser.host.reload_ignore_cache(host_id);
+            app.browser_mut().host.reload_ignore_cache(host_id);
         } else {
-            app.workspace_panes.browser.host.reload(host_id);
+            app.browser_mut().host.reload(host_id);
         }
         super::super::agent_tabs::note_agent_nav(app, host_id, before_takeovers);
     }
@@ -421,8 +403,8 @@ fn has_active_tab_rpc(att: &SessionAttachment, tab_id: u64) -> bool {
 
 /// Returns `true` if `tab_id` itself currently has active agent RPC work or live trace/CPU/heap
 /// profiling, without consulting any server checkout's session state or ancestry.
-fn is_tab_rpc_busy(app: &App, tab_id: u64) -> bool {
-    let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
+fn is_tab_rpc_busy(app: &dyn BrowserRpcHost, tab_id: u64) -> bool {
+    let st = app.rpc_untracked();
     st.active_trace_host == Some(tab_id)
         || st.router.owners_of(tab_id).iter().any(|owner| {
             st.sessions
@@ -431,54 +413,23 @@ fn is_tab_rpc_busy(app: &App, tab_id: u64) -> bool {
         })
 }
 
-/// Whether `sid` or any descendant sub-agent on `srv` is currently busy (active or parked),
-/// mirroring `App::subtree_busy` without swapping checkouts.
-fn session_or_subtree_busy_on(
-    app: &App,
-    active_srv: &opencode_kit::servers::ServerKey,
-    srv: &opencode_kit::servers::ServerKey,
-    sid: &str,
-) -> bool {
-    if srv == active_srv {
-        return app.session_busy(sid) || app.subtree_busy(sid);
-    }
-    if super::super::reconcile::parked_session_busy(app, srv, sid) {
-        return true;
-    }
-    crate::servers::runtime::with_parked_browser_rpc_data(app, srv, |_, running, inboxes, pending, _| {
-        let descends = |x: &str| x != sid && crate::session_state::ancestors_any_on(app, srv, x, |a| a == sid);
-        if running.iter().any(|x| descends(x))
-            || inboxes.iter().any(|(x, inbox)| super::super::comes_back::inbox_has_work(inbox) && descends(x))
-        {
-            return true;
-        }
-        let is_perm = |p: &opencode_kit::model::Pending| matches!(p, opencode_kit::model::Pending::Permission { .. });
-        pending.iter().any(is_perm) && {
-            let root = crate::session_state::tab_root_of(app, srv, sid);
-            pending.iter().any(|p| is_perm(p) && crate::session_state::tab_root_of(app, srv, p.session()) == root)
-        }
-    })
-    .unwrap_or(false)
-}
-
 /// Returns `true` if `tab_id` or its owning session currently has active agent RPC work,
 /// live trace/CPU/heap profiling, or a busy agent turn (O(1) via `EventRouter`).
-pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
-    let active_srv = crate::servers::runtime::active(app);
+pub fn is_tab_or_session_busy(app: &dyn BrowserRpcHost, tab_id: u64) -> bool {
     if let Some((srv, sid)) = app.browser_tab_owner(tab_id)
-        && session_or_subtree_busy_on(app, active_srv, srv, sid)
+        && app.session_or_subtree_busy_on(srv, sid)
     {
         return true;
     }
     if is_tab_rpc_busy(app, tab_id) {
         return true;
     }
-    let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
+    let st = app.rpc_untracked();
     st.router.owners_of(tab_id).iter().any(|owner| {
         st.sessions.get(&owner.key).is_some_and(|att| {
             att.generation == owner.generation
                 && att.host_to_wire.contains_key(&tab_id)
-                && session_or_subtree_busy_on(app, active_srv, &att.server_key, &att.session_id)
+                && app.session_or_subtree_busy_on(&att.server_key, &att.session_id)
         })
     })
 }
@@ -490,11 +441,11 @@ pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
 /// IDs, captures, and downloads stay intact. Subsequent `inspect: true` calls wake the tab before
 /// computing `target`/`generation`, and direct authorized commands against a hibernated/waking tab
 /// fail `DOCUMENT_CHANGED` for re-inspection.
-pub fn on_tab_hibernated(app: &mut App, host_id: u64) {
-    if app.kernel.slots.untracked(&super::super::BROWSER_RPC).router.owners_of(host_id).is_empty() {
+pub fn on_tab_hibernated(app: &mut dyn BrowserRpcHost, host_id: u64) {
+    if app.rpc_untracked().router.owners_of(host_id).is_empty() {
         return;
     }
-    let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+    let st = app.rpc_mut();
     let owners: Vec<_> = st.router.owners_of(host_id).to_vec();
     for owner in owners {
         if let Some(att) = st.sessions.get_mut(&owner.key)
@@ -518,9 +469,9 @@ pub fn on_tab_hibernated(app: &mut App, host_id: u64) {
 /// `0 B` and offloads their `Vec<u8>` buffers via `opencode_ui::drop_off_ui`. Scans
 /// `st.sessions` directly in addition to `preserved_captures` so captures restored before
 /// `sync_tabs` registers `host_to_wire` / `router` are never stranded.
-pub fn on_tab_closed(app: &mut App, host_id: u64) {
+pub fn on_tab_closed(app: &mut dyn BrowserRpcHost, host_id: u64) {
     let has_work = {
-        let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
+        let st = app.rpc_untracked();
         st.agent_tabs.tracks_tab(host_id)
             || st.preserved_captures.values().any(|e| e.captures.contains_key(&host_id))
             || st.sessions.values().any(|a| a.captures.contains_key(&host_id))
@@ -528,7 +479,7 @@ pub fn on_tab_closed(app: &mut App, host_id: u64) {
     if !has_work {
         return;
     }
-    let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+    let st = app.rpc_mut();
     st.agent_tabs.forget_tab(host_id);
     let _ = super::super::session::drop_tab_from_preserved(&mut st.preserved_captures, host_id);
     for att in st.sessions.values_mut() {

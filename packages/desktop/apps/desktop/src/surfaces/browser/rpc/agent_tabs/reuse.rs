@@ -7,13 +7,11 @@
 use browser_pane::policy::extension_origin;
 use browser_pane::{ContextKind, PreviewSpec, TabDriver};
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
 use url::Url;
 
-use super::super::BROWSER_RPC;
 use super::super::session::SessionAttachment;
+use super::super::super::host::{BrowserRpcHost, PreviewTarget};
 use super::close::{tab_has_active_rpc_work, tab_waiting_on_user};
-use crate::App;
 
 #[derive(PartialEq, Eq)]
 struct WebUrlKey {
@@ -81,19 +79,19 @@ fn web_context_matches(expected: &ContextKind, actual: &ContextKind) -> bool {
 }
 
 fn find_matching_tab(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     att: Option<&SessionAttachment>,
     server: &ServerKey,
     sid: &str,
     target: &ReuseTarget<'_>,
 ) -> Option<u64> {
-    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let browser = app.browser_untracked();
     let session_tab_ids = browser.tabs_for(server, sid)?;
     if session_tab_ids.is_empty() {
         return None;
     }
     let host = &browser.host;
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let st = app.rpc_untracked();
     let active_agent_wire = att.and_then(|a| a.agent_tab_id.as_deref());
 
     let mut best: Option<((bool, bool, usize), u64)> = None;
@@ -104,7 +102,7 @@ fn find_matching_tab(
             continue;
         }
         if app.browser_tab_owner(tab_id) != Some((server, sid))
-            || crate::plugin_host::native::embeds::is_embed_tab(app, tab_id)
+            || app.is_embed_tab(tab_id)
         {
             continue;
         }
@@ -171,7 +169,7 @@ fn find_matching_tab(
 /// Finds an idle, unclaimed, agent-opened tab in `att`'s session eligible for reuse by
 /// `tabs.open` without hijacking user-opened/taken-over, busy, or cross-context tabs.
 pub(in super::super) fn find_reusable_agent_tab_for_rpc(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     att: &SessionAttachment,
     target_url: &str,
     preview: Option<&(String, PreviewSpec)>,
@@ -188,19 +186,19 @@ pub(in super::super) fn find_reusable_agent_tab_for_rpc(
 
 /// Finds an idle, unclaimed, agent-opened tab in `sid` eligible for reuse by the built-in
 /// browser MCP `browser_open` tool.
-pub fn find_reusable_agent_tab(app: &App, sid: &str, target_url: &str) -> Option<u64> {
+pub fn find_reusable_agent_tab(app: &dyn BrowserRpcHost, sid: &str, target_url: &str) -> Option<u64> {
     let trimmed = target_url.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
         return None;
     }
     let server = app.browser_server_for_session(Some(sid));
     match app.resolve_preview_target_for(Some(&server), Some(sid), None, trimmed, true) {
-        crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
+        PreviewTarget::Preview { display_url, spec } => {
             let target = ReuseTarget::Preview { display_url: &display_url, spec: &spec };
             find_matching_tab(app, None, &server, sid, &target)
         }
-        crate::browser::preview::PreviewTarget::Refused(_) => None,
-        crate::browser::preview::PreviewTarget::NotPreview => {
+        PreviewTarget::Refused(_) => None,
+        PreviewTarget::NotPreview => {
             let key = web_url_key(trimmed)?;
             let expected_context = app.browser_context_for_session_for(Some(&server), Some(sid));
             let target = ReuseTarget::Web { key, expected_context };

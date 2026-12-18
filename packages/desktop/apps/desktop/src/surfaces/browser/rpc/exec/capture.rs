@@ -20,7 +20,7 @@ use super::{
     resolve_guarded_wire_tab, resolve_ref_str, resolve_tab_and_guard, send_rpc_cdp,
     send_rpc_cdp_in_frame, verify_authorized_state,
 };
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 const MAX_FULLPAGE_EDGE: f64 = 16_384.0;
 const MAX_FULLPAGE_PIXELS: f64 = 16_000_000.0;
@@ -74,13 +74,13 @@ pub(super) struct NetworkGetState {
 }
 
 impl ScreenshotState {
-    pub fn cancel_cleanup(&mut self, app: &mut App) {
+    pub fn cancel_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
         match &mut self.stage {
             ScreenshotStage::GetBox { cdp_req }
             | ScreenshotStage::PlaceRef { cdp_req, .. }
             | ScreenshotStage::GetMetrics { cdp_req }
             | ScreenshotStage::Capture { cdp_req } => {
-                app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
+                app.browser_mut().host.cancel_cdp(*cdp_req);
             }
             ScreenshotStage::Locate { resolver } => resolver.cancel_cleanup(app),
             ScreenshotStage::VerifyPost { pending, .. } => cancel_cdp_pending(app, pending),
@@ -124,7 +124,7 @@ fn screenshot_params(
 
 pub(super) fn try_start(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     _waker: Option<Waker>,
 ) -> Option<StepOutcome> {
@@ -142,7 +142,7 @@ pub(super) fn try_start(
 
 fn start_screenshot(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
 ) -> Result<StepOutcome, Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
@@ -159,7 +159,7 @@ fn start_screenshot(
     let format = format.to_owned();
     let quality = cmd.action.get("quality").and_then(Value::as_u64).map(|q| q.clamp(1, 100));
     let max_width = cmd.action.get("maxWidth").and_then(Value::as_u64).map(|v| (v as u32).clamp(100, 4_000));
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     let expected_gen = cmd.generation.unwrap_or_else(|| att.generation_of(host_id));
     let expected_target = cmd.target.clone();
 
@@ -202,7 +202,7 @@ fn start_screenshot(
 
 fn exec_diag_query(
     att: &mut SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
     action: &str,
     empty_key: &str,
@@ -219,18 +219,18 @@ fn exec_diag_query(
     Ok(StepOutcome::Done(Outcome::ok(val, Vec::new())))
 }
 
-fn exec_console(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn exec_console(att: &mut SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let level = cmd.action.get("level").and_then(Value::as_str);
     exec_diag_query(att, app, cmd, "console", "messages", |d, limit| d.query_console(level, limit))
 }
 
-fn exec_network_list(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn exec_network_list(att: &mut SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let url_contains = cmd.action.get("urlContains").and_then(Value::as_str);
     let rtype = cmd.action.get("resourceType").and_then(Value::as_str);
     exec_diag_query(att, app, cmd, "network.list", "requests", |d, limit| d.query_network_list(url_contains, rtype, limit))
 }
 
-fn exec_network_get(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn exec_network_get(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
     let req_id = require_str_arg(cmd, "id", "Missing request id.")?;
     let host_id = resolve_tab_and_guard(att, app, wire_id, "network.get")?;
@@ -249,7 +249,7 @@ fn exec_network_get(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -
     let max_body = cmd.action.get("maxBodyChars").and_then(Value::as_u64).map_or(20_000, |v| (v as usize).clamp(1, 20_000));
     // The request body is only what Chromium captured inline (`maxPostDataSize`), never
     // `Network.getRequestPostData`, as official (`diagnostics-machine.ts:289-300`).
-    let host = &mut app.workspace_panes.browser.host;
+    let host = &mut app.browser_mut().host;
     if include_resp
         && hop.response_body_fetchable()
         && matches!(host.status(), browser_pane::EngineStatus::Ready)
@@ -273,10 +273,10 @@ fn exec_network_get(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -
 
 pub(super) fn step_network_get(
     att: &SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut NetworkGetState,
 ) -> Option<Outcome> {
-    let resp = app.workspace_panes.browser.host.take_cdp_response(st.cdp_req)?;
+    let resp = app.browser_mut().host.take_cdp_response(st.cdp_req)?;
     let Some(tab) = att.wire_tab(app, st.host_id) else {
         return Some(op_fail("Tab unavailable."));
     };
@@ -303,7 +303,7 @@ pub(super) fn step_network_get(
     Some(Outcome::ok(val, Vec::new()))
 }
 
-fn exec_files_list(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn exec_files_list(att: &mut SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let (host_id, tab) = resolve_guarded_wire_tab(att, app, cmd, "files.list")?;
     let mut files: Vec<Value> = att
         .captures
@@ -312,7 +312,7 @@ fn exec_files_list(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Res
         .flatten()
         .map(|c| json!({ "id": c.id, "name": c.name, "mime": c.mime, "bytes": c.bytes.len(), "state": "completed" }))
         .collect();
-    let engine_downloads = app.workspace_panes.browser.host.tab(host_id).map(|bt| bt.files.clone()).unwrap_or_default();
+    let engine_downloads = app.browser().host.tab(host_id).map(|bt| bt.files.clone()).unwrap_or_default();
     for d in &engine_downloads {
         let wire_fid = att.wire_download_id(host_id, &d.id);
         let st = match d.state {
@@ -325,7 +325,7 @@ fn exec_files_list(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Res
     Ok(StepOutcome::Done(Outcome::ok(json!({ "tab": tab, "files": files }), Vec::new())))
 }
 
-fn exec_files_get(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn exec_files_get(att: &mut SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
     let file_id = require_str_arg(cmd, "fileID", "Missing fileID.")?;
     if !is_valid_file_id(file_id) {
@@ -338,16 +338,13 @@ fn exec_files_get(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Resu
         return Ok(StepOutcome::Done(Outcome::ok(json!({ "tab": tab }), vec![wf])));
     }
     if let Some(engine_id) = att.resolve_download_engine_id(host_id, file_id)
-        && let Some(bt) = app.workspace_panes.browser.host.tab(host_id)
+        && let Some(bt) = app.browser().host.tab(host_id)
         && let Some(df) = bt.files.iter().find(|f| f.id == engine_id)
     {
         if df.state != browser_pane::DownloadState::Completed {
             return Err(op_fail("Download is not completed yet."));
         }
-        let verified = app
-            .workspace_panes
-            .browser
-            .host
+        let verified = app.browser().host
             .download_path(host_id, df)
             .ok_or_else(|| op_fail("Download path failed confinement verification."))?;
         let max_bytes = MAX_FILE_BYTES as u64;
@@ -369,7 +366,7 @@ fn exec_files_get(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Resu
 
 pub(super) fn step_screenshot(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut ScreenshotState,
     waker: Option<Waker>,
 ) -> Option<Outcome> {
@@ -389,14 +386,14 @@ pub(super) fn step_screenshot(
     match &st.stage {
         ScreenshotStage::Locate { .. } => None,
         ScreenshotStage::PlaceRef { cdp_req, rect } => {
-            let (rect, resp) = (*rect, app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?);
+            let (rect, resp) = (*rect, app.browser_mut().host.take_cdp_response(*cdp_req)?);
             let val = resp.unwrap_or_default();
             // Page coordinates, as official adds `cssLayoutViewport.pageX/pageY` (`chromium.ts` `emulatedScreenshot`).
             let page = |k: &str| val.get("cssLayoutViewport").and_then(|v| v.get(k)).and_then(Value::as_f64).unwrap_or(0.0);
             capture_clip(app, st, (rect.0 + page("pageX"), rect.1 + page("pageY"), rect.2, rect.3), false)
         }
         ScreenshotStage::GetBox { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let Ok(val) = resp else {
                 return Some(Outcome::fail(failure_code::STALE_REF, "Could not read bounding box for element ref."));
             };
@@ -406,7 +403,7 @@ pub(super) fn step_screenshot(
             capture_clip(app, st, rect, false)
         }
         ScreenshotStage::GetMetrics { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let val = match resp {
                 Ok(v) => v,
                 Err(e) => return Some(op_fail(cdp_err_msg(&e))),
@@ -417,7 +414,7 @@ pub(super) fn step_screenshot(
             capture_clip(app, st, (0.0, 0.0, w, h), true)
         }
         ScreenshotStage::Capture { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             // Re-verify generation and target right after capture so a redirect mid-capture
             // cannot leak pixels from a newly loaded denied origin.
             if let Err(o) = verify_authorized_state(
@@ -489,7 +486,7 @@ pub(super) fn step_screenshot(
                 Ok(b) => b,
                 Err(msg) => return Some(op_fail(msg)),
             };
-            if st.expected_target.is_some() && app.workspace_panes.browser.host.tab_open_in_engine(st.host_id) {
+            if st.expected_target.is_some() && app.browser().host.tab_open_in_engine(st.host_id) {
                 let pending = queue_live_frame_refresh(att, app, st.host_id);
                 if !pending.is_empty() {
                     st.stage = ScreenshotStage::VerifyPost { pending, bytes };
@@ -524,7 +521,7 @@ pub(super) fn step_screenshot(
 
 fn finish_screenshot(
     att: &mut SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     st: &ScreenshotState,
     bytes: Vec<u8>,
     resources: Vec<String>,
@@ -726,7 +723,7 @@ fn encode_screenshot_png(w: u32, h: u32, pixels: &[u8], has_alpha: bool) -> Opti
 
 /// Captures a clipped region (element box or full page) clamped to full-page pixel bounds.
 fn capture_clip(
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut ScreenshotState,
     (x, y, w, h): (f64, f64, f64, f64),
     beyond_viewport: bool,

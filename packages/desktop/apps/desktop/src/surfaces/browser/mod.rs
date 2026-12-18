@@ -6,6 +6,7 @@
 //! On `wasm32`, no CEF sidecar engine exists (`EngineStatus::Unsupported`), so `browser-pane` is
 //! omitted and this module exposes zero-sized no-op stubs.
 
+pub mod host;
 pub mod links;
 pub mod persist;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,13 +45,15 @@ pub mod residency;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod rpc;
 #[cfg(not(target_arch = "wasm32"))]
+mod rpc_host;
+#[cfg(not(target_arch = "wasm32"))]
 mod scene;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod view;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prompts::BrowserFeature;
 #[cfg(not(target_arch = "wasm32"))]
-pub use rpc::BrowserRpcFeature;
+pub use rpc_host::BrowserRpcFeature;
 
 /// The browser plugin's id: its tabs key as `browser:<page id>`.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
