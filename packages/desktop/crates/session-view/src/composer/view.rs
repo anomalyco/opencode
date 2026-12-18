@@ -268,9 +268,12 @@ fn editor_frame(
         .transition(transition)
         .w_full()
         .shrink()
-        .grow(if held { 1.0 } else { 0.0 })
         .children(editor_anchor)
         .child(scrolled);
+    // Only call `.grow(1.0)` while height is held (matching `prompt_viewport_face`): `El::grow(0.0)`
+    // sets `flex-basis: 0`, collapsing the auto-height scroll wrapper to 0 pt once `MinContent`
+    // stops propagating through `Overflow::Scroll`.
+    let editor = if held { editor.grow(1.0) } else { editor };
     match flight.filter(|_| flight_dest) {
         Some(f) => editor
             .matched(format!("{f}/editor"))
