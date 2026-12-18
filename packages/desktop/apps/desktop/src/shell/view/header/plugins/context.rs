@@ -327,6 +327,8 @@ fn toggle_context_popover(app: &mut App, anchor: &str, tx: &mut Tx) {
         plugin: Rc::from("context"),
         id: "usage".to_owned(),
         anchor: anchor.to_owned(),
+        point: None,
+        offset: 0.0,
         side: Side::Bottom,
         align: Align::End,
         gap: 4.0,

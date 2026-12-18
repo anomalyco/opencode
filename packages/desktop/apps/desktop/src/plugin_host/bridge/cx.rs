@@ -76,7 +76,7 @@ pub enum Request {
     HidePanel { panel: String, session: Option<String>, instance: Option<String>, instant: bool },
     ResizeSide(f32),
     LayoutScroll { key: String, offset: f64 },
-    OpenPopover { id: String, anchor: String, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_psychoscript::Data, toggle: bool },
+    OpenPopover { id: String, anchor: String, point: Option<[f32; 2]>, offset: f32, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_psychoscript::Data, toggle: bool },
     ClosePopover,
     /// `Layout:Focus`: the keyboard goes to the element with this key, with its ring.
     Focus(String),

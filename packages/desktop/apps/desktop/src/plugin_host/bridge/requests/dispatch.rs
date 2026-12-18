@@ -188,7 +188,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             tx.instant();
         }
         Request::LayoutScroll { key, offset } => services::ui::set_scroll_offset(app, plugin, key, offset),
-        Request::OpenPopover { id, anchor, trigger, side, align, gap, data, toggle } => {
+        Request::OpenPopover { id, anchor, point, offset, trigger, side, align, gap, data, toggle } => {
             if toggle && app.plugins.overlay.popover_open(plugin, &id) {
                 close_popover(app, tx);
                 return;
@@ -198,7 +198,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             // even when a shortcut opened it, else what had focus.
             let back = trigger.or_else(|| tx.focused().map(str::to_owned));
             tx.focus(format!("plugin-popover-{plugin}.{id}"), tx.focus_visible());
-            app.plugins.overlay = Overlay::Popover { plugin: plugin.clone(), id, anchor, side, align, gap, data, flyout: Box::default(), back };
+            app.plugins.overlay = Overlay::Popover { plugin: plugin.clone(), id, anchor, point, offset, side, align, gap, data, flyout: Box::default(), back };
             if let Some(pill_key) = crate::plugin_host::ui::titlebar_pill::overlay_owner(&app.plugins) {
                 app.plugins.titlebar_popovers.insert(pill_key);
             }

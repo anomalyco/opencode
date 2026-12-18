@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use super::nodes::field::{
     AuxSeed, HandedKey, edit_target, find_handed_key, notify_aux_or_changed, notify_aux_or_key,
-    notify_aux_or_submit,
+    notify_aux_or_submit, paste_fields,
 };
 use crate::App;
 use crate::palette::{kit, pal};
@@ -101,6 +101,12 @@ pub(super) fn build(
             area = area.width(None);
         }
         if !disabled && !read_only {
+            if let Some(on_paste) = a.press_later("onPaste") {
+                area = area.on_input_paste(move |app: &mut App, content: &rune::ClipboardContent, tx: &mut Tx| {
+                    on_paste.run(app, tx, paste_fields(content));
+                    false
+                });
+            }
             let edit_plugin = plugin.clone();
             let change_plugin = plugin.clone();
             let submit_plugin = plugin.clone();
@@ -161,6 +167,14 @@ pub(super) fn build(
             });
     }
 
+    if !disabled && !read_only
+        && let Some(on_paste) = a.press_later("onPaste")
+    {
+        input = input.on_input_paste(move |app: &mut App, content: &rune::ClipboardContent, tx: &mut Tx| {
+            on_paste.run(app, tx, paste_fields(content));
+            false
+        });
+    }
     if !handed.is_empty() && !disabled {
         let key_plugin = plugin;
         input = input.on_input_key(move |app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {

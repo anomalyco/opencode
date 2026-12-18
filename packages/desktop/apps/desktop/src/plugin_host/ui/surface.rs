@@ -173,7 +173,17 @@ fn key_name_and_text(ev: &KeyEvent) -> (String, Option<String>) {
 
 /// Keys that must keep propagating to the host shell (focus traversal, dialog dismiss, and
 /// platform shortcuts like Cmd/Ctrl+W/Q/K) so a focused surface never traps keyboard navigation.
-fn should_pass_through(ev: &KeyEvent) -> bool {
+fn is_os_quit(ev: &KeyEvent) -> bool {
+    let cmd_q = matches!(ev.key, Key::Command('q' | 'Q'))
+        || (ev.mods.cmd && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("q")));
+    let alt_f4 = ev.mods.alt && matches!(ev.key, Key::Function(4));
+    cmd_q || alt_f4
+}
+
+fn should_pass_through(ev: &KeyEvent, capture_keys: bool) -> bool {
+    if capture_keys {
+        return is_os_quit(ev);
+    }
     matches!(ev.key, Key::Tab | Key::Escape | Key::Command(_)) || ev.mods.cmd
 }
 
@@ -335,9 +345,10 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
                 });
         }
 
+        let capture_keys = a.flag("captureKeys");
         if let Some(key_down) = on_key_down {
             out = out.on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-                if should_pass_through(ev) {
+                if should_pass_through(ev, capture_keys) {
                     return false;
                 }
                 key_down.run(app, tx, key_fields("key-down", ev));
@@ -347,7 +358,7 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
 
         if let Some(key_up) = on_key_up {
             out = out.on_key_up(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-                if should_pass_through(ev) {
+                if should_pass_through(ev, capture_keys) {
                     return false;
                 }
                 key_up.run(app, tx, key_fields("key-up", ev));

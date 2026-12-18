@@ -310,9 +310,24 @@ pub(super) fn field(a: &mut NodeArgs) -> Result<El, String> {
                 notify_aux_or_submit(app, &plugin, index, on_submit_cb.as_ref(), tx);
             });
         }
+        if let Some(on_paste) = a.press_later("onPaste") {
+            input = input.on_input_paste(move |app: &mut App, content: &rune::ClipboardContent, tx: &mut Tx| {
+                on_paste.run(app, tx, paste_fields(content));
+                false
+            });
+        }
         Ok(input.build(&kit(&pal)))
     })
     .ok_or_else(|| "ui.field draws only in a render".to_owned())?
+}
+
+pub(in crate::plugin_host::ui) fn paste_fields(content: &rune::ClipboardContent) -> Vec<(&'static str, Data)> {
+    let mut fields = vec![("hasImage", Data::Bool(content.image().is_some()))];
+    let text = content.text();
+    if !text.is_empty() {
+        fields.push(("text", Data::String(text.to_owned())));
+    }
+    fields
 }
 
 fn bare_field(a: &NodeArgs, edit: &TextEdit, plugin: String, index: usize, seed: Option<AuxSeed>) -> El {
@@ -346,6 +361,14 @@ fn bare_field(a: &NodeArgs, edit: &TextEdit, plugin: String, index: usize, seed:
             });
     }
     input = input.dir(dir(a).unwrap_or(if a.flag("secure") { rune::Direction::Ltr } else { rune::Direction::Auto }));
+    if !read_only
+        && let Some(on_paste) = a.press_later("onPaste")
+    {
+        input = input.on_input_paste(move |app: &mut App, content: &rune::ClipboardContent, tx: &mut Tx| {
+            on_paste.run(app, tx, paste_fields(content));
+            false
+        });
+    }
     if !handed.is_empty() || !is_aux {
         input = input.on_input_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
             if !is_aux && crate::plugin_host::editors::is_composing(app, &on_key, index) {

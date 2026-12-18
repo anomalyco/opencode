@@ -202,7 +202,7 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
             .child(content);
         return wrap_popover_modal(app, vec![scrim, crate::popover::place(&app.diag.knobs, card, anchor, rune::Side::Top, rune::Align::Start, 8.0)]);
     }
-    let Overlay::Popover { anchor, side, align, gap, flyout, .. } = &app.plugins.overlay else { return Vec::new() };
+    let Overlay::Popover { anchor, point, offset, side, align, gap, flyout, .. } = &app.plugins.overlay else { return Vec::new() };
     let found = half.contribs.borrow().popovers.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("render").cloned()));
     let Some((key, Some(f))) = found else { return Vec::new() };
     // Match the wide header (`shell/view/header/plugins/context.rs`): only mark usage unmeasured
@@ -225,7 +225,22 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
     if key == "browser.site" {
         content = content.motion(rune::Spring::NONE).instant_changes();
     }
-    let mut out = vec![scrim, crate::popover::place(&app.diag.knobs, content, anchor, *side, *align, *gap)];
+    let (dx, dy) = match side {
+        rune::Side::Top | rune::Side::Bottom => (*offset, 0.0),
+        rune::Side::Left | rune::Side::Right => (0.0, *offset),
+    };
+    let placed = if let Some([x, y]) = point {
+        content
+            .transition(crate::popover::motion::transition(&app.diag.knobs, *side, *align))
+            .anchored_rect_fit([x + dx, y + dy, 0.0, 0.0], *side, *align, *gap)
+            .anchored_round()
+    } else if *offset != 0.0 {
+        let shifted = col().ml(dx).mt(dy).child(content);
+        crate::popover::place(&app.diag.knobs, col().key(["plugin-popover-wrap-", key].concat()).child(shifted), anchor, *side, *align, *gap)
+    } else {
+        crate::popover::place(&app.diag.knobs, content, anchor, *side, *align, *gap)
+    };
+    let mut out = vec![scrim, placed];
     out.extend(flyout_view(app, p, i, flyout));
     wrap_popover_modal(app, out)
 }

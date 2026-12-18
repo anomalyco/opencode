@@ -45,6 +45,16 @@ declare namespace ui {
     type SettingsListProps = UiSettingsListProps;
     type FlyoutRowProps = UiFlyoutRowProps;
     type BadgeProps = UiBadgeProps;
+    type ProgressBarProps = UiProgressBarProps;
+    type TabItem = UiTabItem;
+    type TabsProps = UiTabsProps;
+    type CollapsibleProps = UiCollapsibleProps;
+    type SliderProps = UiSliderProps;
+    type TableColumn = UiTableColumn;
+    type TableProps = UiTableProps;
+    type TreeProps = UiTreeProps;
+    type ChartSeries = UiChartSeries;
+    type ChartProps = UiChartProps;
     type DialogHeaderProps = UiDialogHeaderProps;
     type TooltipProps = UiTooltipProps;
     type DragItemProps = UiDragItemProps;

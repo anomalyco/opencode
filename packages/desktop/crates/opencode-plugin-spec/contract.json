@@ -829,7 +829,9 @@
       { "name": "focusGroup", "type": "boolean?", "since": "1.7", "doc": "One Tab stop for the focusable controls inside, which the arrow keys move between, as a roving `tabindex` does: Up and Down with `role` `list`, `listbox`, `menu` or `tree`, Left and Right as well otherwise. Home and End go to the ends; a `list` or `tree` stops at its ends, the others wrap. In a `list`, `listbox`, `menu`, `tree` or `tablist`, typing moves to the first control whose label starts with it. Space presses the focused control, and in a list Return does too." },
       { "name": "keys", "type": "{ string }?", "since": "1.7", "doc": "Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there." },
       { "name": "onKey", "type": "UiHandler?", "since": "1.7", "doc": "Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`." },
-      { "name": "onContextMenu", "type": "UiHandler?", "since": "1.15", "doc": "Runs on secondary click (right-click) with window coordinates `{ x, y }`." }
+      { "name": "onContextMenu", "type": "UiHandler?", "since": "1.15", "doc": "Runs on secondary click (right-click) with window coordinates `{ x, y }`." },
+      { "name": "stickyTop", "type": "number?", "since": "1.22", "doc": "Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted." },
+      { "name": "onFileDrop", "type": "UiHandler?", "since": "1.22", "doc": "Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`." }
     ] },
     { "name": "UiTextProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`.", "fields": [
       { "name": "size", "type": "number?", "doc": "Font size in points. Defaults to 13." },
@@ -860,7 +862,9 @@
       { "name": "color", "type": "Color?", "doc": "Defaults to `icon-base`." },
       { "name": "tone", "type": "Tone?", "doc": "A status color, instead of `color`." },
       { "name": "hoverGroupColor", "type": "Color?", "doc": "The color while the nearest hover group is hovered." },
-      { "name": "revealOnHover", "type": "boolean?", "doc": "Shows only while the nearest hover group is hovered." }
+      { "name": "revealOnHover", "type": "boolean?", "doc": "Shows only while the nearest hover group is hovered." },
+      { "name": "spin", "type": "boolean?", "since": "1.22", "doc": "Continuously rotates the icon at 30 fps (`AnimRate::DEFAULT_ICON_FPS`), pausing under reduced motion unless `essential` is true." },
+      { "name": "essential", "type": "boolean?", "since": "1.22", "doc": "When true alongside `spin`, keeps spinning when reduced motion is enabled." }
     ] },
     { "name": "UiImageProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.image` props. Give it a size (`w`, `h`); without one it takes the image's own size in points once it has loaded. Inside a `view.Memo`, put `Images.State(image).status` in the memo's version, so the memo rebuilds as the image lands or fails.", "fields": [
       { "name": "image", "type": "ImageId?", "doc": "The image, from the `Images` service or an `Async` render." },
@@ -990,7 +994,8 @@
       { "name": "onPointerUp", "type": "(UiHandler | ((event: SurfacePointerEvent) -> ()))?", "since": "1.14", "doc": "Runs when a pointer button is released after pressing the surface." },
       { "name": "onScroll", "type": "(UiHandler | ((event: SurfaceScrollEvent) -> ()))?", "since": "1.14", "doc": "Runs on wheel or trackpad scroll over the surface." },
       { "name": "onKeyDown", "type": "(UiHandler | ((event: SurfaceKeyEvent) -> ()))?", "since": "1.14", "doc": "Runs on key press while the surface has keyboard focus." },
-      { "name": "onKeyUp", "type": "(UiHandler | ((event: SurfaceKeyEvent) -> ()))?", "since": "1.14", "doc": "Runs on key release while the surface has keyboard focus." }
+      { "name": "onKeyUp", "type": "(UiHandler | ((event: SurfaceKeyEvent) -> ()))?", "since": "1.14", "doc": "Runs on key release while the surface has keyboard focus." },
+      { "name": "captureKeys", "type": "boolean?", "since": "1.22", "doc": "When true and the surface holds focus, delivers `Tab`, `Escape`, and `Mod+<key>` (except OS quit shortcuts `Cmd/Ctrl+Q` and `Alt+F4`) to `onKeyDown`/`onKeyUp`." }
     ] },
     { "name": "UiMetricProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.metric` props: a number shown as text.", "fields": [
       { "name": "value", "type": "number", "doc": "The number the text stands for. Hosts that animate compare it with the last value." },
@@ -1069,12 +1074,13 @@
       { "name": "clearable", "type": "boolean?", "since": "1.7", "doc": "A Clear button at the box's end that empties the field, as Desktop's `TextInput` `showClearButton`: set it while the field has text. The `default` variant only." },
       { "name": "focusDown", "type": "string?", "since": "1.7", "doc": "The key of the element Down moves the keyboard to from this field, or that element's first focusable control: a list under its search field, as official's site chooser does. The `default` variant only." },
       { "name": "keys", "type": "{ string }?", "doc": "Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`)." },
-      { "name": "onSubmit", "type": "UiHandler?", "doc": "Runs on Enter with the text in `event.text`." }
+      { "name": "onSubmit", "type": "UiHandler?", "doc": "Runs on Enter with the text in `event.text`." },
+      { "name": "onPaste", "type": "UiHandler?", "since": "1.22", "doc": "Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion." }
     ] },
     { "name": "UiSegmentedItem", "kind": "record", "rust": true, "doc": "One item of `ui.segmented`.", "fields": [
       { "name": "id", "type": "string", "doc": "What `onChange` receives." },
-      { "name": "icon", "type": "IconName", "doc": "Its icon." },
-      { "name": "label", "type": "string", "doc": "Its accessible name and tooltip." },
+      { "name": "icon", "type": "IconName?", "doc": "Its optional icon." },
+      { "name": "label", "type": "string", "doc": "Its label, accessible name, and tooltip." },
       { "name": "key", "type": "string?", "doc": "Its element's key. Defaults to `id`." }
     ] },
     { "name": "UiListboxProps", "kind": "record", "extends": ["UiFrameProps"], "doc": "`ui.listbox` props: a listbox container (`role=\"listbox\"`) holding `ui.option` rows.", "fields": [] },
@@ -1095,7 +1101,8 @@
     { "name": "UiSegmentedProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.segmented` props: the app's segmented control of icon items.", "fields": [
       { "name": "items", "type": "{ UiSegmentedItem }", "doc": "Its items, in order." },
       { "name": "value", "type": "string", "doc": "The picked item's id." },
-      { "name": "onChange", "type": "UiHandler?", "doc": "Runs as the user picks another, with its id in `event.value`." }
+      { "name": "onChange", "type": "UiHandler?", "doc": "Runs as the user picks another, with its id in `event.value`." },
+      { "name": "showLabels", "type": "boolean?", "since": "1.22", "doc": "When true, displays each item's `label` beside its optional icon instead of icon-only buttons." }
     ] },
     { "name": "UiLoaderProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.loader` props: the app's spinner.", "fields": [
       { "name": "size", "type": "number?", "doc": "Width and height in points. Defaults to 16." }
@@ -1136,7 +1143,109 @@
       { "name": "radius", "type": "number?", "doc": "Corner radius of the row's hover and open fill. Defaults to 4." }
     ] },
     { "name": "UiBadgeProps", "kind": "record", "extends": ["UiLayoutProps"], "official": "Badge", "doc": "`ui.badge` props: Desktop's compact badge, a short muted label in a 16-point tag.", "fields": [
-      { "name": "text", "type": "string", "doc": "Its label, on one line; cut short where it has no room." }
+      { "name": "text", "type": "string", "doc": "Its label, on one line; cut short where it has no room." },
+      { "name": "variant", "type": "(\"neutral\" | \"accent\" | \"subtle\" | \"warning\" | \"danger\" | \"success\")?", "since": "1.22", "doc": "Semantic visual tone." },
+      { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional leading icon." },
+      { "name": "mono", "type": "boolean?", "since": "1.22", "doc": "Render label in the monospace font." },
+      { "name": "standard", "type": "boolean?", "since": "1.22", "doc": "Use standard (non-compact) badge sizing." },
+      { "name": "highContrast", "type": "boolean?", "since": "1.22", "doc": "Use high-contrast badge styling." }
+    ] },
+    { "name": "UiProgressBarProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.progressBar` props: themed linear progress track.", "fields": [
+      { "name": "value", "type": "number?", "since": "1.22", "doc": "Current progress value in `0..=max`. Omit with `indeterminate` for a sweeping indicator." },
+      { "name": "max", "type": "number?", "since": "1.22", "doc": "Maximum progress value. Defaults to 100." },
+      { "name": "tone", "type": "(\"accent\" | \"success\" | \"warning\" | \"danger\" | \"neutral\")?", "since": "1.22", "doc": "Fill color tone. Defaults to `accent`." },
+      { "name": "height", "type": "number?", "since": "1.22", "doc": "Track height in points (2..=32). Defaults to 6." },
+      { "name": "indeterminate", "type": "boolean?", "since": "1.22", "doc": "Continuous 30 fps sweep respecting reduced motion." },
+      { "name": "label", "type": "string?", "since": "1.22", "doc": "Accessible label for assistive technology." }
+    ] },
+    { "name": "UiTabItem", "kind": "record", "doc": "One tab inside `ui.tabs`.", "fields": [
+      { "name": "id", "type": "string", "doc": "Tab identifier passed to `onChange`." },
+      { "name": "label", "type": "string", "doc": "Visible tab label." },
+      { "name": "icon", "type": "IconName?", "doc": "Optional leading icon." },
+      { "name": "badge", "type": "string?", "doc": "Optional trailing badge label." },
+      { "name": "disabled", "type": "boolean?", "doc": "Disable selection of this tab." }
+    ] },
+    { "name": "UiTabsProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.tabs` props: horizontal tab bar supporting labels, icons, badges, and pill/underline styles.", "fields": [
+      { "name": "items", "type": "{ UiTabItem }", "since": "1.22", "doc": "Tabs in display order (capped at 64)." },
+      { "name": "value", "type": "string", "since": "1.22", "doc": "Active tab id." },
+      { "name": "variant", "type": "(\"pill\" | \"underline\")?", "since": "1.22", "doc": "Visual style. Defaults to `pill`." },
+      { "name": "size", "type": "(\"small\" | \"normal\")?", "since": "1.22", "doc": "Tab height preset. Defaults to `normal`." },
+      { "name": "onChange", "type": "UiHandler?", "since": "1.22", "doc": "Runs when another tab is chosen, with `{ value }`." }
+    ] },
+    { "name": "UiCollapsibleProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.collapsible` props: expandable disclosure section backed by `rune_kit::Collapsible`.", "fields": [
+      { "name": "title", "type": "string", "since": "1.22", "doc": "Header title text." },
+      { "name": "open", "type": "boolean", "since": "1.22", "doc": "Whether the body is expanded." },
+      { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional leading header icon." },
+      { "name": "badge", "type": "string?", "since": "1.22", "doc": "Optional trailing inline badge." },
+      { "name": "arrow", "type": "(\"start\" | \"after-title\" | \"end\")?", "since": "1.22", "doc": "Disclosure chevron position." },
+      { "name": "ghost", "type": "boolean?", "since": "1.22", "doc": "Borderless transparent header style." },
+      { "name": "size", "type": "(\"small\" | \"normal\")?", "since": "1.22", "doc": "Header control size." },
+      { "name": "onToggle", "type": "UiHandler?", "since": "1.22", "doc": "Runs when toggled, with `{ open }`." }
+    ] },
+    { "name": "UiSliderProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.slider` props: continuous or stepped range slider backed by `rune_kit::Slider`.", "fields": [
+      { "name": "value", "type": "number", "since": "1.22", "doc": "Current numeric value." },
+      { "name": "min", "type": "number?", "since": "1.22", "doc": "Minimum value. Defaults to 0." },
+      { "name": "max", "type": "number?", "since": "1.22", "doc": "Maximum value. Defaults to 100." },
+      { "name": "step", "type": "number?", "since": "1.22", "doc": "Optional step increment." },
+      { "name": "label", "type": "string?", "since": "1.22", "doc": "Optional label shown with the slider." },
+      { "name": "showValue", "type": "boolean?", "since": "1.22", "doc": "Show formatted tabular numeric readout beside the track." },
+      { "name": "disabled", "type": "boolean?", "since": "1.22", "doc": "Disable interaction." },
+      { "name": "size", "type": "(\"small\" | \"normal\" | \"large\")?", "since": "1.22", "doc": "Control size preset." },
+      { "name": "onChange", "type": "UiHandler?", "since": "1.22", "doc": "Runs on drag or commit, with `{ value, committed }`." }
+    ] },
+    { "name": "UiTableColumn", "kind": "record", "doc": "Column definition for `ui.table`.", "fields": [
+      { "name": "key", "type": "string", "doc": "Property key read from each row record." },
+      { "name": "title", "type": "string", "doc": "Header column label." },
+      { "name": "width", "type": "UiSize?", "doc": "Fixed points, percentage string, or `\"full\"`." },
+      { "name": "minW", "type": "number?", "doc": "Minimum column width in points." },
+      { "name": "align", "type": "(\"start\" | \"center\" | \"end\")?", "doc": "Horizontal text alignment." },
+      { "name": "mono", "type": "boolean?", "doc": "Render cells in monospace font." },
+      { "name": "sortable", "type": "boolean?", "doc": "Allow clicking the header to fire `onSort`." }
+    ] },
+    { "name": "UiTableProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.table` props: themed data table with optional sticky header, sorting, and row selection.", "fields": [
+      { "name": "columns", "type": "{ UiTableColumn }", "since": "1.22", "doc": "Columns in order (capped at 64)." },
+      { "name": "rows", "type": "{ { [string]: any } }", "since": "1.22", "doc": "Row records (capped at 2,000)." },
+      { "name": "rowKey", "type": "string?", "since": "1.22", "doc": "Field name used as each row's key. Defaults to `\"id\"`." },
+      { "name": "sortKey", "type": "string?", "since": "1.22", "doc": "Currently sorted column key." },
+      { "name": "sortDir", "type": "(\"asc\" | \"desc\")?", "since": "1.22", "doc": "Current sort direction." },
+      { "name": "selectedKey", "type": "string?", "since": "1.22", "doc": "Key of the currently highlighted row." },
+      { "name": "stickyHeader", "type": "boolean?", "since": "1.22", "doc": "Keep the header row pinned with an opaque background while scrolling." },
+      { "name": "striped", "type": "boolean?", "since": "1.22", "doc": "Alternate subtle row backgrounds." },
+      { "name": "compact", "type": "boolean?", "since": "1.22", "doc": "Use 26 pt compact rows instead of 32 pt." },
+      { "name": "onSort", "type": "UiHandler?", "since": "1.22", "doc": "Runs on sortable header press with `{ key, dir }`." },
+      { "name": "onRowPress", "type": "UiHandler?", "since": "1.22", "doc": "Runs on row press with `{ key, row, index }`." }
+    ] },
+    { "name": "TreeNodeSpec", "kind": "record", "doc": "One node in a `ui.tree` hierarchy.", "fields": [
+      { "name": "id", "type": "string", "doc": "Unique node identifier." },
+      { "name": "label", "type": "string", "doc": "Primary display label." },
+      { "name": "icon", "type": "IconName?", "doc": "Optional leading icon." },
+      { "name": "detail", "type": "string?", "doc": "Optional muted inline detail." },
+      { "name": "badge", "type": "string?", "doc": "Optional trailing badge." },
+      { "name": "children", "type": "{ TreeNodeSpec }?", "doc": "Nested child nodes (up to depth 32)." },
+      { "name": "expandable", "type": "boolean?", "doc": "Show a disclosure toggle even before children are loaded." }
+    ] },
+    { "name": "UiTreeProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.tree` props: general-purpose controlled tree view (capped at 2,000 visible nodes).", "fields": [
+      { "name": "items", "type": "{ TreeNodeSpec }", "since": "1.22", "doc": "Root tree nodes." },
+      { "name": "selectedId", "type": "string?", "since": "1.22", "doc": "Currently selected node id." },
+      { "name": "expandedIds", "type": "{ string }?", "since": "1.22", "doc": "Expanded node ids." },
+      { "name": "indent", "type": "number?", "since": "1.22", "doc": "Indentation per depth level in points. Defaults to 16." },
+      { "name": "onSelect", "type": "UiHandler?", "since": "1.22", "doc": "Runs when a node is clicked, with `{ id }`." },
+      { "name": "onToggle", "type": "UiHandler?", "since": "1.22", "doc": "Runs when a chevron is toggled, with `{ id, expanded }`." }
+    ] },
+    { "name": "UiChartSeries", "kind": "record", "doc": "One numeric data series for `ui.chart`.", "fields": [
+      { "name": "name", "type": "string?", "doc": "Series label." },
+      { "name": "values", "type": "{ number }", "doc": "Ordered numeric values (capped at 2,000)." },
+      { "name": "color", "type": "Color?", "doc": "Optional series color token or hex." }
+    ] },
+    { "name": "UiChartProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.chart` props: line, bar, or compact sparkline chart backed by `rune-kit`.", "fields": [
+      { "name": "kind", "type": "\"line\" | \"bar\" | \"sparkline\"", "since": "1.22", "doc": "Chart type." },
+      { "name": "labels", "type": "{ string }?", "since": "1.22", "doc": "Optional x-axis / bar labels." },
+      { "name": "series", "type": "{ UiChartSeries }", "since": "1.22", "doc": "Data series (up to 16; `bar` plots the first series)." },
+      { "name": "range", "type": "{ number }?", "since": "1.22", "doc": "Optional explicit `[min, max]` value axis range." },
+      { "name": "horizontal", "type": "boolean?", "since": "1.22", "doc": "Render `bar` charts horizontally." },
+      { "name": "hoveredIndex", "type": "integer?", "since": "1.22", "doc": "Controlled hovered data point index." },
+      { "name": "height", "type": "number?", "since": "1.22", "doc": "Chart height in points (defaults to 180, or 28 for sparkline)." },
+      { "name": "onHover", "type": "UiHandler?", "since": "1.22", "doc": "Runs on hover change with `{ index }` (`null` when cleared)." }
     ] },
     { "name": "UiDialogHeaderProps", "kind": "record", "extends": ["UiLayoutProps"], "official": "DialogHeader", "doc": "`ui.dialogHeader` props: the app's dialog header (`DialogHeader` with a `DialogTitleGroup`), 16 in from the frame, with its close button.", "fields": [
       { "name": "title", "type": "string", "doc": "The dialog's title: 15 pt, wrapping anywhere unless `wrapTitle` is false." },
@@ -1574,7 +1683,10 @@
     ] },
     { "name": "PopoverOpenSpec", "kind": "record", "rust": true, "doc": "Where to open one of this plugin's popovers.", "fields": [
       { "name": "id", "type": "string", "doc": "The popover's id, from `ctx.AddPopover`." },
-      { "name": "anchorKey", "type": "string", "doc": "The `key` of the element it opens beside." },
+      { "name": "anchorKey", "type": "string?", "doc": "The `key` of the element it opens beside (optional when `x` and `y` are given)." },
+      { "name": "x", "type": "number?", "since": "1.22", "doc": "Viewport X coordinate in points when anchoring without `anchorKey`." },
+      { "name": "y", "type": "number?", "since": "1.22", "doc": "Viewport Y coordinate in points when anchoring without `anchorKey`." },
+      { "name": "offset", "type": "number?", "since": "1.22", "doc": "Cross-axis shift in points along the anchor edge." },
       { "name": "triggerKey", "type": "string?", "doc": "The `key` of the button that opens it, which takes focus back when it closes (Kobalte's `onCloseAutoFocus`), however it was opened. Defaults to what had focus when it opened." },
       { "name": "side", "type": "Side?", "doc": "The anchor's side. Defaults to below." },
       { "name": "align", "type": "Align?", "doc": "Alignment along that side. Defaults to start." },
@@ -1590,6 +1702,7 @@
       { "name": "detail", "type": "string?", "doc": "Muted text at an item's end." },
       { "name": "keybind", "type": "string?", "doc": "A published command id whose shortcut the item shows." },
       { "name": "keys", "type": "string?", "doc": "A literal shortcut the item shows, such as `\"mod+plus\"`, when no command has it." },
+      { "name": "shortcut", "type": "string?", "since": "1.22", "doc": "Shortcut label or chord displayed as keycap chips (takes precedence over `keys`)." },
       { "name": "enabled", "type": "boolean?", "doc": "False shows the item disabled. Defaults to true." },
       { "name": "danger", "type": "boolean?", "doc": "A destructive item." },
       { "name": "checked", "type": "boolean?", "doc": "Shows a check mark." },
@@ -3284,6 +3397,13 @@
     { "name": "segmented", "category": "control", "sig": "(props: UiSegmentedProps) -> UiNode", "props": "UiSegmentedProps", "doc": "The app's segmented control." },
     { "name": "loader", "category": "control", "sig": "(props: UiLoaderProps?) -> UiNode", "props": "UiLoaderProps", "doc": "The app's spinner." },
     { "name": "progressCircle", "category": "content", "sig": "(props: UiProgressCircleProps) -> UiNode", "props": "UiProgressCircleProps", "doc": "The app's progress ring: a track and an arc from twelve o'clock, clockwise." },
+    { "name": "progressBar", "category": "content", "since": "1.22", "sig": "(props: UiProgressBarProps) -> UiNode", "props": "UiProgressBarProps", "doc": "A themed linear progress track with optional 30 fps indeterminate sweep." },
+    { "name": "tabs", "category": "control", "since": "1.22", "sig": "(props: UiTabsProps) -> UiNode", "props": "UiTabsProps", "doc": "A pill or underline tab bar with labels, optional icons, and badges." },
+    { "name": "collapsible", "category": "control", "since": "1.22", "sig": "(props: UiCollapsibleProps, children: { UiNode }?) -> UiNode", "props": "UiCollapsibleProps", "doc": "An expandable disclosure section wrapping `rune_kit::Collapsible`." },
+    { "name": "slider", "category": "control", "since": "1.22", "sig": "(props: UiSliderProps) -> UiNode", "props": "UiSliderProps", "doc": "A range slider wrapping `rune_kit::Slider` with optional numeric readout." },
+    { "name": "table", "category": "content", "since": "1.22", "sig": "(props: UiTableProps) -> UiNode", "props": "UiTableProps", "doc": "A structured data table with optional sticky header, sorting, and row selection." },
+    { "name": "tree", "category": "content", "since": "1.22", "sig": "(props: UiTreeProps) -> UiNode", "props": "UiTreeProps", "doc": "A controlled hierarchical tree view for custom outlines and structured items." },
+    { "name": "chart", "category": "content", "since": "1.22", "sig": "(props: UiChartProps) -> UiNode", "props": "UiChartProps", "doc": "A line, bar, or compact sparkline chart backed by `rune-kit`." },
     { "name": "serverIndicator", "category": "control", "sig": "(props: UiServerIndicatorProps) -> UiNode", "props": "UiServerIndicatorProps", "doc": "A server's health indicator, for a server source's row." },
     { "name": "pill", "category": "control", "sig": "(props: UiPillProps) -> UiNode", "props": "UiPillProps", "doc": "A status capsule." },
     { "name": "badge", "category": "control", "since": "1.11", "sig": "(props: UiBadgeProps) -> UiNode", "props": "UiBadgeProps", "doc": "Desktop's compact badge." },

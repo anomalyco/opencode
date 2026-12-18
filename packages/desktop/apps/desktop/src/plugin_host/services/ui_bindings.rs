@@ -17,7 +17,18 @@ use crate::plugin_host::ui::prompt_dialog::{
 struct PopoverHost(Rc<str>);
 
 impl PopoverHost {
-    fn open_or_toggle(&self, s: spec::PopoverOpenSpec, toggle: bool) {
+    fn open_or_toggle(&self, s: spec::PopoverOpenSpec, toggle: bool) -> JsResult<()> {
+        let anchor_key = s.anchor_key.filter(|k| !k.is_empty());
+        let point = match (s.x, s.y) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some([x as f32, y as f32]),
+            (Some(_), Some(_)) => {
+                return Err(rune_psychoscript::JsError::runtime("Popover.Open: x and y must be finite numbers"));
+            }
+            _ => None,
+        };
+        if anchor_key.is_none() && point.is_none() {
+            return Err(rune_psychoscript::JsError::runtime("Popover.Open requires anchorKey or both x and y"));
+        }
         let side = match s.side {
             Some(spec::Side::Top) => rune::Side::Top,
             Some(spec::Side::Left) => rune::Side::Left,
@@ -34,7 +45,9 @@ impl PopoverHost {
         });
         cx::ask(&self.0, Request::OpenPopover {
             id: s.id,
-            anchor: s.anchor_key,
+            anchor: anchor_key.unwrap_or_default(),
+            point,
+            offset: s.offset.filter(|o| o.is_finite()).unwrap_or(0.0) as f32,
             trigger: s.trigger_key,
             side,
             align,
@@ -42,18 +55,17 @@ impl PopoverHost {
             data,
             toggle,
         });
+        Ok(())
     }
 }
 
 impl svc_bindings::popover::Service for PopoverHost {
     fn open(&self, _ctx: &mut HostCtx<'_>, spec: spec::PopoverOpenSpec) -> JsResult<()> {
-        self.open_or_toggle(spec, false);
-        Ok(())
+        self.open_or_toggle(spec, false)
     }
 
     fn toggle(&self, _ctx: &mut HostCtx<'_>, spec: spec::PopoverOpenSpec) -> JsResult<()> {
-        self.open_or_toggle(spec, true);
-        Ok(())
+        self.open_or_toggle(spec, true)
     }
 
     fn close(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {

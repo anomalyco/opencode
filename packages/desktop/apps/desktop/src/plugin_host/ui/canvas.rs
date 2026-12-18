@@ -41,7 +41,7 @@ fn parse_rect(d: &Data) -> Option<[f32; 4]> {
     Some([as_f32(&items[0])?, as_f32(&items[1])?, as_f32(&items[2])?, as_f32(&items[3])?])
 }
 
-fn parse_color(d: &Data, dark: bool) -> Option<Color> {
+pub(super) fn parse_color(d: &Data, dark: bool) -> Option<Color> {
     let raw = d.as_str()?;
     if raw.starts_with('#') {
         match opencode_plugin_spec::ColorSpec::parse(raw) {

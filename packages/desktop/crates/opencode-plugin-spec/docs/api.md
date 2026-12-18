@@ -816,6 +816,13 @@ OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, 
 | `ui.segmented(props: UiSegmentedProps) => UiNode` | control | [`UiSegmentedProps`](#uisegmentedprops) | The app's segmented control. |
 | `ui.loader(props?: UiLoaderProps) => UiNode` | control | [`UiLoaderProps`](#uiloaderprops) | The app's spinner. |
 | `ui.progressCircle(props: UiProgressCircleProps) => UiNode` | content | [`UiProgressCircleProps`](#uiprogresscircleprops) | The app's progress ring: a track and an arc from twelve o'clock, clockwise. |
+| `ui.progressBar(props: UiProgressBarProps) => UiNode` | content | [`UiProgressBarProps`](#uiprogressbarprops) | A themed linear progress track with optional 30 fps indeterminate sweep. Since 1.22. |
+| `ui.tabs(props: UiTabsProps) => UiNode` | control | [`UiTabsProps`](#uitabsprops) | A pill or underline tab bar with labels, optional icons, and badges. Since 1.22. |
+| `ui.collapsible(props: UiCollapsibleProps, children?: UiNode[]) => UiNode` | control | [`UiCollapsibleProps`](#uicollapsibleprops) | An expandable disclosure section wrapping `rune_kit::Collapsible`. Since 1.22. |
+| `ui.slider(props: UiSliderProps) => UiNode` | control | [`UiSliderProps`](#uisliderprops) | A range slider wrapping `rune_kit::Slider` with optional numeric readout. Since 1.22. |
+| `ui.table(props: UiTableProps) => UiNode` | content | [`UiTableProps`](#uitableprops) | A structured data table with optional sticky header, sorting, and row selection. Since 1.22. |
+| `ui.tree(props: UiTreeProps) => UiNode` | content | [`UiTreeProps`](#uitreeprops) | A controlled hierarchical tree view for custom outlines and structured items. Since 1.22. |
+| `ui.chart(props: UiChartProps) => UiNode` | content | [`UiChartProps`](#uichartprops) | A line, bar, or compact sparkline chart backed by `rune-kit`. Since 1.22. |
 | `ui.serverIndicator(props: UiServerIndicatorProps) => UiNode` | control | [`UiServerIndicatorProps`](#uiserverindicatorprops) | A server's health indicator, for a server source's row. |
 | `ui.pill(props: UiPillProps) => UiNode` | control | [`UiPillProps`](#uipillprops) | A status capsule. |
 | `ui.badge(props: UiBadgeProps) => UiNode` | control | [`UiBadgeProps`](#uibadgeprops) | Desktop's compact badge. Since 1.11. |
@@ -2242,6 +2249,8 @@ Also takes every field of [`UiBoxProps`](#uiboxprops).
 | `keys` | `string[] \| undefined` | Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there. Since 1.7. |
 | `onKey` | `UiHandler \| undefined` | Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`. Since 1.7. |
 | `onContextMenu` | `UiHandler \| undefined` | Runs on secondary click (right-click) with window coordinates `{ x, y }`. Since 1.15. |
+| `stickyTop` | `number \| undefined` | Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted. Since 1.22. |
+| `onFileDrop` | `UiHandler \| undefined` | Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`. Since 1.22. |
 
 ### UiTextProps
 
@@ -2299,6 +2308,8 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `tone` | `Tone \| undefined` | A status color, instead of `color`. |
 | `hoverGroupColor` | `Color \| undefined` | The color while the nearest hover group is hovered. |
 | `revealOnHover` | `boolean \| undefined` | Shows only while the nearest hover group is hovered. |
+| `spin` | `boolean \| undefined` | Continuously rotates the icon at 30 fps (`AnimRate::DEFAULT_ICON_FPS`), pausing under reduced motion unless `essential` is true. Since 1.22. |
+| `essential` | `boolean \| undefined` | When true alongside `spin`, keeps spinning when reduced motion is enabled. Since 1.22. |
 
 ### UiImageProps
 
@@ -2502,6 +2513,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `onScroll` | `UiHandler \| ((event: SurfaceScrollEvent) => void) \| undefined` | Runs on wheel or trackpad scroll over the surface. Since 1.14. |
 | `onKeyDown` | `UiHandler \| ((event: SurfaceKeyEvent) => void) \| undefined` | Runs on key press while the surface has keyboard focus. Since 1.14. |
 | `onKeyUp` | `UiHandler \| ((event: SurfaceKeyEvent) => void) \| undefined` | Runs on key release while the surface has keyboard focus. Since 1.14. |
+| `captureKeys` | `boolean \| undefined` | When true and the surface holds focus, delivers `Tab`, `Escape`, and `Mod+<key>` (except OS quit shortcuts `Cmd/Ctrl+Q` and `Alt+F4`) to `onKeyDown`/`onKeyUp`. Since 1.22. |
 
 ### UiMetricProps
 
@@ -2630,6 +2642,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `focusDown` | `string \| undefined` | The key of the element Down moves the keyboard to from this field, or that element's first focusable control: a list under its search field, as official's site chooser does. The `default` variant only. Since 1.7. |
 | `keys` | `string[] \| undefined` | Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`). |
 | `onSubmit` | `UiHandler \| undefined` | Runs on Enter with the text in `event.text`. |
+| `onPaste` | `UiHandler \| undefined` | Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion. Since 1.22. |
 
 ### UiSegmentedItem
 
@@ -2638,8 +2651,8 @@ One item of `ui.segmented`.
 | Field | Type | Description |
 |---|---|---|
 | `id` | `string` | What `onChange` receives. |
-| `icon` | `IconName` | Its icon. |
-| `label` | `string` | Its accessible name and tooltip. |
+| `icon` | `IconName \| undefined` | Its optional icon. |
+| `label` | `string` | Its label, accessible name, and tooltip. |
 | `key` | `string \| undefined` | Its element's key. Defaults to `id`. |
 
 ### UiListboxProps
@@ -2692,6 +2705,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `items` | `UiSegmentedItem[]` | Its items, in order. |
 | `value` | `string` | The picked item's id. |
 | `onChange` | `UiHandler \| undefined` | Runs as the user picks another, with its id in `event.value`. |
+| `showLabels` | `boolean \| undefined` | When true, displays each item's `label` beside its optional icon instead of icon-only buttons. Since 1.22. |
 
 ### UiLoaderProps
 
@@ -2789,6 +2803,177 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | Field | Type | Description |
 |---|---|---|
 | `text` | `string` | Its label, on one line; cut short where it has no room. |
+| `variant` | `"neutral" \| "accent" \| "subtle" \| "warning" \| "danger" \| "success" \| undefined` | Semantic visual tone. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional leading icon. Since 1.22. |
+| `mono` | `boolean \| undefined` | Render label in the monospace font. Since 1.22. |
+| `standard` | `boolean \| undefined` | Use standard (non-compact) badge sizing. Since 1.22. |
+| `highContrast` | `boolean \| undefined` | Use high-contrast badge styling. Since 1.22. |
+
+### UiProgressBarProps
+
+`ui.progressBar` props: themed linear progress track.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `value` | `number \| undefined` | Current progress value in `0..=max`. Omit with `indeterminate` for a sweeping indicator. Since 1.22. |
+| `max` | `number \| undefined` | Maximum progress value. Defaults to 100. Since 1.22. |
+| `tone` | `"accent" \| "success" \| "warning" \| "danger" \| "neutral" \| undefined` | Fill color tone. Defaults to `accent`. Since 1.22. |
+| `height` | `number \| undefined` | Track height in points (2..=32). Defaults to 6. Since 1.22. |
+| `indeterminate` | `boolean \| undefined` | Continuous 30 fps sweep respecting reduced motion. Since 1.22. |
+| `label` | `string \| undefined` | Accessible label for assistive technology. Since 1.22. |
+
+### UiTabItem
+
+One tab inside `ui.tabs`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Tab identifier passed to `onChange`. |
+| `label` | `string` | Visible tab label. |
+| `icon` | `IconName \| undefined` | Optional leading icon. |
+| `badge` | `string \| undefined` | Optional trailing badge label. |
+| `disabled` | `boolean \| undefined` | Disable selection of this tab. |
+
+### UiTabsProps
+
+`ui.tabs` props: horizontal tab bar supporting labels, icons, badges, and pill/underline styles.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `items` | `UiTabItem[]` | Tabs in display order (capped at 64). Since 1.22. |
+| `value` | `string` | Active tab id. Since 1.22. |
+| `variant` | `"pill" \| "underline" \| undefined` | Visual style. Defaults to `pill`. Since 1.22. |
+| `size` | `"small" \| "normal" \| undefined` | Tab height preset. Defaults to `normal`. Since 1.22. |
+| `onChange` | `UiHandler \| undefined` | Runs when another tab is chosen, with `{ value }`. Since 1.22. |
+
+### UiCollapsibleProps
+
+`ui.collapsible` props: expandable disclosure section backed by `rune_kit::Collapsible`.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string` | Header title text. Since 1.22. |
+| `open` | `boolean` | Whether the body is expanded. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional leading header icon. Since 1.22. |
+| `badge` | `string \| undefined` | Optional trailing inline badge. Since 1.22. |
+| `arrow` | `"start" \| "after-title" \| "end" \| undefined` | Disclosure chevron position. Since 1.22. |
+| `ghost` | `boolean \| undefined` | Borderless transparent header style. Since 1.22. |
+| `size` | `"small" \| "normal" \| undefined` | Header control size. Since 1.22. |
+| `onToggle` | `UiHandler \| undefined` | Runs when toggled, with `{ open }`. Since 1.22. |
+
+### UiSliderProps
+
+`ui.slider` props: continuous or stepped range slider backed by `rune_kit::Slider`.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `value` | `number` | Current numeric value. Since 1.22. |
+| `min` | `number \| undefined` | Minimum value. Defaults to 0. Since 1.22. |
+| `max` | `number \| undefined` | Maximum value. Defaults to 100. Since 1.22. |
+| `step` | `number \| undefined` | Optional step increment. Since 1.22. |
+| `label` | `string \| undefined` | Optional label shown with the slider. Since 1.22. |
+| `showValue` | `boolean \| undefined` | Show formatted tabular numeric readout beside the track. Since 1.22. |
+| `disabled` | `boolean \| undefined` | Disable interaction. Since 1.22. |
+| `size` | `"small" \| "normal" \| "large" \| undefined` | Control size preset. Since 1.22. |
+| `onChange` | `UiHandler \| undefined` | Runs on drag or commit, with `{ value, committed }`. Since 1.22. |
+
+### UiTableColumn
+
+Column definition for `ui.table`.
+
+| Field | Type | Description |
+|---|---|---|
+| `key` | `string` | Property key read from each row record. |
+| `title` | `string` | Header column label. |
+| `width` | `UiSize \| undefined` | Fixed points, percentage string, or `"full"`. |
+| `minW` | `number \| undefined` | Minimum column width in points. |
+| `align` | `"start" \| "center" \| "end" \| undefined` | Horizontal text alignment. |
+| `mono` | `boolean \| undefined` | Render cells in monospace font. |
+| `sortable` | `boolean \| undefined` | Allow clicking the header to fire `onSort`. |
+
+### UiTableProps
+
+`ui.table` props: themed data table with optional sticky header, sorting, and row selection.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `columns` | `UiTableColumn[]` | Columns in order (capped at 64). Since 1.22. |
+| `rows` | `Record<string, any>[]` | Row records (capped at 2,000). Since 1.22. |
+| `rowKey` | `string \| undefined` | Field name used as each row's key. Defaults to `"id"`. Since 1.22. |
+| `sortKey` | `string \| undefined` | Currently sorted column key. Since 1.22. |
+| `sortDir` | `"asc" \| "desc" \| undefined` | Current sort direction. Since 1.22. |
+| `selectedKey` | `string \| undefined` | Key of the currently highlighted row. Since 1.22. |
+| `stickyHeader` | `boolean \| undefined` | Keep the header row pinned with an opaque background while scrolling. Since 1.22. |
+| `striped` | `boolean \| undefined` | Alternate subtle row backgrounds. Since 1.22. |
+| `compact` | `boolean \| undefined` | Use 26 pt compact rows instead of 32 pt. Since 1.22. |
+| `onSort` | `UiHandler \| undefined` | Runs on sortable header press with `{ key, dir }`. Since 1.22. |
+| `onRowPress` | `UiHandler \| undefined` | Runs on row press with `{ key, row, index }`. Since 1.22. |
+
+### TreeNodeSpec
+
+One node in a `ui.tree` hierarchy.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Unique node identifier. |
+| `label` | `string` | Primary display label. |
+| `icon` | `IconName \| undefined` | Optional leading icon. |
+| `detail` | `string \| undefined` | Optional muted inline detail. |
+| `badge` | `string \| undefined` | Optional trailing badge. |
+| `children` | `TreeNodeSpec[] \| undefined` | Nested child nodes (up to depth 32). |
+| `expandable` | `boolean \| undefined` | Show a disclosure toggle even before children are loaded. |
+
+### UiTreeProps
+
+`ui.tree` props: general-purpose controlled tree view (capped at 2,000 visible nodes).
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `items` | `TreeNodeSpec[]` | Root tree nodes. Since 1.22. |
+| `selectedId` | `string \| undefined` | Currently selected node id. Since 1.22. |
+| `expandedIds` | `string[] \| undefined` | Expanded node ids. Since 1.22. |
+| `indent` | `number \| undefined` | Indentation per depth level in points. Defaults to 16. Since 1.22. |
+| `onSelect` | `UiHandler \| undefined` | Runs when a node is clicked, with `{ id }`. Since 1.22. |
+| `onToggle` | `UiHandler \| undefined` | Runs when a chevron is toggled, with `{ id, expanded }`. Since 1.22. |
+
+### UiChartSeries
+
+One numeric data series for `ui.chart`.
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string \| undefined` | Series label. |
+| `values` | `number[]` | Ordered numeric values (capped at 2,000). |
+| `color` | `Color \| undefined` | Optional series color token or hex. |
+
+### UiChartProps
+
+`ui.chart` props: line, bar, or compact sparkline chart backed by `rune-kit`.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `"line" \| "bar" \| "sparkline"` | Chart type. Since 1.22. |
+| `labels` | `string[] \| undefined` | Optional x-axis / bar labels. Since 1.22. |
+| `series` | `UiChartSeries[]` | Data series (up to 16; `bar` plots the first series). Since 1.22. |
+| `range` | `number[] \| undefined` | Optional explicit `[min, max]` value axis range. Since 1.22. |
+| `horizontal` | `boolean \| undefined` | Render `bar` charts horizontally. Since 1.22. |
+| `hoveredIndex` | `number \| undefined` | Controlled hovered data point index. Since 1.22. |
+| `height` | `number \| undefined` | Chart height in points (defaults to 180, or 28 for sparkline). Since 1.22. |
+| `onHover` | `UiHandler \| undefined` | Runs on hover change with `{ index }` (`null` when cleared). Since 1.22. |
 
 ### UiDialogHeaderProps
 
@@ -3565,7 +3750,10 @@ Where to open one of this plugin's popovers.
 | Field | Type | Description |
 |---|---|---|
 | `id` | `string` | The popover's id, from `ctx.AddPopover`. |
-| `anchorKey` | `string` | The `key` of the element it opens beside. |
+| `anchorKey` | `string \| undefined` | The `key` of the element it opens beside (optional when `x` and `y` are given). |
+| `x` | `number \| undefined` | Viewport X coordinate in points when anchoring without `anchorKey`. Since 1.22. |
+| `y` | `number \| undefined` | Viewport Y coordinate in points when anchoring without `anchorKey`. Since 1.22. |
+| `offset` | `number \| undefined` | Cross-axis shift in points along the anchor edge. Since 1.22. |
 | `triggerKey` | `string \| undefined` | The `key` of the button that opens it, which takes focus back when it closes (Kobalte's `onCloseAutoFocus`), however it was opened. Defaults to what had focus when it opened. |
 | `side` | `Side \| undefined` | The anchor's side. Defaults to below. |
 | `align` | `Align \| undefined` | Alignment along that side. Defaults to start. |
@@ -3586,6 +3774,7 @@ One entry of a menu.
 | `detail` | `string \| undefined` | Muted text at an item's end. |
 | `keybind` | `string \| undefined` | A published command id whose shortcut the item shows. |
 | `keys` | `string \| undefined` | A literal shortcut the item shows, such as `"mod+plus"`, when no command has it. |
+| `shortcut` | `string \| undefined` | Shortcut label or chord displayed as keycap chips (takes precedence over `keys`). Since 1.22. |
 | `enabled` | `boolean \| undefined` | False shows the item disabled. Defaults to true. |
 | `danger` | `boolean \| undefined` | A destructive item. |
 | `checked` | `boolean \| undefined` | Shows a check mark. |

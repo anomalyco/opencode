@@ -1521,6 +1521,16 @@ interface UiFrameProps {
      * @since 1.15
      */
     onContextMenu?: UiHandler;
+    /**
+     * Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted.
+     * @since 1.22
+     */
+    stickyTop?: number;
+    /**
+     * Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`.
+     * @since 1.22
+     */
+    onFileDrop?: UiHandler;
 }
 
 /** Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`. */
@@ -1871,6 +1881,16 @@ interface UiIconProps {
     hoverGroupColor?: Color;
     /** Shows only while the nearest hover group is hovered. */
     revealOnHover?: boolean;
+    /**
+     * Continuously rotates the icon at 30 fps (`AnimRate::DEFAULT_ICON_FPS`), pausing under reduced motion unless `essential` is true.
+     * @since 1.22
+     */
+    spin?: boolean;
+    /**
+     * When true alongside `spin`, keeps spinning when reduced motion is enabled.
+     * @since 1.22
+     */
+    essential?: boolean;
 }
 
 /** `ui.image` props. Give it a size (`w`, `h`); without one it takes the image's own size in points once it has loaded. Inside a `view.Memo`, put `Images.State(image).status` in the memo's version, so the memo rebuilds as the image lands or fails. */
@@ -2680,6 +2700,11 @@ interface UiSurfaceProps {
      * @since 1.14
      */
     onKeyUp?: UiHandler | ((event: SurfaceKeyEvent) => void);
+    /**
+     * When true and the surface holds focus, delivers `Tab`, `Escape`, and `Mod+<key>` (except OS quit shortcuts `Cmd/Ctrl+Q` and `Alt+F4`) to `onKeyDown`/`onKeyUp`.
+     * @since 1.22
+     */
+    captureKeys?: boolean;
 }
 
 /** `ui.metric` props: a number shown as text. */
@@ -3361,15 +3386,20 @@ interface UiFieldProps {
     keys?: string[];
     /** Runs on Enter with the text in `event.text`. */
     onSubmit?: UiHandler;
+    /**
+     * Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion.
+     * @since 1.22
+     */
+    onPaste?: UiHandler;
 }
 
 /** One item of `ui.segmented`. */
 interface UiSegmentedItem {
     /** What `onChange` receives. */
     id: string;
-    /** Its icon. */
-    icon: IconName;
-    /** Its accessible name and tooltip. */
+    /** Its optional icon. */
+    icon?: IconName;
+    /** Its label, accessible name, and tooltip. */
     label: string;
     /** Its element's key. Defaults to `id`. */
     key?: string;
@@ -3669,6 +3699,16 @@ interface UiListboxProps {
      * @since 1.15
      */
     onContextMenu?: UiHandler;
+    /**
+     * Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted.
+     * @since 1.22
+     */
+    stickyTop?: number;
+    /**
+     * Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`.
+     * @since 1.22
+     */
+    onFileDrop?: UiHandler;
 }
 
 /** `ui.option` props: one selectable option row (`role="option"`) inside a `ui.listbox`. */
@@ -3968,6 +4008,16 @@ interface UiOptionProps {
      * @since 1.15
      */
     onContextMenu?: UiHandler;
+    /**
+     * Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted.
+     * @since 1.22
+     */
+    stickyTop?: number;
+    /**
+     * Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`.
+     * @since 1.22
+     */
+    onFileDrop?: UiHandler;
 }
 
 /** One option of `ui.select`. */
@@ -4140,6 +4190,11 @@ interface UiSegmentedProps {
     value: string;
     /** Runs as the user picks another, with its id in `event.value`. */
     onChange?: UiHandler;
+    /**
+     * When true, displays each item's `label` beside its optional icon instead of icon-only buttons.
+     * @since 1.22
+     */
+    showLabels?: boolean;
 }
 
 /** `ui.loader` props: the app's spinner. */
@@ -4782,6 +4837,870 @@ interface UiBadgeProps {
     cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
     /** Its label, on one line; cut short where it has no room. */
     text: string;
+    /**
+     * Semantic visual tone.
+     * @since 1.22
+     */
+    variant?: "neutral" | "accent" | "subtle" | "warning" | "danger" | "success";
+    /**
+     * Optional leading icon.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Render label in the monospace font.
+     * @since 1.22
+     */
+    mono?: boolean;
+    /**
+     * Use standard (non-compact) badge sizing.
+     * @since 1.22
+     */
+    standard?: boolean;
+    /**
+     * Use high-contrast badge styling.
+     * @since 1.22
+     */
+    highContrast?: boolean;
+}
+
+/** `ui.progressBar` props: themed linear progress track. */
+interface UiProgressBarProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /**
+     * Accessible label for assistive technology.
+     * @since 1.22
+     */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Current progress value in `0..=max`. Omit with `indeterminate` for a sweeping indicator.
+     * @since 1.22
+     */
+    value?: number;
+    /**
+     * Maximum progress value. Defaults to 100.
+     * @since 1.22
+     */
+    max?: number;
+    /**
+     * Fill color tone. Defaults to `accent`.
+     * @since 1.22
+     */
+    tone?: "accent" | "success" | "warning" | "danger" | "neutral";
+    /**
+     * Track height in points (2..=32). Defaults to 6.
+     * @since 1.22
+     */
+    height?: number;
+    /**
+     * Continuous 30 fps sweep respecting reduced motion.
+     * @since 1.22
+     */
+    indeterminate?: boolean;
+}
+
+/** One tab inside `ui.tabs`. */
+interface UiTabItem {
+    /** Tab identifier passed to `onChange`. */
+    id: string;
+    /** Visible tab label. */
+    label: string;
+    /** Optional leading icon. */
+    icon?: IconName;
+    /** Optional trailing badge label. */
+    badge?: string;
+    /** Disable selection of this tab. */
+    disabled?: boolean;
+}
+
+/** `ui.tabs` props: horizontal tab bar supporting labels, icons, badges, and pill/underline styles. */
+interface UiTabsProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Tabs in display order (capped at 64).
+     * @since 1.22
+     */
+    items: UiTabItem[];
+    /**
+     * Active tab id.
+     * @since 1.22
+     */
+    value: string;
+    /**
+     * Visual style. Defaults to `pill`.
+     * @since 1.22
+     */
+    variant?: "pill" | "underline";
+    /**
+     * Tab height preset. Defaults to `normal`.
+     * @since 1.22
+     */
+    size?: "small" | "normal";
+    /**
+     * Runs when another tab is chosen, with `{ value }`.
+     * @since 1.22
+     */
+    onChange?: UiHandler;
+}
+
+/** `ui.collapsible` props: expandable disclosure section backed by `rune_kit::Collapsible`. */
+interface UiCollapsibleProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Header title text.
+     * @since 1.22
+     */
+    title: string;
+    /**
+     * Whether the body is expanded.
+     * @since 1.22
+     */
+    open: boolean;
+    /**
+     * Optional leading header icon.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Optional trailing inline badge.
+     * @since 1.22
+     */
+    badge?: string;
+    /**
+     * Disclosure chevron position.
+     * @since 1.22
+     */
+    arrow?: "start" | "after-title" | "end";
+    /**
+     * Borderless transparent header style.
+     * @since 1.22
+     */
+    ghost?: boolean;
+    /**
+     * Header control size.
+     * @since 1.22
+     */
+    size?: "small" | "normal";
+    /**
+     * Runs when toggled, with `{ open }`.
+     * @since 1.22
+     */
+    onToggle?: UiHandler;
+}
+
+/** `ui.slider` props: continuous or stepped range slider backed by `rune_kit::Slider`. */
+interface UiSliderProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /**
+     * Optional label shown with the slider.
+     * @since 1.22
+     */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Current numeric value.
+     * @since 1.22
+     */
+    value: number;
+    /**
+     * Minimum value. Defaults to 0.
+     * @since 1.22
+     */
+    min?: number;
+    /**
+     * Maximum value. Defaults to 100.
+     * @since 1.22
+     */
+    max?: number;
+    /**
+     * Optional step increment.
+     * @since 1.22
+     */
+    step?: number;
+    /**
+     * Show formatted tabular numeric readout beside the track.
+     * @since 1.22
+     */
+    showValue?: boolean;
+    /**
+     * Disable interaction.
+     * @since 1.22
+     */
+    disabled?: boolean;
+    /**
+     * Control size preset.
+     * @since 1.22
+     */
+    size?: "small" | "normal" | "large";
+    /**
+     * Runs on drag or commit, with `{ value, committed }`.
+     * @since 1.22
+     */
+    onChange?: UiHandler;
+}
+
+/** Column definition for `ui.table`. */
+interface UiTableColumn {
+    /** Property key read from each row record. */
+    key: string;
+    /** Header column label. */
+    title: string;
+    /** Fixed points, percentage string, or `"full"`. */
+    width?: UiSize;
+    /** Minimum column width in points. */
+    minW?: number;
+    /** Horizontal text alignment. */
+    align?: "start" | "center" | "end";
+    /** Render cells in monospace font. */
+    mono?: boolean;
+    /** Allow clicking the header to fire `onSort`. */
+    sortable?: boolean;
+}
+
+/** `ui.table` props: themed data table with optional sticky header, sorting, and row selection. */
+interface UiTableProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Columns in order (capped at 64).
+     * @since 1.22
+     */
+    columns: UiTableColumn[];
+    /**
+     * Row records (capped at 2,000).
+     * @since 1.22
+     */
+    rows: Record<string, any>[];
+    /**
+     * Field name used as each row's key. Defaults to `"id"`.
+     * @since 1.22
+     */
+    rowKey?: string;
+    /**
+     * Currently sorted column key.
+     * @since 1.22
+     */
+    sortKey?: string;
+    /**
+     * Current sort direction.
+     * @since 1.22
+     */
+    sortDir?: "asc" | "desc";
+    /**
+     * Key of the currently highlighted row.
+     * @since 1.22
+     */
+    selectedKey?: string;
+    /**
+     * Keep the header row pinned with an opaque background while scrolling.
+     * @since 1.22
+     */
+    stickyHeader?: boolean;
+    /**
+     * Alternate subtle row backgrounds.
+     * @since 1.22
+     */
+    striped?: boolean;
+    /**
+     * Use 26 pt compact rows instead of 32 pt.
+     * @since 1.22
+     */
+    compact?: boolean;
+    /**
+     * Runs on sortable header press with `{ key, dir }`.
+     * @since 1.22
+     */
+    onSort?: UiHandler;
+    /**
+     * Runs on row press with `{ key, row, index }`.
+     * @since 1.22
+     */
+    onRowPress?: UiHandler;
+}
+
+/** One node in a `ui.tree` hierarchy. */
+interface TreeNodeSpec {
+    /** Unique node identifier. */
+    id: string;
+    /** Primary display label. */
+    label: string;
+    /** Optional leading icon. */
+    icon?: IconName;
+    /** Optional muted inline detail. */
+    detail?: string;
+    /** Optional trailing badge. */
+    badge?: string;
+    /** Nested child nodes (up to depth 32). */
+    children?: TreeNodeSpec[];
+    /** Show a disclosure toggle even before children are loaded. */
+    expandable?: boolean;
+}
+
+/** `ui.tree` props: general-purpose controlled tree view (capped at 2,000 visible nodes). */
+interface UiTreeProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Root tree nodes.
+     * @since 1.22
+     */
+    items: TreeNodeSpec[];
+    /**
+     * Currently selected node id.
+     * @since 1.22
+     */
+    selectedId?: string;
+    /**
+     * Expanded node ids.
+     * @since 1.22
+     */
+    expandedIds?: string[];
+    /**
+     * Indentation per depth level in points. Defaults to 16.
+     * @since 1.22
+     */
+    indent?: number;
+    /**
+     * Runs when a node is clicked, with `{ id }`.
+     * @since 1.22
+     */
+    onSelect?: UiHandler;
+    /**
+     * Runs when a chevron is toggled, with `{ id, expanded }`.
+     * @since 1.22
+     */
+    onToggle?: UiHandler;
+}
+
+/** One numeric data series for `ui.chart`. */
+interface UiChartSeries {
+    /** Series label. */
+    name?: string;
+    /** Ordered numeric values (capped at 2,000). */
+    values: number[];
+    /** Optional series color token or hex. */
+    color?: Color;
+}
+
+/** `ui.chart` props: line, bar, or compact sparkline chart backed by `rune-kit`. */
+interface UiChartProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Chart type.
+     * @since 1.22
+     */
+    kind: "line" | "bar" | "sparkline";
+    /**
+     * Optional x-axis / bar labels.
+     * @since 1.22
+     */
+    labels?: string[];
+    /**
+     * Data series (up to 16; `bar` plots the first series).
+     * @since 1.22
+     */
+    series: UiChartSeries[];
+    /**
+     * Optional explicit `[min, max]` value axis range.
+     * @since 1.22
+     */
+    range?: number[];
+    /**
+     * Render `bar` charts horizontally.
+     * @since 1.22
+     */
+    horizontal?: boolean;
+    /**
+     * Controlled hovered data point index.
+     * @since 1.22
+     */
+    hoveredIndex?: number;
+    /**
+     * Chart height in points (defaults to 180, or 28 for sparkline).
+     * @since 1.22
+     */
+    height?: number;
+    /**
+     * Runs on hover change with `{ index }` (`null` when cleared).
+     * @since 1.22
+     */
+    onHover?: UiHandler;
 }
 
 /** `ui.dialogHeader` props: the app's dialog header (`DialogHeader` with a `DialogTitleGroup`), 16 in from the frame, with its close button. Desktop's plugin API calls it `DialogHeader`. */
@@ -7277,8 +8196,23 @@ interface ToastHandle {
 interface PopoverOpenSpec<TData = Record<string, any>> {
     /** The popover's id, from `ctx.AddPopover`. */
     id: string;
-    /** The `key` of the element it opens beside. */
-    anchorKey: string;
+    /** The `key` of the element it opens beside (optional when `x` and `y` are given). */
+    anchorKey?: string;
+    /**
+     * Viewport X coordinate in points when anchoring without `anchorKey`.
+     * @since 1.22
+     */
+    x?: number;
+    /**
+     * Viewport Y coordinate in points when anchoring without `anchorKey`.
+     * @since 1.22
+     */
+    y?: number;
+    /**
+     * Cross-axis shift in points along the anchor edge.
+     * @since 1.22
+     */
+    offset?: number;
     /** The `key` of the button that opens it, which takes focus back when it closes (Kobalte's `onCloseAutoFocus`), however it was opened. Defaults to what had focus when it opened. */
     triggerKey?: string;
     /** The anchor's side. Defaults to below. */
@@ -7309,6 +8243,11 @@ interface MenuEntry {
     keybind?: string;
     /** A literal shortcut the item shows, such as `"mod+plus"`, when no command has it. */
     keys?: string;
+    /**
+     * Shortcut label or chord displayed as keycap chips (takes precedence over `keys`).
+     * @since 1.22
+     */
+    shortcut?: string;
     /** False shows the item disabled. Defaults to true. */
     enabled?: boolean;
     /** A destructive item. */
@@ -12813,6 +13752,41 @@ interface UiLibrary {
     loader(props?: UiLoaderProps): UiNode;
     /** The app's progress ring: a track and an arc from twelve o'clock, clockwise. */
     progressCircle(props: UiProgressCircleProps): UiNode;
+    /**
+     * A themed linear progress track with optional 30 fps indeterminate sweep.
+     * @since 1.22
+     */
+    progressBar(props: UiProgressBarProps): UiNode;
+    /**
+     * A pill or underline tab bar with labels, optional icons, and badges.
+     * @since 1.22
+     */
+    tabs(props: UiTabsProps): UiNode;
+    /**
+     * An expandable disclosure section wrapping `rune_kit::Collapsible`.
+     * @since 1.22
+     */
+    collapsible(props: UiCollapsibleProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    /**
+     * A range slider wrapping `rune_kit::Slider` with optional numeric readout.
+     * @since 1.22
+     */
+    slider(props: UiSliderProps): UiNode;
+    /**
+     * A structured data table with optional sticky header, sorting, and row selection.
+     * @since 1.22
+     */
+    table(props: UiTableProps): UiNode;
+    /**
+     * A controlled hierarchical tree view for custom outlines and structured items.
+     * @since 1.22
+     */
+    tree(props: UiTreeProps): UiNode;
+    /**
+     * A line, bar, or compact sparkline chart backed by `rune-kit`.
+     * @since 1.22
+     */
+    chart(props: UiChartProps): UiNode;
     /** A server's health indicator, for a server source's row. */
     serverIndicator(props: UiServerIndicatorProps): UiNode;
     /** A status capsule. */
@@ -13049,6 +14023,13 @@ declare namespace JSX {
         segmented: UiSegmentedProps;
         loader: UiLoaderProps;
         progressCircle: UiProgressCircleProps;
+        progressBar: UiProgressBarProps;
+        tabs: UiTabsProps;
+        collapsible: UiCollapsibleProps & { children?: Child };
+        slider: UiSliderProps;
+        table: UiTableProps;
+        tree: UiTreeProps;
+        chart: UiChartProps;
         serverIndicator: UiServerIndicatorProps;
         pill: UiPillProps;
         badge: UiBadgeProps;
@@ -13139,6 +14120,16 @@ declare module "@opencode/ui" {
         type SettingsListProps = UiSettingsListProps;
         type FlyoutRowProps = UiFlyoutRowProps;
         type BadgeProps = UiBadgeProps;
+        type ProgressBarProps = UiProgressBarProps;
+        type TabItem = UiTabItem;
+        type TabsProps = UiTabsProps;
+        type CollapsibleProps = UiCollapsibleProps;
+        type SliderProps = UiSliderProps;
+        type TableColumn = UiTableColumn;
+        type TableProps = UiTableProps;
+        type TreeProps = UiTreeProps;
+        type ChartSeries = UiChartSeries;
+        type ChartProps = UiChartProps;
         type DialogHeaderProps = UiDialogHeaderProps;
         type TooltipProps = UiTooltipProps;
         type DragItemProps = UiDragItemProps;
@@ -13214,6 +14205,16 @@ declare module "@rune/ui" {
         type SettingsListProps = UiSettingsListProps;
         type FlyoutRowProps = UiFlyoutRowProps;
         type BadgeProps = UiBadgeProps;
+        type ProgressBarProps = UiProgressBarProps;
+        type TabItem = UiTabItem;
+        type TabsProps = UiTabsProps;
+        type CollapsibleProps = UiCollapsibleProps;
+        type SliderProps = UiSliderProps;
+        type TableColumn = UiTableColumn;
+        type TableProps = UiTableProps;
+        type TreeProps = UiTreeProps;
+        type ChartSeries = UiChartSeries;
+        type ChartProps = UiChartProps;
         type DialogHeaderProps = UiDialogHeaderProps;
         type TooltipProps = UiTooltipProps;
         type DragItemProps = UiDragItemProps;

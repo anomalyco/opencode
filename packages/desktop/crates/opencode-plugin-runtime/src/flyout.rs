@@ -186,6 +186,8 @@ pub enum Overlay {
         plugin: std::rc::Rc<str>,
         id: String,
         anchor: String,
+        point: Option<[f32; 2]>,
+        offset: f32,
         side: rune::Side,
         align: rune::Align,
         gap: f32,

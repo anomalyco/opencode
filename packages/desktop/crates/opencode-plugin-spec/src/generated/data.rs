@@ -115,9 +115,9 @@ impl_record!(UiPin, ["left", "top", "right", "bottom"], [], []);
 pub struct UiSegmentedItem {
     /// What `onChange` receives.
     pub id: String,
-    /// Its icon.
-    pub icon: String,
-    /// Its accessible name and tooltip.
+    /// Its optional icon.
+    pub icon: Option<String>,
+    /// Its label, accessible name, and tooltip.
     pub label: String,
     /// Its element's key. Defaults to `id`.
     pub key: Option<String>,
@@ -702,8 +702,14 @@ impl_record!(ToastSpec, ["title", "description", "variant", "icon", "duration", 
 pub struct PopoverOpenSpec {
     /// The popover's id, from `ctx.AddPopover`.
     pub id: String,
-    /// The `key` of the element it opens beside.
-    pub anchor_key: String,
+    /// The `key` of the element it opens beside (optional when `x` and `y` are given).
+    pub anchor_key: Option<String>,
+    /// Viewport X coordinate in points when anchoring without `anchorKey`.
+    pub x: Option<f64>,
+    /// Viewport Y coordinate in points when anchoring without `anchorKey`.
+    pub y: Option<f64>,
+    /// Cross-axis shift in points along the anchor edge.
+    pub offset: Option<f64>,
     /// The `key` of the button that opens it, which takes focus back when it closes (Kobalte's `onCloseAutoFocus`), however it was opened. Defaults to what had focus when it opened.
     pub trigger_key: Option<String>,
     /// The anchor's side. Defaults to below.
@@ -717,7 +723,7 @@ pub struct PopoverOpenSpec {
     /// How it appears.
     pub transition: Option<Transition>,
 }
-impl_record!(PopoverOpenSpec, ["id", "anchorKey", "triggerKey", "side", "align", "gap", "data", "transition"], [], []);
+impl_record!(PopoverOpenSpec, ["id", "anchorKey", "x", "y", "offset", "triggerKey", "side", "align", "gap", "data", "transition"], [], []);
 
 /// One entry of a menu.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -737,6 +743,8 @@ pub struct MenuEntry {
     pub keybind: Option<String>,
     /// A literal shortcut the item shows, such as `"mod+plus"`, when no command has it.
     pub keys: Option<String>,
+    /// Shortcut label or chord displayed as keycap chips (takes precedence over `keys`).
+    pub shortcut: Option<String>,
     /// False shows the item disabled. Defaults to true.
     pub enabled: Option<bool>,
     /// A destructive item.
@@ -747,7 +755,7 @@ pub struct MenuEntry {
     #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
     pub children: Option<Vec<MenuEntry>>,
 }
-impl_record!(MenuEntry, ["kind", "id", "title", "icon", "detail", "keybind", "keys", "enabled", "danger", "checked", "children"], [], []);
+impl_record!(MenuEntry, ["kind", "id", "title", "icon", "detail", "keybind", "keys", "shortcut", "enabled", "danger", "checked", "children"], [], []);
 
 /// A menu to open beside an element or at window coordinates.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
