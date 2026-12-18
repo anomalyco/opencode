@@ -634,17 +634,17 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
     let mut body = row().key("window-body").w_full().grow(1.0).min_h(0.0);
-    // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129), so mouse
-    // Back/Forward side buttons step it on release; wasm32 lets the host browser traverse its own.
+    // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129); mouse
+    // Back/Forward side buttons step it on button-down via `on_button` (Rune exposes no release
+    // handler for extra buttons, and `on_button` avoids exposing a no-op `AXPress`/`Invoke`
+    // action). wasm32 lets the host browser traverse its own.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        body = body
-            .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
-            .on_background_press(|s: &mut App, tx: &mut Tx| match tx.button() {
-                rune::PointerButton::Back => { s.navigate(false, tx); }
-                rune::PointerButton::Forward => { s.navigate(true, tx); }
-                _ => {}
-            });
+        body = body.on_button(|s: &mut App, button, tx| match button {
+            rune::PointerButton::Back => s.navigate(false, tx),
+            rune::PointerButton::Forward => s.navigate(true, tx),
+            _ => false,
+        });
     }
     body = body
         .children(band_below)
