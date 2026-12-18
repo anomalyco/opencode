@@ -1,11 +1,12 @@
-//! IPv4-first name resolver wrapping [`ureq::unversioned::resolver::DefaultResolver`].
+//! Dual-stack name resolver wrapping [`ureq::unversioned::resolver::DefaultResolver`].
 //!
 //! On Windows, `getaddrinfo("localhost")` returns `::1` ahead of `127.0.0.1` and Winsock retries
-//! a refused `SYN` for ~2.1 s before reporting `WSAECONNREFUSED`. Resolving exact `localhost`
-//! directly to `127.0.0.1` then `::1` and ordering IPv4 ahead of IPv6 for other dual-stack
-//! hosts (preserving OS order within each family, `IpFamily` filtering, and IPv6 fallback)
-//! matches `opencode-kit`'s direct TCP dialers and avoids 2.1 s stalls on cold connections to
-//! IPv4-bound loopback or dual-stack servers.
+//! a refused `SYN` for ~2.1 s before reporting `WSAECONNREFUSED`. Exact `localhost` resolves
+//! directly to `127.0.0.1` then `::1` (honoring `IpFamily`), and any other loopback-resolving
+//! addresses prefer IPv4 ahead of IPv6. Non-loopback dual-stack addresses preserve the OS's
+//! preferred first family and interleave families (`primary[0], secondary[0], primary[1], ...`)
+//! so a run of unreachable addresses in one family cannot exhaust a tight dial deadline before
+//! the other family is tried.
 
 #![forbid(unsafe_code)]
 
@@ -16,10 +17,60 @@ use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::NextTimeout;
 
-#[derive(Debug, Default)]
-pub(crate) struct Ipv4FirstResolver(DefaultResolver);
+/// Orders resolved socket addresses with deduplication:
+/// - Loopback addresses (`addr.ip().is_loopback()`) come first with IPv4 ahead of IPv6.
+/// - Non-loopback addresses keep the OS's preferred first family and interleave families while
+///   preserving relative order within each family.
+pub fn order_socket_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut loop_v4 = Vec::new();
+    let mut loop_v6 = Vec::new();
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
+    let mut first_remote_v4: Option<bool> = None;
 
-impl Resolver for Ipv4FirstResolver {
+    for addr in addrs {
+        let bucket = if addr.ip().is_loopback() {
+            if addr.is_ipv4() {
+                &mut loop_v4
+            } else {
+                &mut loop_v6
+            }
+        } else {
+            let first_v4 = *first_remote_v4.get_or_insert_with(|| addr.is_ipv4());
+            if addr.is_ipv4() == first_v4 {
+                &mut primary
+            } else {
+                &mut secondary
+            }
+        };
+        if !bucket.contains(&addr) {
+            bucket.push(addr);
+        }
+    }
+
+    let mut out =
+        Vec::with_capacity(loop_v4.len() + loop_v6.len() + primary.len() + secondary.len());
+    out.extend(loop_v4);
+    out.extend(loop_v6);
+    let (mut a, mut b) = (primary.into_iter(), secondary.into_iter());
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) => {
+                out.push(x);
+                out.push(y);
+            }
+            (Some(x), None) => out.push(x),
+            (None, Some(y)) => out.push(y),
+            (None, None) => break,
+        }
+    }
+    out
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct DualStackResolver(DefaultResolver);
+
+impl Resolver for DualStackResolver {
     fn resolve(
         &self,
         uri: &Uri,
@@ -59,15 +110,8 @@ impl Resolver for Ipv4FirstResolver {
             return Ok(resolved);
         }
         let mut out = self.empty();
-        for addr in resolved.iter().copied() {
-            if addr.is_ipv4() && !out.iter().any(|a| *a == addr) {
-                out.push(addr);
-            }
-        }
-        for addr in resolved.iter().copied() {
-            if addr.is_ipv6() && !out.iter().any(|a| *a == addr) {
-                out.push(addr);
-            }
+        for addr in order_socket_addrs(resolved.iter().copied()) {
+            out.push(addr);
         }
         Ok(out)
     }

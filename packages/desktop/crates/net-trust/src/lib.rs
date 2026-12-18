@@ -29,6 +29,8 @@ pub use body::{
 #[cfg(not(target_arch = "wasm32"))]
 mod resolver;
 #[cfg(not(target_arch = "wasm32"))]
+pub use resolver::order_socket_addrs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;
 
 #[cfg(target_arch = "wasm32")]
@@ -152,7 +154,7 @@ mod native {
     /// configs from [`agent_config_for`] never touch the OS certificate store.
     pub fn build_agent(config: ureq::config::Config) -> ureq::Agent {
         let tls = config.tls_config();
-        let resolver = crate::resolver::Ipv4FirstResolver::default();
+        let resolver = crate::resolver::DualStackResolver::default();
         if matches_shared_tls(tls) {
             ureq::Agent::with_parts(
                 config,

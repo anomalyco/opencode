@@ -325,23 +325,19 @@ fn resolve_addrs_bounded(host: &str, port: u16, deadline: Instant) -> Result<Vec
     .is_ok()
     {
         match rx.recv_timeout(rem) {
-            Ok(Ok(mut addrs)) if !addrs.is_empty() => {
-                addrs.sort_by_key(|a| u8::from(a.is_ipv6()));
-                Ok(addrs)
-            }
+            Ok(Ok(addrs)) if !addrs.is_empty() => Ok(net_trust::order_socket_addrs(addrs)),
             Ok(_) | Err(RecvTimeoutError::Disconnected) => Err(down(WireKind::Unreachable("host not found".into()))),
             Err(RecvTimeoutError::Timeout) => Err(down(WireKind::TimedOut)),
         }
     } else {
-        let mut addrs: Vec<SocketAddr> = (host, port)
+        let addrs: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
             .map_err(|_| down(WireKind::Unreachable("host not found".into())))?
             .collect();
         if addrs.is_empty() {
             return Err(down(WireKind::Unreachable("host not found".into())));
         }
-        addrs.sort_by_key(|a| u8::from(a.is_ipv6()));
-        Ok(addrs)
+        Ok(net_trust::order_socket_addrs(addrs))
     }
 }
 
