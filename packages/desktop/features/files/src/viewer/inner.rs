@@ -273,8 +273,10 @@ pub(super) fn code_area_inner(
     // `artifact-view-machine.ts` at 9ca3daec38: ordinary text has fixed source mode.
     // It shares the artifact toolbar's content actions with switchable previews.
     let loaded = doc.is_some_and(|d| d.content().has_content());
+    let too_large = ws.too_large.contains(path) && doc.is_some_and(|d| d.content().is_failed());
     let toolbar = artifact
         && (loaded
+            || too_large
             || picture.is_some()
             || evicted_picture.is_some()
             || clip.is_some()

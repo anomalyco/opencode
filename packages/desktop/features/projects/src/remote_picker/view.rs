@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popover::MENU;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use opencode_ui::widgets::{DialogSize, Fit, button, dialog_window, sized_modal};
 use rune::{Align, Color, Cx, Direction, El, EscapeBand, Side, TextStyle, Tx, col, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
@@ -76,9 +77,8 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                 .label_with(move |font, color| row().gap(6.0).center_y().max_w(214.0).child(avatar).child(text(name).font(font).color(color).truncate().shrink().min_w(0.0)))
                 .help(full)
                 .on_press(move |s: &mut H, tx: &mut Tx| super::navigate(s, to.clone(), tx))
-                .build(k)
-                .key(format!("recent-{}", proj.id))
-                .focus_default(p);
+                .build(k);
+            let chip = with_prefixed_key("recent-", &proj.id, |key| chip.key(key)).focus_default(p);
             chips = chips.child(chip);
         }
         if o.recent.len() > 3 {
@@ -90,10 +90,16 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
         if let Suggest::MoreProjects { active } = o.suggest {
             let menu = col().key("directory-picker-more-menu").role("menu").label_static(t!("dialog.directory.moreProjects"));
             let mut menu = menu.padding(MENU.inset).radius(MENU.radius()).fill(p.layer1).elevate(p.floating);
+            let mut key_buf = [0u8; 32];
             for (i, project) in o.recent.iter().skip(3).enumerate() {
                 let dir = project.directory.clone();
                 let lit = i == active;
-                let item = row().key(format!("more-project-{i}")).role("menuitem").label(project.name.clone()).help(dir.clone()).focusable(true);
+                let item = row()
+                    .key(format_index_key(b"more-project-", i, &mut key_buf))
+                    .role("menuitem")
+                    .label(project.name.clone())
+                    .help(dir.clone())
+                    .focusable(true);
                 let item = item.w_full().h(MENU.row_h).px(8.0).center_y().radius(MENU.row_radius).fill(if lit { p.row_active } else { Color::TRANSPARENT });
                 let item = item.hover(p.row_active).press(p.pressed).focus_inset(p).on_press(move |s: &mut H, tx: &mut Tx| super::navigate(s, dir.clone(), tx));
                 menu = menu.child(item.child(text(project.name.clone()).font(UI).color(p.text).truncate()));
@@ -175,7 +181,15 @@ fn suggestion_row_shell(p: &Pal, i: usize, item: &str, home: &str, lit: bool) ->
     let sep = if shown.contains('\\') { '\\' } else { '/' };
     let display = if shown.ends_with(['/', '\\']) { shown } else { format!("{shown}{sep}") };
     let label = text(display).font(UI).color(if lit { p.text } else { p.muted }).truncate().dir(Direction::Ltr);
-    let shell = row().key(format!("suggestion-{i}")).role("option").focus_selected(lit).w_full().px(8.0).py(6.0).radius(MENU.row_radius);
+    let mut key_buf = [0u8; 32];
+    let shell = row()
+        .key(format_index_key(b"suggestion-", i, &mut key_buf))
+        .role("option")
+        .focus_selected(lit)
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .radius(MENU.row_radius);
     shell.fill(if lit { p.row_active } else { Color::TRANSPARENT }).hover(p.row_active).focus_inset(p).child(label)
 }
 
@@ -260,8 +274,7 @@ fn browser<H: ProjectsHost + 'static>(o: &Open, p: &Pal) -> El {
 }
 
 fn tree_row_shell(p: &Pal, d: &Dir, depth: usize, open: bool, lit: bool, failed: bool, is_git: bool) -> El {
-    let mut r = row()
-        .key(format!("dir-{}", d.absolute))
+    let mut r = with_prefixed_key("dir-", &d.absolute, |k| row().key(k))
         .role("treeitem")
         .label(d.name.clone())
         .expanded(open)

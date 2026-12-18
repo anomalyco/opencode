@@ -98,20 +98,22 @@ pub fn reveal_browser_note_href(app: &mut dyn BrowserSurfaceHost, href: &str, tx
 /// Polls `@file` mention searches and closes overlays whose tab disappeared or switched away.
 pub fn poll(app: &mut dyn BrowserSurfaceHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let active_tab = match &app.browser().overlay.state {
+    // Runs in `stage::REACT_PANELS` outside tracked view regions; read untracked and drain via
+    // `AsyncLatest::take(&self)` so idle polls never bump `Tracked<BrowserPane>`.
+    let active_tab = match &app.browser_untracked().overlay.state {
         Overlay::Idle => None,
         Overlay::Commenting { tab_id, .. } | Overlay::Noting { tab_id, .. } => Some(*tab_id),
     };
     if let Some(tab_id) = active_tab {
-        let gone =
-            app.browser().host.tab(tab_id).is_none() || !app.is_browser_side_tab_visible(tab_id);
+        let gone = app.browser_untracked().host.tab(tab_id).is_none()
+            || !app.is_browser_side_tab_visible(tab_id);
         if gone {
             app.browser_mut().overlay.state = Overlay::Idle;
             changed = true;
         }
     }
     changed |= comment_describe::PendingDescribe::poll(app);
-    if let Some((attempt, items)) = app.browser_mut().overlay.mention_fetch.take() {
+    if let Some((attempt, items)) = app.browser_untracked().overlay.mention_fetch.take() {
         step_field(
             app,
             items.map_or(FieldEvent::Failed { attempt }, |items| FieldEvent::Loaded {
@@ -122,7 +124,7 @@ pub fn poll(app: &mut dyn BrowserSurfaceHost, tx: &mut Tx) -> bool {
         );
         changed = true;
     }
-    let timed_out = app.browser().overlay.field().and_then(|f| match f.mention {
+    let timed_out = app.browser_untracked().overlay.field().and_then(|f| match f.mention {
         Mention::Loading { due, .. } => Some((due, f.attempt)),
         _ => None,
     });

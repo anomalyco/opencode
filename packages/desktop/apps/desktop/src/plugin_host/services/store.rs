@@ -2,7 +2,6 @@
 //! `opencode_plugin_runtime::contracts`) and Console (the Studio output and command bar).
 
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::Entry;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::thread::LocalKey;
@@ -27,13 +26,16 @@ use crate::plugin_host::{console, vm::Vmx};
 /// Version counters by plugin then key.
 type Versions = FxHashMap<String, FxHashMap<String, u64>>;
 
+/// Ephemeral `Store.Memory` values by plugin then name.
+type MemoryValues = FxHashMap<String, FxHashMap<String, Data>>;
+
 thread_local! {
     /// Each store value's version, by plugin then key: what memos and `Changed` follow. A session
     /// value's write also moves its store's (the bare name's), which `Version` and `Changed` read.
     static VERSIONS: RefCell<Versions> = RefCell::default();
-    /// Ephemeral process-memory store values (`Store.Memory`), keyed by `(plugin, name)`: survives
+    /// Ephemeral process-memory store values (`Store.Memory`), keyed by plugin then name: survives
     /// plugin hot reload, never touches SQLite, and resets on app restart.
-    static MEMORY: RefCell<FxHashMap<(String, String), Data>> = RefCell::default();
+    static MEMORY: RefCell<MemoryValues> = RefCell::default();
     /// Dedicated version counters for `Store.Memory`, isolated from persistent `VERSIONS`.
     static MEMORY_VERSIONS: RefCell<Versions> = RefCell::default();
     /// Monotonic counter bumped on every `Store` / `Store.Memory` write so watched-signal stamps
@@ -223,7 +225,7 @@ pub fn memory_version(plugin: &str, name: &str) -> u64 {
 
 /// Reads the current value of an ephemeral `Store.Memory` entry for `watch.rs` signal payloads.
 pub(super) fn memory_value(plugin: &str, name: &str) -> Option<Data> {
-    MEMORY.with_borrow(|m| m.get(&(plugin.to_owned(), name.to_owned())).cloned())
+    MEMORY.with_borrow(|m| m.get(plugin).and_then(|keys| keys.get(name)).cloned())
 }
 
 struct StoreHost(Rc<Vmx>);
@@ -263,15 +265,28 @@ fn memory_store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, initial: Val
         let data = arg_data(ctx, args, 0)?;
         let changed = MEMORY.with_borrow_mut(|m| {
             // An absent value reads as the default, so only a different one is a change.
-            let entry = m.entry((p.to_string(), n.to_string()));
-            let changed = match &entry {
-                Entry::Occupied(e) => *e.get() != data,
-                Entry::Vacant(_) => def != data,
-            };
-            if changed {
-                entry.insert_entry(data);
+            let (plugin, name): (&str, &str) = (&p, &n);
+            if let Some(keys) = m.get_mut(plugin) {
+                if let Some(slot) = keys.get_mut(name) {
+                    if *slot == data {
+                        return false;
+                    }
+                    *slot = data;
+                    true
+                } else if def == data {
+                    false
+                } else {
+                    keys.insert(name.to_owned(), data);
+                    true
+                }
+            } else if def == data {
+                false
+            } else {
+                let mut keys = FxHashMap::default();
+                keys.insert(name.to_owned(), data);
+                m.insert(plugin.to_owned(), keys);
+                true
             }
-            changed
         });
         if changed {
             bump_versions(&MEMORY_VERSIONS, &p, &[&*n]);

@@ -1,11 +1,21 @@
-//! Desktop host adapter implementing [`DiagHost`] and kernel/slot/method wiring for `shell::diag`.
+//! Desktop host adapter implementing [`DiagHost`] and kernel/slot/method wiring for
+//! `opencode-feature-diag` (`features/diag`).
 //!
-//! Remains in `apps/desktop` alongside `mod.rs` and the desktop-only `tab_profile.rs` benchmark
-//! when `capture`, `viewer`, `motion_log`, and `host` move into `features/diag`.
+//! Stays in `apps/desktop` alongside `mod.rs` and the desktop-only `tab_profile.rs` benchmark.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
+use opencode_feature_diag::capture::DiagCapture;
+use opencode_feature_diag::host::DiagHost;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_diag::host::{BuildIdentity, FileDialogDone};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_diag::motion_log::Events;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_diag::viewer::CaptureViewerSlot;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_diag::{capture, viewer};
 use opencode_kernel::Slot;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration};
@@ -15,17 +25,6 @@ use rune::{FileDialogOptions, Tx, Waker};
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Route, status_toast};
-
-use super::capture::DiagCapture;
-use super::host::DiagHost;
-#[cfg(not(target_arch = "wasm32"))]
-use super::host::{BuildIdentity, FileDialogDone};
-#[cfg(not(target_arch = "wasm32"))]
-use super::motion_log::Events;
-#[cfg(not(target_arch = "wasm32"))]
-use super::viewer::CaptureViewerSlot;
-#[cfg(not(target_arch = "wasm32"))]
-use super::{capture, viewer};
 
 /// Per-window `.runecap` capture state machine slot.
 pub(crate) static DIAG_CAPTURE: Slot<DiagCapture> = Slot::new();

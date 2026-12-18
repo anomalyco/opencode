@@ -505,12 +505,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     if !s.persists() || s.window.id.is_empty() {
         return false;
     }
-    let existing = super::OPEN.with(|o| {
-        o.borrow()
-            .iter()
-            .find(|w| w.id == super::SETTINGS_WINDOW_ID && w.life.is_settings())
-            .map(|w| (w.handle.clone(), w.app.clone()))
-    });
+    let existing = super::settings_window();
     if let Some((handle, app)) = existing {
         app.update(move |win, tx| {
             win.navigate_settings_window(page, server, tx);

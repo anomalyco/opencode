@@ -13,6 +13,7 @@ use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 
 pub mod knobs;
+mod ops;
 pub mod permission;
 pub mod question;
 pub mod secret;
@@ -134,18 +135,14 @@ pub(crate) struct BoundRequest {
 }
 
 impl BoundRequest {
+    #[inline]
     pub(crate) fn capture<S: DockHost>(s: &S, id: &str, session: &str) -> std::rc::Rc<Self> {
-        std::rc::Rc::new(Self {
-            server: s.dock_server().map(str::to_owned),
-            active_session: s.active_session_id().map(str::to_owned),
-            id: id.to_owned(),
-            session: session.to_owned(),
-        })
+        ops::bound_capture(s, id, session)
     }
 
+    #[inline]
     pub(crate) fn matches_context<S: DockHost>(&self, s: &S) -> bool {
-        s.dock_server() == self.server.as_deref()
-            && s.active_session_id().is_some_and(|a| Some(a) == self.active_session.as_deref())
+        ops::bound_matches_context(self, s)
     }
 }
 
@@ -160,38 +157,24 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 
 /// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
 /// question dock (`opencode#66825`) and the permission dock draw their own cards.
+#[inline]
 pub fn bare<S: DockHost>(s: &S) -> bool {
-    question::has_asking(s) || secret::has_asking(s) || permission::has_asked(s)
+    ops::bare(s)
 }
 
 pub use opencode_ui::palette::flat;
 
 /// What stands in the composer's place, by id: the question's form, else a permission.
+#[inline]
 pub fn shown<S: DockHost>(s: &S) -> Option<String> {
-    question::id(s).or_else(|| secret::id(s)).or_else(|| permission::id(s))
+    ops::shown(s)
 }
 
 /// A dock (a question or a permission) opened or closed: the surface springs to its new face,
 /// the timeline pinned above it rides its top edge, and the composer gets the keyboard back.
+#[inline]
 pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
-    // Requests arrive in a poll: selecting a curve alone leaves that commit unprompted.
-    // Deliberately morph questions too; session-composer-region.tsx snaps that face only.
-    tx.animated();
-    tx.motion_curve(knobs::morph(s.knobs()));
-    tx.follow_edge();
-    if shown(s).is_none() {
-        s.dock().clear_rendered();
-        if s.dock_refocus() {
-            s.composer_edit_mut().focused = true;
-        }
-    } else {
-        // The dock replaces the composer (`session-composer-region.tsx` unmounts the composer while
-        // `blocked()`), so the hidden editor must not retain focus and intercept Escape/Stop.
-        let from_composer = s.composer_edit().focused;
-        s.composer_edit_mut().focused = false;
-        question::focus_on_morph(s, from_composer, tx);
-        secret::focus_on_morph(s, tx);
-    }
+    ops::morph(s, tx);
 }
 
 /// How the composer's face and the dock's swap inside the one surface: the face that leaves

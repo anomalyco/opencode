@@ -9,6 +9,7 @@
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
 use opencode_kit::model::ToolStatus;
+use opencode_ui::metrics_cache::StampCache;
 use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
@@ -53,65 +54,28 @@ fn badge_optical_offset(label: &str, style: TextStyle, scale: f32) -> Option<(f3
 
 const BADGE_OFFSET_CACHE_CAP: usize = 64;
 
-type BadgeOffsetKey = ((u64, u64), u64, u32, &'static str);
+type BadgeOffsetKey = (u64, u32, &'static str);
 
 thread_local! {
-    static BADGE_OFFSETS: std::cell::RefCell<rustc_hash::FxHashMap<BadgeOffsetKey, (f32, f32)>> =
-        std::cell::RefCell::new(rustc_hash::FxHashMap::default());
-    static BADGE_OFFSETS_REST_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BADGE_OFFSETS: StampCache<BadgeOffsetKey, (f32, f32), BADGE_OFFSET_CACHE_CAP> =
+        const { StampCache::new() };
 }
 
 fn clear_badge_offsets_on_rest() {
-    BADGE_OFFSETS
-        .try_with(|cell| {
-            if let Ok(mut map) = cell.try_borrow_mut() {
-                map.clear();
-                map.shrink_to_fit();
-            }
-        })
-        .ok();
+    BADGE_OFFSETS.try_with(StampCache::clear).ok();
 }
 
 fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
     let scale = crate::scroller::device_scale().max(1.0);
-    let Some(stamp) = rune::text::metrics_stamp() else {
-        return badge_optical_offset(label, BADGE_FONT, scale).unwrap_or((0.0, 0.0));
-    };
-    let key: BadgeOffsetKey = (stamp, n, scale.to_bits(), opencode_i18n::locale().id());
-    if let Ok(Some(off)) = BADGE_OFFSETS.try_with(|cell| {
-        cell.try_borrow()
-            .ok()
-            .and_then(|map| map.get(&key).copied())
-    }) {
-        return off;
-    }
-    let Some(off) = badge_optical_offset(label, BADGE_FONT, scale) else {
-        return (0.0, 0.0);
-    };
-    if rune::text::metrics_stamp() != Some(stamp) {
-        return off;
-    }
-    BADGE_OFFSETS_REST_HOOK
-        .try_with(|done| {
-            if !done.replace(true) {
-                rune::register_thread_rest_hook(clear_badge_offsets_on_rest);
-            }
-        })
-        .ok();
+    let key: BadgeOffsetKey = (n, scale.to_bits(), opencode_i18n::locale().id());
     BADGE_OFFSETS
-        .try_with(|cell| {
-            if let Ok(mut map) = cell.try_borrow_mut() {
-                if map.len() >= BADGE_OFFSET_CACHE_CAP && !map.contains_key(&key) {
-                    map.retain(|k, _| k.0 == stamp);
-                    if map.len() >= BADGE_OFFSET_CACHE_CAP {
-                        map.clear();
-                    }
-                }
-                map.insert(key, off);
-            }
+        .try_with(|cache| {
+            cache.get_or_measure(key, clear_badge_offsets_on_rest, || {
+                badge_optical_offset(label, BADGE_FONT, scale).map(|off| (off, true))
+            })
         })
-        .ok();
-    off
+        .unwrap_or_else(|_| badge_optical_offset(label, BADGE_FONT, scale))
+        .unwrap_or((0.0, 0.0))
 }
 
 /// The repeat badge and its 6 pt gap, when present.

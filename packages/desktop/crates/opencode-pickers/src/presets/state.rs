@@ -2,11 +2,11 @@
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
 use std::collections::hash_map::Entry as MapEntry;
-use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Model, ModelRef};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::actions::ops;
 use super::{
     Offer, OfferFilter, PRESET_SLOTS, Preset, account_name, account_of_str, offer_of, offer_query,
     provider_display_name, speed_for, speed_query,
@@ -47,7 +47,7 @@ impl SpeedMenu {
 pub struct PresetMenuState {
     pub(super) drag: super::reorder::State,
     pub active: String,
-    pub tweak: HashMap<String, Preset>,
+    pub tweak: FxHashMap<String, Preset>,
     pub(super) speed_menu: SpeedMenu,
     /// The one list's Recent models (`super::list`), as they stood when the menu opened: a click
     /// applies a row with the menu open, and the rows must not move under the pointer.
@@ -165,19 +165,18 @@ pub fn catalog_offers_speeds(pk: &Pickers) -> bool {
         .any(|m| !pk.speeds_for(&m.key).is_empty())
 }
 
-#[inline(never)]
-fn current_model_inner<'a>(pk: &'a Pickers, sel: &ModelRef) -> Option<&'a Model> {
+pub(super) fn current_model_inner<'a>(pk: &'a Pickers, sel: &ModelRef) -> Option<&'a Model> {
     let std_key = pk.standard_key(&sel.key());
     pk.catalog.models.find_key(&std_key)
 }
 
 /// Standard catalog model for the current selection.
+#[inline]
 pub fn current_model<S: PickerHost>(s: &S) -> Option<&Model> {
-    current_model_inner(s.pickers(), &s.selection().model)
+    ops::current_model(s)
 }
 
-#[inline(never)]
-fn current_preset_inner(pk: &Pickers, sel: &ModelRef) -> Option<Preset> {
+pub(super) fn current_preset_inner(pk: &Pickers, sel: &ModelRef) -> Option<Preset> {
     let std_key = pk.standard_key(&sel.key());
     let model = pk.catalog.models.find_key(&std_key)?;
     let variant = crate::normalized_variant(&sel.variant);
@@ -190,8 +189,9 @@ fn current_preset_inner(pk: &Pickers, sel: &ModelRef) -> Option<Preset> {
 }
 
 /// Current selection as a `Preset`.
+#[inline]
 pub fn current_preset<S: PickerHost>(s: &S) -> Option<Preset> {
-    current_preset_inner(s.pickers(), &s.selection().model)
+    ops::current_preset(s)
 }
 
 /// Resolves a preset whose `model_id` names a speed variant into `(standard_model, speed)`.
@@ -228,8 +228,7 @@ pub(super) fn is_favorite_model(pk: &Pickers, preset: &Preset) -> bool {
         .any(|k| pk.standard_key(k) == target)
 }
 
-#[inline(never)]
-fn presets_list_inner(pk: &Pickers, agent: &str) -> Vec<Preset> {
+pub(super) fn presets_list_inner(pk: &Pickers, agent: &str) -> Vec<Preset> {
     let mut saved: Vec<Preset> = pk
         .presets_store
         .saved()
@@ -238,7 +237,7 @@ fn presets_list_inner(pk: &Pickers, agent: &str) -> Vec<Preset> {
         .map(|p| resolve_preset(pk, p))
         .filter(|p| is_favorite_model(pk, p))
         .collect();
-    let mut seen_favs: HashSet<String> = HashSet::new();
+    let mut seen_favs: FxHashSet<String> = FxHashSet::default();
     for raw_key in &pk.prefs.favorites {
         let std_key = pk.standard_key(raw_key);
         if !seen_favs.insert(std_key.clone()) {
@@ -267,13 +266,12 @@ fn presets_list_inner(pk: &Pickers, agent: &str) -> Vec<Preset> {
 }
 
 /// All saved favorites with their effort & speed, merging in models starred elsewhere in the app.
+#[inline]
 pub fn presets_list<S: PickerHost>(s: &S) -> Vec<Preset> {
-    let agent = s.selection().agent;
-    presets_list_inner(s.pickers(), &agent)
+    ops::presets_list(s)
 }
 
-#[inline(never)]
-fn valid_presets_inner<'a>(pk: &'a Pickers, agent: &str) -> Vec<ValidPreset<'a>> {
+pub(super) fn valid_presets_inner<'a>(pk: &'a Pickers, agent: &str) -> Vec<ValidPreset<'a>> {
     presets_list_inner(pk, agent)
         .into_iter()
         .enumerate()
@@ -294,9 +292,9 @@ fn valid_presets_inner<'a>(pk: &'a Pickers, agent: &str) -> Vec<ValidPreset<'a>>
 }
 
 /// Visible favorites in saved order, regardless of provider.
+#[inline]
 pub fn valid_presets<S: PickerHost>(s: &S) -> Vec<ValidPreset<'_>> {
-    let agent = s.selection().agent;
-    valid_presets_inner(s.pickers(), &agent)
+    ops::valid_presets(s)
 }
 
 /// Offer for a model at `speed` (speed promotion while at a speed, else model's own offer).
@@ -578,8 +576,7 @@ pub(super) fn catalog_row<'a>(
     catalog_row_with_prefix(pk, agent, valid, model, speed, "")
 }
 
-#[inline(never)]
-fn entries_inner<'a>(
+pub(super) fn entries_inner<'a>(
     pk: &'a Pickers,
     agent: &str,
     sel: &ModelRef,
@@ -720,15 +717,12 @@ fn entries_inner<'a>(
 }
 
 /// Complete ordered list of entries (notes, headings, rows) shown in the preset menu.
+#[inline]
 pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
-    let pk = s.pickers();
-    let sel = s.selection();
-    let valid = valid_presets_inner(pk, &sel.agent);
-    entries_inner(pk, &sel.agent, &sel.model, valid)
+    ops::entries(s)
 }
 
-#[inline(never)]
-fn rows_from_entries<'a>(entries: Vec<Entry<'a>>) -> Vec<Row<'a>> {
+pub(super) fn rows_from_entries<'a>(entries: Vec<Entry<'a>>) -> Vec<Row<'a>> {
     entries
         .into_iter()
         .filter_map(|e| match e {
@@ -738,8 +732,9 @@ fn rows_from_entries<'a>(entries: Vec<Entry<'a>>) -> Vec<Row<'a>> {
         .collect()
 }
 
+#[inline]
 pub fn rows<S: PickerHost>(s: &S) -> Vec<Row<'_>> {
-    rows_from_entries(entries(s))
+    ops::rows(s)
 }
 
 #[inline(never)]
@@ -758,7 +753,7 @@ pub(super) fn active_row_in<'a, 'b>(entries: &'a [Entry<'b>], wanted: &str) -> O
     first
 }
 
+#[inline]
 pub fn active_row<S: PickerHost>(s: &S) -> Option<Row<'_>> {
-    let list = entries(s);
-    active_row_in(&list, &s.pickers().preset_menu.active).cloned()
+    ops::active_row(s)
 }

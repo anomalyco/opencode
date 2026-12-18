@@ -388,7 +388,7 @@ fn files_drag_width(app: &App, ctx: &PanelViewCtx, surface: &str) -> f32 {
         else { FilesWidth::Split }
     };
     // Read the live pane so a sibling's bucket cannot delay the 420 pt switch.
-    let _ = rune::memo::layout_with(&format!("pane-{}", ctx.pane.name()), move |r| mode(r[2]));
+    let _ = opencode_ui::virtual_key::with_prefixed_key("pane-", ctx.pane.name(), move |k| rune::memo::layout_with(k, move |r| mode(r[2])));
     let side = app.kernel.slots.untracked(&crate::panels::SIDE);
     let w = match ctx.pane {
         SessionPane::Bottom => side.laid_w.get() - app.sidebar_shown_w() - 16.0,

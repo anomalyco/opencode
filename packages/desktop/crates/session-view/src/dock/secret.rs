@@ -10,7 +10,7 @@ use rune::{El, Key, TextEdit, TextStyle, Tx, col, icon, row, spacer, text};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons as ic;
 
-use super::{DockHost, Variant, button, face_transition, morph};
+use super::{DockHost, Variant, button, face_transition, ops};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
 
@@ -108,94 +108,135 @@ impl State {
     }
 }
 
-fn with_asking<S: DockHost, R>(
-    s: &S,
-    f: impl FnOnce(&str, &str, Option<&str>, &SecretRequestMeta) -> R,
-) -> Option<R> {
-    let active = s.active_session_id()?;
+fn with_asking_ops(
+    s: &dyn ops::DockOps,
+    f: &mut dyn FnMut(&str, &str, Option<&str>, &SecretRequestMeta),
+) {
+    let Some(active) = s.active_session_id() else {
+        return;
+    };
     let mut is_child = None;
-    let mut f = Some(f);
-    let mut out = None;
+    let mut called = false;
     s.visit_dock_pending(active, &mut |p| {
         if let Pending::Form { id, session, directory, secret: Some(m), .. } = p
             && session.as_str() != active
             && (!*is_child.get_or_insert_with(|| s.dock_parent(active).is_some())
-                || super::permission::under(s, session, active))
+                || ops::perm_under(s, session, active))
         {
-            if let Some(f) = f.take() {
-                out = Some(f(id, session, directory.as_deref(), m));
+            if !called {
+                called = true;
+                f(id, session, directory.as_deref(), m);
             }
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
         }
     });
+}
+
+#[inline(never)]
+fn asking_ops(s: &dyn ops::DockOps) -> Option<PendingSecretForm> {
+    let mut out = None;
+    with_asking_ops(s, &mut |id, session, directory, m| {
+        out = Some(PendingSecretForm {
+            form_id: id.to_owned(),
+            session_id: session.to_owned(),
+            directory: directory.map(str::to_owned),
+            name: m.name.clone(),
+            reason: m.reason.clone(),
+            default_scope: m.default_scope,
+            project_id: m.project_id.clone(),
+            call_id: m.call_id.clone(),
+        });
+    });
     out
 }
 
 /// The background subagent `env-secret` form waiting on the open session, if any.
-pub fn asking<S: DockHost>(s: &S) -> Option<PendingSecretForm> {
-    with_asking(s, |id, session, directory, m| PendingSecretForm {
-        form_id: id.to_owned(),
-        session_id: session.to_owned(),
-        directory: directory.map(str::to_owned),
-        name: m.name.clone(),
-        reason: m.reason.clone(),
-        default_scope: m.default_scope,
-        project_id: m.project_id.clone(),
-        call_id: m.call_id.clone(),
-    })
+#[inline]
+pub fn asking<S: DockHost>(s: &S) -> Option<PendingSecretForm> { asking_ops(s) }
+
+#[inline(never)]
+pub(super) fn id_ops(s: &dyn ops::DockOps) -> Option<String> {
+    let mut out = None;
+    with_asking_ops(s, &mut |id, _, _, _| out = Some(id.to_owned()));
+    out
 }
 
-pub fn id<S: DockHost>(s: &S) -> Option<String> {
-    with_asking(s, |id, _, _, _| id.to_owned())
+#[inline]
+pub fn id<S: DockHost>(s: &S) -> Option<String> { id_ops(s) }
+
+#[inline(never)]
+pub(super) fn has_asking_ops(s: &dyn ops::DockOps) -> bool {
+    let mut found = false;
+    with_asking_ops(s, &mut |_, _, _, _| found = true);
+    found
 }
 
-pub(super) fn has_asking<S: DockHost>(s: &S) -> bool {
-    with_asking(s, |_, _, _, _| ()).is_some()
-}
-
-pub fn focus_on_morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
-    let Some((form_id, default_scope)) = with_asking(s, |id, _, _, m| (id.to_owned(), m.default_scope)) else {
+#[inline(never)]
+pub(super) fn focus_on_morph_ops(s: &mut dyn ops::DockOps, tx: &mut Tx) {
+    let mut found = None;
+    with_asking_ops(s, &mut |id, _, _, m| found = Some((id.to_owned(), m.default_scope)));
+    let Some((form_id, default_scope)) = found else {
         return;
     };
     s.dock_mut().secret.draft_mut(&form_id, default_scope).edit.focused = true;
     tx.focus_when_shown(format!("secret-dock-input-{form_id}"), tx.focus_visible());
 }
 
-fn is_active_dock<S: DockHost>(s: &S, bound: &super::BoundRequest) -> bool {
-    bound.matches_context(s)
-        && !super::question::has_asking(s)
-        && with_asking(s, |id, session, _, _| id == bound.id && session == bound.session)
-            .unwrap_or(false)
+#[inline]
+pub fn focus_on_morph<S: DockHost>(s: &mut S, tx: &mut Tx) { focus_on_morph_ops(s, tx); }
+
+#[inline(never)]
+fn is_active_dock_ops(s: &dyn ops::DockOps, bound: &super::BoundRequest) -> bool {
+    if !ops::bound_matches_context(bound, s) || super::question::has_asking_ops(s) {
+        return false;
+    }
+    let mut matched = false;
+    with_asking_ops(s, &mut |id, session, _, _| matched = id == bound.id && session == bound.session);
+    matched
 }
 
-fn is_rendered_dock<S: DockHost>(s: &S, form_id: &str) -> bool {
+fn is_rendered_dock_ops(s: &dyn ops::DockOps, form_id: &str) -> bool {
     s.dock()
         .rendered_for(super::DockKind::Secret)
-        .is_some_and(|b| b.id == form_id && is_active_dock(s, &b))
+        .is_some_and(|b| b.id == form_id && is_active_dock_ops(s, &b))
 }
 
-fn dismiss_dock<S: DockHost>(s: &mut S, form_id: &str, tx: &mut Tx) {
-    if is_rendered_dock(s, form_id)
+#[inline(never)]
+fn dismiss_dock_ops(s: &mut dyn ops::DockOps, form_id: &str, tx: &mut Tx) {
+    if is_rendered_dock_ops(s, form_id)
         && !s.dock().secret.get(form_id).is_some_and(|d| d.busy)
         && !s.dock_busy(form_id)
     {
         s.dock_mut().secret.forget(form_id);
         s.dock_dismiss_form(form_id);
-        morph(s, tx);
+        ops::morph(s, tx);
     }
 }
 
-fn dock_draft_mut<'a, S: DockHost>(s: &'a mut S, id: &str, scope: EnvSecretScope) -> Option<&'a mut Draft> {
-    is_rendered_dock(s, id).then(|| s.dock_mut().secret.draft_mut(id, scope))
+#[inline]
+fn dismiss_dock<S: DockHost>(s: &mut S, form_id: &str, tx: &mut Tx) { dismiss_dock_ops(s, form_id, tx); }
+
+#[inline(never)]
+fn dock_draft_mut_ops<'a>(s: &'a mut dyn ops::DockOps, id: &str, scope: EnvSecretScope) -> Option<&'a mut Draft> {
+    is_rendered_dock_ops(s, id).then(|| s.dock_mut().secret.draft_mut(id, scope))
 }
 
-fn save_dock<S: DockHost>(s: &mut S, req: SaveRequest, tx: &mut Tx) {
-    if is_rendered_dock(s, &req.form_id) {
+#[inline]
+fn dock_draft_mut<'a, S: DockHost>(s: &'a mut S, id: &str, scope: EnvSecretScope) -> Option<&'a mut Draft> {
+    dock_draft_mut_ops(s, id, scope)
+}
+
+#[inline(never)]
+fn save_dock_ops(s: &mut dyn ops::DockOps, req: SaveRequest, tx: &mut Tx) {
+    if is_rendered_dock_ops(s, &req.form_id) {
         s.dock_save_secret(req, tx);
     }
 }
+
+#[inline]
+fn save_dock<S: DockHost>(s: &mut S, req: SaveRequest, tx: &mut Tx) { save_dock_ops(s, req, tx); }
 
 pub(crate) fn scope_pill_box(p: &Pal, key: &str, label: &'static str) -> El {
     row().key(key).h(20.0).px(7.0).center_y().radius(5.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border)).child(text(label).font(SCOPE).color(p.muted))
@@ -442,7 +483,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             mut_draft: dock_draft_mut::<S>,
             on_dismiss: dismiss_dock::<S>,
             on_save: save_dock::<S>,
-            guard: Some(std::rc::Rc::new(move |s: &S| is_active_dock(s, &bound))),
+            guard: Some(std::rc::Rc::new(move |s: &S| is_active_dock_ops(s, &bound))),
         },
     );
     let error = draft.and_then(|d| d.error.as_deref());

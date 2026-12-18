@@ -724,6 +724,16 @@ impl Answer {
         if let Some(e) = self.refusal(method, path) {
             return Err(e);
         }
+        if self.status != 200 {
+            return Err(WireError::new(
+                method,
+                path,
+                WireKind::NotOpenCode {
+                    status: self.status,
+                    what: super::downloads::unexpected_download_status(self.status),
+                },
+            ));
+        }
         let t = self.content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
         if t.is_empty() || t == "text/html" {
             return Err(WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: kind_of(&self.content_type, self.body.is_empty()) }));

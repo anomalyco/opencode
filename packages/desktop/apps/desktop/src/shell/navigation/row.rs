@@ -5,7 +5,7 @@ use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 use rune::{Color, El, GrowthSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -196,17 +196,7 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
 
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
     let mut depth_buf = [0u8; 20];
-    let mut depth_at = depth_buf.len();
-    let mut n = more.depth;
-    loop {
-        depth_at -= 1;
-        depth_buf[depth_at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    let depth = std::str::from_utf8(&depth_buf[depth_at..]).unwrap_or("0");
+    let depth = format_u64(more.depth as u64, &mut depth_buf);
     let ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();

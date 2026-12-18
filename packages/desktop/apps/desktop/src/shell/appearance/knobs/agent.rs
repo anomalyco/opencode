@@ -3,6 +3,7 @@
 //! change writes through its Settings row and reads the value back exactly as the panel's `sync`
 //! does after a click, then overrides are saved and the window repaints the way a drag leaves it.
 
+use opencode_search::case_fold::{LowerQuery, contains_fold, lower_query};
 use rune::Tx;
 use rune_knobs::{Group, Knob};
 use serde_json::{Value, json};
@@ -147,37 +148,21 @@ fn selected(app: &App, group: Option<&str>) -> Result<Vec<&'static Group>, Strin
     selected_from(visible_groups(app), group)
 }
 
-#[inline]
-fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
-}
-
-fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        contains_ascii_icase(haystack, needle_lower)
-    } else {
-        haystack.to_lowercase().contains(needle_lower)
-    }
-}
-
-fn knob_matches(query_lower: &str, knob: &Knob) -> bool {
-    [knob.name, knob.title(), knob.describe()].iter().any(|text| contains_icase(text, query_lower))
+fn knob_matches(query: &LowerQuery<'_>, knob: &Knob) -> bool {
+    [knob.name, knob.title(), knob.describe()].iter().any(|text| query.matches(text))
 }
 
 /// The live panel's groups and knobs, with each knob's kind, value and range.
 pub(crate) fn list(app: &App, group: Option<&str>, query: Option<&str>, modified_only: bool) -> Result<Value, String> {
     let groups = selected(app, group)?;
-    let query_lower = query.map(str::to_lowercase);
+    let query = query.map(LowerQuery::new);
     let mut out = Vec::with_capacity(groups.len());
     let (mut total, mut modified) = (0usize, 0usize);
     for group in groups {
-        let group_matches = query_lower.as_deref().is_none_or(|q| contains_icase(group.name, q));
+        let group_matches = query.as_ref().is_none_or(|q| q.matches(group.name));
         let mut rows = Vec::new();
         for knob in group.knobs {
-            if !group_matches && query_lower.as_deref().is_some_and(|q| !knob_matches(q, knob)) {
+            if !group_matches && query.as_ref().is_some_and(|q| !knob_matches(q, knob)) {
                 continue;
             }
             let value = current_value(app, knob);
@@ -220,15 +205,8 @@ fn candidates(groups: &[&'static Group], name: &str, exact: bool) -> Vec<(&'stat
 
 /// Knobs whose names nearly match, for a not-found error an agent can act on.
 fn near(groups: &[&'static Group], name: &str) -> Vec<String> {
-    let needle = name.to_lowercase();
-    let needle_ascii = needle.is_ascii();
-    let matched = |key: &str| {
-        if needle_ascii && key.is_ascii() {
-            return contains_ascii_icase(key, &needle) || contains_ascii_icase(&needle, key);
-        }
-        let key = key.to_lowercase();
-        key.contains(&needle) || needle.contains(&key)
-    };
+    let needle = lower_query(name);
+    let matched = |key: &str| contains_fold(key, &needle) || contains_fold(&needle, &lower_query(key));
     let pairs = groups.iter().flat_map(|group| group.knobs.iter().map(move |knob| (group, knob)));
     pairs.filter(|(_, knob)| matched(knob.name)).take(5).map(|(group, knob)| [group.name, "/", knob.name].concat()).collect()
 }
