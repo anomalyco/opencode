@@ -449,14 +449,13 @@ fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {
         return false;
     }
     open_id.is_none_or(|id| {
-        if !rune::Tracked::untracked(&s.request_reads).is_settled(id) {
-            return false;
-        }
-        let pages = rune::Tracked::untracked(&s.pages);
-        // `is_fetching_newest` is outside `StatusPollStamp` (`SharedQueue` mutates without bumping
-        // tracked cells), so gate the queue lock behind the lock-free `PageFlight` / `Early` check
-        // instead of caching its result across ticks.
-        !pages.has_in_flight_work() || !pages.is_fetching_newest(id)
+        // Check `request_reads` first (zero-alloc) so unsettled tabs skip the page-queue lock.
+        // Call `is_fetching_newest` directly rather than caching it or gating on
+        // `has_in_flight_work`: `SharedQueue` mutates outside `StatusPollStamp`, and
+        // `PageFlight` can drop before `Queue::active` clears on a duplicate `early::claim` or
+        // worker panic unwind.
+        rune::Tracked::untracked(&s.request_reads).is_settled(id)
+            && !rune::Tracked::untracked(&s.pages).is_fetching_newest(id)
     })
 }
 
