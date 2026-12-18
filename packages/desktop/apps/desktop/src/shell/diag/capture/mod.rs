@@ -34,25 +34,22 @@ mod machine;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use opencode_kernel::Slot;
     use rune::Tx;
 
-    use crate::App;
+    use super::super::host::DiagHost;
 
     #[derive(Default)]
-    pub(crate) struct DiagCapture;
+    pub struct DiagCapture;
 
-    pub(crate) static DIAG_CAPTURE: Slot<DiagCapture> = Slot::new();
+    pub fn on_close(_: &mut dyn DiagHost) {}
 
-    pub(crate) fn on_close(_: &mut App) {}
-
-    pub(crate) fn poll(_: &mut App, _: &mut Tx) -> bool {
+    pub fn poll(_: &mut dyn DiagHost, _: &mut Tx) -> bool {
         false
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{DIAG_CAPTURE, on_close, poll};
+pub use web::{DiagCapture, on_close, poll};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -60,7 +57,6 @@ mod native {
     use std::sync::mpsc::{self, TryRecvError};
 
     use opencode_i18n::t;
-    use opencode_kernel::Slot;
     use rune::rewind::capture::Runecap;
     use rune::{FileDialogOptions, FileDialogResult, Runtime, Tx};
 
@@ -69,17 +65,14 @@ mod native {
         WriteFailure, default_file_name, ensure_runecap_extension, format_saved_description,
         format_write_failure, live_source_label, prepare_strict, reveal_label, write_capture_file,
     };
+    use super::super::host::DiagHost;
     use super::machine::{
         BusyKind, CaptureDestination, CaptureFence, CaptureMachine, Effect, Event, FailDetail,
         FailOrigin, Phase, WriteOutcome, step,
     };
-    use crate::{App, status_toast};
 
-    /// Per-window `.runecap` capture state machine slot.
-    pub(crate) static DIAG_CAPTURE: Slot<DiagCapture> = Slot::new();
-
-    /// Single-purpose interior-mutability handoff between `on_frame_drawn(&Runtime<App>)` (which
-    /// only receives a shared reference to `App`) and `poll(&mut App, &mut Tx)`.
+    /// Single-purpose interior-mutability handoff between `on_frame_drawn(&Runtime<H>)` (which
+    /// only receives a shared reference to `H`) and `poll(&mut dyn DiagHost, &mut Tx)`.
     #[derive(Default)]
     enum FrameHandoff {
         #[default]
@@ -94,28 +87,26 @@ mod native {
     }
 
     #[derive(Default)]
-    pub(crate) struct DiagCapture {
+    pub struct DiagCapture {
         machine: CaptureMachine,
         worker: EncodeWorker,
         /// Per-window drawn frame count reported into `CaptureIdentity::presented_frame`.
         presented_frames: Cell<u64>,
-        /// Typed handoff across the shared `&Runtime<App>` boundary of `on_frame_drawn`.
+        /// Typed handoff across the shared `&Runtime<H>` boundary of `on_frame_drawn`.
         handoff: RefCell<FrameHandoff>,
     }
 
     /// Untracked predicate for `escape.diag_capture_inspect`: `true` strictly while an in-flight
     /// live-inspect capture is arming or encoding.
     #[inline]
-    pub(crate) fn has_active_inspect(s: &App) -> bool {
-        s.kernel
-            .slots
-            .try_untracked(&DIAG_CAPTURE)
+    pub fn has_active_inspect(s: &dyn DiagHost) -> bool {
+        s.capture_untracked()
             .is_some_and(|slot| slot.machine.phase.has_active_inspect())
     }
 
     /// Cancels an in-flight live-inspect capture, clearing `FrameHandoff` and fencing off-UI
     /// encoding without disturbing any active `diag.save_capture` flow.
-    pub(crate) fn cancel_inspect(s: &mut App, tx: &mut Tx) {
+    pub fn cancel_inspect(s: &mut dyn DiagHost, tx: &mut Tx) {
         if step_abort(s, Event::CancelInspect) {
             tx.instant();
         }
@@ -123,11 +114,14 @@ mod native {
 
     /// Steps an existing capture machine with a cancel/close `event`, aborting the handoff and
     /// worker when asked (returns `true`) or dismissing any toast otherwise.
-    fn step_abort(s: &mut App, event: Event) -> bool {
-        let Some(slot) = s.kernel.slots.try_get_mut(&DIAG_CAPTURE) else {
-            return false;
+    fn step_abort(s: &mut dyn DiagHost, event: Event) -> bool {
+        let effect = {
+            let Some(slot) = s.capture_try_mut() else {
+                return false;
+            };
+            step(&mut slot.machine, event)
         };
-        match step(&mut slot.machine, event) {
+        match effect {
             Effect::AbortCapture { dismiss_toast } => {
                 abort_handoff_and_worker(s, dismiss_toast);
                 true
@@ -139,88 +133,81 @@ mod native {
         }
     }
 
-    fn machine_step(s: &mut App, event: Event) -> Effect {
-        step(&mut s.kernel.slots.get_or_default(&DIAG_CAPTURE).machine, event)
+    fn machine_step(s: &mut dyn DiagHost, event: Event) -> Effect {
+        step(&mut s.capture_or_default_mut().machine, event)
     }
 
-    fn step_dismiss(s: &mut App, event: Event) {
+    fn step_dismiss(s: &mut dyn DiagHost, event: Event) {
         let next = machine_step(s, event);
         dismiss_effect(s, next);
     }
 
-    fn step_fail(s: &mut App, event: Event) {
+    fn step_fail(s: &mut dyn DiagHost, event: Event) {
         let next = machine_step(s, event);
         apply_fail_or_dismiss(s, next);
     }
 
-    impl App {
-        /// Starts a strict privacy-safe `.runecap` v1 diagnostic capture saved to disk
-        /// (`diag.save_capture`).
-        ///
-        /// Preparation runs once on the next drawn frame (`on_frame_drawn`), JSON encoding and
-        /// byte-budget trimming run off the UI thread (`"runecap-encode"`), the native OS Save
-        /// dialog prompts for the output path while holding `<= 512 KiB`, and atomic disk I/O runs
-        /// off the UI thread (`"runecap-save"`).
-        pub(crate) fn save_diagnostic_capture(&mut self) {
-            if self.window.hidden {
-                return;
-            }
-            let destination = CaptureDestination::Save;
-            let effect = machine_step(self, Event::Request { destination });
-            match effect {
-                Effect::BeginSaveCapture { fence } => {
-                    // Showing the waiting toast mutates `self.toast`, guaranteeing a drawn frame
-                    // so `on_frame_drawn` runs promptly without polling or extra timers.
-                    let waiting_toast =
-                        status_toast::waiting(self, t!("rune.diagCapture.capturing"));
-                    let event = Event::SaveCaptureArmed { fence, waiting_toast };
-                    let armed = machine_step(self, event);
-                    arm_or_dismiss(self, armed);
-                }
-                Effect::PulseBusy(busy) => pulse_busy(self, busy),
-                other => dismiss_effect(self, other),
-            }
+    /// Starts a strict privacy-safe `.runecap` v1 diagnostic capture saved to disk
+    /// (`diag.save_capture`).
+    ///
+    /// Preparation runs once on the next drawn frame (`on_frame_drawn`), JSON encoding and
+    /// byte-budget trimming run off the UI thread (`"runecap-encode"`), the native OS Save
+    /// dialog prompts for the output path while holding `<= 512 KiB`, and atomic disk I/O runs
+    /// off the UI thread (`"runecap-save"`).
+    pub fn save_diagnostic_capture(s: &mut dyn DiagHost) {
+        if s.window_hidden() {
+            return;
         }
-
-        /// Starts a strict privacy-safe `.runecap` v1 live capture for main-window inspection
-        /// (`diag.inspect_capture` **"Inspect live capture"**), opening `shell::diag::viewer` via
-        /// `open_bytes` with zero dialogs once off-UI encoding completes.
-        pub(crate) fn inspect_diagnostic_capture(
-            &mut self,
-            return_focus: Option<String>,
-            tx: &mut Tx,
-        ) {
-            if self.window.hidden || self.window.is_settings() {
-                return;
+        let destination = CaptureDestination::Save;
+        let effect = machine_step(s, Event::Request { destination });
+        match effect {
+            Effect::BeginSaveCapture { fence } => {
+                // Showing the waiting toast mutates the host toast stack, guaranteeing a drawn
+                // frame so `on_frame_drawn` runs promptly without polling or extra timers.
+                let waiting_toast = s.toast_waiting(t!("rune.diagCapture.capturing"));
+                let event = Event::SaveCaptureArmed { fence, waiting_toast };
+                let armed = machine_step(s, event);
+                arm_or_dismiss(s, armed);
             }
-            let destination = CaptureDestination::Inspect { return_focus };
-            let effect = machine_step(self, Event::Request { destination });
-            match effect {
-                Effect::BeginInspectCapture { fence } => {
-                    // Showing the waiting toast mutates `self.toast`, guaranteeing a drawn frame
-                    // so `on_frame_drawn` runs promptly even on non-input command invocations.
-                    let waiting_toast =
-                        status_toast::waiting(self, t!("rune.diagCapture.capturing"));
-                    let armed = machine_step(
-                        self,
-                        Event::InspectCaptureArmed { fence, waiting_toast },
-                    );
-                    arm_or_dismiss(self, armed);
-                    tx.instant();
-                }
-                Effect::PulseBusy(busy) => {
-                    pulse_busy(self, busy);
-                    tx.instant();
-                }
-                other => dismiss_effect(self, other),
-            }
+            Effect::PulseBusy(busy) => pulse_busy(s, busy),
+            other => dismiss_effect(s, other),
         }
     }
 
-    fn arm_or_dismiss(s: &mut App, effect: Effect) {
+    /// Starts a strict privacy-safe `.runecap` v1 live capture for main-window inspection
+    /// (`diag.inspect_capture` **"Inspect live capture"**), opening `shell::diag::viewer` via
+    /// `open_bytes` with zero dialogs once off-UI encoding completes.
+    pub fn inspect_diagnostic_capture(
+        s: &mut dyn DiagHost,
+        return_focus: Option<String>,
+        tx: &mut Tx,
+    ) {
+        if s.window_hidden() || s.window_is_settings() {
+            return;
+        }
+        let destination = CaptureDestination::Inspect { return_focus };
+        let effect = machine_step(s, Event::Request { destination });
+        match effect {
+            Effect::BeginInspectCapture { fence } => {
+                // Showing the waiting toast mutates the host toast stack, guaranteeing a drawn
+                // frame so `on_frame_drawn` runs promptly even on non-input command invocations.
+                let waiting_toast = s.toast_waiting(t!("rune.diagCapture.capturing"));
+                let armed = machine_step(s, Event::InspectCaptureArmed { fence, waiting_toast });
+                arm_or_dismiss(s, armed);
+                tx.instant();
+            }
+            Effect::PulseBusy(busy) => {
+                pulse_busy(s, busy);
+                tx.instant();
+            }
+            other => dismiss_effect(s, other),
+        }
+    }
+
+    fn arm_or_dismiss(s: &mut dyn DiagHost, effect: Effect) {
         match effect {
             Effect::ArmFramePrepare { fence } => {
-                if let Some(slot) = s.kernel.slots.try_untracked(&DIAG_CAPTURE)
+                if let Some(slot) = s.capture_untracked()
                     && let Ok(mut handoff) = slot.handoff.try_borrow_mut()
                 {
                     *handoff = FrameHandoff::Armed { fence };
@@ -230,21 +217,19 @@ mod native {
         }
     }
 
-    fn pulse_busy(s: &mut App, busy: BusyKind) {
+    fn pulse_busy(s: &mut dyn DiagHost, busy: BusyKind) {
         match busy {
             BusyKind::Capturing { fence } => {
-                let toast_id = status_toast::waiting(s, t!("rune.diagCapture.capturing"));
+                let toast_id = s.toast_waiting(t!("rune.diagCapture.capturing"));
                 step_dismiss(s, Event::WaitingToastUpdated { fence, toast_id });
             }
             BusyKind::Picking { fence } => {
                 let picking = t!("rune.diagCapture.picking").to_owned();
-                let (title, description) = status_toast::noted(s, picking, String::new());
-                let entry = status_toast::Entry::new(title, description, false);
-                let toast_id = status_toast::show(s, entry, Some(status_toast::DURATION));
+                let toast_id = s.toast_noted(picking, String::new());
                 step_dismiss(s, Event::PickingToastUpdated { fence, toast_id });
             }
             BusyKind::Writing { fence } => {
-                let toast_id = status_toast::waiting(s, t!("rune.diagCapture.saving"));
+                let toast_id = s.toast_waiting(t!("rune.diagCapture.saving"));
                 step_dismiss(s, Event::WaitingToastUpdated { fence, toast_id });
             }
         }
@@ -255,8 +240,8 @@ mod native {
     /// When armed for the active `CaptureFence`, snapshots a strict privacy-filtered `Runecap` via
     /// `prepare_from_runtime` and hands it off without running JSON encoding, trimming, or BLAKE3
     /// hashing on the UI thread.
-    pub(crate) fn on_frame_drawn(rt: &Runtime<App>) {
-        let Some(slot) = rt.state.kernel.slots.try_untracked(&DIAG_CAPTURE) else {
+    pub fn on_frame_drawn<H: DiagHost + 'static>(rt: &Runtime<H>) {
+        let Some(slot) = rt.state.capture_untracked() else {
             return;
         };
         let frame = slot.presented_frames.get().saturating_add(1);
@@ -276,14 +261,14 @@ mod native {
         if !slot.machine.phase.matches_capturing(armed_fence) {
             return;
         }
-        let result = prepare_strict(rt, frame);
+        let result = prepare_strict(rt, frame, rt.state.build_identity());
         if !slot.machine.phase.matches_capturing(armed_fence) {
             return;
         }
         if let Ok(mut handoff) = slot.handoff.try_borrow_mut() {
             *handoff = FrameHandoff::Ready { fence: armed_fence, result };
         }
-        if let Some(waker) = rune::Tracked::untracked(&rt.state.waker).as_ref() {
+        if let Some(waker) = rt.state.diag_waker_untracked() {
             waker();
         }
     }
@@ -291,26 +276,26 @@ mod native {
     /// Advances window generation, cancels off-UI encoding, clears pending handoff state,
     /// dismisses any tracked capture toast, and enters terminal `Phase::Closed` when a window
     /// closes.
-    pub(crate) fn on_close(s: &mut App) {
+    pub fn on_close(s: &mut dyn DiagHost) {
         step_abort(s, Event::Close);
     }
 
-    fn abort_handoff_and_worker(s: &mut App, dismiss_toast: Option<u64>) {
-        if let Some(slot) = s.kernel.slots.try_untracked(&DIAG_CAPTURE) {
+    fn abort_handoff_and_worker(s: &mut dyn DiagHost, dismiss_toast: Option<u64>) {
+        if let Some(slot) = s.capture_untracked() {
             slot.worker.cancel();
             if let Ok(mut handoff) = slot.handoff.try_borrow_mut() {
                 *handoff = FrameHandoff::Inactive;
             }
         }
         if let Some(id) = dismiss_toast {
-            status_toast::dismiss_id(s, id);
+            s.toast_dismiss(id);
         }
     }
 
     /// Advances an in-flight diagnostic capture; returns immediately with zero work while idle.
-    pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    pub fn poll(s: &mut dyn DiagHost, tx: &mut Tx) -> bool {
         let event = {
-            let Some(slot) = s.kernel.slots.try_untracked(&DIAG_CAPTURE) else {
+            let Some(slot) = s.capture_untracked() else {
                 return false;
             };
             match &slot.machine.phase {
@@ -355,15 +340,15 @@ mod native {
         match effect {
             Effect::BeginEncode { fence, prepared } => enqueue_encoder(s, fence, prepared),
             Effect::OpenSaveDialog { fence, waiting_toast } => {
-                status_toast::dismiss_id(s, waiting_toast);
-                if s.window.hidden {
+                s.toast_dismiss(waiting_toast);
+                if s.window_hidden() {
                     step_dismiss(s, Event::DialogCancelled { fence });
                     return true;
                 }
                 let options = FileDialogOptions {
                     title: t!("rune.diagCapture.saveTitle").to_owned(),
-                    directory: crate::dirs::downloads().or_else(crate::dirs::logs),
-                    file_name: Some(default_file_name(*s.now_ms)),
+                    directory: s.capture_dialog_dir(),
+                    file_name: Some(default_file_name(s.now_ms())),
                     filters: vec![(
                         t!("rune.diagCapture.filterLabel").to_owned(),
                         vec!["runecap".to_owned()],
@@ -371,21 +356,25 @@ mod native {
                     add_to_recent: false,
                     ..Default::default()
                 };
-                tx.save_file(options, move |s: &mut App, answer, tx: &mut Tx| {
-                    on_dialog_answer(s, fence, answer, tx);
-                });
+                s.save_file_dialog(
+                    options,
+                    tx,
+                    Box::new(move |s, answer, tx| {
+                        on_dialog_answer(s, fence, answer, tx);
+                    }),
+                );
                 true
             }
             Effect::OpenViewer { frozen, waiting_toast, return_focus } => {
-                status_toast::dismiss_id(s, waiting_toast);
-                if s.window.hidden || s.window.is_settings() {
+                s.toast_dismiss(waiting_toast);
+                if s.window_hidden() || s.window_is_settings() {
                     return true;
                 }
-                let (bytes, label) = (frozen.bytes, live_source_label(*s.now_ms));
+                let (bytes, label) = (frozen.bytes, live_source_label(s.now_ms()));
                 if return_focus.is_none() || return_focus.as_deref() == tx.focused() {
-                    crate::diag_viewer::open_bytes(s, bytes, label, tx);
+                    super::super::viewer::open_bytes(s, bytes, label, tx);
                 } else {
-                    crate::diag_viewer::open_bytes_with_focus(s, bytes, label, return_focus, tx);
+                    super::super::viewer::open_bytes_with_focus(s, bytes, label, return_focus, tx);
                 }
                 true
             }
@@ -394,26 +383,19 @@ mod native {
                 true
             }
             Effect::WriteComplete { waiting_toast, result } => {
-                status_toast::dismiss_id(s, waiting_toast);
+                s.toast_dismiss(waiting_toast);
                 match result {
                     Ok((path, meta)) => {
-                        let (title, description) = status_toast::noted(
-                            s,
+                        s.toast_saved_reveal(
                             t!("rune.diagCapture.done").to_owned(),
                             format_saved_description(&path, &meta),
+                            reveal_label().to_owned(),
+                            path,
                         );
-                        let label = reveal_label().to_owned();
-                        let reveal = status_toast::ToastAction::Reveal(label, path);
-                        let entry = status_toast::Entry {
-                            icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
-                            action: Some(reveal),
-                            ..status_toast::Entry::new(title, description, false)
-                        };
-                        status_toast::show(s, entry, Some(status_toast::DURATION));
                     }
                     Err(failure) => {
                         let detail = format_write_failure(&failure);
-                        status_toast::fail(s, t!("rune.diagCapture.failed"), detail);
+                        s.toast_fail(t!("rune.diagCapture.failed").to_owned(), detail);
                     }
                 }
                 true
@@ -425,36 +407,36 @@ mod native {
         }
     }
 
-    fn dismiss_effect(s: &mut App, effect: Effect) {
+    fn dismiss_effect(s: &mut dyn DiagHost, effect: Effect) {
         if let Effect::DismissToast(id) = effect {
-            status_toast::dismiss_id(s, id);
+            s.toast_dismiss(id);
         }
     }
 
-    fn apply_fail_or_dismiss(s: &mut App, effect: Effect) {
+    fn apply_fail_or_dismiss(s: &mut dyn DiagHost, effect: Effect) {
         match effect {
             Effect::Fail { origin, dismiss_toast, detail } => {
                 if let Some(id) = dismiss_toast {
-                    status_toast::dismiss_id(s, id);
+                    s.toast_dismiss(id);
                 }
                 let msg = match detail {
-                    FailDetail::Plain(why) => status_toast::plain(&why),
+                    FailDetail::Plain(why) => opencode_ui::toast::plain(&why),
                     FailDetail::WorkerStopped => t!("rune.diagCapture.workerStopped").to_owned(),
                 };
                 let title = match origin {
                     FailOrigin::Save => t!("rune.diagCapture.failed"),
                     FailOrigin::Inspect => t!("rune.diagCapture.inspectFailed"),
                 };
-                status_toast::fail(s, title, msg);
+                s.toast_fail(title.to_owned(), msg);
             }
             other => dismiss_effect(s, other),
         }
     }
 
-    fn enqueue_encoder(s: &mut App, fence: CaptureFence, prepared: Box<Runecap>) -> bool {
-        let waker = (*s.waker).clone();
-        let slot = s.kernel.slots.get_or_default(&DIAG_CAPTURE);
-        match slot.worker.enqueue(fence, prepared, waker) {
+    fn enqueue_encoder(s: &mut dyn DiagHost, fence: CaptureFence, prepared: Box<Runecap>) -> bool {
+        let waker = s.diag_waker();
+        let res = s.capture_or_default_mut().worker.enqueue(fence, prepared, waker);
+        match res {
             Ok(rx) => {
                 step_dismiss(s, Event::EncodeStarted { fence, rx });
                 false
@@ -467,7 +449,12 @@ mod native {
         }
     }
 
-    fn on_dialog_answer(s: &mut App, fence: CaptureFence, answer: FileDialogResult, tx: &mut Tx) {
+    fn on_dialog_answer(
+        s: &mut dyn DiagHost,
+        fence: CaptureFence,
+        answer: FileDialogResult,
+        tx: &mut Tx,
+    ) {
         let event = match answer {
             Ok(Some(raw)) => Event::DialogPicked { fence, dest: ensure_runecap_extension(raw) },
             Ok(None) => Event::DialogCancelled { fence },
@@ -476,7 +463,7 @@ mod native {
         match machine_step(s, event) {
             Effect::BeginWrite { fence, dest, frozen, dismiss_toast } => {
                 if let Some(id) = dismiss_toast {
-                    status_toast::dismiss_id(s, id);
+                    s.toast_dismiss(id);
                 }
                 spawn_writer(s, fence, dest, *frozen);
             }
@@ -486,13 +473,13 @@ mod native {
     }
 
     fn spawn_writer(
-        s: &mut App,
+        s: &mut dyn DiagHost,
         fence: CaptureFence,
         dest: DestinationPath,
         frozen: FrozenCapture,
     ) {
-        let now_ms = *s.now_ms;
-        let waker = (*s.waker).clone();
+        let now_ms = s.now_ms();
+        let waker = s.diag_waker();
         let (tx, rx) = mpsc::channel();
         let spawn = std::thread::Builder::new()
             .name("runecap-save".into())
@@ -516,7 +503,7 @@ mod native {
             });
         match spawn {
             Ok(_) => {
-                let waiting_toast = status_toast::waiting(s, t!("rune.diagCapture.saving"));
+                let waiting_toast = s.toast_waiting(t!("rune.diagCapture.saving"));
                 step_dismiss(s, Event::WriteStarted { fence, waiting_toast, rx });
             }
             Err(err) => {
@@ -528,6 +515,7 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{
-    DIAG_CAPTURE, cancel_inspect, has_active_inspect, on_close, on_frame_drawn, poll,
+pub use native::{
+    DiagCapture, cancel_inspect, has_active_inspect, inspect_diagnostic_capture, on_close,
+    on_frame_drawn, poll, save_diagnostic_capture,
 };

@@ -3,41 +3,29 @@
 use rune::rewind::capture::viewer::{CaptureViewer, ViewerEvent};
 use rune::{Key, KeyEvent, Tx};
 
+use super::super::host::DiagHost;
 use super::machine::CaptureDrawerState;
-use super::{CAPTURE_VIEWER, OVERLAY_ID, close, sync_playback_wake};
-use crate::App;
+use super::{OVERLAY_ID, close, sync_playback_wake};
 
 /// Scopes keyboard shortcuts and focus to the open `.runecap` viewer drawer so shell and composer
 /// shortcuts cannot fire behind the modal.
-pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !s
-        .kernel
-        .slots
-        .untracked(&CAPTURE_VIEWER)
-        .state
-        .is_modal_visible()
-    {
+pub fn key(s: &mut dyn DiagHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.viewer_untracked().state.is_modal_visible() {
         return false;
     }
-    if s.kernel
-        .overlays
-        .top()
-        .is_some_and(|top| top.id != OVERLAY_ID)
-    {
+    if s.top_overlay_id().is_some_and(|top| top != OVERLAY_ID) {
         return false;
     }
 
     if ev.key == Key::Escape && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift) {
         let has_selection = s
-            .kernel
-            .slots
-            .untracked(&CAPTURE_VIEWER)
+            .viewer_untracked()
             .state
             .active_viewer()
             .and_then(CaptureViewer::loaded)
             .is_some_and(|loaded| loaded.selected_element.is_some());
         if has_selection {
-            let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
+            let slot = s.viewer_mut();
             if let CaptureDrawerState::Open(open) = &mut slot.state {
                 let _ = open.viewer.dispatch(ViewerEvent::ClearSelection, Some(tx));
                 return true;
@@ -57,9 +45,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Tab {
         let has_overlap = s
-            .kernel
-            .slots
-            .untracked(&CAPTURE_VIEWER)
+            .viewer_untracked()
             .state
             .active_viewer()
             .and_then(CaptureViewer::loaded)
@@ -70,12 +56,9 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if !(ev.mods.cmd || ev.mods.ctrl) {
-        let is_open = matches!(
-            s.kernel.slots.untracked(&CAPTURE_VIEWER).state,
-            CaptureDrawerState::Open(_)
-        );
+        let is_open = matches!(s.viewer_untracked().state, CaptureDrawerState::Open(_));
         if is_open {
-            let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
+            let slot = s.viewer_mut();
             if let CaptureDrawerState::Open(open) = &mut slot.state
                 && open.viewer.key(ev, tx)
             {

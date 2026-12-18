@@ -15,8 +15,8 @@ use rune::rewind::capture::{
 };
 use rune::{Runtime, Waker};
 
+use super::super::host::BuildIdentity;
 use super::machine::{CaptureFence, EncodeOutcome};
-use crate::{App, status_toast};
 
 /// Process-wide monotonic suffix preventing `.part` collisions across concurrent windows.
 static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -301,11 +301,15 @@ fn non_strict_report() -> String {
 
 /// Snapshots an in-memory, privacy-filtered `Runecap` on the UI thread without running JSON
 /// serialization, byte-budget trimming, or BLAKE3 hashing.
-pub(super) fn prepare_strict(rt: &Runtime<App>, presented_frame: u64) -> PreparedResult {
+pub(super) fn prepare_strict<H: 'static>(
+    rt: &Runtime<H>,
+    presented_frame: u64,
+    identity: BuildIdentity,
+) -> PreparedResult {
     let opts = CaptureOptions {
         max_bytes: DEFAULT_CAPTURE_MAX_BYTES,
         privacy: PrivacyPolicy::Strict,
-        build_id: Some(build_id()),
+        build_id: Some(build_id(identity)),
         window_label: None,
         extra_unsupported: Vec::new(),
     };
@@ -340,10 +344,10 @@ pub(super) fn encode_strict(mut cap: Box<Runecap>) -> FrozenResult {
     Ok(Box::new(FrozenCapture { bytes, meta }))
 }
 
-fn build_id() -> String {
-    let ver = crate::updater::build_version();
-    let ch = crate::updater::build_channel();
-    match crate::updater::build_commit() {
+fn build_id(identity: BuildIdentity) -> String {
+    let ver = identity.version;
+    let ch = identity.channel;
+    match identity.commit {
         Some(sha) => {
             let short = sha.get(..sha.len().min(9)).unwrap_or(sha);
             format!("opencode-rune/{ver} ({ch}+{short})")
@@ -353,7 +357,7 @@ fn build_id() -> String {
 }
 
 pub(super) fn default_file_name(now_ms: i64) -> String {
-    let iso = crate::motion_log::iso(now_ms as f64);
+    let iso = super::super::motion_log::iso(now_ms as f64);
     let stamp = iso.get(..19).unwrap_or(&iso).replace(['-', ':'], "");
     format!("opencode-capture-{stamp}.runecap")
 }
@@ -483,7 +487,7 @@ pub(super) fn format_write_failure(failure: &WriteFailure) -> String {
                 file = display_file_name(path)
             )
         }
-        WriteFailureKind::Io(why) => status_toast::plain(why),
+        WriteFailureKind::Io(why) => opencode_ui::toast::plain(why),
         WriteFailureKind::WorkerStopped => t!("rune.diagCapture.workerStopped").to_owned(),
     }
 }
