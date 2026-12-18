@@ -7,12 +7,12 @@ use browser_pane::prompts::DialogGate;
 use browser_pane::DialogKind;
 use rune::{Key, KeyEvent, Keybind, Tx};
 
+use super::super::host::BrowserSurfaceHost;
 use super::{
-    AUTH_CANCEL_KEY, AUTH_PASS_KEY, AUTH_SUBMIT_KEY, AUTH_USER_KEY, BROWSER_PROMPTS,
-    PROMPT_CANCEL_KEY, PROMPT_INPUT_KEY, PROMPT_OK_KEY, PROMPT_STOP_KEY, clear_auth_for_tab,
-    is_modal_key, pane_modal_key,
+    AUTH_CANCEL_KEY, AUTH_PASS_KEY, AUTH_SUBMIT_KEY, AUTH_USER_KEY, PROMPT_CANCEL_KEY,
+    PROMPT_INPUT_KEY, PROMPT_OK_KEY, PROMPT_STOP_KEY, clear_auth_for_tab, is_modal_key,
+    pane_modal_key,
 };
-use crate::App;
 
 static ESCAPE_HATCH_KEYS: LazyLock<Keybind> =
     LazyLock::new(|| Keybind::new("f6, shift+f6, mod+l"));
@@ -65,14 +65,12 @@ fn is_text_field_focused(focused: Option<&str>) -> bool {
     matches!(focused, Some(PROMPT_INPUT_KEY | AUTH_USER_KEY | AUTH_PASS_KEY))
 }
 
-fn toggle_stop_dialogs(s: &mut App, tab_id: u64, dialog_id: u64) {
-    if s.kernel
-        .slots
-        .untracked(&BROWSER_PROMPTS)
+fn toggle_stop_dialogs(s: &mut dyn BrowserSurfaceHost, tab_id: u64, dialog_id: u64) {
+    if s.prompts_untracked()
         .dialogs
         .get(&tab_id)
         .is_some_and(|f| f.id == dialog_id)
-        && let Some(form) = s.kernel.slots.get_mut(&BROWSER_PROMPTS).dialogs.get_mut(&tab_id)
+        && let Some(form) = s.prompts_mut().dialogs.get_mut(&tab_id)
     {
         form.stop = !form.stop;
     }
@@ -140,7 +138,7 @@ fn cycle_focus(order: &[&'static str], tx: &mut Tx, tab_id: u64, reverse: bool) 
 /// Handles a key event while focus is inside the JS dialog or HTTP auth card (runs on the card's
 /// `.on_key(...)` before Rune's `focus_key`, `TextEdit`, and window `on_key`, and also as the
 /// `MODAL`-band fallback while the browser pane holds focus).
-pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut Tx, from_card: bool) -> bool {
+pub(super) fn handle_modal_key(s: &mut dyn BrowserSurfaceHost, tab_id: u64, ev: &KeyEvent, tx: &mut Tx, from_card: bool) -> bool {
     if is_window_chord(ev) || is_escape_hatch(ev) {
         return false;
     }
@@ -149,7 +147,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
     let focused = modal_key_base(tx.focused(), tab_id);
     let text_focused = is_text_field_focused(focused);
 
-    let dialog_info = s.workspace_panes.browser.host.tab(tab_id).and_then(|t| match &t.prompts.dialog {
+    let dialog_info = s.browser().host.tab(tab_id).and_then(|t| match &t.prompts.dialog {
         DialogGate::Open { dialog, repeat: is_repeat, input, .. } => {
             Some((dialog.id, dialog.kind, *is_repeat, input.is_live()))
         }
@@ -158,18 +156,12 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
     if let Some((dialog_id, kind, is_repeat, armed)) = dialog_info {
         if plain && ev.key == Key::Escape {
             if !repeat {
-                let stop = s
-                    .kernel
-                    .slots
-                    .get(&BROWSER_PROMPTS)
+                let stop = s.prompts()
                     .dialogs
                     .get(&tab_id)
                     .filter(|f| f.id == dialog_id)
                     .is_some_and(|f| f.stop);
-                s.workspace_panes
-                    .browser
-                    .host
-                    .answer_dialog(tab_id, dialog_id, false, String::new(), stop);
+                s.browser_mut().host.answer_dialog(tab_id, dialog_id, false, String::new(), stop);
             }
             return true;
         }
@@ -200,10 +192,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
                 return true;
             }
             let accept = focused != Some(PROMPT_CANCEL_KEY);
-            let (val, stop) = match s
-                .kernel
-                .slots
-                .get(&BROWSER_PROMPTS)
+            let (val, stop) = match s.prompts()
                 .dialogs
                 .get(&tab_id)
                 .filter(|f| f.id == dialog_id)
@@ -214,7 +203,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
                 ),
                 None => (String::new(), false),
             };
-            s.workspace_panes.browser.host.answer_dialog(tab_id, dialog_id, accept, val, stop);
+            s.browser_mut().host.answer_dialog(tab_id, dialog_id, accept, val, stop);
             return true;
         }
         if plain && matches!(&ev.key, Key::Text(t) if t == " ") && !text_focused {
@@ -233,17 +222,13 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
         return true;
     }
 
-    let auth_info = s
-        .workspace_panes
-        .browser
-        .host
-        .tab(tab_id)
+    let auth_info = s.browser().host.tab(tab_id)
         .and_then(|t| t.prompts.auth.active().map(|a| (a.challenge.id, a.input.is_live())));
     if let Some((auth_id, armed)) = auth_info {
         if plain && ev.key == Key::Escape {
             if !repeat {
                 clear_auth_for_tab(s, tab_id);
-                s.workspace_panes.browser.host.answer_auth(tab_id, auth_id, None);
+                s.browser_mut().host.answer_auth(tab_id, auth_id, None);
             }
             return true;
         }
@@ -257,9 +242,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
                 return true;
             }
             if focused == Some(AUTH_USER_KEY)
-                && s.kernel
-                    .slots
-                    .get(&BROWSER_PROMPTS)
+                && s.prompts()
                     .auths
                     .get(&tab_id)
                     .filter(|f| f.id == auth_id)
@@ -273,18 +256,15 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
             }
             if focused == Some(AUTH_CANCEL_KEY) {
                 clear_auth_for_tab(s, tab_id);
-                s.workspace_panes.browser.host.answer_auth(tab_id, auth_id, None);
-            } else if let Some(creds) = s
-                .kernel
-                .slots
-                .get(&BROWSER_PROMPTS)
+                s.browser_mut().host.answer_auth(tab_id, auth_id, None);
+            } else if let Some(creds) = s.prompts()
                 .auths
                 .get(&tab_id)
                 .filter(|f| f.id == auth_id)
                 .map(|f| (f.user.text.clone(), f.pass.text.clone()))
             {
                 clear_auth_for_tab(s, tab_id);
-                s.workspace_panes.browser.host.answer_auth(tab_id, auth_id, Some(creds));
+                s.browser_mut().host.answer_auth(tab_id, auth_id, Some(creds));
             }
             return true;
         }
@@ -300,20 +280,16 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
 }
 
 /// `MODAL`-band key isolation fallback when the browser pane holds focus behind an open modal.
-pub(super) fn modal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub fn modal_key(s: &mut dyn BrowserSurfaceHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(tab_id) = super::active_open_browser_tab_id(s) else { return false };
-    if !s
-        .workspace_panes
-        .browser
-        .host
-        .tab(tab_id)
+    if !s.browser().host.tab(tab_id)
         .is_some_and(|t| t.prompts.has_blocking_modal())
     {
         return false;
     }
     let inside = is_modal_key(tx.focused())
         || tx.focused() == Some("browser-surface")
-        || s.focused_browser_pane(false).is_some();
+        || s.has_focused_browser_pane(false);
     if !inside {
         return false;
     }

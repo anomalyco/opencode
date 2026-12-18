@@ -13,14 +13,13 @@ mod view;
 use std::collections::BTreeMap;
 
 use browser_pane::{DialogKind, PermissionDecision};
-use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::Slot;
 use rune::{KeyEvent, TextEdit, Tx};
 
-use crate::App;
-use crate::panels::SIDE;
-use crate::panels::tabs::session_tab_pane;
+use super::host::BrowserSurfaceHost;
 
 pub use app_link::app_link_review_bar;
+pub use keys::modal_key;
 pub use view::{view_bars, view_modal};
 
 pub(super) const PROMPT_CARD_KEY: &str = "browser-prompt-card";
@@ -109,17 +108,14 @@ impl PromptUiState {
 
 /// Returns the routed session's active browser tab id when its pane (Side, Split, or Bottom) is
 /// currently open in a wide window.
-pub(crate) fn active_open_browser_tab_id(s: &App) -> Option<u64> {
+pub fn active_open_browser_tab_id(s: &dyn BrowserSurfaceHost) -> Option<u64> {
     let (side_open, bottom_open) = (s.side_open(), s.bottom_open());
     if s.narrow() || (!side_open && !bottom_open) {
         return None;
     }
     let sid = s.panel_session_id()?;
     let id = s.active_browser_tab_id()?;
-    let side = s.kernel.slots.get(&SIDE);
-    let st = side.sessions.get(sid)?;
-    let act = st.tab_state.tabs.active.as_deref()?;
-    let pane = session_tab_pane(&st.tab_state.tabs, act);
+    let pane = s.active_side_tab_pane(sid, true)?;
     super::poll::pane_is_open(pane, side_open, bottom_open).then_some(id)
 }
 
@@ -130,34 +126,6 @@ pub(super) fn pane_modal_key(base: &'static str, tab_id: u64) -> String {
 }
 
 pub static BROWSER_PROMPTS: Slot<PromptUiState> = Slot::new();
-
-pub struct BrowserFeature;
-
-impl Feature<App> for BrowserFeature {
-    fn id(&self) -> &'static str {
-        "browser-prompts"
-    }
-
-    fn register(&self, builder: &mut KernelBuilder<App>) {
-        builder.register_slot(&BROWSER_PROMPTS);
-        builder.register_slot(&super::extensions::BROWSER_EXTENSIONS);
-        // Page JS dialogs and HTTP auth challenges isolate keys inside the MODAL band so shell
-        // shortcuts cannot leak behind them (`prompt-keys.ts`).
-        builder.register_overlay(
-            OverlayRegistration::new("browser-page-prompt")
-                .with_key_in(crate::overlays::key_band::MODAL, keys::modal_key),
-        );
-        builder.register_escape_layer(EscapeLayer::new(
-            "browser-page-bar",
-            crate::overlays::escape_band::CHROME,
-            has_dismissible_bar,
-            dismiss_bar,
-        ));
-        builder.add_visibility("browser.visibility", |s, shown, _| {
-            s.on_browser_window_visibility(shown);
-        });
-    }
-}
 
 fn matches_pane_key(key: Option<&str>, bases: &[&str]) -> bool {
     let Some(key) = key else { return false };
@@ -203,9 +171,9 @@ fn is_perm_key(key: Option<&str>) -> bool {
 
 /// Immediately clears credentials for `tab_id` once submitted or cancelled (`prompts.tsx:320`),
 /// leaving any other visible pane's auth draft intact.
-pub(super) fn clear_auth_for_tab(s: &mut App, tab_id: u64) {
-    if s.kernel.slots.untracked(&BROWSER_PROMPTS).auths.contains_key(&tab_id) {
-        s.kernel.slots.get_mut(&BROWSER_PROMPTS).auths.remove(&tab_id);
+pub(super) fn clear_auth_for_tab(s: &mut dyn BrowserSurfaceHost, tab_id: u64) {
+    if s.prompts_untracked().auths.contains_key(&tab_id) {
+        s.prompts_mut().auths.remove(&tab_id);
     }
 }
 
@@ -222,39 +190,34 @@ fn new_dialog_form(id: u64, kind: DialogKind, default_text: String) -> DialogFor
 /// calls blocked behind an open page dialog (`dialog-machine.ts`). Returns `(changed, next_wake)`
 /// so the caller arms at most one deduplicated wake across all browser timers.
 pub fn poll(
-    s: &mut App,
+    s: &mut dyn BrowserSurfaceHost,
     tx: &mut Tx,
     now: rune::time::Instant,
     engine_ready: bool,
 ) -> (bool, Option<rune::time::Instant>) {
-    let (needs_tick, fast_wake) = rune::Tracked::untracked(&s.workspace_panes.browser)
+    let (needs_tick, fast_wake) = s.browser_untracked()
         .host
         .prompt_tick_or_wake(now);
     let (mut changed, wake) = if needs_tick {
-        s.workspace_panes.browser.host.tick_prompts(now)
+        s.browser_mut().host.tick_prompts(now)
     } else {
         (false, fast_wake)
     };
     changed |= super::extensions::poll(s, engine_ready);
     sync_ui(s, tx);
-    if !s.workspace_panes.browser.devtools.is_empty() {
-        let blocked: Vec<u64> = s
-            .workspace_panes
-            .browser
-            .devtools
+    if !s.browser().devtools.is_empty() {
+        let blocked: Vec<u64> = s.browser().devtools
             .iter()
             .filter(|(_, pending)| {
                 !pending.is_dialog
-                    && s.workspace_panes
-                        .browser
-                        .host
+                    && s.browser().host
                         .tab(pending.tab_id)
                         .is_some_and(|t| t.prompts.dialog.open().is_some())
             })
             .map(|(&req, _)| req)
             .collect();
         for req in blocked {
-            if let Some(pending) = s.workspace_panes.browser.devtools.remove(&req) {
+            if let Some(pending) = s.browser_mut().devtools.remove(&req) {
                 let tab = pending.tab_id;
                 let msg = format!(
                     "[browser.dialog_interrupted] A JavaScript dialog opened in tab {tab} while the action was running. Answer or dismiss the dialog before continuing."
@@ -272,17 +235,17 @@ pub fn poll(
 
 /// Syncs prompt/auth `TextEdit` state and keyboard focus when the active tab's dialog or auth
 /// challenge opens, changes, or closes (`page-prompts.ts:212`).
-pub fn sync_ui(s: &mut App, tx: &mut Tx) {
+pub fn sync_ui(s: &mut dyn BrowserSurfaceHost, tx: &mut Tx) {
     let tab_id = active_open_browser_tab_id(s);
-    let prev_visible = s.kernel.slots.get(&BROWSER_PROMPTS).visible_tab;
+    let prev_visible = s.prompts().visible_tab;
     if prev_visible != tab_id {
-        s.kernel.slots.get_mut(&BROWSER_PROMPTS).visible_tab = tab_id;
+        s.prompts_mut().visible_tab = tab_id;
         if let Some(tid) = tab_id {
-            s.workspace_panes.browser.host.rearm_tab_prompts(tid);
+            s.browser_mut().host.rearm_tab_prompts(tid);
         }
     }
     let forms_dirty = {
-        let host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
+        let host = &s.browser_untracked().host;
         let (dialog_key, auth_key, perm_key) = match tab_id.and_then(|id| host.tab(id).map(|t| (id, t))) {
             Some((id, t)) => (
                 t.prompts.dialog.open().map(|d| (id, d.id)),
@@ -291,7 +254,7 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
             ),
             None => (None, None, None),
         };
-        let ui = s.kernel.slots.untracked(&BROWSER_PROMPTS);
+        let ui = s.prompts_untracked();
         let active_missing_dialog =
             dialog_key.is_some_and(|(tid, did)| ui.dialogs.get(&tid).is_none_or(|f| f.id != did));
         let active_missing_auth =
@@ -303,7 +266,7 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
         dirty
     };
     let (dialog_now, auth_now, perm_now) = {
-        let host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
+        let host = &s.browser_untracked().host;
         let tab = tab_id.and_then(|id| host.tab(id).map(|t| (id, t)));
         let dialog_now = tab.and_then(|(id, t)| {
             let d = t.prompts.dialog.open()?;
@@ -327,8 +290,8 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
     let mut new_dialogs: Vec<(u64, u64, DialogKind, String)> = Vec::new();
     let mut new_auths: Vec<(u64, u64)> = Vec::new();
     if forms_dirty {
-        let host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
-        let ui = s.kernel.slots.untracked(&BROWSER_PROMPTS);
+        let host = &s.browser_untracked().host;
+        let ui = s.prompts_untracked();
         for (&tid, form) in &ui.dialogs {
             if host.tab(tid).and_then(|t| t.prompts.dialog.open()).is_none_or(|d| d.id != form.id) {
                 stale_dialogs.push(tid);
@@ -355,17 +318,17 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
             }
         }
     }
-    let in_browser = s.focused_browser_pane(false).is_some()
+    let in_browser = s.has_focused_browser_pane(false)
         || is_modal_key(tx.focused())
         || is_perm_key(tx.focused())
         || tx.focused() == Some("browser-surface");
-    let user_elsewhere = s.composer.focused || (tx.focused().is_some() && !in_browser);
+    let user_elsewhere = s.composer_focused() || (tx.focused().is_some() && !in_browser);
     let mut focus_target: Option<(u64, &'static str)> = None;
     let mut restore_surface = false;
     let has_dialog = dialog_now.is_some();
     let has_auth = auth_now.is_some();
 
-    let ui = s.kernel.slots.get_mut(&BROWSER_PROMPTS);
+    let ui = s.prompts_mut();
     for tid in stale_dialogs {
         ui.dialogs.remove(&tid);
     }
@@ -441,27 +404,21 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
     }
 }
 
-fn has_dismissible_bar(s: &App) -> bool {
+pub fn has_dismissible_bar(s: &dyn BrowserSurfaceHost) -> bool {
     let Some(id) = active_open_browser_tab_id(s) else { return false };
-    let Some(t) = s.workspace_panes.browser.host.tab(id) else { return false };
+    let Some(t) = s.browser().host.tab(id) else { return false };
     t.prompts.popup.blocked().is_some() || t.prompts.permission.active().is_some()
 }
 
-fn dismiss_bar(s: &mut App, _ev: &KeyEvent, _tx: &mut Tx) {
+pub fn dismiss_bar(s: &mut dyn BrowserSurfaceHost, _ev: &KeyEvent, _tx: &mut Tx) {
     let Some(id) = active_open_browser_tab_id(s) else { return };
-    if s.workspace_panes.browser.host.dismiss_blocked_popup(id) {
+    if s.browser_mut().host.dismiss_blocked_popup(id) {
         return;
     }
-    if let Some(req_id) = s
-        .workspace_panes
-        .browser
-        .host
+    if let Some(req_id) = s.browser().host
         .tab(id)
         .and_then(|t| t.prompts.permission.active().map(|p| p.request.id))
     {
-        s.workspace_panes
-            .browser
-            .host
-            .answer_permission(id, req_id, PermissionDecision::Dismiss);
+        s.browser_mut().host.answer_permission(id, req_id, PermissionDecision::Dismiss);
     }
 }

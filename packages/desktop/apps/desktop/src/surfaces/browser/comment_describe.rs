@@ -9,7 +9,7 @@ use browser_pane::PickedElement;
 use opencode_kit::model::NoteComment;
 use serde_json::{Value, json};
 
-use crate::App;
+use super::host::BrowserSurfaceHost;
 
 /// Read-only function evaluated on the resolved DOM node (`chromium.ts` element descriptor).
 const DESCRIBE_NODE_FN: &str = r#"function() {
@@ -82,36 +82,38 @@ impl PendingDescribe {
         self.box_model = None;
     }
 
-    pub fn start(app: &mut App, tab_id: u64, backend_node_id: i64) {
-        app.workspace_panes.browser.overlay.describe.clear();
-        if let Ok(req) = app.workspace_panes.browser.host.send_typed_cdp(
+    pub fn start(app: &mut dyn BrowserSurfaceHost, tab_id: u64, backend_node_id: i64) {
+        let b = app.browser_mut();
+        b.overlay.describe.clear();
+        if let Ok(req) = b.host.send_typed_cdp(
             tab_id,
             "DOM.resolveNode",
             json!({ "backendNodeId": backend_node_id }),
             None,
         ) {
-            app.workspace_panes.browser.overlay.describe.resolve = Some((tab_id, req));
-        } else if let Ok(req) = app.workspace_panes.browser.host.send_typed_cdp(
+            b.overlay.describe.resolve = Some((tab_id, req));
+        } else if let Ok(req) = b.host.send_typed_cdp(
             tab_id,
             "DOM.getBoxModel",
             json!({ "backendNodeId": backend_node_id }),
             None,
         ) {
-            app.workspace_panes.browser.overlay.describe.box_model = Some((tab_id, req));
+            b.overlay.describe.box_model = Some((tab_id, req));
         }
     }
 
-    pub fn poll(app: &mut App) -> bool {
+    pub fn poll(app: &mut dyn BrowserSurfaceHost) -> bool {
+        let b = app.browser_mut();
         let mut changed = false;
-        if let Some((tab_id, req_id)) = app.workspace_panes.browser.overlay.describe.resolve
-            && let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req_id)
+        if let Some((tab_id, req_id)) = b.overlay.describe.resolve
+            && let Some(resp) = b.host.take_cdp_response(req_id)
         {
-            app.workspace_panes.browser.overlay.describe.resolve = None;
+            b.overlay.describe.resolve = None;
             let obj_id = resp
                 .ok()
                 .and_then(|v| v.pointer("/object/objectId").and_then(Value::as_str).map(str::to_owned));
             if let Some(oid) = obj_id
-                && let Ok(call_req) = app.workspace_panes.browser.host.send_typed_cdp(
+                && let Ok(call_req) = b.host.send_typed_cdp(
                     tab_id,
                     "Runtime.callFunctionOn",
                     json!({
@@ -122,17 +124,17 @@ impl PendingDescribe {
                     None,
                 )
             {
-                app.workspace_panes.browser.overlay.describe.call = Some((tab_id, call_req, oid));
+                b.overlay.describe.call = Some((tab_id, call_req, oid));
             } else {
-                request_box_fallback(app, tab_id);
+                request_box_fallback(b, tab_id);
             }
         }
 
-        if let Some((tab_id, req_id, oid)) = app.workspace_panes.browser.overlay.describe.call.clone()
-            && let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req_id)
+        if let Some((tab_id, req_id, oid)) = b.overlay.describe.call.clone()
+            && let Some(resp) = b.host.take_cdp_response(req_id)
         {
-            app.workspace_panes.browser.overlay.describe.call = None;
-            let _ = app.workspace_panes.browser.host.send_typed_cdp(
+            b.overlay.describe.call = None;
+            let _ = b.host.send_typed_cdp(
                 tab_id,
                 "Runtime.releaseObject",
                 json!({ "objectId": oid }),
@@ -142,21 +144,21 @@ impl PendingDescribe {
             if let Ok(val) = resp
                 && let Some(obj) = val.pointer("/result/value").and_then(Value::as_object)
             {
-                got_rect = app.workspace_panes.browser.overlay.apply_described(tab_id, obj);
+                got_rect = b.overlay.apply_described(tab_id, obj);
                 changed = true;
             }
             if !got_rect {
-                request_box_fallback(app, tab_id);
+                request_box_fallback(b, tab_id);
             }
         }
 
-        if let Some((tab_id, req_id)) = app.workspace_panes.browser.overlay.describe.box_model
-            && let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req_id)
+        if let Some((tab_id, req_id)) = b.overlay.describe.box_model
+            && let Some(resp) = b.host.take_cdp_response(req_id)
         {
-            app.workspace_panes.browser.overlay.describe.box_model = None;
+            b.overlay.describe.box_model = None;
             if let Ok(val) = resp
                 && let Some(rect) = parse_box_model(&val)
-                && app.workspace_panes.browser.overlay.apply_rect(tab_id, rect)
+                && b.overlay.apply_rect(tab_id, rect)
             {
                 changed = true;
             }
@@ -165,17 +167,17 @@ impl PendingDescribe {
     }
 }
 
-fn request_box_fallback(app: &mut App, tab_id: u64) {
-    let Some(backend_id) = app.workspace_panes.browser.overlay.commenting_backend_id(tab_id) else {
+fn request_box_fallback(b: &mut super::BrowserPane, tab_id: u64) {
+    let Some(backend_id) = b.overlay.commenting_backend_id(tab_id) else {
         return;
     };
-    if let Ok(req) = app.workspace_panes.browser.host.send_typed_cdp(
+    if let Ok(req) = b.host.send_typed_cdp(
         tab_id,
         "DOM.getBoxModel",
         json!({ "backendNodeId": backend_id }),
         None,
     ) {
-        app.workspace_panes.browser.overlay.describe.box_model = Some((tab_id, req));
+        b.overlay.describe.box_model = Some((tab_id, req));
     }
 }
 

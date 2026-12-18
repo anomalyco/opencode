@@ -15,7 +15,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use browser_extensions::manager::{ExtensionManager, StagedInstall};
@@ -30,7 +30,7 @@ use browser_pane::StartupExtensionSpec;
 use opencode_kernel::Slot;
 use rune::time::Instant;
 
-use crate::App;
+use super::host::BrowserSurfaceHost;
 
 /// Chrome version token advertised when requesting CRX3 updates from the Chrome Web Store / Edge Add-ons.
 pub const CHROME_STORE_VERSION: &str = "158.0.0.0";
@@ -239,11 +239,24 @@ pub static BROWSER_EXTENSIONS: Slot<BrowserExtensionsRuntime> = Slot::new();
 
 /// Resolves the production [`ExtensionManager`] anchored inside the per-user app data directory.
 /// Refuses unattended non-rooted runs so fixtures/tests never touch real user profile data.
+type RootedFn = fn() -> bool;
+type DataDirFn = fn() -> Option<PathBuf>;
+
+static DIR_HOOKS: OnceLock<(RootedFn, DataDirFn)> = OnceLock::new();
+
+/// Registers the host shell's rooted-profile check and data-directory lookup once at startup.
+pub fn configure_dirs(rooted: RootedFn, data: DataDirFn) {
+    let _ = DIR_HOOKS.set((rooted, data));
+}
+
 pub fn manager() -> Result<ExtensionManager, String> {
-    if !crate::attended() && !crate::dirs::rooted() {
+    let rooted = DIR_HOOKS.get().is_some_and(|(r, _)| r());
+    if !opencode_platform::storage::attended() && !rooted {
         return Err("Browser extensions are unavailable in unattended fixture runs.".into());
     }
-    let user_data = crate::dirs::data()
+    let user_data = DIR_HOOKS
+        .get()
+        .and_then(|(_, d)| d())
         .ok_or_else(|| "Application data directory is unavailable.".to_owned())?;
     if !user_data.exists() {
         std::fs::create_dir_all(&user_data)
@@ -295,8 +308,8 @@ fn fallback_profile(rec: &StoredExtension, changed: bool) -> ProfileExtension {
 
 /// Marks the in-memory extension UI cache dirty so the next read or sync triggers a fresh
 /// background worker pass. Never touches disk on the UI thread.
-pub fn invalidate_cache(app: &App) {
-    lock_cache(&app.kernel.slots.get(&BROWSER_EXTENSIONS).cache).mark_dirty();
+pub fn invalidate_cache(app: &dyn BrowserSurfaceHost) {
+    lock_cache(&app.extensions().cache).mark_dirty();
 }
 
 /// Non-blocking UI-thread read for `Browser:ExtList` and `Browser:ExtActions` inside `render()`.
@@ -306,8 +319,8 @@ pub fn invalidate_cache(app: &App) {
 /// `Extensions.loadUnpacked` (both startup in `extensions/integrity.rs` and runtime reload in
 /// `extensions/mod.rs::reload_extension`), which independently re-hashes every file against the
 /// approved SHA-256 and reports `EngineMsg::ExtensionIntegrityFailed` on mismatch.
-pub fn cached_ext_list(app: &App, stored: &[StoredExtension]) -> Vec<ProfileExtension> {
-    let rt = app.kernel.slots.get(&BROWSER_EXTENSIONS);
+pub fn cached_ext_list(app: &dyn BrowserSurfaceHost, stored: &[StoredExtension]) -> Vec<ProfileExtension> {
+    let rt = app.extensions();
     let fp = stored_fingerprint(stored);
     let engine_failed = rt.integrity_failed.clone();
 
@@ -354,15 +367,15 @@ fn sort_profiles(profiles: &mut [ProfileExtension]) {
 /// Schedules off-thread SHA-256 verification + manifest/icon description for `stored`.
 /// Never performs filesystem hashing on the UI thread and serializes at most one worker thread per
 /// window; the worker wakes the UI via `app.waker` only when verified specs or rows change.
-pub fn schedule_startup_sync(app: &App, stored: Vec<StoredExtension>, force_rehash: bool, restart_if_live: bool) {
+pub fn schedule_startup_sync(app: &dyn BrowserSurfaceHost, stored: Vec<StoredExtension>, force_rehash: bool, restart_if_live: bool) {
     let Ok(mgr) = manager() else { return };
-    let rt = app.kernel.slots.get(&BROWSER_EXTENSIONS);
+    let rt = app.extensions();
     let cache = rt.cache.clone();
     let req = VerifyRequest { stored, engine_failed: rt.integrity_failed.clone(), force_rehash, restart_if_live };
     let Some(req) = ({ lock_cache(&cache).enqueue_or_start(req) }) else { return };
-    let waker = (*app.waker).clone();
+    let waker = app.raw_waker();
     let worker_cache = cache.clone();
-    let worker_pending = app.kernel.slots.untracked(&BROWSER_EXTENSIONS).has_pending_apply.clone();
+    let worker_pending = app.extensions_untracked().has_pending_apply.clone();
     let spawned = std::thread::Builder::new()
         .name("browser-ext-verify".into())
         .spawn(move || run_verify_worker(worker_cache, worker_pending, mgr, req, waker));
@@ -477,10 +490,10 @@ pub fn run_cleanup_effects(mgr: &ExtensionManager, effects: &[InstallEffect]) {
 /// Drains worker verification updates and engine extension events (integrity failures,
 /// extension-opened tabs, focus requests). Returns `true` only when visible state or startup specs
 /// actually changed (no spurious `Dep::Browser` invalidation).
-pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
+pub fn poll(app: &mut dyn BrowserSurfaceHost, mut engine_ready: bool) -> bool {
     let mut changed = false;
     let pending = {
-        let rt = app.kernel.slots.untracked(&BROWSER_EXTENSIONS);
+        let rt = app.extensions_untracked();
         if rt.has_pending_apply.load(Ordering::Acquire) {
             let mut inner = lock_cache(&rt.cache);
             let taken = inner.pending_apply.take();
@@ -491,10 +504,10 @@ pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
         }
     };
     if let Some(apply) = pending {
-        let failed = app.kernel.slots.get(&BROWSER_EXTENSIONS).integrity_failed.clone();
+        let failed = app.extensions().integrity_failed.clone();
         let specs: Vec<_> = apply.specs.into_iter().filter(|s| !failed.contains(&s.id)).collect();
         let has_filters = apply.has_filters && !specs.is_empty();
-        let host = &mut app.workspace_panes.browser.host;
+        let host = &mut app.browser_mut().host;
         let specs_changed = host.set_startup_extensions(specs, has_filters);
         if apply.restart_if_live && host.has_live_sidecar() && host.engine_extensions() {
             host.restart_engine_for_extensions();
@@ -506,62 +519,59 @@ pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
     // Every tick, not only when another extension event arrived: the engine starts with
     // notifications off until told, and the Settings and engine-down clears can't wait.
     poll_extension_notifications(app, engine_ready);
-    if !app.workspace_panes.browser.host.has_extension_events() {
+    if !app.browser().host.has_extension_events() {
         return changed;
     }
 
-    let integrity_ids: Vec<String> = app.workspace_panes.browser.host.drain_extension_integrity_failures().collect();
+    let integrity_ids: Vec<String> = app.browser_mut().host.drain_extension_integrity_failures().collect();
     if !integrity_ids.is_empty() {
-        let rt = app.kernel.slots.get_mut(&BROWSER_EXTENSIONS);
+        let rt = app.extensions_mut();
         rt.integrity_failed.extend(integrity_ids);
         lock_cache(&rt.cache).mark_dirty();
         changed = true;
     }
 
-    let open_reqs: Vec<_> = app.workspace_panes.browser.host.drain_extension_open_requests().collect();
+    let open_reqs: Vec<_> = app.browser_mut().host.drain_extension_open_requests().collect();
     for req in open_reqs {
-        let routed = match &*app.route {
-            crate::Route::Session { server, id } => Some((server.clone(), id.clone())),
-            _ => None,
-        };
+        let routed = app.routed_session().map(|(server, id)| (server.clone(), id.to_owned()));
         if let Some(key) = routed {
-            let tab_id = app.workspace_panes.browser.host.answer_extension_open_tab(req.request_id, &req.url, Vec::new());
-            app.workspace_panes.browser.session_tabs.entry(key).or_default().push(tab_id);
+            let tab_id = app.browser_mut().host.answer_extension_open_tab(req.request_id, &req.url, Vec::new());
+            app.browser_mut().session_tabs.entry(key).or_default().push(tab_id);
             changed = true;
         } else {
-            app.workspace_panes.browser.host.cancel_extension_open_tab(req.request_id);
+            app.browser_mut().host.cancel_extension_open_tab(req.request_id);
         }
     }
 
-    let focus_ids: Vec<u64> = app.workspace_panes.browser.host.drain_extension_focus_tabs().collect();
+    let focus_ids: Vec<u64> = app.browser_mut().host.drain_extension_focus_tabs().collect();
     for tab_id in focus_ids {
-        app.workspace_panes.browser.host.focus_tab(tab_id);
+        app.browser_mut().host.focus_tab(tab_id);
         changed = true;
     }
-    let _ = app.workspace_panes.browser.host.drain_extension_lifecycle_events().count();
+    let _ = app.browser_mut().host.drain_extension_lifecycle_events().count();
     changed
 }
 
 /// Syncs app notification settings to the browser engine and delivers extension OS notifications
 /// (`chrome.notifications`, `extension-api/notifications.ts:18-92`) via `opencode-feature-notifications`.
-fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
-    let allowed = crate::notifications::extension_notifications_allowed(app);
-    if rune::Tracked::untracked(&app.workspace_panes.browser).host.extension_notifications_enabled() != Some(allowed) {
-        app.workspace_panes.browser.host.set_extension_notifications_enabled(allowed);
+fn poll_extension_notifications(app: &mut dyn BrowserSurfaceHost, engine_ready: bool) {
+    let allowed = app.extension_notifications_allowed();
+    if app.browser_untracked().host.extension_notifications_enabled() != Some(allowed) {
+        app.browser_mut().host.set_extension_notifications_enabled(allowed);
     }
     // Settings > Notifications off takes this window's extension toasts down; an engine that
     // idled out or crashed can't hear their clicks, so its toasts go too.
-    let engine = rune::Tracked::untracked(&app.workspace_panes.browser).host.engine_extensions() && engine_ready;
+    let engine = app.browser_untracked().host.engine_extensions() && engine_ready;
     if !allowed || !engine {
-        let cleared = crate::notifications::clear_all_extensions(app);
+        let cleared = app.clear_all_extension_notifications();
         if engine {
             for (ext_id, notif_id) in cleared {
-                app.workspace_panes.browser.host.send_extension_notification_event(ext_id, notif_id, false, false);
+                app.browser_mut().host.send_extension_notification_event(ext_id, notif_id, false, false);
             }
         }
     }
-    let ops: Vec<_> = if rune::Tracked::untracked(&app.workspace_panes.browser).host.has_extension_notification_ops() {
-        app.workspace_panes.browser.host.drain_extension_notification_ops().collect()
+    let ops: Vec<_> = if app.browser_untracked().host.has_extension_notification_ops() {
+        app.browser_mut().host.drain_extension_notification_ops().collect()
     } else {
         Vec::new()
     };
@@ -578,59 +588,54 @@ fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
                 } else {
                     opencode_i18n::t!("rune.browser.extension.notification.title", name = ext_name).to_string()
                 };
-                if !crate::notifications::post_extension(app, &os_id, &title, &body, &ext_id, &notif_id) {
-                    app.workspace_panes.browser.host.send_extension_notification_event(ext_id, notif_id, false, false);
+                if !app.post_extension_notification(&os_id, &title, &body, &ext_id, &notif_id) {
+                    app.browser_mut().host.send_extension_notification_event(ext_id, notif_id, false, false);
                 }
             }
             browser_pane::extensions::ExtensionNotificationOp::Clear { ext_id, notif_id } => {
-                crate::notifications::clear_extension(app, &format!("ext-{ext_id}-{notif_id}"));
+                app.clear_extension_notification(&format!("ext-{ext_id}-{notif_id}"));
             }
         }
     }
-    for (ext_id, notif_id) in crate::notifications::take_extension_evicted(app) {
-        app.workspace_panes.browser.host.send_extension_notification_event(ext_id, notif_id, false, false);
+    for (ext_id, notif_id) in app.take_extension_notifications_evicted() {
+        app.browser_mut().host.send_extension_notification_event(ext_id, notif_id, false, false);
     }
 }
 
 /// Re-sends `HostMsg::FocusTab` for `owner` when the host window is active, `owner` is still the
 /// active browser tab, the browser pane or its surface holds focus, and no plugin embed owns focus.
 pub fn restore_popup_owner_focus_if_pane_focused(
-    app: &App,
+    app: &dyn BrowserSurfaceHost,
     owner: u64,
     focused_key: Option<&str>,
 ) {
     let in_browser =
-        focused_key == Some("browser-surface") || app.focused_browser_pane(false).is_some();
-    if app.plugins.window_blurred.get()
-        || app.composer.focused
+        focused_key == Some("browser-surface") || app.has_focused_browser_pane(false);
+    if app.window_blurred()
+        || app.composer_focused()
         || app.find_focused()
         || !in_browser
         || app.active_browser_tab_id() != Some(owner)
-        || app
-            .kernel
-            .slots
-            .untracked(&crate::plugin_host::native::embeds::EMBEDS)
-            .focused_embed_tab
-            .is_some()
+        || app.has_focused_embed_tab()
     {
         return;
     }
-    rune::Tracked::untracked(&app.workspace_panes.browser)
+    app.browser_untracked()
         .host
         .restore_active_tab_focus(owner);
 }
 
 /// Closes any open extension popup and restores engine tab focus only when the owning tab is
 /// still active and the browser pane still holds focus (never stealing focus from another pane).
-pub fn dismiss_popup_preserving_focus(app: &mut App, focused_key: Option<&str>) {
+pub fn dismiss_popup_preserving_focus(app: &mut dyn BrowserSurfaceHost, focused_key: Option<&str>) {
     let (owner, was_focused) = {
-        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        let host = &app.browser_untracked().host;
         let owner = host
             .extension_popup()
             .and_then(|p| p.about_tab.or_else(|| host.focused_tab_id()));
         (owner, host.popup_focused())
     };
-    if !app.workspace_panes.browser.host.close_extension_popup() {
+    if !app.browser_mut().host.close_extension_popup() {
         return;
     }
     if !was_focused
@@ -642,24 +647,24 @@ pub fn dismiss_popup_preserving_focus(app: &mut App, focused_key: Option<&str>) 
 
 /// Focuses a newly opened extension popup immediately, keeps popup focus state synced with Rune's
 /// real focus target, and restores focus to the page on close.
-pub fn poll_popup_focus(app: &mut App, tx: &mut rune::Tx) -> bool {
-    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+pub fn poll_popup_focus(app: &mut dyn BrowserSurfaceHost, tx: &mut rune::Tx) -> bool {
+    let host = &app.browser_untracked().host;
     let (needs_focus, has_popup, popup_focused, refocus_page) =
         (host.popup_needs_focus(), host.popup_tab_id().is_some(), host.popup_focused(), host.popup_refocus_page());
-    if needs_focus && app.workspace_panes.browser.host.take_popup_needs_focus() {
+    if needs_focus && app.browser_mut().host.take_popup_needs_focus() {
         tx.focus("browser-ext-popup", false);
-        app.workspace_panes.browser.host.set_popup_focused(true);
+        app.browser_mut().host.set_popup_focused(true);
         return true;
     }
     if has_popup {
         let want = tx.focused() == Some("browser-ext-popup");
         if popup_focused != want {
-            app.workspace_panes.browser.host.set_popup_focused(want);
+            app.browser_mut().host.set_popup_focused(want);
         }
         return false;
     }
     if refocus_page
-        && app.workspace_panes.browser.host.take_popup_refocus_page()
+        && app.browser_mut().host.take_popup_refocus_page()
         && tx.focused() == Some("browser-ext-popup")
     {
         tx.focus("browser-surface", false);
