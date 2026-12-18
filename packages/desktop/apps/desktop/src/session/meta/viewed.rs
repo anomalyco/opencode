@@ -515,13 +515,19 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return true;
     }
     let root = s.root_of(&id).to_owned();
-    // Its page landing settles the window, which would land the row's exit from Unread too:
-    // wait while it opens (its landing wakes this poll), and for a frame that doesn't settle.
+    // Each load opening it brings (its page, a cold or gapped transcript, its first history, a
+    // bridge) settles the whole window as it lands, which would cut the row's exit from Unread:
+    // wait for them (each landing wakes this poll), and for a frame that doesn't settle or snap.
     if OPENED.with_borrow(|c| c.as_deref() == Some(root.as_str())) {
-        if s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_none()) {
+        let loading = s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_none())
+            || (s.live() && !rune::Tracked::untracked(&s.transcripts).contains_key(&id))
+            || s.launch.cold_transcripts.contains_key(&id)
+            || s.transcript_edits.has_unhealed_gap(&id)
+            || s.pages.awaiting_settle(&id);
+        if loading {
             return false;
         }
-        if tx.commit.lands() {
+        if tx.commit.lands() || tx.commit.snaps() {
             tx.wake_after(Duration::ZERO);
             return false;
         }
