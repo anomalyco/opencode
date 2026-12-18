@@ -75,6 +75,14 @@ pub(super) fn build(
     let disabled = a.flag("disabled");
     let read_only = a.flag("readOnly");
     let invalid = a.flag("invalid");
+    let described_by = a
+        .string("describedBy")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let error = a
+        .string("error")
+        .filter(|s| invalid && !s.is_empty())
+        .map(str::to_owned);
     let line_height = 20.0;
     let text_dir = dir(a).unwrap_or(if mono { rune::Direction::Ltr } else { rune::Direction::Auto });
 
@@ -92,6 +100,9 @@ pub(super) fn build(
             .line_home_end(true)
             .return_inserts_newline(true)
             .auto_grow(min_rows, max_rows);
+        if let Some(msg) = error {
+            area = area.description(msg);
+        }
         if let Some(h) = a.number("h").filter(|h| h.is_finite() && *h > 0.0) {
             area = area.max_height(h as f32);
         }
@@ -129,7 +140,11 @@ pub(super) fn build(
                 true
             });
         }
-        return area.build(&kit(&p)).dir(text_dir);
+        let mut built = area.build(&kit(&p)).dir(text_dir);
+        if let Some(target) = described_by {
+            built = built.described_by(target);
+        }
+        return built;
     }
 
     let font = TextStyle::new(13.0, 440.0).mono().lh(line_height);
@@ -147,6 +162,15 @@ pub(super) fn build(
         .min_w(0.0)
         .dir(text_dir)
         ;
+    if invalid {
+        input = input.invalid(true);
+    }
+    if let Some(msg) = error {
+        input = input.description(msg);
+    }
+    if let Some(target) = described_by {
+        input = input.described_by(target);
+    }
     if line_numbers {
         input = input.nowrap();
     }

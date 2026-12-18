@@ -461,7 +461,11 @@ fn icon_button(a: &mut NodeArgs, command_chord: fn(&str) -> Option<Chord>) -> Re
         }
     }
     let b = focus(a, b);
-    Ok(if a.flag("disabled") { b.layer_opacity(0.5) } else { a.on_press(b, "onPress") })
+    Ok(if a.flag("disabled") {
+        b.disabled(true).layer_opacity(0.5)
+    } else {
+        a.on_press(b, "onPress")
+    })
 }
 
 fn radio(a: &mut NodeArgs) -> Result<El, String> {
@@ -607,21 +611,42 @@ fn server_indicator(a: &mut NodeArgs) -> Result<El, String> {
     let field = |k: &str| health.as_ref().map_or(&Data::Nil, |h| h.get(k));
     let slot = || row().w(6.0).h(14.0).center();
     if a.flag("auth") {
-        return Ok(slot().role("status").child(rune_icon(named_icon("lock"), 12.0).color(pal.icon_muted)));
+        return Ok(slot()
+            .role("status")
+            .label_static(opencode_i18n::t!("server.status.authentication"))
+            .child(rune_icon(named_icon("lock"), 12.0).color(pal.icon_muted)));
     }
     if a.flag("connecting") || *field("checking") == Data::Bool(true) {
-        return Ok(slot().role("status").child(Loader::new().size(12.0).build(&kit(&pal))));
+        return Ok(slot()
+            .role("status")
+            .label_static(opencode_i18n::t!("plugin.details.connecting"))
+            .child(Loader::new().size(12.0).build(&kit(&pal))));
     }
     if *field("incompatible") == Data::Bool(true) {
-        return Ok(rune_icon(named_icon("warning"), 16.0).color(pal.v1_icon_warning));
+        return Ok(rune_icon(named_icon("warning"), 16.0)
+            .color(pal.v1_icon_warning)
+            .role("status")
+            .label_static(opencode_i18n::t!("session.error.incompatible")));
     }
     // Desktop's v1 status colours, as the host's own server rows draw them.
-    let color = match field("healthy") {
-        Data::Bool(true) => widgets::status_ink(&pal, "connected"),
-        Data::Bool(false) => widgets::status_ink(&pal, "failed"),
-        _ => pal.icon_faint,
+    let (color, label) = match field("healthy") {
+        Data::Bool(true) => (
+            widgets::status_ink(&pal, "connected"),
+            opencode_i18n::t!("mcp.status.connected"),
+        ),
+        Data::Bool(false) => (
+            widgets::status_ink(&pal, "failed"),
+            opencode_i18n::t!("settings.server.switcher.unreachable"),
+        ),
+        _ => (pal.icon_faint, opencode_i18n::t!("common.unknown")),
     };
-    Ok(el().size(6.0, 6.0).my(3.5).radius(3.0).fill(color))
+    Ok(el()
+        .size(6.0, 6.0)
+        .my(3.5)
+        .radius(3.0)
+        .fill(color)
+        .role("status")
+        .label_static(label))
 }
 
 /// `ui.dialogHeader` (`dialog.css`): `dialog-header` 16 in, its `dialog-title-group`, and the
