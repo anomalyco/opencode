@@ -524,7 +524,17 @@ impl Icons {
         if let Some(num) = held {
             return Some(keycap::shortcut(pal, num, size_pt));
         }
+        let vector = matches!(shown, Shown::Vector(..));
         let (image, mark) = self.source_image(shown, size_pt, pal.dark);
+        if vector {
+            // Vector pictograms already have transparent surroundings. Keep their ink
+            // directly on the surface instead of adding a rounded tile behind it.
+            return Some(
+                el().size(size_pt, size_pt)
+                    .child(el().key("image").pixels_fit(image.pixels(), SurfaceFit::Fit).size(size_pt, size_pt))
+                    .a11y_hidden(),
+            );
+        }
         let el = el().key("image").pixels_fit(image.pixels(), if mark { SurfaceFit::Fit } else { SurfaceFit::Fill });
         Some(keycap::tile(pal, if mark { keycap::Body::Mark(el) } else { keycap::Body::Full(el) }, size_pt))
     }

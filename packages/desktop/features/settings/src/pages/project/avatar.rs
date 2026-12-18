@@ -5,6 +5,7 @@ use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::popup::{Item, Menu};
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -81,7 +82,7 @@ fn drop_icon_files(s: &mut dyn SettingsHost, files: &[rune::FileHandle], _tx: &m
 }
 
 pub(super) fn icon_button<H: ProjectHost>(s: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
-    let custom = !x.icon.override_url.is_empty();
+    let custom = !x.icon.override_url.is_empty() && !has_symbol(x);
     let veil = el()
         .key("project-settings-icon-overlay")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -92,6 +93,8 @@ pub(super) fn icon_button<H: ProjectHost>(s: &dyn SettingsHost, p: &Pal, x: &Pro
         .child(icon(if custom { &ic::CLOSE } else { &ic::SHARE }, 16.0).color(p.icon_contrast));
     let failed = s.settings_pages().project.failed.contains(&Field::Icon);
     let id = x.id.clone();
+    let press_id = id.clone();
+    let menu_id = id;
     let inner = el()
         .w_full()
         .h_full()
@@ -111,13 +114,20 @@ pub(super) fn icon_button<H: ProjectHost>(s: &dyn SettingsHost, p: &Pal, x: &Pro
             <H as ProjectHost>::with_host_mut(s, |h| {
                 tx.instant();
                 let server = h.active_server_key();
-                let color = project_by_id(h, &id).map(|p| p.icon.color.clone()).unwrap_or_default();
+                let color = project_by_id(h, &press_id).map(|p| p.icon.color.clone()).unwrap_or_default();
                 if custom {
-                    set_icon(h, server, &id, &color, None);
+                    set_icon(h, server, &press_id, &color, None);
                 } else {
-                    choose_icon::<H>(server, &id, color.into(), tx);
+                    pick_custom_icon::<H>(server, &press_id, color.into(), tx);
                 }
             });
+        })
+        .on_secondary_press(move |s: &mut H, _: rune::PointerPress, tx: &mut Tx| {
+            let (server, color) = match <H as ProjectHost>::as_host(s) {
+                Some(h) => (h.active_server_key(), project_by_id(h, &menu_id).map(|p| p.icon.color.clone()).unwrap_or_default()),
+                None => return,
+            };
+            choose_icon::<H>(s, server, &menu_id, &color, tx);
         })
         .on_drop_file_handles(|s: &mut H, files: &[rune::FileHandle], tx: &mut Tx| {
             <H as ProjectHost>::with_host_mut(s, |h| drop_icon_files(h, files, tx));
@@ -132,7 +142,11 @@ fn pick_color(s: &mut dyn SettingsHost, id: &str, color_idx: usize, selected: bo
     let server = s.active_server_key();
     let Some(x) = project_by_id(s, id).cloned() else { return };
     let color = if selected { "" } else { COLORS[color_idx] };
-    patch(s, server, &x.id, Field::Icon, icon_patch(color, &x.icon.override_url));
+    let url = symbols().into_iter()
+        .find(|(_, glyph, _)| symbol_url(glyph, &x.icon.color) == x.icon.override_url.as_str())
+        .map(|(_, glyph, _)| symbol_url(glyph, color))
+        .unwrap_or_else(|| x.icon.override_url.as_str().to_owned());
+    patch(s, server, &x.id, Field::Icon, icon_patch(color, &url));
 }
 
 pub(super) fn colors<H: ProjectHost>(p: &Pal, x: &Project) -> El {
@@ -167,7 +181,7 @@ pub(super) fn colors<H: ProjectHost>(p: &Pal, x: &Project) -> El {
     })
 }
 
-fn choose_icon<H: ProjectHost>(server: ServerKey, id: &str, color: String, tx: &mut Tx) {
+fn pick_custom_icon<H: ProjectHost>(server: ServerKey, id: &str, color: String, tx: &mut Tx) {
     let id = id.to_owned();
     let options = rune::FileDialogOptions { title: t!("dialog.project.edit.icon.alt").into(), ..Default::default() }
         .filter(t!("rune.dialog.images"), &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
@@ -238,6 +252,77 @@ pub(super) async fn read_icon_patch_impl(color: &str, mime: &'static str, handle
         return None;
     }
     Some(icon_patch(color, &format!("data:{mime};base64,{}", encode_base64(&bytes))))
+}
+
+fn symbols() -> [(&'static str, &'static rune::Icon, &'static str); 15] {
+    [
+        ("folder", &ic::FOLDER, t!("rune.projectIcon.folder")),
+        ("branch", &ic::BRANCH, t!("rune.projectIcon.branch")),
+        ("worktree", &ic::OUTLINE_WORKTREE, t!("rune.projectIcon.worktree")),
+        ("server", &ic::SERVER, t!("rune.projectIcon.server")),
+        ("extensions", &ic::EXTENSIONS, t!("rune.projectIcon.extensions")),
+        ("providers", &ic::PROVIDERS, t!("rune.projectIcon.providers")),
+        ("models", &ic::MODELS, t!("rune.projectIcon.models")),
+        ("brain", &ic::OUTLINE_BRAIN, t!("rune.projectIcon.brain")),
+        ("flask", &ic::FLASK, t!("rune.projectIcon.flask")),
+        ("keyboard", &ic::KEYBOARD, t!("rune.projectIcon.keyboard")),
+        ("edit", &ic::EDIT, t!("rune.projectIcon.edit")),
+        ("search", &ic::MAGNIFYING_GLASS, t!("rune.projectIcon.search")),
+        ("settings", &ic::SETTINGS_GEAR, t!("rune.projectIcon.settings")),
+        ("lock", &ic::LOCK, t!("rune.projectIcon.lock")),
+        ("notifications", &ic::NOTIFICATIONS, t!("rune.projectIcon.notifications")),
+    ]
+}
+
+fn symbol_url(glyph: &rune::Icon, color: &str) -> String {
+    let ink = match color {
+        "orange" => "#ea580c",
+        "yellow" => "#ca8a04",
+        "cyan" | "mint" => "#0891b2",
+        "green" | "lime" => "#16a34a",
+        "red" => "#dc2626",
+        "pink" => "#db2777",
+        "blue" => "#2563eb",
+        "purple" => "#9333ea",
+        _ => "#737373",
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {0}">{1}</svg>"#,
+        glyph.view, glyph.body.replace("currentColor", ink),
+    );
+    format!("data:image/svg+xml;base64,{}", encode_base64(svg.as_bytes()))
+}
+
+pub(super) fn has_symbol(x: &Project) -> bool {
+    symbols().into_iter().any(|(_, glyph, _)| symbol_url(glyph, &x.icon.color) == x.icon.override_url.as_str())
+}
+
+fn choose_icon<H: ProjectHost>(s: &mut H, server: ServerKey, id: &str, color: &str, tx: &mut Tx) {
+    let current = <H as ProjectHost>::as_host(s)
+        .and_then(|h| project_by_id(h, id))
+        .map(|p| p.icon.override_url.as_str().to_owned())
+        .unwrap_or_default();
+    let menu = symbols().into_iter().fold(
+        Menu::new(t!("dialog.project.edit.icon.alt"))
+            .item(Item::new("default", t!("common.default")).radio(current.is_empty())),
+        |menu, (key, glyph, label)| menu.item(Item::new(key, label).icon(glyph).radio(current == symbol_url(glyph, color))),
+    );
+    let (id, color) = (id.to_owned(), color.to_owned());
+    <H as ProjectHost>::popup_pick(
+        s,
+        menu,
+        "settings-project-icon-button".to_owned(),
+        tx,
+        Box::new(move |h, picked, tx| {
+            let Some(picked) = picked else { return };
+            tx.instant();
+            if picked == "default" {
+                set_icon(h, server.clone(), &id, &color, None);
+            } else if let Some((_, glyph, _)) = symbols().into_iter().find(|(key, _, _)| *key == picked) {
+                set_icon(h, server.clone(), &id, &color, Some(symbol_url(glyph, &color)));
+            }
+        }),
+    );
 }
 
 fn set_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str, url: Option<String>) {
