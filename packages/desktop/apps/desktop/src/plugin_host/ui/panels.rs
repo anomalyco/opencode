@@ -130,23 +130,11 @@ fn hash_json(v: &serde_json::Value, h: &mut impl Hasher) {
     }
 }
 
-fn panel_by_key<'a>(panels: &'a [Contrib<PanelSpec>], idx: usize, key: &'static str) -> Option<&'a Contrib<PanelSpec>> {
-    panels.get(idx).filter(|q| q.key == key).or_else(|| panels.iter().find(|q| q.key == key))
-}
-
-/// Returns the stable key of panel `idx` when `keep` holds and `PanelSpec.enabled` is true,
-/// dropping `plug.half.contribs` before calling [`answer`].
-fn offered_at(app: &App, i: usize, plug: &Plugin, idx: usize, session: &str, keep: fn(&Contrib<PanelSpec>) -> bool) -> Option<&'static str> {
-    let (key, ekey, f) = {
-        let c = plug.half.contribs.borrow();
-        let q = c.panels.get(idx)?;
-        if !keep(q) { return None; }
-        match q.f("enabled") {
-            Some(f) => (q.key, format!("enabled:{}:{session}", q.spec.id), f.clone()),
-            None => return (q.spec.enabled != Some(false)).then_some(q.key),
-        }
-    };
-    (answer(app, i, &ekey, &f, &[Data::String(session.to_owned())]) == Some(Data::Bool(true))).then_some(key)
+/// Whether plugin `i` offers panel `id` for `session` (`PanelSpec.enabled`): its function's
+/// answer for the session ([`answer`]), else its value. Call after dropping `contribs`.
+fn offered(app: &App, i: usize, id: &str, static_val: Option<bool>, f: Option<&JsFn>, session: &str) -> bool {
+    let Some(f) = f else { return static_val != Some(false) };
+    answer(app, i, &format!("enabled:{id}:{session}"), f, &[Data::String(session.to_owned())]) == Some(Data::Bool(true))
 }
 
 /// The panel that draws tab `tab`: the panel of that id, else the instance panel.
@@ -169,41 +157,44 @@ fn single_tab(plugin: &str, spec: &PanelSpec, title: String) -> PanelTabDesc {
 /// The plugin's tabs for the routed session: one per single panel, and the instance panels'
 /// open tabs as their `list` names them.
 pub fn list(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelTabDesc> {
-    enum Step { Title(String, JsFn), List(&'static str, JsFn, Vec<String>) }
+    struct ListPanel { spec: PanelSpec, enabled: Option<JsFn>, list: Option<JsFn>, tab_title: Option<JsFn> }
     let Some((i, plug)) = rune::Tracked::untracked(&app.plugins).running().find(|(_, p)| p.manifest.id == ctx.plugin) else { return Vec::new() };
-    let (count, mut out) = (plug.half.contribs.borrow().panels.len(), Vec::new());
-    for idx in 0..count {
-        let Some(key) = offered_at(app, i, plug, idx, ctx.session_id, |_| true) else { continue };
-        let step = {
-            let c = plug.half.contribs.borrow();
-            let Some(q) = panel_by_key(&c.panels, idx, key) else { continue };
-            match (q.f("list"), q.f("tabTitle")) {
-                (None, None) => { out.push(single_tab(ctx.plugin, &q.spec, q.spec.title.clone())); None }
-                (None, Some(f)) => Some(Step::Title(format!("title:{}:{}", q.spec.id, ctx.session_id), f.clone())),
-                (Some(list), _) => {
-                    let open: Vec<String> = ctx.open_ids.iter().filter(|id| !c.panels.iter().any(|r| r.f("list").is_none() && r.spec.id == **id)).cloned().collect();
-                    (!open.is_empty()).then(|| Step::List(intern(&q.spec.id), list.clone(), open))
-                }
-            }
-        };
-        match step {
-            None => {}
-            Some(Step::Title(k, f)) => {
-                let custom = answer(app, i, &k, &f, &[Data::String(ctx.session_id.to_owned())]);
-                let c = plug.half.contribs.borrow();
-                if let Some(q) = panel_by_key(&c.panels, idx, key) {
-                    let title = match custom { Some(Data::String(t)) => t, _ => q.spec.title.clone() };
-                    out.push(single_tab(ctx.plugin, &q.spec, title));
-                }
-            }
-            Some(Step::List(group, f, open)) => {
-                let Some(tabs) = listed(app, plug, &f, ctx.plugin, group, ctx.session_id, &open) else { continue };
-                let c = plug.half.contribs.borrow();
-                if let Some(q) = panel_by_key(&c.panels, idx, key) {
-                    out.extend(tabs.iter().filter(|t| open.contains(&t.instance)).map(|t| instance_tab(ctx.plugin, &q.spec, group, t)));
-                }
-            }
+    let mut out = Vec::new();
+    let snap = {
+        let c = plug.half.contribs.borrow();
+        if c.panels.is_empty() { return out; }
+        let has_open_inst = || ctx.open_ids.iter().any(|id| !c.panels.iter().any(|r| r.f("list").is_none() && r.spec.id == *id));
+        let has_cb = c.panels.iter().any(|q| {
+            q.f("enabled").is_some()
+                || (q.spec.enabled != Some(false) && if q.f("list").is_some() { has_open_inst() } else { q.f("tabTitle").is_some() })
+        });
+        if !has_cb {
+            out.extend(c.panels.iter().filter(|q| q.spec.enabled != Some(false) && q.f("list").is_none()).map(|q| single_tab(ctx.plugin, &q.spec, q.spec.title.clone())));
+            return out;
         }
+        // Snapshot before calling any JS callback so synchronous withdraw/re-register cannot shift indices.
+        c.panels.iter().map(|q| {
+            let list = q.f("list").cloned();
+            let tab_title = if list.is_none() { q.f("tabTitle").cloned() } else { None };
+            ListPanel { spec: q.spec.clone(), enabled: q.f("enabled").cloned(), list, tab_title }
+        }).collect::<Vec<_>>()
+    };
+    for p in snap.iter().filter(|p| offered(app, i, &p.spec.id, p.spec.enabled, p.enabled.as_ref(), ctx.session_id)) {
+        let Some(list) = &p.list else {
+            let title = match p.tab_title.as_ref().and_then(|f| {
+                answer(app, i, &format!("title:{}:{}", p.spec.id, ctx.session_id), f, &[Data::String(ctx.session_id.to_owned())])
+            }) {
+                Some(Data::String(t)) => t,
+                _ => p.spec.title.clone(),
+            };
+            out.push(single_tab(ctx.plugin, &p.spec, title));
+            continue;
+        };
+        let open: Vec<String> = ctx.open_ids.iter().filter(|id| !snap.iter().any(|q| q.list.is_none() && q.spec.id == **id)).cloned().collect();
+        if open.is_empty() { continue; }
+        let Some(tabs) = listed(app, plug, list, ctx.plugin, &p.spec.id, ctx.session_id, &open) else { continue };
+        let group = intern(&p.spec.id);
+        out.extend(tabs.iter().filter(|t| open.contains(&t.instance)).map(|t| instance_tab(ctx.plugin, &p.spec, group, t)));
     }
     out
 }
@@ -585,18 +576,22 @@ pub fn tab_lead_stamp(app: &App, p: &Pal, plugin: &str, tab: &PanelTabDesc, sele
 /// `session.panel` menu items (`menu:<key>`).
 pub fn launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> {
     let Some((i, plug)) = rune::Tracked::untracked(&app.plugins).running().find(|(_, p)| p.manifest.id == ctx.plugin) else { return asleep_launchers(app, ctx) };
-    let (count, mut out) = (plug.half.contribs.borrow().panels.len(), Vec::new());
-    for idx in 0..count {
-        let Some(key) = offered_at(app, i, plug, idx, ctx.session_id, |q| q.f("list").is_none() && q.spec.launcher != Some(false)) else { continue };
+    let is_launcher = |q: &Contrib<PanelSpec>| q.f("list").is_none() && q.spec.launcher != Some(false);
+    let make = |spec: &PanelSpec| PanelLauncherDesc::new(intern(&spec.id), spec.title.clone(), icon_of(ctx.plugin, spec), spec.order.unwrap_or(0) as i32)
+        .description(spec.description.clone().or_else(|| plug.manifest.description.clone()))
+        .opened(ctx.open_ids.contains(&spec.id));
+    let mut out = Vec::new();
+    let snap = {
         let c = plug.half.contribs.borrow();
-        if let Some(q) = panel_by_key(&c.panels, idx, key) {
-            let description = q.spec.description.clone().or_else(|| plug.manifest.description.clone());
-            out.push(
-                PanelLauncherDesc::new(intern(&q.spec.id), q.spec.title.clone(), icon_of(ctx.plugin, &q.spec), q.spec.order.unwrap_or(0) as i32)
-                    .description(description)
-                    .opened(ctx.open_ids.contains(&q.spec.id)),
-            );
+        if c.panels.iter().any(|q| is_launcher(q) && q.f("enabled").is_some()) {
+            c.panels.iter().filter(|q| is_launcher(q)).map(|q| (q.spec.clone(), q.f("enabled").cloned())).collect::<Vec<_>>()
+        } else {
+            out.extend(c.panels.iter().filter(|q| is_launcher(q) && q.spec.enabled != Some(false)).map(|q| make(&q.spec)));
+            Vec::new()
         }
+    };
+    for (spec, enabled) in snap {
+        if offered(app, i, &spec.id, spec.enabled, enabled.as_ref(), ctx.session_id) { out.push(make(&spec)); }
     }
     out.extend(commands::panel_menu_items(app, i, ctx.session_id));
     out
@@ -769,15 +764,23 @@ pub fn narrow_views(app: &App) -> Vec<(String, opencode_plugin_spec::PanelMobile
     }
     let mut out = Vec::new();
     for (i, p) in plugins.running() {
-        let (pid, count) = (p.manifest.id.as_str(), p.half.contribs.borrow().panels.len());
-        for idx in 0..count {
-            let Some(key) = offered_at(app, i, p, idx, session, |q| q.spec.mobile.is_some()) else { continue };
+        let pid = p.manifest.id.as_str();
+        let snap = {
             let c = p.half.contribs.borrow();
-            if let Some(q) = panel_by_key(&c.panels, idx, key)
-                && let Some(mobile) = &q.spec.mobile
-            {
-                out.push((crate::panels::panel_key(pid, &q.spec.id), mobile.clone()));
+            if c.panels.is_empty() { continue; }
+            if !c.panels.iter().any(|q| q.spec.mobile.is_some() && q.f("enabled").is_some()) {
+                for q in &c.panels {
+                    if q.spec.enabled != Some(false) && let Some(m) = &q.spec.mobile {
+                        out.push((crate::panels::panel_key(pid, &q.spec.id), m.clone()));
+                    }
+                }
+                continue;
             }
+            // Snapshot matching mobile panels before calling `enabled`; each VM can only mutate its own `contribs`.
+            c.panels.iter().filter_map(|q| { let m = q.spec.mobile.clone()?; Some((q.spec.id.clone(), q.spec.enabled, q.f("enabled").cloned(), m)) }).collect::<Vec<_>>()
+        };
+        for (id, enabled_val, enabled_fn, mobile) in snap {
+            if offered(app, i, &id, enabled_val, enabled_fn.as_ref(), session) { out.push((crate::panels::panel_key(pid, &id), mobile)); }
         }
     }
     out
