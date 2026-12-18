@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod cache_budget;
+mod download;
 mod search;
 mod sweep;
 pub mod code_paths;
@@ -124,6 +125,8 @@ pub struct SessionFiles {
     pub videos: HashMap<String, video::FileVideo>,
     /// Loaded PDF metadata and bounded bytes for inline browser-pane PDF preview.
     pub pdfs: HashMap<String, pdf::FilePdf>,
+    /// Paths whose inline preview exceeded the read budget (still downloadable via the toolbar).
+    pub(crate) too_large: HashSet<String>,
     /// Root workspace directory listing lifecycle (`packages/app/src/workspaces/files/tree-machine.ts`).
     pub tree_load: TreeLoad,
     /// Throttled refresh lifecycle for an already-loaded workspace tree.
@@ -195,6 +198,7 @@ impl Default for SessionFiles {
             script_loaded: HashSet::new(),
             videos: HashMap::new(),
             pdfs: HashMap::new(),
+            too_large: HashSet::new(),
             tree_load: TreeLoad::Idle,
             tree_refresh: TreeRefresh::Idle,
             tree_load_gen: 0,
@@ -247,6 +251,7 @@ impl SessionFiles {
         }
         self.evicted_previews.remove(path);
         self.evicted_docs.remove(path);
+        self.too_large.remove(path);
         self.doc_last_used.remove(path);
         self.code_paths.remove(path);
         let had_pdf = self.pdfs.remove(path).is_some();
@@ -515,6 +520,8 @@ pub struct FilesPane {
     /// Authenticated remote video downloads (`Authorization` header -> `TempMediaFile`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) auth_videos: video::AuthVideoDownloads,
+    /// In-flight byte-preserving file downloads from the artifact preview menu.
+    pub(crate) downloads: download::FileDownloads,
     /// The server watches the open files hold (`watch`).
     pub watches: watch::Watches,
     /// The active file tab last transitioned to (settled immediately, even for unwatched paths).
@@ -593,6 +600,7 @@ impl Default for FilesPane {
             read_servers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             auth_videos: Default::default(),
+            downloads: Default::default(),
             watches: Default::default(),
             shown: None,
             shown_watched: None,
