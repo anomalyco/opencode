@@ -437,6 +437,24 @@ fn system_updates_capability_emits_standalone_system_message() {
 }
 
 #[test]
+fn merges_consecutive_user_messages() {
+    let client = Client::default();
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
+        .api_key("test")
+        .model("gpt-4.1-mini");
+    let compiled = client
+        .compile_request(&Request::messages(
+            model,
+            vec![Message::user("Before."), Message::user("Retry.")],
+        ))
+        .unwrap();
+    assert_eq!(
+        compiled.body["messages"],
+        json!([{ "role": "user", "content": "Before.\n\nRetry." }])
+    );
+}
+
+#[test]
 fn labels_named_hoisted_tool_media_and_skips_unnamed_empty_and_pdf_attachments() {
     let client = Client::default();
     let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")

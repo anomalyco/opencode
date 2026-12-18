@@ -550,6 +550,24 @@ const lowerUserMessage = Effect.fnUntraced(function* (message: UserMessage, opti
   return { role: "user" as const, content }
 })
 
+const joinUserContent = (
+  previous: string | ReadonlyArray<OpenAIChatUserContent>,
+  next: string | ReadonlyArray<OpenAIChatUserContent>,
+): string | ReadonlyArray<OpenAIChatUserContent> => {
+  if (typeof previous === "string" && typeof next === "string") {
+    if (previous === "") return next
+    if (next === "") return previous
+    return `${previous}\n\n${next}`
+  }
+  const left: ReadonlyArray<OpenAIChatUserContent> =
+    typeof previous === "string" ? (previous === "" ? [] : [{ type: "text", text: previous }]) : previous
+  const right: ReadonlyArray<OpenAIChatUserContent> =
+    typeof next === "string" ? (next === "" ? [] : [{ type: "text", text: next }]) : next
+  if (left.length === 0) return right
+  if (right.length === 0) return left
+  return [...left, { type: "text", text: "\n\n" }, ...right]
+}
+
 const lowerAssistantMessage = Effect.fnUntraced(function* (
   message: AssistantMessage,
   configuredField: string | undefined,
@@ -654,12 +672,11 @@ const toolMessage = (toolCallID: string, text: string, cacheControl: OpenAIChatC
 })
 
 const lowerMessage = Effect.fnUntraced(function* (
-  message: UserMessage | AssistantMessage,
+  message: AssistantMessage,
   reasoningField: string | undefined,
   requireReasoning: boolean,
   options: MessageLoweringOptions,
 ) {
-  if (message.role === "user") return [yield* lowerUserMessage(message, options)]
   const lowered = yield* lowerAssistantMessage(message, reasoningField, requireReasoning, options)
   return [options.assistant?.(message, lowered) ?? lowered]
 })
@@ -810,6 +827,19 @@ const lowerMessages = Effect.fnUntraced(function* (
       continue
     }
     flushAttachments()
+    if (message.role === "user") {
+      const lowered = yield* lowerUserMessage(message, lowering)
+      const previous = messages.at(-1)
+      if (previous?.role === "user") {
+        messages[messages.length - 1] = {
+          role: "user",
+          content: joinUserContent(previous.content, lowered.content),
+        }
+      } else {
+        messages.push(lowered)
+      }
+      continue
+    }
     if (message.role === "assistant") {
       for (const part of message.content) {
         if (part.type === "tool-call") pendingToolCalls.add(part.id)
