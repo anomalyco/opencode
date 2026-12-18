@@ -419,7 +419,6 @@ impl App {
     // project the same run, including its Working age and terminal markers.
     fn start_execution(&mut self, sid: &str, started: i64) -> bool {
         self.stops.active_sync.note_execution(sid, true);
-        crate::rewind::take_back::forget(self, sid);
         let mut changed = false;
         if let Some(idx) = self.session_index(sid) {
             let busy = opencode_kit::model::OptTimestamp::some(started);
@@ -460,7 +459,6 @@ impl App {
             // (packages/client/src/solid/data.ts). Some synthetic messages have no visible notice.
             "session.synthetic" if !sid.is_empty() => {
                 if self.stops.has(sid) { return self.resume_delivery(sid, None, event_ms(data, *self.now_ms)); }
-                crate::rewind::take_back::forget(self, sid);
                 false
             }
             "session.step.started" if !sid.is_empty() && !self.stops.pending(sid)
@@ -472,7 +470,6 @@ impl App {
                 self.stops.active_sync.note_execution(sid, false);
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
                 crate::stop::confirmed(self, sid);
-                crate::rewind::take_back::run_ended(self, sid);
                 if is_shutdown_interrupt(ty, data) { return was; }
                 if let Some(idx) = self.session_index(sid) {
                     let idle = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));
