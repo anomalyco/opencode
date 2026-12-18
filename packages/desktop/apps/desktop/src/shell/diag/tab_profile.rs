@@ -58,14 +58,14 @@ pub fn run<H: DiagHost + 'static>(config: TabProfileConfig, build_spec: impl FnO
             for _ in 0..8 { rt.frame(1.0 / 60.0); }
         }
     }
-    for index in 0..rt.state.profile_transcript_count() {
+    rt.state.profile_for_each_transcript_encode(&mut |encode| {
         let bytes = procwatch::alloc::thread_allocated_bytes().unwrap_or(0);
         let start = Instant::now();
-        let Some(encoded) = rt.state.profile_encode_transcript(index) else { continue; };
+        let encoded = encode();
         println!("{}", serde_json::json!({ "phase": "offline-copy", "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
             "alloc_mb": (procwatch::alloc::thread_allocated_bytes().unwrap_or(0) - bytes) as f64 / 1_048_576.0,
             "encoded_bytes": encoded.len() }));
-    }
+    });
 }
 
 fn sample<H: DiagHost + 'static>(rt: &mut Runtime<H>, phase: &str, tab: Option<usize>, profile_events: bool) {

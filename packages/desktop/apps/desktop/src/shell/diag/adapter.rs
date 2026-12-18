@@ -303,16 +303,10 @@ impl DiagHost for App {
     }
 
     #[cfg(feature = "frame-profile")]
-    fn profile_transcript_count(&self) -> usize {
-        self.transcripts.len()
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_encode_transcript(&self, index: usize) -> Option<Vec<u8>> {
-        self.transcripts
-            .values()
-            .nth(index)
-            .map(|transcript| opencode_feature_restore::copies::encode(&transcript.messages))
+    fn profile_for_each_transcript_encode(&self, measure: &mut dyn FnMut(&dyn Fn() -> Vec<u8>)) {
+        for transcript in self.transcripts.values() {
+            measure(&|| opencode_feature_restore::copies::encode(&transcript.messages));
+        }
     }
 }
 

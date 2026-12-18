@@ -29,7 +29,9 @@ pub mod capture {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod viewer {
-    pub(crate) use super::adapter::{CAPTURE_VIEWER, CaptureViewerFeature};
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) use super::adapter::CAPTURE_VIEWER;
+    pub(crate) use super::adapter::CaptureViewerFeature;
     pub use super::viewer_impl::{
         CaptureViewerSlot, OVERLAY_ID, close, is_single_external_runecap_for, key, layer, on_close,
         open_bytes, open_bytes_with_focus, open_picker, poll, try_open_dropped_paths,

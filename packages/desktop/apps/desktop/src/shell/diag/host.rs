@@ -195,8 +195,5 @@ pub trait DiagHost: AppEnv + AppFeedback + AppOverlays {
     fn profile_tab_id(&self, tab: usize) -> &str;
 
     #[cfg(feature = "frame-profile")]
-    fn profile_transcript_count(&self) -> usize;
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_encode_transcript(&self, index: usize) -> Option<Vec<u8>>;
+    fn profile_for_each_transcript_encode(&self, measure: &mut dyn FnMut(&dyn Fn() -> Vec<u8>));
 }
