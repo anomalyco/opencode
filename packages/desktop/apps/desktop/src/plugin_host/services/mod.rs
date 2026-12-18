@@ -203,38 +203,49 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
     }
     let sig_fn = vmx.script_signal.val(ctx);
     let mut s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
-    let track_listeners = name == "Composer.TextChanged";
-    if track_listeners {
+    let is_composer_text = name == "Composer.TextChanged";
+    let is_contract_changed = name.starts_with("Contracts.") && name.ends_with(".Changed");
+    if is_composer_text || is_contract_changed {
         let half = Rc::downgrade(&vmx.half);
-        let on_change = ctx.new_local_fn("composer_text_signal_active", move |ctx, args| {
+        let sig_name = name.to_owned();
+        let on_change = ctx.new_local_fn("tracked_signal_active", move |ctx, args| {
             let active = arg_bool(args, 0).map_err(|e| e.to_val(ctx))?;
-            if let Some(half) = half.upgrade()
-                && half.set_composer_text_listening(vm, active)
-            {
-                crate::plugin_host::bump_signal_epoch();
-                cx::with_app(|app| {
-                    half.seen.borrow_mut().remove("Composer.TextChanged");
-                    if active {
-                        watch::baseline(app, &half, "Composer.TextChanged");
+            if let Some(half) = half.upgrade() {
+                if is_composer_text {
+                    if half.set_composer_text_listening(vm, active) {
+                        crate::plugin_host::bump_signal_epoch();
+                        cx::with_app(|app| {
+                            half.seen.borrow_mut().remove("Composer.TextChanged");
+                            if active {
+                                watch::baseline(app, &half, "Composer.TextChanged");
+                            }
+                            composer_state::refresh_composer_text_observers(app);
+                        });
                     }
-                    composer_state::refresh_composer_text_observers(app);
-                });
+                } else {
+                    half.set_contract_signal_listening(vm, &sig_name, active);
+                }
             }
             Ok(Val::UNDEFINED)
         });
-        s = opencode_plugin_runtime::chunk::eval_call(ctx, "=track_signal", TRACK_SIGNAL_JS, &[s, on_change])?;
+        s = opencode_plugin_runtime::chunk::eval_call(
+            ctx,
+            "=track_signal",
+            TRACK_SIGNAL_JS,
+            &[s, on_change],
+        )?;
     }
     let pin = JsVal::pin(ctx, s)
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
     vmx.half.signals.borrow_mut().entry(vm).or_default().insert(name.to_owned(), pin);
-    if !track_listeners {
+    if !is_composer_text {
         vmx.half.note_signal(name);
     }
     crate::plugin_host::bump_signal_epoch();
     Ok(s)
 }
 
-/// Wraps a `Composer.TextChanged` signal so `onChange(true/false)` fires strictly on `0 -> 1` and
+/// Wraps a watched signal (`Composer.TextChanged` or `Contracts.*.Changed`) so `onChange(true/false)` fires strictly on `0 -> 1` and
 /// `1 -> 0` listener transitions across `Connect`, `Once`, `Wait`, and `Disconnect` / `Fire`.
 const TRACK_SIGNAL_JS: &str = r#"
 return (function(sig, onChange) {
@@ -551,7 +562,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Tooltip(key) => super::ui::tooltip::dep_version(app, key).hash(&mut h),
         Dep::Server => (app.server_key(), app.can_write()).hash(&mut h),
         Dep::Servers => servers_version(app).hash(&mut h),
-        Dep::Contract(id) => store::contract_generation(id).hash(&mut h),
+        Dep::Contract(id) => store::contract_generation(app, id).hash(&mut h),
         Dep::Dev(name) => super::ui::surfaces::hash_data(&diag::get(app, name), &mut h),
         Dep::Console => super::console::version().hash(&mut h),
         Dep::Perf => crate::shell::perf::dep_version(app).hash(&mut h),

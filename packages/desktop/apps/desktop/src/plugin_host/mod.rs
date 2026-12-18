@@ -712,6 +712,15 @@ pub fn print_index(app: &App) {
 /// <seconds>` (the idle window a proof measures).
 impl Drop for PluginHost {
     fn drop(&mut self) {
+        let mut withdrew = false;
+        for p in &self.list {
+            if let Some(vm) = p.script().and_then(machines::LiveVm::vm_id).or_else(|| p.half.adopted_vm.get()) {
+                withdrew |= opencode_plugin_runtime::contracts::withdraw_vm(&p.half.id, plugin::Kind::Window, vm);
+            }
+        }
+        if withdrew {
+            let _ = EPOCH.try_with(|e| e.set(e.get().wrapping_add(1)));
+        }
         dormant::close(self);
         if !crate::flag("--plugin-metrics") {
             return;
