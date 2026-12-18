@@ -420,7 +420,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                                 .collect()
                         };
                         r.extra_known.extend(to_seed);
-                        upsert_latest(&mut r.extra_known, roots, |a, b| a.id == b.id, |s| s.updated);
+                        upsert_latest(&mut r.extra_known, roots, |s| s.id.clone(), |s| s.updated);
                         r.rev = next_remote_rev();
                     }
                     search::Event::Answered { attempt: reply.attempt, items: Vec::new() }
