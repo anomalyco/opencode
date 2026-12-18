@@ -1,7 +1,6 @@
 //! Reasoning disclosure rows and expanded thought Markdown views ([`super`]).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{El, TextStyle, col, row, text};
@@ -358,14 +357,14 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
         {
             return split_el;
         }
-        markdown_styled_wrap_scanned::<S, (&[Range<usize>], rune_kit::Highlight)>(
+        markdown_styled_wrap_scanned::<S>(
             p,
             body_str,
             reveal,
             part.streaming,
             animate,
             style,
-            Vec::new(),
+            &[],
             crate::copied::empty(),
             || None,
             || None,
@@ -489,14 +488,14 @@ fn try_render_reasoning_split<S: TimelineHost>(
     };
 
     let prefix_el = rune::memo(prefix_key, prefix_ver, || {
-        markdown_styled_wrap_split::<S, (&[Range<usize>], rune_kit::Highlight)>(
+        markdown_styled_wrap_split::<S>(
             p,
             settled,
             0.0,
             false,
             animate,
             style.clone(),
-            Vec::new(),
+            &[],
             crate::copied::empty(),
             || None,
             || None,
@@ -523,14 +522,14 @@ fn try_render_reasoning_split<S: TimelineHost>(
         let mixed_epoch = k.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (info.split as u64);
         rune_kit::markdown::StreamSourceKey::new(k.source_id, mixed_epoch, tail.len())
     });
-    let tail_el = markdown_styled_wrap_split::<S, (&[Range<usize>], rune_kit::Highlight)>(
+    let tail_el = markdown_styled_wrap_split::<S>(
         p,
         tail,
         reveal,
         true,
         animate,
         style.clone(),
-        Vec::new(),
+        &[],
         crate::copied::empty(),
         || None,
         || None,
