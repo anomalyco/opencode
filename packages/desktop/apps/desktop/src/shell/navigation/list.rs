@@ -60,19 +60,12 @@ pub fn animate_moves(s: &mut App, tx: &mut Tx, ingest: impl FnOnce(&mut App, &mu
     changed
 }
 
-/// After a change that unpinned `uid`, keeps the list's content where it shows while the
-/// pinned block above it shuts, so the list grows `uid`'s place open on its spring. A virtual list
-/// read away from its end lands a new row at its full height, pushing every row under it down in
-/// one frame, unless a kept element drives its viewport. Holding the content's top can only scroll
-/// it toward the top, which stays clamped at the top, so the list rides up with the block.
-pub fn hold_for_unpin(s: &App, uid: &str, tx: &mut Tx) {
-    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
-        return;
-    }
-    let (_, view) = super::cached_view(s);
-    let shelf = s.settings.new_navigation.running_tray().then_some(view.shelf_idx).flatten();
-    let listed = view.sections.iter().enumerate().any(|(i, sec)| Some(i) != view.pinned_idx && Some(i) != shelf && sec.rows.iter().any(|r| r.uid() == uid));
-    if listed {
+/// After a pin or unpin, keeps the list's content where it shows, so the list grows the row's new
+/// place open on its spring as the old one shuts. A virtual list read away from its end lands a
+/// new row at its full height, pushing every row under it down in one frame, unless a kept element
+/// drives its viewport; holding the content's top holds the scroll where it is.
+pub fn hold_scroll(s: &App, tx: &mut Tx) {
+    if s.nav_surface() == crate::tabs::actions::NavSurface::Sessions {
         tx.keep_on_screen(GUTTER_KEY);
     }
 }
@@ -372,16 +365,6 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(scroller)
         .children(shelf);
 
-    // Pinned sessions sit above the list, apart from the scrolling list and without a title. The
-    // block is a growth stack that stays mounted, so the first pin opens it and the last one closes
-    // it on the rows' springs while the list slides.
-    let pinned_rows = list_view.pinned_idx.map(|idx| {
-        let rows = render_section_rows(s, p, &list_view.sections[idx], shown, &input.servers, &settings.row_actions, &list_view.relocated);
-        // The list's 12 pt section gap below, as between any two sections.
-        super::row::slot(col().key("nav-pinned-rows").w_full().pb(12.0).child(rows))
-    });
-    let pinned = col().key("nav-pinned").w_full().growth(GrowthSpec::default()).children(pinned_rows);
-
     col()
         .key("nav-sessions-root")
         .w_full()
@@ -391,7 +374,6 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(actions)
         // The same 10 pt below the actions whether pins or the first heading come next.
         .child(el().key("nav-actions-gap").h(10.0))
-        .child(pinned)
         .child(panes)
 }
 

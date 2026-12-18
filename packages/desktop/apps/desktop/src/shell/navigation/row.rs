@@ -101,7 +101,7 @@ pub(super) fn render_section_rows(
     list
 }
 
-/// A row's place in a growth stack (the pinned block, the list's virtual rows). The row inside
+/// A row's place in a growth stack (the list's virtual rows, the Running shelf). The row inside
 /// keeps its full height, so a row flying in arrives whole rather than cropped to a place that is
 /// still opening. The place folds open and shut on the flight's spring with no hold, so the place
 /// a flying row leaves closes as the one it heads for opens, and rows below stay still.
