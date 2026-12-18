@@ -265,7 +265,6 @@ impl FilesPane {
     pub fn remove_session(&mut self, id: &str) {
         self.clear_script_pins(id);
         crate::markdown::evict_session(id);
-        self.stl_renders.forget_session(id);
         let Some(mut sess) = self.sessions.remove(id) else { return };
         for (_, mut doc) in sess.docs.drain() {
             doc.release_buffers_off_ui();

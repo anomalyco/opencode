@@ -136,7 +136,7 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         let wrap = pane.wrap;
         let seq = pane.next_image_seq();
         let dseq = pane.next_doc_seq();
-        let mut stl_capture: Option<(Arc<stl::Mesh>, usize)> = None;
+        let mut stl_capture: Option<(Arc<stl::Mesh>, usize, rune::Pixels)> = None;
         let (picture, svg_deferred, body) = match body {
             content::Body::Image { len, image } => (
                 image.map(|h| image::FileImage::from_handle(h, len as u64, false, seq)),
@@ -153,8 +153,8 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             },
             // An STL previews through the image stage (its opening-angle frame) with the binary
             // stub doc behind it; the mesh and its angles join the session's `stl_views`.
-            content::Body::Stl { len, mesh, image } => {
-                stl_capture = Some((mesh, len));
+            content::Body::Stl { len, mesh, image, pixels } => {
+                stl_capture = Some((mesh, len, pixels));
                 (
                     image.map(|h| image::FileImage::from_handle(h, len as u64, false, seq)),
                     None,
@@ -170,8 +170,8 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             (None, Some(len)) => ws.defer_svg_image(path.clone(), len),
             (None, None) => ws.remove_image(&path),
         }
-        if let Some((mesh, len)) = stl_capture {
-            ws.stl_views.insert(path.clone(), stl::StlView::new(mesh, len));
+        if let Some((mesh, len, pixels)) = stl_capture {
+            ws.stl_views.insert(path.clone(), stl::StlView::new(mesh, len, pixels));
         }
         if matches!(body, content::Body::Missing) {
             ws.md.remove(&path);

@@ -1,18 +1,17 @@
 //! STL (3D mesh) previews in the Files panel: extension detection, bounded parsing of ASCII and
 //! binary STL files, a CPU rasterizer that shades the mesh into RGBA pixels, the per-file view
 //! state (mesh + drag-to-rotate angles), the rotation stage, and the background worker that
-//! re-renders a rotated view. The rendered RGBA feeds the existing image pipeline
-//! (`ImageCache::rgba`), so an STL preview gets the image stage's fit, eviction and memory budgets
-//! for free; drag rotation asks [`Renders`] for one more render and the newest angle always wins.
+//! re-renders a rotated view. The opening frame also enters the image pipeline
+//! (`ImageCache::rgba`) for its eviction and memory budgets; rotated frames stream straight into
+//! the view's [`rune::Pixels`] (GPU-rendered where available, see `gpu`), and drag rotation asks
+//! [`Renders`] for one more render while the newest angle always wins.
 
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 
 use opencode_ui::palette::Pal;
-use rune::{Drag, El, ImageCache, Phase, SurfaceFit, Waker, el};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rune::{Drag, El, Phase, SurfaceFit, el};
 
 use crate::{FilesHost, SessionFiles};
 
@@ -238,63 +237,59 @@ pub(crate) const FILL_STRENGTH: f32 = 0.3;
 /// The model's neutral grey-blue ground colour.
 pub(crate) const BASE_COLOR: [f32; 3] = [0.76, 0.78, 0.81];
 
-/// Renders `mesh` from `yaw` (around the vertical axis) and `pitch` (around the horizontal) into
-/// a `width` x `height` RGBA buffer: perspective-projected, fit with a margin, flat-shaded with a
-/// key and a fill light over a transparent ground, occluded by a z-buffer. Runs on a background
-/// worker, never the UI thread.
-pub fn render(mesh: &Mesh, yaw: f32, pitch: f32, width: u32, height: u32) -> Vec<u8> {
-    let (w, h) = (width as usize, height as usize);
-    let mut rgba = vec![0u8; w * h * 4];
-    if mesh.tris.is_empty() || w < 2 || h < 2 || !mesh.radius.is_finite() || mesh.radius <= 0.0 {
-        return rgba;
+/// One frame's camera: the yaw-then-pitch rotation, the camera's distance from the model's
+/// center, and the screen fit. The fit keeps the model's bounding sphere inside the frame with a
+/// margin, centred, so the model holds its size and place however it turns.
+#[derive(Clone, Copy)]
+pub(crate) struct Camera {
+    pub(crate) sin_yaw: f32,
+    pub(crate) cos_yaw: f32,
+    pub(crate) sin_pitch: f32,
+    pub(crate) cos_pitch: f32,
+    /// The camera sits at `-dist` looking toward the origin; every point keeps a positive depth.
+    pub(crate) dist: f32,
+    /// Pixels per unit of projected screen space (`x / depth`).
+    pub(crate) fit: f32,
+}
+
+/// The camera for `radius` at the given angles in a `w` x `h` frame, or `None` when the frame or
+/// the mesh is too small or degenerate to draw.
+pub(crate) fn camera(radius: f32, yaw: f32, pitch: f32, w: f32, h: f32) -> Option<Camera> {
+    if w < 2.0 || h < 2.0 || !radius.is_finite() || radius <= 0.0 {
+        return None;
     }
     let (sin_yaw, cos_yaw) = yaw.sin_cos();
     let (sin_pitch, cos_pitch) = pitch.sin_cos();
-    // The camera sits at `-dist` looking toward the origin; every point keeps a positive depth.
-    let dist = mesh.radius * 2.8 + 1e-3;
-    let margin = 0.06 * (w.min(h) as f32);
-    // Pass 1: rotate, project, and bound the model's screen extent.
-    let mut proj: Vec<[f32; 3]> = vec![[0.0; 3]; mesh.tris.len() * 3];
-    let mut bx0 = f32::MAX;
-    let mut bx1 = f32::MIN;
-    let mut by0 = f32::MAX;
-    let mut by1 = f32::MIN;
-    for (ti, t) in mesh.tris.iter().enumerate() {
-        for k in 0..3 {
-            let p = t.v[k];
-            let (x1, z1) = (p[0] * cos_yaw + p[2] * sin_yaw, -p[0] * sin_yaw + p[2] * cos_yaw);
-            let y2 = p[1] * cos_pitch - z1 * sin_pitch;
-            let z2 = p[1] * sin_pitch + z1 * cos_pitch;
-            let depth = dist + z2;
-            let inv = 1.0 / depth;
-            let (sx, sy) = (x1 * inv, -y2 * inv);
-            proj[ti * 3 + k] = [sx, sy, depth];
-            bx0 = bx0.min(sx);
-            bx1 = bx1.max(sx);
-            by0 = by0.min(sy);
-            by1 = by1.max(sy);
-        }
-    }
-    let (bw, bh) = (bx1 - bx0, by1 - by0);
-    if !bw.is_finite() || !bh.is_finite() || bw <= 1e-9 || bh <= 1e-9 {
+    let dist = radius * 2.8 + 1e-3;
+    // The sphere's silhouette half-width in projected units: the tangent of its half-angle.
+    let half = radius / (dist * dist - radius * radius).sqrt();
+    let fit = (w.min(h) / 2.0 - 0.06 * w.min(h)).max(1.0) / half;
+    Some(Camera { sin_yaw, cos_yaw, sin_pitch, cos_pitch, dist, fit })
+}
+
+/// Renders `mesh` from `yaw` (around the vertical axis) and `pitch` (around the horizontal) into
+/// a `width` x `height` RGBA buffer: perspective-projected, fit by [`camera`], flat-shaded with a
+/// key and a fill light over a transparent ground, occluded by a perspective-correct depth
+/// buffer. The CPU fallback for the GPU path; runs on a background worker, never the UI thread.
+pub fn render(mesh: &Mesh, yaw: f32, pitch: f32, width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    let (w_f, h_f) = (w as f32, h as f32);
+    let Some(cam) = camera(mesh.radius, yaw, pitch, w_f, h_f).filter(|_| !mesh.tris.is_empty()) else {
         return rgba;
-    }
-    let fit = ((w as f32 - 2.0 * margin).max(1.0) / bw).min((h as f32 - 2.0 * margin).max(1.0) / bh);
-    let ox = (w as f32 - bw * fit) / 2.0 - bx0 * fit;
-    let oy = (h as f32 - bh * fit) / 2.0 - by0 * fit;
-    // Pass 2: rasterize with a z-buffer, flat-shading each triangle once.
-    let mut zbuf = vec![f32::MAX; w * h];
-    let w_f = w as f32;
-    let h_f = h as f32;
-    for (ti, t) in mesh.tris.iter().enumerate() {
-        let corners = [
-            [proj[ti * 3][0] * fit + ox, proj[ti * 3][1] * fit + oy, proj[ti * 3][2]],
-            [proj[ti * 3 + 1][0] * fit + ox, proj[ti * 3 + 1][1] * fit + oy, proj[ti * 3 + 1][2]],
-            [proj[ti * 3 + 2][0] * fit + ox, proj[ti * 3 + 2][1] * fit + oy, proj[ti * 3 + 2][2]],
-        ];
-        let (x0, y0, z0) = (corners[0][0], corners[0][1], corners[0][2]);
-        let (x1, y1, z1) = (corners[1][0], corners[1][1], corners[1][2]);
-        let (x2, y2, z2) = (corners[2][0], corners[2][1], corners[2][2]);
+    };
+    // Screen-space barycentrics interpolate `1 / depth` exactly under perspective (depth itself
+    // they don't), so the buffer keeps the largest `1 / depth`: the nearest surface wins.
+    let mut zbuf = vec![0.0f32; w * h];
+    let corner = |p: [f32; 3]| {
+        let r = rotate(p, cam.sin_yaw, cam.cos_yaw, cam.sin_pitch, cam.cos_pitch);
+        let inv = 1.0 / (cam.dist + r[2]);
+        [r[0] * inv * cam.fit + w_f / 2.0, -r[1] * inv * cam.fit + h_f / 2.0, inv]
+    };
+    for t in &mesh.tris {
+        let [x0, y0, z0] = corner(t.v[0]);
+        let [x1, y1, z1] = corner(t.v[1]);
+        let [x2, y2, z2] = corner(t.v[2]);
         let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
         if area.abs() < 1e-9 {
             continue;
@@ -307,7 +302,7 @@ pub fn render(mesh: &Mesh, yaw: f32, pitch: f32, width: u32, height: u32) -> Vec
         if min_x > max_x || min_y > max_y {
             continue;
         }
-        let n = rotate(t.n, sin_yaw, cos_yaw, sin_pitch, cos_pitch);
+        let n = rotate(t.n, cam.sin_yaw, cam.cos_yaw, cam.sin_pitch, cam.cos_pitch);
         let light = AMBIENT
             + KEY_STRENGTH * dot(n, KEY_LIGHT).max(0.0)
             + FILL_STRENGTH * dot(n, FILL_LIGHT).max(0.0);
@@ -329,12 +324,12 @@ pub fn render(mesh: &Mesh, yaw: f32, pitch: f32, width: u32, height: u32) -> Vec
                 if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                     continue;
                 }
-                let depth = z0 * w0 + z1 * w1 + z2 * w2;
+                let inv_depth = z0 * w0 + z1 * w1 + z2 * w2;
                 let idx = row + px;
-                if depth >= zbuf[idx] {
+                if inv_depth <= zbuf[idx] {
                     continue;
                 }
-                zbuf[idx] = depth;
+                zbuf[idx] = inv_depth;
                 let o = idx * 4;
                 rgba[o] = r;
                 rgba[o + 1] = g;
@@ -365,10 +360,12 @@ pub const FULL_SCALE: f32 = 2.0;
 const DRAG_SCALE: f32 = 1.0;
 
 /// The render target's size in pixels from the stage's size in points at `scale` render pixels
-/// per point, clamped to sane bounds before layout.
+/// per point. One uniform factor keeps the stage's shape within 1920 x 1440 (and a pre-layout
+/// stage at a sane minimum), so draft and full frames share an aspect and never jump.
 pub fn render_size(stage: [f32; 2], scale: f32) -> [u32; 2] {
-    let px = |v: f32, lo: f32, hi: f32| (v * scale).round().clamp(lo, hi) as u32;
-    [px(stage[0], 320.0, 1920.0), px(stage[1], 240.0, 1440.0)]
+    let [w, h] = [stage[0].max(160.0) * scale, stage[1].max(120.0) * scale];
+    let shrink = (1920.0 / w).min(1440.0 / h).min(1.0);
+    [(w * shrink).round().max(2.0) as u32, (h * shrink).round().max(2.0) as u32]
 }
 
 /// One press's rotation gesture on a file's [`StlView`]: idle between gestures, or turning —
@@ -388,6 +385,10 @@ pub struct StlView {
     pub mesh: Arc<Mesh>,
     /// The file's size in bytes, for the toolbar meta and re-rendered frames.
     pub bytes: usize,
+    /// The frame the stage shows, seeded with the opening frame. Rotation renders stream into it
+    /// from the worker ([`rune::Pixels::set`]): no per-frame image, decode or swap, and the last
+    /// frame stays up until the next one uploads.
+    pub pixels: rune::Pixels,
     yaw: Cell<f32>,
     pitch: Cell<f32>,
     /// The file's in-progress rotation gesture.
@@ -396,10 +397,11 @@ pub struct StlView {
 
 impl StlView {
     /// A new view at the opening angles.
-    pub fn new(mesh: Arc<Mesh>, bytes: usize) -> Self {
+    pub fn new(mesh: Arc<Mesh>, bytes: usize, pixels: rune::Pixels) -> Self {
         Self {
             mesh,
             bytes,
+            pixels,
             yaw: Cell::new(DEFAULT_YAW),
             pitch: Cell::new(DEFAULT_PITCH),
             drag: Cell::new(StlDrag::Idle),
@@ -430,7 +432,7 @@ impl StlView {
     }
 }
 
-/// One rotation request: what to render, for which file, at which attempt.
+/// One rotation request: what to render, for which file, into which frame handle.
 pub struct RenderRequest {
     pub(crate) sid: String,
     pub(crate) path: String,
@@ -438,207 +440,98 @@ pub struct RenderRequest {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
     pub(crate) size: [u32; 2],
+    /// The view's frame handle the worker writes into.
+    pub(crate) pixels: rune::Pixels,
 }
 
-/// What a worker sent back: the rendered frame for its request's attempt, or `None` when the
-/// cache was gone.
-pub struct Rendered {
-    pub sid: String,
-    pub path: String,
-    pub attempt: u64,
-    /// The mesh the frame was rendered from, so a re-read that replaced the mesh drops it.
-    pub mesh: Arc<Mesh>,
-    pub image: Option<rune::Image>,
+/// The `stl-render` worker's lifecycle: not yet spawned (no STL has rotated), running with its
+/// request channel, or gone (the spawn or the channel failed), after which rotation is a no-op.
+#[derive(Default)]
+enum Worker {
+    #[default]
+    Unstarted,
+    Running(Sender<RenderRequest>),
+    Dead,
 }
 
-/// What the worker receives: a request, its attempt number, and the shared image cache.
-struct WorkerMsg {
-    req: RenderRequest,
-    attempt: u64,
-    cache: Option<Arc<ImageCache>>,
-}
-
-/// A queued rotation render's key: the session and file path it belongs to.
-type RenderKey = (String, String);
-/// A queued rotation render: the request and the image cache to draw into.
-type RenderSlot = (RenderRequest, Option<Arc<ImageCache>>);
-
-/// Rotation renders in flight: at most one per file, with the newest angle queued behind it, so
-/// a fast drag costs one render per frame rather than one per pointer event. The worker is a
-/// single `stl-render` task spawned on the first request; answers land on the pane's waker.
+/// Rotation renders. Requests go straight to one `stl-render` worker, which drains everything
+/// queued and draws only each file's newest angle, back to back: no reply, no UI-thread round
+/// trip between frames. Each frame streams into its view's [`rune::Pixels`], which wakes the
+/// window itself, and every superseded request (and its mesh reference) drops on the worker.
+#[derive(Default)]
 pub struct Renders {
-    spawned: bool,
-    dead: bool,
-    to_worker: Sender<WorkerMsg>,
-    inbox: Option<Receiver<WorkerMsg>>,
-    result_tx: Option<Sender<Rendered>>,
-    rx: Receiver<Rendered>,
-    /// Answers the worker sent but the pane has not taken yet, so [`Self::has_active`] keeps
-    /// polling until a closed file's late frame has been drained and dropped.
-    landed: Arc<AtomicUsize>,
-    waker: Option<Waker>,
-    pending: FxHashMap<RenderKey, RenderSlot>,
-    in_flight: FxHashSet<RenderKey>,
-    next: u64,
-}
-
-impl Default for Renders {
-    fn default() -> Self {
-        let (to_tx, to_rx) = channel();
-        let (from_tx, from_rx) = channel();
-        Self {
-            spawned: false,
-            dead: false,
-            to_worker: to_tx,
-            inbox: Some(to_rx),
-            result_tx: Some(from_tx),
-            rx: from_rx,
-            landed: Arc::new(AtomicUsize::new(0)),
-            waker: None,
-            pending: FxHashMap::default(),
-            in_flight: FxHashSet::default(),
-            next: 0,
-        }
-    }
+    worker: Worker,
 }
 
 impl Renders {
-    /// Wakes the pane when a render lands.
-    pub fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
-    }
-
-    /// True while any rotation render is in flight or its answer has not been taken yet, so quiet
-    /// polling keeps ticking until every started render's frame has landed and been dropped.
-    pub fn has_active(&self) -> bool {
-        !self.in_flight.is_empty() || self.landed.load(Ordering::Relaxed) > 0
-    }
-
-    /// Asks for `path`'s next rotation render. A render already in flight keeps going; the new
-    /// angles wait as the file's single pending slot, dispatched when the current one lands.
-    pub fn request(&mut self, req: RenderRequest, cache: Option<Arc<ImageCache>>) {
-        if self.dead {
-            return;
+    /// Asks for `path`'s next rotation render; a newer request for the same file replaces it if
+    /// the worker hasn't reached it yet.
+    pub fn request(&mut self, req: RenderRequest) {
+        if matches!(self.worker, Worker::Unstarted) {
+            self.worker = spawn_worker();
         }
-        self.ensure_worker();
-        let key = (req.sid.clone(), req.path.clone());
-        self.pending.insert(key, (req, cache));
-        self.dispatch();
-    }
-
-    /// Takes one finished render, if any.
-    pub fn take(&self) -> Option<Rendered> {
-        let rendered = self.rx.try_recv().ok()?;
-        self.landed.fetch_sub(1, Ordering::Relaxed);
-        Some(rendered)
-    }
-
-    /// A landed render was handled: the file's slot frees up and its queued angle (if any) goes.
-    pub fn finish(&mut self, sid: &str, path: &str) {
-        let key = (sid.to_owned(), path.to_owned());
-        self.in_flight.remove(&key);
-        self.dispatch();
-    }
-
-    /// A closed session's renders: queued requests drop (meshes off the UI thread), and late
-    /// answers are dropped by [`Self::take`]'s caller.
-    pub fn forget_session(&mut self, sid: &str) {
-        self.pending.retain(|(s, _), _| s != sid);
-        self.in_flight.retain(|(s, _)| s != sid);
-    }
-    fn ensure_worker(&mut self) {
-        if self.spawned || self.dead {
-            return;
-        }
-        self.spawned = true;
-        let Some(inbox) = self.inbox.take() else { return };
-        let Some(result_tx) = self.result_tx.take() else { self.dead = true; return };
-        let landed = self.landed.clone();
-        let waker = self.waker.clone();
-        let spawned = rune::task::spawn("stl-render", move || {
-            // Native frames draw on the GPU when one is available; the CPU rasterizer covers
-            // wasm32 and every frame the GPU path can't take.
-            #[cfg(not(target_arch = "wasm32"))]
-            let mut gpu = gpu::Gpu::default();
-            loop {
-                #[cfg(not(target_arch = "wasm32"))]
-                let next = gpu.next(&inbox);
-                #[cfg(target_arch = "wasm32")]
-                let next = inbox.recv().ok();
-                let Some(msg) = next else { break };
-                let image = msg.cache.as_ref().map(|c| {
-                    let (rw, rh) = (msg.req.size[0], msg.req.size[1]);
-                    let (mesh, yaw, pitch) = (&msg.req.mesh, msg.req.yaw, msg.req.pitch);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let rgba = gpu.render(mesh, yaw, pitch, rw, rh).unwrap_or_else(|| render(mesh, yaw, pitch, rw, rh));
-                    #[cfg(target_arch = "wasm32")]
-                    let rgba = render(mesh, yaw, pitch, rw, rh);
-                    c.rgba(rw, rh, rgba)
-                });
-                let done = Rendered {
-                    sid: msg.req.sid.clone(),
-                    path: msg.req.path.clone(),
-                    attempt: msg.attempt,
-                    mesh: msg.req.mesh.clone(),
-                    image,
-                };
-                if result_tx.send(done).is_ok() {
-                    // Counted before waking so a pane woken by the answer always sees it pending.
-                    landed.fetch_add(1, Ordering::Relaxed);
-                    if let Some(w) = &waker {
-                        w();
-                    }
-                }
-            }
-        });
-        if spawned.is_err() {
-            self.dead = true;
-            eprintln!("stl render didn't start");
-        }
-    }
-
-    fn dispatch(&mut self) {
-        if self.dead {
-            return;
-        }
-        loop {
-            let Some(key) = self
-                .pending
-                .keys()
-                .find(|k| !self.in_flight.contains(*k))
-                .cloned()
-            else {
-                return;
-            };
-            let Some((req, cache)) = self.pending.remove(&key) else { return };
-            self.in_flight.insert(key.clone());
-            let attempt = self.next.wrapping_add(1);
-            self.next = attempt;
-            if self.to_worker.send(WorkerMsg { req, attempt, cache }).is_err() {
-                self.in_flight.remove(&key);
-                self.dead = true;
-                eprintln!("stl render worker gone");
-            }
+        let Worker::Running(to_worker) = &self.worker else { return };
+        if to_worker.send(req).is_err() {
+            eprintln!("stl render worker gone");
+            self.worker = Worker::Dead;
         }
     }
 }
+
+fn spawn_worker() -> Worker {
+    let (to_worker, inbox) = channel::<RenderRequest>();
+    let spawned = rune::task::spawn("stl-render", move || {
+        // Native frames draw on the GPU when one is available; the CPU rasterizer covers wasm32
+        // and every frame the GPU path can't take.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut gpu = gpu::Gpu::default();
+        loop {
+            #[cfg(not(target_arch = "wasm32"))]
+            let first = gpu.next(&inbox);
+            #[cfg(target_arch = "wasm32")]
+            let first = inbox.recv().ok();
+            let Some(first) = first else { break };
+            // Only each file's newest queued angle is worth drawing; the rest drop here.
+            let mut batch = vec![first];
+            while let Ok(more) = inbox.try_recv() {
+                match batch.iter_mut().find(|r| r.sid == more.sid && r.path == more.path) {
+                    Some(slot) => *slot = more,
+                    None => batch.push(more),
+                }
+            }
+            for req in batch {
+                let [rw, rh] = req.size;
+                let (mesh, yaw, pitch) = (&req.mesh, req.yaw, req.pitch);
+                #[cfg(not(target_arch = "wasm32"))]
+                let rgba = gpu.render(mesh, yaw, pitch, rw, rh).unwrap_or_else(|| render(mesh, yaw, pitch, rw, rh));
+                #[cfg(target_arch = "wasm32")]
+                let rgba = render(mesh, yaw, pitch, rw, rh);
+                req.pixels.set(rw, rh, rgba);
+            }
+        }
+    });
+    if spawned.is_err() {
+        eprintln!("stl render didn't start");
+        return Worker::Dead;
+    }
+    Worker::Running(to_worker)
+}
+
 /// Requests `path`'s next rotation render: `mesh` at the angles drawn into the session's image
 /// cache at `size` render pixels — a draft while a drag turns, full resolution once the gesture
 /// releases.
-fn request_turn<H: FilesHost>(
-    s: &mut H,
-    sid: &str,
-    path: &str,
-    mesh: Arc<Mesh>,
-    yaw: f32,
-    pitch: f32,
-    size: [u32; 2],
-) {
-    let Some(cache) = s.files().images.clone() else { return };
-    s.files_mut().stl_renders.request(
-        RenderRequest { sid: sid.to_owned(), path: path.to_owned(), mesh, yaw, pitch, size },
-        Some(cache),
-    );
+fn request_turn<H: FilesHost>(s: &mut H, sid: &str, path: &str, (yaw, pitch): (f32, f32), size: [u32; 2]) {
+    let Some(view) = s.files().sessions.get(sid).and_then(|w| w.stl_views.get(path)) else { return };
+    let (mesh, pixels) = (view.mesh.clone(), view.pixels.clone());
+    s.files_mut().stl_renders.request(RenderRequest {
+        sid: sid.to_owned(),
+        path: path.to_owned(),
+        mesh,
+        yaw,
+        pitch,
+        size,
+        pixels,
+    });
 }
 
 /// Re-renders `path`'s settled frame after the stage's size changed, so a resized panel (or a
@@ -652,18 +545,11 @@ fn rerender_settled<H: FilesHost>(s: &mut H, sid: &str, path: &str, stage: [f32;
         return;
     }
     let want = render_size(stage, FULL_SCALE);
-    let shown = s
-        .files()
-        .sessions
-        .get(sid)
-        .and_then(|w| w.images.get(path))
-        .and_then(|img| img.shown().size());
-    if shown == Some(want) {
+    if view.pixels.size() == (want[0], want[1]) {
         return;
     }
-    let (yaw, pitch) = view.angles();
-    let mesh = view.mesh.clone();
-    request_turn(s, sid, path, mesh, yaw, pitch, want);
+    let angles = view.angles();
+    request_turn(s, sid, path, angles, want);
 }
 
 /// The rotation-only stage for an open STL: the rendered frame fitted to the panel, dragged to
@@ -676,18 +562,19 @@ pub fn stage<H: FilesHost + 'static>(
     path: &str,
     ws: &SessionFiles,
 ) -> El {
-    let Some(img) = ws.images.get(path) else {
+    let Some(view) = ws.stl_views.get(path) else {
         return el().key("artifact-stage").grow(1.0).min_h(0.0).w_full().fill(p.bg_base);
     };
     // `pixels_fit` letterboxes inside the element's own rect, which layout derives from the
     // element's bounds — a bare `pixels_fit` under `.center()` lays out at 0x0 and draws
     // nothing. `aspect_fit` with the frame's ratio takes the largest box of that ratio inside
     // the stage, the documented idiom for a picture in a bounded cell.
-    let ratio = img.shown().size().map_or(1.0, |[w, h]| w as f32 / h.max(1) as f32);
+    let (fw, fh) = view.pixels.size();
+    let ratio = if fw > 0 && fh > 0 { fw as f32 / fh as f32 } else { 1.0 };
     let picture = el()
         .key("artifact-media")
         .aspect_fit(ratio)
-        .pixels_fit(img.shown().pixels(), SurfaceFit::Fit);
+        .pixels_fit(&view.pixels, SurfaceFit::Fit);
     let (sid, path) = (sid.to_owned(), path.to_owned());
     let (layout_sid, layout_path) = (sid.clone(), path.clone());
     let stage = el()
@@ -720,8 +607,7 @@ pub fn stage<H: FilesHost + 'static>(
                     if dx != 0.0 || dy != 0.0 {
                         let (yaw, pitch) = view.turn(dx, dy);
                         view.drag.set(StlDrag::Turning { applied: [drag.dx, drag.dy], turned: true });
-                        let mesh = view.mesh.clone();
-                        request_turn(s, &sid, &path, mesh, yaw, pitch, render_size(stage_size, DRAG_SCALE));
+                        request_turn(s, &sid, &path, (yaw, pitch), render_size(stage_size, DRAG_SCALE));
                     }
                     tx.live_only();
                 }
@@ -732,9 +618,8 @@ pub fn stage<H: FilesHost + 'static>(
                     };
                     view.drag.set(StlDrag::Idle);
                     if turned {
-                        let (yaw, pitch) = view.angles();
-                        let mesh = view.mesh.clone();
-                        request_turn(s, &sid, &path, mesh, yaw, pitch, render_size(stage_size, FULL_SCALE));
+                        let angles = view.angles();
+                        request_turn(s, &sid, &path, angles, render_size(stage_size, FULL_SCALE));
                     }
                     tx.live_only();
                 }

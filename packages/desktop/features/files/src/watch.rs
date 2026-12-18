@@ -196,7 +196,6 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
             prev.cancel();
             shrink_if_empty(&mut pane.find_fetches);
         }
-        pane.stl_renders.forget_session(sid);
         pane.prune_dead_shared_dirs();
         if pane.shown_watched.as_ref().is_some_and(|(shown, _)| shown == sid) {
             pane.shown_watched = None;

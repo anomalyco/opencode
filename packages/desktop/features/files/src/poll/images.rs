@@ -136,38 +136,3 @@ pub(super) fn evict_background_images(host: &mut dyn FilesHost, visible: &[(Stri
     pane.maybe_drop_image_cache();
     evicted
 }
-
-/// Swaps in the rotation frames the `stl-render` worker landed: a frame rendered from the mesh
-/// the file still shows replaces its image (keeping zoom); a re-read that replaced the mesh drops
-/// the stale frame. Always frees the file's render slot, so its queued angle goes next.
-pub(super) fn poll_stl_renders(host: &mut dyn FilesHost) -> bool {
-    let mut changed = false;
-    while let Some(rendered) = host.files().stl_renders.take() {
-        let current = host.files().sessions.get(&rendered.sid).is_some_and(|w| {
-            w.stl_views
-                .get(&rendered.path)
-                .is_some_and(|view| std::sync::Arc::ptr_eq(&view.mesh, &rendered.mesh))
-        });
-        match rendered.image {
-            Some(image) if current => {
-                let pane = host.files_mut();
-                let seq = pane.next_image_seq();
-                let bytes = pane
-                    .sessions
-                    .get(&rendered.sid)
-                    .and_then(|w| w.stl_views.get(&rendered.path))
-                    .map_or(0, |view| view.bytes as u64);
-                if let Some(ws) = pane.sessions.get_mut(&rendered.sid) {
-                    ws.swap_shown_image(&rendered.path, image, bytes, seq);
-                }
-                changed = true;
-            }
-            image => opencode_code_view::drop_off_ui(image),
-        }
-        // The frame's mesh is usually the last reference once a tab closed or a re-read replaced
-        // it; a million-triangle mesh must not free on the UI thread.
-        opencode_code_view::drop_off_ui(rendered.mesh);
-        host.files_mut().stl_renders.finish(&rendered.sid, &rendered.path);
-    }
-    changed
-}

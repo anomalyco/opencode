@@ -1,12 +1,10 @@
 //! The GPU path for STL previews: the same view as [`crate::stl::render`] (rotation,
-//! perspective, fit, key + fill + ambient flat shading, nearest-wins depth, transparent ground),
+//! perspective, [`stl::camera`]'s fit, key + fill + ambient flat shading, perspective-correct
+//! nearest-wins depth, transparent ground),
 //! rasterized on a small standalone wgpu device and read back into the RGBA buffer the image
 //! pipeline already takes. It runs only on the `stl-render` worker thread. The CPU rasterizer
 //! stays the fallback: on wasm32, when no adapter or device can be had, and for good after any
 //! device error.
-//!
-//! Framing stays on the CPU (one cheap pass over the rotated corners, exactly the CPU renderer's
-//! first pass), so both paths fit the model identically and the shader only projects and shades.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -217,17 +215,21 @@ impl Ready {
         Ok(Self { device, queue, pipeline, uniforms, bind_group, broken, mesh: None, target: None })
     }
 
-    /// One frame: frame on the CPU, draw, copy out, unpad. A model with no visible extent gives
-    /// the CPU renderer's transparent frame without touching the GPU.
+    /// One frame: draw, copy out, unpad. A frame too small to draw gives the CPU renderer's
+    /// transparent frame without touching the GPU.
     fn frame(&mut self, mesh: &Arc<Mesh>, yaw: f32, pitch: f32, width: u32, height: u32) -> Result<Vec<u8>, String> {
         let (w, h) = (width as usize, height as usize);
-        let radius = mesh.radius();
-        let Some(view) = (!mesh.is_empty() && w >= 2 && h >= 2 && radius.is_finite() && radius > 0.0)
-            .then(|| framing(mesh, yaw, pitch, w as f32, h as f32))
-            .flatten()
-        else {
+        let Some(cam) = stl::camera(mesh.radius(), yaw, pitch, w as f32, h as f32).filter(|_| !mesh.is_empty()) else {
             return Ok(vec![0; w * h * 4]);
         };
+        // Every corner sits within `radius` of the origin, so depth spans `dist ± radius`; a hair
+        // of slack keeps the extremes off the clip planes.
+        let (near, far) = (cam.dist - mesh.radius() * 1.01, cam.dist + mesh.radius() * 1.01);
+        let view = [
+            cam.sin_yaw, cam.cos_yaw, cam.sin_pitch, cam.cos_pitch,
+            cam.dist, cam.fit, w as f32 / 2.0, h as f32 / 2.0,
+            w as f32, h as f32, near, far / (far - near),
+        ];
         self.upload_mesh(mesh);
         self.ensure_target([width, height]);
         let (Some(buf), Some(target)) = (&self.mesh, &self.target) else {
@@ -366,44 +368,10 @@ impl Ready {
     }
 }
 
-/// The uniforms for one frame, or `None` when the model has no visible extent: the rotation's
-/// sines and cosines, the camera distance and the screen fit (the CPU renderer's first pass,
-/// corner for corner), and the frame size with the depth range mapped onto `0..1`.
-fn framing(mesh: &Mesh, yaw: f32, pitch: f32, w: f32, h: f32) -> Option<[f32; 12]> {
-    let (sin_yaw, cos_yaw) = yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = pitch.sin_cos();
-    let radius = mesh.radius();
-    let dist = radius * 2.8 + 1e-3;
-    let margin = 0.06 * w.min(h);
-    let (mut bx0, mut bx1, mut by0, mut by1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-    for (corners, _) in mesh.faces() {
-        for p in corners {
-            let r = stl::rotate(p, sin_yaw, cos_yaw, sin_pitch, cos_pitch);
-            let inv = 1.0 / (dist + r[2]);
-            let (sx, sy) = (r[0] * inv, -r[1] * inv);
-            bx0 = bx0.min(sx);
-            bx1 = bx1.max(sx);
-            by0 = by0.min(sy);
-            by1 = by1.max(sy);
-        }
-    }
-    let (bw, bh) = (bx1 - bx0, by1 - by0);
-    if !bw.is_finite() || !bh.is_finite() || bw <= 1e-9 || bh <= 1e-9 {
-        return None;
-    }
-    let fit = ((w - 2.0 * margin).max(1.0) / bw).min((h - 2.0 * margin).max(1.0) / bh);
-    let ox = (w - bw * fit) / 2.0 - bx0 * fit;
-    let oy = (h - bh * fit) / 2.0 - by0 * fit;
-    // Every corner sits within `radius` of the origin, so depth spans `dist ± radius`; a hair of
-    // slack keeps the extremes off the clip planes.
-    let near = dist - radius * 1.01;
-    let inv_range = 1.0 / (radius * 2.02);
-    Some([sin_yaw, cos_yaw, sin_pitch, cos_pitch, dist, fit, ox, oy, w, h, near, inv_range])
-}
-
 /// The WGSL program, with the lighting constants spliced in from [`crate::stl`] so the two
-/// renderers can't drift. Depth is linear in screen space (`w = 1`), as the CPU z-buffer
-/// interpolates it; shading is per face, computed once per corner from the face normal.
+/// renderers can't drift. Clip `w` is the view depth, so the rasterizer interpolates depth
+/// perspective-correctly (the CPU buffer's `1 / depth` ordering); `z` maps `near..far` onto
+/// `0..1`. Shading is per face, computed once per corner from the face normal.
 fn shader_source() -> String {
     let v = |c: [f32; 3]| format!("vec3<f32>({:?}, {:?}, {:?})", c[0], c[1], c[2]);
     format!(
@@ -427,7 +395,8 @@ fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>) -> Out {{
     let rn = turn(n);
     let light = {ambient:?} + {key_strength:?} * max(dot(rn, {key}), 0.0) + {fill_strength:?} * max(dot(rn, {fill}), 0.0);
     var o: Out;
-    o.pos = vec4<f32>(px / u.size.x * 2.0 - 1.0, 1.0 - py / u.size.y * 2.0, (depth - u.size.z) * u.size.w, 1.0);
+    let ndc = vec2<f32>(px / u.size.x * 2.0 - 1.0, 1.0 - py / u.size.y * 2.0);
+    o.pos = vec4<f32>(ndc * depth, (depth - u.size.z) * u.size.w, depth);
     o.color = vec4<f32>(clamp({base} * light, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     return o;
 }}

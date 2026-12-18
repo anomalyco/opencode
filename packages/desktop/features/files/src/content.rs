@@ -109,9 +109,10 @@ pub(crate) enum Body {
     Pdf { len: usize, data: Option<Arc<[u8]>> },
     /// The requested path resolved to a directory rather than a file.
     Directory,
-    /// An STL mesh parsed and rendered off the UI thread: its byte length, the parsed mesh, and
-    /// the opening-angle frame already queued in the image cache (`None` when no cache existed).
-    Stl { len: usize, mesh: Arc<super::stl::Mesh>, image: Option<rune::Image> },
+    /// An STL mesh parsed and rendered off the UI thread: its byte length, the parsed mesh, the
+    /// opening-angle frame queued in the image cache (`None` when no cache existed), and the
+    /// stream handle the stage shows, seeded with that same frame.
+    Stl { len: usize, mesh: Arc<super::stl::Mesh>, image: Option<rune::Image>, pixels: rune::Pixels },
     Missing,
     Failed(opencode_kit::wire_error::WireError),
 }
@@ -161,21 +162,17 @@ impl Body {
                 match mesh {
                     Some(mesh) => {
                         let mesh = Arc::new(mesh);
+                        // One opening frame serves both the image pipeline's entry (eviction,
+                        // budgets) and the stream the stage shows, sharing one buffer.
+                        let pixels = rune::Pixels::new();
                         let image = image_cache.map(|c| {
                             let [w, h] = super::stl::render_size(stage, super::stl::FULL_SCALE);
-                            c.rgba(
-                                w,
-                                h,
-                                super::stl::render(
-                                    &mesh,
-                                    super::stl::DEFAULT_YAW,
-                                    super::stl::DEFAULT_PITCH,
-                                    w,
-                                    h,
-                                ),
-                            )
+                            let (yaw, pitch) = (super::stl::DEFAULT_YAW, super::stl::DEFAULT_PITCH);
+                            let rgba: Arc<[u8]> = super::stl::render(&mesh, yaw, pitch, w, h).into();
+                            pixels.set_shared(w, h, rgba.clone());
+                            c.rgba(w, h, rgba)
                         });
-                        Body::Stl { len, mesh, image }
+                        Body::Stl { len, mesh, image, pixels }
                     }
                     None => Body::Binary(len),
                 }
