@@ -190,6 +190,73 @@ pub fn dir_key(dir: &str) -> String {
     out
 }
 
+/// The reference roots a review asks, in order: the main root's directory first, then the
+/// catalog's roots minus any nested inside an earlier one (Asa Q2), named by the kit display
+/// chain reserved against the main root's display (Asa 3г: the main root never yields its name).
+pub(crate) fn review_refs(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+) -> Vec<(String, String)> {
+    if directory.is_empty() {
+        return Vec::new();
+    }
+    let reserved = opencode_kit::references::main_display(directory);
+    let mut taken = vec![dir_key(directory)];
+    let mut out = Vec::new();
+    for (name, root) in opencode_kit::references::display_names(catalog.roots(), &reserved) {
+        let key = dir_key(&root.path);
+        let nested = taken.iter().any(|parent| {
+            key == *parent || key.strip_prefix(parent.as_str()).is_some_and(|rest| rest.starts_with('/'))
+        });
+        if nested {
+            continue;
+        }
+        taken.push(key);
+        out.push((name, root.path.clone()));
+    }
+    out
+}
+
+/// The only inverse of the review path prefix: `@<root>/<rel>` → `(root, rel)`; `None` for a
+/// bare path (Turn mode). The main root is recognised by [`opencode_kit::references::main_display`].
+pub fn strip_main_prefix<'a>(path: &'a str, main: &str) -> Option<&'a str> {
+    let (root, rel) = opencode_kit::references::parse_reference_path(path)?;
+    (root == main).then_some(rel)
+}
+
+/// The internal review path for a bare workspace-relative path: `@<main>/rel` in Git/Branch
+/// modes (`main` set), unchanged in Turn; a path already naming a root (`@root/…`) stays.
+pub fn with_main_prefix(path: &str, main: Option<&str>) -> String {
+    if path.starts_with('@') {
+        return path.to_owned();
+    }
+    match main {
+        Some(root) => opencode_kit::references::format_reference_path(root, path),
+        None => path.to_owned(),
+    }
+}
+
+/// Resolves an internal review path to the `(directory, server-relative path)` a host server
+/// read needs: `@main/rel` → the session directory + `rel`; `@ref/rel` → the reference root's
+/// path + `rel`; a bare path (Turn mode) → the session directory + the path. `None` when the
+/// path names a root the catalog does not know.
+pub(crate) fn review_read_target(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+    path: &str,
+) -> Option<(String, String)> {
+    let Some((root, rel)) = opencode_kit::references::parse_reference_path(path) else {
+        return Some((directory.to_owned(), path.to_owned()));
+    };
+    if root == opencode_kit::references::main_display(directory) {
+        return Some((directory.to_owned(), rel.to_owned()));
+    }
+    review_refs(catalog, directory)
+        .into_iter()
+        .find(|(name, _)| name == root)
+        .map(|(_, root_path)| (root_path, rel.to_owned()))
+}
+
 /// Cached `/api/vcs` metadata for one `(server_base, dir_key)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedVcs {
@@ -219,6 +286,9 @@ pub enum RefState {
 pub struct DiffFetch {
     pub(crate) fetched: FetchedDiffs,
     pub(crate) refs: Vec<(String, RefState)>,
+    /// The main root's `@<root>/` display prefix the fetch applied (`None` in Turn mode, where
+    /// paths stay bare); the inverse strip boundaries read it from [`SessionReview::main_root`].
+    pub(crate) main_root: Option<String>,
 }
 
 /// Cache key mirroring Desktop's query key (`packages/gui-plugins/src/review/model.ts:327-330`):

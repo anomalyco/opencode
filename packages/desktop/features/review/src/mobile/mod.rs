@@ -408,10 +408,17 @@ pub fn toggle_file(host: &mut dyn ReviewHost, sid: &str, path: &str, _tx: &mut T
     update_narrow(host, sid, |sr, expand_mode| sr.narrow.toggle(&sr.diffs, path, expand_mode));
 }
 
-/// Opens `path` in the host's Files panel for the active session.
+/// Opens `path` in the host's Files panel for the active session. A multi-root review path
+/// strips its main-root prefix first; a reference-root path has no Files namespace yet (slice 5).
 pub fn open_file(host: &mut dyn ReviewHost, path: &str, tx: &mut Tx) {
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
-    host.open_file_in_files_panel(&sid, path, tx);
+    let main = host.review().sessions.get(&sid).and_then(|sr| sr.main_root.clone());
+    let path = match main.as_deref().and_then(|root| crate::strip_main_prefix(path, root)) {
+        Some(rel) => rel.to_owned(),
+        None if path.starts_with('@') => return,
+        None => path.to_owned(),
+    };
+    host.open_file_in_files_panel(&sid, &path, tx);
 }
 
 /// Accordion file trigger height on desktop pointers (`h(32.0)`).
