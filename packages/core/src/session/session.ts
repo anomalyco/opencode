@@ -204,7 +204,11 @@ export const make = Effect.fn("Session.make")(function* () {
           }).pipe(
             Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
           )
-          if (input.resume !== false) yield* execution.wake(sessionID)
+          if (input.resume !== false) {
+            // A wake lost to a failed turn, shutdown or crash is replayed by the next boot until the prompt is delivered.
+            yield* SessionInbox.markUserWake(database.db, sessionID, messageID)
+            yield* execution.wake(sessionID)
+          }
           // Checkpoint an accepted handoff before observing cancellation. Prompt preparation above stays interruptible.
           if (onAccepted) yield* onAccepted
           return admitted
