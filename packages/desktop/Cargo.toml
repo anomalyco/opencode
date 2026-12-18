@@ -118,28 +118,28 @@ license = "MIT"
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
 # rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
 # without enabling `rune-image`'s native CPU `svg` rasterizer).
-rune = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
-rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", default-features = false }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", default-features = false }
-rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", default-features = false }
-rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", default-features = false }
-rune-json = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", default-features = false, features = ["text-full"] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", features = ["ui"] }
-rune-register = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-sha = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-toml = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "840c8286fee84ad84ba6e78ececc6bd8c4b0475b", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", default-features = false }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", default-features = false }
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", default-features = false }
+rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", default-features = false }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", default-features = false, features = ["text-full"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-toml = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "a2829acd3769b81e18855c99d713d39c9ce9eefd", default-features = false }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"
