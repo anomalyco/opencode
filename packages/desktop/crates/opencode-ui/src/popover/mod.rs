@@ -470,7 +470,7 @@ const COMPOSER_RESERVE: f32 = 80.0;
 const COMPOSER_EMPTY_H: f32 = 32.0;
 const COMPOSER_SECTION_HEADER_H: f32 = 22.0;
 const COMPOSER_SECTION_SEP_H: f32 = 9.0;
-/// Row-count threshold above which [`composer_popup`] windows offscreen rows behind spacers.
+/// Row-count threshold above which [`composer_popup_with`] windows offscreen rows behind spacers.
 const COMPOSER_WINDOW_THRESHOLD: usize = 24;
 
 /// The timeline's height over the composer, which the popover keeps some of in view
@@ -526,7 +526,7 @@ pub fn composer_search_row(field: El) -> El {
     row().key("suggest-search").h(SEARCH_H).w_full().px(8.0).center_y().child(field)
 }
 
-/// Surface and active-row presentation for [`composer_popup`].
+/// Surface and active-row presentation for [`composer_popup_with`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerPopupStyle {
     /// Standard [`LIST`] popover surface (`layer1`, floating elevation, 12 pt corners, `row_active`).
@@ -549,23 +549,6 @@ pub struct ComposerPopupSpec {
     /// `Attached` section in the `@` mentions popover, `opencode#68157`).
     pub section: Option<(String, usize)>,
     pub style: ComposerPopupStyle,
-}
-
-/// Trailing content drawn at the end of a [`ComposerPopupRow`].
-pub enum ComposerRowTrail {
-    None,
-    MutedText(String),
-    Keycaps(Vec<String>),
-}
-
-/// One option row in [`composer_popup`].
-pub struct ComposerPopupRow {
-    pub id: String,
-    pub key: String,
-    pub label: String,
-    pub lead: Option<El>,
-    pub description: String,
-    pub trail: ComposerRowTrail,
 }
 
 /// Borrowed or owned trailing content drawn at the end of a [`ComposerPopupRowRef`].
@@ -591,37 +574,9 @@ fn collapse_cow(s: Cow<'_, str>) -> String {
 }
 
 /// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
-/// optional lead, a label, a muted description (`:1378-1404`), and an optional trail.
-#[inline]
-pub fn composer_popup<H: 'static>(
-    p: &Pal,
-    spec: ComposerPopupSpec,
-    rows: Vec<ComposerPopupRow>,
-    active: Option<&str>,
-    hover: impl Fn(&mut H, &str, &mut Tx) + 'static,
-    pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
-) -> El {
-    let (count, style, mut iter) = (rows.len(), spec.style, rows.into_iter());
-    let (hover, pick): (ComposerPopupCb<H>, ComposerPopupCb<H>) = (Rc::new(hover), Rc::new(pick));
-    composer_popup_inner::<H>(p, spec, count, &mut |_, in_window, row_h| {
-        let r = iter.next()?;
-        let is_active = active == Some(r.id.as_str());
-        if !is_active && !in_window { return None; }
-        let trail = match r.trail {
-            ComposerRowTrail::None => ComposerRowTrailRef::None,
-            ComposerRowTrail::MutedText(keys) => ComposerRowTrailRef::MutedText(Cow::Owned(keys)),
-            ComposerRowTrail::Keycaps(ref caps) => ComposerRowTrailRef::Keycaps(caps.as_slice()),
-        };
-        let row_ref = ComposerPopupRowRef {
-            id: r.id.as_str(), key: Cow::Owned(r.key), label: Cow::Owned(r.label),
-            lead: r.lead, description: Cow::Owned(r.description), trail,
-        };
-        Some(composer_popup_row(p, style, row_h, row_ref, is_active, &hover, &pick))
-    })
-}
-
-/// Lazy counterpart to [`composer_popup`]: evaluates `row` only for active rows and rows inside
-/// the active [`ViewportWindow`], so offscreen indices build no row payloads or cloned strings.
+/// optional lead, a label, a muted description (`:1378-1404`), and an optional trail. Evaluates
+/// `row` only for active rows and rows inside the active [`ViewportWindow`], so offscreen indices
+/// build no row payloads or cloned strings.
 #[inline]
 pub fn composer_popup_with<'a, H: 'static>(
     p: &Pal,
