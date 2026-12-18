@@ -25,6 +25,7 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | `features/connect` | `opencode-feature-connect` | Provider and integration connect dialog, catalog sync, picker catalog reads, and ChatGPT plan welcome |
 | `features/dictation` | `opencode-feature-dictation` | Hex voice dictation state machine, presence watcher, and composer toolbar controls |
 | `features/egg` | `opencode-feature-egg` | New-session wordmark Easter egg (lodger, 3D pin board, Brick Breaker, synthesized sounds; GPU/FFI unsafe allowlisted) |
+| `features/export-logs` | `opencode-feature-export-logs` | Anonymized diagnostic archive builder, log/trace redactor, PKZIP writer, and Export Logs state machine (`#![forbid(unsafe_code)]`) |
 | `features/files` | `opencode-feature-files` | Workspace file tree, file viewer, Markdown/HTML/table/Mermaid/image/video previews, inline-code link resolution, and file watcher |
 | `features/find` | `opencode-feature-find` | Session timeline Find (`Cmd/Ctrl+F`) state machine, incremental transcript search index, match highlighting, and find bar |
 | `features/history` | `opencode-feature-history` | Session timeline message navigation, Jump to message dialog, Rewind (`/undo`, `/redo`), and Fork from message dialog |

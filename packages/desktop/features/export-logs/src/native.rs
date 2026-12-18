@@ -157,7 +157,7 @@ fn worker_stopped() -> String {
 
 /// Captures lightweight diagnostic snapshots on the UI thread, writes the anonymized debug archive
 /// off-thread, reveals it in the file manager, and reports status via toasts.
-pub(super) fn start(host: &mut dyn ExportLogsHost) {
+pub fn start(host: &mut dyn ExportLogsHost) {
     let effect = step(host.state_mut(), Event::Request);
     match effect {
         Effect::PulseWaiting {
@@ -242,7 +242,7 @@ pub(super) fn start(host: &mut dyn ExportLogsHost) {
 }
 
 /// Polls an in-flight log export; does zero work while idle.
-pub(super) fn poll(host: &mut dyn ExportLogsHost) -> bool {
+pub fn poll(host: &mut dyn ExportLogsHost) -> bool {
     let event = {
         let slot = host.state_untracked();
         let Phase::Exporting { attempt, rx, .. } = &slot.phase else {
