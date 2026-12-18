@@ -32,12 +32,34 @@ pub struct HtmlPreviews {
     rev: u64,
 }
 
+enum HtmlPreviewPhase {
+    /// Entry registered, hidden preview tab not opened yet.
+    Spawning,
+    /// Hidden browser tab attached to this file tab.
+    Attached { tab_id: u64, last_loading: bool, last_load_error: Option<String> },
+    /// Path resolution refused this live preview; terminal until the file tab closes.
+    Refused(&'static str),
+}
+
 struct HtmlPreviewEntry {
-    /// Hidden browser tab rendering this file, or `None` when the path was refused/unavailable.
-    tab_id: Option<u64>,
+    phase: HtmlPreviewPhase,
     doc_rev: u64,
-    last_loading: bool,
-    last_load_error: Option<String>,
+}
+
+impl HtmlPreviewEntry {
+    fn tab_id(&self) -> Option<u64> {
+        match self.phase {
+            HtmlPreviewPhase::Attached { tab_id, .. } => Some(tab_id),
+            HtmlPreviewPhase::Spawning | HtmlPreviewPhase::Refused(_) => None,
+        }
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self.phase {
+            HtmlPreviewPhase::Refused(code) => Some(code),
+            HtmlPreviewPhase::Spawning | HtmlPreviewPhase::Attached { .. } => None,
+        }
+    }
 }
 
 impl HtmlPreviews {
@@ -56,7 +78,7 @@ impl HtmlPreviews {
             total = total
                 .saturating_add(sid.capacity())
                 .saturating_add(path.capacity())
-                .saturating_add(entry.last_load_error.as_ref().map_or(0, String::capacity));
+                .saturating_add(entry.error().map_or(0, str::len));
         }
         for (sid, path) in self.tab_to_file.values() {
             total = total.saturating_add(sid.capacity()).saturating_add(path.capacity());
@@ -129,7 +151,7 @@ pub fn has_entry(app: &App, sid: &str, path: &str) -> bool {
         .is_some_and(|p| {
             p.entries
                 .get(&(sid.to_owned(), path.to_owned()))
-                .is_some_and(|e| e.tab_id.is_some())
+                .is_some_and(|e| e.tab_id().is_some())
         })
 }
 
@@ -159,7 +181,7 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
         let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
         let mut out = Vec::new();
         for entry in previews.entries.values() {
-            if let Some(tid) = entry.tab_id
+            if let Some(tid) = entry.tab_id()
                 && host.tab(tid).is_some_and(|t| t.loading)
                 && !out.contains(&tid)
             {
@@ -180,7 +202,7 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
                 continue;
             }
             if let Some(entry) = previews.entries.get(&(sid, path))
-                && let Some(tid) = entry.tab_id
+                && let Some(tid) = entry.tab_id()
                 && host.tab(tid).is_some()
                 && !out.contains(&tid)
             {
@@ -211,7 +233,9 @@ pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
         };
         app.revoke_preview_binding(tab_id);
         let previews = app.kernel.slots.get_mut(&HTML_PREVIEWS);
-        previews.entries.remove(&key);
+        if let Some(entry) = previews.entries.get_mut(&key) {
+            entry.phase = HtmlPreviewPhase::Spawning;
+        }
         if previews.focused_tab == Some(tab_id) {
             previews.focused_tab = None;
         }
@@ -236,7 +260,7 @@ pub fn close_all(app: &mut App) {
             previews.rev = previews.rev.wrapping_add(1);
         }
         for entry in entries.into_values() {
-            if let Some(tid) = entry.tab_id {
+            if let Some(tid) = entry.tab_id() {
                 app.revoke_preview_binding(tid);
                 if app.workspace_panes.browser.host.tab(tid).is_some() {
                     app.workspace_panes.browser.host.close_tab(tid);
@@ -280,6 +304,27 @@ pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn desired_keys(app: &App) -> Vec<(String, String)> {
+    let active_sid = app.active_session_id().map(str::to_owned);
+    let mut desired: Vec<(String, String)> = app
+        .all_open_file_tabs()
+        .into_iter()
+        .filter(|(sid, path)| {
+            active_sid.as_deref().is_none_or(|active| active == sid)
+                && is_html_path(path)
+                && !crate::files::data::is_outside(path)
+                && has_html_doc(app, sid, path)
+                // Only a rendered HTML preview (not forced source from an agent/plugin open)
+                // may start a live script-running browser preview.
+                && is_rendered_html(app, sid, path)
+        })
+        .collect();
+    desired.sort();
+    desired.dedup();
+    desired
+}
+
 /// Whether `files.poll` must keep running for inline HTML browser previews.
 pub fn has_pending_work(app: &App) -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -289,13 +334,38 @@ pub fn has_pending_work(app: &App) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if is_empty(app) {
-            return can_open_preview(app)
-                && app.kernel.slots.try_untracked(&crate::files::FILES).is_some_and(|pane| {
-                    pane.sessions.values().any(|ws| ws.has_any_html_document())
-                });
+        let can_open = can_open_preview(app);
+        let Some(previews) = app.kernel.slots.try_untracked(&HTML_PREVIEWS) else {
+            return false;
+        };
+        if previews.entries.is_empty() {
+            return can_open && !desired_keys(app).is_empty();
         }
-        true
+        if !can_open {
+            return true;
+        }
+        let desired = desired_keys(app);
+        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        for (key, entry) in &previews.entries {
+            if !desired.contains(key) {
+                return true;
+            }
+            match &entry.phase {
+                HtmlPreviewPhase::Spawning => return true,
+                HtmlPreviewPhase::Refused(_) => {}
+                HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } => {
+                    let Some(tab) = host.tab(*tab_id) else { return true };
+                    if tab.loading
+                        || *last_loading
+                        || tab.load_error != *last_load_error
+                        || doc_rev(app, &key.0, &key.1) != entry.doc_rev
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        desired.iter().any(|key| !previews.entries.contains_key(key))
     }
 }
 
@@ -329,7 +399,7 @@ pub fn close_preview(app: &mut App, sid: &str, path: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn cleanup_entry(app: &mut App, entry: HtmlPreviewEntry) {
-    let Some(tid) = entry.tab_id else {
+    let Some(tid) = entry.tab_id() else {
         return;
     };
     app.revoke_preview_binding(tid);
@@ -355,21 +425,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let can_open = can_open_preview(app);
-        let active_sid = app.active_session_id().map(str::to_owned);
-        let mut desired: Vec<(String, String)> = app
-            .all_open_file_tabs()
-            .into_iter()
-            .filter(|(sid, path)| {
-                active_sid.as_deref().is_none_or(|active| active == sid)
-                    && is_html_path(path)
-                    && !crate::files::data::is_outside(path)
-                    && has_html_doc(app, sid, path)
-            })
-            .collect();
-        desired.sort();
-        desired.dedup();
+        let desired = desired_keys(app);
         let mut close_keys: Vec<(String, String)> = Vec::new();
-        let mut open_keys: Vec<(String, String)> = Vec::new();
+        let mut new_keys: Vec<((String, String), u64)> = Vec::new();
+        let mut spawn_keys: Vec<(String, String)> = Vec::new();
         let mut reload: Vec<(u64, (String, String), u64)> = Vec::new();
         let mut snapshots_changed = false;
         {
@@ -383,45 +442,51 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     close_keys.push(key.clone());
                     continue;
                 }
-                match entry.tab_id {
-                    Some(tid) if host.tab(tid).is_some() => {
-                        let rev = doc_rev(app, &key.0, &key.1);
-                        if rev != entry.doc_rev {
-                            reload.push((tid, key.clone(), rev));
-                        }
-                        if let Some(tab) = host.tab(tid)
-                            && (entry.last_loading != tab.loading
-                                || entry.last_load_error != tab.load_error)
-                        {
-                            snapshots_changed = true;
+                match &entry.phase {
+                    HtmlPreviewPhase::Spawning => spawn_keys.push(key.clone()),
+                    HtmlPreviewPhase::Refused(_) => {}
+                    HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } => {
+                        if let Some(tab) = host.tab(*tab_id) {
+                            let rev = doc_rev(app, &key.0, &key.1);
+                            if rev != entry.doc_rev {
+                                reload.push((*tab_id, key.clone(), rev));
+                            }
+                            if tab.loading != *last_loading || tab.load_error != *last_load_error {
+                                snapshots_changed = true;
+                            }
+                        } else {
+                            close_keys.push(key.clone());
                         }
                     }
-                    _ => close_keys.push(key.clone()),
                 }
             }
-            for key in &desired {
-                if !previews.entries.contains_key(key) && !open_keys.contains(key) {
-                    open_keys.push(key.clone());
+            if can_open {
+                for key in &desired {
+                    if !previews.entries.contains_key(key) && !new_keys.iter().any(|(k, _)| k == key) {
+                        new_keys.push((key.clone(), doc_rev(app, &key.0, &key.1)));
+                    }
                 }
             }
         }
         if close_keys.is_empty()
-            && open_keys.is_empty()
+            && new_keys.is_empty()
+            && spawn_keys.is_empty()
             && reload.is_empty()
             && !snapshots_changed
         {
             return false;
         }
         for key in close_keys {
-            if let Some(entry) = app
-                .kernel
-                .slots
-                .get_mut(&HTML_PREVIEWS)
-                .entries
-                .remove(&key)
-            {
+            if let Some(entry) = app.kernel.slots.get_mut(&HTML_PREVIEWS).entries.remove(&key) {
                 cleanup_entry(app, entry);
             }
+        }
+        for (key, rev) in new_keys {
+            app.kernel.slots.get_mut(&HTML_PREVIEWS).entries.insert(
+                key.clone(),
+                HtmlPreviewEntry { phase: HtmlPreviewPhase::Spawning, doc_rev: rev },
+            );
+            spawn_keys.push(key);
         }
         for (tid, key, rev) in reload {
             if app.workspace_panes.browser.host.tab(tid).is_some() {
@@ -437,10 +502,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 entry.doc_rev = rev;
             }
         }
-        for key in open_keys {
-            let rev = doc_rev(app, &key.0, &key.1);
-            let resolved = app.resolve_workspace_file_target(&key.0, &key.1, false);
-            let tab_id = match resolved {
+        for key in spawn_keys {
+            let phase = match app.resolve_workspace_file_target(&key.0, &key.1, false) {
                 PreviewTarget::Preview { display_url, spec } => {
                     let prev_focused = app
                         .workspace_panes
@@ -450,7 +513,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                         .filter(|&id| {
                             !crate::plugin_host::native::embeds::is_embed_tab(app, id)
                         });
-                    let id = app
+                    let tab_id = app
                         .workspace_panes
                         .browser
                         .host
@@ -458,37 +521,29 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     if let Some(prev) = prev_focused {
                         app.workspace_panes.browser.host.focus_tab(prev);
                     }
-                    app.bind_preview_tab_for(id, None, Some(&key.0));
-                    Some(id)
+                    app.bind_preview_tab_for(tab_id, None, Some(&key.0));
+                    HtmlPreviewPhase::Attached { tab_id, last_loading: true, last_load_error: None }
                 }
-                _ => None,
+                PreviewTarget::Refused(code) => HtmlPreviewPhase::Refused(code),
+                PreviewTarget::NotPreview => HtmlPreviewPhase::Refused("browser.address.workspace"),
             };
             let previews = app.kernel.slots.get_mut(&HTML_PREVIEWS);
-            if let Some(old) = previews.entries.insert(
-                key.clone(),
-                HtmlPreviewEntry {
-                    tab_id,
-                    doc_rev: rev,
-                    last_loading: tab_id.is_some(),
-                    last_load_error: None,
-                },
-            ) && let Some(old_tid) = old.tab_id
-            {
-                previews.tab_to_file.remove(&old_tid);
+            if let HtmlPreviewPhase::Attached { tab_id, .. } = phase {
+                previews.tab_to_file.insert(tab_id, key.clone());
             }
-            if let Some(tid) = tab_id {
-                previews.tab_to_file.insert(tid, key);
+            if let Some(entry) = previews.entries.get_mut(&key) {
+                entry.phase = phase;
             }
         }
         {
             let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
             let previews = app.kernel.slots.get_mut(&HTML_PREVIEWS);
             for entry in previews.entries.values_mut() {
-                if let Some(tid) = entry.tab_id
-                    && let Some(tab) = host.tab(tid)
+                if let HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } = &mut entry.phase
+                    && let Some(tab) = host.tab(*tab_id)
                 {
-                    entry.last_loading = tab.loading;
-                    entry.last_load_error = tab.load_error.clone();
+                    *last_loading = tab.loading;
+                    *last_load_error = tab.load_error.clone();
                 }
             }
             previews.rev = previews.rev.wrapping_add(1);
@@ -520,15 +575,20 @@ pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
         if let Some(previews) = app.kernel.slots.try_untracked(&HTML_PREVIEWS)
             && let Some(entry) = previews.entries.get(&(sid.to_owned(), path.to_owned()))
         {
-            (entry.doc_rev, entry.last_loading, entry.last_load_error.as_deref()).hash(&mut h);
-            if let Some(tid) = entry.tab_id {
-                if let Some(tab) = browser.host.tab(tid) {
-                    (tab.loading, tab.load_error.as_deref()).hash(&mut h);
+            entry.doc_rev.hash(&mut h);
+            match &entry.phase {
+                HtmlPreviewPhase::Spawning => 0u8.hash(&mut h),
+                HtmlPreviewPhase::Refused(code) => (2u8, code).hash(&mut h),
+                HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } => {
+                    (1u8, tab_id, last_loading, last_load_error.as_deref()).hash(&mut h);
+                    if let Some(tab) = browser.host.tab(*tab_id) {
+                        (tab.loading, tab.load_error.as_deref()).hash(&mut h);
+                    }
+                    browser
+                        .host
+                        .surface_ime_stamp(&surface_key(sid, path), *tab_id)
+                        .hash(&mut h);
                 }
-                browser
-                    .host
-                    .surface_ime_stamp(&surface_key(sid, path), tid)
-                    .hash(&mut h);
             }
         }
         h.finish()
@@ -556,7 +616,9 @@ pub fn view(app: &App, p: &Pal, sid: &str, path: &str) -> Option<El> {
             .try_untracked(&HTML_PREVIEWS)?
             .entries
             .get(&(sid.to_owned(), path.to_owned()))?;
-        let tid = entry.tab_id?;
+        let HtmlPreviewPhase::Attached { tab_id: tid, .. } = entry.phase else {
+            return None;
+        };
         if app.workspace_panes.browser.host.tab(tid).is_none() {
             return None;
         }
