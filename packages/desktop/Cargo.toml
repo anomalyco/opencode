@@ -41,6 +41,7 @@ members = [
     "crates/browser-policy",
     "crates/harness-log",
     "crates/hex-client",
+    "crates/leveldb-ro",
     "crates/net-trust",
     "crates/office-protocol",
     "crates/opencode-code-view",
