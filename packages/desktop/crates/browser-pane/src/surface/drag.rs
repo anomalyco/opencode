@@ -83,12 +83,12 @@ impl SecondaryUpStamp {
 struct DragTrack {
     active: Option<ActiveDrag>,
     last_secondary_up: Option<(u64, SecondaryUpStamp)>,
-    suppress_secondary_up: bool,
+    retargeted_button: Option<PointerBtn>,
 }
 
 impl DragTrack {
     fn is_empty(self) -> bool {
-        self.active.is_none() && self.last_secondary_up.is_none() && !self.suppress_secondary_up
+        self.active.is_none() && self.last_secondary_up.is_none() && self.retargeted_button.is_none()
     }
 }
 
@@ -128,7 +128,7 @@ pub(super) fn is_dragging(host: &BrowserHost, slot: DragSlot, tab_id: u64) -> bo
 pub(super) fn begin(host: &BrowserHost, slot: DragSlot, next: ActiveDrag) -> Option<ActiveDrag> {
     with_track((host.viewport_host_key(), slot), |st| {
         st.last_secondary_up = None;
-        st.suppress_secondary_up = false;
+        st.retargeted_button = None;
         st.active.replace(next)
     })
 }
@@ -155,12 +155,12 @@ pub(super) fn finish(
     stamp: Option<SecondaryUpStamp>,
 ) -> Option<ActiveDrag> {
     let host_key = host.viewport_host_key();
-    let mut retargeted_secondary = false;
+    let mut retargeted = false;
     let mut held = with_track((host_key, slot), |st| {
         let held = st.active.take();
-        retargeted_secondary =
-            held.is_none() && button == PointerBtn::Secondary && std::mem::take(&mut st.suppress_secondary_up);
-        if retargeted_secondary || held.is_some_and(|a| a.button == PointerBtn::Secondary) {
+        retargeted = held.is_none() && st.retargeted_button.take_if(|b| *b == button).is_some();
+        if (retargeted && button == PointerBtn::Secondary) || held.is_some_and(|a| a.button == PointerBtn::Secondary)
+        {
             st.last_secondary_up = stamp.map(|s| (tab_id, s));
         }
         held
@@ -168,7 +168,7 @@ pub(super) fn finish(
     // Defense-in-depth if an unkeyed empty-item surface (e.g. `ui.browserSurface` without `key`)
     // shifted its render ordinal mid-drag behind a newly shown sibling displaying the same tab.
     // Safe because each `BrowserHost` belongs to one window and Rune holds one `pointer.press`.
-    if held.is_none() && !retargeted_secondary {
+    if held.is_none() && !retargeted {
         held = DRAG_TRACKS.with_borrow_mut(|entries| {
             let i = entries.iter().position(|((hk, s), st)| {
                 *hk == host_key
@@ -205,9 +205,7 @@ pub(super) fn retarget(host: &BrowserHost, slot: DragSlot, tab_id: u64) -> Optio
             st.last_secondary_up = None;
         }
         let held = st.active.take_if(|a| a.tab_id != tab_id)?;
-        if held.button == PointerBtn::Secondary {
-            st.suppress_secondary_up = true;
-        }
+        st.retargeted_button = Some(held.button);
         Some(held)
     })
 }
