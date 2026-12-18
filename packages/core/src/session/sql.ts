@@ -144,8 +144,7 @@ export const SessionInboxTable = sqliteTable(
       .notNull(),
     delivery: text().$type<SessionInbox.Delivery>().notNull(),
     wake_on_restart: integer({ mode: "boolean" }).notNull().default(false),
-    quick_reply_status: text().$type<SessionInbox.QuickReply["status"]>(),
-    quick_reply_text: text(),
+    quick_reply: text({ mode: "json" }).$type<SessionInbox.QuickReply>(),
     enqueued_seq: integer().notNull(),
     time_created: integer()
       .notNull()

@@ -17,9 +17,9 @@ import { SessionSchema } from "./schema.js"
 import { SessionInboxTable } from "./sql.js"
 import { SessionUsage } from "./usage.js"
 
-/** Marks prompts expanded from a slash command, which never get a quick reply. */
-export const Origin = Context.Reference<"command" | undefined>("@opencode/SessionQuickReply/Origin", {
-  defaultValue: () => undefined,
+/** Set while a slash command admits its prompt, which never gets a quick reply. */
+export const FromCommand = Context.Reference<boolean>("@opencode/SessionQuickReply/FromCommand", {
+  defaultValue: () => false,
 })
 
 /** Internal prompt metadata carrying the command origin through admission to the runner. */
@@ -33,13 +33,8 @@ const QUICK_REPLY_INSTRUCTION = [
 ].join(" ")
 
 export interface Interface {
-  readonly start: (input: {
-    readonly sessionID: SessionSchema.ID
-    readonly inboxID: SessionMessage.ID
-    readonly text: string
-  }) => Effect.Effect<void>
-  /** Aborts in-flight quick replies and clears their pending state when a turn ends. */
-  readonly end: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Runs a drain, answering user prompts admitted meanwhile; its end aborts and clears them. */
+  readonly during: <A, E>(sessionID: SessionSchema.ID, drain: Effect.Effect<A, E>) => Effect.Effect<A, E>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionQuickReply") {}
@@ -51,39 +46,24 @@ const layer = Layer.effect(
     const llm = yield* AI.Service
     const context = yield* SessionContext.Service
     const db = (yield* Database.Service).db
-    const runs = yield* FiberMap.make<string, void, never>()
-    const key = (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => `${sessionID}\0${inboxID}`
+    const active = new Map<SessionSchema.ID, FiberMap.FiberMap<SessionMessage.ID>>()
 
-    const publish = (input: {
-      readonly sessionID: SessionSchema.ID
-      readonly inboxID: SessionMessage.ID
-      readonly quickReply: SessionInbox.QuickReply | null
-    }) =>
-      bus
-        .publish(SessionEvent.InboxQuickReplyUpdated, {
-          sessionID: input.sessionID,
-          inboxID: input.inboxID,
-          quickReply: input.quickReply,
-        })
-        .pipe(Effect.asVoid)
+    const publish = (
+      sessionID: SessionSchema.ID,
+      inboxID: SessionMessage.ID,
+      quickReply: SessionInbox.QuickReply | null,
+    ) => bus.publish(SessionEvent.InboxQuickReplyUpdated, { sessionID, inboxID, quickReply })
 
-    const run = Effect.fn("SessionQuickReply.run")(function* (input: {
-      readonly sessionID: SessionSchema.ID
-      readonly inboxID: SessionMessage.ID
-      readonly text: string
-    }) {
-      const pending = yield* SessionInbox.find(db, input.inboxID)
-      if (!pending || pending.sessionID !== input.sessionID || pending.type !== "user") return
-      yield* publish({
-        ...input,
-        quickReply: SessionInbox.QuickReply.make({ status: "pending" }),
-      })
-      const selection = yield* context.select(input.sessionID)
-      const model = yield* context.resolveModel(selection.session, {
-        kind: "generate",
-        agent: selection.agent.id,
-      })
-      const history = yield* SessionHistory.preview(db, input.sessionID, selection.instructions, model)
+    const reply = Effect.fn("SessionQuickReply.reply")(function* (
+      sessionID: SessionSchema.ID,
+      inboxID: SessionMessage.ID,
+      text: string,
+    ) {
+      if (!(yield* SessionInbox.find(db, inboxID))) return
+      yield* publish(sessionID, inboxID, { status: "pending" })
+      const selection = yield* context.select(sessionID)
+      const model = yield* context.resolveModel(selection.session, { kind: "generate", agent: selection.agent.id })
+      const history = yield* SessionHistory.preview(db, sessionID, selection.instructions, model)
       const transcript = SessionModelRequest.baseTranscript({
         agent: selection.agent.info,
         model,
@@ -100,83 +80,64 @@ const layer = Layer.effect(
         messages: [
           ...transcript.messages,
           ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
-          Message.user(input.text),
+          Message.user(text),
         ],
       })
       const response = yield* llm.generate(prepared.request, prepared.options)
-      const text = Message.text(response.message).trim()
-      if (text.length === 0) {
-        yield* publish({ ...input, quickReply: null })
-        return
-      }
-      const current = yield* SessionInbox.find(db, input.inboxID)
-      if (current?.type !== "user" || current.quickReply?.status !== "pending") return
-      const usage = SessionUsage.record(response.usage, model.cost)
-      yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: input.sessionID, source: "generate", ...usage })
-      yield* publish({
-        ...input,
-        quickReply: SessionInbox.QuickReply.make({ status: "answered", text }),
+      yield* bus.publish(SessionEvent.UsageRecorded, {
+        sessionID,
+        source: "generate",
+        ...SessionUsage.record(response.usage, model.cost),
       })
+      const answer = Message.text(response.message).trim()
+      yield* publish(sessionID, inboxID, answer ? { status: "answered", text: answer } : null)
     })
 
-    const execute = (input: Parameters<Interface["start"]>[0]) =>
-      run(input).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.void
-            : publish({
-                sessionID: input.sessionID,
-                inboxID: input.inboxID,
-                quickReply: null,
-              }).pipe(Effect.ignore),
-        ),
-      )
-
-    const cancelSession = (sessionID: SessionSchema.ID) => {
-      const prefix = `${sessionID}\0`
-      return Effect.forEach(
-        Array.from(runs, ([key]) => key),
-        (key) => (key.startsWith(prefix) ? FiberMap.remove(runs, key) : Effect.void),
-        { discard: true },
-      )
-    }
-
-    yield* bus
-      .subscribe([SessionEvent.InboxDelivered, SessionEvent.InboxCancelled])
-      .pipe(
-        Stream.runForEach((event) => FiberMap.remove(runs, key(event.data.sessionID, event.data.inboxID))),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-
-    const start: Interface["start"] = (input) => {
-      if (input.text.trim().length === 0) return Effect.void
-      return FiberMap.run(runs, key(input.sessionID, input.inboxID), execute(input), {
-        onlyIfMissing: true,
-      }).pipe(Effect.asVoid, Effect.orDie)
-    }
-
-    const end: Interface["end"] = (sessionID) =>
-      Effect.gen(function* () {
-        yield* cancelSession(sessionID)
-        const rows = yield* db
-          .select({ id: SessionInboxTable.id })
-          .from(SessionInboxTable)
-          .where(and(eq(SessionInboxTable.session_id, sessionID), isNotNull(SessionInboxTable.quick_reply_status)))
-          .all()
-          .pipe(Effect.orDie)
-        yield* Effect.forEach(
-          rows,
-          (row) =>
-            publish({
-              sessionID,
-              inboxID: row.id,
-              quickReply: null,
-            }).pipe(Effect.ignore),
-          { discard: true },
+    // One stream keeps a prompt's admission ordered before its delivery or cancellation.
+    yield* bus.subscribe([SessionEvent.InboxEnqueued, SessionEvent.InboxDelivered, SessionEvent.InboxCancelled]).pipe(
+      Stream.runForEach((event) => {
+        const runs = active.get(event.data.sessionID)
+        if (!runs) return Effect.void
+        if (event.type !== SessionEvent.InboxEnqueued.type) return FiberMap.remove(runs, event.data.inboxID)
+        const item = event.data.item
+        if (item.type !== "user" || !item.payload.text.trim() || item.payload.metadata?.[COMMAND_METADATA_KEY] === true)
+          return Effect.void
+        const sessionID = event.data.sessionID
+        const inboxID = event.data.inboxID
+        return FiberMap.run(
+          runs,
+          inboxID,
+          reply(sessionID, inboxID, item.payload.text).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.void : publish(sessionID, inboxID, null).pipe(Effect.ignore),
+            ),
+          ),
+          { onlyIfMissing: true },
         )
-      })
+      }),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
-    return Service.of({ start, end })
+    const end = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, runs: FiberMap.FiberMap<SessionMessage.ID>) {
+      active.delete(sessionID)
+      yield* FiberMap.clear(runs)
+      const rows = yield* db
+        .select({ id: SessionInboxTable.id })
+        .from(SessionInboxTable)
+        .where(and(eq(SessionInboxTable.session_id, sessionID), isNotNull(SessionInboxTable.quick_reply)))
+        .all()
+        .pipe(Effect.orDie)
+      yield* Effect.forEach(rows, (row) => publish(sessionID, row.id, null).pipe(Effect.ignore), { discard: true })
+    })
+
+    return Service.of({
+      during: (sessionID, drain) =>
+        Effect.gen(function* () {
+          const runs = yield* FiberMap.make<SessionMessage.ID>()
+          active.set(sessionID, runs)
+          return yield* drain.pipe(Effect.ensuring(end(sessionID, runs)))
+        }).pipe(Effect.scoped),
+    })
   }),
 )
 

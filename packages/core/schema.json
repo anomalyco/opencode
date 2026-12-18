@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "3fc1cc23-5e30-4d7f-892d-33ae7b3dc7f2",
+  "id": "eacfb5b7-8007-492e-a3f5-2a962d6498d5",
   "prevIds": ["6814a1c8-6a05-4747-aee2-8518bfc79597"],
   "ddl": [
     {
@@ -2182,17 +2182,7 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "quick_reply_status",
-      "entityType": "columns",
-      "table": "session_inbox"
-    },
-    {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "quick_reply_text",
+      "name": "quick_reply",
       "entityType": "columns",
       "table": "session_inbox"
     },

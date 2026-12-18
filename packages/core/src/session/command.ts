@@ -35,8 +35,5 @@ export const execute = Effect.fn("SessionCommand.execute")(function* (input: {
         delivery: input.delivery ?? "steer",
       },
     })
-  }).pipe(
-    instances.provide(input.session),
-    Effect.provideService(SessionQuickReply.Origin, "command"),
-  )
+  }).pipe(instances.provide(input.session), Effect.provideService(SessionQuickReply.FromCommand, true))
 })

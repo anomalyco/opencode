@@ -33,7 +33,6 @@ export const context = createContext<{
   config: ReturnType<typeof useConfig>["data"]
   mutatePending: (action: PendingAction, inboxID: string) => Promise<boolean>
   pendingDelivery: (inboxID: string) => SessionInbox.Delivery | undefined
-  pendingQuickReply: (inboxID: string) => SessionInbox.QuickReply | undefined
   find: {
     /** Set while Find is open with a query. */
     pattern: () => RegExp | undefined

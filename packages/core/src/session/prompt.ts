@@ -52,11 +52,9 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     delivery: request.input.delivery ?? "steer",
   })
   const prompt = yield* materialize(event.prompt, { stage: true })
-  const origin = yield* SessionQuickReply.Origin
-  const metadata =
-    origin === "command"
-      ? { ...event.metadata, [SessionQuickReply.COMMAND_METADATA_KEY]: true }
-      : event.metadata
+  const metadata = (yield* SessionQuickReply.FromCommand)
+    ? { ...event.metadata, [SessionQuickReply.COMMAND_METADATA_KEY]: true }
+    : event.metadata
   return {
     type: "user",
     payload: SessionInbox.UserPayload.make({ ...prompt, metadata }),

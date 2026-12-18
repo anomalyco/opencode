@@ -96,7 +96,6 @@ function LinkClicksStory(props: { context: Plugin.Context }) {
           config: config.data,
           mutatePending: async () => false,
           pendingDelivery: () => undefined,
-pendingQuickReply: () => undefined,
           find: { pattern: () => undefined, current: () => undefined, counted: () => {}, located: () => {} },
         }}
       >

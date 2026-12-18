@@ -883,17 +883,6 @@ function terminalSummary(terminal: Terminal | undefined, advance: boolean) {
   }
 }
 
-const projectQuickReplyUpdated = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  event: SessionEvent.InboxQuickReplyUpdated,
-) {
-  yield* SessionInbox.projectQuickReplyUpdated(db, {
-    id: event.data.inboxID,
-    sessionID: event.data.sessionID,
-    quickReply: event.data.quickReply,
-  })
-})
-
 function projectIdle(
   db: DatabaseService,
   event:
@@ -1055,7 +1044,6 @@ function projectSession(
     case SessionEvent.Moved.type:
       return Effect.gen(function* () {
         yield* run(db, event)
-        yield* SessionInbox.clearQuickReplies(db, event.data.sessionID)
         yield* setSession(db, event.data.sessionID, {
           directory: event.data.location.directory,
           path: event.data.subpath,
@@ -1163,7 +1151,11 @@ function projectSession(
         delivery: event.data.delivery,
       })
     case SessionEvent.InboxQuickReplyUpdated.type:
-      return projectQuickReplyUpdated(db, event)
+      return SessionInbox.projectQuickReplyUpdated(db, {
+        id: event.data.inboxID,
+        sessionID: event.data.sessionID,
+        quickReply: event.data.quickReply,
+      })
     case SessionEvent.Execution.Started.type:
       return Effect.gen(function* () {
         yield* SessionInbox.clearQuickReplies(db, event.data.sessionID)

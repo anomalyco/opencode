@@ -474,6 +474,7 @@ impl State {
                 time: SessionInboxUserTime { created: now() },
                 r#type: tag::User,
                 delivery: request.delivery.clone().flatten().unwrap_or(SessionInboxDelivery::Steer),
+                quick_reply: None,
                 payload: SessionInboxUserPayload {
                     text: request.text.clone(),
                     files: optimistic_files(request.files.as_ref()),

@@ -512,28 +512,18 @@ export function createData(config: CreateDataInput) {
   }
 
   function updateQuickReply(sessionID: string, inboxID: string, quickReply: SessionInbox.QuickReply | undefined) {
+    pendingUpdates.get(sessionID)?.set(inboxID, { quickReply })
     const index = store.session.pending[sessionID]?.findIndex((item) => item.id === inboxID) ?? -1
     const item = store.session.pending[sessionID]?.[index]
-    if (!item || item.type !== "user") {
-      pendingUpdates.get(sessionID)?.set(inboxID, { quickReply })
-      return
-    }
-    const updated = { ...item, quickReply }
-    pendingUpdates.get(sessionID)?.set(inboxID, updated)
-    setStore("session", "pending", sessionID, index, updated)
+    if (item?.type === "user") setStore("session", "pending", sessionID, index, { ...item, quickReply })
   }
 
   function clearQuickReplies(sessionID: string) {
-    const pending = store.session.pending[sessionID]
-    if (!pending?.some((item) => item.type === "user" && item.quickReply)) return
-    batch(() => {
-      pending.forEach((item, index) => {
-        if (item.type !== "user" || !item.quickReply) return
-        const updated = { ...item, quickReply: undefined }
-        pendingUpdates.get(sessionID)?.set(item.id, updated)
-        setStore("session", "pending", sessionID, index, updated)
-      })
-    })
+    batch(() =>
+      store.session.pending[sessionID]?.forEach((item) => {
+        if (item.type === "user" && item.quickReply) updateQuickReply(sessionID, item.id, undefined)
+      }),
+    )
   }
 
   // Inbox IDs of optimistic admissions awaiting acknowledgement, so rejection
@@ -1938,7 +1928,7 @@ export function createData(config: CreateDataInput) {
                 else if (typeof item === "string") {
                   const existing = current.get(id)
                   if (existing) current.set(id, { ...existing, delivery: item })
-                } else if ("quickReply" in item && !("id" in item)) {
+                } else if (!("id" in item)) {
                   const existing = current.get(id)
                   if (existing?.type === "user") current.set(id, { ...existing, quickReply: item.quickReply })
                 } else current.set(id, item)

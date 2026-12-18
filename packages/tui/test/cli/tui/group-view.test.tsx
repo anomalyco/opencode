@@ -399,7 +399,6 @@ function mount(input: {
                 config: input.config,
                 mutatePending: async () => true,
                 pendingDelivery: () => undefined,
-pendingQuickReply: () => undefined,
                 find: { pattern: () => undefined, current: () => undefined, counted: () => {}, located: () => {} },
               }}
             >
