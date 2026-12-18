@@ -3,11 +3,8 @@
 
 use rune::{Key, KeyEvent, KeyPlatform, Tx};
 
-use super::actions::{
-    apply_preset, flip_speed, move_highlight, next_provider, open_speeds, remove_active_preset,
-    reorder_active_preset, set_effort, set_speed, toggle_favorite_row,
-};
-use super::state::{Entry, SpeedEvent, SpeedMenu, active_row, entries};
+use super::actions::ops;
+use super::state::{Entry, SpeedEvent, SpeedMenu};
 use super::{effort_scale, ordered_speeds, step_effort};
 use crate::{PickerHost, Pickers, menu};
 
@@ -180,8 +177,8 @@ fn step_speed_menu(pk: &mut Pickers, down: bool, offered: &[super::Speed], tx: &
     }
 }
 
-/// Handles a key press while the model preset menu is open.
-pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn handle_ops(s: &mut dyn ops::PresetOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The grip leaves focus in search. Don't let a shortcut change the list or the preset
     // under a held pointer. Rune normally handles Escape itself via a cancelled drag.
     if s.pickers().preset_menu.drag.engaged() {
@@ -206,21 +203,24 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && !any_mod
     {
         // A catalog refresh can remove the submenu while search still has focus.
-        let offered = active_row(s)
-            .map(|row| s.pickers().speeds_for(&row.model.key))
-            .unwrap_or_default();
+        let offered = {
+            let ro: &dyn ops::PresetOps = s;
+            ops::active_row(ro)
+                .map(|row| ro.pickers().speeds_for(&row.model.key))
+                .unwrap_or_default()
+        };
         if offered.is_empty() {
-            open_speeds(s, false);
+            ops::open_speeds(s, false);
         } else if ev.key == Key::Escape {
-            open_speeds(s, false);
+            ops::open_speeds(s, false);
             return true;
         } else if ev.key == Key::Enter {
             let speeds = ordered_speeds(&offered);
             if let Some(chosen) = speeds.get(speed_idx) {
-                set_speed(s, chosen.clone(), false);
+                ops::set_speed(s, chosen.clone(), false);
             } else {
                 // A vanished tier isn't a selection of Standard.
-                open_speeds(s, false);
+                ops::open_speeds(s, false);
             }
             return true;
         } else if matches!(ev.key, Key::Down | Key::Up) {
@@ -233,7 +233,7 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         KeyAction::Pass => false,
         KeyAction::Consume => true,
         KeyAction::PickNumber(num) => {
-            let picked = entries(s).into_iter().find_map(|entry| match entry {
+            let picked = ops::entries(s).into_iter().find_map(|entry| match entry {
                 Entry::Row {
                     row,
                     number: Some(n),
@@ -242,28 +242,28 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => None,
             });
             if let Some(preset) = picked {
-                apply_preset(s, &preset);
+                ops::apply_preset(s, &preset);
                 s.close_picker_with(menu::CloseReason::Picked, tx);
             }
             true
         }
         KeyAction::ToggleFavorite => {
-            if let Some(id) = active_row(s).map(|r| r.id) {
-                toggle_favorite_row(s, &id, tx);
+            if let Some(id) = ops::active_row(s).map(|r| r.id) {
+                ops::toggle_favorite_row(s, &id, tx);
             }
             true
         }
         KeyAction::Reorder(delta) => {
-            reorder_active_preset(s, delta, tx);
+            ops::reorder_active_preset(s, delta, tx);
             true
         }
         KeyAction::ToggleSpeedMenu => {
             let was_open = s.pickers().preset_menu.speed_menu.is_open();
-            open_speeds(s, !was_open);
+            ops::open_speeds(s, !was_open);
             true
         }
         KeyAction::FlipSpeed => {
-            flip_speed(s, false);
+            ops::flip_speed(s, false);
             true
         }
         KeyAction::ClearSearch => {
@@ -275,39 +275,45 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         KeyAction::MoveHighlight(delta) => {
-            move_highlight(s, delta, tx);
+            ops::move_highlight(s, delta, tx);
             true
         }
         KeyAction::PickActive => {
             let preset = if s.pickers().search.preedit().is_none() {
-                active_row(s).map(|r| r.preset)
+                ops::active_row(s).map(|r| r.preset)
             } else {
                 None
             };
             if let Some(preset) = preset {
-                apply_preset(s, &preset);
+                ops::apply_preset(s, &preset);
                 s.close_picker_with(menu::CloseReason::Picked, tx);
             }
             true
         }
         KeyAction::NextProvider => {
-            next_provider(s);
+            ops::next_provider(s);
             true
         }
         KeyAction::StepEffort(delta) => {
-            let stepped = active_row(s).and_then(|row| {
+            let stepped = ops::active_row(s).and_then(|row| {
                 let scale = effort_scale(row.model.effort_levels());
                 let current = row.preset.variant.as_deref();
                 step_effort(&scale, current, delta).filter(|v| Some(v.as_str()) != current)
             });
             if let Some(next) = stepped {
-                set_effort(s, next, false);
+                ops::set_effort(s, next, false);
             }
             true
         }
         KeyAction::RemoveActive => {
-            remove_active_preset(s);
+            ops::remove_active_preset(s);
             true
         }
     }
+}
+
+/// Handles a key press while the model preset menu is open.
+#[inline]
+pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    handle_ops(s, ev, tx)
 }
