@@ -2819,6 +2819,10 @@ function UserMessage(props: { message: SessionMessageUser }) {
   const [hover, setHover] = createSignal(false)
   const color = createMemo(() => local.agent.color(data.session.get(ctx.sessionID)?.agent ?? "build"))
   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
+  const quickReply = createMemo(() => {
+    const item = data.session.pending.list(ctx.sessionID).find((entry) => entry.id === props.message.id)
+    return item?.type === "user" ? item.quickReply : undefined
+  })
   const dialog = useDialog()
   const renderer = useRenderer()
 
@@ -2929,6 +2933,16 @@ function UserMessage(props: { message: SessionMessageUser }) {
           </Show>
         </box>
       </box>
+      <Show when={quickReply()}>
+        {(quickReply) => (
+          <box paddingLeft={2} paddingRight={2}>
+            <text>
+              <span style={{ fg: theme.text.muted }}>Quick reply: </span>
+              <span style={{ fg: theme.text.base }}>{quickReply().text ?? "…"}</span>
+            </text>
+          </box>
+        )}
+      </Show>
     </Show>
   )
 }
