@@ -9,17 +9,17 @@ use rune::Tx;
 use rustc_hash::FxHashSet;
 use serde_json::{Map, Value, json};
 
+use super::host::McpAppsHost;
 use super::machine::Placement;
 use super::protocol::{
     MCP_APP_MAX_HEIGHT, MCP_APP_PROTOCOL, RpcId, RpcMessage, clamp_height, decode_rpc, rpc_error,
     rpc_notification, rpc_result, strip_resource_types, validate_external_link,
 };
 use super::server::{InboundPacket, McpAppHttpServer};
-use super::{MCP_APPS, McpAppEntry, ViewKey, session_dir};
-use crate::App;
+use super::state::{McpAppEntry, ViewKey};
 
 pub(super) fn handle_inbound(
-    app: &mut App,
+    host: &mut dyn McpAppsHost,
     pkt: InboundPacket,
     dark: bool,
     locale: &'static str,
@@ -29,10 +29,8 @@ pub(super) fn handle_inbound(
     let Some(msg) = decode_rpc(&pkt.message) else {
         return false;
     };
-    let Some(key) = app
-        .kernel
-        .slots
-        .untracked(&MCP_APPS)
+    let Some(key) = host
+        .mcp_apps_untracked()
         .token_to_key
         .get(&pkt.token)
         .cloned()
@@ -43,16 +41,27 @@ pub(super) fn handle_inbound(
         return false;
     };
     match msg.id {
-        None => handle_notification(app, &key, &pkt.token, &msg, &srv, touched_sessions),
+        None => handle_notification(host, &key, &pkt.token, &msg, &srv, touched_sessions),
         Some(ref id) => {
-            handle_request(app, &key, &pkt.token, id, &msg, &pkt.time_zone, dark, locale, &srv, tx);
+            handle_request(
+                host,
+                &key,
+                &pkt.token,
+                id,
+                &msg,
+                &pkt.time_zone,
+                dark,
+                locale,
+                &srv,
+                tx,
+            );
             false
         }
     }
 }
 
 fn handle_notification(
-    app: &mut App,
+    host: &mut dyn McpAppsHost,
     key: &ViewKey,
     token: &str,
     msg: &RpcMessage,
@@ -62,7 +71,7 @@ fn handle_notification(
     match msg.method.as_str() {
         "ui/notifications/initialized" => {
             let payload = {
-                let state = app.kernel.slots.get_mut(&MCP_APPS);
+                let state = host.mcp_apps_mut();
                 let Some(entry) = state.entries.get_mut(key) else {
                     return false;
                 };
@@ -73,9 +82,15 @@ fn handle_notification(
             };
             srv.push_rpc(
                 token,
-                &rpc_notification("ui/notifications/tool-input", json!({ "arguments": &*payload.0 })),
+                &rpc_notification(
+                    "ui/notifications/tool-input",
+                    json!({ "arguments": &*payload.0 }),
+                ),
             );
-            srv.push_rpc(token, &rpc_notification("ui/notifications/tool-result", payload.1));
+            srv.push_rpc(
+                token,
+                &rpc_notification("ui/notifications/tool-result", payload.1),
+            );
             true
         }
         "ui/notifications/size-changed" => {
@@ -88,7 +103,7 @@ fn handle_notification(
             else {
                 return false;
             };
-            let state = app.kernel.slots.get_mut(&MCP_APPS);
+            let state = host.mcp_apps_mut();
             let Some(entry) = state.entries.get_mut(key) else {
                 return false;
             };
@@ -113,7 +128,7 @@ fn handle_notification(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_request(
-    app: &mut App,
+    host: &mut dyn McpAppsHost,
     key: &ViewKey,
     token: &str,
     id: &RpcId,
@@ -131,16 +146,14 @@ fn handle_request(
                 .and_then(|p| p.get("protocolVersion"))
                 .and_then(Value::as_str)
                 .unwrap_or(MCP_APP_PROTOCOL);
-            let csp = app
-                .kernel
-                .slots
-                .untracked(&MCP_APPS)
+            let csp = host
+                .mcp_apps_untracked()
                 .entries
                 .get(key)
                 .and_then(McpAppEntry::ready)
                 .map(|r| r.document.csp.to_json())
                 .unwrap_or_else(|| json!({}));
-            let version = crate::updater::display_version(app);
+            let version = host.app_version();
             let result = json!({
                 "protocolVersion": proto,
                 "hostInfo": { "name": "opencode", "version": version },
@@ -164,8 +177,8 @@ fn handle_request(
             srv.push_rpc(token, &rpc_result(id, result));
         }
         "ping" => srv.push_rpc(token, &rpc_result(id, json!({}))),
-        "tools/call" => dispatch_tool_call(app, key, token, id, params, srv),
-        "resources/read" => dispatch_resource_read(app, key, token, id, params, srv),
+        "tools/call" => dispatch_tool_call(host, key, token, id, params, srv),
+        "resources/read" => dispatch_resource_read(host, key, token, id, params, srv),
         "ui/open-link" => {
             let valid = params
                 .and_then(|p| p.get("url"))
@@ -175,7 +188,7 @@ fn handle_request(
                 srv.push_rpc(token, &rpc_error(id, -32602, "Invalid URL"));
                 return;
             };
-            crate::open_in::open_external(tx, &url);
+            host.open_external_url(tx, &url);
             srv.push_rpc(token, &rpc_result(id, json!({})));
         }
         "ui/request-display-mode" => {
@@ -184,7 +197,11 @@ fn handle_request(
         "ui/message" | "ui/update-model-context" => {
             srv.push_rpc(
                 token,
-                &rpc_error(id, -32000, "OpenCode does not accept this from MCP Apps yet"),
+                &rpc_error(
+                    id,
+                    -32000,
+                    "OpenCode does not accept this from MCP Apps yet",
+                ),
             );
         }
         _ => {
@@ -197,7 +214,7 @@ fn handle_request(
 }
 
 fn dispatch_tool_call(
-    app: &App,
+    host: &dyn McpAppsHost,
     key: &ViewKey,
     token: &str,
     id: &RpcId,
@@ -205,7 +222,10 @@ fn dispatch_tool_call(
     srv: &Arc<McpAppHttpServer>,
 ) {
     let Some(name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) else {
-        srv.push_rpc(token, &rpc_error(id, -32602, "tools/call needs a tool name"));
+        srv.push_rpc(
+            token,
+            &rpc_error(id, -32602, "tools/call needs a tool name"),
+        );
         return;
     };
     let args = params
@@ -213,7 +233,7 @@ fn dispatch_tool_call(
         .filter(|v| v.is_object())
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
-    let Some((client, mcp_server, dir)) = rpc_target(app, key) else {
+    let Some((client, mcp_server, dir)) = rpc_target(host, key) else {
         srv.push_rpc(token, &rpc_error(id, -32000, "Server is not connected"));
         return;
     };
@@ -227,19 +247,28 @@ fn dispatch_tool_call(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-call".into())
         .spawn(move || {
-            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_call(&mcp_server, dir.as_deref(), &sid, &tool_name, args)) {
+            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_call(
+                &mcp_server,
+                dir.as_deref(),
+                &sid,
+                &tool_name,
+                args,
+            )) {
                 Ok(data) => rpc_result(&rid, data),
                 Err(err) => rpc_error(&rid, -32000, err),
             };
             srv_ref.push_rpc(&tok, &reply);
         })
     {
-        srv.push_rpc(token, &rpc_error(id, -32000, format!("Failed to spawn tool call: {err}")));
+        srv.push_rpc(
+            token,
+            &rpc_error(id, -32000, format!("Failed to spawn tool call: {err}")),
+        );
     }
 }
 
 fn dispatch_resource_read(
-    app: &App,
+    host: &dyn McpAppsHost,
     key: &ViewKey,
     token: &str,
     id: &RpcId,
@@ -250,7 +279,7 @@ fn dispatch_resource_read(
         srv.push_rpc(token, &rpc_error(id, -32602, "resources/read needs a uri"));
         return;
     };
-    let Some((client, mcp_server, dir)) = rpc_target(app, key) else {
+    let Some((client, mcp_server, dir)) = rpc_target(host, key) else {
         srv.push_rpc(token, &rpc_error(id, -32000, "Server is not connected"));
         return;
     };
@@ -264,28 +293,37 @@ fn dispatch_resource_read(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-read".into())
         .spawn(move || {
-            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &res_uri)) {
+            let reply = match opencode_kit::async_task::block_on_fast(client.mcp_app_resource(
+                &mcp_server,
+                dir.as_deref(),
+                &sid,
+                &res_uri,
+            )) {
                 Ok(data) => rpc_result(&rid, strip_resource_types(data)),
                 Err(err) => rpc_error(&rid, -32000, err),
             };
             srv_ref.push_rpc(&tok, &reply);
         })
     {
-        srv.push_rpc(token, &rpc_error(id, -32000, format!("Failed to spawn resource read: {err}")));
+        srv.push_rpc(
+            token,
+            &rpc_error(id, -32000, format!("Failed to spawn resource read: {err}")),
+        );
     }
 }
 
-fn rpc_target(app: &App, key: &ViewKey) -> Option<(opencode_kit::client::Server, String, Option<String>)> {
-    let client = crate::servers::runtime::live_server_for_key(app, &key.server)?;
-    let mcp_server = app
-        .kernel
-        .slots
-        .untracked(&MCP_APPS)
+fn rpc_target(
+    host: &dyn McpAppsHost,
+    key: &ViewKey,
+) -> Option<(opencode_kit::client::Server, String, Option<String>)> {
+    let client = host.live_server_for_key(&key.server)?;
+    let mcp_server = host
+        .mcp_apps_untracked()
         .entries
         .get(key)?
         .call
         .server
         .clone();
-    let dir = session_dir(app, &key.server, &key.session);
+    let dir = host.session_dir(&key.server, &key.session);
     Some((client, mcp_server, dir))
 }

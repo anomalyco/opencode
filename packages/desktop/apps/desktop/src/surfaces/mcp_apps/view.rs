@@ -8,43 +8,48 @@ use opencode_i18n::t;
 use opencode_kit::model::ToolStatus;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::style::{UI, UI_MED};
+use opencode_ui::widgets::button;
 use rune::{Align, El, Icon, Tx, col, icon, row, text};
 #[allow(deprecated)]
 use rune_kit::ButtonSize;
 use rune_kit::{ButtonVariant, Loader};
 use rune_theme_opencode::icons as ic;
 
+use super::host::{EngineProgressKeys, McpAppsHost};
 use super::machine::{Placement, ReadyView, ViewPhase};
 use super::panel;
 use super::protocol::{MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, extract_views, tab_id};
-use super::{MCP_APPS, McpAppEntry, PendingEnsure, ViewKey, retry_view};
-use crate::App;
-use crate::surfaces::browser::view::{ProgressKeys, engine_progress_card, fault_text, surface_instance_id};
-use crate::view::{UI, UI_MED};
+use super::state::{McpAppEntry, PendingEnsure, ViewKey, retry_view};
 
-const PROGRESS_KEYS: ProgressKeys = ProgressKeys {
+const PROGRESS_KEYS: EngineProgressKeys = EngineProgressKeys {
     card: "mcp-app-engine-installing",
     mb: "mcp-app-engine-dl-mb",
     track: "mcp-app-engine-dl-track",
     fill: "mcp-app-engine-dl-fill",
 };
 
-fn read_browser_host(app: &App) -> &BrowserHost {
-    &rune::Tracked::untracked(&app.workspace_panes.browser).host
+fn read_browser_host<H: McpAppsHost>(host: &H) -> &BrowserHost {
+    host.browser_host_untracked()
 }
 
-fn mut_browser_host(app: &mut App) -> &mut BrowserHost {
-    &mut app.workspace_panes.browser.host
+fn mut_browser_host<H: McpAppsHost>(host: &mut H) -> &mut BrowserHost {
+    host.browser_host_mut()
 }
 
-fn focus_mcp_tab(app: &mut App, tid: u64) {
-    app.kernel.slots.get_mut(&MCP_APPS).focused_tab = Some(tid);
-    app.workspace_panes.browser.host.focus_embed_tab(tid);
+fn focus_mcp_tab<H: McpAppsHost>(host: &mut H, tid: u64) {
+    host.mcp_apps_mut().focused_tab = Some(tid);
+    host.browser_host_mut().focus_embed_tab(tid);
 }
 
 #[allow(deprecated)]
-fn small_ghost(p: &Pal, key: String, label: &str, glyph: Option<&'static Icon>) -> rune_kit::Button {
-    let mut btn = crate::widgets::button(label, ButtonVariant::Ghost).size(ButtonSize::Small);
+fn small_ghost(
+    p: &Pal,
+    key: String,
+    label: &str,
+    glyph: Option<&'static Icon>,
+) -> rune_kit::Button {
+    let mut btn = button(label, ButtonVariant::Ghost).size(ButtonSize::Small);
     if let Some(g) = glyph {
         btn = btn.leading_with(move |ink| icon(g, 14.0).color(ink));
     }
@@ -53,8 +58,8 @@ fn small_ghost(p: &Pal, key: String, label: &str, glyph: Option<&'static Icon>) 
 }
 
 /// Renders all MCP App views attached to `call` under its timeline row or group.
-pub fn render_inline(
-    app: &App,
+pub fn render_inline<H: McpAppsHost + 'static>(
+    host: &H,
     p: &Pal,
     session: &str,
     call: &session_view::tools::Call<'_>,
@@ -64,21 +69,21 @@ pub fn render_inline(
     {
         return None;
     }
-    let slot = app.kernel.slots.try_untracked(&MCP_APPS)?;
+    let slot = host.try_mcp_apps_untracked()?;
     let views = slot.cached_views(call);
     if views.is_empty() {
         return None;
     }
-    let active = crate::servers::runtime::active(app);
+    let active = host.active_server();
     let mut items = Vec::with_capacity(views.len());
     for extracted in views.iter() {
         let tid = tab_id(call.id, extracted.index);
         let key = ViewKey::new(active.clone(), session.to_owned(), tid);
         if let Some(entry) = slot.entries.get(&key) {
             if entry.placement == Placement::SidePanel {
-                items.push(render_moved(p, &key, &entry.call.server));
+                items.push(render_moved::<H>(p, &key, &entry.call.server));
             } else {
-                items.push(render_card(app, p, &key, entry, false));
+                items.push(render_card(host, p, &key, entry, false));
             }
         } else {
             slot.queue_ensure(PendingEnsure {
@@ -91,7 +96,7 @@ pub fn render_inline(
                     .key(["mcp-app-", key.tab_id.as_str()].concat())
                     .w_full()
                     .pt(8.0)
-                    .child(render_loading(app, p, &key.tab_id)),
+                    .child(render_loading(host, p, &key.tab_id)),
             );
         }
     }
@@ -105,9 +110,22 @@ pub fn render_inline(
 
 /// Renders one MCP App card either inline in the timeline (`fill = false`) or filling a side-panel
 /// tab (`fill = true`).
-pub fn render_card(app: &App, p: &Pal, key: &ViewKey, entry: &McpAppEntry, fill: bool) -> El {
+pub fn render_card<H: McpAppsHost + 'static>(
+    host: &H,
+    p: &Pal,
+    key: &ViewKey,
+    entry: &McpAppEntry,
+    fill: bool,
+) -> El {
     let mut wrap = col()
-        .key(["mcp-app-", if fill { "panel-" } else { "" }, key.tab_id.as_str()].concat())
+        .key(
+            [
+                "mcp-app-",
+                if fill { "panel-" } else { "" },
+                key.tab_id.as_str(),
+            ]
+            .concat(),
+        )
         .w_full()
         .min_w(0.0);
     if fill {
@@ -118,9 +136,9 @@ pub fn render_card(app: &App, p: &Pal, key: &ViewKey, entry: &McpAppEntry, fill:
         let unmount_key = key.clone();
         let mount_gen = entry.mount_gen;
         wrap = wrap
-            .on_layout_tx(move |s: &mut App, [_, _, w, h], tx| {
+            .on_layout_tx(move |s: &mut H, [_, _, w, h], tx| {
                 let visible = w > 0.5 && h > 0.5;
-                let changed = if let Some(st) = s.kernel.slots.try_untracked(&MCP_APPS) {
+                let changed = if let Some(st) = s.try_mcp_apps_untracked() {
                     let mut set = st.mounted_inline.borrow_mut();
                     if visible {
                         set.insert(mount_key.clone(), mount_gen) != Some(mount_gen)
@@ -139,8 +157,8 @@ pub fn render_card(app: &App, p: &Pal, key: &ViewKey, entry: &McpAppEntry, fill:
                 }
                 tx.live_only();
             })
-            .on_unmount(move |s: &mut App, tx| {
-                let removed = s.kernel.slots.try_untracked(&MCP_APPS).is_some_and(|st| {
+            .on_unmount(move |s: &mut H, tx| {
+                let removed = s.try_mcp_apps_untracked().is_some_and(|st| {
                     let mut set = st.mounted_inline.borrow_mut();
                     if set.get(&unmount_key) == Some(&mount_gen) {
                         set.remove(&unmount_key);
@@ -157,9 +175,9 @@ pub fn render_card(app: &App, p: &Pal, key: &ViewKey, entry: &McpAppEntry, fill:
     }
 
     match &entry.phase {
-        ViewPhase::Loading { .. } => wrap.child(render_loading(app, p, &key.tab_id)),
+        ViewPhase::Loading { .. } => wrap.child(render_loading(host, p, &key.tab_id)),
         ViewPhase::Failed { message, .. } => {
-            wrap.child(render_failed(p, key, &entry.call.server, message))
+            wrap.child(render_failed::<H>(p, key, &entry.call.server, message))
         }
         ViewPhase::Ready(ready) => {
             if !fill {
@@ -171,7 +189,7 @@ pub fn render_card(app: &App, p: &Pal, key: &ViewKey, entry: &McpAppEntry, fill:
                     t!("rune.mcpApp.move"),
                     Some(&ic::OUTLINE_ARROW_TO_CORNER_TOP_RIGHT),
                 )
-                .on_press(move |s: &mut App, tx: &mut Tx| panel::move_to_panel(s, &move_key, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| panel::move_to_panel(s, &move_key, tx))
                 .build(&kit(p))
                 .key(btn_key)
                 .focus_default(p);
@@ -184,19 +202,32 @@ pub fn render_card(app: &App, p: &Pal, key: &ViewKey, entry: &McpAppEntry, fill:
                         .child(move_btn),
                 );
             }
-            wrap.child(render_frame(app, p, key, ready, fill))
+            wrap.child(render_frame(host, p, key, ready, fill))
         }
     }
 }
 
-fn render_frame(app: &App, p: &Pal, key: &ViewKey, ready: &ReadyView, fill: bool) -> El {
-    let status = if app.use_mock_browser() {
+fn render_frame<H: McpAppsHost + 'static>(
+    host: &H,
+    p: &Pal,
+    key: &ViewKey,
+    ready: &ReadyView,
+    fill: bool,
+) -> El {
+    let status = if host.use_mock_browser() {
         EngineStatus::Ready
     } else {
-        read_browser_host(app).status()
+        host.browser_host_untracked().status()
     };
     let mut box_el = col()
-        .key(["mcp-app-frame-", if fill { "panel-" } else { "" }, key.tab_id.as_str()].concat())
+        .key(
+            [
+                "mcp-app-frame-",
+                if fill { "panel-" } else { "" },
+                key.tab_id.as_str(),
+            ]
+            .concat(),
+        )
         .w_full()
         .min_w(0.0)
         .radius(6.0)
@@ -211,7 +242,7 @@ fn render_frame(app: &App, p: &Pal, key: &ViewKey, ready: &ReadyView, fill: bool
         box_el = box_el.border(0.5, p.border);
     }
 
-    if let Some(card) = engine_progress_card(p, &status, PROGRESS_KEYS, || None) {
+    if let Some(card) = host.engine_progress_card(p, &status, PROGRESS_KEYS) {
         return box_el.child(card);
     }
     match status {
@@ -224,12 +255,15 @@ fn render_frame(app: &App, p: &Pal, key: &ViewKey, ready: &ReadyView, fill: bool
         )),
         EngineStatus::NotInstalled => {
             let dl_key = ["mcp-app-dl-", key.tab_id.as_str()].concat();
-            let dl_btn = crate::widgets::button(t!("rune.browser.engine.download"), ButtonVariant::Contrast)
-                .on_press(|s: &mut App| s.start_browser_install())
+            let dl_btn = button(t!("rune.browser.engine.download"), ButtonVariant::Contrast)
+                .on_press(|s: &mut H| s.start_browser_install())
                 .build(&kit(p))
                 .key(dl_key)
                 .focus_default(p);
-            let hint = t!("rune.browser.engine.needsDownload", size = ENGINE_DOWNLOAD_MB);
+            let hint = t!(
+                "rune.browser.engine.needsDownload",
+                size = ENGINE_DOWNLOAD_MB
+            );
             box_el.child(engine_card(p, &key.tab_id, &ic::GLOBE, &hint, Some(dl_btn)))
         }
         EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Paused(_) => {
@@ -238,48 +272,63 @@ fn render_frame(app: &App, p: &Pal, key: &ViewKey, ready: &ReadyView, fill: bool
         EngineStatus::Failed(failure) => {
             let retry_btn = failure.fault.retryable().then(|| {
                 let rk = ["mcp-app-retry-eng-", key.tab_id.as_str()].concat();
-                crate::widgets::button(t!("rune.browser.engine.retryDownload"), ButtonVariant::Contrast)
-                    .on_press(|s: &mut App| s.start_browser_install())
-                    .build(&kit(p))
-                    .key(rk)
-                    .focus_default(p)
+                button(
+                    t!("rune.browser.engine.retryDownload"),
+                    ButtonVariant::Contrast,
+                )
+                .on_press(|s: &mut H| s.start_browser_install())
+                .build(&kit(p))
+                .key(rk)
+                .focus_default(p)
             });
-            let detail = fault_text(&failure.fault);
-            box_el.child(engine_card(p, &key.tab_id, &ic::WARNING, &detail, retry_btn))
+            let detail = host.engine_fault_text(&failure.fault);
+            box_el.child(engine_card(
+                p,
+                &key.tab_id,
+                &ic::WARNING,
+                &detail,
+                retry_btn,
+            ))
         }
         EngineStatus::Unchecked
         | EngineStatus::Installed
         | EngineStatus::Connecting
         | EngineStatus::Ready => {
-            let host = read_browser_host(app);
+            let browser = host.browser_host_untracked();
             if let Some(tid) = ready.tab.tab_id()
-                && host.tab(tid).is_some()
+                && browser.tab(tid).is_some()
             {
-                let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
+                let panel_sc = host.panel_scale_untracked();
                 let scale = if fill && panel_sc > 1.001 {
                     panel_sc
                 } else {
-                    crate::windows::view_scale(app)
+                    host.view_scale()
                 };
-                let zoom = app.effective_zoom();
+                let zoom = host.zoom();
                 let kind = if fill { 4 } else { 3 };
-                let surface_id = surface_instance_id(kind, panel::PLUGIN, &key.session, Some(&key.tab_id));
+                let surface_id =
+                    host.surface_instance_id(kind, panel::PLUGIN, &key.session, Some(&key.tab_id));
                 let capture_wheel = fill || ready.height >= MCP_APP_MAX_HEIGHT;
-                let surf_key = ["mcp-app-surf-", if fill { "p-" } else { "i-" }, key.tab_id.as_str()].concat();
-                let surf = host
+                let surf_key = [
+                    "mcp-app-surf-",
+                    if fill { "p-" } else { "i-" },
+                    key.tab_id.as_str(),
+                ]
+                .concat();
+                let surf = browser
                     .surface_el_with_read_and_wheel(
                         surf_key,
                         surface_id,
                         tid,
                         scale / zoom,
                         zoom,
-                        read_browser_host,
-                        mut_browser_host,
-                        focus_mcp_tab,
+                        read_browser_host::<H>,
+                        mut_browser_host::<H>,
+                        focus_mcp_tab::<H>,
                         capture_wheel,
                     )
-                    .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
-                        let st = s.kernel.slots.get_mut(&MCP_APPS);
+                    .chain_on_focus_change(move |s: &mut H, focused: bool, _| {
+                        let st = s.mcp_apps_mut();
                         if focused {
                             st.focused_tab = Some(tid);
                         } else if st.focused_tab == Some(tid) {
@@ -288,7 +337,9 @@ fn render_frame(app: &App, p: &Pal, key: &ViewKey, ready: &ReadyView, fill: bool
                     });
                 return box_el.child(surf);
             }
-            box_el.center().child(Loader::new().size(18.0).build(&kit(p)))
+            box_el
+                .center()
+                .child(Loader::new().size(18.0).build(&kit(p)))
         }
     }
 }
@@ -313,24 +364,24 @@ fn engine_card(p: &Pal, id: &str, glyph: &'static Icon, message: &str, action: O
         .children(action)
 }
 
-fn render_loading(app: &App, p: &Pal, id: &str) -> El {
+fn render_loading(host: &dyn McpAppsHost, p: &Pal, id: &str) -> El {
     row()
         .key(["mcp-app-loading-", id].concat())
         .min_h(24.0)
         .center_y()
-        .child(session_view::working::shimmer(
-            app,
-            p,
-            t!("rune.mcpApp.loading"),
-            UI,
-        ))
+        .child(host.loading_shimmer(p, t!("rune.mcpApp.loading"), UI))
 }
 
-fn render_failed(p: &Pal, key: &ViewKey, server: &str, message: &str) -> El {
+fn render_failed<H: McpAppsHost + 'static>(
+    p: &Pal,
+    key: &ViewKey,
+    server: &str,
+    message: &str,
+) -> El {
     let retry_key = key.clone();
     let btn_key = ["mcp-app-retry-", key.tab_id.as_str()].concat();
     let retry_btn = small_ghost(p, btn_key.clone(), t!("rune.mcpApp.retry"), None)
-        .on_press(move |s: &mut App, tx: &mut Tx| retry_view(s, &retry_key, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| retry_view(s, &retry_key, tx))
         .build(&kit(p))
         .key(btn_key)
         .focus_default(p);
@@ -358,17 +409,21 @@ fn render_failed(p: &Pal, key: &ViewKey, server: &str, message: &str) -> El {
                 .child(retry_btn),
         )
         .children((!message.is_empty()).then(|| {
-            text(message.to_owned()).font(UI).color(p.faint).wrap().w_full()
+            text(message.to_owned())
+                .font(UI)
+                .color(p.faint)
+                .wrap()
+                .w_full()
         }))
 }
 
-fn render_moved(p: &Pal, key: &ViewKey, server: &str) -> El {
+fn render_moved<H: McpAppsHost + 'static>(p: &Pal, key: &ViewKey, server: &str) -> El {
     let show_key = key.clone();
     let ret_key = key.clone();
     let show_btn_key = ["mcp-app-show-", key.tab_id.as_str()].concat();
     let ret_btn_key = ["mcp-app-return-", key.tab_id.as_str()].concat();
     let show_btn = small_ghost(p, show_btn_key.clone(), t!("rune.mcpApp.show"), None)
-        .on_press(move |s: &mut App, tx: &mut Tx| panel::show_in_panel(s, &show_key, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| panel::show_in_panel(s, &show_key, tx))
         .build(&kit(p))
         .key(show_btn_key)
         .focus_default(p);
@@ -378,7 +433,7 @@ fn render_moved(p: &Pal, key: &ViewKey, server: &str) -> El {
         t!("rune.mcpApp.return"),
         Some(&ic::OUTLINE_UNDO),
     )
-    .on_press(move |s: &mut App, tx: &mut Tx| panel::return_to_timeline(s, &ret_key, tx))
+    .on_press(move |s: &mut H, tx: &mut Tx| panel::return_to_timeline(s, &ret_key, tx))
     .build(&kit(p))
     .key(ret_btn_key)
     .focus_default(p);
@@ -408,13 +463,17 @@ fn render_moved(p: &Pal, key: &ViewKey, server: &str) -> El {
 
 /// Estimated vertical height of the inline MCP App views attached to `call` for virtualized row
 /// height estimation.
-pub fn estimate_height(app: &App, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
+pub fn estimate_height(
+    host: &dyn McpAppsHost,
+    session: &str,
+    call: &session_view::tools::Call<'_>,
+) -> f32 {
     if !call.summary().has_mcp_app()
         || (call.name != "execute" && *call.status != ToolStatus::Completed)
     {
         return 0.0;
     }
-    let slot = app.kernel.slots.try_untracked(&MCP_APPS);
+    let slot = host.try_mcp_apps_untracked();
     let views = match slot {
         Some(s) => s.cached_views(call),
         None => Rc::from(extract_views(call.name, call.status, call.payload)),
@@ -422,7 +481,7 @@ pub fn estimate_height(app: &App, session: &str, call: &session_view::tools::Cal
     if views.is_empty() {
         return 0.0;
     }
-    let active = crate::servers::runtime::active(app);
+    let active = host.active_server();
     let mut total = 0.0;
     for extracted in views.iter() {
         let tid = tab_id(call.id, extracted.index);
