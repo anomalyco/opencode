@@ -134,6 +134,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf453861
 rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", features = ["ui"] }
 rune-register = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
+rune-toml = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false }
 base64 = "0.23"
 polling = "3.11"
@@ -280,14 +281,6 @@ opt-level = 0
 [profile.dev.package.rune-headless]
 opt-level = 0
 [profile.dev.package.rune-wgsl]
-opt-level = 0
-[profile.dev.package.toml_edit]
-opt-level = 0
-[profile.dev.package.toml_parser]
-opt-level = 0
-[profile.dev.package.toml_datetime]
-opt-level = 0
-[profile.dev.package.serde_spanned]
 opt-level = 0
 [profile.dev.package.rune-update]
 opt-level = 0

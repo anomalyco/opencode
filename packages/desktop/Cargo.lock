@@ -1117,13 +1117,13 @@ dependencies = [
  "rune-psychoscript",
  "rune-register",
  "rune-theme-opencode",
+ "rune-toml",
  "rustc-hash",
  "serde",
  "serde_json",
  "session-view",
  "sha2",
  "terminal",
- "toml_edit",
  "ureq",
  "ureq-web",
  "url",
@@ -1701,10 +1701,10 @@ dependencies = [
  "rune-kit-core",
  "rune-psychoscript",
  "rune-theme-opencode",
+ "rune-toml",
  "serde",
  "serde_json",
  "sha2",
- "toml_edit",
  "tungstenite",
  "windows-sys 0.61.2",
 ]
@@ -3191,6 +3191,11 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=1a39fbcf4538616f6f8981245b47b65c7a91c5bd#1a39fbcf4538616f6f8981245b47b65c7a91c5bd"
 
 [[package]]
+name = "rune-toml"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=1a39fbcf4538616f6f8981245b47b65c7a91c5bd#1a39fbcf4538616f6f8981245b47b65c7a91c5bd"
+
+[[package]]
 name = "rune-transfer"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=1a39fbcf4538616f6f8981245b47b65c7a91c5bd#1a39fbcf4538616f6f8981245b47b65c7a91c5bd"
@@ -3567,15 +3572,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_spanned"
-version = "1.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
 name = "session-view"
 version = "0.0.1"
 dependencies = [
@@ -3831,38 +3827,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "pin-project-lite",
-]
-
-[[package]]
-name = "toml_datetime"
-version = "1.1.2+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b86d767906c6c42421dcba507eb9d203e779497710a47782a224bb871653053"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
-name = "toml_edit"
-version = "0.25.17+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3641d5bbb5349a79e1020a242d251efbc546ad8048d133958323ce9c40a9c9c"
-dependencies = [
- "indexmap",
- "serde_core",
- "serde_spanned",
- "toml_datetime",
- "toml_parser",
- "winnow",
-]
-
-[[package]]
-name = "toml_parser"
-version = "1.1.5+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
-dependencies = [
- "winnow",
 ]
 
 [[package]]
@@ -4439,15 +4403,6 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
-
-[[package]]
-name = "winnow"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "wit-bindgen"

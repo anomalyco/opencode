@@ -35,7 +35,7 @@ getrandom = "0.4"
 net-trust = { path = "../net-trust" }
 notify = "8"
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
+rune-toml.workspace = true
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
