@@ -75,10 +75,14 @@ fn decode(contents: &str) -> Result<Manifest, String> {
     let recording = match raw.get("recording") {
         None | Some(Value::Null) => None,
         Some(value) => {
+            if !value.is_object() {
+                return Err("recording: expected an object".into());
+            }
             let video = value
                 .get("video")
                 .and_then(Value::as_str)
-                .ok_or("recording.video: expected a string path")?;
+                .filter(|video| !video.is_empty())
+                .ok_or("recording.video: expected a non-empty string path")?;
             let fps = match value.get("fps") {
                 None | Some(Value::Null) => 30,
                 Some(value) => value

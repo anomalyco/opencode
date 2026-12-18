@@ -39,18 +39,18 @@ impl Pixels {
         Ok((width, height, rgba))
     }
 
-    /// The current frame as `Frontend.CapturedImageFrame`.
-    pub(crate) fn capture<S: 'static>(&mut self, rt: &mut Runtime<S>, size: (f32, f32), scale: f32) -> Result<Value, String> {
-        let (width, height, rgba) = self.render_rgba(rt, size, scale)?;
-        let png = encode(width, height, &rgba)?;
-        Ok(json!({
-            "format": "png",
-            "width": width,
-            "height": height,
-            "scale": scale,
-            "data": base64::engine::general_purpose::STANDARD.encode(png),
-        }))
-    }
+}
+
+/// The rendered frame as `Frontend.CapturedImageFrame`.
+pub(crate) fn capture_value(width: u32, height: u32, scale: f32, rgba: &[u8]) -> Result<Value, String> {
+    let png = encode(width, height, rgba)?;
+    Ok(json!({
+        "format": "png",
+        "width": width,
+        "height": height,
+        "scale": scale,
+        "data": base64::engine::general_purpose::STANDARD.encode(png),
+    }))
 }
 
 fn encode(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {

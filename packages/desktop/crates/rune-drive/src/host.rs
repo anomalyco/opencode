@@ -16,7 +16,7 @@ use crate::manifest::Manifest;
 use crate::keys;
 use crate::protocol::{Button, Direction, Mouse, MouseAction, Request};
 use crate::server::{self, Msg};
-use crate::video::Recorder;
+use crate::video::{FinishResult, Outcome, VideoRecorder};
 
 /// Points a scroll step moves, as one wheel notch.
 const SCROLL_STEP: f32 = 40.0;
@@ -75,14 +75,16 @@ impl Drive {
     /// `App::on_ready`), then a frame for every wake, timer, animation step and request. Each turn
     /// (the frames and requests between two sleeps) runs inside `scope`.
     pub fn run<S: 'static>(self, mut rt: Runtime<S>, scope: TurnScope<S>, ready: impl FnOnce(&mut Runtime<S>)) {
-        let recording = self.manifest.recording.clone().map(|recording| Recorder::new(&recording));
+        let recorder = match self.manifest.recording.as_ref() {
+            Some(recording) => VideoRecorder::new(recording),
+            None => VideoRecorder::idle(),
+        };
         let mut host = Host {
             size: self.manifest.size,
             scale: self.manifest.scale,
             pixels: None,
             last: Instant::now(),
-            recorder: recording,
-            record_error: None,
+            recorder,
         };
         (scope.enter)(&mut rt.state);
         host.frame(&mut rt);
@@ -107,17 +109,18 @@ struct Host {
     scale: f32,
     pixels: Option<Pixels>,
     last: Instant,
-    recorder: Option<Recorder>,
-    record_error: Option<String>,
+    recorder: VideoRecorder,
 }
 
 impl Host {
-    /// One turn: what woke the loop and every message already queued behind it. A wake (or the
-    /// timer) is due a frame, run before the next request is answered or, when none follows, at the
-    /// end; each wake taken clears `pending`, so the app's next wake sends a message again.
+    /// One turn: what woke the loop and every message already queued behind it. A wake (or a timer
+    /// the elapsed wall time reached, or an animation) is due a frame, run before the next request
+    /// is answered or, when none follows, at the end; a pure idle timeout advances only the wall
+    /// clock, so nothing is stepped, rendered or recorded. Each wake taken clears `pending`, so
+    /// the app's next wake sends a message again.
     fn turn<S: 'static>(&mut self, rt: &mut Runtime<S>, first: Option<Msg>, mut next: impl FnMut() -> Option<Msg>, pending: &AtomicBool) {
-        // Time passed while the loop slept: a timer's, an animation's or the first request's frame.
-        let mut due = true;
+        let mut due = first.is_some() || self.timeout_due(rt);
+        let idle = !due;
         let mut msg = first;
         while let Some(current) = msg.take() {
             match current {
@@ -126,8 +129,11 @@ impl Host {
                     due = true;
                 }
                 Msg::Call(call) => {
-                    // The frame a request sees is current: what woke the app before it has run.
-                    if due {
+                    // `ui.recording.finish` renders its final frame itself; other requests see a
+                    // current frame: what woke the app before them has run.
+                    if matches!(call.request, Request::FinishRecording) {
+                        due = false;
+                    } else if due {
                         self.frame(rt);
                         due = false;
                     }
@@ -139,6 +145,8 @@ impl Host {
         }
         if due {
             self.frame(rt);
+        } else if idle {
+            self.idle(rt);
         }
     }
 
@@ -150,9 +158,33 @@ impl Host {
             .map_or(IDLE_WAKE, |at| Duration::from_secs_f64((at - rt.clock).clamp(0.0, IDLE_WAKE.as_secs_f64())))
     }
 
+    /// Whether a timeout woke a frame: an animation is running, or the elapsed wall time reached a
+    /// timer deadline.
+    fn timeout_due<S: 'static>(&self, rt: &Runtime<S>) -> bool {
+        if rt.animating {
+            return true;
+        }
+        let elapsed = self.last.elapsed().as_secs_f64();
+        rt.wake_deadline().is_some_and(|deadline| deadline <= rt.clock + elapsed)
+    }
+
+    /// A pure idle timeout: advance the runtime wall clock by the elapsed sleep without stepping,
+    /// rendering or recording a frame.
+    fn idle<S: 'static>(&mut self, rt: &mut Runtime<S>) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        rt.clock += elapsed;
+        self.last = now;
+    }
+
     /// One frame at the wall clock's time since the last. What a window would open (links,
     /// paths) is not opened: the run is unattended.
     fn frame<S: 'static>(&mut self, rt: &mut Runtime<S>) {
+        self.step(rt);
+        self.record_frame(rt);
+    }
+
+    fn step<S: 'static>(&mut self, rt: &mut Runtime<S>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64();
         self.last = now;
@@ -162,29 +194,48 @@ impl Host {
         }
         drop(rt.take_url_scheme_requests());
         drop(rt.take_path_requests());
-        self.record_frame(rt);
     }
 
-    /// Renders the frame offscreen when a recording is configured, sharing `pixels` with
-    /// `ui.captureImage`. Only called from `frame`, so an idle app records nothing.
+    /// Renders the frame offscreen when a recording is active and due at its fps, sharing
+    /// `pixels` with `ui.captureImage`. Once finished or failed this is a fast no-op with no GPU
+    /// readback.
     fn record_frame<S: 'static>(&mut self, rt: &mut Runtime<S>) {
-        let Some(recorder) = self.recorder.as_ref() else { return };
-        if self.record_error.is_some() {
+        if self.report_recording_failure() {
             return;
         }
-        let elapsed_ms = recorder.elapsed_ms();
-        match self.render_frame(rt) {
-            Ok((width, height, rgba)) => {
-                if let Some(recorder) = self.recorder.as_mut() {
-                    recorder.frame(elapsed_ms, width, height, rgba);
-                }
-            }
-            Err(error) => {
-                let message = format!("video recording: {error}");
-                std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("rune-drive: {message}\n")).ok();
-                self.record_error = Some(message);
-            }
+        let Some(elapsed_ms) = self.recorder.elapsed_ms() else { return };
+        if !self.recorder.frame_due(elapsed_ms) {
+            return;
         }
+        match self.render_frame(rt) {
+            Ok((width, height, rgba)) => self.send_frame(width, height, rgba),
+            Err(error) => self.fail_recording(format!("video recording: {error}")),
+        }
+    }
+
+    fn send_frame(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
+        if self.report_recording_failure() {
+            return;
+        }
+        let Some(elapsed_ms) = self.recorder.elapsed_ms() else { return };
+        if let Err(error) = self.recorder.frame(elapsed_ms, width, height, rgba) {
+            self.fail_recording(error);
+        }
+    }
+
+    fn report_recording_failure(&mut self) -> bool {
+        match self.recorder.take_failure() {
+            Some(error) => {
+                log_recording(&error);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn fail_recording(&mut self, message: String) {
+        self.recorder.fail(message.clone());
+        log_recording(&message);
     }
 
     fn render_frame<S: 'static>(&mut self, rt: &mut Runtime<S>) -> Result<(u32, u32, Vec<u8>), String> {
@@ -195,19 +246,38 @@ impl Host {
         pixels.render_rgba(rt, self.size, self.scale)
     }
 
-    /// `ui.recording.finish`: renders one final frame at the current time and closes the MP4.
+    /// `ui.recording.finish`: renders one final frame at the current time and closes the MP4,
+    /// returning its canonical path and exact encoded wall-clock duration. Repeated calls return
+    /// the cached result without rendering again.
     fn finish_recording<S: 'static>(&mut self, rt: &mut Runtime<S>) -> Result<Value, String> {
-        if self.recorder.is_none() {
-            return Err("UI recording is not available".into());
+        match self.recorder.outcome() {
+            Outcome::Idle => return Err("UI recording is not available".into()),
+            Outcome::Finished(result) => return Ok(finish_value(&result)),
+            Outcome::Failed(error) => return Err(error),
+            Outcome::Recording => {}
         }
-        if let Some(error) = self.record_error.as_ref() {
-            return Err(error.clone());
+        if let Some(error) = self.recorder.take_failure() {
+            log_recording(&error);
+            return Err(error);
         }
-        let elapsed_ms = self.recorder.as_ref().map_or(0, Recorder::elapsed_ms);
-        let (width, height, rgba) = self.render_frame(rt)?;
-        let Some(recorder) = self.recorder.as_mut() else { return Err("UI recording is not available".into()) };
-        let path = recorder.finish(elapsed_ms, width, height, rgba)?;
-        Ok(json!({ "path": path }))
+        self.step(rt);
+        let elapsed_before = self.recorder.elapsed_ms().unwrap_or(0);
+        let (width, height, rgba) = match self.render_frame(rt) {
+            Ok(frame) => frame,
+            Err(error) => {
+                let message = format!("video recording: {error}");
+                self.fail_recording(message.clone());
+                return Err(message);
+            }
+        };
+        let elapsed_ms = self.recorder.elapsed_ms().unwrap_or(elapsed_before);
+        match self.recorder.finish(elapsed_ms, width, height, rgba) {
+            Ok(result) => Ok(finish_value(&result)),
+            Err(error) => {
+                log_recording(&error);
+                Err(error)
+            }
+        }
     }
 
     fn answer<S: 'static>(&mut self, rt: &mut Runtime<S>, request: &Request) -> Result<Value, String> {
@@ -217,11 +287,10 @@ impl Host {
             Request::Matches(text) => return Ok(json!(inspect(&rt.elements()).matches(text))),
             Request::CaptureImage => {
                 self.settle(rt);
-                if self.pixels.is_none() {
-                    self.pixels = Some(Pixels::new()?);
-                }
-                let Some(pixels) = self.pixels.as_mut() else { return Err("no GPU".into()) };
-                return pixels.capture(rt, self.size, self.scale);
+                let (width, height, rgba) = self.render_frame(rt)?;
+                let value = crate::capture::capture_value(width, height, self.scale, &rgba)?;
+                self.send_frame(width, height, rgba);
+                return Ok(value);
             }
             Request::FinishRecording => return self.finish_recording(rt),
             Request::Handshake(_) => return Err("simulation.handshake is answered by the endpoint".into()),
@@ -279,10 +348,11 @@ impl Host {
     }
 
     /// Lands what is moving, so a capture shows the state at rest rather than a transition's
-    /// middle. Looping motion (spinners) keeps its phase.
+    /// middle. Looping motion (spinners) keeps its phase. The settled frame is rendered once by
+    /// the caller (and recorded by `ui.captureImage`), not before the settling steps.
     fn settle<S: 'static>(&mut self, rt: &mut Runtime<S>) {
         rt.settle_all();
-        self.frame(rt);
+        self.step(rt);
         for _ in 0..8 {
             if !rt.animating {
                 break;
@@ -290,6 +360,14 @@ impl Host {
             rt.frame(0.05);
         }
     }
+}
+
+fn finish_value(result: &FinishResult) -> Value {
+    json!({ "path": result.path, "durationMs": result.duration_ms })
+}
+
+fn log_recording(message: &str) {
+    std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("rune-drive: {message}\n")).ok();
 }
 
 /// `ui.mouse`: the event at (x, y) with its modifiers held, as a window reports them before the
