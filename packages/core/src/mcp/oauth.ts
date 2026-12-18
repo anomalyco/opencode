@@ -53,13 +53,29 @@ const rejections = new Set<string>([
   OAuthErrorCode.UnauthorizedClient,
 ])
 
-export const loggedFetch = (fields: { readonly server: string; readonly directory?: string }) =>
+export const loggedFetch = ({
+  target,
+  ...fields
+}: {
+  readonly server: string
+  readonly directory?: string
+  readonly target?: McpTarget.Remote
+}) =>
   Effect.gen(function* () {
     const run = Effect.runPromiseWith(yield* Effect.context())
     const fetch = yield* FetchHttpClient.Fetch
+    const configured = target?.config.headers
     // Bun's idle deadline is off because a tool call can stay silent for minutes; the MCP execution timeout still
     // applies. Requests use `FetchHttpClient.Fetch`, which an embedder can replace, rather than the global fetch.
-    const send: FetchLike = (url, init) => fetch(url, { ...init, timeout: false } as BunFetchRequestInit)
+    // OAuth requests to the server's own origin carry its configured headers, which a gateway in front of it
+    // (Cloudflare Access) may require; other origins never receive them.
+    const send: FetchLike = (url, init) => {
+      if (!configured || (url instanceof URL ? url : URL.parse(url))?.origin !== target?.url.origin)
+        return fetch(url, { ...init, timeout: false } as BunFetchRequestInit)
+      const headers = new Headers(configured)
+      new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
+      return fetch(url, { ...init, headers, timeout: false } as BunFetchRequestInit)
+    }
     const annotations = (url: string | URL, init: RequestInit | undefined, operation?: "refresh" | "exchange") => ({
       ...fields,
       requestID: crypto.randomUUID(),
@@ -370,7 +386,7 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   if (found?.value.type !== "oauth") return { token: async () => undefined }
   const id = found.id
   const credentials = yield* Credential.Service
-  const fetchFn = yield* loggedFetch({ server: input.server })
+  const fetchFn = yield* loggedFetch({ server: input.server, target: input.target })
   const run = Effect.runPromiseWith(yield* Effect.context())
   const read = credentials.get(id).pipe(Effect.map((row) => (row?.value.type === "oauth" ? row.value : undefined)))
   // Only a refresh after a 401 signs out: one ahead of expiry that is rejected still sends the current token.
@@ -570,7 +586,7 @@ export const authorize = (input: {
     const run = Effect.runPromiseWith(context)
     const runFork = Effect.runForkWith(context)
     const credentials = yield* Credential.Service
-    const fetchFn = yield* loggedFetch({ server: input.name }).pipe(Effect.annotateLogs(fields))
+    const fetchFn = yield* loggedFetch({ server: input.name, target: input.target }).pipe(Effect.annotateLogs(fields))
     yield* Effect.logInfo("mcp oauth authorization started", fields)
     const oauth = input.target.config.oauth || undefined
     const store = memoryStore()
@@ -650,7 +666,6 @@ export const authorize = (input: {
       fetchFn(input.target.url, {
         method: "POST",
         headers: {
-          ...input.target.config.headers,
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
         },
