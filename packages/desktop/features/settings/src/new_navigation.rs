@@ -127,7 +127,7 @@ impl Default for NavigationSettings {
             show_project: false,
             show_server: false,
             show_time: false,
-            row_actions: vec![RowAction::Pin],
+            row_actions: Vec::new(),
             subagents: false,
             archived: false,
             running_at_bottom: false,
