@@ -47,20 +47,20 @@ pub(crate) fn streaming_motion<S: TimelineHost>(s: &S) -> bool {
 /// `chips` are the tooltips of the session chips in `src` (`session_chips::tips`), by link.
 /// `code_links` is the inline code naming files the host found (`TimelineHost::code_links`).
 #[allow(clippy::too_many_arguments)]
-pub fn markdown_styled<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub fn markdown_styled<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Vec<String>,
     media: Option<MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
     code_links: Option<CodeLinks>,
 ) -> El {
-    markdown_styled_wrap::<S, H>(
+    markdown_styled_wrap::<S>(
         p,
         src,
         fade,
@@ -104,9 +104,9 @@ fn shared_tips(chips: &[(String, String)]) -> Rc<[(String, String)]> {
 }
 
 /// Bundled shared Markdown chrome parameters threaded through [`configure_markdown`].
-pub(crate) struct MarkdownExtras<H> {
+pub(crate) struct MarkdownExtras<'a> {
     pub style: MarkdownStyle,
-    pub highlights: Vec<H>,
+    pub highlights: &'a [(&'a [Range<usize>], rune_kit::Highlight)],
     pub copied: Rc<[String]>,
     pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
@@ -144,12 +144,12 @@ fn unverified_code_link(url: &str, links: Option<&HashMap<String, Option<String>
 /// Wires shared timeline Markdown chrome (selection, wide scrolling, code/diagram cards,
 /// per-block wrap overrides, session chips, verified inline-code file links, tooltips, and
 /// primary/secondary link handlers) onto `md`.
-pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub(crate) fn configure_markdown<S: TimelineHost>(
     p: &Pal,
     md: Markdown,
-    extras: MarkdownExtras<H>,
+    extras: MarkdownExtras<'_>,
 ) -> Markdown {
-    configure_markdown_offset::<S, H>(p, md, extras, 0)
+    configure_markdown_offset::<S>(p, md, extras, 0)
 }
 
 #[inline(never)]
@@ -191,10 +191,10 @@ fn apply_markdown_core(
         ))
 }
 
-fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+fn configure_markdown_offset<S: TimelineHost>(
     p: &Pal,
     md: Markdown,
-    extras: MarkdownExtras<H>,
+    extras: MarkdownExtras<'_>,
     code_index_offset: usize,
 ) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
@@ -235,24 +235,28 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         overflow_frame.as_deref(),
         (wrap_default, code_index_offset),
         selectable,
-    )
-    .highlights(highlights)
-    .code_frame({
-        let wrap_scope = Rc::clone(&wrap_scope);
-        move |card, c| {
-            wrap::code_card::<S>(
-                &pal,
-                card,
-                c,
-                &copied,
-                wrap_default,
-                &wrap_scope,
-                overflow_frame.as_deref(),
-                code_index_offset,
-            )
-        }
-    })
-    .on_link_key((check_can_open_session, instant_external, code_key));
+    );
+    // Callers pass a fresh Markdown; skip when empty to avoid work on the common path.
+    if !highlights.is_empty() {
+        md = md.highlights(highlights.iter().cloned());
+    }
+    md = md
+        .code_frame({
+            let wrap_scope = Rc::clone(&wrap_scope);
+            move |card, c| {
+                wrap::code_card::<S>(
+                    &pal,
+                    card,
+                    c,
+                    &copied,
+                    wrap_default,
+                    &wrap_scope,
+                    overflow_frame.as_deref(),
+                    code_index_offset,
+                )
+            }
+        })
+        .on_link_key((check_can_open_session, instant_external, code_key));
     md = if code_links.is_none() && !check_can_open_session && !instant_external {
         md.on_link_tx(
             |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
@@ -401,13 +405,13 @@ pub(crate) struct MarkdownHints {
 
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
 #[allow(clippy::too_many_arguments)]
-pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub fn markdown_styled_wrap<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Vec<String>,
     media: Option<MdMedia>,
     chips: &[(String, String)],
@@ -420,7 +424,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     } else {
         Rc::from(copied)
     };
-    markdown_styled_wrap_scanned::<S, H>(
+    markdown_styled_wrap_scanned::<S>(
         p,
         src,
         fade,
@@ -455,18 +459,37 @@ fn mix_table_fmt_epoch(raw_epoch: u64, edit_epoch: u64) -> u64 {
     if mixed == raw_epoch { mixed ^ 1 } else { mixed }
 }
 
+/// Drops empty/inverted spans and sorts/merges overlapping or adjacent ranges, matching
+/// `rune_kit`'s private `normalize_ranges` so zero-width edits (such as colon insertions in
+/// `table_fmt.rs`) remain inside merged adjacent ranges when remapping.
+fn normalize_highlight_ranges(ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = ranges.iter().filter(|r| r.start < r.end).cloned().collect();
+    if out.len() <= 1 || out.windows(2).all(|w| w[0].end < w[1].start) {
+        return out;
+    }
+    out.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(out.len());
+    for r in out {
+        if let Some(prev) = merged.last_mut()
+            && prev.end >= r.start
+        {
+            prev.end = prev.end.max(r.end);
+        } else {
+            merged.push(r);
+        }
+    }
+    merged
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn markdown_styled_wrap_scanned<
-    S: TimelineHost,
-    H: rune_kit::markdown::HighlightItem,
->(
+pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     animate: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Rc<[String]>,
     make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
@@ -480,7 +503,7 @@ pub(crate) fn markdown_styled_wrap_scanned<
     let table_key = stream_key.map(|k| {
         crate::table_fmt::TableCacheKey::new(k.source_id, crate::table_fmt::StreamRole::Full)
     });
-    markdown_styled_wrap_split::<S, H>(
+    markdown_styled_wrap_split::<S>(
         p,
         src,
         fade,
@@ -505,14 +528,14 @@ pub(crate) fn markdown_styled_wrap_scanned<
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     animate: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Rc<[String]>,
     make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
@@ -538,23 +561,35 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
         let md_src = enhanced.text;
         let has_session_refs = !chips.is_empty()
             || hints.map_or_else(|| md_src.contains("session-raw:"), |h| h.has_ses_raw);
-        let remapped_highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = highlights
-            .into_iter()
-            .map(|h| {
-                let (ranges, hl) = h.into_ranges();
-                (
-                    if enhanced.is_edited() {
-                        ranges
+        let remapped_ranges: Vec<Vec<Range<usize>>> =
+            if !highlights.is_empty() && enhanced.is_edited() {
+                highlights
+                    .iter()
+                    .map(|(rs, _)| {
+                        normalize_highlight_ranges(rs)
                             .into_iter()
                             .map(|r| enhanced.remap_range(r))
                             .collect()
-                    } else {
-                        ranges
-                    },
-                    hl,
-                )
-            })
-            .collect();
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let remapped_highlights: Vec<(&[Range<usize>], rune_kit::Highlight)> =
+            if remapped_ranges.is_empty() {
+                Vec::new()
+            } else {
+                remapped_ranges
+                    .iter()
+                    .zip(highlights)
+                    .map(|(rs, (_, hl))| (rs.as_slice(), hl.clone()))
+                    .collect()
+            };
+        let highlights = if remapped_highlights.is_empty() {
+            highlights
+        } else {
+            remapped_highlights.as_slice()
+        };
         let (has_img, has_link) = hints.map_or((true, true), |h| (h.has_img, h.has_link));
         let media = if has_img || has_link {
             make_media()
@@ -598,12 +633,12 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
             split,
             scope: &code_wrap.scope,
         });
-        let md = configure_markdown_offset::<S, _>(
+        let md = configure_markdown_offset::<S>(
             p,
             base,
             MarkdownExtras {
                 style,
-                highlights: remapped_highlights,
+                highlights,
                 copied,
                 tips: shared_tips(chips),
                 has_session_refs,
@@ -632,12 +667,12 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
 /// Renders plugin-supplied Markdown with configurable `selectable`, highlights, native Mermaid
 /// diagrams, and optional `on_link` interception before the host's default link handler.
 #[allow(clippy::too_many_arguments)]
-pub fn markdown_plugin<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub fn markdown_plugin<S: TimelineHost>(
     p: &Pal,
     src: &str,
     streaming: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     selectable: bool,
     has_on_link: bool,
     on_link: Option<Rc<dyn Fn(&mut S, &str, &mut Tx)>>,
@@ -655,7 +690,7 @@ pub fn markdown_plugin<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
         split: false,
         scope: &code_wrap.scope,
     });
-    let mut md = configure_markdown_offset::<S, H>(
+    let mut md = configure_markdown_offset::<S>(
         p,
         base,
         MarkdownExtras {
@@ -725,13 +760,13 @@ pub fn markdown_with_highlights<S: TimelineHost>(
     tentative: Option<rune::Direction>,
     code_links: Option<CodeLinks>,
 ) -> El {
-    markdown_styled::<S, _>(
+    markdown_styled::<S>(
         p,
         src,
         fade,
         streaming,
         markdown_style(p, color, width),
-        highlights,
+        &highlights,
         copied,
         media,
         chips,
