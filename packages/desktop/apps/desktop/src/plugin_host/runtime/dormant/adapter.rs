@@ -10,6 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use opencode_feature_plugin_dormancy::dormant::core;
+use opencode_feature_plugin_dormancy::dormant::host::{
+    ActiveRoute, AppHalfFlags, BoolAction, ContribsTarget, DeferredPlugin, DormancyAction as A,
+    HostClock, HostQuery as Q, HostText, HostU64, PairQuery, PluginDormancyHost, PluginLife,
+    PluginSlot, QuiescentCleanKey, ReadMode, ReadSideEffect, ServerEvent, ServerSourceEntry,
+    SettingsPage, TimerQuery, TimingQuery, TranscriptProbe, VmScan, WarmthRefs, ZeroVmStamp,
+};
 use opencode_plugin_runtime::contribs::Contribs;
 use opencode_plugin_runtime::dormant::{Asleep, Record, Records, Wait, record_kinds};
 use opencode_plugin_runtime::machines::{Life, LiveVm};
@@ -20,13 +27,6 @@ use super::super::poll_state::{DormantWake, PluginPollSlot, plugin_quiescent_cle
 use super::super::{
     app_half, boot, engine, event_wakes, first_screen, hot, lifecycle, plugin, precompile, sidecar,
     sources,
-};
-use super::core;
-use super::host::{
-    ActiveRoute, AppHalfFlags, BoolAction, ContribsTarget, DeferredPlugin, DormancyAction as A,
-    HostClock, HostQuery as Q, HostText, HostU64, PairQuery, PluginDormancyHost, PluginLife,
-    PluginSlot, QuiescentCleanKey, ReadMode, ReadSideEffect, ServerEvent, ServerSourceEntry,
-    SettingsPage, TimerQuery, TimingQuery, TranscriptProbe, VmScan, WarmthRefs, ZeroVmStamp,
 };
 use crate::App;
 use crate::plugin_host::aux_windows::{AUX_MANAGER, has_open as aux_has_open};

@@ -28,11 +28,11 @@ use serde_json::Value;
 use super::super::poll_state::{DormantWake, PluginPollSlot};
 
 /// Buffered server event tuple: `(server_id, event_type, payload)`.
-pub(crate) type ServerEvent = (String, String, Arc<Value>);
+pub type ServerEvent = (String, String, Arc<Value>);
 
 /// Whether a read of plugin host state subscribes reactive tracking or bypasses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReadMode {
+pub enum ReadMode {
     Tracked,
     Untracked,
 }
@@ -40,10 +40,10 @@ pub(crate) enum ReadMode {
 /// Interior-mutable warmth and code-block scan cache handles stored inside the window's dormant
 /// state (accessed untracked so periodic sweep probes never dirty reactive plugin cells).
 #[derive(Clone, Copy)]
-pub(crate) struct WarmthRefs<'a> {
-    pub(crate) sweep: &'a Cell<SweepPhase>,
-    pub(crate) warmth: &'a RefCell<BTreeMap<String, Warmth>>,
-    pub(crate) code_block_cache: &'a RefCell<BTreeMap<String, (String, u64, bool)>>,
+pub struct WarmthRefs<'a> {
+    pub sweep: &'a Cell<SweepPhase>,
+    pub warmth: &'a RefCell<BTreeMap<String, Warmth>>,
+    pub code_block_cache: &'a RefCell<BTreeMap<String, (String, u64, bool)>>,
 }
 
 impl WarmthRefs<'_> {
@@ -77,7 +77,7 @@ impl WarmthRefs<'_> {
 
 /// Narrow lifecycle classification of a plugin slot for dormancy and sweep decisions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PluginLife {
+pub enum PluginLife {
     Dormant,
     Loading,
     Running,
@@ -88,12 +88,12 @@ pub(crate) enum PluginLife {
 
 /// Lightweight borrowed snapshot of one plugin slot in the window's plugin list.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PluginSlot<'a> {
-    pub(crate) id: &'a str,
-    pub(crate) tier: Tier,
-    pub(crate) life: PluginLife,
-    pub(crate) has_app_half_manifest: bool,
-    pub(crate) supports_dormancy: bool,
+pub struct PluginSlot<'a> {
+    pub id: &'a str,
+    pub tier: Tier,
+    pub life: PluginLife,
+    pub has_app_half_manifest: bool,
+    pub supports_dormancy: bool,
 }
 
 impl PluginSlot<'_> {
@@ -105,21 +105,21 @@ impl PluginSlot<'_> {
 
 /// Lightweight borrowed snapshot of one deferred plugin still queued for later boot.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct DeferredPlugin<'a> {
-    pub(crate) id: &'a str,
-    pub(crate) tier: Tier,
+pub struct DeferredPlugin<'a> {
+    pub id: &'a str,
+    pub tier: Tier,
 }
 
 /// Target selector for inspecting a plugin's recorded or live [`Contribs`].
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ContribsTarget<'a> {
+pub enum ContribsTarget<'a> {
     ById(&'a str),
     At(usize),
 }
 
 /// Decoupled classification of the currently selected Settings page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SettingsPage<'a> {
+pub enum SettingsPage<'a> {
     General,
     Extensions,
     Shortcuts,
@@ -177,7 +177,7 @@ impl OwnedSettingsPage {
 
 /// Decoupled untracked projection of the window's active route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ActiveRoute<'a> {
+pub enum ActiveRoute<'a> {
     Home,
     Automations,
     Draft(&'a str),
@@ -186,24 +186,24 @@ pub(crate) enum ActiveRoute<'a> {
 
 /// Decoupled server-source entry projection for cover and activity checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ServerSourceEntry {
-    pub(crate) plugin: String,
-    pub(crate) id: String,
-    pub(crate) source: String,
-    pub(crate) state: ServerState,
+pub struct ServerSourceEntry {
+    pub plugin: String,
+    pub id: String,
+    pub source: String,
+    pub state: ServerState,
 }
 
 /// Busy indicators collected for one running process-wide `AppHalf` matching a plugin id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AppHalfFlags {
-    pub(crate) mcp_busy: bool,
-    pub(crate) has_menubar: bool,
-    pub(crate) has_source: bool,
+pub struct AppHalfFlags {
+    pub mcp_busy: bool,
+    pub has_menubar: bool,
+    pub has_source: bool,
 }
 
 /// Loaded-state projection of a session's transcript for code-block scan gating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TranscriptProbe {
+pub enum TranscriptProbe {
     Loaded { version: u64 },
     ColdPreview,
     Missing,
@@ -212,60 +212,60 @@ pub(crate) enum TranscriptProbe {
 /// O(1) quiescence stamp for windows with zero running window VMs and zero running app halves,
 /// stored inside `PluginPollState::ZeroVmQuiescent` and shared by both poll and cadence gates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ZeroVmStamp {
-    pub(crate) plugins: (u64, u64),
-    pub(crate) route: (u64, u64),
-    pub(crate) tabs: (u64, u64),
-    pub(crate) settings: (u64, u64),
-    pub(crate) sessions: (u64, u64),
-    pub(crate) default_dir: (u64, u64),
-    pub(crate) source: (u64, u64),
-    pub(crate) checkout: (u64, u64),
-    pub(crate) side: (u64, u64),
-    pub(crate) settings_screen: (u64, u64),
-    pub(crate) settings_pages: (u64, u64),
-    pub(crate) tooltip: (u64, u64),
-    pub(crate) composer_ghost: (u64, u64),
-    pub(crate) embeds: (u64, u64),
-    pub(crate) timeline_nav: (u64, u64),
-    pub(crate) epoch: u64,
-    pub(crate) contrib_epoch: u64,
-    pub(crate) store_gen: u64,
-    pub(crate) wake_seq: u64,
-    pub(crate) media_wake_seq: u64,
-    pub(crate) goal_epoch: u64,
-    pub(crate) server_sources_ver: u64,
-    pub(crate) servers_ver: u64,
-    pub(crate) servers_health_ver: u64,
-    pub(crate) flags: u8,
+pub struct ZeroVmStamp {
+    pub plugins: (u64, u64),
+    pub route: (u64, u64),
+    pub tabs: (u64, u64),
+    pub settings: (u64, u64),
+    pub sessions: (u64, u64),
+    pub default_dir: (u64, u64),
+    pub source: (u64, u64),
+    pub checkout: (u64, u64),
+    pub side: (u64, u64),
+    pub settings_screen: (u64, u64),
+    pub settings_pages: (u64, u64),
+    pub tooltip: (u64, u64),
+    pub composer_ghost: (u64, u64),
+    pub embeds: (u64, u64),
+    pub timeline_nav: (u64, u64),
+    pub epoch: u64,
+    pub contrib_epoch: u64,
+    pub store_gen: u64,
+    pub wake_seq: u64,
+    pub media_wake_seq: u64,
+    pub goal_epoch: u64,
+    pub server_sources_ver: u64,
+    pub servers_ver: u64,
+    pub servers_health_ver: u64,
+    pub flags: u8,
 }
 
 /// Window-wide version key guarding cached quiescent clean certificates.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QuiescentCleanKey {
-    pub(crate) wake_seq: u64,
-    pub(crate) media_wake_seq: u64,
-    pub(crate) servers: (u64, u64, u64, u64, u64),
-    pub(crate) epochs: [u64; 10],
-    pub(crate) theme_active: usize,
-    pub(crate) locale: usize,
-    pub(crate) flags: u16,
+pub struct QuiescentCleanKey {
+    pub wake_seq: u64,
+    pub media_wake_seq: u64,
+    pub servers: (u64, u64, u64, u64, u64),
+    pub epochs: [u64; 10],
+    pub theme_active: usize,
+    pub locale: usize,
+    pub flags: u16,
 }
 
 /// Single-pass summary of all window-half VMs in the host's plugin list.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct VmScan {
-    pub(crate) has_running_vm: bool,
-    pub(crate) any_watches_raw_transcript: bool,
-    pub(crate) any_watches_session_transcript: bool,
-    pub(crate) queues_clean: bool,
-    pub(crate) earliest_deadline: Option<f64>,
-    pub(crate) fingerprint: u64,
+pub struct VmScan {
+    pub has_running_vm: bool,
+    pub any_watches_raw_transcript: bool,
+    pub any_watches_session_transcript: bool,
+    pub queues_clean: bool,
+    pub earliest_deadline: Option<f64>,
+    pub fingerprint: u64,
 }
 
 /// Lazy boolean predicates evaluated on the host without eager reads or side effects.
 #[derive(Clone, Copy)]
-pub(crate) enum HostQuery<'a> {
+pub enum HostQuery<'a> {
     EngineFailed,
     DebugBarShown,
     MemoryLogActive,
@@ -342,7 +342,7 @@ pub(crate) enum HostQuery<'a> {
 
 /// Borrowed string lookups evaluated on the host.
 #[derive(Clone, Copy)]
-pub(crate) enum HostText {
+pub enum HostText {
     ActiveSessionId,
     NarrowView,
     MoreDrawnView,
@@ -351,7 +351,7 @@ pub(crate) enum HostText {
 
 /// Scalar `u64` probes evaluated on the host.
 #[derive(Clone, Copy)]
-pub(crate) enum HostU64<'a> {
+pub enum HostU64<'a> {
     Epoch,
     StoreGen,
     GoalEpoch,
@@ -366,14 +366,14 @@ pub(crate) enum HostU64<'a> {
 
 /// Monotonic clock queries in seconds.
 #[derive(Clone, Copy)]
-pub(crate) enum HostClock {
+pub enum HostClock {
     Window,
     AppHalfNow(f64),
 }
 
 /// Duration queries for launch-trace holds, idle thresholds, and precompile waits.
 #[derive(Clone, Copy)]
-pub(crate) enum TimingQuery<'a> {
+pub enum TimingQuery<'a> {
     LaunchTraceHeld,
     IdleAfter,
     IdleQuietFor,
@@ -383,27 +383,27 @@ pub(crate) enum TimingQuery<'a> {
 
 /// Pairwise `(u64, u64)` version lookups for transcript quiescence.
 #[derive(Clone, Copy)]
-pub(crate) enum PairQuery {
+pub enum PairQuery {
     TranscriptCellTv,
     SessionSignalVersion(u64, u64),
 }
 
 /// Deadline queries for armed plugin timers.
 #[derive(Clone, Copy)]
-pub(crate) enum TimerQuery {
+pub enum TimerQuery {
     EarliestWindow,
     AppHalfNext,
 }
 
 /// Read-side host side effects invoked through `&dyn PluginDormancyHost`.
-pub(crate) enum ReadSideEffect {
+pub enum ReadSideEffect {
     DropEventValue(Arc<Value>),
     WakeWindow,
     PrecompileStart { id: String, now: Instant },
 }
 
 /// Void host mutations invoked through `&mut dyn PluginDormancyHost`.
-pub(crate) enum DormancyAction<'a> {
+pub enum DormancyAction<'a> {
     WriteRecords { json: String, forget_old_file: bool },
     #[cfg(target_arch = "wasm32")]
     MergeFreshRecords,
@@ -426,14 +426,14 @@ pub(crate) enum DormancyAction<'a> {
 }
 
 /// Boolean-returning host mutations invoked through `&mut dyn PluginDormancyHost`.
-pub(crate) enum BoolAction<'a> {
+pub enum BoolAction<'a> {
     AdoptLaterKinds(&'a [&'a str]),
     WakeShownPanePlugins,
     StartAppHalf(&'a str),
 }
 
 /// Non-generic, object-safe per-window host boundary for plugin dormancy, sweep, and quiescence.
-pub(crate) trait PluginDormancyHost {
+pub trait PluginDormancyHost {
     fn asleep(&self, mode: ReadMode) -> &BTreeMap<String, Asleep>;
     fn asleep_mut(&mut self) -> &mut BTreeMap<String, Asleep>;
     fn asked(&self, mode: ReadMode) -> &RefCell<Vec<(String, Wait)>>;

@@ -43,7 +43,7 @@ fn source_has_cover(
 /// Whether the active route (`Route::Session` / `Route::Draft`) is currently viewing a non-`Ready`
 /// server owned by plugin `id` whose source registers a `cover` renderer (keeping the cover and
 /// its per-visit `offered` state live without waking or pinning cover-less plugins such as `wsl`).
-pub(in super::super) fn route_on_non_ready_server_cover(
+pub fn route_on_non_ready_server_cover(
     host: &dyn PluginDormancyHost,
     id: &str,
     record: Option<&Record>,

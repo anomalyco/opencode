@@ -131,7 +131,7 @@ fn try_quiescent_clean_hit(
 
 /// Earliest clock deadline (`f64`, or `f64::INFINITY` if none) for this window's quiescent plugin certificate.
 #[inline]
-pub(crate) fn plugin_quiescent_clean_due(host: &dyn PluginDormancyHost) -> Option<f64> {
+pub fn plugin_quiescent_clean_due(host: &dyn PluginDormancyHost) -> Option<f64> {
     if host.query(HostQuery::AppHalfHasRunning) {
         return None;
     }
@@ -156,7 +156,7 @@ fn arm_zero_vm_quiescent(
 /// Steps [`PluginPollState::ZeroVmQuiescent`] at the top of `lifecycle::poll`, skipping
 /// `servers::poll_actions`, `dormant::readiness`, `host_queues_clean`, `app_half::probe_idle`,
 /// and `tooltip::poll` when zero VMs are running and every watermark/queue is still clean.
-pub(crate) fn check_zero_vm_quiescent(host: &dyn PluginDormancyHost, now: f64, tx: &Tx) -> bool {
+pub fn check_zero_vm_quiescent(host: &dyn PluginDormancyHost, now: f64, tx: &Tx) -> bool {
     let Some(slot) = host.poll_slot_untracked() else { return false };
     let mut state = slot.state.get();
     let PluginPollState::ZeroVmQuiescent { due, .. } = state else { return false };
@@ -181,7 +181,7 @@ pub(crate) fn check_zero_vm_quiescent(host: &dyn PluginDormancyHost, now: f64, t
 /// Read-only probe for `tick_cadence::quiet_extra_skip_mask` (`SKIP_PLUGINS_QUIET`): returns
 /// `true` when either [`PluginPollState::ZeroVmQuiescent`] or [`PluginPollState::Quiescent`]
 /// remains clean (no due timers/sleep checks, unchanged watermarks, clean host/VM/app-half queues).
-pub(crate) fn is_plugins_quiescent(host: &dyn PluginDormancyHost, now: f64, tx: &Tx) -> bool {
+pub fn is_plugins_quiescent(host: &dyn PluginDormancyHost, now: f64, tx: &Tx) -> bool {
     let Some(slot) = host.poll_slot_untracked() else { return false };
     if !host.query(HostQuery::AllowQuiesce) || !now.is_finite() {
         return false;
@@ -395,7 +395,7 @@ fn merge_deadline(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 ///
 /// Handles both zero-VM windows (immediate skip only when neither window VMs nor app halves are
 /// running) and awake-VM / awake-app-half windows governed by [`PluginPollState`].
-pub(crate) fn check_quiescent(host: &dyn PluginDormancyHost, snap: PollSnap, tx: &mut Tx) -> bool {
+pub fn check_quiescent(host: &dyn PluginDormancyHost, snap: PollSnap, tx: &mut Tx) -> bool {
     if !host.query(HostQuery::AllowQuiesce) {
         return false;
     }
@@ -478,7 +478,7 @@ pub(crate) fn check_quiescent(host: &dyn PluginDormancyHost, snap: PollSnap, tx:
 /// Records the post-poll state into `PLUGIN_POLL_STATE`, transitioning to
 /// [`PluginPollState::Quiescent`] only when the full poll settled cleanly with zero concurrent
 /// waker, epoch, or store races, and syncs the keyed timer wake to the earliest deadline.
-pub(crate) fn settle(
+pub fn settle(
     host: &dyn PluginDormancyHost,
     snap: PollSnap,
     changed: bool,

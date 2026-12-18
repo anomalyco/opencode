@@ -1030,6 +1030,7 @@ dependencies = [
  "opencode-feature-open-in",
  "opencode-feature-panels",
  "opencode-feature-plugin-boot",
+ "opencode-feature-plugin-dormancy",
  "opencode-feature-projects",
  "opencode-feature-restore",
  "opencode-feature-review",
@@ -1489,6 +1490,18 @@ dependencies = [
  "opencode-plugin-spec",
  "rune",
  "rune-psychoscript",
+]
+
+[[package]]
+name = "opencode-feature-plugin-dormancy"
+version = "0.0.1"
+dependencies = [
+ "opencode-i18n",
+ "opencode-plugin-runtime",
+ "opencode-plugin-spec",
+ "opencode-runtime",
+ "rune",
+ "serde_json",
 ]
 
 [[package]]

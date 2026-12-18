@@ -23,10 +23,9 @@ use super::dormant::host::{
     PluginDormancyHost, PluginLife, ReadMode, TimingQuery, TranscriptProbe,
 };
 use activity::{app_half_busy, busy, evict_idle_app_half_compiled, reclaim_orphaned_app_halves};
-pub(super) use activity::route_on_non_ready_server_cover;
-pub(super) use settings::{
-    has_shown_dormant_settings, record_matches_active_settings_page, wake_settings,
-};
+pub use activity::route_on_non_ready_server_cover;
+pub(super) use settings::has_shown_dormant_settings;
+pub use settings::{record_matches_active_settings_page, wake_settings};
 
 /// Maximum cold idle window-half VMs put to sleep per active sweep (keeps teardown jitter bounded).
 const MAX_SLEEP_PER_SWEEP: usize = 1;
@@ -39,7 +38,7 @@ fn split_panel_key(key: &str) -> Option<(&str, &str)> {
 
 /// Marks plugin `id` as actively used right now (e.g. command, action, or MCP tool dispatch)
 /// without dirtying `Tracked<PluginHost>`.
-pub(super) fn note_in_use(host: &dyn PluginDormancyHost, id: &str) {
+pub fn note_in_use(host: &dyn PluginDormancyHost, id: &str) {
     let now = host.clock_secs(HostClock::Window);
     host.warmth_untracked().note_in_use(id, now);
 }
@@ -72,7 +71,7 @@ fn sleep_one(
 /// capture a missing or stale dormant contribution record (e.g. first launch after an update or
 /// locale change), provided nothing in the window shows or uses it right now. Leaves warmth
 /// cleared so a genuine first use right after launch does not trigger ping-pong backoff.
-pub(super) fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> bool {
+pub fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> bool {
     if host.query(HostQuery::FlagPluginsEager)
         || host.query(HostQuery::Headless)
         || host.query(HostQuery::IsBackground(id))
@@ -105,7 +104,7 @@ pub(super) fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> boo
 /// private window half using its recorded contributions so commands, keys, and menus stay listed.
 /// Process-wide `app_half` VMs stay alive while another live window exists or while they hold
 /// active work (`app_half_busy`, including `pairing` holding `Power.KeepAwake`).
-pub(super) fn sleep_unused(host: &mut dyn PluginDormancyHost) {
+pub fn sleep_unused(host: &mut dyn PluginDormancyHost) {
     host.warmth_untracked().reset_sweep();
     let now = host.clock_secs(HostClock::Window);
     let count = host.scalar(HostU64::PluginCount(ReadMode::Tracked)) as usize;
@@ -134,7 +133,7 @@ pub(super) fn sleep_unused(host: &mut dyn PluginDormancyHost) {
 /// Runs at the end of `lifecycle::poll` (after server event delivery and `requests::carry_out`):
 /// on each sweep cadence tick with zero idle wakes, puts at most [`MAX_SLEEP_PER_SWEEP`]
 /// unused, non-busy, cold bundled plugin window half VM back to sleep.
-pub(super) fn poll_active_sleep(host: &mut dyn PluginDormancyHost, tx: &Tx) -> bool {
+pub fn poll_active_sleep(host: &mut dyn PluginDormancyHost, tx: &Tx) -> bool {
     if tx.input_waiting() || host.timing(TimingQuery::LaunchTraceHeld).is_some() {
         return false;
     }
