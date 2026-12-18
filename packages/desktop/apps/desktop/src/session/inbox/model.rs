@@ -356,7 +356,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     prune_stale_asked(s);
     // The new-session page names its folder's branch (`NewSessionBranch`); an explicit draft on
     // screen always loads its branch, while passive Home/Inbox rows stay on `observe`.
-    let draft_dir = matches!(*s.route, crate::Route::Draft(_)).then(|| s.draft_dir().to_owned());
+    let draft_dir = matches!(*s.route, crate::Route::Draft(_)).then(|| s.draft_branch_dir().to_owned());
     // Home row under the pointer (`hovered`) and Alt-held locations (`alt-hold.ts`) load branches too.
     let (hovered, revealed) = if s.route == crate::Route::Home {
         let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
