@@ -3,9 +3,12 @@
 //!
 //! Native `ureq` agents built from `crate::agent_config*` disable `ureq`'s `gzip` feature and
 //! instead install `GzipMiddleware`, which requests `Accept-Encoding: gzip` on non-`HEAD`,
-//! non-`Range`, non-loopback requests when the caller did not specify `Accept-Encoding`, and
-//! wraps `gzip`/`x-gzip` responses in `rune_deflate::Decoder` *before* handing the `Body` back to
-//! callers (stripping `Content-Encoding` and `Content-Length`, matching `ureq`'s `gzip` feature).
+//! non-`Range` requests whose initial request URI is non-loopback (when the caller did not specify
+//! `Accept-Encoding`; `ureq` runs middleware outside its redirect loop and `ureq-proto` retains
+//! `Accept-Encoding`, so it is not re-evaluated per redirect hop), and wraps `gzip`/`x-gzip`
+//! responses (including on redirected hops) in `rune_deflate::Decoder` *before* handing the `Body`
+//! back to callers (stripping `Content-Encoding` and `Content-Length`, matching `ureq`'s `gzip`
+//! feature).
 //! Wrapping `Body::with_config().limit(u64::MAX).reader()` with
 //! `std::io::Read::take(limit.saturating_add(1))` bounds the decompressed stream so gzip bombs
 //! cannot exhaust memory and valid payloads near `limit` with gzip framing overhead are not
@@ -149,9 +152,12 @@ mod gzip {
 
     /// Transparent `rune-deflate` gzip middleware replacing `ureq`'s `gzip` feature.
     ///
-    /// Adds `Accept-Encoding: gzip` on non-`HEAD`, non-`Range`, non-loopback requests when no
-    /// `Accept-Encoding` header was supplied, and wraps single-coding `gzip`/`x-gzip` responses
-    /// in a streaming `GzipBodyReader` while stripping `Content-Encoding` and `Content-Length`.
+    /// Adds `Accept-Encoding: gzip` on non-`HEAD`, non-`Range` requests whose initial request URI
+    /// is non-loopback when no `Accept-Encoding` header was supplied (`ureq` runs middleware
+    /// outside its redirect loop and `ureq-proto` retains `Accept-Encoding`, so this is not
+    /// re-evaluated per redirect hop), and wraps single-coding `gzip`/`x-gzip` responses (including
+    /// on redirected hops) in a streaming `GzipBodyReader` while stripping `Content-Encoding` and
+    /// `Content-Length`.
     pub(crate) struct GzipMiddleware;
 
     impl Middleware for GzipMiddleware {
@@ -164,6 +170,8 @@ mod gzip {
             let headers = request.headers();
             let has_accept_encoding = headers.contains_key(ACCEPT_ENCODING);
             let has_range = headers.contains_key(RANGE);
+            // Evaluated against the initial request URI only; `ureq` runs middleware outside its
+            // redirect loop and `ureq-proto` retains `Accept-Encoding` across redirect hops.
             let is_loopback = request.uri().host().is_some_and(is_loopback_host);
             if !is_head && !has_accept_encoding && !has_range && !is_loopback {
                 request
@@ -257,8 +265,10 @@ mod gzip {
     }
 
     /// Defers constructing `rune_deflate::Decoder` until the first wire byte arrives so empty
-    /// `Content-Encoding: gzip` bodies return `Ok(0)` (matching `ureq`/`flate2`) and unread or
-    /// finished responses retain no decoder buffers.
+    /// 0-byte `Content-Encoding: gzip` bodies return `Ok(0)` (for statuses other than
+    /// `HEAD`/`1xx`/`204`/`304`, which `GzipMiddleware` skips — an intentional behavior change
+    /// from `flate2 1.1.10`, which returned `UnexpectedEof`) and unread or finished responses retain
+    /// no decoder buffers.
     struct GzipBodyReader<R> {
         state: GzipReaderState<R>,
     }
