@@ -65,9 +65,15 @@ struct DedupeState {
     entries: HashMap<(LogFile, String), (Instant, u64)>,
 }
 
+static LOGS_DIR: OnceLock<fn() -> Option<PathBuf>> = OnceLock::new();
 static WRITER: OnceLock<rune::task::Queue<LogItem>> = OnceLock::new();
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Registers the host callback returning the diagnostics log directory.
+pub fn configure(logs: fn() -> Option<PathBuf>) {
+    let _ = LOGS_DIR.set(logs);
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -77,7 +83,8 @@ fn now_ms() -> u64 {
 }
 
 fn sender() -> Option<&'static rune::task::Queue<LogItem>> {
-    let logs_dir = crate::dirs::logs()?;
+    let logs_fn = *LOGS_DIR.get()?;
+    let logs_dir = logs_fn()?;
     Some(WRITER.get_or_init(|| spawn_writer(logs_dir)))
 }
 

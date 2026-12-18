@@ -16,7 +16,7 @@ use super::{
     resolve_guarded_tab, resolve_ref_str, resolve_tab_and_guard, send_rpc_cdp,
     send_rpc_cdp_in_frame,
 };
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(50); // official waitFor (cdp.ts:95)
 /// Hard cap on serialized JSON returned by `browser.evaluate` (`chromium.ts:1552`).
@@ -36,13 +36,13 @@ pub(super) struct EvalState {
 }
 
 impl EvalState {
-    pub fn cancel_cleanup(&mut self, app: &mut App) {
+    pub fn cancel_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
         match &self.stage {
             EvalStage::Direct { cdp_req } | EvalStage::ResolveRef { cdp_req } => {
-                app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
+                app.browser_mut().host.cancel_cdp(*cdp_req);
             }
             EvalStage::CallOnRef { object_id, cdp_req } => {
-                app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
+                app.browser_mut().host.cancel_cdp(*cdp_req);
                 release_cdp_object(app, self.host_id, object_id, self.cdp_session.clone());
             }
         }
@@ -68,9 +68,9 @@ pub(super) struct WaitState {
 }
 
 impl WaitState {
-    pub fn cancel_cleanup(&mut self, app: &mut App) {
+    pub fn cancel_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
         if let Some(req) = self.cdp_req.take() {
-            app.workspace_panes.browser.host.cancel_cdp(req);
+            app.browser_mut().host.cancel_cdp(req);
         }
     }
 }
@@ -79,7 +79,7 @@ fn str_arg<'a>(cmd: &'a Command, key: &str) -> Option<&'a str> {
     cmd.action.get(key).and_then(Value::as_str)
 }
 
-fn release_cdp_object(app: &mut App, host_id: u64, object_id: &str, cdp_session: Option<String>) {
+fn release_cdp_object(app: &mut dyn BrowserRpcHost, host_id: u64, object_id: &str, cdp_session: Option<String>) {
     send_rpc_cdp(app, host_id, "Runtime.releaseObject", json!({ "objectId": object_id }), cdp_session).ok();
 }
 
@@ -117,13 +117,13 @@ fn compute_tabless_target(cmd: &Command, ty: &str) -> Result<TargetMeta, Outcome
 /// (`chromium.ts:1956-2002`). Shared by `inspect: true` and pre/post-execution enforcement.
 pub(super) fn compute_target(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
 ) -> Result<TargetMeta, Outcome> {
     let ty = cmd.action_type().unwrap_or("");
     let mut target = if let Some(wire_id) = cmd.tab_id() {
         let host_id = att.resolve_tab(app, wire_id).map_err(op_fail)?;
-        let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
+        let Some(tab) = app.browser().host.tab(host_id) else {
             return Err(op_fail("Browser tab unavailable."));
         };
         let generation = att.generation_of(host_id);
@@ -238,17 +238,17 @@ pub(super) fn needs_live_frame_verify(cmd: &Command) -> bool {
 /// OOPIFs are refreshed even when `#274` suppresses `Page.*` events.
 pub(super) fn queue_live_frame_refresh(
     att: &SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     host_id: u64,
 ) -> Vec<(u64, Option<String>)> {
     let mut pending = Vec::new();
     if let Ok(req) = send_rpc_cdp(app, host_id, "Page.getFrameTree", json!({}), None) {
         pending.push((req, None));
     }
-    if app.workspace_panes.browser.host.engine_agent_tools() {
+    if app.browser().host.engine_agent_tools() {
         let oopif_sids = att.frames.get(&host_id).map(|f| f.oopif_sessions()).unwrap_or_default();
         for sid in oopif_sids {
-            if let Ok(req) = app.workspace_panes.browser.host.send_typed_cdp(
+            if let Ok(req) = app.browser_mut().host.send_typed_cdp(
                 host_id,
                 "Page.getFrameTree",
                 json!({}),
@@ -266,7 +266,7 @@ pub(super) fn queue_live_frame_refresh(
 /// once all pending replies arrived, `Ok(false)` while waiting, or `Err(msg)` on fatal failure.
 pub(super) fn step_live_frame_refresh(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     host_id: u64,
     pending: &mut Vec<(u64, Option<String>)>,
     mut top_tree: Option<&mut Option<Value>>,
@@ -274,7 +274,7 @@ pub(super) fn step_live_frame_refresh(
     let mut remaining = Vec::with_capacity(pending.len());
     let mut fatal_err: Option<String> = None;
     for (req_id, sid) in pending.drain(..) {
-        match app.workspace_panes.browser.host.take_cdp_response(req_id) {
+        match app.browser_mut().host.take_cdp_response(req_id) {
             Some(Ok(val)) => {
                 if att.frames.entry(host_id).or_default().ingest_frame_tree(&val, sid.as_deref()) {
                     att.bump_generation(host_id);
@@ -305,7 +305,7 @@ pub(super) fn step_live_frame_refresh(
     Ok(pending.is_empty())
 }
 
-fn target_outcome(att: &SessionAttachment, app: &App, cmd: &Command) -> Outcome {
+fn target_outcome(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> Outcome {
     match compute_target(att, app, cmd) {
         Ok(target) => ok_json(target),
         Err(err) => err,
@@ -315,13 +315,13 @@ fn target_outcome(att: &SessionAttachment, app: &App, cmd: &Command) -> Outcome 
 /// Starts `inspect: true`: refreshes live `Page.getFrameTree` on BOTH the top-level target AND
 /// every tracked non-extension OOPIF session so pre-existing in-process child iframes inside
 /// OOPIFs are never missed from `resources`.
-pub(super) fn start_inspect(att: &mut SessionAttachment, app: &mut App, cmd: Command) -> StepOutcome {
+pub(super) fn start_inspect(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: Command) -> StepOutcome {
     let ty = cmd.action_type().unwrap_or("");
     if !matches!(ty, "navigate" | "navigate.path" | "network.get" | "files.get")
         && let Some(wire_id) = cmd.tab_id()
         && let Ok(host_id) = att.resolve_tab(app, wire_id)
-        && matches!(app.workspace_panes.browser.host.status(), browser_pane::EngineStatus::Ready)
-        && app.workspace_panes.browser.host.tab_open_in_engine(host_id)
+        && matches!(app.browser().host.status(), browser_pane::EngineStatus::Ready)
+        && app.browser().host.tab_open_in_engine(host_id)
     {
         let pending = queue_live_frame_refresh(att, app, host_id);
         if !pending.is_empty() {
@@ -333,7 +333,7 @@ pub(super) fn start_inspect(att: &mut SessionAttachment, app: &mut App, cmd: Com
 
 pub(super) fn step_inspect(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut FrameCmdState,
 ) -> Option<Outcome> {
     match step_live_frame_refresh(att, app, st.host_id, &mut st.pending, None) {
@@ -345,7 +345,7 @@ pub(super) fn step_inspect(
 
 pub(super) fn try_start(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     now: Instant,
 ) -> Option<StepOutcome> {
@@ -358,11 +358,11 @@ pub(super) fn try_start(
 
 fn resolve_frame_eval_target(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     host_id: u64,
     frame_arg: Option<&str>,
 ) -> Result<(Option<i64>, Option<String>), Outcome> {
-    let require_pinned = app.workspace_panes.browser.host.engine_agent_tools();
+    let require_pinned = app.browser().host.engine_agent_tools();
     match att.frames.get(&host_id).map(|f| f.resolve_eval_target(frame_arg, require_pinned)) {
         Some(Ok(v)) => Ok(v),
         Some(Err(EvalTargetError::DocumentChanged(msg))) => {
@@ -381,7 +381,7 @@ fn resolve_frame_eval_target(
 }
 
 pub(super) fn send_eval_cdp(
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     host_id: u64,
     expr: &str,
     await_promise: bool,
@@ -394,16 +394,16 @@ pub(super) fn send_eval_cdp(
         "returnByValue": true,
         "userGesture": false,
     });
-    if app.workspace_panes.browser.host.engine_agent_tools() {
+    if app.browser().host.engine_agent_tools() {
         let cid = context_id
             .ok_or_else(|| "Refusing unpinned Runtime.evaluate without a verified contextId.".to_owned())?;
         params["contextId"] = json!(cid);
-        return app.workspace_panes.browser.host.send_typed_cdp(host_id, "Runtime.evaluate", params, cdp_session);
+        return app.browser_mut().host.send_typed_cdp(host_id, "Runtime.evaluate", params, cdp_session);
     }
-    app.workspace_panes.browser.host.send_cdp(host_id, "Runtime.evaluate", params, None)
+    app.browser_mut().host.send_cdp(host_id, "Runtime.evaluate", params, None)
 }
 
-fn start_evaluate(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_evaluate(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
     let script = require_str_arg(cmd, "script", "Missing script.")?;
     let (ref_arg, frame_arg) = (str_arg(cmd, "ref"), str_arg(cmd, "frameID"));
@@ -411,7 +411,7 @@ fn start_evaluate(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> 
         return Err(op_fail("Pass either ref or frameID to browser.evaluate, not both."));
     }
     let host_id = resolve_tab_and_guard(att, app, wire_id, "evaluate")?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     att.ensure_tab_cdp(app, host_id);
 
     let (cdp_session, stage) = if let Some(r) = ref_arg {
@@ -435,7 +435,7 @@ fn start_evaluate(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> 
 
 fn start_wait(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     now: Instant,
 ) -> Result<StepOutcome, Outcome> {
@@ -459,7 +459,7 @@ fn start_wait(
     } else {
         (None, None)
     };
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     att.ensure_tab_cdp(app, host_id);
     Ok(StepOutcome::Pending(ExecPhase::Wait(WaitState {
         host_id,
@@ -474,14 +474,14 @@ fn start_wait(
     })))
 }
 
-pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalState) -> Option<Outcome> {
+pub(super) fn step_eval(att: &SessionAttachment, app: &mut dyn BrowserRpcHost, st: &mut EvalState) -> Option<Outcome> {
     match &st.stage {
         EvalStage::Direct { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             Some(eval_result_to_outcome(att, app, st.host_id, resp, false))
         }
         EvalStage::ResolveRef { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let Ok(val) = resp else {
                 return Some(stale_ref("Element ref no longer exists. Refresh the snapshot first."));
             };
@@ -514,7 +514,7 @@ pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalSta
             }
         }
         EvalStage::CallOnRef { object_id, cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             release_cdp_object(app, st.host_id, object_id, st.cdp_session.clone());
             Some(eval_result_to_outcome(att, app, st.host_id, resp, true))
         }
@@ -523,7 +523,7 @@ pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalSta
 
 fn eval_result_to_outcome(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     host_id: u64,
     resp: Result<Value, Value>,
     is_ref: bool,
@@ -565,7 +565,7 @@ fn eval_result_to_outcome(
     Outcome::ok(json!({ "tab": tab, "value": result_val }), Vec::new())
 }
 
-fn wire_tab_or_fail(att: &SessionAttachment, app: &App, host_id: u64) -> Outcome {
+fn wire_tab_or_fail(att: &SessionAttachment, app: &dyn BrowserRpcHost, host_id: u64) -> Outcome {
     match att.wire_tab(app, host_id) {
         Some(wire) => ok_json(wire),
         None => op_fail("Browser tab closed while waiting."),
@@ -574,12 +574,12 @@ fn wire_tab_or_fail(att: &SessionAttachment, app: &App, host_id: u64) -> Outcome
 
 pub(super) fn step_wait(
     att: &SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut WaitState,
     now: Instant,
 ) -> Option<Outcome> {
     let Some((tab_url, tab_loading)) =
-        app.workspace_panes.browser.host.tab(st.host_id).map(|t| (t.url.clone(), t.loading))
+        app.browser().host.tab(st.host_id).map(|t| (t.url.clone(), t.loading))
     else {
         st.cancel_cleanup(app);
         return Some(op_fail("Browser tab closed while waiting."));
@@ -608,7 +608,7 @@ pub(super) fn step_wait(
     }
     let next_poll = (now + WAIT_POLL_INTERVAL).min(st.deadline);
     if let Some(req) = st.cdp_req {
-        let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req) else {
+        let Some(resp) = app.browser_mut().host.take_cdp_response(req) else {
             st.next_poll = next_poll;
             return None;
         };

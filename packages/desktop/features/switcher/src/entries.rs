@@ -313,29 +313,35 @@ pub fn project_label(host: &dyn SwitcherHost, s: &SessionInfo) -> String {
     project_or_dir(host.project_for_session(s), &s.directory)
 }
 
-/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
-pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
-    let mut by_id: HashMap<&str, &SessionInfo> = HashMap::new();
-    // Strictly newer wins so live-updated `sessions` records win equal-timestamp ties over
-    // cached `extra` snapshots (such as Home's selected-project cache).
+/// Deduplicates root sessions in `sessions` plus `extra` (strictly newer `updated` winning so
+/// live `sessions` beat equal-timestamp cached `extra` rows) and sorts once by `active_ms`
+/// descending, then by UTF-16 code units of `id`.
+fn merged_roots_by<'a>(
+    sessions: &'a [SessionInfo],
+    extra: &'a [SessionInfo],
+    active_ms: impl Fn(&SessionInfo) -> i64,
+) -> Vec<&'a SessionInfo> {
+    let mut by_id: HashMap<&'a str, &'a SessionInfo> = HashMap::new();
     for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
         if by_id.get(s.id.as_str()).is_none_or(|old| s.updated > old.updated) {
             by_id.insert(&s.id, s);
         }
     }
-    let mut all: Vec<&SessionInfo> = by_id.into_values().collect();
-    // `compareSessionTime` (`shell/layout/helpers.ts`): newest `updated ?? created` first,
-    // then by id, a code unit at a time.
-    all.sort_unstable_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
-    all
+    let mut all: Vec<(i64, &'a SessionInfo)> = by_id.into_values().map(|s| (active_ms(s), s)).collect();
+    // Newest activity first, then by id, a code unit at a time (unique IDs make this a strict total order).
+    all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.encode_utf16().cmp(b.1.id.encode_utf16())));
+    all.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
+pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
+    merged_roots_by(sessions, extra, SessionInfo::active_ms)
 }
 
 /// Convenience wrapper over [`merged_roots`] reading the host's loaded sessions and ordering by
 /// the host's recency timestamp (`SwitcherHost::session_active_ms`).
 pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
-    let mut all = merged_roots(host.sessions(), extra);
-    all.sort_unstable_by(|a, b| host.session_active_ms(b).cmp(&host.session_active_ms(a)).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
-    all
+    merged_roots_by(host.sessions(), extra, |s| host.session_active_ms(s))
 }
 
 /// The session whose folder the palette searches for files: Desktop lists files only where

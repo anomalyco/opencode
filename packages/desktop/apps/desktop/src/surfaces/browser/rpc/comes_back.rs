@@ -9,22 +9,18 @@ use std::collections::BTreeMap;
 use opencode_kit::browser_rpc::{AttachEffect, AttachEvent, AttachMachine, AttachState, BlockReason};
 use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
 use rune::time::Instant;
 use rustc_hash::FxHashSet;
 
 use super::effects::{PollGuardEffect, PollGuardEvent, step_poll_guard_cell};
 use super::reconcile::{session_browser_grant_on, session_root_on, session_running_on};
 use super::session::SessionAttachment;
-use super::{BROWSER_RPC, BrowserRpcState, apply_batch_effects};
-use crate::App;
+use super::super::host::{BrowserPane, BrowserRpcHost};
+use super::{BrowserRpcState, apply_batch_effects};
 
-pub(super) use candidates::{inbox_has_work, is_child_session_on, keep_subagents, subagent_busy_or_unsynced, unopened};
+pub(super) use candidates::{is_child_session_on, keep_subagents, subagent_busy_or_unsynced, unopened};
 
 type Key = (ServerKey, String);
-
-/// Depth cap when walking intermediate subagent ancestors of a running/busy child session.
-pub(super) const MAX_ANCESTOR_DEPTH: usize = 32;
 
 /// Cap on cold offscreen sessions whose hibernated browser-tab `host_id -> tab_<uuid>` IDs are
 /// stashed across idle pruning so lazy re-attach restores identical wire IDs.
@@ -43,7 +39,7 @@ pub(super) fn is_active_engine_non_private_tab(t: &browser_pane::BrowserTab) -> 
 /// Whether any tab ID in `ids` refers to an active-engine (non-hibernated) non-private browser tab
 /// in `browser.host`.
 #[inline]
-pub(super) fn has_live_non_private_tab(browser: &crate::surfaces::browser::BrowserPane, ids: &[u64]) -> bool {
+pub(super) fn has_live_non_private_tab(browser: &BrowserPane, ids: &[u64]) -> bool {
     ids.iter()
         .copied()
         .any(|id| browser.host.tab(id).is_some_and(is_active_engine_non_private_tab))
@@ -51,18 +47,18 @@ pub(super) fn has_live_non_private_tab(browser: &crate::surfaces::browser::Brows
 
 /// Whether `sid` currently owns at least one active-engine (non-hibernated) non-private browser
 /// tab in `BrowserHost`. Live, hidden, frozen, and waking CEF tabs stay permanently pinned.
-pub(super) fn has_active_engine_browser_tab(app: &App, server: &ServerKey, sid: &str) -> bool {
-    let browser = Tracked::untracked(&app.workspace_panes.browser);
+pub(super) fn has_active_engine_browser_tab(app: &dyn BrowserRpcHost, server: &ServerKey, sid: &str) -> bool {
+    let browser = app.browser_untracked();
     browser
         .tabs_for(server, sid)
         .is_some_and(|ids| has_live_non_private_tab(browser, ids))
 }
 
-fn has_active_engine_wire_tab(app: &App, att: &SessionAttachment) -> bool {
+fn has_active_engine_wire_tab(app: &dyn BrowserRpcHost, att: &SessionAttachment) -> bool {
     if att.host_to_wire.is_empty() {
         return false;
     }
-    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let browser = app.browser_untracked();
     att.host_to_wire
         .keys()
         .copied()
@@ -82,7 +78,7 @@ fn has_active_work(att: &SessionAttachment) -> bool {
 /// `Backoff`/`Replaced` entries and hibernated-only tabs do not pin), queued non-HTML previews,
 /// pending outbound command results, or active work. Cold desktop captures are stashed in
 /// `BrowserRpcState::preserved_captures` across idle pruning instead of pinning an OS thread.
-pub(super) fn has_attachment_pin(app: &App, att: &SessionAttachment) -> bool {
+pub(super) fn has_attachment_pin(app: &dyn BrowserRpcHost, att: &SessionAttachment) -> bool {
     (att.attach.is_attached() && has_active_engine_wire_tab(app, att))
         || att.pending_previews.has_queued()
         || att.has_pending_outbound()
@@ -91,7 +87,7 @@ pub(super) fn has_attachment_pin(app: &App, att: &SessionAttachment) -> bool {
 
 /// Whether `server_key` has a live SSE stream, matching `reconcile_sessions` (`st.sse_connected`
 /// or shared `CONNECTED_BASES` for parked servers / sibling windows on the same base URL).
-pub(super) fn is_sse_ready(app: &App, st: &BrowserRpcState, server_key: &ServerKey) -> bool {
+pub(super) fn is_sse_ready(app: &dyn BrowserRpcHost, st: &BrowserRpcState, server_key: &ServerKey) -> bool {
     st.sse_connected.get(server_key).copied().unwrap_or(false)
         || super::reconcile::resolve_server(app, server_key)
             .is_some_and(|srv| super::workers::is_base_connected(&srv.base))
@@ -101,7 +97,7 @@ pub(super) fn is_sse_ready(app: &App, st: &BrowserRpcState, server_key: &ServerK
 /// attachment is pruned so lazy re-attach restores identical wire IDs.
 pub(super) fn stash_preserved_wire_tabs(
     st: &mut BrowserRpcState,
-    browser: &crate::surfaces::browser::BrowserPane,
+    browser: &BrowserPane,
     key: Key,
     att: &SessionAttachment,
 ) {
@@ -136,7 +132,7 @@ pub(super) fn stash_preserved_wire_tabs(
 /// True if any preserved wire-tab entry references a closed (or now-private) browser tab.
 pub(super) fn has_stale_preserved_wire_tabs(
     st: &BrowserRpcState,
-    browser: &crate::surfaces::browser::BrowserPane,
+    browser: &BrowserPane,
 ) -> bool {
     st.preserved_wire_tabs.iter().any(|(key, tabs)| {
         browser.session_tabs.get(key).is_none_or(|sids| {
@@ -155,7 +151,7 @@ pub(super) fn has_stale_preserved_wire_tabs(
 /// background subagents and transiently unlisted servers whose browser tabs remain open.
 pub(super) fn prune_preserved_wire_tabs(
     st: &mut BrowserRpcState,
-    browser: &crate::surfaces::browser::BrowserPane,
+    browser: &BrowserPane,
 ) {
     st.preserved_wire_tabs.retain(|key, tabs| {
         let Some(sids) = browser.session_tabs.get(key) else {
@@ -174,10 +170,8 @@ pub(super) fn prune_preserved_wire_tabs(
 
 /// The sessions another window took and has let go since: the server revoked the grant that
 /// window's attachment held, as when it closed (`model.ts` `session.released`).
-pub(super) fn released(app: &App) -> Vec<Key> {
-    app.kernel
-        .slots
-        .untracked(&BROWSER_RPC)
+pub(super) fn released(app: &dyn BrowserRpcHost) -> Vec<Key> {
+    app.rpc_untracked()
         .sessions
         .iter()
         .filter(|(_, att)| matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced }))
@@ -214,13 +208,13 @@ pub(super) fn came_on_screen(st: &mut BrowserRpcState, routed_now: Option<&Key>)
 /// The person sends a prompt to `session_id` from this window, or opens its browser here: the
 /// session's browser is this window's, so one another window took comes back (`model.ts`
 /// `ready`, `open`). Never called for focus, a press, a key or an agent's action.
-pub fn person_came(app: &mut App, session_id: &str) {
-    if !app.live() || !app.browser_rpc_enabled() {
+pub fn person_came(app: &mut dyn BrowserRpcHost, session_id: &str) {
+    if !app.is_live() || !app.browser_rpc_enabled() {
         return;
     }
     let now = Instant::now();
-    let active = crate::servers::runtime::active(app).clone();
-    let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+    let active = app.active_server().clone();
+    let st = app.rpc_mut();
     let target = (active, session_id.to_owned());
     let found = if st.sessions.contains_key(&target) {
         Some(target)
@@ -250,15 +244,14 @@ pub(super) enum GrantOnDispose {
     PreserveServerHeld,
 }
 
-pub(super) fn dispose_keys(app: &mut App, drop_keys: Vec<Key>, grant: GrantOnDispose) {
+pub(super) fn dispose_keys(app: &mut dyn BrowserRpcHost, drop_keys: Vec<Key>, grant: GrantOnDispose) {
     if drop_keys.is_empty() {
         return;
     }
     let now = Instant::now();
     let mut disposed = Vec::new();
     {
-        let browser = Tracked::untracked(&app.workspace_panes.browser);
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        let (browser, st) = app.browser_untracked_and_rpc_mut();
         for key in drop_keys {
             st.routed_sessions.remove(&key);
             if let Some(mut old) = st.remove_session(&key) {
@@ -289,18 +282,16 @@ pub(super) fn dispose_keys(app: &mut App, drop_keys: Vec<Key>, grant: GrantOnDis
 /// cold Location recovery; visible tabs, running sessions, attachments owning browser tabs or
 /// captures, and active recordings/commands stay attached, while pruned tabs re-attach lazily on
 /// focus or authoritative background execution (`unopened`).
-pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
-    let mut visible: FxHashSet<String> = crate::windows::other_windows_shown(&app.window.id, server_key)
-        .into_iter()
-        .collect();
-    if let crate::Route::Session { server, id } = &*app.route
+pub(super) fn prune_offscreen(app: &mut dyn BrowserRpcHost, server_key: &ServerKey) {
+    let mut visible: FxHashSet<String> = app.other_windows_shown_on(server_key).into_iter().collect();
+    if let Some((server, id)) = app.routed_session()
         && server == server_key
     {
-        visible.insert(id.clone());
+        visible.insert(id.to_owned());
         visible.insert(session_root_on(app, server_key, id));
     }
-    let active_srv = crate::servers::runtime::active(app);
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let active_srv = app.active_server();
+    let st = app.rpc_untracked();
     let drop_keys: Vec<Key> = st
         .sessions
         .iter()
@@ -325,20 +316,14 @@ pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
 /// The server evicted `directory` (`location.shutdown`): drop idle, off-screen attachments in
 /// that folder so their backoff timers do not immediately re-boot the evicted location. Returning
 /// to the tab or waking it in the background re-attaches via `reconcile_sessions`.
-pub fn on_location_shutdown(app: &mut App, server_key: &ServerKey, directory: &str) {
+pub fn on_location_shutdown(app: &mut dyn BrowserRpcHost, server_key: &ServerKey, directory: &str) {
     if directory.is_empty() {
         return;
     }
     let dir_key = opencode_servers::home::same_directory_key(directory);
-    let routed = match &*app.route {
-        crate::Route::Session { server, id } if server == server_key => Some(id.as_str()),
-        _ => None,
-    };
-    let active_on_server = crate::servers::runtime::active(app) == server_key;
-    let drop_keys: Vec<Key> = app
-        .kernel
-        .slots
-        .untracked(&BROWSER_RPC)
+    let routed = app.routed_session().filter(|(server, _)| *server == server_key).map(|(_, id)| id);
+    let active_on_server = app.active_server() == server_key;
+    let drop_keys: Vec<Key> = app.rpc_untracked()
         .sessions
         .iter()
         .filter(|((k, sid), att)| {
@@ -361,37 +346,28 @@ pub fn on_location_shutdown(app: &mut App, server_key: &ServerKey, directory: &s
     dispose_keys(app, drop_keys, GrantOnDispose::ResetToFree);
 }
 
-fn reset_disposed_active_grants(app: &mut App, disposed: &[(SessionAttachment, bool)]) {
-    let active_srv = crate::servers::runtime::active(app).clone();
-    let clear_indices: Vec<usize> = disposed
+fn reset_disposed_active_grants(app: &mut dyn BrowserRpcHost, disposed: &[(SessionAttachment, bool)]) {
+    let active_srv = app.active_server();
+    let sids: Vec<&str> = disposed
         .iter()
-        .filter(|(old, blocked)| !*blocked && old.server_key == active_srv)
-        .filter_map(|(old, _)| app.session_index(&old.session_id))
-        .filter(|&idx| rune::Tracked::untracked(&app.sessions)[idx].browser == BrowserGrant::Held)
+        .filter(|(old, blocked)| !*blocked && old.server_key == *active_srv)
+        .map(|(old, _)| old.session_id.as_str())
         .collect();
-    if !clear_indices.is_empty() {
-        let cell_id = rune::Tracked::id(&app.sessions);
-        let before = rune::Tracked::version(&app.sessions);
-        let sessions = &mut *app.sessions;
-        for idx in clear_indices {
-            sessions[idx].browser = BrowserGrant::Free;
-        }
-        let after = rune::Tracked::version(&app.sessions);
-        crate::session_cost::record_non_cost_lineage_bump(app, cell_id, before, after);
-        crate::windows::peer::touch(app);
+    if !sids.is_empty() {
+        app.clear_held_browser_grants_on_active(&sids);
     }
 }
 
 /// Tears down all active browser RPC attachments, held HTTP attach streams, remote tunnels,
 /// prompt-gate waiters, tab unthrottle holds, capability verdicts, and MCP suppression when
-/// `!app.live() || !app.browser_rpc_enabled()` (e.g., Browser plugin disabled in Settings).
+/// `!app.is_live() || !app.browser_rpc_enabled()` (e.g., Browser plugin disabled in Settings).
 /// Preserves `sse_connected` so toggling the Browser plugin back on resumes cleanly without
 /// requiring a restart.
-pub(super) fn deactivate_if_active(app: &mut App) -> bool {
+pub(super) fn deactivate_if_active(app: &mut dyn BrowserRpcHost) -> bool {
     super::express::clear(app);
-    app.clear_browser_rpc_peeked_worker_msgs();
+    super::stamp::clear_browser_rpc_peeked_worker_msgs(app);
     let needs_clear = {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         while st.worker_rx.try_recv().is_ok() {}
         st.held_worker_msg.is_some()
             || st.poll_guard.get().has_deferred_reconcile()
@@ -416,12 +392,12 @@ pub(super) fn deactivate_if_active(app: &mut App) -> bool {
     if !needs_clear {
         return false;
     }
-    let pre_ui_ver = rune::Tracked::version(&app.kernel.slots.untracked(&BROWSER_RPC).ui_tracked);
+    let pre_ui_ver = rune::Tracked::version(&app.rpc_untracked().ui_tracked);
     super::start_gate::release_start_waiters(app);
     let now = Instant::now();
     let mut disposed = Vec::new();
     let mut holds = {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        let st = app.rpc_mut();
         let (worker_tx, worker_rx) = std::sync::mpsc::channel();
         st.worker_tx = worker_tx;
         st.worker_rx = worker_rx;
@@ -458,17 +434,17 @@ pub(super) fn deactivate_if_active(app: &mut App) -> bool {
     for (mut old, _) in disposed {
         old.dispose_cleanup(app);
     }
-    app.kernel.slots.get_mut(&BROWSER_RPC).agent_tabs.clear_deferred();
+    app.rpc_mut().agent_tabs.clear_deferred();
     super::suppression::sync_mcp_suppression(app);
     super::tunnel::sync_remote_tunnels(app);
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let st = app.rpc_untracked();
     st.sync_ui_tracked() || rune::Tracked::version(&st.ui_tracked) != pre_ui_ver
 }
 
 /// Syncs browser RPC immediately after the built-in `browser` plugin's enabled or loaded state
 /// changes (Settings toggle, sibling-window sync, or post-stage-B record load).
-pub fn on_browser_plugin_changed(app: &mut App) {
-    let Some(st) = app.kernel.slots.try_untracked(&BROWSER_RPC) else {
+pub fn on_browser_plugin_changed(app: &mut dyn BrowserRpcHost) {
+    let Some(st) = app.try_rpc_untracked() else {
         return;
     };
     if matches!(
@@ -477,10 +453,10 @@ pub fn on_browser_plugin_changed(app: &mut App) {
     ) {
         return;
     }
-    if !app.live() || !app.browser_rpc_enabled() {
+    if !app.is_live() || !app.browser_rpc_enabled() {
         let _ = deactivate_if_active(app);
         return;
     }
     let _ = super::reconcile::reconcile_sessions(app, Instant::now());
-    app.kernel.slots.untracked(&BROWSER_RPC).sync_ui_tracked();
+    app.rpc_untracked().sync_ui_tracked();
 }

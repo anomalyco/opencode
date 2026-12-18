@@ -112,9 +112,9 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         self.sessions().iter().find(|s| s.id == id)
     }
-    /// Recency timestamp used to order a project's sessions (defaults to `session.updated`).
+    /// Recency timestamp used to order a project's sessions (defaults to `session.active_ms`).
     fn session_active_ms(&self, session: &SessionInfo) -> i64 {
-        session.updated
+        session.active_ms()
     }
     /// Ensures an empty transcript entry exists for `session_id` before opening it.
     fn ensure_transcript(&mut self, session_id: &str) {

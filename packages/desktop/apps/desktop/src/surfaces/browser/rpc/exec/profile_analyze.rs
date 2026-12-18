@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::session::{CapturedFile, CpuRecording, SessionAttachment, TraceRecording};
 use super::{StepOutcome, cdp_err_msg, check_page_guards};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 pub(super) const RESOURCES_OVERFLOW_MSG: &str = "Recording visited too many distinct URLs to verify authorization safely.";
 
@@ -29,7 +29,7 @@ fn load_capture_json(att: &SessionAttachment, host_id: u64, file_id: &str) -> Re
     serde_json::from_slice(&bytes).map_err(|e| format!("Capture file is not valid JSON: {e}"))
 }
 
-pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "trace.analyze") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -44,7 +44,7 @@ pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &App, cmd: &Comma
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_cpu_analyze(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_cpu_analyze(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "cpu.analyze") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -59,7 +59,7 @@ pub(super) fn exec_cpu_analyze(att: &SessionAttachment, app: &App, cmd: &Command
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_summary(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_summary(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "heap.summary") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -75,7 +75,7 @@ pub(super) fn exec_heap_summary(att: &SessionAttachment, app: &App, cmd: &Comman
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_query(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_query(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "heap.query") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -92,7 +92,7 @@ pub(super) fn exec_heap_query(att: &SessionAttachment, app: &App, cmd: &Command)
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_object(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_object(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let (host_id, tab, file_id, limit) = match parse_artifact_cmd(att, app, cmd, "heap.object") {
         Ok(v) => v,
         Err(o) => return StepOutcome::Done(o),
@@ -113,7 +113,7 @@ pub(super) fn exec_heap_object(att: &SessionAttachment, app: &App, cmd: &Command
     StepOutcome::Done(Outcome::ok(val, Vec::new()))
 }
 
-pub(super) fn exec_heap_compare(att: &SessionAttachment, app: &App, cmd: &Command) -> StepOutcome {
+pub(super) fn exec_heap_compare(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {
     let Some(wire_id) = cmd.tab_id() else {
         return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, "Missing tabID."));
     };
@@ -149,7 +149,7 @@ pub(super) fn exec_heap_compare(att: &SessionAttachment, app: &App, cmd: &Comman
 
 fn parse_artifact_cmd(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
     name: &str,
 ) -> Result<(u64, opencode_kit::browser_rpc::Tab, String, usize), Outcome> {
@@ -177,7 +177,7 @@ fn parse_artifact_cmd(
 /// and `cpu.stop` (`chromium.ts:2108-2109`, `profiling-machine.ts:413-418`).
 pub(super) fn stop_target(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     host_id: u64,
     is_trace: bool,
 ) -> Result<TargetMeta, Outcome> {
@@ -230,7 +230,7 @@ pub(super) fn wire_file_from_capture(att: &SessionAttachment, host_id: u64, file
 
 pub(super) fn finalize_trace(
     att: &mut SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     rec: &mut TraceRecording,
     events: Vec<Value>,
     now: Instant,
@@ -265,7 +265,7 @@ pub(super) fn finalize_trace(
 
 pub(super) fn finalize_cpu(
     att: &mut SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     host_id: u64,
     rec: &mut CpuRecording,
     resp: Result<Value, Value>,

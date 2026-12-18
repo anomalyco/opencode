@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 use super::read::send_eval_cdp;
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 /// At most this many asks per back/forward: a page whose `location.href` never equals the tab's
 /// address (a different spelling) ends at the grace, as before.
@@ -29,12 +29,12 @@ impl SameDocProbe {
     }
 
     /// Reads the answer to the last ask, and asks again once the tab's address left `from_url`.
-    pub fn step(&mut self, app: &mut App, host_id: u64, url: &str, from_url: &str) {
+    pub fn step(&mut self, app: &mut dyn BrowserRpcHost, host_id: u64, url: &str, from_url: &str) {
         if self.done {
             return;
         }
         if let Some(req) = self.req {
-            let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req) else { return };
+            let Some(resp) = app.browser_mut().host.take_cdp_response(req) else { return };
             self.req = None;
             match resp.ok().and_then(|v| v.pointer("/result/value").and_then(Value::as_str).map(str::to_owned)) {
                 Some(href) if href == url => {

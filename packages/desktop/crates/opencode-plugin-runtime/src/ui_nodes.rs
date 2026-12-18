@@ -94,13 +94,9 @@ pub fn named_icon(name: &str) -> IconSource {
     icons::resolve(rendering().as_deref().unwrap_or_default(), name)
 }
 
-/// The `App`-independent contract UI nodes. `command_chord` resolves a command id's active
-/// shortcut (for `ui.iconButton`'s tooltip); `catalog_chord` resolves a command's default chord
-/// from the host catalog when no user override exists (for `ui.keybind`).
-pub fn base_nodes<S: 'static>(
-    command_chord: fn(&str) -> Option<Chord>,
-    catalog_chord: fn(&str) -> Option<Chord>,
-) -> Vec<HostNode> {
+/// The `App`-independent contract UI nodes. `command_strokes` resolves a command id's active
+/// display strokes (empty when unbound) for `ui.keybind` and `ui.iconButton` tooltips.
+pub fn base_nodes<S: 'static>(command_strokes: fn(&str) -> Vec<Chord>) -> Vec<HostNode> {
     vec![
         node_fn("frame", frame::<S>),
         node_fn("listbox", listbox::<S>),
@@ -108,9 +104,9 @@ pub fn base_nodes<S: 'static>(
         node_fn("divider", divider),
         node_fn("icon", icon),
         node_fn("metric", metric),
-        node("keybind", move |a| keybind(a, catalog_chord)),
+        node("keybind", move |a| keybind(a, command_strokes)),
         node_fn("button", button),
-        node("iconButton", move |a| icon_button(a, command_chord)),
+        node("iconButton", move |a| icon_button(a, command_strokes)),
         node_fn("radio", radio),
         node_fn("checkbox", checkbox),
         node_fn("badge", data_display::badge),
@@ -154,14 +150,6 @@ fn p(a: &NodeArgs) -> Pal {
 
 fn flag_or_true(a: &NodeArgs, key: &str) -> bool {
     a.get(key).is_none() || a.flag(key)
-}
-
-fn command_caps(command: &str, fallback: impl FnOnce() -> Option<Chord>) -> Vec<String> {
-    // A chord Settings bound the command shows one keycap per stroke (opencode#64395).
-    match keymap::sequence::first(command) {
-        Some(strokes) => keymap::sequence::caps(&strokes),
-        None => fallback().map_or_else(Vec::new, keymap::caps),
-    }
 }
 
 /// The text style the props describe, from `base`.
@@ -375,17 +363,13 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
     Ok(odometer::odometer_end(odo_key, words, value, font, color))
 }
 
-fn keybind(a: &mut NodeArgs, catalog_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {
+fn keybind(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Result<El, String> {
     let caps = match (a.string("keys"), a.string("command")) {
         (Some(keys), _) => rune::KeyBindings::parse_alternatives(keys)
             .ok()
             .and_then(|kb| kb.first().map(|s| keymap::sequence::caps(s.chords())))
             .unwrap_or_else(|| vec![keys.to_owned()]),
-        (None, Some(command)) => command_caps(command, || {
-            keymap::overrides::command(command)
-                .and_then(|k| k.chords().first().copied())
-                .or_else(|| catalog_chord(command))
-        }),
+        (None, Some(command)) => keymap::sequence::caps(&command_strokes(command)),
         _ => Vec::new(),
     };
     Ok(keymap::view::chips(&p(a), caps))
@@ -443,7 +427,7 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
     Ok(if disabled || loading { el } else { a.on_press(el, "onPress") })
 }
 
-fn icon_button(a: &mut NodeArgs, command_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {
+fn icon_button(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Result<El, String> {
     let pal = p(a);
     let name = a.string("icon").unwrap_or_default().to_owned();
     let small = a.string("size") == Some("small");
@@ -464,7 +448,7 @@ fn icon_button(a: &mut NodeArgs, command_chord: fn(&str) -> Option<Chord>) -> Re
     let ink = a.color("color").unwrap_or(if a.string("variant") == Some("ghost-muted") && !active { pal.icon_muted } else { pal.icon });
     let mut b = b.child(rune_icon(named_icon(&name), 16.0).color(ink));
     if let Some(command) = a.string("keybind") {
-        let caps = command_caps(command, || command_chord(command));
+        let caps = keymap::sequence::caps(&command_strokes(command));
         if !caps.is_empty() {
             b = b.help_keys(caps);
         }

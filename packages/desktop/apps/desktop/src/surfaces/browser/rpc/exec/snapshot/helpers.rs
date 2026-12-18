@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::super::super::session::SessionAttachment;
 use super::super::check_page_guards;
-use crate::App;
+use super::super::super::super::host::BrowserRpcHost;
 
 /// Resolved `(backendDOMNodeId, oopif_cdp_session, frame_id)` tuple for an element ref.
 pub(in super::super) type ResolvedRef = (i64, Option<String>, Option<String>);
@@ -14,9 +14,9 @@ pub(in super::super) fn op_fail(msg: impl Into<String>) -> Outcome {
     Outcome::fail(failure_code::OPERATION_FAILED, msg)
 }
 
-pub(in super::super) fn cancel_cdp_pending(app: &mut App, pending: &mut Vec<(u64, Option<String>)>) {
+pub(in super::super) fn cancel_cdp_pending(app: &mut dyn BrowserRpcHost, pending: &mut Vec<(u64, Option<String>)>) {
     for (req_id, _) in pending.drain(..) {
-        app.workspace_panes.browser.host.cancel_cdp(req_id);
+        app.browser_mut().host.cancel_cdp(req_id);
     }
 }
 
@@ -30,7 +30,7 @@ pub(in super::super) fn require_str_arg<'a>(cmd: &'a Command, field: &str, missi
 
 pub(in super::super) fn resolve_tab_id<'a>(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &'a Command,
 ) -> Result<(&'a str, u64), Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
@@ -40,7 +40,7 @@ pub(in super::super) fn resolve_tab_id<'a>(
 
 pub(in super::super) fn resolve_tab_and_guard(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     wire_id: &str,
     action: &str,
 ) -> Result<u64, Outcome> {
@@ -51,7 +51,7 @@ pub(in super::super) fn resolve_tab_and_guard(
 
 pub(in super::super) fn resolve_guarded_tab<'a>(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &'a Command,
     action: &str,
 ) -> Result<(&'a str, u64), Outcome> {
@@ -62,7 +62,7 @@ pub(in super::super) fn resolve_guarded_tab<'a>(
 
 pub(in super::super) fn resolve_guarded_wire_tab(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
     action: &str,
 ) -> Result<(u64, Tab), Outcome> {
@@ -73,12 +73,12 @@ pub(in super::super) fn resolve_guarded_wire_tab(
 
 pub(in super::super) fn resolve_agent_tab(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
     action: &str,
 ) -> Result<u64, Outcome> {
     let (_, host_id) = resolve_guarded_tab(att, app, cmd, action)?;
-    if !app.workspace_panes.browser.host.engine_agent_tools() {
+    if !app.browser().host.engine_agent_tools() {
         return Err(Outcome::fail(
             failure_code::UNSUPPORTED,
             "Acting on pages requires an updated browser engine.",

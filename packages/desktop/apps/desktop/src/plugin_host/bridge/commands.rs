@@ -453,6 +453,9 @@ pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
 
 /// Whether plugin command `c`'s effective keybind (Settings › Shortcuts override, else default) matches `ev`.
 fn effective_keybind_matches(c: &Cmd, ev: &KeyEvent, tx: &Tx) -> bool {
+    if crate::keymap::types_plain_text_in_field(ev, tx) {
+        return false;
+    }
     crate::keymap::overrides::command(c.id).as_deref().or(c.keybind.as_ref()).is_some_and(|k| k.matches_tx(ev, tx))
 }
 
@@ -467,7 +470,7 @@ fn run_matching_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx, extra: impl Fn(&C
 
 /// A plugin command's keybind.
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(ev.key, rune::Key::Modifier { .. }) {
+    if matches!(ev.key, rune::Key::Modifier { .. }) || crate::keymap::types_plain_text_in_field(ev, tx) {
         return false;
     }
     crate::plugin_host::runtime::boot::adopt_later_for_key(app, ev, tx);
@@ -729,6 +732,7 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
                 complete: None,
                 keys: None,
                 chord: c.keybind.as_ref().and_then(|k| k.chords().first().copied()),
+                keybind: c.keybind,
                 section: c.section,
                 hidden: c.hidden,
                 follows: c.follows,

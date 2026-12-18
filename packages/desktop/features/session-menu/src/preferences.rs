@@ -32,7 +32,7 @@ pub enum Kind {
 struct Prefs {
     hidden: Vec<String>,
     muted: Vec<String>,
-    /// `sessionKey -> activity_ms` for New navigation's Hide until reply (`opencode#67795`).
+    /// `sessionKey -> active_ms` (last idle) for New navigation's Hide until reply (`opencode#67795`).
     hidden_until_reply: BTreeMap<String, i64>,
     /// `sessionKey -> ms`: hidden for a while, until that time.
     hidden_until: BTreeMap<String, i64>,
@@ -334,16 +334,16 @@ pub fn has_hidden_until_reply() -> bool {
     })
 }
 
-/// Timestamp (ms) at which `(server, id)` was hidden until reply, if any (`opencode#67795`).
+/// Activity timestamp (last idle, ms) at which `(server, id)` was hidden until reply, if any (`opencode#67795`).
 pub fn hidden_at(server: &ServerKey, id: &str) -> Option<i64> {
     PREFS.with_borrow(|state| state.hidden_at(server.as_str(), id))
 }
 
-/// Hides `(server, id)` until its next reply after `activity_ms` (`hideUntilReply`, `opencode#67795`).
-pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, activity_ms: i64) {
+/// Hides `(server, id)` until its next reply after `active_ms` (`hideUntilReply`, `opencode#67795`).
+pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, active_ms: i64) {
     poll(host);
     let k = session_key(server.as_str(), id);
-    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntilReply(&k, activity_ms))) {
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntilReply(&k, active_ms))) {
         host.storage_write_json(NAMESPACE, KEY, &value);
         poll(host);
         host.touch_peers();

@@ -13,8 +13,8 @@ use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
 use super::session::SessionAttachment;
-use super::{BROWSER_RPC, ServerRpcVerdict, WorkerMsg};
-use crate::App;
+use super::{ServerRpcVerdict, WorkerMsg};
+use super::super::host::BrowserRpcHost;
 
 pub(super) type SessionKey = (ServerKey, String);
 
@@ -284,14 +284,11 @@ impl EventRouter {
     }
 }
 
-fn pop_cdp_event_absorbed(app: &mut App) -> Option<browser_pane::CdpEvent> {
-    let pre_ver = rune::Tracked::version(&app.workspace_panes.browser);
-    let ev = app.workspace_panes.browser.host.pop_cdp_event();
-    super::super::poll_fast::absorb_cdp_only_bump(
-        app,
-        pre_ver,
-        rune::Tracked::version(&app.workspace_panes.browser),
-    );
+fn pop_cdp_event_absorbed(app: &mut dyn BrowserRpcHost) -> Option<browser_pane::CdpEvent> {
+    let pre_ver = app.browser_cell().1;
+    let ev = app.browser_mut().host.pop_cdp_event();
+    let post_ver = app.browser_cell().1;
+    app.absorb_cdp_only_bump(pre_ver, post_ver);
     ev
 }
 
@@ -345,11 +342,11 @@ pub(super) struct CdpDispatchOutcome {
 /// directly to its registered tab owner(s) and explicit global trace subscriber in O(1) per event
 /// (`O(E)` instead of `O(E × A)`). Scales limits under high-water pressure (`>= 1,024` queued) so
 /// bursts drain below high-water before the 2,048-event ring evicts frame-lifecycle events.
-pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bool) -> CdpDispatchOutcome {
-    let dropped_now = rune::Tracked::untracked(&app.workspace_panes.browser).host.cdp_events_dropped();
-    if dropped_now > app.kernel.slots.untracked(&BROWSER_RPC).router.last_logged_cdp_drops {
-        let delta = dropped_now - app.kernel.slots.untracked(&BROWSER_RPC).router.last_logged_cdp_drops;
-        app.kernel.slots.get_mut(&BROWSER_RPC).router.last_logged_cdp_drops = dropped_now;
+pub(super) fn dispatch_cdp_events(app: &mut dyn BrowserRpcHost, started: Instant, has_waker: bool) -> CdpDispatchOutcome {
+    let dropped_now = app.browser_untracked().host.cdp_events_dropped();
+    if dropped_now > app.rpc_untracked().router.last_logged_cdp_drops {
+        let delta = dropped_now - app.rpc_untracked().router.last_logged_cdp_drops;
+        app.rpc_mut().router.last_logged_cdp_drops = dropped_now;
         super::diag_log::log_page_event(
             app.persists(),
             "warn",
@@ -358,24 +355,21 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
             serde_json::json!({ "droppedDelta": delta, "droppedTotal": dropped_now }),
         );
     }
-    if !rune::Tracked::untracked(&app.workspace_panes.browser).host.has_cdp_events() {
+    if !app.browser_untracked().host.has_cdp_events() {
         return CdpDispatchOutcome { yielded: false, unblocked_ui_cdp: false };
     }
-    if app.kernel.slots.untracked(&BROWSER_RPC).sessions.is_empty() {
-        let pre_ver = rune::Tracked::version(&app.workspace_panes.browser);
-        app.workspace_panes.browser.host.clear_cdp_events();
-        super::super::poll_fast::absorb_cdp_only_bump(
-            app,
-            pre_ver,
-            rune::Tracked::version(&app.workspace_panes.browser),
-        );
+    if app.rpc_untracked().sessions.is_empty() {
+        let pre_ver = app.browser_cell().1;
+        app.browser_mut().host.clear_cdp_events();
+        let post_ver = app.browser_cell().1;
+        app.absorb_cdp_only_bump(pre_ver, post_ver);
         return CdpDispatchOutcome {
             yielded: false,
             unblocked_ui_cdp: has_unblocked_ui_cdp_waiters(app),
         };
     }
-    let pre_cdp_rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
-    let live_engine = rune::Tracked::untracked(&app.workspace_panes.browser).host.has_live_sidecar();
+    let pre_cdp_rpc_ver = app.rpc_cell().1;
+    let live_engine = app.browser_untracked().host.has_live_sidecar();
     let mut oopif_enables: Vec<(u64, String)> = Vec::new();
     let mut oopif_detaches: Vec<(u64, String)> = Vec::new();
     let mut any_dirty_sync = false;
@@ -387,7 +381,7 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
             && has_waker
             && processed > 0
         {
-            let queued = rune::Tracked::untracked(&app.workspace_panes.browser).host.cdp_events_len();
+            let queued = app.browser_untracked().host.cdp_events_len();
             let high_water = queued >= browser_pane::BrowserHost::CDP_EVENTS_HIGH_WATER;
             let count_cap = if high_water { HIGH_WATER_MAX_CDP_EVENTS } else { MAX_CDP_EVENTS_PER_POLL };
             let time_cap = if high_water { HIGH_WATER_SLICE_BUDGET } else { RPC_SLICE_BUDGET };
@@ -408,12 +402,12 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
             "Tracing.dataCollected" | "Tracing.tracingComplete"
         );
         let has_target = {
-            let st = app.kernel.slots.untracked(&BROWSER_RPC);
+            let st = app.rpc_untracked();
             !st.router.owners_of(ev.tab_id).is_empty()
                 || (is_trace_ev && st.router.trace_subscriber(ev.tab_id).is_some())
         };
         if has_target {
-            let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+            let st = app.rpc_mut();
             let mut dirty_keys: Vec<SessionKey> = Vec::new();
             let owners = st.router.owners_of(ev.tab_id);
             for owner in owners {
@@ -444,9 +438,9 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
     }
 
     if (!oopif_enables.is_empty() || !oopif_detaches.is_empty())
-        && rune::Tracked::untracked(&app.workspace_panes.browser).host.engine_agent_tools()
+        && app.browser_untracked().host.engine_agent_tools()
     {
-        let host = &mut app.workspace_panes.browser.host;
+        let host = &mut app.browser_mut().host;
         let engine_auth = host.engine_frame_authority();
         if !engine_auth {
             for (tab_id, ext_sid) in oopif_detaches {
@@ -491,7 +485,7 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
         }
         if !oopif_frame_reqs.is_empty() {
             any_dirty_sync = true;
-            let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+            let st = app.rpc_mut();
             for (tab_id, req_id, child_sid) in oopif_frame_reqs {
                 if let Some(owner) = st.router.first_owner(tab_id)
                     && let Some(att) = st.sessions.get_mut(&owner.key)
@@ -507,23 +501,18 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
     super::stamp::carry_forward_cdp_rpc_ver(
         app,
         pre_cdp_rpc_ver,
-        app.kernel.slots.version(&BROWSER_RPC),
+        app.rpc_cell().1,
         !any_dirty_sync,
     );
     let unblocked_ui_cdp = popped_any && has_unblocked_ui_cdp_waiters(app);
     CdpDispatchOutcome { yielded, unblocked_ui_cdp }
 }
 
-fn has_unblocked_ui_cdp_waiters(app: &App) -> bool {
-    let b = rune::Tracked::untracked(&app.workspace_panes.browser);
+fn has_unblocked_ui_cdp_waiters(app: &dyn BrowserRpcHost) -> bool {
+    let b = app.browser_untracked();
     (!b.devtools.is_empty()
         || !matches!(b.overlay.state, super::super::comment::Overlay::Idle)
-        || !app
-            .kernel
-            .slots
-            .untracked(&crate::plugin_host::native::embeds::EMBEDS)
-            .pending_cdp
-            .is_empty())
+        || app.has_embed_pending_cdp())
         && b.host.has_ready_cdp_responses()
 }
 
@@ -539,7 +528,7 @@ pub(super) struct WorkerDrain {
 /// Drains a bounded count + wall-time slice of worker completions one-by-one without draining
 /// unbounded bursts ahead of budget, peeking at most one message into `held_worker_msg` when
 /// yielding so the existing waker re-arms once only if work truly remains.
-pub(super) fn drain_worker_msgs(app: &mut App, started: Instant, has_waker: bool) -> WorkerDrain {
+pub(super) fn drain_worker_msgs(app: &mut dyn BrowserRpcHost, started: Instant, has_waker: bool) -> WorkerDrain {
     let mut changed = false;
     let mut yielded = false;
     let mut pending_effects = Vec::new();
@@ -552,11 +541,11 @@ pub(super) fn drain_worker_msgs(app: &mut App, started: Instant, has_waker: bool
             && (processed >= MAX_WORKER_MSGS_PER_POLL || started.elapsed() >= RPC_SLICE_BUDGET)
         {
             let more_pending = {
-                let st = app.kernel.slots.untracked(&BROWSER_RPC);
+                let st = app.rpc_untracked();
                 if st.held_worker_msg.is_some() {
                     true
                 } else if let Ok(next) = st.worker_rx.try_recv() {
-                    app.kernel.slots.get_mut(&BROWSER_RPC).held_worker_msg = Some(next);
+                    app.rpc_mut().held_worker_msg = Some(next);
                     true
                 } else {
                     false
@@ -567,10 +556,10 @@ pub(super) fn drain_worker_msgs(app: &mut App, started: Instant, has_waker: bool
             break;
         }
         let next_msg = {
-            if app.kernel.slots.untracked(&BROWSER_RPC).held_worker_msg.is_some() {
-                app.kernel.slots.get_mut(&BROWSER_RPC).held_worker_msg.take()
+            if app.rpc_untracked().held_worker_msg.is_some() {
+                app.rpc_mut().held_worker_msg.take()
             } else {
-                app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_recv().ok()
+                app.rpc_untracked().worker_rx.try_recv().ok()
             }
         };
         let Some(msg) = next_msg else {
@@ -581,7 +570,7 @@ pub(super) fn drain_worker_msgs(app: &mut App, started: Instant, has_waker: bool
         match msg {
             WorkerMsg::AttachEnded { server_key, session_id, generation, attempt, outcome } => {
                 let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+                let st = app.rpc_mut();
                 if let Some(att) = st.sessions.get_mut(&key)
                     && att.generation == generation
                 {
@@ -601,7 +590,7 @@ pub(super) fn drain_worker_msgs(app: &mut App, started: Instant, has_waker: bool
             }
             WorkerMsg::PluginsListed { server_key, session_id, generation, attempt, any } => {
                 let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+                let st = app.rpc_mut();
                 if let Some(att) = st.sessions.get_mut(&key)
                     && att.generation == generation
                 {
@@ -613,14 +602,14 @@ pub(super) fn drain_worker_msgs(app: &mut App, started: Instant, has_waker: bool
             }
             WorkerMsg::StreamActivated { server_key, session_id, attempt } => {
                 let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+                let st = app.rpc_mut();
                 if let Some(att) = st.sessions.get_mut(&key) {
                     let _ = att.attach.step(AttachEvent::StreamActivated { attempt }, started);
                 }
             }
             WorkerMsg::StreamEnded { server_key, session_id, attempt, replaced, reason } => {
                 let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+                let st = app.rpc_mut();
                 if let Some(att) = st.sessions.get_mut(&key) {
                     let effs = att.attach.step(AttachEvent::StreamEnded { attempt, replaced, reason }, started);
                     if !att.attach.is_attached() {
@@ -638,7 +627,7 @@ pub(super) fn drain_worker_msgs(app: &mut App, started: Instant, has_waker: bool
                 fetched_commands.push(((server_key, session_id), connection_id, request_id, result));
             }
             WorkerMsg::ProbeEnded { server_key, server, generation, supported } => {
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+                let st = app.rpc_mut();
                 if st
                     .server_verdicts
                     .get(&server_key)

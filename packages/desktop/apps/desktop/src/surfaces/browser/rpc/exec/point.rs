@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::super::session::SessionAttachment;
 use super::cdp_err_msg;
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 const ELEMENT_RECT_JS: &str = r#"function() {
   if (!this.isConnected) throw new Error('browser.detached_ref');
@@ -81,27 +81,27 @@ fn extract_object_id(val: &Value, err_msg: &str) -> Result<String, Outcome> {
         .ok_or_else(|| stale_ref_fail(err_msg))
 }
 
-fn send_point_cdp(app: &mut App, host_id: u64, method: &str, params: Value, sid: Option<String>) -> Result<u64, Outcome> {
-    app.workspace_panes.browser.host.send_typed_cdp(host_id, method, params, sid).map_err(op_failed)
+fn send_point_cdp(app: &mut dyn BrowserRpcHost, host_id: u64, method: &str, params: Value, sid: Option<String>) -> Result<u64, Outcome> {
+    app.browser_mut().host.send_typed_cdp(host_id, method, params, sid).map_err(op_failed)
 }
 
 fn send_point_cdp_in_frame(
-    app: &mut App, host_id: u64, method: &str, params: Value, sid: Option<String>, frame: Option<String>,
+    app: &mut dyn BrowserRpcHost, host_id: u64, method: &str, params: Value, sid: Option<String>, frame: Option<String>,
 ) -> Result<u64, Outcome> {
-    app.workspace_panes.browser.host.send_typed_cdp_in_frame(host_id, method, params, sid, frame).map_err(op_failed)
+    app.browser_mut().host.send_typed_cdp_in_frame(host_id, method, params, sid, frame).map_err(op_failed)
 }
 
-fn release_point_obj(app: &mut App, host_id: u64, oid: String, sid: Option<String>) {
-    let _ = app.workspace_panes.browser.host.send_typed_cdp(host_id, "Runtime.releaseObject", json!({ "objectId": oid }), sid);
+fn release_point_obj(app: &mut dyn BrowserRpcHost, host_id: u64, oid: String, sid: Option<String>) {
+    let _ = app.browser_mut().host.send_typed_cdp(host_id, "Runtime.releaseObject", json!({ "objectId": oid }), sid);
 }
 
 impl PointResolver {
-    pub fn start(att: &SessionAttachment, app: &mut App, host_id: u64, target: ElementRef) -> Result<Self, Outcome> {
+    pub fn start(att: &SessionAttachment, app: &mut dyn BrowserRpcHost, host_id: u64, target: ElementRef) -> Result<Self, Outcome> {
         Self::start_with_scroll(att, app, host_id, target, true)
     }
 
     pub fn start_with_scroll(
-        att: &SessionAttachment, app: &mut App, host_id: u64, target: ElementRef, scroll: bool,
+        att: &SessionAttachment, app: &mut dyn BrowserRpcHost, host_id: u64, target: ElementRef, scroll: bool,
     ) -> Result<Self, Outcome> {
         let effective_frame = target.2.clone().or_else(|| {
             let sid = target.1.as_deref()?;
@@ -133,8 +133,8 @@ impl PointResolver {
         self.rect
     }
 
-    pub fn cancel_cleanup(&mut self, app: &mut App) {
-        app.workspace_panes.browser.host.cancel_cdp(self.stage.cdp_req());
+    pub fn cancel_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
+        app.browser_mut().host.cancel_cdp(self.stage.cdp_req());
         let obj = match &self.stage {
             Stage::MeasureElem { object_id, .. } => Some((object_id.clone(), self.target.1.clone())),
             Stage::MeasureOwner { object_id, parent_session, .. } => Some((object_id.clone(), parent_session.clone())),
@@ -145,8 +145,8 @@ impl PointResolver {
         }
     }
 
-    pub fn step(&mut self, app: &mut App) -> Option<Result<(f64, f64), Outcome>> {
-        let resp = app.workspace_panes.browser.host.take_cdp_response(self.stage.cdp_req())?;
+    pub fn step(&mut self, app: &mut dyn BrowserRpcHost) -> Option<Result<(f64, f64), Outcome>> {
+        let resp = app.browser_mut().host.take_cdp_response(self.stage.cdp_req())?;
         let prev = std::mem::replace(&mut self.stage, Stage::Scroll { cdp_req: 0 });
         match prev {
             Stage::Scroll { .. } => {
@@ -253,9 +253,9 @@ impl PointResolver {
         }
     }
 
-    fn advance_ancestor(&mut self, app: &mut App) -> Option<Result<(f64, f64), Outcome>> {
+    fn advance_ancestor(&mut self, app: &mut dyn BrowserRpcHost) -> Option<Result<(f64, f64), Outcome>> {
         let Some((child_fid, parent_fid, parent_session)) = self.ancestors.pop_front() else {
-            let (scale, is_mobile) = app.workspace_panes.browser.host.tab(self.host_id).map_or((1.0, false), |t| t.emulation_info());
+            let (scale, is_mobile) = app.browser().host.tab(self.host_id).map_or((1.0, false), |t| t.emulation_info());
             if is_mobile {
                 return match send_point_cdp(app, self.host_id, "Page.getLayoutMetrics", json!({}), None) {
                     Ok(cdp_req) => { self.stage = Stage::MobileVisualOffset { cdp_req, scale }; None }
