@@ -139,7 +139,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .max_w(728.0)
         .ml(margin.0)
         .mr(margin.1);
-    if !search::active(s) {
+    if tabpanel_visible(s) {
         let resolved = pages::resolved_page(s);
         let has_tab = matches!(resolved, Page::Project(..))
             || groups(s).iter().any(|group| group.contains(&resolved));
@@ -365,8 +365,15 @@ fn drag_nav_item(host: &mut dyn SettingsHost, to: &Page, d: &Drag, tx: &mut Tx) 
     }
 }
 
+/// Whether the wide `settings-content` container is mounted with `role("tabpanel")`: suppressed
+/// while search is active (including when widening a project page past 800 px with an active query).
+fn tabpanel_visible(s: &dyn SettingsHost) -> bool {
+    !search::active(s)
+}
+
 fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
     let on = &pages::resolved_page(s) == page;
+    let controls_panel = on && tabpanel_visible(s);
     let ink = if on { p.text } else { p.muted };
     let label = label(s, page);
     let to = page.clone();
@@ -377,7 +384,11 @@ fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
         .label(label.clone())
         .focusable(true)
         .focus_selected(on)
-        .controls(if on { "settings-content" } else { "" })
+        .controls(if controls_panel {
+            "settings-content"
+        } else {
+            ""
+        })
         .w_full()
         .h(28.0)
         .px(6.0)
