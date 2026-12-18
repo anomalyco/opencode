@@ -17,7 +17,7 @@ use crate::shell::app_state::{
 };
 use crate::tabs::Tab;
 use crate::{
-    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, find,
+    Route, appearance, context_window, demo, dirs, events,
     history, inbox_model, jobs, knobs, launch, layout_state, model_prefs, plugin_host, popup,
     projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
     session_status, settings, shortcuts, start_location, status_toast, stop, switcher, tabs,
