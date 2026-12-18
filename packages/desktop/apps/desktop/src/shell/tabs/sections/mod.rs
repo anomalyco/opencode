@@ -335,11 +335,13 @@ pub fn shown(s: &App) -> Vec<(usize, String)> {
 /// `laid(s).visible().any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))`.
 ///
 /// Preserves tracked subscriptions on `s.tabs`, `STRIP_MOTION`, `pins::PINS`, `SECTIONS` (`doc`
-/// and `folded`), and `s.settings` alongside server/owner visibility checks. Only the fallback
-/// single-tab project lookup runs under `Paused` so unrelated `s.projects` or worktree metadata
-/// refreshes do not invalidate root `shell()`.
+/// and `folded`), and `s.settings` alongside server/owner visibility checks. Skips `s.projects`
+/// on the common path (Group by Project off, user section, draft tab, or no matching folded
+/// project group) and keeps the single-tab project lookup tracked when a matching folded project
+/// group exists so visibility changes cannot go stale.
 pub fn is_tab_visible(s: &App, uid: &str) -> bool {
-    let Some(tab) = s.tabs.iter().find(|t| t.uid_eq(uid)) else {
+    let tabs = &*s.tabs;
+    let Some((tab_idx, tab)) = tabs.iter().enumerate().find(|(_, t)| t.uid_eq(uid)) else {
         return false;
     };
     if !s.tab_in_strip(tab) || pins::holds(s, tab) {
@@ -349,10 +351,27 @@ pub fn is_tab_visible(s: &App, uid: &str) -> bool {
     let grouped = on(s)
         && s.settings.new_navigation.manual_group_by
             == crate::settings::new_navigation::ManualGroupBy::Project;
-    if let Some(sec) = st.doc.section_of(uid)
-        && (!grouped || !model::is_group(&sec.id))
-    {
-        return !sec.collapsed;
+    if let Some(sec) = st.doc.section_of(uid) {
+        // `model::{items, lay}` emit only the first encountered section per `id` in `shown` order.
+        let emitted = if st.doc.sections.iter().filter(|other| other.id == sec.id).count() > 1 {
+            let winner = tabs[..tab_idx]
+                .iter()
+                .find_map(|other| {
+                    let owner = st.doc.section_of(other.uid_str())?;
+                    (owner.id == sec.id && s.tab_in_strip(other) && !pins::holds(s, other))
+                        .then_some(owner)
+                })
+                .unwrap_or(sec);
+            if !std::ptr::eq(winner, sec) && !winner.members.iter().any(|m| m == uid) {
+                return false;
+            }
+            winner
+        } else {
+            sec
+        };
+        if !grouped || !model::is_group(&emitted.id) {
+            return !emitted.collapsed;
+        }
     }
     if !grouped || st.folded.is_empty() {
         return true;
@@ -384,10 +403,7 @@ pub fn is_tab_visible(s: &App, uid: &str) -> bool {
     if !maybe_folded {
         return true;
     }
-    let project_id = {
-        let _paused = rune::tracked::Paused::new();
-        crate::view::tab_strip::project_of(s, tab).map(|p| p.id.as_str())
-    };
+    let project_id = crate::view::tab_strip::project_of(s, tab).map(|p| p.id.as_str());
     !matches_folded(project_id)
 }
 
