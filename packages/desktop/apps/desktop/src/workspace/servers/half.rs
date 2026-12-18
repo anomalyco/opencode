@@ -262,9 +262,10 @@ pub(super) struct CheckoutSlot {
 #[derive(Default)]
 pub struct CheckoutState {
     /// Each tab's mark and project on a server the window isn't checked out on, as of its last
-    /// checkout; of a draft's tab, its project alone. Keyed by the app's own server keys and
-    /// session ids, so Fx.
-    pub(super) snaps: FxHashMap<(ServerKey, String), Snap>,
+    /// checkout; of a draft's tab, its project alone. Nested by server key then session id so
+    /// lookups borrow both without allocating; empty inner maps are evicted on removal. Keyed by
+    /// the app's own server keys and session ids, so Fx.
+    pub(super) snaps: FxHashMap<ServerKey, FxHashMap<String, Snap>>,
     pub(super) snap_stamps: snap::Stamps,
     pub boot: Boot,
     pub(super) synced: u64,
@@ -339,57 +340,63 @@ impl Checkout {
     }
 
     pub(crate) fn read_menu(&self, server: &ServerKey, id: &str) -> Option<bool> {
-        self.state.snaps.get(&(server.clone(), id.to_owned()))?.read_menu
+        self.state.snaps.get(server)?.get(id)?.read_menu
     }
 
     /// Tab `id`'s mark on `server`, as of when the window last worked against it.
     pub fn snap(&self, server: &ServerKey, id: &str) -> Option<TabStatus> {
-        self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.status)
+        self.state.snaps.get(server)?.get(id)?.status
     }
 
     /// Whether tab `id`'s session family was actively busy on `server` as of its last snapshot
     /// (untracked, independent of foreground `Attention` badge hiding).
     pub fn snap_busy(&self, server: &ServerKey, id: &str) -> bool {
-        self.state_untracked().snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.busy)
+        self.state_untracked().snaps.get(server).and_then(|m| m.get(id)).is_some_and(|s| s.busy)
     }
 
     /// Whether tab `id`'s session (or its root) was archived on `server` as of its last snapshot
     /// (untracked). Returns `None` when no snapshot exists or the session or its root was absent
     /// from the server's list.
     pub fn snap_archived(&self, server: &ServerKey, id: &str) -> Option<bool> {
-        self.state_untracked()
-            .snaps
-            .get(&(server.clone(), id.to_owned()))
-            .and_then(|s| s.archived)
+        self.state_untracked().snaps.get(server)?.get(id)?.archived
     }
 
     /// Unresolved root ancestor ID for tab `id` on `server` when its root was absent from the
     /// server's list at snapshot time (untracked), for `sidebar_inbox.archives` fallback.
     pub fn snap_missing_root(&self, server: &ServerKey, id: &str) -> Option<&str> {
-        self.state_untracked()
-            .snaps
-            .get(&(server.clone(), id.to_owned()))
-            .and_then(|s| s.missing_root.as_deref())
+        self.state_untracked().snaps.get(server)?.get(id)?.missing_root.as_deref()
     }
 
     /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
     /// last worked against it.
     pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {
-        self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.project.as_deref())
+        self.state.snaps.get(server)?.get(id)?.project.as_deref()
+    }
+
+    /// Visits project `id` on a parked `server` by reference without cloning or swapping checkouts.
+    pub(crate) fn with_parked_project<R>(
+        &self,
+        server: &ServerKey,
+        id: &str,
+        f: impl FnOnce(Option<&Project>) -> R,
+    ) -> R {
+        let _ = &*self.state;
+        let mut f = Some(f);
+        if let Some((_, _, half)) = self.slot.parked.iter().find(|(k, ..)| k == server)
+            && let Some(Some(out)) = Tracked::untracked(&half.store)
+                .with_home_data(|projects, _, _, _, _| f.take().map(|cb| cb(projects.iter().find(|p| p.id == id))))
+        {
+            return out;
+        }
+        match f {
+            Some(cb) => cb(None),
+            None => unreachable!("with_home_data dropped closure result after invoking it"),
+        }
     }
 
     /// Looks up project `id` on a parked `server` without swapping checkouts.
     pub(crate) fn parked_project(&self, server: &ServerKey, id: &str) -> Option<Project> {
-        let _ = &*self.state;
-        self.slot
-            .parked
-            .iter()
-            .find(|(k, ..)| k == server)
-            .and_then(|(_, _, half)| {
-                Tracked::untracked(&half.store)
-                    .with_home_data(|projects, _, _, _, _| projects.iter().find(|p| p.id == id).cloned())
-                    .flatten()
-            })
+        self.with_parked_project(server, id, |p| p.cloned())
     }
 
     /// Resolves a session's project on a parked `server` by id, exact/worktree directory, or
@@ -472,7 +479,7 @@ impl Checkout {
 
     /// Whether `server` had tab `id`'s session when the window last worked against it.
     pub fn known(&self, server: &ServerKey, id: &str) -> bool {
-        self.state.snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.known)
+        self.state.snaps.get(server).and_then(|m| m.get(id)).is_some_and(|s| s.known)
     }
 
     /// Every server the window has a half of, the checked-out one first.
@@ -691,18 +698,23 @@ impl Checkout {
         let snaps = &self.state_untracked().snaps;
         let mut total = snaps
             .capacity()
-            .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Snap>() + 1);
-        for ((_, id), snap) in snaps {
-            total = total.saturating_add(id.capacity());
-            if let Some(root) = &snap.missing_root {
-                total = total.saturating_add(root.len());
-            }
-            if let Some(proj) = &snap.project
-                && seen_bytes.insert(std::sync::Arc::as_ptr(proj).addr())
-            {
-                total = total
-                    .saturating_add(size_of::<Project>())
-                    .saturating_add(crate::inbox_model::project_heap_bytes(proj, seen_bytes));
+            .saturating_mul(size_of::<ServerKey>() + size_of::<FxHashMap<String, Snap>>() + 1);
+        for by_id in snaps.values() {
+            total = total.saturating_add(
+                by_id.capacity().saturating_mul(size_of::<String>() + size_of::<Snap>() + 1),
+            );
+            for (id, snap) in by_id {
+                total = total.saturating_add(id.capacity());
+                if let Some(root) = &snap.missing_root {
+                    total = total.saturating_add(root.len());
+                }
+                if let Some(proj) = &snap.project
+                    && seen_bytes.insert(std::sync::Arc::as_ptr(proj).addr())
+                {
+                    total = total
+                        .saturating_add(size_of::<Project>())
+                        .saturating_add(crate::inbox_model::project_heap_bytes(proj, seen_bytes));
+                }
             }
         }
         total
