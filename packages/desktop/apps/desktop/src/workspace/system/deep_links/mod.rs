@@ -259,17 +259,13 @@ pub(crate) fn open_message_session(s: &mut App, id: &str, tx: &mut Tx) {
 fn notification_click_from_url(url: &str, scheme: &str) -> Option<rune_notify::Click> {
     #[cfg(windows)]
     {
-        if !parse::is_valid_notification_path(url) {
-            return None;
-        }
         rune_notify::click_from_url(url)
-            .or_else(|| parse::notification_click(url, scheme))
-            .filter(|click| parse::is_valid_notification_id(&click.id))
+            .or_else(|| rune_notify::click_from_url_with_scheme(url, scheme))
     }
     #[cfg(not(windows))]
     {
         let _ = scheme;
-        rune_notify::click_from_url(url).filter(|click| parse::is_valid_notification_id(&click.id))
+        rune_notify::click_from_url(url)
     }
 }
 
