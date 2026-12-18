@@ -155,28 +155,13 @@ pub async fn find_paths(server: &Server, directory: &str, query: &str, files_onl
 /// Returns `Ok(None)` when the JSON payload has no `"data"` array and is not itself an array
 /// (distinguishing an invalid/empty payload from a legitimately empty directory `Ok(Some([]))`).
 pub async fn list_entries(server: &Server, directory: &str, rel_dir: &str) -> Result<Option<Vec<(String, bool)>>, WireError> {
-    list_entries_inner(server, directory, rel_dir, false).await
-}
-
-/// Like [`list_entries`], bypassing the shared negative-404 cache and in-flight coalescing for
-/// explicit refreshes while still updating the cache from the fresh response.
-pub async fn list_entries_fresh(server: &Server, directory: &str, rel_dir: &str) -> Result<Option<Vec<(String, bool)>>, WireError> {
-    list_entries_inner(server, directory, rel_dir, true).await
-}
-
-async fn list_entries_inner(
-    server: &Server,
-    directory: &str,
-    rel_dir: &str,
-    fresh: bool,
-) -> Result<Option<Vec<(String, bool)>>, WireError> {
     let mut url = format!("/api/fs/list?location%5Bdirectory%5D={}", crate::client::encode_component(directory));
     if !rel_dir.is_empty() {
         url.push_str("&path=");
         url.push_str(&crate::client::encode_component(rel_dir));
     }
     let auth = server.auth_header();
-    let flight = match cache::acquire(&server.base, auth, directory, rel_dir, fresh, LIST_TIMEOUT) {
+    let flight = match cache::acquire(&server.base, auth, directory, rel_dir, false, LIST_TIMEOUT) {
         cache::Acquire::Miss(kind) => return Err(kind.into_wire_error(&url)),
         #[cfg(not(target_arch = "wasm32"))]
         cache::Acquire::Shared(cache::SharedOutcome::Entries(entries)) => return Ok(entries),
