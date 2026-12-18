@@ -2,10 +2,11 @@
 //! capacity shrinking, and export-time heap accounting.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 
 use opencode_kit::model::{SessionInfo, SharedStr};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::SHRINK_HEADROOM;
 
@@ -22,11 +23,11 @@ pub(super) struct CleanReclaimStamp {
 pub struct Page {
     /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, keyed by
     /// inline-SSO [`SharedStr`] (`0 B` heap for `<= 30 B` session IDs).
-    pub(super) entries: HashMap<SharedStr, (i64, i64)>,
+    pub(super) entries: FxHashMap<SharedStr, (i64, i64)>,
     /// Range of the server page's sort key (`time.updated`, else `time.created`) among entries.
     /// Kept separate from `active_ms` because the server pages by `time.updated`.
     pub(super) range: Option<(i64, i64)>,
-    pub(super) sends: HashMap<String, SendTime>,
+    pub(super) sends: FxHashMap<String, SendTime>,
     pub(super) receipts: VecDeque<(String, String)>,
     pub(super) clean_reclaim: Cell<Option<CleanReclaimStamp>>,
 }
@@ -39,7 +40,7 @@ pub(super) enum SendTime {
     CaughtUp(i64),
 }
 
-fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
+fn shrink_map<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
     let target = map.len().saturating_add(SHRINK_HEADROOM);
     if map.capacity() > target.saturating_add(32) {
         map.shrink_to(target);
@@ -231,7 +232,7 @@ impl Page {
         )
     }
 
-    pub(super) fn prune_dead_entries(&mut self, live: &HashSet<SharedStr>) {
+    pub(super) fn prune_dead_entries(&mut self, live: &FxHashSet<SharedStr>) {
         self.entries.retain(|id, _| live.contains(id));
         shrink_map(&mut self.entries);
     }

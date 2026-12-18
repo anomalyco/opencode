@@ -10,7 +10,6 @@
 //! dialog read it ([`get`], [`indicator`]).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -20,6 +19,7 @@ use opencode_servers::ServerConn;
 use opencode_servers::health::{self, Effect, Event, Health, Indicator, Input, ProbeResult};
 use rune::Tx;
 use rune::machine::Attempt;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::App;
 
@@ -102,24 +102,24 @@ struct Runtime {
     timer: Timer,
     inputs: Vec<Input>,
     /// The connection each probe uses, by server.
-    conns: HashMap<ServerKey, ServerConn>,
+    conns: FxHashMap<ServerKey, ServerConn>,
     /// On `wasm32`, saved `servers.json` keys whose exact `(canonical_url, auth)` matches
     /// `"sidecar"` alias onto `"sidecar"`'s single health poller while keeping Settings rows intact.
     #[cfg(target_arch = "wasm32")]
-    aliases: HashMap<ServerKey, ServerKey>,
+    aliases: FxHashMap<ServerKey, ServerKey>,
     /// What each server's `/api/info` last called its machine (`store.hostnames`).
-    hostnames: HashMap<ServerKey, String>,
+    hostnames: FxHashMap<ServerKey, String>,
     /// Each server's home folder, inferred from where it runs (`loadPathQuery`), for `~`.
-    homes: HashMap<ServerKey, String>,
+    homes: FxHashMap<ServerKey, String>,
     /// Native 750 ms response deduplication cache keyed by endpoint credentials (populated only
     /// on genuine network answers so cache hits never extend TTL).
     #[cfg(not(target_arch = "wasm32"))]
-    recent: HashMap<String, (ProbeResult, rune::time::Instant)>,
+    recent: FxHashMap<String, (ProbeResult, rune::time::Instant)>,
     answers: (Sender<Answer>, Receiver<Answer>),
     has_answers: Arc<AtomicBool>,
     waiters: u64,
     /// `retry` callers whose every probe answered, until they ask ([`resolved`]).
-    resolved: HashSet<u64>,
+    resolved: FxHashSet<u64>,
     version: u64,
     /// Last `(servers::version, server_sources::version, runtime::sidecar_stamp, source_ver, local_server_version)` synced.
     registry_stamp: Option<(u64, u64, u64, u64, u64)>,
@@ -141,17 +141,17 @@ impl Default for Runtime {
             state: health::State::default(),
             timer: Timer::Stopped,
             inputs: Vec::new(),
-            conns: HashMap::new(),
+            conns: FxHashMap::default(),
             #[cfg(target_arch = "wasm32")]
-            aliases: HashMap::new(),
-            hostnames: HashMap::new(),
-            homes: HashMap::new(),
+            aliases: FxHashMap::default(),
+            hostnames: FxHashMap::default(),
+            homes: FxHashMap::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            recent: HashMap::new(),
+            recent: FxHashMap::default(),
             answers: channel(),
             has_answers: Arc::new(AtomicBool::new(false)),
             waiters: 0,
-            resolved: HashSet::new(),
+            resolved: FxHashSet::default(),
             version: 0,
             registry_stamp: None,
         }
@@ -516,8 +516,8 @@ fn run(s: &App, before: Shown, fx: rune::machine::Effects<Effect>, tx: &mut Tx) 
 }
 
 #[cfg(target_arch = "wasm32")]
-fn sidecar_aliases(entries: &[super::registry::Entry]) -> HashMap<ServerKey, ServerKey> {
-    let mut out = HashMap::new();
+fn sidecar_aliases(entries: &[super::registry::Entry]) -> FxHashMap<ServerKey, ServerKey> {
+    let mut out = FxHashMap::default();
     let Some(sidecar_srv) = entries.iter().find(|e| e.conn.builtin()).and_then(|e| super::registry::server_for(&e.conn)) else {
         return out;
     };

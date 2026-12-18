@@ -3,9 +3,10 @@
 
 mod ingest;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use browser_pane::policy::{extension_origin, extension_page_refusal};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
 
 pub const MAX_TRACKED_FRAMES: usize = 256;
@@ -49,20 +50,20 @@ pub(super) struct TabFrameState {
     /// even when `#274` drops `Page.*` events while extensions are active.
     pub main_loader_id: Option<String>,
     pub frame_urls: BTreeMap<String, String>,
-    pub frame_parents: HashMap<String, String>,
-    pub frame_names: HashMap<String, String>,
+    pub frame_parents: FxHashMap<String, String>,
+    pub frame_names: FxHashMap<String, String>,
     /// Flattened CDP `sessionId` for each out-of-process iframe (`frame_id -> session_id`).
     pub frame_sessions: HashMap<String, String>,
     /// Extension iframe targets (`session_id -> frame_id`), excluded from agent access.
-    pub extension_sessions: HashMap<String, String>,
+    pub extension_sessions: FxHashMap<String, String>,
     /// Frame IDs showing extension documents (or descending from an extension frame).
-    pub extension_frames: HashSet<String>,
+    pub extension_frames: FxHashSet<String>,
     /// Default main-world execution context per frame (`frame_id -> (context_id, session_id)`).
-    pub main_contexts: HashMap<String, (i64, Option<String>)>,
+    pub main_contexts: FxHashMap<String, (i64, Option<String>)>,
     /// Targets (`None` = top-level, `Some(sid)` = OOPIF) whose current live frame set exceeded
     /// [`MAX_TRACKED_FRAMES`]; recomputed on every `ingest_frame_tree` rebuild so navigating away
     /// from a 257-frame page recovers cleanly instead of permanently bricking the tab.
-    overflow_targets: HashSet<Option<String>>,
+    overflow_targets: FxHashSet<Option<String>>,
     /// Fail-closed flag (`!overflow_targets.is_empty()` or live overflow during event ingestion).
     pub frame_cap_exceeded: bool,
     /// Top-level `Runtime.executionContextsCleared` and main-frame `Page.frameNavigated` events seen:
@@ -128,7 +129,7 @@ impl TabFrameState {
 
     /// Returns unique active non-extension OOPIF CDP `sessionId`s tracked on this tab.
     pub fn oopif_sessions(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         let mut out = Vec::new();
         for sid in self.frame_sessions.values() {
             if !self.extension_sessions.contains_key(sid) && seen.insert(sid.as_str()) {
