@@ -13,7 +13,9 @@ use std::cell::RefCell;
 use std::sync::mpsc::Receiver;
 
 use opencode_kit::client::{Incoming, Request, Write};
-use rune::{AppHandle, WindowHandle};
+use rune::AppHandle;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::WindowHandle;
 
 use crate::App;
 
@@ -39,6 +41,7 @@ mod tray;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
 
+pub use close::handle;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use close::app_handle_of;
 pub use open::{new_window, open_settings_window};
@@ -50,7 +53,7 @@ pub use shown::{
 };
 pub(crate) use shown::{
     any_other_live_window, any_other_window_page_work_in_flight, any_window_settings_open,
-    other_windows_all_shown, other_windows_all_shown_scoped, other_windows_use_server, session_shown_servers,
+    other_windows_all_shown, other_windows_all_shown_scoped, other_windows_use_server, session_shown_servers, session_window, window_shows_session,
 };
 
 /// Persistent frame key and window id for the singleton popped-out Settings window
@@ -207,6 +210,8 @@ struct Open {
     settings_open: bool,
     /// Stamp of `(tabs, route)` when `shown` was last refreshed.
     shown_stamp: u64,
+    /// Currently routed `(server, session_id)`, when this window's route is `Route::Session`.
+    active_session: Option<(opencode_kit::servers::ServerKey, String)>,
     /// Every `(server, session_id)` this window holds in its tabs or active route, so another
     /// window resting (`App::rest`) never evicts a session still open here.
     shown: Vec<(opencode_kit::servers::ServerKey, String)>,
@@ -458,6 +463,7 @@ pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, mut life: l
             reported: false,
             settings_open: life.is_settings(),
             shown_stamp: 0,
+            active_session: None,
             shown: Vec::new(),
             servers: Vec::new(),
             pages: Vec::new(),
@@ -712,20 +718,6 @@ fn close_settings_window() {
     for app in open_apps(|w| w.life.is_settings()) {
         app.close();
     }
-}
-
-/// Window `id`'s native handle, while it's open (always `None` on single-window `wasm32`).
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn handle(_id: &str) -> Option<WindowHandle> {
-    None
-}
-
-/// Window `id`'s native handle, while it's open (a kept window has closed: its frame was saved
-/// as it did).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn handle(id: &str) -> Option<WindowHandle> {
-    OPEN.with(|o| o.borrow().iter().find(|w| w.id == id && w.life != life::Life::Kept).map(|w| w.handle.clone()))
 }
 
 /// The most recently focused open main window (`Life::Open`): its id, native handle, and app

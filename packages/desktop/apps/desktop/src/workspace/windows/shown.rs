@@ -111,12 +111,16 @@ pub fn sync_shown(s: &App) {
                     w.shown.push((t.server.clone(), t.id.clone()));
                 }
             }
-            if let crate::Route::Session { server, id } = Tracked::untracked(&s.route) {
-                push_server(&mut w.servers, server);
-                if !w.shown.iter().any(|(srv, sid)| srv == server && sid == id) {
-                    w.shown.push((server.clone(), id.clone()));
+            w.active_session = match Tracked::untracked(&s.route) {
+                crate::Route::Session { server, id } => {
+                    push_server(&mut w.servers, server);
+                    if !w.shown.iter().any(|(srv, sid)| srv == server && sid == id) {
+                        w.shown.push((server.clone(), id.clone()));
+                    }
+                    Some((server.clone(), id.clone()))
                 }
-            }
+                _ => None,
+            };
         }
         true
     });
@@ -240,6 +244,106 @@ pub(crate) fn other_windows_all_shown(exclude_id: &str) -> Vec<String> {
             .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
             .flat_map(|w| w.shown.iter().map(|(_, sid)| sid.clone()))
             .collect()
+    })
+}
+
+/// Best live main window (`Life::Open`) for `(server, session_id)`:
+/// active route for `session_id`, active route for `root_session_id`, open tab for `session_id`,
+/// open tab for `root_session_id`, `posting_window` if still a live main window, then the most
+/// recently focused main window. Ties break by most recent focus, then window id.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn session_window(
+    _server: &opencode_kit::servers::ServerKey,
+    _session_id: &str,
+    _root_session_id: &str,
+    _posting_window: Option<&str>,
+) -> Option<String> {
+    None
+}
+
+/// Best live main window (`Life::Open`) for `(server, session_id)`; see the `wasm32` stub above
+/// for the full ranking order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_window(
+    server: &opencode_kit::servers::ServerKey,
+    session_id: &str,
+    root_session_id: &str,
+    posting_window: Option<&str>,
+) -> Option<String> {
+    let matches_server =
+        |srv: &opencode_kit::servers::ServerKey| runtime::same_peer_key(srv, server);
+    let has_root = !root_session_id.is_empty() && root_session_id != session_id;
+    OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.life.saved())
+            .max_by(|a, b| {
+                let rank = |w: &super::Open| -> u8 {
+                    if let Some((srv, sid)) = w.active_session.as_ref()
+                        && matches_server(srv)
+                    {
+                        if sid == session_id {
+                            return 5;
+                        }
+                        if has_root && sid == root_session_id {
+                            return 4;
+                        }
+                    }
+                    if w.shown.iter().any(|(srv, sid)| matches_server(srv) && sid == session_id) {
+                        return 3;
+                    }
+                    if has_root
+                        && w.shown
+                            .iter()
+                            .any(|(srv, sid)| matches_server(srv) && sid == root_session_id)
+                    {
+                        return 2;
+                    }
+                    if posting_window == Some(w.id.as_str()) {
+                        return 1;
+                    }
+                    0
+                };
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| a.focused.cmp(&b.focused))
+                    .then_with(|| a.id.cmp(&b.id))
+            })
+            .map(|w| w.id.clone())
+    })
+}
+
+/// Whether live window `window_id` currently routes or holds an open tab for `(server, session_id)`.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn window_shows_session(
+    _window_id: &str,
+    _server: &opencode_kit::servers::ServerKey,
+    _session_id: &str,
+) -> bool {
+    false
+}
+
+/// Whether live window `window_id` currently routes or holds an open tab for `(server, session_id)`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn window_shows_session(
+    window_id: &str,
+    server: &opencode_kit::servers::ServerKey,
+    session_id: &str,
+) -> bool {
+    let matches_server =
+        |srv: &opencode_kit::servers::ServerKey| runtime::same_peer_key(srv, server);
+    OPEN.with(|o| {
+        o.borrow().iter().any(|w| {
+            w.id == window_id
+                && w.life.saved()
+                && (w
+                    .active_session
+                    .as_ref()
+                    .is_some_and(|(srv, sid)| matches_server(srv) && sid == session_id)
+                    || w.shown.iter().any(|(srv, sid)| matches_server(srv) && sid == session_id))
+        })
     })
 }
 

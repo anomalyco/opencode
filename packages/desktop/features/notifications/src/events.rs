@@ -4,6 +4,14 @@ use serde_json::Value;
 
 use crate::{Ask, COORDINATOR, Kind, Note, NotificationsHost, actions, preview};
 
+struct Decided {
+    kind: Kind,
+    title: &'static str,
+    session: String,
+    route_session: Option<String>,
+    body: String,
+}
+
 fn apply_request_privacy(session_body: String, ask: Ask, previews: bool) -> (String, Ask) {
     if previews {
         let body = actions::body(&session_body, &ask);
@@ -20,7 +28,7 @@ fn apply_request_privacy(session_body: String, ask: Ask, previews: bool) -> (Str
 }
 
 /// What `ty` posts, if anything: the kind, its title, the session a click opens and the body.
-fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, running_child: bool) -> Option<(Kind, &'static str, String, String)> {
+fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, running_child: bool) -> Option<Decided> {
     // A muted session, or one under a muted root, posts nothing (`notification.tsx`'s `muted`).
     if host.is_session_silenced(sid) {
         return None;
@@ -38,7 +46,7 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
                 .flatten()
                 .and_then(|raw| preview::summarize_markdown(&raw));
             let body = preview::join_title_detail(&title, detail.as_deref(), || sid.to_owned());
-            Some((Kind::Agent, Kind::Agent.title(), sid.to_owned(), body))
+            Some(Decided { kind: Kind::Agent, title: Kind::Agent.title(), session: sid.to_owned(), route_session: None, body })
         }
         "session.execution.failed" if prefs.errors => {
             if !host.is_root_session(sid) {
@@ -61,7 +69,7 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
             let body = preview::join_title_detail(&title, detail.as_deref(), || {
                 opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
             });
-            Some((Kind::Error, Kind::Error.title(), sid.to_owned(), body))
+            Some(Decided { kind: Kind::Error, title: Kind::Error.title(), session: sid.to_owned(), route_session: None, body })
         }
         "permission.asked" | "form.created" => {
             let req_id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
@@ -82,8 +90,9 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
                 host.root_session_id(&asker).to_owned()
             };
             host.tab_title(&target)?;
-            let body = host.session_title(&asker).filter(|t| !t.is_empty()).unwrap_or(asker);
-            Some((kind, title, target, body))
+            let body = host.session_title(&asker).filter(|t| !t.is_empty()).unwrap_or_else(|| asker.clone());
+            let route_session = (asker != target).then_some(asker);
+            Some(Decided { kind, title, session: target, route_session, body })
         }
         _ => None,
     }
@@ -124,7 +133,7 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
     if !claim(decided.is_some()) {
         return false;
     }
-    let Some((kind, title, session, body)) = decided else {
+    let Some(Decided { kind, title, session, route_session, body }) = decided else {
         return false;
     };
     // The click opens the session on its own server (`openNotificationSession`).
@@ -148,7 +157,7 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
     };
     let window = host.window_id().to_owned();
     let focused = host.is_window_focused();
-    let note = Note { id, kind, title, body, session, ask, window };
+    let note = Note { id, kind, title, body, session, route_session, ask, window };
     host.notifier_mut().post(note, &server, focused);
     true
 }
@@ -193,6 +202,7 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
         title,
         body,
         session: sid.to_owned(),
+        route_session: None,
         ask: None,
         window,
     };
@@ -246,6 +256,7 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
     }
     let session_body = host.session_title(asker).filter(|t| !t.is_empty()).unwrap_or_else(|| asker.to_owned());
     let (body, ask) = apply_request_privacy(session_body, actions::ask_from_pending(pending), prefs.previews);
+    let route_session = (asker != target.as_str()).then(|| asker.to_owned());
     let window = host.window_id().to_owned();
     let note = Note {
         id: crate::note_os_id("req", &server, req_id),
@@ -253,6 +264,7 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
         title,
         body,
         session: target,
+        route_session,
         ask: Some(ask),
         window,
     };
