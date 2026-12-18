@@ -298,8 +298,13 @@ fn collect_server<'a>(
             .slots
             .untracked(&crate::permission::PERMISSION_SENT)
             .for_server(snap.server);
+        let mut pending_by_id: FxHashMap<&str, &Pending> =
+            FxHashMap::with_capacity_and_hasher(snap.pending.len(), Default::default());
+        for p in snap.pending {
+            pending_by_id.entry(p.id()).or_insert(p);
+        }
         for (session, req_id) in snap.requests {
-            let (form, required) = match snap.pending.iter().find(|p| p.id() == req_id) {
+            let (form, required) = match pending_by_id.get(req_id.as_str()).copied() {
                 Some(Pending::Form { .. }) => (true, false),
                 Some(Pending::Permission { required, .. }) => (false, *required),
                 None => (!req_id.starts_with("per"), false),
@@ -329,7 +334,13 @@ fn collect_server<'a>(
             tabs_by_id.entry(tab.id.as_str()).or_insert(tab);
         }
     }
-    let is_closed = |pid: &str| !pid.is_empty() && snap.closed.iter().any(|c| c == pid);
+    let closed_ids: FxHashSet<&str> = if snap.closed.is_empty() {
+        FxHashSet::default()
+    } else {
+        snap.closed.iter().map(String::as_str).collect()
+    };
+    let is_closed =
+        |pid: &str| !closed_ids.is_empty() && !pid.is_empty() && closed_ids.contains(pid);
     let before_len = sessions.len();
     let archived_extra = snap.archived_extra.iter().filter(|a| index.get(&a.id).is_none());
 
@@ -693,24 +704,43 @@ pub fn collect_input(s: &App) -> ViewInput {
     };
     drop(cache);
 
-    let drafts: Vec<NavDraft> = super::drafts::draft_ids(s)
-        .into_iter()
-        .filter_map(|id| {
-            let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
-            if !server_included(&t.server) { return None; }
+    let now = s.now_minute_ms();
+    let draft_ids = super::drafts::draft_ids(s);
+    let drafts: Vec<NavDraft> = if draft_ids.is_empty() {
+        Vec::new()
+    } else {
+        let mut draft_tabs: FxHashMap<&str, &crate::tabs::Tab> =
+            FxHashMap::with_capacity_and_hasher(draft_ids.len(), Default::default());
+        for tab in s.tabs.iter() {
+            if tab.is_draft() {
+                draft_tabs.entry(tab.id.as_str()).or_insert(tab);
+            }
+        }
+        let mut drafts = Vec::with_capacity(draft_ids.len());
+        for id in draft_ids {
+            let Some(&t) = draft_tabs.get(id.as_str()) else {
+                continue;
+            };
+            if !server_included(&t.server) {
+                continue;
+            }
             // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
             let preview = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &t.id));
-            Some(NavDraft {
-                key: format!("draft:{}", t.id).into_boxed_str(),
-                uid: t.uid().into_boxed_str(),
-                id: Box::from(t.id.as_str()),
+            let mut key = String::with_capacity("draft:".len() + t.id.len());
+            key.push_str("draft:");
+            key.push_str(&t.id);
+            drafts.push(NavDraft {
+                key: key.into_boxed_str(),
+                uid: Box::from(t.uid_str()),
+                id: id.into_boxed_str(),
                 server: t.server.clone(),
                 project_id: None,
                 preview: preview.into_boxed_str(),
-                updated: s.now_minute_ms(),
-            })
-        })
-        .collect();
+                updated: now,
+            });
+        }
+        drafts
+    };
 
     let mut pin_keys = Vec::new();
     for item in &pins::state(s).doc.items {
@@ -741,7 +771,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         drafts: SharedSlice::from(drafts),
         pins: SharedSlice::from(pin_keys),
         selected,
-        now: s.now_minute_ms(),
+        now,
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
