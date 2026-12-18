@@ -190,6 +190,40 @@ fn slept_plugin_is_quiet(app: &App, id: &str) -> bool {
     c.code_block_actions.is_empty() && (c.server_sources.is_empty() || !server_ui_open)
 }
 
+/// Whether a `wasm32` plugin that just entered `Life::Loading` (before `sleep_recorded` can
+/// inspect it) left every visible surface untouched. Loading plugins expose recorded commands via
+/// `pending_wakes` (read by Switcher/Suggest) and a loading status in Settings and the inspector.
+#[cfg(target_arch = "wasm32")]
+fn loading_plugin_is_quiet(app: &App, id: &str) -> bool {
+    let slots = &app.kernel.slots;
+    if crate::flag("--plugins-eager")
+        || crate::headless()
+        || super::background(id)
+        || !rune::Tracked::untracked(&app.plugins)
+            .events
+            .borrow()
+            .is_empty()
+        || slots
+            .try_untracked(&crate::switcher::SWITCHER)
+            .is_some_and(|s| s.is_open())
+        || slots
+            .try_untracked(&crate::suggestions::SUGGEST)
+            .is_some_and(|s| s.state.is_open())
+        || slots
+            .try_untracked(&crate::plugin_host::ui::inspector::PLUGIN_INSPECTOR)
+            .is_some_and(|s| {
+                matches!(
+                    s.state,
+                    crate::plugin_host::ui::inspector::InspectorState::Open(_)
+                )
+            })
+        || app.composer_ext.pickers.open().is_some()
+    {
+        return false;
+    }
+    slept_plugin_is_quiet(app, id)
+}
+
 /// Advances deferred post-first-frame boot by one piece: starts the front plugin's `app_half`
 /// first when needed, otherwise pops and adopts the front plugin (putting newly-recorded bundled
 /// built-ins straight to sleep and persisting partial records immediately on `wasm32`).
@@ -250,8 +284,13 @@ fn step_one_later(app: &mut App, tx: &mut Tx) -> StepOutcome {
                     .is_some_and(|i| matches!(plugins.list[i].life, Life::Loading))
             };
             if loading {
+                let quiet = loading_plugin_is_quiet(app, &id);
                 app.plugins.sleep_after_record.insert(id);
-                return StepOutcome::Quiet;
+                return if quiet {
+                    StepOutcome::Quiet
+                } else {
+                    StepOutcome::Visible
+                };
             }
         }
         let slept = dormant_sweep::sleep_recorded(app, &id);

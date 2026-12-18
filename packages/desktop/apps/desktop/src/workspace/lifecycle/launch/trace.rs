@@ -110,15 +110,20 @@ fn relaunched() -> bool {
 }
 /// The last frame drawn after `content.live`, until the window has been still for [`STILL`].
 static LAST_DRAWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+/// Runtime counters proving no commit, paint build, live-layout/text update, or `live_only`
+/// event ran since the last settled walk (`IdleBuildSkip` in `rune-runtime`).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FrameStamp { commits: u64, build_gen: u64, paint_count: u64, live_layout_gen: u64, live_text_gen: u64, live_only_events: u64 }
+
 /// Sampling state of the last frame walked for a window in [`drawn`].
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum SampledFrame {
-    /// Walked before GPU handover or while animating; re-walk the next frame so the final
-    /// settled pose is captured once animation finishes.
+    /// Walked before GPU handover, while animating, or on a frame with a live latch mutation.
     Pending,
-    /// Walked after GPU handover with `rt.animating() == false` at `commits`.
-    Settled { commits: u64 },
+    /// Walked after GPU handover with `!rt.animating()` and `!rt.frame.last_latch_mutated`.
+    Settled(FrameStamp),
 }
 
 /// What a window's last walked frame showed ([`drawn`]).
@@ -317,7 +322,7 @@ pub fn drawn(rt: &rune::Runtime<App>) {
 
 /// Hashes what `rt`'s window currently shows and advances `LAST_DRAWN` when it changed. Once
 /// GPU handover has completed and `--launch-trace-why` is off, skips walking `rt.elements()`
-/// whenever the previous walk was already settled (not animating) at the same commit count.
+/// whenever the previous walk was already settled at the same [`FrameStamp`].
 #[cfg(not(target_arch = "wasm32"))]
 fn record_shown(rt: &rune::Runtime<App>) {
     let marks = rune::marks::marks();
@@ -327,16 +332,21 @@ fn record_shown(rt: &rune::Runtime<App>) {
     let s = &rt.state;
     let why = crate::flag("--launch-trace-why");
     let handed = marks.iter().any(|(n, _)| *n == "gpu.window.handed");
-    let commits = rt.stats.commits;
-    let sample = if handed && !rt.animating() { SampledFrame::Settled { commits } } else { SampledFrame::Pending };
+    let sample = if handed && !rt.animating() && !rt.frame.last_latch_mutated {
+        SampledFrame::Settled(FrameStamp {
+            commits: rt.stats.commits,
+            build_gen: rt.tree.build_gen,
+            paint_count: rt.paint_count(),
+            live_layout_gen: rt.frame.live_layout_gen,
+            live_text_gen: rt.frame.live_text_gen,
+            live_only_events: rt.live_only_events(),
+        })
+    } else {
+        SampledFrame::Pending
+    };
     let unchanged = !why
-        && matches!(sample, SampledFrame::Settled { .. })
-        && SHOWN
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|m| m.get(s.window.id.as_str()))
-            .is_some_and(|prev| matches!(prev.sample, SampledFrame::Settled { commits: c } if c == commits));
+        && matches!(sample, SampledFrame::Settled(_))
+        && SHOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(s.window.id.as_str())).is_some_and(|prev| prev.sample == sample);
     if unchanged {
         return;
     }
