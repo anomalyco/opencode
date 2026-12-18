@@ -230,13 +230,87 @@ pub(super) fn strip_blockquote_exact(mut rest: &str, depth: usize) -> Option<&st
     Some(rest)
 }
 
+/// Matches `rune-markdown/src/blocks/table.rs`'s `MAX_TABLE_COLUMNS`, single-backslash pipe
+/// escape rule, and `parse_delimiter_row` / `split_table_row_counted` column counts (`1..=1024`).
+const MAX_TABLE_COLUMNS: usize = 1024;
+
+fn count_table_cols(rest: &str, require_pipe: bool, delimiter_only: bool) -> Option<u16> {
+    let bytes = rest.as_bytes();
+    if require_pipe
+        && !bytes
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == b'|' && (i == 0 || bytes[i - 1] != b'\\'))
+    {
+        return None;
+    }
+    if delimiter_only && (!bytes.contains(&b'|') || !bytes.contains(&b'-')) {
+        return None;
+    }
+    let trim = |mut a: usize, mut b: usize| {
+        while a < b && matches!(bytes[a], b' ' | b'\t') {
+            a += 1;
+        }
+        while b > a && matches!(bytes[b - 1], b' ' | b'\t') {
+            b -= 1;
+        }
+        (a, b)
+    };
+    let (mut s, mut e) = trim(0, bytes.len());
+    if s < e && bytes[s] == b'|' {
+        s += 1;
+    }
+    if e > s && bytes[e - 1] == b'|' && !(e - 1 > s && bytes[e - 2] == b'\\') {
+        e -= 1;
+    }
+    let is_delim_cell = |a: usize, b: usize| {
+        let (cs, ce) = trim(a, b);
+        if cs >= ce {
+            return false;
+        }
+        let sl = &bytes[cs..ce];
+        let left = usize::from(sl[0] == b':');
+        let right = usize::from(sl.len() > 1 && sl[sl.len() - 1] == b':');
+        left < sl.len() - right && sl[left..sl.len() - right].iter().all(|&b| b == b'-')
+    };
+    let mut cols = 1usize;
+    let mut cell_start = s;
+    for i in s..e {
+        if bytes[i] == b'|' {
+            if i > s && bytes[i - 1] == b'\\' {
+                if delimiter_only {
+                    return None;
+                }
+                continue;
+            }
+            if cols >= MAX_TABLE_COLUMNS || (delimiter_only && !is_delim_cell(cell_start, i)) {
+                return None;
+            }
+            cols += 1;
+            cell_start = i + 1;
+        }
+    }
+    if delimiter_only && !is_delim_cell(cell_start, e) {
+        return None;
+    }
+    u16::try_from(cols).ok()
+}
+
+pub(super) fn table_delimiter_cols(rest: &str) -> Option<u16> {
+    count_table_cols(rest, false, true)
+}
+
+pub(super) fn table_header_cols(rest: &str, require_pipe: bool) -> Option<u16> {
+    count_table_cols(rest, require_pipe, false)
+}
+
+pub(super) fn table_pair_matches(header: &str, delim: &str, require_pipe: bool) -> bool {
+    table_delimiter_cols(delim)
+        .is_some_and(|cols| table_header_cols(header, require_pipe) == Some(cols))
+}
+
 pub(super) fn is_table_delimiter(rest: &str) -> bool {
-    let t = rest.trim_matches([' ', '\t']);
-    !t.is_empty()
-        && t.contains('-')
-        && t.contains('|')
-        && t.bytes()
-            .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
+    table_delimiter_cols(rest).is_some()
 }
 
 /// CommonMark §4.6 HTML block openers (including `<!--`, `<?`, `<!DOCTYPE`, `<![CDATA[`, and
