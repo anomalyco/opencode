@@ -34,14 +34,24 @@ named_enum! {
 }
 
 impl GroupBy {
-    /// The Group by choices the sidebar offers: status, or no grouping.
-    pub fn for_servers(_servers: usize) -> Vec<Self> {
-        vec![Self::None, Self::Status]
+    /// The Group by choices the sidebar offers: status, or no grouping; with Experimental ›
+    /// Grouped sessions (`grouped`) also project, and server once more than one is connected.
+    pub fn for_servers(servers: usize, grouped: bool) -> Vec<Self> {
+        match (grouped, servers > 1) {
+            (false, _) => vec![Self::None, Self::Status],
+            (true, false) => vec![Self::None, Self::Status, Self::Project],
+            (true, true) => vec![Self::None, Self::Status, Self::Project, Self::Server],
+        }
     }
 
-    /// Grouping the list uses: only Status groups; any other saved choice reads as None.
-    pub fn effective(self, _servers: usize) -> Self {
-        if self == Self::Status { Self::Status } else { Self::None }
+    /// Grouping the list uses: a saved choice the menu doesn't offer reads as None.
+    pub fn effective(self, servers: usize, grouped: bool) -> Self {
+        if Self::for_servers(servers, grouped).contains(&self) { self } else { Self::None }
+    }
+
+    /// Whether each group holds its own pins at its top instead of the list's pinned area.
+    pub fn holds_pins(self) -> bool {
+        matches!(self, Self::Project | Self::Server)
     }
 }
 
@@ -154,6 +164,12 @@ impl NavigationSettings {
     /// The Sidebar sorted by Recent: every session, with the List options.
     pub fn recent_list(&self) -> bool {
         self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Recent
+    }
+
+    /// The Sidebar sorted by Recent and grouped by Project or Server under Experimental › Grouped
+    /// sessions (`grouped`): each group holds its own pins at its top and the pinned area is gone.
+    pub fn pins_in_groups(&self, servers: usize, grouped: bool) -> bool {
+        self.recent_list() && self.group_by.effective(servers, grouped).holds_pins()
     }
 
     /// The Sidebar sorted by Manual: the open tabs down the side, in their sections.

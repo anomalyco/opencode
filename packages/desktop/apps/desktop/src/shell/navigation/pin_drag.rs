@@ -152,10 +152,16 @@ impl PinDrag {
     }
 }
 
-/// The Pinned section's top-level rows, in order, as uid and pin.
-fn pinned_rows(s: &App) -> Vec<(String, PinRef)> {
+/// The top-level pinned rows that reorder together with the row `this` picks, in order, as uid
+/// and pin: the Pinned section's, or under Grouped sessions those of the group holding that row.
+fn pinned_rows(s: &App, this: &dyn Fn(&Row) -> bool) -> Vec<(String, PinRef)> {
     let (_, view) = super::cached_view(s);
-    let Some(sec) = view.sections.iter().find(|sec| sec.kind == SectionKind::Pinned) else { return Vec::new() };
+    let sec = if super::pins_in_groups(s) {
+        view.sections.iter().find(|sec| sec.rows.iter().any(this))
+    } else {
+        view.sections.iter().find(|sec| sec.kind == SectionKind::Pinned)
+    };
+    let Some(sec) = sec else { return Vec::new() };
     sec.rows
         .iter()
         .filter_map(|r| match r {
@@ -167,20 +173,24 @@ fn pinned_rows(s: &App) -> Vec<(String, PinRef)> {
         .collect()
 }
 
+fn is_session(r: &Row, server: &ServerKey, id: &str) -> bool {
+    matches!(r, Row::Session(sr) if sr.session.server == *server && sr.session.id.as_str() == id)
+}
+
 fn write_order(s: &mut App, order: Vec<PinRef>) {
     pins::update(s, |d| d.reorder(&order));
 }
 
 /// Pinned session `id`'s place among the Pinned section's rows, and how many there are.
 pub(crate) fn position(s: &App, server: &ServerKey, id: &str) -> Option<(usize, usize)> {
-    let rows = pinned_rows(s);
+    let rows = pinned_rows(s, &|r| is_session(r, server, id));
     let at = rows.iter().position(|(_, r)| r.server == *server && r.session_id == id)?;
     Some((at, rows.len()))
 }
 
 /// Moves pinned session `id` one row up (`-1`) or down (`1`) (Move up / Move down).
 pub(crate) fn move_by(s: &mut App, server: &ServerKey, id: &str, delta: isize) {
-    let mut order: Vec<PinRef> = pinned_rows(s).into_iter().map(|(_, r)| r).collect();
+    let mut order: Vec<PinRef> = pinned_rows(s, &|r| is_session(r, server, id)).into_iter().map(|(_, r)| r).collect();
     let Some(at) = order.iter().position(|r| r.server == *server && r.session_id == id) else { return };
     let Some(to) = at.checked_add_signed(delta).filter(|&to| to < order.len()) else { return };
     order.swap(at, to);
@@ -241,7 +251,7 @@ pub(crate) fn on_drag(s: &mut App, uid: &str, d: &mut Drag, tx: &mut Tx) {
             if matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Idle | PinDrag::Dropped { .. }) {
                 return;
             }
-            let rows = lift_rows(s);
+            let rows = lift_rows(s, uid);
             s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, rows: &rows })
         }
         Phase::Up => s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Up { cancelled: d.cancelled() }),
@@ -249,7 +259,7 @@ pub(crate) fn on_drag(s: &mut App, uid: &str, d: &mut Drag, tx: &mut Tx) {
     match effect {
         Effect::Redraw => tx.animated(),
         Effect::Reorder { uids } => {
-            let mut by_uid: FxHashMap<String, PinRef> = pinned_rows(s).into_iter().collect();
+            let mut by_uid: FxHashMap<String, PinRef> = pinned_rows(s, &|r| r.uid() == uid).into_iter().collect();
             let order: Vec<PinRef> = uids.iter().filter_map(|u| by_uid.remove(u)).collect();
             tx.animated();
             write_order(s, order);
@@ -265,11 +275,11 @@ pub(crate) fn on_drag(s: &mut App, uid: &str, d: &mut Drag, tx: &mut Tx) {
 
 /// The pinned rows with their tops and heights, from their last layout; while lifted the slots
 /// the lift took are used instead, so this only reads layout before the lift.
-fn lift_rows(s: &App) -> Vec<(String, [f32; 2])> {
+fn lift_rows(s: &App, uid: &str) -> Vec<(String, [f32; 2])> {
     if matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Lifted { .. }) {
         return Vec::new();
     }
-    let rows = pinned_rows(s);
+    let rows = pinned_rows(s, &|r| r.uid() == uid);
     let live = s.kernel.slots.untracked(&PIN_LIVE);
     let mut rects = live.rects.borrow_mut();
     rects.retain(|uid, _| rows.iter().any(|(u, _)| u == uid));

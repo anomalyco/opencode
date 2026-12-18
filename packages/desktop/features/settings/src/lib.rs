@@ -104,6 +104,9 @@ pub struct Settings {
     /// Experimental › Snooze tabs (`snoozeTabs`, Rune's own, off by default): a tab's menu puts it
     /// away for a while and it comes back on its own (`apps/desktop/src/shell/tabs/snooze`).
     pub snooze_tabs: Option<bool>,
+    /// Experimental › Grouped sessions (`groupedSessions`, Rune's own, off by default): Group by
+    /// offers Project and Server, and each group holds its own pins at its top.
+    pub grouped_sessions: Option<bool>,
     /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, default true, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
@@ -213,6 +216,7 @@ impl Default for Settings {
             readability: None,
             styled_menus: None,
             snooze_tabs: None,
+            grouped_sessions: None,
             new_code_mode_timeline: None,
             transcript_media: None,
             model_roles: None,
@@ -265,6 +269,7 @@ impl Settings {
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.styled_menus { m.insert("styledMenus".into(), json!(on)); }
             if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
+            if let Some(on) = self.grouped_sessions { m.insert("groupedSessions".into(), json!(on)); }
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
             if let Some(on) = self.transcript_media { m.insert("transcriptMedia".into(), json!(on)); }
             if let Some(on) = self.model_roles { m.insert("modelRoles".into(), json!(on)); }
@@ -359,6 +364,7 @@ impl Settings {
             readability: v["readability"].as_bool(),
             styled_menus: v["styledMenus"].as_bool(),
             snooze_tabs: v["snoozeTabs"].as_bool(),
+            grouped_sessions: v["groupedSessions"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             transcript_media: v["transcriptMedia"].as_bool(),
             model_roles: v["modelRoles"].as_bool(),
