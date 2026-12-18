@@ -11,7 +11,7 @@ mod render;
 mod row;
 
 use opencode_i18n::t;
-use opencode_ui::keymap::{overrides, types_plain_text_in_field};
+use opencode_ui::keymap::{Bind, overrides, types_plain_text_in_field, valid_prompt_first_stroke};
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, KeySequence, TextEdit, Tx};
 
 pub use self::conflicts::{ConflictCheck, ConflictTarget};
@@ -319,7 +319,15 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 dispatch(s, Event::Stroke { chord, conflicts: ConflictCheck::None }, tx);
                 return true;
             }
-            let mut strokes = s.settings_pages().shortcuts.capture.prefix().to_vec();
+            let prefix = s.settings_pages().shortcuts.capture.prefix();
+            if prefix.is_empty()
+                && Bind::by_id(&id).is_some_and(Bind::is_prompt)
+                && !valid_prompt_first_stroke(chord)
+            {
+                s.toast_say(t!("rune.settings.shortcuts.promptNeedsModifier").into(), String::new());
+                return true;
+            }
+            let mut strokes = prefix.to_vec();
             strokes.push(chord);
             let Ok(candidate) = KeySequence::from_chords(strokes) else { return true };
             let list = entries(s);

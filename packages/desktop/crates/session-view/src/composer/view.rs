@@ -11,6 +11,17 @@ use super::{
 use crate::palette::{Elevate as _, Pal};
 use crate::user_parts::composer_pill_style;
 
+fn prompt_enter_key_hint() -> rune::EnterKeyHint {
+    if opencode_ui::style::touch_controls() {
+        return rune::EnterKeyHint::Enter;
+    }
+    let enter = rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() };
+    let submits = opencode_ui::keymap::Bind::PROMPT
+        .into_iter()
+        .any(|b| b != opencode_ui::keymap::Bind::Newline && b.keybind().matches(&enter));
+    if submits { rune::EnterKeyHint::Send } else { rune::EnterKeyHint::Enter }
+}
+
 /// The room a scroll bar takes from layout where a scroll box reserves it (`scrollbar.css`).
 const SCROLLBAR: f32 = 8.0;
 
@@ -71,8 +82,14 @@ fn submit_button_face(p: &Pal, stop: bool, shell: bool, live: bool) -> El {
     // Official `<Tooltip placement="top" inactive={!stopping && disabled}>` and
     // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
     if live {
-        let b = if shell { b.tab_index(-1) } else { b };
-        b.help(label).help_above()
+        let mut b = if shell { b.tab_index(-1) } else { b }.help(label);
+        if !stop {
+            let keys = opencode_ui::keymap::Bind::Submit.keycaps();
+            if !keys.is_empty() {
+                b = b.help_keys(keys);
+            }
+        }
+        b.help_above()
     } else {
         b
     }
@@ -208,11 +225,7 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .spellcheck(spec.spellcheck)
-        .enter_key_hint(if opencode_ui::style::touch_controls() {
-            rune::EnterKeyHint::Enter
-        } else {
-            rune::EnterKeyHint::Send
-        })
+        .enter_key_hint(prompt_enter_key_hint())
 }
 
 #[inline(never)]

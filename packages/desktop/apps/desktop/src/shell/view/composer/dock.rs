@@ -537,7 +537,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let queue_stamp = (!is_child && !missing)
         .then(|| {
             let mut qh = DefaultHasher::new();
-            (pal_key, locale_id, dock_w_bits, queue_key).hash(&mut qh);
+            (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
             qh.finish()
         })
         .unwrap_or(0);
