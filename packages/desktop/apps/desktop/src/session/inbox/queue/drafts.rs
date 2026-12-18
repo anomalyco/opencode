@@ -1,8 +1,7 @@
 //! Server-scoped draft ownership and queue-edit stash helpers for [`super::QueueHost`].
 
-use std::collections::HashMap;
 #[cfg(feature = "perf-monitor")]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 #[cfg(feature = "perf-monitor")]
@@ -11,6 +10,7 @@ use std::sync::Arc;
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
 use opencode_kit::servers::ServerKey;
+use rustc_hash::FxHashMap;
 
 use super::{QUEUE_OPS, QueueHost, leave_edit, leave_edits, machine, park_edit, resume_edit};
 use crate::servers::runtime::same_peer_key;
@@ -284,7 +284,7 @@ impl super::ServerQueues {
     #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = map_slot_bytes::<ServerKey, HashMap<String, machine::Queue>>(self.by_server.capacity())
-            .saturating_add(map_slot_bytes::<ServerKey, HashMap<String, ParkedDraft>>(self.parked_drafts.capacity()));
+            .saturating_add(map_slot_bytes::<ServerKey, FxHashMap<String, ParkedDraft>>(self.parked_drafts.capacity()));
         for (srv, queues) in &self.by_server {
             total = total.saturating_add(server_key_bytes(srv, seen_bytes))
                 .saturating_add(map_slot_bytes::<String, machine::Queue>(queues.capacity()));
@@ -369,9 +369,9 @@ fn draft_estimated_bytes(draft: &machine::Draft, seen_bytes: &mut HashSet<usize>
     total
 }
 
-fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
+fn shrink_map<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
     if map.is_empty() {
-        if map.capacity() > 0 { *map = HashMap::new(); }
+        if map.capacity() > 0 { *map = FxHashMap::default(); }
     } else if map.capacity() > map.len().saturating_mul(2).saturating_add(16) {
         map.shrink_to(map.len());
     }
