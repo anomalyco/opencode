@@ -362,14 +362,14 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
     } else if let Some(id) = row_key.strip_prefix("c-ev-").or_else(|| row_key.strip_prefix("a-")).or_else(|| row_key.strip_prefix("c-")).or_else(|| row_key.strip_prefix("n-")) {
         rune::Tracked::untracked(&app.inboxes).get(sid).is_some_and(|i| i.waiting_notices().any(|n| n.id == id)).hash(&mut h);
     } else if base == "fork-origin" {
-        (H::session_fork(app, sid), H::more_above(app, sid)).hash(&mut h);
+        active_message(app).hash(&mut h);
     } else if row_key.starts_with("tail-") || row_key.starts_with("gap-reply-") {
         let run = H::run_state(app, sid);
         let hint = H::turn_tail_extra_version(app, sid).map(|(k, _)| (k, H::working_state(app).session_stamp(sid)));
         let inbox = rune::Tracked::untracked(&app.inboxes).get(sid).map_or((false, false, false), |i| (i.compaction.is_some(), i.steering().next().is_some(), i.waiting_notices().next().is_some()));
         (run.is_running(), run.stopped(), H::is_session_executing(app, sid), H::working_label_for(app, sid).is_some(), H::session_waiting(app, sid).is_some(), hint, inbox).hash(&mut h);
     }
-    if pending_gap.is_some() || row_key.starts_with("gap-reply-ui-") { opencode_kit::model::prompt_extras_generation().hash(&mut h); }
+    if pending_gap.is_some() || row_key.starts_with("gap-reply-u-") || row_key.starts_with("gap-reply-ui-") { opencode_kit::model::prompt_extras_generation().hash(&mut h); }
     h.finish()
 }
 
