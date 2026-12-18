@@ -4,26 +4,26 @@
 //! `Request::Pending` reads once shared index resync completes, and reconciles alerts to at most
 //! one notification per newly actionable unread session and one audio clip per tick.
 
-mod machine;
-
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::model::{OptTimestamp, Pending, Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
+pub(super) use opencode_runtime::machines::resync::PollAction;
+use opencode_runtime::machines::resync::{
+    self as machine, Effect, LockMask, Obstruction, PowerKind, ResumeProbe,
+};
 use rune::{Tracked, Tx, WakeKey};
 
-use self::machine::{Effect, Event, LockMask, Obstruction, PowerKind, ResumeProbe};
 use super::batch::{STREAM_BACKLOG, phase_stats, take_phase};
 use crate::{App, Route, windows};
-
-pub(super) use self::machine::PollAction;
 
 const MAX_BASELINE: usize = 256;
 const RESYNC_TIMEOUT_WAKE_KEY: WakeKey = WakeKey::new(0x7265_7379_6e63_746f);
 
+type Event = machine::Event<GapBaseline, crate::sounds::ResyncSoundPriority>;
 pub(super) type ResidentMeta = (String, i64, OptTimestamp, OptTimestamp, Option<String>);
-pub(super) type StreamCatchUp = machine::State<GapBaseline>;
+pub(super) type StreamCatchUp = machine::State<GapBaseline, crate::sounds::ResyncSoundPriority>;
 
 #[derive(Clone, PartialEq, Eq)]
 struct SessionSnap {
@@ -490,7 +490,7 @@ fn execute_effects(s: &mut App, mut tx: Option<&mut Tx>, effects: Vec<Effect<Gap
     }
 }
 
-fn dispatch_event(s: &mut App, tx: Option<&mut Tx>, event: Event<GapBaseline>) {
+fn dispatch_event(s: &mut App, tx: Option<&mut Tx>, event: Event) {
     let effects = {
         let slot = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG);
         let mut cu = slot.catch_up.borrow_mut();
