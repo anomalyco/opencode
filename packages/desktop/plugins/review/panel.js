@@ -429,22 +429,24 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
     const headerEnd = [];
     const roots = rootAliases(doc);
     if (roots.length > 0) {
+        const collapseLabel = env.I18n.T("ui.sessionReviewV2.collapseRoots");
+        const expandLabel = env.I18n.T("ui.sessionReviewV2.expandRoots");
         headerEnd.push(
-            ui.button({
+            ui.iconButton({
                 key: "review-roots-collapse",
-                text: env.I18n.T("ui.sessionReviewV2.collapseRoots"),
-                variant: "neutral",
-                size: "normal",
+                icon: "review-collapse-lines",
+                label: collapseLabel,
+                help: collapseLabel,
                 onPress: () => {
                     const tree = doc.Tree();
                     for (const alias of roots) tree.Collapse(alias);
                 },
             }),
-            ui.button({
+            ui.iconButton({
                 key: "review-roots-expand",
-                text: env.I18n.T("ui.sessionReviewV2.expandRoots"),
-                variant: "neutral",
-                size: "normal",
+                icon: "review-expand-lines",
+                label: expandLabel,
+                help: expandLabel,
                 onPress: () => {
                     const tree = doc.Tree();
                     for (const alias of roots) tree.Expand(alias);
