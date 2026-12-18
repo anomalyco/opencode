@@ -677,7 +677,12 @@ impl App {
             }
             return true;
         }
-        if self.shortcut(ev, tx) || (self.pickers().open().is_none() && self.picker_key(ev, tx)) || self.history_key(ev, tx) {
+        if self.shortcut(ev, tx)
+            || (!crate::keys::yields_to_layout_text(ev, tx)
+                && self.pickers().open().is_none()
+                && self.picker_key(ev, tx))
+            || self.history_key(ev, tx)
+        {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
