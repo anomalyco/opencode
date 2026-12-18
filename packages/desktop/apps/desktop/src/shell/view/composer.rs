@@ -575,8 +575,13 @@ impl App {
     fn composer_multi_caret_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         use std::sync::LazyLock;
         static NEXT_OCCURRENCE: LazyLock<rune::Keybind> = LazyLock::new(|| rune::Keybind::new("mod+d"));
-        static ADD_CARET_ABOVE: LazyLock<rune::Keybind> = LazyLock::new(|| rune::Keybind::new("mod+alt+up"));
-        static ADD_CARET_BELOW: LazyLock<rune::Keybind> = LazyLock::new(|| rune::Keybind::new("mod+alt+down"));
+        // `mod+shift+up/down` is the fallback for systems where Ctrl+Alt+arrows never reach the
+        // window (GPU-driver hotkeys, AltGr grabs, other apps' low-level hooks); on Windows
+        // Ctrl+Alt+Up/Down are commonly taken before the app sees them.
+        static ADD_CARET_ABOVE: LazyLock<rune::Keybind> =
+            LazyLock::new(|| rune::Keybind::new("mod+alt+up, mod+shift+up"));
+        static ADD_CARET_BELOW: LazyLock<rune::Keybind> =
+            LazyLock::new(|| rune::Keybind::new("mod+alt+down, mod+shift+down"));
         let changed = if NEXT_OCCURRENCE.matches_tx(ev, tx) {
             self.composer.add_next_occurrence()
         } else if ADD_CARET_ABOVE.matches_tx(ev, tx) {
