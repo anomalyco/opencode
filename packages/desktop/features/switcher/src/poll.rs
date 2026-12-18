@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use opencode_kit::client::Server;
 
-use opencode_search::file_rank::{normalize_path, parse_path_and_line, rank_file_query_with};
+use opencode_search::file_rank::{normalize_path, parse_path_and_line, rank_file_query_top_k_with};
 use opencode_search::query::{HighlightEvent, upsert_latest};
 use rune::Tx;
 
@@ -213,7 +213,7 @@ fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, tx: &mu
                     // are the answer, `find_ms` later as a server's would be (at once without it).
                     let mut items = host.local_workspace_files(&sid, &query, MATCHES);
                     let (extra, find_ms) = host.fixture_find().unwrap_or_default();
-                    for path in rank_file_query_with(&extra, &query, rune::text::compare_names) {
+                    for path in rank_file_query_top_k_with(&extra, &query, MATCHES, rune::text::compare_names) {
                         if !items.contains(&path) {
                             items.push(path);
                         }
