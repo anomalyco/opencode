@@ -1,5 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
+# same-revision: cfg-gate rune-sha import in browser-extensions; opencode-browser-engine still compiles sha2 identically
 revision 69
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
@@ -125,8 +126,8 @@ a150449b39b233c6f1ae7d32b8176769536cacbd apps/browser-engine/src/selection.rs
 66fe012a00102695fa8cc0d0c3c19ff3051a0042 apps/browser-engine/src/wire/types.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
 d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
-28eb751ca98fb0a8e3fcdfd3fd1a14bfeada738d crates/browser-extensions/src/integrity.rs
-e911c4764754d9d541ba4e4d734868a34429805a crates/browser-extensions/src/manifest.rs
+fd695c91463f02fc003e27b99e1561cccbbde8e1 crates/browser-extensions/src/integrity.rs
+08478172717d72893b3b98c9df1abb3442baae11 crates/browser-extensions/src/manifest.rs
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
 1703019419e7c515d72c1c0d40fb524d92e98339 crates/browser-policy/Cargo.toml
 74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs

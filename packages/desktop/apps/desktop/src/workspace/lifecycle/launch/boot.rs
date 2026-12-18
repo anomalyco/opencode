@@ -142,7 +142,7 @@ pub fn product() -> win_install::Product {
 /// Debug builds have a folder of their own, and runs with their own `RUNE_DIRS_ROOT` their root.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn instance_id() -> String {
-    use sha2::{Digest, Sha256};
+    use rune_sha::Sha256;
     let data = crate::dirs::data().unwrap_or_default();
     let digest = Sha256::digest(data.display().to_string().to_lowercase().as_bytes());
     let tag: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();

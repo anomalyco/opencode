@@ -12,9 +12,9 @@ install = ["dep:icu_normalizer", "dep:net-trust", "dep:ring", "dep:rune-deflate"
 [dependencies]
 base64.workspace = true
 browser-policy = { path = "../browser-policy" }
+rune-sha.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"], optional = true }
