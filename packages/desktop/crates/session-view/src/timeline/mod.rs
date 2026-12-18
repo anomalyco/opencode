@@ -251,6 +251,10 @@ const TAIL: f32 = 92.0;
 /// Paired with a `0.25` vp refill edge, `0.75` vp per side doubles uninterrupted `PoseOnly`
 /// scroll travel (`0.25` -> `0.50` vp) while keeping per-refill Markdown shaping tightly bounded.
 pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
+/// Row-count ceiling for mounting all timeline rows eagerly for native assistive clients.
+const NATIVE_AT_EAGER_LIMIT: usize = 200;
+/// Overscan multiplier (matches Rune's `MAX_OVERSCAN`) for larger native assistive timelines.
+const NATIVE_AT_OVERSCAN: f32 = 8.0;
 
 /// Shared environment captured once behind `Rc` by `timeline()`'s virtual-list closures
 /// (`on_visible_rows`, row keys, row builder, known heights, and unmeasured estimates) so every
@@ -328,6 +332,10 @@ fn timeline_inner<S: TimelineHost>(
         chrome::record_fully_projected(s.transcript_source_id(), t.session.as_str());
     }
     let eager = EAGER_ROWS.get();
+    let assistive = s.assistive();
+    // Keep virtualization enabled on `wasm32`, where `assistive_technology()` is always true.
+    let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
+    let eager_at = native_assistive && !eager && specs.len() <= NATIVE_AT_EAGER_LIMIT;
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
     marks.refresh_projection(&specs);
@@ -341,7 +349,7 @@ fn timeline_inner<S: TimelineHost>(
             top,
             has_inline_header: header.is_some(),
             sticky_fade,
-            t_eager: t.map(|_| eager),
+            t_eager: t.map(|_| eager || eager_at),
             nested,
             more_above,
             lane,
@@ -352,11 +360,8 @@ fn timeline_inner<S: TimelineHost>(
     let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let select_key = std::rc::Rc::clone(&scroll_key);
-    // `Tx::assistive_technology()` returns true unconditionally on wasm32, so keep caret browsing
-    // gated to native builds to avoid drawing a click caret on Web for pointer users.
-    let native_assistive = s.assistive() && cfg!(not(target_arch = "wasm32"));
     let mut stack = marks.stack(
-        chrome::timeline_stack_base(p, fade_floor, native_assistive)
+        chrome::timeline_stack_base(p, fade_floor, assistive)
             .on_selection_change(
                 move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
                     on_selection_change(s, &select_key, change, tx)
@@ -368,17 +373,22 @@ fn timeline_inner<S: TimelineHost>(
             .growth(growth_spec),
     );
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
-    // Eager construction is the benchmark and regression-test reference.
-    if eager && let Some(t) = t {
+    // Eager construction is the benchmark/test reference; for native AT within
+    // `NATIVE_AT_EAGER_LIMIT`, omit `.virtualize` so every row stays mounted in UIA `Document`.
+    if (eager || eager_at) && let Some(t) = t {
         let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
-        let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
-        stack = stack
-            .on_visible_rows(move |_: &mut S, shown| {
-                chrome::update_visible_rows(&vis_marks, &vis_keys, shown);
-                false
-            })
-            .virtualize(80.0)
-            .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
+        if eager {
+            let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
+            stack = stack
+                .on_visible_rows(move |_: &mut S, shown| {
+                    chrome::update_visible_rows(&vis_marks, &vis_keys, shown);
+                    false
+                })
+                .virtualize(80.0);
+        } else {
+            chrome::update_visible_rows(&marks, &specs, 0..specs.len());
+        }
+        stack = stack.children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
                 let el = r
                     .build(s, p, t, &specs, word_fade, latest_copy)
                     .key(r.key.clone());
@@ -521,7 +531,10 @@ fn timeline_inner<S: TimelineHost>(
             )
             .virtual_rows_version(version)
             .virtual_rows_append_only()
-            .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
+            .virtual_overscan(
+                if native_assistive { NATIVE_AT_OVERSCAN } else { BOTTOM_OVERSCAN },
+                0.25,
+            )
             .virtual_row_heights(move |s: &S, i| {
                 if i >= env_h.specs.stable_rows {
                     return None;

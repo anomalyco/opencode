@@ -596,13 +596,17 @@ pub(crate) fn view<H: 'static>(
                 .hash(&mut h);
             h.finish()
         };
-        col()
+        let mut doc_el = col()
             .key("html-document")
             .role("document")
             .label(path.to_owned())
             .w_full()
             .max_w(READ_MAX_W)
-            .selection_group(true)
+            .selection_group(true);
+        if opencode_ui::style::a11y_active() {
+            doc_el = doc_el.caret_browsing(true).tab_index(-1).no_focus_ring();
+        }
+        doc_el
             .growth(GrowthSpec::default())
             .virtual_rows_key_with(
                 doc.items.len(),

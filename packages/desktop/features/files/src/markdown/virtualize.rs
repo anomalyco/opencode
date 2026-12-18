@@ -146,12 +146,13 @@ fn estimate_virtual_row(
 
 #[inline(never)]
 fn stack_base(vdoc: &VirtualDoc) -> El {
-    col()
+    let base = col()
         .key(vdoc.list_key())
         .w_full()
         .selection_group(true)
         .virtual_selection_skip_eager(true)
-        .growth(GrowthSpec::default())
+        .growth(GrowthSpec::default());
+    if opencode_ui::style::a11y_active() { base.caret_browsing(true).tab_index(-1).no_focus_ring() } else { base }
 }
 
 #[inline(never)]
