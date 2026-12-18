@@ -698,7 +698,7 @@ pub fn back_to_app(host: &mut dyn SettingsHost, tx: &mut Tx) {
 pub fn toggle_settings(host: &mut dyn SettingsHost, tx: &mut Tx) {
     tx.instant();
     if host.settings_open() {
-        close_settings(host);
+        back_to_app(host, tx);
     } else {
         open_settings_tx(host, pages::Page::General, tx);
         host.on_toggle_settings_opened(tx);

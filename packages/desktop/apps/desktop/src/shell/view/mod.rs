@@ -502,11 +502,15 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `session/screen.tsx`'s frame: bg-base, 10 pt corners, `--v2-elevation-raised`. Its edge rides
     // the side region's flight by layout in Desktop too, on whole device pixels. Under a phone's
     // side insets the frame reaches the screen's edge and the page (`panel`) sits inside them.
+    let sw = opencode_ui::style::settled_software();
     let surface = |frame: El| {
         let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(sb.panel_inset_x).mb(sb.panel_mb)
             .fill(p.bg_base).elevate(p.raised);
         let frame = if sb.narrow_bleed_x { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
-        if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
+        if sw {
+            let frame = frame.motion(Spring::NONE).motion_snaps();
+            if switching { frame.raise() } else { frame }
+        } else if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
     let top_r = if !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { 10.0 };
     let bottom_switcher_shown = chrome().bottom && kb <= 0.0 && !kb_resizes;
@@ -576,20 +580,6 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         // rather than on them, and its menu opens.
         .children(sidebar::peek(s))
         .child(sidebar_region(s, p))
-        // Toggle review comes next, before the page (`screen.tsx`: its `z-30` row ahead of the
-        // chat panel), and paints over the page and the panels after it.
-        // It is drawn at the window's level over the session header's slot, and Desktop's is inside the
-        // header (`message-timeline.tsx:644`), inside the timeline's scroll bar hover target: the
-        // pointer on it shows the timeline's thumb, as the pointer on the header does.
-        .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
-            let toggle = match s.active_session_id() {
-                Some(id) if !crate::panels::view::toggle_in_strip(s) => {
-                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
-                }
-                _ => toggle,
-            };
-            toggle.paint_order(1).paint_contained(main)
-        }))
         // `paint_contained` establishes its children's pixel grid. The painted frame is
         // itself inside <main> (shell.tsx:304), not the element establishing containment.
         // Keep its ring, shadow and clip on the same grid as the content they surround.
@@ -602,6 +592,18 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             }
             col().key("main-content").grow(1.0).min_w(0.0).h_full().paint_contained(main).child(panel).child(bottom_spacer)
         })
+        // Toggle review is pinned at the header's trailing edge and painted via `paint_order(1)`;
+        // placing it after `main-content` keeps it out of Tab order ahead of left-side header
+        // controls while leaving layout, stacking, and scroll-bar hover targeting unchanged.
+        .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
+            let toggle = match s.active_session_id() {
+                Some(id) if !crate::panels::view::toggle_in_strip(s) => {
+                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
+                }
+                _ => toggle,
+            };
+            toggle.paint_order(1).paint_contained(main)
+        }))
         .child(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx));
     let live_main_w = open && sidebar_dragging && measured_w > 0.0;
     if let Some(dock) = dock {
@@ -632,17 +634,17 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
     let mut body = row().key("window-body").w_full().grow(1.0).min_h(0.0);
-    // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129), so mouse
-    // Back/Forward side buttons step it on release; wasm32 lets the host browser traverse its own.
+    // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129); mouse
+    // Back/Forward side buttons step it on button-down via `on_button` (Rune exposes no release
+    // handler for extra buttons, and `on_button` avoids exposing a no-op `AXPress`/`Invoke`
+    // action). wasm32 lets the host browser traverse its own.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        body = body
-            .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
-            .on_background_press(|s: &mut App, tx: &mut Tx| match tx.button() {
-                rune::PointerButton::Back => { s.navigate(false, tx); }
-                rune::PointerButton::Forward => { s.navigate(true, tx); }
-                _ => {}
-            });
+        body = body.on_button(|s: &mut App, button, tx| match button {
+            rune::PointerButton::Back => s.navigate(false, tx),
+            rune::PointerButton::Forward => s.navigate(true, tx),
+            _ => false,
+        });
     }
     body = body
         .children(band_below)

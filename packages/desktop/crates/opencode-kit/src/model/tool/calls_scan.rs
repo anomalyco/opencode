@@ -299,7 +299,8 @@ struct AppMetadata<'a> {
 }
 
 fn has_app(raw: &str) -> bool {
-    (raw.contains("mcpApp") || raw.contains('\\'))
+    // In RFC 8259 JSON, only `\uXXXX` escapes can spell the ASCII letters of `"mcpApp"`.
+    (raw.contains("mcpApp") || raw.contains("\\u"))
         && serde_json::from_str::<AppMetadata<'_>>(raw)
             .is_ok_and(|meta| meta.app.is_some_and(|app| app.get().starts_with('{')))
 }

@@ -249,7 +249,7 @@ pub fn header_with(p: &Pal, title: &str, description: &str, actions: Option<El>)
                 .shrink()
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(title.to_owned()).font(TITLE).color(p.text))
+                .child(text(title.to_owned()).role("heading").level(1).font(TITLE).color(p.text))
                 // `SettingsLayout` draws no description line for a page without one (a plugin's).
                 .children((!description.is_empty()).then(|| text(description.to_owned()).font(DESCRIPTION).color(p.muted).w_full().wrap())),
         )
@@ -267,7 +267,7 @@ pub fn section(p: &Pal, key: &str, title: Option<&str>, content: El) -> El {
         .key(key.to_owned())
         .w_full()
         .gap(16.0)
-        .children(title.map(|t| text(t.to_owned()).font(NAME).color(p.text)))
+        .children(title.map(|t| text(t.to_owned()).role("heading").level(2).font(NAME).color(p.text)))
         .child(content)
 }
 

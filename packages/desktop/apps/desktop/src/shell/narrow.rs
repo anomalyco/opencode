@@ -2,6 +2,8 @@
 
 pub use opencode_feature_narrow::*;
 
+use std::fmt::Write as _;
+
 use opencode_kernel::{Feature, KernelBuilder};
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_spec::PanelMobileKind;
@@ -31,7 +33,7 @@ fn make_narrow_tab(s: &App, t: &crate::tabs::Tab, current: Option<&str>) -> Narr
     NarrowTab { uid: t.uid(), title, is_draft: t.is_draft(), has_draft, status: mark }
 }
 
-/// Collapses `wasm32` aliases of the sidecar peer onto [`ServerKey::SIDECAR`] so `route_key`
+/// Collapses `wasm32` aliases of the sidecar peer onto [`ServerKey::SIDECAR`] so `write_route_key`
 /// stays identical across equivalent sidecar aliases without closing drawers.
 fn canonical_route_server(key: &ServerKey) -> &str {
     #[cfg(target_arch = "wasm32")]
@@ -70,17 +72,18 @@ impl NarrowHost for App {
         a == b || same_peer_key(&ServerKey::new(a), &ServerKey::new(b))
     }
 
-    fn route_key(&self) -> String {
+    fn write_route_key(&self, out: &mut String) {
         let srv = canonical_route_server(self.checkout.active_untracked());
         match rune::Tracked::untracked(&self.route) {
-            Route::Home => format!("{}:{}:h", srv.len(), srv),
-            Route::Automations => format!("{}:{}:a", srv.len(), srv),
-            Route::Draft(id) => format!("{}:{}:d:{id}", srv.len(), srv),
+            Route::Home => write!(out, "{}:{}:h", srv.len(), srv),
+            Route::Automations => write!(out, "{}:{}:a", srv.len(), srv),
+            Route::Draft(id) => write!(out, "{}:{}:d:{id}", srv.len(), srv),
             Route::Session { server, id } => {
                 let rsrv = canonical_route_server(server);
-                format!("{}:{}:s:{}:{}:{id}", srv.len(), srv, rsrv.len(), rsrv)
+                write!(out, "{}:{}:s:{}:{}:{id}", srv.len(), srv, rsrv.len(), rsrv)
             }
         }
+        .ok();
     }
 
     fn chrome(&self) -> NarrowChrome {

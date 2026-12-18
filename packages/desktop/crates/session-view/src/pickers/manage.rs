@@ -7,7 +7,11 @@ use std::any::TypeId;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use opencode_ui::focus::FocusExt;
 use opencode_ui::model_paint::{Event as PaintEvent, PaintTracker};
+use opencode_ui::palette::Pal;
+use opencode_ui::popover::{self as pop, MENU, Opt};
+use opencode_ui::style::UI_MED;
 use rune::{Cursor, DragHandler, El, EscapeBand, Key, TextEdit, Tx, col, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHashSet;
@@ -15,10 +19,6 @@ use rustc_hash::FxHashSet;
 #[path = "manage_ui.rs"]
 mod ui;
 use super::{Model, ModelAction, PickerHost, Pickers, host, search};
-use crate::focus::FocusExt;
-use crate::palette::Pal;
-use crate::popover::{self as pop, MENU, Opt};
-use crate::style::UI_MED;
 
 /// Open provider options menu (`⋯`) in Manage models.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,7 +276,7 @@ fn header<S: PickerHost>(
         let dismiss_outside = |s: &mut S, tx: &mut Tx| {
             ui::close_menu(s.pickers_mut(), false, tx);
         };
-        let scrim = pop::scrim::<S>(format!("manage-menu-dismiss-{category}"), dismiss_outside)
+        let scrim = pop::scrim_with::<S>(format!("manage-menu-dismiss-{category}"), |s: &S| s.knobs(), dismiss_outside)
             .a11y_hidden()
             .press_on_down()
             .on_secondary_press(move |s: &mut S, _: rune::PointerPress, tx: &mut Tx| {
@@ -288,8 +288,8 @@ fn header<S: PickerHost>(
                 ui::close_menu(s.pickers_mut(), true, tx);
             });
         more = more
-            .portal(crate::portal::POPOVERS, scrim)
-            .portal(crate::portal::POPOVERS, menu);
+            .portal(opencode_ui::portal::POPOVERS, scrim)
+            .portal(opencode_ui::portal::POPOVERS, menu);
     }
     ui::header_row(trigger, more)
 }
@@ -458,7 +458,7 @@ fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
                 .label(m.name.to_string())
                 .hide_label()
                 .on_toggle_tx(toggle)
-                .build(&crate::palette::kit(p))
+                .build(&opencode_ui::palette::kit(p))
                 .key("switch")
                 .on_drag_handler(drag),
         )
@@ -476,7 +476,7 @@ fn connect<S: PickerHost>(p: &Pal) -> El {
             s.pickers_mut().close_manage();
             s.picker_model_action(ModelAction::Connect, tx);
         })
-        .build(&crate::palette::kit(p))
+        .build(&opencode_ui::palette::kit(p))
         .key("manage-models-connect")
         .mr(-2.0)
 }

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::model::{
-    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, ROW_H, RowPos, SECTION_GAP, SectionStyle,
+    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, RowPos, SECTION_GAP, SectionStyle,
 };
 
 const MOUSE_SLOP: f32 = 4.0;
@@ -336,9 +336,10 @@ fn update_tab_drag(spec: TabDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, r
         Some(r) => {
             let mut end_items = items.clone();
             model::land(&mut end_items, &uids, &Drop::End);
-            let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(before.total_h - REACH - ROW_H, |er| er.pill[0]);
-            let last_top = end_pill_top.max(before.total_h - REACH - ROW_H).max(REACH);
-            let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, REACH, last_top, viewport, |_, _| ROW_H, reduced_motion);
+            let row_h = r.pill[1] - r.pill[0];
+            let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(before.total_h - REACH - row_h, |er| er.pill[0]);
+            let last_top = end_pill_top.max(before.total_h - REACH - row_h).max(REACH);
+            let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, REACH, last_top, viewport, |_, _| row_h, reduced_motion);
             (dy, hit_dy, (r.pill[0] + r.pill[1]) * 0.5)
         }
         None => (raw_dy, raw_dy, grab_y),
@@ -396,9 +397,15 @@ fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32
     model::place_section(&mut end_items, &id, items.len() - 1);
     let last_top = model::measure(&end_items, end).visual_block_span(&id, end).map_or(before.total_h - sec_h, |s| s[0]).max(REACH);
     let (dy, hit_dy) = clamp_drag_dy(own[0], raw_dy, REACH, last_top, viewport, |vt, vb| sec_h.min((vb - vt - HEAD_H).max(HEAD_H)), reduced_motion);
-    // Project groups stay below a person's sections, in name order.
-    let limit = items.iter().rposition(|it| !matches!(it, Item::Section(s) if model::is_group(&s.id))).unwrap_or(0);
-    let slot = |dy: f32| section_slot(&before, end, from, own, dy).min(limit);
+    // Project groups stay below a person's sections: a section moves among the sections, a
+    // group among the groups.
+    let grouped = |it: &Item| matches!(it, Item::Section(s) if model::is_group(&s.id));
+    let (lo, hi) = if model::is_group(&id) {
+        (items.iter().position(grouped).unwrap_or(from), items.len() - 1)
+    } else {
+        (0, items.iter().rposition(|it| !grouped(it)).unwrap_or(0))
+    };
+    let slot = |dy: f32| section_slot(&before, end, from, own, dy).clamp(lo, hi.max(lo));
     let next_raw = slot(hit_dy);
     let raw_to = if next_raw != prev_raw
         && (slot(hit_dy - HYST) == prev_raw

@@ -253,8 +253,7 @@ fn wake_if_landing(s: &App, tx: &mut Tx) {
 
 /// A drag on section `id`'s header: past 4 points it carries the section to another place.
 pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
-    // A project's group stands where its name sorts.
-    if tx.button() != PointerButton::Primary || model::is_group(id) { return; }
+    if tx.button() != PointerButton::Primary { return; }
     let (now, reduced_motion, was_active) = (tx.clock(), *s.appearance_state.reduced_motion, state(s).drag.is_active());
     let style = crate::view::sidebar::sections::look::section_style(s);
     let event = match d.phase {
@@ -366,6 +365,10 @@ fn same_entry(a: &Item, b: &Item) -> bool {
 /// Section `id` moved to index `to` among the shown list's top-level entries (`0..shown.len()`),
 /// anchored against its shown neighbours so hidden-server or `coming` tabs are never displaced.
 pub fn reorder_section(s: &mut App, id: &str, to: usize) {
+    if model::is_group(id) {
+        reorder_group(s, id, to);
+        return;
+    }
     let mut shown = shown_items(s);
     if shown.iter().any(|it| it.is_section(id)) {
         model::place_section(&mut shown, id, to);
@@ -389,6 +392,24 @@ pub fn reorder_section(s: &mut App, id: &str, to: usize) {
     } else {
         rearrange_undoable(s, false, |items| model::place_section(items, id, to));
     }
+}
+
+/// Project group `id` moved to index `to` among the shown list's top-level entries: the groups
+/// keep that order (groups not shown keep their places), and the tabs follow.
+fn reorder_group(s: &mut App, id: &str, to: usize) {
+    let mut shown = shown_items(s);
+    model::place_section(&mut shown, id, to);
+    let mut moved = shown.iter().filter_map(|it| match it {
+        Item::Section(sec) if model::is_group(&sec.id) => Some(sec.id.clone()),
+        _ => None,
+    });
+    let order: Vec<String> = super::grouping(s)
+        .groups
+        .into_iter()
+        .map(|(g, _)| if shown.iter().any(|it| it.is_section(&g)) { moved.next().unwrap_or(g) } else { g })
+        .collect();
+    state_mut(s).group_order = order;
+    rearrange(s, |_| {});
 }
 
 /// Undo on a removed section's toast: the sections as they were, less tabs closed or pinned since.

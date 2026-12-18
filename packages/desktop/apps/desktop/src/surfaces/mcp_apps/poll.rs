@@ -19,31 +19,34 @@ use super::machine::{
 use super::protocol::{build_document, rpc_notification};
 use super::server::McpAppHttpServer;
 use super::{
-    LoadReply, MAX_ENTRIES, MAX_LIVE_TABS, MCP_APPS, McpAppEntry, PendingEnsure, ViewKey,
-    bump_panel_rev, bump_session_rev, can_open_tab, current_host_context, evict_excess_entries,
-    evict_hidden_tabs, has_pending_work, is_drifted_url, is_entry_wanted, open_tab,
-    register_document, remove_keys, spawn_resource_load,
+    LoadReply, MAX_ENTRIES, MAX_LIVE_TABS, MCP_APPS, McpAppEntry, PendingEnsure, PendingWork,
+    ViewKey, bump_panel_rev, bump_session_rev, can_open_tab, current_host_context,
+    evict_excess_entries, evict_hidden_tabs, is_drifted_url, is_entry_wanted, open_tab,
+    pending_work, register_document, remove_keys, spawn_resource_load,
 };
 use crate::App;
 
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    if !has_pending_work(app) {
-        return false;
-    }
+    let prefetched_ctx = match pending_work(app) {
+        PendingWork::Idle => return false,
+        PendingWork::Immediate => None,
+        PendingWork::WithContext(ctx) => Some(ctx),
+    };
     let mut changed = false;
     let mut touched_sessions: FxHashSet<(ServerKey, String)> = FxHashSet::default();
     let mut touched_panel = false;
 
     changed |= drain_ensures(app, &mut touched_sessions);
     changed |= prune_disabled_sessions(app, tx);
-    let (dark, bg_hex, locale) = current_host_context(app);
-    changed |= drain_loads(app, dark, &bg_hex, locale, &mut touched_sessions, &mut touched_panel);
+    let ctx = prefetched_ctx.unwrap_or_else(|| current_host_context(app));
+    let (dark, bg_hex, locale) = (ctx.dark, &*ctx.bg_hex, ctx.locale);
+    changed |= drain_loads(app, dark, bg_hex, locale, &mut touched_sessions, &mut touched_panel);
     for pkt in McpAppHttpServer::drain_inbound() {
         if handle_inbound(app, pkt, dark, locale, &mut touched_sessions, tx) {
             changed = true;
         }
     }
-    sync_host_context(app, dark, &bg_hex, locale);
+    sync_host_context(app, dark, bg_hex, locale);
     changed |= sync_tabs(app, &mut touched_sessions, &mut touched_panel);
 
     for (srv, sid) in touched_sessions {

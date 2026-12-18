@@ -5,11 +5,11 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::effort_label;
+use opencode_ui::palette::Pal;
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
 use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
-use crate::palette::Pal;
 use crate::pickers::presets::actions::{choose_row, toggle_favorite_row};
 use crate::pickers::presets::reorder::{self, Placement, ROW_H};
 use crate::pickers::presets::state::{Row, RowKind};
@@ -63,7 +63,7 @@ fn preset_row_hash(
         &d.r.preset,
         d.number,
         d.host,
-        crate::style::hover_none(),
+        opencode_ui::style::hover_none(),
         d.is_active,
         d.is_cur,
     )
@@ -193,7 +193,7 @@ fn preset_row_inner(
             );
         }
         actions = actions.child(star_btn);
-        if !crate::style::hover_none() && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
+        if !opencode_ui::style::hover_none() && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
             actions = actions.group_opacity(0.0, 1.0);
         }
     }

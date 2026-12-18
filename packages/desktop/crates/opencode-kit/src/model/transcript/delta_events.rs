@@ -234,13 +234,13 @@ impl Transcript {
                 Some(Part::Text { text }) => {
                     // A part read mid-stream came back empty and missed earlier deltas; wait
                     // for `session.text.ended`'s full text (`data.ts:1239`, `opencode#68097`).
-                    if !is_streaming(mid, want_text, ord) && text.is_empty() {
+                    if text.is_empty() && !is_streaming(mid, want_text, ord) {
                         return None;
                     }
                     (a.part_gen(k), text.len())
                 }
                 Some(Part::Reasoning { text, .. }) => {
-                    if !is_streaming(mid, want_text, ord) && text.is_empty() {
+                    if text.is_empty() && !is_streaming(mid, want_text, ord) {
                         return None;
                     }
                     (a.part_gen(k), text.len())

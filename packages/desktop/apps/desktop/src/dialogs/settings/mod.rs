@@ -650,15 +650,17 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
     if s.window.focused {
         crate::notifications::seen_routed(s);
     }
-    if s.has_composer() && crate::auto_focus_composer(tx) {
+    if let Some(focus) = s.kernel.overlays.take_dismissed_focus(crate::settings::OVERLAY_ID)
+        && focus != "prompt"
+    {
+        tx.return_focus(focus, tx.focus_visible());
+    } else if s.has_composer() && crate::auto_focus_composer(tx) {
         s.composer.focused = true;
     } else {
         tx.blur();
     }
 }
 
-pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
-    if matches!(*s.route, crate::Route::Session { .. }) {
-        tx.focus("settings", tx.focus_visible());
-    }
+pub(super) fn on_toggle_settings_opened_app(_s: &mut App, tx: &mut Tx) {
+    tx.focus_when_shown("settings", tx.focus_visible());
 }

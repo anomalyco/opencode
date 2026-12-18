@@ -560,7 +560,7 @@ pub fn apply_preset(s: &mut App, name: &str) {
 }
 
 /// A knob one of the stories declares for its own stage, which the panel doesn't hold.
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
 fn story_knob(name: &str) -> Option<(&'static Group, &'static Knob)> {
     let matches_name = |k: &Knob| k.name.eq_ignore_ascii_case(name) || k.label.eq_ignore_ascii_case(name);
     crate::stories::scenes_needed().then(|| {
@@ -572,8 +572,8 @@ fn story_knob(name: &str) -> Option<(&'static Group, &'static Knob)> {
     })?
 }
 
-/// The browser playground is opened on a story, never from the command line.
-#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+/// No storybook is compiled into this build (native without `stories`, or web without `web-preview`).
+#[cfg(not(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
 fn story_knob(_: &str) -> Option<(&'static Group, &'static Knob)> {
     None
 }

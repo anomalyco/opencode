@@ -211,7 +211,12 @@ pub fn user_bubble<S: TimelineHost>(
     let scan = crate::user_markdown::scan_str(body);
     let (words, plain_shown, fold) = if scan.is_active() {
         let resolved_fold = resolve_fold_scan(s, session, fold, body, scan);
-        let wrap_w = crate::fold::text_width(resolved_fold.viewport, quotes_beside);
+        let md_vp = if scan.needs_block_width() {
+            crate::user_markdown::block_viewport(s, session)
+        } else {
+            resolved_fold.viewport
+        };
+        let wrap_w = crate::fold::text_width(md_vp, quotes_beside);
         let md = crate::user_markdown::view_scanned::<S>(s, p, session, id, body, pending, ink, wrap_w, scan);
         (md, None, resolved_fold)
     } else {
@@ -320,8 +325,9 @@ pub fn user_bubble<S: TimelineHost>(
     } else {
         s.user_status(p, id)
     };
+    let definite_width = scan.is_active() && scan.has_block();
     if pending {
-        return ui::wrap_bubble_row(face, status, None, over, moving_fold);
+        return ui::wrap_bubble_row(face, status, None, over, moving_fold, definite_width);
     }
     // A run's bubbles share one footer, under its last one, shown while any of them is hovered.
     let (hover, compact) = s.with_transcript(session, |t| {
@@ -334,7 +340,7 @@ pub fn user_bubble<S: TimelineHost>(
         let actions = s.user_actions(p, session, id);
         ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
-    ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold)
+    ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold, definite_width)
 }
 
 /// The hover group a run of prompts shares with the footer under its last bubble (`end`), which

@@ -576,7 +576,6 @@ impl App {
         crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
         // A prompt sent while a stop settles runs next, so its Working shows.
         self.stops.forget(&id);
-        crate::rewind::take_back::forget(self, &id);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
         opencode_kit::model::set_user_secrets(&local, attached_secrets);
@@ -634,8 +633,8 @@ impl App {
                 .slots
                 .get(&crate::line_comments::LINE_COMMENTS)
                 .session_matching(&server, &sid, crate::servers::runtime::same_peer_key)?
-                .list
-                .clone();
+                .list()
+                .to_vec();
             Some((server, sid, list))
         });
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
@@ -656,7 +655,7 @@ impl App {
                 .get_mut(&crate::line_comments::LINE_COMMENTS)
                 .session_mut_matching(&server, &sid, crate::servers::runtime::same_peer_key)
         {
-            session.list = list;
+            session.replace_list(list);
         }
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
         let went = q.items.is_empty();

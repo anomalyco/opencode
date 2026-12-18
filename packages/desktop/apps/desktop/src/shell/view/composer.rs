@@ -60,6 +60,30 @@ fn attach_queue(app: &App) -> &crate::attachments::AttachQueue {
     }
 }
 
+/// Inserts an inline `@<label>` mention for a pasted image attachment immediately after any
+/// active selection instead of replacing it, so pasting an image (via keyboard or context menu)
+/// preserves selected composer text.
+fn insert_pasted_image_mention(s: &mut App, key: &str) {
+    let pairs = composer_attachment_pairs(s);
+    let labels = crate::mentions::attachment_mention_labels(&pairs, &s.composer);
+    if let Some(label) = labels.get(key) {
+        let at = s.composer.range().1.min(s.composer.text.len());
+        crate::mentions::insert_attachment_mention(&mut s.composer, key, label, Some(at..at));
+    }
+}
+
+/// Checks whether `id` is currently editing a queued prompt without reading `&*app.route`.
+#[inline]
+pub(super) fn queue_editing_for_session(app: &App, id: &str) -> bool {
+    app.kernel
+        .slots
+        .get(&crate::queue::QUEUE_OPS)
+        .for_server(app.checkout.active_untracked())
+        .get(id)
+        .and_then(|q| q.editing())
+        .is_some()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
 
@@ -292,11 +316,7 @@ impl ComposerHost for App {
         if should_mention
             && let Some(key) = att_key
         {
-            let pairs = composer_attachment_pairs(self);
-            let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
-            if let Some(label) = labels.get(&key) {
-                crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
-            }
+            insert_pasted_image_mention(self, &key);
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
@@ -358,11 +378,7 @@ impl ComposerHost for App {
             if normal
                 && let Some(key) = added_image_key
             {
-                let pairs = composer_attachment_pairs(self);
-                let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
-                if let Some(label) = labels.get(&key) {
-                    crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
-                }
+                insert_pasted_image_mention(self, &key);
             }
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
@@ -411,9 +427,19 @@ impl ComposerHost for App {
         chips
     }
     fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return Vec::new();
+        }
         crate::session::composer::secrets::chips(self, p)
     }
     fn composer_secret_editor(&self, p: &Pal) -> Option<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return None;
+        }
         crate::session::composer::secrets::bar_view(self, p)
     }
     fn composer_has_extra_payload(&self) -> bool {
@@ -449,7 +475,11 @@ impl ComposerHost for App {
         matches!(*rune::Tracked::untracked(&self.route), Route::Session { .. })
     }
     fn composer_editing(&self) -> bool {
-        self.queue_editing().is_some()
+        if attach_queue_untracked() {
+            matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if queue_editing_for_session(self, id))
+        } else {
+            self.queue_editing().is_some()
+        }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
         session_view::dock::face(self, p)

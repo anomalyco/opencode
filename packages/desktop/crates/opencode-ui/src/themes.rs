@@ -695,11 +695,43 @@ pub fn estimated_bytes() -> usize {
             }
         }
     }
-    total.saturating_add(palette_cache_bytes())
+    total.saturating_add(palette_cache_bytes(&mut seen))
 }
 
-fn palette_cache_bytes() -> usize {
-    use crate::palette::{DEFAULT_KITS, KITS, KitKey, PALS, Pal, PalKey, THEMED, THEMES, ThemeKey};
+fn layered_cache_bytes<K: 'static, V: 'static>(
+    shared: &OnceLock<std::sync::Mutex<std::collections::HashMap<K, Arc<V>>>>,
+    local: &'static std::thread::LocalKey<crate::palette::GenMap<K, Arc<V>>>,
+    seen: &mut std::collections::HashSet<usize>,
+) -> usize {
+    let slot_bytes = size_of::<K>() + size_of::<Arc<V>>() + 1;
+    let mut total = 0usize;
+    if let Some(lock) = shared.get() {
+        let m = lock.lock().unwrap_or_else(|e| e.into_inner());
+        total = total.saturating_add(m.capacity().saturating_mul(slot_bytes));
+        for v in m.values() {
+            if seen.insert(Arc::as_ptr(v).addr()) {
+                total = total.saturating_add(size_of::<V>());
+            }
+        }
+    }
+    let local_bytes = local
+        .try_with(|c| {
+            c.try_borrow().map_or(0, |g| {
+                let mut bytes = g.1.capacity().saturating_mul(slot_bytes);
+                for v in g.1.values() {
+                    if seen.insert(Arc::as_ptr(v).addr()) {
+                        bytes = bytes.saturating_add(size_of::<V>());
+                    }
+                }
+                bytes
+            })
+        })
+        .unwrap_or(0);
+    total.saturating_add(local_bytes)
+}
+
+fn palette_cache_bytes(seen: &mut std::collections::HashSet<usize>) -> usize {
+    use crate::palette::{DEFAULT_KITS, KITS, LOCAL_KITS, LOCAL_THEMED, PALS, Pal, THEMED, THEMES, ThemeKey};
     use rune::Theme;
     use rune_kit::Kit;
 
@@ -720,18 +752,10 @@ fn palette_cache_bytes() -> usize {
                 .count()
                 .saturating_mul(size_of::<Kit>()),
         );
-    if let Some(lock) = THEMED.get() {
-        let m = lock.lock().unwrap_or_else(|e| e.into_inner());
-        total = total
-            .saturating_add(m.capacity().saturating_mul(size_of::<PalKey>() + size_of::<Arc<Pal>>() + 1))
-            .saturating_add(m.len().saturating_mul(size_of::<Pal>()));
-    }
-    if let Some(lock) = KITS.get() {
-        let m = lock.lock().unwrap_or_else(|e| e.into_inner());
-        total = total
-            .saturating_add(m.capacity().saturating_mul(size_of::<KitKey>() + size_of::<Arc<Kit>>() + 1))
-            .saturating_add(m.len().saturating_mul(size_of::<Kit>()));
-    }
+    seen.clear();
+    total = total.saturating_add(layered_cache_bytes(&THEMED, &LOCAL_THEMED, seen));
+    seen.clear();
+    total = total.saturating_add(layered_cache_bytes(&KITS, &LOCAL_KITS, seen));
     // `rune::Theme` keeps its `colors` / `numbers` maps private; ~16 KiB approximates the ~230
     // parsed tokens in `assets/theme.json` per cached thread-local `Theme`.
     const THEME_MAPS_ESTIMATE: usize = 16 * 1024;

@@ -9,8 +9,8 @@ use super::items::SUB_META;
 use crate::view::sidebar::section_head::fade;
 
 /// The gap between a two-line row's lines: 3 pt more than the review's mocks, so the lines read apart.
-const LINE_GAP: f32 = 3.0;
-const TWO_LINE_H: f32 = 6.0 + 16.0 + LINE_GAP + 16.0 + 6.0;
+pub(crate) const LINE_GAP: f32 = 3.0;
+pub(crate) const TWO_LINE_H: f32 = 6.0 + 16.0 + LINE_GAP + 16.0 + 6.0;
 const TIME: TextStyle = SUB_META.features("'tnum' 1");
 /// About 44% of a row's second line at the sidebar's usual width, so a host keeps its name beside a long project.
 const HOST_MAX: f32 = 112.0;
@@ -74,19 +74,19 @@ impl Design {
     }
 
     /// Whether the project's 16 pt tile leads the row: whenever its name isn't shown.
-    pub(super) fn tile(self) -> bool {
+    pub(crate) fn tile(self) -> bool {
         !self.shows_project()
     }
 
-    pub(super) fn shows_time(self) -> bool {
+    pub(crate) fn shows_time(self) -> bool {
         matches!(self, Self::Time | Self::TimeProject | Self::TimeServer | Self::All)
     }
 
-    pub(super) fn shows_project(self) -> bool {
+    pub(crate) fn shows_project(self) -> bool {
         matches!(self, Self::Project | Self::TimeProject | Self::ProjectServer | Self::All)
     }
 
-    pub(super) fn shows_server(self) -> bool {
+    pub(crate) fn shows_server(self) -> bool {
         matches!(self, Self::Server | Self::TimeServer | Self::ProjectServer | Self::All)
     }
 
@@ -104,7 +104,7 @@ impl Design {
 
     /// The row's second line, left-aligned: "server / project" (or whichever is shown), with the
     /// age at the line's end beside them, or alone at its start.
-    pub(super) fn second_line(self, p: &Pal, project: &str, server: Option<&str>, age: Option<&str>, meta: Color) -> Option<El> {
+    pub(crate) fn second_line(self, p: &Pal, project: &str, server: Option<&str>, age: Option<&str>, meta: Color) -> Option<El> {
         if !self.two_line() {
             return None;
         }

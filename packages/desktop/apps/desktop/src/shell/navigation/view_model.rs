@@ -278,7 +278,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let draft_rows: Vec<DraftRow> = drafts_sorted
         .into_iter()
         .map(|d| DraftRow {
-            selected: selected_key == Some(d.key.as_ref()),
             uid: d.uid.to_string(),
             vkey: format!("nav-vdraft-{}", d.id),
             draft: d.clone(),
@@ -446,7 +445,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             depth: entry.depth,
             subagents: entry.subagents,
             pinned: pin_set.contains(&*s.key),
-            selected: selected_key == Some(s.key.as_ref()),
             archived: zones[idx] == Some(Zone::Archived),
             hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
             more: entry.more,
@@ -485,8 +483,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let shelf = if shelf_idx.is_some() { build_lines(&sections, true) } else { (Rc::clone(&inline.0), inline.1) };
         (inline, shelf)
     };
-    let pinned_idx = sections.iter().position(|sec| sec.kind == SectionKind::Pinned && !sec.rows.is_empty());
-    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, pinned_idx, relocated: Default::default() }
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, relocated: Default::default() }
 }
 
 /// Rows in `next` that sat in another section of `prev`'s list, leaving out moves to or from the
@@ -502,7 +499,7 @@ pub(super) fn relocated(prev: &ListView, next: &ListView) -> std::collections::H
 fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
     let mut lines = Vec::new();
     for (sec_idx, sec) in sections.iter().enumerate() {
-        if (skip_working && sec.kind == SectionKind::Working) || sec.kind == SectionKind::Pinned {
+        if skip_working && sec.kind == SectionKind::Working {
             continue;
         }
         if sec.heading.is_some() {
@@ -552,67 +549,38 @@ pub(super) fn try_patch_selection(
     next_selected: Option<&str>,
 ) -> Option<ListView> {
     let prev_selected = prev_input.selected.as_deref();
-    if prev_selected == next_selected {
-        return Some(ListView {
-            sections: prev_list.sections.clone(),
-            order: Rc::clone(&prev_list.order),
-            empty: prev_list.empty,
-            lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
-            lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
-            shelf_idx: prev_list.shelf_idx,
-            pinned_idx: prev_list.pinned_idx,
-            relocated: Default::default(),
-        });
-    }
-    let locate_safe = |key: &str| -> Option<(usize, usize)> {
-        for (si, sec) in prev_list.sections.iter().enumerate() {
-            for (ri, r) in sec.rows.iter().enumerate() {
-                match r {
-                    Row::Draft(d) if &*d.draft.key == key => {
-                        return (!sec.collapsed).then_some((si, ri));
-                    }
-                    Row::Session(sr) if &*sr.session.key == key => {
-                        if sec.collapsed
-                            || sr.archived
-                            || sr.session.archived
-                            || sr.session.hidden
-                            || sr.hidden_until_reply
-                            || sr.session.parent_id.is_some()
-                            || sr.subagents.is_some()
-                        {
-                            return None;
+    if prev_selected != next_selected {
+        let is_safe = |key: &str| -> bool {
+            for sec in &prev_list.sections {
+                for r in &sec.rows {
+                    match r {
+                        Row::Draft(d) if &*d.draft.key == key => return !sec.collapsed,
+                        Row::Session(sr) if &*sr.session.key == key => {
+                            return !(sec.collapsed
+                                || sr.archived
+                                || sr.session.archived
+                                || sr.session.hidden
+                                || sr.hidden_until_reply
+                                || sr.session.parent_id.is_some()
+                                || sr.subagents.is_some());
                         }
-                        return Some((si, ri));
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
-        }
-        None
-    };
-    let old_loc = match prev_selected { Some(k) => Some(locate_safe(k)?), None => None };
-    let new_loc = match next_selected { Some(k) => Some(locate_safe(k)?), None => None };
-    let mut sections = prev_list.sections.clone();
-    if let Some((si, ri)) = old_loc {
-        match &mut Rc::make_mut(&mut sections[si]).rows[ri] {
-            Row::Draft(d) => d.selected = false,
-            Row::Session(sr) => sr.selected = false,
-        }
-    }
-    if let Some((si, ri)) = new_loc {
-        match &mut Rc::make_mut(&mut sections[si]).rows[ri] {
-            Row::Draft(d) => d.selected = true,
-            Row::Session(sr) => sr.selected = true,
+            false
+        };
+        if prev_selected.is_some_and(|k| !is_safe(k)) || next_selected.is_some_and(|k| !is_safe(k)) {
+            return None;
         }
     }
     Some(ListView {
-        sections,
+        sections: prev_list.sections.clone(),
         order: Rc::clone(&prev_list.order),
         empty: prev_list.empty,
         lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
         lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
         shelf_idx: prev_list.shelf_idx,
-        pinned_idx: prev_list.pinned_idx,
         relocated: Default::default(),
     })
 }

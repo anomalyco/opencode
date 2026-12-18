@@ -12,12 +12,13 @@ mod sniff;
 pub mod viewer;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, row, text};
+use rustc_hash::FxHashMap;
 
 use opencode_kit::model::{Attachment, Transcript};
 
@@ -471,7 +472,7 @@ pub fn md_media<S: TimelineHost>(s: &S, session: &str) -> markdown::MdMedia {
 pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: markdown::MdMedia) -> rune_kit::Markdown {
     let pal = *p;
     let (images, favicons) = (m.clone(), m.store.clone());
-    let seen = RefCell::new(HashMap::<String, usize>::new());
+    let seen = RefCell::new(FxHashMap::<String, usize>::default());
     md.images(move |src| images.store.read_image(images.directory.as_deref(), src).ok().flatten())
         .missing_image(rune_kit::markdown::MissingImage::AltText)
         .link_favicon_key(favicons.favicon_key())
@@ -485,17 +486,17 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
                 *n - 1
             };
             let id = format!("md-image:{place}:{nth}");
-            let dir = m.directory.as_deref().map(str::to_owned);
-            let src = f.src.to_owned();
-            let img = match m.store.natural_size(dir.as_deref(), &src) {
+            let img = match m.store.natural_size(m.directory.as_deref(), f.src) {
                 Some([natural_w, _]) if natural_w > 0 => img.max_w(natural_w as f32),
                 _ => img,
             };
             if m.viewing.as_deref() == Some(id.as_str()) {
                 return el().w_full().child(img.key(viewer::HELD).opacity(0.0));
             }
+            let dir = m.directory.as_deref().map(str::to_owned);
+            let src = f.src.to_owned();
             let name = if f.alt.is_empty() { opencode_i18n::t!("ui.imagePreview.alt").to_owned() } else { f.alt.to_owned() };
-            let (fallback, retain) = (f.image.clone(), m.store.retain_pin(dir.as_deref(), &src));
+            let (fallback, retain) = (f.image.clone(), m.store.retain_pin(m.directory.as_deref(), f.src));
             let dragged = Dragged::Markdown { directory: dir.clone(), src: src.clone() };
             let img = menu::on_image::<S>(draggable::<S>(img, dragged.clone()), dragged, m.message.as_deref());
             el().w_full().child(

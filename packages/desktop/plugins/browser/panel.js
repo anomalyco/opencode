@@ -379,7 +379,7 @@ function bar(env, view, tab, state, width, url, canExternal, showExt, fieldBaseW
             () => {
                 env.act("extensions", tab);
             },
-            { pressed: env.extMenuOpen != null && env.extMenuOpen(), menuTrigger: env.menuTrigger }
+            { expanded: env.extMenuOpen != null && env.extMenuOpen() }
         ));
     }
     const inspectExtra = { pressed: tab.Inspecting(), keybind: "browser.inspect" };
@@ -407,8 +407,7 @@ function bar(env, view, tab, state, width, url, canExternal, showExt, fieldBaseW
             env.act("options", tab, width);
         },
         {
-            pressed: env.optionsOpen(),
-            menuTrigger: env.menuTrigger,
+            expanded: env.optionsOpen(),
         }
     ));
     return ui.col({ key: "browser-bar-frame", w: "full" }, [

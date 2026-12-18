@@ -440,12 +440,19 @@ fn icon_button(a: &mut NodeArgs, command_chord: fn(&str) -> Option<Chord>) -> Re
     let small = a.string("size") == Some("small");
     let side = if small { 24.0 } else { 28.0 };
     let pressed = a.flag("pressed");
+    let expanded = a.flag("expanded");
+    let active = pressed || expanded;
     let mut b = row().role("button").size(side, side).center().radius(6.0).hover(pal.hover).press(pal.pressed).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT);
-    if pressed {
+    if a.get("expanded").is_some() {
+        b = b.expanded(expanded);
+    } else if a.get("pressed").is_some() {
+        b = if a.flag("menuTrigger") { b.expanded(pressed) } else { b.checked(pressed) };
+    }
+    if active {
         b = b.fill(pal.pressed);
     }
     // ghost-muted draws its icon in icon-muted, icon-base while pressed (`icon-button.css`).
-    let ink = a.color("color").unwrap_or(if a.string("variant") == Some("ghost-muted") && !pressed { pal.icon_muted } else { pal.icon });
+    let ink = a.color("color").unwrap_or(if a.string("variant") == Some("ghost-muted") && !active { pal.icon_muted } else { pal.icon });
     let mut b = b.child(rune_icon(named_icon(&name), 16.0).color(ink));
     if let Some(command) = a.string("keybind") {
         let caps = command_caps(command, || command_chord(command));

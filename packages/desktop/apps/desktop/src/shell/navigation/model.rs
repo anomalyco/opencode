@@ -383,7 +383,6 @@ pub struct SessionRow {
     pub depth: usize,
     pub subagents: Option<SubagentView>,
     pub pinned: bool,
-    pub selected: bool,
     pub archived: bool,
     pub hidden_until_reply: bool,
     pub more: Vec<SubagentMore>,
@@ -417,7 +416,6 @@ pub struct DraftRow {
     pub uid: String,
     pub vkey: String,
     pub draft: NavDraft,
-    pub selected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -429,6 +427,15 @@ pub enum Row {
 impl Row {
     pub fn uid(&self) -> &str {
         match self { Self::Draft(d) => &d.uid, Self::Session(s) => s.uid() }
+    }
+
+    /// Key matched against `ViewInput::selected` at render time so selection switches reuse
+    /// cached `Section` row vectors without cloning them via `Rc::make_mut`.
+    pub fn selection_key(&self) -> &str {
+        match self {
+            Self::Draft(d) => d.draft.key.as_ref(),
+            Self::Session(s) => s.session.key.as_ref(),
+        }
     }
 
     pub fn vkey(&self, sec_id: &str) -> String {
@@ -511,9 +518,6 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
-    /// Index of the `SectionKind::Pinned` section, rendered above the Sessions bar instead of
-    /// in the virtualized lines.
-    pub pinned_idx: Option<usize>,
     /// Rows that changed list section since the previous view (`view_model::relocated`).
     pub relocated: HashSet<String>,
 }

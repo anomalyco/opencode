@@ -174,7 +174,7 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
 /// Selects the paused-after-failure automation to show the failure alert card and Fix in session.
 pub(in crate::surfaces) fn setup_failed(s: &mut App) {
     setup_default(s);
-    if let Some(entry) = source::entries(s).into_iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
-        s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key);
+    if let Some(entry) = source::entries(s).iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
+        s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key.clone());
     }
 }

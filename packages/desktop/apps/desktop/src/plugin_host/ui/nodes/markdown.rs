@@ -92,7 +92,11 @@ pub(super) fn markdown(a: &mut NodeArgs) -> Result<El, String> {
     if let Some(font) = resolve_body_font(a) {
         md = md.body_font(font);
     }
-    let highlights = collect_highlights(&source, a);
+    let raw_highlights = collect_highlights(&source, a);
+    let highlights: Vec<_> = raw_highlights
+        .iter()
+        .map(|(r, hl)| (std::slice::from_ref(r), hl.clone()))
+        .collect();
     let selectable = match a.data("selectable") {
         Some(Data::Bool(b)) => b,
         _ => true,
@@ -104,12 +108,12 @@ pub(super) fn markdown(a: &mut NodeArgs) -> Result<El, String> {
             press.run(app, tx, vec![("href", Data::String(url.to_owned()))]);
         }) as Rc<dyn Fn(&mut App, &str, &mut Tx)>
     });
-    Ok(session_view::style::markdown_plugin::<App, _>(
+    Ok(session_view::style::markdown_plugin::<App>(
         &pal,
         &source,
         a.flag("streaming"),
         md,
-        highlights,
+        &highlights,
         selectable,
         has_on_link,
         on_link,

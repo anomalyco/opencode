@@ -305,23 +305,6 @@ fn audio_ext_from_content_type(content_type: &str) -> Option<&'static str> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Server {
-    fn media_stream_agent(&self) -> ureq::Agent {
-        let cfg = net_trust::agent_config_for(&self.base)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_idle_connections(0)
-            .timeout_resolve(Some(MEDIA_RESOLVE_TIMEOUT))
-            .timeout_connect(Some(MEDIA_CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(MEDIA_HEADER_TIMEOUT))
-            .timeout_per_read(Some(MEDIA_PER_READ_TIMEOUT));
-        let built = if super::http::loopback(&self.base) {
-            cfg.proxy(None).build()
-        } else {
-            cfg.build()
-        };
-        net_trust::build_agent(built)
-    }
-
     /// Streams authenticated media chunks directly into a private owner-only [`TempMediaFile`]
     /// up to [`MAX_MEDIA_BYTES`] without buffering the full payload in RAM, using per-read stall
     /// timeouts instead of a short global deadline.
@@ -334,9 +317,17 @@ impl Server {
     ) -> Result<TempMediaFile, String> {
         use std::io::Read as _;
 
-        let agent = self.media_stream_agent();
+        let agent = self.agent();
         let url = format!("{}{path}", self.base);
-        let mut req = agent.get(&url).header("Accept-Encoding", "identity");
+        let mut req = agent
+            .get(&url)
+            .config()
+            .timeout_resolve(Some(MEDIA_RESOLVE_TIMEOUT))
+            .timeout_connect(Some(MEDIA_CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(MEDIA_HEADER_TIMEOUT))
+            .timeout_per_read(Some(MEDIA_PER_READ_TIMEOUT))
+            .build()
+            .header("Accept-Encoding", "identity");
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
         }

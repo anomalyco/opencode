@@ -1,5 +1,7 @@
 //! Object-safe host boundary for the narrow-window (<768 px) shell feature.
 
+use std::fmt::Write as _;
+
 use rune::{El, PointerPress, Tx};
 use opencode_ui::palette::Pal;
 
@@ -67,14 +69,16 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn same_server_key(&self, a: &str, b: &str) -> bool {
         a == b
     }
-    /// Injective length-prefixed key for the current route (including server and non-session
-    /// routes) so [`crate::follow_route`] detects `Home`, `Draft`, and cross-server transitions.
-    fn route_key(&self) -> String {
+    /// Appends an injective length-prefixed key for the current route (including server and
+    /// non-session routes) to `out` so [`crate::follow_route`] detects `Home`, `Draft`, and
+    /// cross-server transitions without allocating per frame. Callers clear `out` before calling.
+    fn write_route_key(&self, out: &mut String) {
         let srv = self.active_server_key();
         match self.active_session_id() {
-            Some(sid) => format!("{}:{}:s:{sid}", srv.len(), srv),
-            None => format!("{}:{}:n", srv.len(), srv),
+            Some(sid) => write!(out, "{}:{}:s:{sid}", srv.len(), srv),
+            None => write!(out, "{}:{}:n", srv.len(), srv),
         }
+        .ok();
     }
 
     /// Window chrome insets/metrics needed by the narrow switcher, location bar, and drawers.

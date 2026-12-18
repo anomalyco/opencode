@@ -49,14 +49,14 @@ fn inline_limit(path: &str) -> u64 {
 
 /// How long an idle kept-alive connection is reused: under the server's own keep-alive (5 s), so
 /// a reused connection is never one the server has already closed.
-const IDLE_REUSE: Duration = Duration::from_secs(4);
+pub(crate) const IDLE_REUSE: Duration = Duration::from_secs(4);
 
 /// Maximum idle kept-alive connections retained per [`Server`] agent (vs `ureq`'s `10` total /
 /// `3` per host defaults). Each server targets a single host and streams events over a separate
-/// SSE socket, so 2 idle sockets keep concurrent RPCs warm while bounding idle `~60 KiB` rustls
-/// pools across multi-server workspaces.
+/// SSE socket, so 4 idle sockets keep `PickerList::ALL` 4-way concurrent catalog bursts warm
+/// without dropping 2 sockets after every burst (`~240 KiB` max idle rustls buffers per server).
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_IDLE_CONNECTIONS_PER_SERVER: usize = 2;
+const MAX_IDLE_CONNECTIONS_PER_SERVER: usize = 4;
 
 /// Whether `base` names this machine, where no proxy belongs: a `HTTP_PROXY` set for the web
 /// would otherwise send the local server's (and a tunnel's) requests away.
@@ -255,8 +255,19 @@ impl Server {
             if length.is_some_and(|n| n > limit) {
                 return Err(fail(WireKind::TooLarge { limit, length }));
             }
-            // ureq enforces the limit on decoded bytes, not just the advertised transfer length.
-            resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
+            // ureq 3.5's `with_config().limit` caps compressed wire bytes before decompression;
+            // bound the decoded reader on native so gzip responses cannot exceed `limit`.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                net_trust::read_body_bytes_limited(resp.body_mut(), limit).map_err(|e| match e {
+                    net_trust::BodyReadError::TooLarge(limit) => fail(WireKind::TooLarge { limit, length: None }),
+                    net_trust::BodyReadError::Io(err) => fail(crate::wire_error::read_failure(err)),
+                })?
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
+            }
         };
         if status == 429 && body.is_empty() && let Some(delay) = retry_after {
             let secs = delay.as_secs().max(1);
@@ -398,8 +409,19 @@ impl Server {
         if let Some(a) = &self.auth {
             req = req.header("Authorization", a);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mut has_range, mut has_accept_encoding) = (false, false);
         for (k, v) in headers {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                has_range |= k.eq_ignore_ascii_case("range");
+                has_accept_encoding |= k.eq_ignore_ascii_case("accept-encoding");
+            }
             req = req.header(*k, *v);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if has_range && !has_accept_encoding {
+            req = req.header("Accept-Encoding", "identity");
         }
         // Avoid allocating a request-level config when no timeout override is requested so
         // `RustlsConnector`'s agent-level `OnceLock` cache populates on the first HTTPS call.

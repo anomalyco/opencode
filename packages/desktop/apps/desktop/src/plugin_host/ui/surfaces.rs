@@ -426,7 +426,7 @@ fn with_join3<R>(a: &str, b: &str, c: &str, f: impl FnOnce(&str) -> R) -> R {
 
 // ---- Popovers and dialogs ----------------------------------------------------------------------
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use super::overlays::dialog_card;
 pub use super::overlays::{dialog_view_in, popover_view};
 

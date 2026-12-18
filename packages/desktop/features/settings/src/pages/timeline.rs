@@ -199,12 +199,12 @@ fn detail<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .w_full()
         .gap(8.0)
         .child(copy)
-        .child(scale::<H>(p, preset.map(|i| STOPS - 1 - i)).mt(4.0))
+        .child(scale::<H>(p, preset.map(|i| STOPS - 1 - i), name).mt(4.0))
         .child(summary)
         .child(advanced(s, p, &d, preset.is_none()))
 }
 
-fn scale<H: SettingsHost + 'static>(p: &Pal, at: Option<usize>) -> El {
+fn scale<H: SettingsHost + 'static>(p: &Pal, at: Option<usize>, value_text: &str) -> El {
     let frac = at.unwrap_or_default() as f32 / (STOPS - 1) as f32;
     let track_bg = if p.dark { p.layer2 } else { p.q.layer4 };
     let marker = opencode_ui::palette::token(p.dark, if p.dark { "grey-700" } else { "grey-500" }).unwrap_or(p.icon_faint);
@@ -243,6 +243,7 @@ fn scale<H: SettingsHost + 'static>(p: &Pal, at: Option<usize>) -> El {
         .label_static(t!("settings.timeline.detail"))
         .range_value(at.unwrap_or(2) as f64, 0.0, (STOPS - 1) as f64)
         .range_step(1.0)
+        .a11y_value(value_text)
         .focusable(true)
         .focus_default(p)
         .radius(4.0)

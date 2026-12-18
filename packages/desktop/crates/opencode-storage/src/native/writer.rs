@@ -31,7 +31,7 @@ mod reserve;
 mod rows;
 mod run_loop;
 pub(in crate::native) mod stats;
-use durability::{SYNCED, UNSYNCED, Wal, WalEvent, WalFile};
+use durability::{PragmaMode, SYNCED, UNSYNCED, Wal, WalEvent, WalFile};
 pub(crate) use reserve::OpenJournal;
 use reserve::{Reservation, ReserveStep};
 use rows::{apply, note, settled};
@@ -251,22 +251,40 @@ impl Writer {
         let changes_before = self.conn.total_changes();
         let unstamp = boot && self.stamp == Stamp::Carried;
         let mut search_dirty = false;
-        let result = with_unsynced(&mut self.conn, |conn| -> rusqlite::Result<()> {
-            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        // Route through `WalFile::ensure_pragma` while keeping `Synced` as the resting mode: skips
+        // a redundant `UNSYNCED` after `unsynced_write`, avoids invalidating `PragmaMode` to
+        // `Unknown` (saving a follow-up `SYNCED` in `flush`/`commit_buffered`/GC/checkpoint), and
+        // updates cached `PragmaMode` even when a batch writes zero rows or fails.
+        self.wal_file.ensure_pragma(&self.conn, PragmaMode::Unsynced).ok();
+        let result = (|| -> rusqlite::Result<()> {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
             for b in &batches {
                 search_dirty |= apply(&tx, b, now, &self.touched, &mut fresh)?;
             }
-            if unstamp && conn.total_changes() != changes_before {
+            if unstamp && self.conn.total_changes() != changes_before {
                 super::boot_record::unstamp(&tx)?;
             }
             tx.commit()
-        });
+        })();
+        // Like `with_unsynced`, always attempt to restore `Synced` without converting an
+        // already-committed transaction into `WriteFailed`; unlike `.ok()`, log any restore failure
+        // and surface it via `note` when the commit itself succeeded (`ensure_pragma` resets cached
+        // `PragmaMode` to `Unknown` so later durable, flush, `repage`, and checkpoint calls retry it).
+        let restore = self.wal_file.ensure_pragma(&self.conn, PragmaMode::Synced);
+        if let Err(e) = &restore {
+            writeln!(std::io::stderr(), "opencode-storage: failed to restore synced pragmas after commit: {e}").ok();
+        }
         let wrote = self.conn.total_changes() != changes_before;
         if result.is_ok() {
             stats::record_tx(wrote);
-            if wrote { self.note_boot_write(unstamp, boot); }
+            if wrote {
+                if unstamp {
+                    self.stamp = Stamp::Moved;
+                }
+                self.wal_unsynced_inner(boot);
+            }
         }
-        note(&result);
+        note(if result.is_err() { &result } else { &restore });
         let ok = result.is_ok();
         if ok { rows::clear_committed_dirty(&self.cache, &batches); self.sqlite_bytes.store(rows::query_sqlite_memory_estimate(&self.conn), Ordering::Relaxed); }
         let error = result.err().map(|e| e.to_string());
@@ -424,7 +442,7 @@ impl Writer {
             }
             Cmd::GetBlob { id, done } => done(sql::read_blob(&self.conn, &id).ok().flatten()),
             Cmd::GetPreview { server, session, done } => {
-                let row = query_i64_blob(&self.conn, "SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2", [&server, &session]);
+                let row = query_i64_blob(&self.conn, "SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2", rusqlite::params![&server, &session]);
                 if let Some((at, ref bytes)) = row {
                     self.cache().preview_sums.insert((server, session), (at, twox_hash::XxHash3_64::oneshot(bytes)));
                 }
@@ -562,7 +580,7 @@ fn with_unsynced<R>(conn: &mut Connection, f: impl FnOnce(&mut Connection) -> R)
     res
 }
 
-fn query_i64_blob(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Option<(i64, Vec<u8>)> {
+fn query_i64_blob(conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Option<(i64, Vec<u8>)> {
     conn.prepare_cached(sql).and_then(|mut s| s.query_row(params, |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten()
 }
 

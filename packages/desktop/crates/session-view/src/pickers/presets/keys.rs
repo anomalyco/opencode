@@ -195,7 +195,7 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     // The model command closes the menu it opened.
-    if crate::keymap::Bind::Model.matches_tx(ev, tx) {
+    if opencode_ui::keymap::base::Bind::Model.matches_tx(ev, tx) {
         s.close_picker_with(menu::CloseReason::Escape, tx);
         return true;
     }

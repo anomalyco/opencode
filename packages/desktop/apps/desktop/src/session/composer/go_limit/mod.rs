@@ -494,7 +494,7 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
                 body: err.body.as_deref(),
             },
         );
-        changed |= crate::rewind::take_back::recall_recent_limit(s, &session_id);
+        changed |= crate::rewind::limit_recall::recall_recent_limit(s, &session_id);
     }
     changed
 }

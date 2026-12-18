@@ -659,7 +659,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         }
         Write::RevertClear(session) => server.revert_clear(&session).await,
         Write::RevertCommit(session) => server.revert_commit(&session).await,
-        Write::TakeBack { session, message } => server.take_back(&session, &message).await,
         Write::SendFromRevert { session, prompt } if prompt.command.is_some() && ticket.is_none() => match server.prepare_from_revert(&session, &prompt).await {
             Err(e) => Err(e),
             Ok(request) => {

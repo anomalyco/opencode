@@ -1366,6 +1366,7 @@ export function make(options: ClientOptions) {
               body: {
                 model: input["model"],
                 audio: input["audio"],
+                images: input["images"],
                 language: input["language"],
                 prompt: input["prompt"],
                 timestamps: input["timestamps"],

@@ -68,11 +68,17 @@ impl DialogSize {
 /// Dialog presence: a small centred scale with its scrim. Rune reduces this to a short
 /// opacity fade when Reduce Motion is enabled (no travel or scale).
 pub fn transition() -> Transition {
+    if crate::style::settled_software() {
+        return Transition::none();
+    }
     Transition::scale(0.96).springs(rune::SpringPair::new(Spring::new(0.2, 0.0), Spring::new(0.15, 0.0)))
 }
 
 /// The backdrop uses the card's timing without scaling the window-sized scrim.
 pub fn scrim_transition() -> Transition {
+    if crate::style::settled_software() {
+        return Transition::none();
+    }
     Transition::opacity().springs(transition().springs)
 }
 

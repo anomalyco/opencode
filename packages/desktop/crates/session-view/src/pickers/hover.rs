@@ -171,7 +171,7 @@ pub trait ModelHover: PickerHost + Sized + 'static {
             match effect {
                 Effect::Activate(id) => {
                     tx.instant();
-                    crate::popover::jump_highlight();
+                    opencode_ui::popover::jump_highlight();
                     self.pickers_mut().point(id);
                 }
                 Effect::Schedule { kind, attempt, delay } => {
@@ -258,7 +258,7 @@ pub trait ModelHover: PickerHost + Sized + 'static {
                 && machine::follows_pointer(&self.pickers().hover.state)
             {
                 tx.instant();
-                crate::popover::jump_highlight();
+                opencode_ui::popover::jump_highlight();
                 self.flyout_event(Event::Scrolled { target: Some((key, point)) }, tx);
             } else {
                 tx.live_only();
@@ -446,7 +446,7 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
                 {
                     let point = s.pickers().hover.pointer.get().point().unwrap_or_default();
                     tx.instant();
-                    crate::popover::jump_highlight();
+                    opencode_ui::popover::jump_highlight();
                     s.flyout_event(Event::Scrolled { target: Some((&row_key, point)) }, tx);
                     settled_change = true;
                 }

@@ -15,7 +15,14 @@ use rune::time::Instant;
 use opencode_kit::client::Server;
 use opencode_kit::model::Transcript;
 use rune::{Env, Runtime};
-use session_view::{fixture::SESSION_ID, story::{Host, view}, timeline};
+use session_view::timeline;
+
+// Shared with `examples/read_only.rs`; each example uses a subset of its items.
+#[allow(dead_code)]
+#[path = "support/mod.rs"]
+mod support;
+
+use support::{fixture::SESSION_ID, story::{Host, view}};
 
 // Standalone CLI benchmark in `session-view`; `clippy.toml`'s `config.rs` is not reachable from this crate.
 #[allow(clippy::disallowed_methods)]

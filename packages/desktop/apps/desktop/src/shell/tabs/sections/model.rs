@@ -20,16 +20,39 @@ pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
 pub const HEAD_H: f32 = crate::view::sidebar::section_head::H;
 pub const SECTION_GAP: f32 = 12.0;
 
-/// Settled section framing: 12 pt clear spacing around Whisper headers (#2707), shared by the
-/// view, overlay drag preview, and hit-testing (`measure`).
+/// Settled section framing, shared by the view, overlay drag preview, and hit-testing
+/// (`measure`): 12 pt clear spacing around Whisper headers (#2707), nothing drawn, and how many
+/// lines a session's row takes (Show on row adds a second; drafts keep one).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SectionStyle {
-    /// 12 pt clear on every side, nothing drawn (#2707).
+pub struct SectionStyle {
+    /// Rows outside a project's group.
+    pub loose: Lines,
+    /// Rows under a project's group, which leave the project off.
+    pub grouped: Lines,
+}
+
+/// How many lines a session's row takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lines {
     #[default]
-    Spacing,
+    One,
+    Two,
 }
 
 impl SectionStyle {
+    /// The pill height of tab `uid`'s row, `grouped` under a project's group.
+    pub fn row_h(self, uid: &str, grouped: bool) -> f32 {
+        match (if grouped { self.grouped } else { self.loose }, lasting(uid)) {
+            (Lines::Two, true) => crate::shell::navigation::row::TWO_LINE_H,
+            _ => ROW_H,
+        }
+    }
+
+    /// The slot height (pill plus `REACH` above and below) of tab `uid`'s row.
+    pub fn slot_h(self, uid: &str, grouped: bool) -> f32 {
+        self.row_h(uid, grouped) + REACH * 2.0
+    }
+
     /// Top margin above a section block, given how far the preceding entry's box extended past
     /// its last visual ground (`below`).
     pub fn above(self, below: Option<f32>) -> f32 {
@@ -355,7 +378,7 @@ pub fn is_group(id: &str) -> bool {
 }
 
 /// Group by Project in side tabs: the tabs no section holds go under a header per project, in tab
-/// order, after the sections; the groups by name. Empty when off.
+/// order, after the sections; the groups where they were dragged to, else by name. Empty when off.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grouping {
     /// Each open tab's group (`Tab::uid` to group id).
@@ -403,6 +426,8 @@ pub struct RowPos {
     pub uid: String,
     pub slot_top: f32,
     pub pill: [f32; 2],
+    /// Under a project's group, whose rows leave the project off.
+    pub grouped: bool,
 }
 
 /// One top-level block's resting position in `sidebar-sections-items` points.
@@ -487,10 +512,10 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
         match it {
             Item::Tab(uid) => {
                 let slot_top = y;
-                let pill = [y + REACH, y + REACH + ROW_H];
-                y += SLOT_H;
+                let pill = [y + REACH, y + REACH + style.row_h(uid, false)];
+                y = pill[1] + REACH;
                 below = Some(REACH);
-                blocks.push(BlockPos::Tab(RowPos { uid: uid.clone(), slot_top, pill }));
+                blocks.push(BlockPos::Tab(RowPos { uid: uid.clone(), slot_top, pill, grouped: false }));
             }
             Item::Section(sec) => {
                 y += style.above(below);
@@ -500,11 +525,12 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
                 let mut rows = Vec::new();
                 if !sec.collapsed {
                     y += REACH;
+                    let grouped = is_group(&sec.id);
                     for m in &sec.members {
                         let slot_top = y;
-                        let pill = [y + REACH, y + REACH + ROW_H];
-                        y += SLOT_H;
-                        rows.push(RowPos { uid: m.clone(), slot_top, pill });
+                        let pill = [y + REACH, y + REACH + style.row_h(m, grouped)];
+                        y = pill[1] + REACH;
+                        rows.push(RowPos { uid: m.clone(), slot_top, pill, grouped });
                     }
                 }
                 let block_bottom = y;

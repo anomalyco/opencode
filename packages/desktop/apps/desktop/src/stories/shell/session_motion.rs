@@ -79,6 +79,7 @@ fn pin(s: &mut App, tx: &mut Play<App>, id: &str, on: bool) {
     tx.animated();
     let r = PinRef::new(crate::servers::runtime::active(s).clone(), id);
     pins::update(s, |d| if on { d.pin(r) } else { d.unpin(&r) });
+    crate::shell::navigation::list::hold_scroll(s, tx);
 }
 
 /// Folds or opens the `nth` collapsible section, as its header does.

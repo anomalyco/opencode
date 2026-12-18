@@ -71,7 +71,7 @@ pub(super) fn decode_messages(bytes: &[u8]) -> Option<Vec<Message>> {
 
 fn write_message(w: &mut W, m: &Message) {
     match m {
-        Message::User { id, text } => { w.push(0); w.s(id); w.s(&text.as_cow()); }
+        Message::User { id, text } => { w.push(0); w.s(id); w.prose(text); }
         Message::Assistant(a) => { w.push(1); write_assistant_core(w, a, true); }
         Message::Note { id, text, failed, step } => { w.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, true); }
         Message::Compaction(c) => { w.push(3); write_compaction(w, c); }
@@ -183,8 +183,8 @@ pub(in crate::model) fn read_assistant_core(
 
 fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
     match p {
-        Part::Text { text } => { w.push(0); w.s(&text.as_cow()); }
-        Part::Reasoning { text, started, completed } => { w.push(1); w.s(&text.as_cow()); w.i(*started); w.oi(completed.get()); }
+        Part::Text { text } => { w.push(0); w.prose(text); }
+        Part::Reasoning { text, started, completed } => { w.push(1); w.reasoning(text); w.i(*started); w.oi(completed.get()); }
         Part::Tool(tool) => {
             let ToolPart { id, name, payload, files, status } = &**tool;
             w.push(2); w.s(id); w.s(name);

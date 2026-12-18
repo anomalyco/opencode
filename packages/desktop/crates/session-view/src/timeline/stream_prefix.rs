@@ -571,8 +571,8 @@ pub(super) fn try_render_split<S: TimelineHost>(
 
     let prefix_el = rune::memo(prefix_key, prefix_ver, || {
         let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
-        crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-            p, settled, 0.0, false, animate, style.clone(), Vec::new(), Rc::clone(&copied), get_msg_rc,
+        crate::style::markdown_styled_wrap_split::<S>(
+            p, settled, 0.0, false, animate, style.clone(), &[], Rc::clone(&copied), get_msg_rc,
             make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
             SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0 },
         ).key(prefix_key)
@@ -585,8 +585,8 @@ pub(super) fn try_render_split<S: TimelineHost>(
         StreamSourceKey::new(k.source_id, mixed_epoch, tail.len())
     });
     let tail_wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame);
-    let tail_el = crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-        p, tail, fade, true, animate, style.clone(), Vec::new(), copied, get_msg_rc, make_media, tips,
+    let tail_el = crate::style::markdown_styled_wrap_split::<S>(
+        p, tail, fade, true, animate, style.clone(), &[], copied, get_msg_rc, make_media, tips,
         info.tail_dir.or(prompt), None, tail_wrap, Some(info.tail_hints), tail_stream_key,
         SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences },
     ).key("md-tail");

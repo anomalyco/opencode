@@ -102,8 +102,7 @@ pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> O
     Some(h.finish())
 }
 
-fn live_job<S: TimelineHost>(s: &S, kind: MediaTag, c: &Call) -> Option<JobInfo> {
-    let meta = wire::media_meta(kind, c.payload);
+fn live_job<S: TimelineHost>(s: &S, meta: &wire::MediaMeta) -> Option<JobInfo> {
     let id = meta.job_id.as_deref()?;
     s.running_job(id).filter(JobInfo::is_running)
 }
@@ -115,13 +114,17 @@ pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
     let Some(kind) = media_tool(c.name) else {
         return false;
     };
-    if busy(c.status, cx.live) || live_job(s, kind, c).is_some() {
+    if busy(c.status, cx.live) {
+        return true;
+    }
+    let meta = wire::media_meta(kind, c.payload);
+    if live_job(s, &meta).is_some() {
         return true;
     }
     if *c.status != ToolStatus::Completed {
         return false;
     }
-    !filtered_paths(s, &cx, c, kind).is_empty()
+    !filtered_paths(s, &cx, c, &meta).is_empty()
 }
 
 struct Render {
@@ -137,12 +140,6 @@ struct Render {
     refine_step: Option<u64>,
     refine_total: Option<u64>,
     previews: Vec<String>,
-}
-
-fn input_duration(payload: &ToolPayload) -> Option<f64> {
-    payload.input()["duration"]
-        .as_f64()
-        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render {
@@ -178,7 +175,7 @@ fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render {
     }
 }
 
-fn render_from_meta(meta: &wire::RenderMeta, payload: &ToolPayload) -> Render {
+fn render_from_meta(meta: &wire::RenderMeta, input_duration: Option<f64>) -> Render {
     Render {
         progress: meta.progress,
         message: meta.message.as_deref().map(str::to_owned),
@@ -186,7 +183,7 @@ fn render_from_meta(meta: &wire::RenderMeta, payload: &ToolPayload) -> Render {
         window: meta.window,
         total_windows: meta.total_windows,
         rendered_s: meta.rendered_s,
-        duration_s: meta.duration_s.or_else(|| input_duration(payload)),
+        duration_s: meta.duration_s.or(input_duration),
         eta_s: meta.eta_s,
         phase: meta.phase.as_deref().map(str::to_owned),
         refine_step: meta.refine_step,
@@ -199,37 +196,10 @@ fn whole_s(v: f64) -> u64 {
     v.round().max(0.0) as u64
 }
 
-fn prompt_of(c: &Call) -> Option<String> {
-    let input = c.payload.input();
-    let line = input["prompt"]
-        .as_str()
-        .or_else(|| input["input"].as_str())
-        .or_else(|| input["script"].as_str())?
-        .lines()
-        .next()?
-        .trim();
-    let mut cut = line
-        .char_indices()
-        .nth(100)
-        .map_or(line, |(at, _)| &line[..at]);
-    if cut.len() < line.len() {
-        cut = cut.trim_end();
-    }
-    (!cut.is_empty()).then(|| {
-        format!(
-            "{cut}{}",
-            if cut.len() < line.len() {
-                "\u{2026}"
-            } else {
-                ""
-            }
-        )
-    })
-}
-
 #[inline(never)]
 pub(crate) fn call_index(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<usize> {
-    t.messages.iter().position(|m| match m {
+    // Scan from the newest message first (matching `super::console::with_call`).
+    t.messages.iter().rposition(|m| match m {
         Message::Assistant(a) => a
             .parts
             .iter()
@@ -256,8 +226,12 @@ fn turn_prose_media<S: TimelineHost>(s: &S, session: &str, call_id: &str) -> Vec
         .unwrap_or_default()
 }
 
-fn filtered_paths<S: TimelineHost>(s: &S, cx: &Ctx, c: &Call, kind: MediaTag) -> Vec<String> {
-    let meta = wire::media_meta(kind, c.payload);
+fn filtered_paths<S: TimelineHost>(
+    s: &S,
+    cx: &Ctx,
+    c: &Call,
+    meta: &wire::MediaMeta,
+) -> Vec<String> {
     if meta.saved_paths.is_empty() {
         return Vec::new();
     }
@@ -288,24 +262,30 @@ pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         MediaTag::Video => opencode_i18n::t!("rune.mediaTool.video"),
         MediaTag::Audio => opencode_i18n::t!("rune.mediaTool.speech"),
     };
+    let meta = wire::media_meta_with_input(kind, c.payload);
     let d = Display::of(s, cx, c, false);
     let t = Trigger {
         title: title.into(),
-        subtitle: prompt_of(c),
+        subtitle: meta
+            .input
+            .as_ref()
+            .and_then(|i| i.prompt_preview.as_deref())
+            .map(str::to_owned),
         ..Default::default()
     };
     let card = still(trigger(s, p, cx, c, d, t, Press::None, None));
-    let job = live_job(s, kind, c);
+    let job = live_job(s, &meta);
     if busy(c.status, cx.live) || job.is_some() {
         return card.child(running_body(
             s,
             p,
             c,
             kind,
+            &meta,
             job.as_ref().and_then(|j| j.progress.as_ref()),
         ));
     }
-    match finished_body(s, p, &cx, c, kind) {
+    match finished_body(s, p, &cx, c, &meta) {
         Some(done) => card.child(done),
         None => card,
     }
@@ -555,14 +535,13 @@ fn running_body<S: TimelineHost>(
     p: &Pal,
     c: &Call,
     kind: MediaTag,
+    meta: &wire::MediaMeta,
     job_progress: Option<&JobProgress>,
 ) -> El {
+    let input_duration = meta.input.as_ref().and_then(|i| i.duration);
     let r = match job_progress {
-        Some(jp) => render_from_job(jp, input_duration(c.payload)),
-        None => {
-            let meta = wire::media_meta(kind, c.payload);
-            render_from_meta(&meta.render, c.payload)
-        }
+        Some(jp) => render_from_job(jp, input_duration),
+        None => render_from_meta(&meta.render, input_duration),
     };
     let preview_btn = r.previews.last().map(|url| {
         let target = url.clone();
@@ -578,12 +557,12 @@ fn finished_body<S: TimelineHost>(
     p: &Pal,
     cx: &Ctx,
     c: &Call,
-    kind: MediaTag,
+    meta: &wire::MediaMeta,
 ) -> Option<El> {
     if *c.status != ToolStatus::Completed {
         return None;
     }
-    let paths = filtered_paths(s, cx, c, kind);
+    let paths = filtered_paths(s, cx, c, meta);
     if paths.is_empty() {
         return None;
     }

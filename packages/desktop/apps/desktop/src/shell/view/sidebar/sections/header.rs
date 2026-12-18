@@ -17,8 +17,19 @@ const FIELD_H: f32 = 24.0;
 
 /// What a folded section's tabs are doing, most pressing first.
 fn mark(s: &App, tabs: &[usize]) -> Option<TabItemStatus> {
-    let statuses: Vec<TabItemStatus> = tabs.iter().filter_map(|&i| s.tabs.get(i)).filter_map(|t| crate::view::tab_strip::status(s, t)).collect();
-    [TabItemStatus::Busy, TabItemStatus::Attention].into_iter().find(|m| statuses.contains(m)).or_else(|| (!statuses.is_empty()).then_some(TabItemStatus::Unread))
+    let mut best = None;
+    for status in tabs
+        .iter()
+        .filter_map(|&i| s.tabs.get(i))
+        .filter_map(|t| crate::view::tab_strip::status(s, t))
+    {
+        match status {
+            TabItemStatus::Busy => return Some(TabItemStatus::Busy),
+            TabItemStatus::Attention => best = Some(TabItemStatus::Attention),
+            _ => best = best.or(Some(TabItemStatus::Unread)),
+        }
+    }
+    best
 }
 
 struct HeaderDrag {
@@ -50,22 +61,30 @@ fn track_header_layout(node: El, id: &str) -> El {
 
 fn wire_header_actions(node: El, id: &str) -> El {
     let (toggle_id, drag_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
-    let node = node.on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx));
-    // A project's group only folds: its name and place come from the project.
+    let node = node
+        .on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx));
+    // A project's group folds and moves among the groups; its name comes from the project.
     if sec::model::is_group(id) {
         return node;
     }
-    node.on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
-        .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
+    node.on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx))
 }
 
 /// A folded section's end: an unsent draft's mark, and in the end slot what its tabs are doing,
 /// which `hover_hide` gives way to the remove button under the pointer.
-fn collapsed_tail(s: &App, p: &Pal, tabs: &[usize], collapsed: bool, hover_hide: bool) -> (Option<El>, El, bool) {
+fn collapsed_tail(
+    s: &App,
+    p: &Pal,
+    tabs: &[usize],
+    collapsed: bool,
+    status: Option<TabItemStatus>,
+    hover_hide: bool,
+) -> (Option<El>, El, bool) {
     let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
     let draft_el = hidden_draft.then(|| super::super::pins::draft_mark(p));
-    (draft_el, end_slot(p, collapsed.then(|| mark(s, tabs)).flatten(), hover_hide), hidden_draft)
+    (draft_el, end_slot(p, status, hover_hide), hidden_draft)
 }
 
 /// The slot at a header's end, on the rows' status column: `status` while folded.
@@ -92,10 +111,12 @@ fn remove_button(p: &Pal, id: &str) -> El {
 /// Visual-only header for the floating section drag preview in `preview.rs`.
 pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
     let collapsed = section.collapsed;
-    let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, false);
-    let (draft_el, slot, _) = collapsed_tail(s, p, tabs, collapsed, false);
+    let group = sec::model::is_group(&section.id);
+    let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, group);
+    let status = collapsed.then(|| mark(s, tabs)).flatten();
+    let (draft_el, slot, _) = collapsed_tail(s, p, tabs, collapsed, status, false);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
-        .child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
+        .children(group.then(|| group_avatar(s, p, section, tabs))).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
         .child(row().key("tail").gap(3.0).center_y().children(draft_el).child(slot))
 }
 
@@ -147,14 +168,15 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
         return head.child(name_field(p, field, section_head::PAD_START, section_head::RADIUS));
     }
     let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
-    let (draft_el, slot, hidden_draft) = collapsed_tail(s, p, tabs, collapsed, !group);
+    let status = collapsed.then(|| mark(s, tabs)).flatten();
+    let marked = status.is_some();
+    let (draft_el, slot, hidden_draft) = collapsed_tail(s, p, tabs, collapsed, status, !group);
     let slot = if group { slot } else { slot.child(remove_button(p, &section.id)) };
     let end = row().key("tail").gap(3.0).center_y().children(draft_el).child(slot);
     let avatar = group.then(|| group_avatar(s, p, section, tabs));
     // As on Recent's headers, List options go before a mark so it stays on the rows' status
     // column; with none, the button takes that column (2 pt from the end) and the end slot,
     // empty at rest, goes before it.
-    let marked = collapsed && mark(s, tabs).is_some();
     let (lead_end, options, trail_end, pad_end) = match options.then(|| crate::shell::navigation::customize::button(s, p)) {
         Some(btn) if marked => (None, Some(btn), Some(end), 4.0),
         Some(btn) => (Some(end), Some(btn), None, 2.0),

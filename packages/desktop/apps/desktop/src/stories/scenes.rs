@@ -59,6 +59,39 @@ fn sidebar_rows(s: &mut App, time: bool, project: bool, server: bool) {
     (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
 }
 
+/// The Sidebar sorted by Manual, showing the given Show on row items.
+#[cfg(not(target_arch = "wasm32"))]
+fn manual_rows(s: &mut App, time: bool, project: bool, server: bool) {
+    busy_scene(s);
+    side_tabs(s);
+    let nav = &mut s.settings.new_navigation;
+    (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
+}
+
+/// The Sidebar sorted by Manual with the second tab carried down about one and a half rows.
+#[cfg(not(target_arch = "wasm32"))]
+fn manual_drag(s: &mut App, time: bool, project: bool) {
+    use crate::tabs::sections::{self as sec, drag};
+    manual_rows(s, time, project, false);
+    let Some(lead) = s.tabs.get(1).map(crate::tabs::Tab::uid) else { return };
+    let end = crate::view::sidebar::sections::look::section_style(s);
+    let row_h = end.row_h(&lead, false);
+    let spec = drag::TabDragSpec {
+        lead: lead.clone(),
+        uids: vec![lead],
+        items: sec::shown_items(s),
+        end,
+        grab_y: 0.0,
+        start_scroll: 0.0,
+        grouping: std::rc::Rc::new(sec::grouping(s)),
+    };
+    let st = &mut sec::state_mut(s).drag;
+    drag::step(st, drag::Event::Down { spec, touch: false });
+    for dy in [10.0, row_h, row_h * 1.6] {
+        drag::step(st, drag::Event::Move { dy, scroll_y: 0.0, viewport: None, reduced_motion: false });
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn open_side_tabs(s: &mut App) {
     open_settled(s);
@@ -209,6 +242,31 @@ rune_register::register!(SCENE_LIST: Scene = [
         side_tabs(s);
         pin_two(s);
     }),
+    ("sidebar-manual-time-project", |s| manual_rows(s, true, true, false)),
+    ("sidebar-manual-project-server", |s| manual_rows(s, false, true, true)),
+    ("sidebar-manual-time-project-server", |s| manual_rows(s, true, true, true)),
+    // Grouped by project, whose rows leave the project off: Time alone on their second line.
+    ("sidebar-manual-grouped-time", |s| {
+        manual_rows(s, true, true, false);
+        s.settings.new_navigation.manual_group_by = crate::settings::new_navigation::ManualGroupBy::Project;
+    }),
+    // Every action turned on, shown on the second tab as while its menu is open.
+    ("sidebar-manual-actions", |s| {
+        manual_rows(s, true, true, false);
+        s.settings.new_navigation.row_actions = opencode_feature_settings::new_navigation::RowAction::ALL.to_vec();
+        let target = s.tabs.get(1).map(|t| crate::view::tab_strip::target(s, t));
+        s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = target;
+    }),
+    // Actions on, a single line: the default row with its hover's buttons.
+    ("sidebar-manual-actions-plain", |s| {
+        manual_rows(s, false, false, false);
+        s.settings.new_navigation.row_actions = opencode_feature_settings::new_navigation::RowAction::ALL.to_vec();
+        let target = s.tabs.get(1).map(|t| crate::view::tab_strip::target(s, t));
+        s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = target;
+    }),
+    // Time and Project, the second tab carried down past two-line rows: they part by its slot.
+    ("sidebar-manual-drag", |s| manual_drag(s, true, true)),
+    ("sidebar-manual-drag-plain", |s| manual_drag(s, false, false)),
     ("sidebar-rows-time", |s| sidebar_rows(s, true, false, false)),
     ("sidebar-rows-project", |s| sidebar_rows(s, false, true, false)),
     ("sidebar-rows-server", |s| sidebar_rows(s, false, false, true)),

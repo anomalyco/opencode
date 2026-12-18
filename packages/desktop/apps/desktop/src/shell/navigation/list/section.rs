@@ -170,8 +170,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             hdr = hdr.hover_group();
         }
         let options_btn = || {
-            let btn = super::super::customize::button(s, p);
-            if options_on_hover { btn.group_opacity(0.0, 1.0) } else { btn }
+            if options_on_hover {
+                super::super::customize::revealed_button(s, p).group_opacity(0.0, 1.0)
+            } else {
+                super::super::customize::button(s, p)
+            }
         };
         if let SectionHeading::Project { shelf: Some(link), .. } = heading {
             let running = plural!("navigation.running", link.count);

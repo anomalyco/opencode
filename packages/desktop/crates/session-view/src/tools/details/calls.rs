@@ -85,7 +85,8 @@ pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &
         let open = !c.input.is_empty() && s.expanded().contains(&key);
         let mut line = call_face(p, n, c, open);
         if !c.input.is_empty() {
-            line = line.on_press(move |s: &mut S, _: &mut Tx| {
+            line = line.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
                 let expanded = s.expanded_mut();
                 if !expanded.remove(&key) {
                     expanded.insert(key.clone());

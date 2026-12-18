@@ -6,15 +6,15 @@
 //! The paths come from the server's `/api/fs/list`, listed under the session's folder
 //! (`listPickerDirectory`, `workspaces/selection/domain.ts:422-437`).
 
-use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::servers::fs::{Kind, completion_exact, completion_matches, completion_search};
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{Tx, Waker};
 
-use crate::search;
 use crate::MentionsHost;
+use crate::search;
+use crate::search_runtime::FetchSlot;
 
 type DirectoryReply = (ServerKey, String, Attempt, Option<Vec<String>>);
 
@@ -26,7 +26,7 @@ pub struct State {
     seq: Seq,
     server: Option<ServerKey>,
     directory: Option<String>,
-    fetch: AsyncLatest<DirectoryReply>,
+    fetch: FetchSlot<DirectoryReply>,
 }
 
 impl State {
@@ -179,13 +179,18 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
 /// Takes in what the directory search answered and the timers that came due; whether anything
 /// changed. The open list's rows land with this frame, without fading in or sliding.
 pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
-    let now = tx.clock();
-    let (fetched, due, open) = {
+    let (fetched, due, open, now) = {
         let d = &host.mentions().directory;
+        let open = !matches!(d.search, search::Search::Closed);
+        if !open && !d.fetch.is_armed() {
+            return false;
+        }
+        let now = tx.clock();
         (
             d.fetch.take(),
-            d.search.next_due().is_some_and(|due| now + 1e-9 >= due),
-            !matches!(d.search, search::Search::Closed),
+            open && d.search.next_due().is_some_and(|due| now + 1e-9 >= due),
+            open,
+            now,
         )
     };
     if fetched.is_none() && !due {

@@ -415,11 +415,7 @@ async fn fetch(url: &str) -> Result<Vec<u8>, String> {
         if !(200..300).contains(&status) {
             return Err(format!("GET {current}: http status: {status}"));
         }
-        return resp
-            .body_mut()
-            .with_config()
-            .limit(8 << 20)
-            .read_to_vec()
+        return net_trust::read_body_bytes_limited(resp.body_mut(), 8 << 20)
             .map_err(|e| format!("GET {current}: {e}"));
     }
     Err(format!("GET {url}: too many redirects"))

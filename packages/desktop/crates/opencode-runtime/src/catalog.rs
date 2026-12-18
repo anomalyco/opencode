@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::hash::Hasher;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::SessionInfo;
 use rune::Tracked;
@@ -24,6 +24,92 @@ fn hash_id(id: &str) -> u32 {
     h.write(id.as_bytes());
     let v = h.finish();
     (v as u32) ^ ((v >> 32) as u32)
+}
+
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn mix_cost_row(idx: usize, cost: f64) -> (u64, u64) {
+    let bits = cost.to_bits();
+    let slot = splitmix64((idx as u64).wrapping_add(1));
+    (
+        splitmix64(bits ^ slot),
+        splitmix64(bits.wrapping_add(slot) ^ 0x517c_c1b7_2722_0a95),
+    )
+}
+
+/// Zero-heap content fingerprint of the ordered `(id, parent, cost)` slice used to build
+/// [`Snapshot::levels`] and [`Snapshot::total`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CostFingerprint {
+    /// Independent 128-bit digest (`FxHasher`, SipHash-1-3) of `(len, (id, parent)...)`.
+    topology: (u64, u64),
+    /// Order-keyed 128-bit `(xor, wrapping_sum)` digest of `(idx, cost.to_bits())` so
+    /// [`Snapshot::apply_cost_delta`] keeps it current in O(1) without storing per-row costs.
+    costs: (u64, u64),
+}
+
+impl CostFingerprint {
+    fn of(sessions: &[SessionInfo]) -> Self {
+        let mut fx = FxHasher::default();
+        let mut sip = DefaultHasher::new();
+        sessions.len().hash(&mut fx);
+        sessions.len().hash(&mut sip);
+        let mut costs_xor = 0u64;
+        let mut costs_sum = 0u64;
+        for (i, s) in sessions.iter().enumerate() {
+            let id = s.id.as_str();
+            id.hash(&mut fx);
+            id.hash(&mut sip);
+            let parent = s.parent.as_deref();
+            parent.hash(&mut fx);
+            parent.hash(&mut sip);
+            let (lo, hi) = mix_cost_row(i, s.cost);
+            costs_xor ^= lo;
+            costs_sum = costs_sum.wrapping_add(hi);
+        }
+        Self {
+            topology: (fx.finish(), sip.finish()),
+            costs: (costs_xor, costs_sum),
+        }
+    }
+
+    #[inline]
+    fn replace_cost(&mut self, idx: usize, old_cost: f64, new_cost: f64) {
+        let (old_lo, old_hi) = mix_cost_row(idx, old_cost);
+        let (new_lo, new_hi) = mix_cost_row(idx, new_cost);
+        self.costs.0 ^= old_lo ^ new_lo;
+        self.costs.1 = self.costs.1.wrapping_sub(old_hi).wrapping_add(new_hi);
+    }
+}
+
+/// Explicit validity state of [`Snapshot::levels`] and [`Snapshot::total`].
+#[derive(Clone, Copy, Default)]
+enum CostsState {
+    /// Family sums are unbuilt, invalidated, or trimmed via [`Snapshot::clear_costs`].
+    #[default]
+    Cold,
+    /// Valid for `key` with no `parent` links anywhere in `sessions` (`levels` and `total` are
+    /// empty), skipping digest work when every row is a root.
+    AllRoots { key: (u64, u64) },
+    /// Valid for `key` across rows whose ordered `(id, parent, cost)` bits match `fp`.
+    Warm {
+        key: (u64, u64),
+        fp: CostFingerprint,
+    },
+}
+
+impl CostsState {
+    #[inline]
+    fn has_key(self, cost_key: (u64, u64)) -> bool {
+        matches!(self, Self::AllRoots { key } | Self::Warm { key, .. } if key == cost_key)
+    }
 }
 
 /// Compact open-addressed `(hash32, session_idx)` table (`8 B/slot`, zero `Arc` clones).
@@ -262,7 +348,7 @@ struct Snapshot {
     key: (u64, u64),
     row_len: usize,
     lineage_key: Option<(u64, u64)>,
-    costs_key: Option<(u64, u64)>,
+    costs_state: CostsState,
     row: RowIndex,
     levels: FxHashMap<u32, LevelAcc>,
     /// Only families with children need a sum, kept in the scalar path's depth/row order.
@@ -275,6 +361,7 @@ impl Snapshot {
         sessions: &[SessionInfo],
         key: (u64, u64),
         lineage: Option<(u64, u64)>,
+        cost_key: Option<(u64, u64)>,
         is_new: bool,
     ) {
         if !is_new && self.key == key {
@@ -304,21 +391,40 @@ impl Snapshot {
             if self.levels.len() > sessions.len() {
                 self.levels.retain(|&idx, _| (idx as usize) < sessions.len());
             }
+            self.costs_state = CostsState::Cold;
+        } else if !is_new
+            && key != (0, 0)
+            && let Some(ck) = cost_key
+        {
+            self.costs_state = match self.costs_state {
+                CostsState::AllRoots { .. } if sessions.iter().all(|s| s.parent.is_none()) => {
+                    CostsState::AllRoots { key: ck }
+                }
+                CostsState::Warm { fp, .. } if CostFingerprint::of(sessions) == fp => {
+                    CostsState::Warm { key: ck, fp }
+                }
+                _ => CostsState::Cold,
+            };
+        } else {
+            self.costs_state = CostsState::Cold;
         }
         self.key = key;
         self.row_len = sessions.len();
         self.lineage_key = lineage;
-        self.costs_key = None;
     }
 
     fn sync_costs(&mut self, sessions: &[SessionInfo], cost_key: Option<(u64, u64)>) {
-        if cost_key.is_some() && self.costs_key == cost_key {
+        if let Some(ck) = cost_key
+            && self.costs_state.has_key(ck)
+        {
             return;
         }
         for v in self.levels.values_mut() {
             v.clear();
         }
+        let mut has_parent = false;
         for s in sessions.iter().filter(|s| s.parent.is_some()) {
+            has_parent = true;
             let mut parent = s.parent.as_deref();
             for depth in 0..32 {
                 let Some(i) = parent.and_then(|p| self.row.get(sessions, p)) else { break };
@@ -343,17 +449,24 @@ impl Snapshot {
         if self.total.capacity() > self.total.len().saturating_mul(2).saturating_add(32) {
             self.total.shrink_to(self.total.len().saturating_add(16));
         }
-        self.costs_key = cost_key;
+        self.costs_state = match cost_key {
+            Some(key) if !has_parent => CostsState::AllRoots { key },
+            Some(key) => CostsState::Warm {
+                key,
+                fp: CostFingerprint::of(sessions),
+            },
+            None => CostsState::Cold,
+        };
     }
 
     fn apply_cost_delta(&mut self, raw: &[SessionInfo], cell_id: u64, change: CostDelta) {
         let delta = change.new_cost - change.old_cost;
         if !change.old_cost.is_finite() || !change.new_cost.is_finite() || !delta.is_finite() {
-            self.costs_key = None;
+            self.costs_state = CostsState::Cold;
             return;
         }
         let Ok(idx_u32) = u32::try_from(change.idx) else {
-            self.costs_key = None;
+            self.costs_state = CostsState::Cold;
             return;
         };
         if raw[change.idx].parent.is_none() {
@@ -363,18 +476,22 @@ impl Snapshot {
                 self.total.insert(idx_u32, depths.fold_total(change.new_cost));
             }
         } else {
+            if matches!(self.costs_state, CostsState::AllRoots { .. }) {
+                self.costs_state = CostsState::Cold;
+                return;
+            }
             let mut parent = raw[change.idx].parent.as_deref();
             for depth in 0..32 {
                 let Some(root_idx) = parent.and_then(|p| self.row.get(raw, p)) else { break };
                 let Some(root_row) = raw.get(root_idx as usize) else {
-                    self.costs_key = None;
+                    self.costs_state = CostsState::Cold;
                     return;
                 };
                 parent = root_row.parent.as_deref();
                 if parent.is_none() {
                     let sums = self.levels.entry(root_idx).or_default();
                     if !sums.apply_delta_at(depth, delta) {
-                        self.costs_key = None;
+                        self.costs_state = CostsState::Cold;
                         return;
                     }
                     self.total.insert(root_idx, sums.fold_total(root_row.cost));
@@ -382,7 +499,15 @@ impl Snapshot {
                 }
             }
         }
-        self.costs_key = (change.after_epochs.cost.0 == cell_id).then_some(change.after_epochs.cost);
+        let next_key = (change.after_epochs.cost.0 == cell_id).then_some(change.after_epochs.cost);
+        self.costs_state = match (self.costs_state, next_key) {
+            (CostsState::AllRoots { .. }, Some(key)) => CostsState::AllRoots { key },
+            (CostsState::Warm { mut fp, .. }, Some(key)) => {
+                fp.replace_cost(change.idx, change.old_cost, change.new_cost);
+                CostsState::Warm { key, fp }
+            }
+            _ => CostsState::Cold,
+        };
     }
 
     #[inline]
@@ -398,7 +523,7 @@ impl Snapshot {
         self.levels.shrink_to_fit();
         self.total.clear();
         self.total.shrink_to_fit();
-        self.costs_key = None;
+        self.costs_state = CostsState::Cold;
     }
 }
 
@@ -435,7 +560,7 @@ impl Catalog {
             true
         };
         let snap = slots.back_mut()?;
-        snap.sync_rows(raw, key, lineage, is_new);
+        snap.sync_rows(raw, key, lineage, cost_key, is_new);
         if with_costs {
             snap.sync_costs(raw, cost_key);
         }
@@ -539,9 +664,9 @@ impl Catalog {
             snap.lineage_key = Some(change.after_epochs.lineage);
         }
         let costs_warm = change.before_cost_epoch.0 == cell_id
-            && snap.costs_key == Some(change.before_cost_epoch);
+            && snap.costs_state.has_key(change.before_cost_epoch);
         if !costs_warm {
-            snap.costs_key = None;
+            snap.costs_state = CostsState::Cold;
             return;
         }
         snap.apply_cost_delta(raw, cell_id, change);

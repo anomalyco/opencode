@@ -513,6 +513,8 @@ pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
 #[derive(Clone)]
 pub(super) struct EagerSlot {
     pub slot_id: NonZeroU64,
+    /// Cached `md-body-{sid}-{path}` memo and math-collection key, built once on cache insert.
+    pub memo_key: Rc<str>,
     pub properties: Option<Rc<[Property]>>,
     pub headings: Rc<[HeadingEntry]>,
     /// Its source writes an image, so its body builds again as pictures land.

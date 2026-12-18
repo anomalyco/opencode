@@ -120,17 +120,6 @@ impl Server {
         self.write_within("POST", &format!("/api/session/{session}/revert/commit"), None, REVERT_TIMEOUT).await.map(|_| ())
     }
 
-    /// Desktop's take-back of an unanswered prompt after Stop (`session/revert.ts:293-304`): `wait`,
-    /// since the interrupt is acknowledged before the run settles and staging a busy session
-    /// fails; `revert/stage` at `message` with `files: false`, since the model called no tool
-    /// and any file that changed meanwhile is the user's own edit; then `revert/commit`.
-    pub async fn take_back(&self, session: &str, message: &str) -> Result<(), WireError> {
-        self.wait(session).await?;
-        let stage = serde_json::json!({ "messageID": message, "files": false });
-        self.write_within("POST", &format!("/api/session/{session}/revert/stage"), Some(stage), REVERT_TIMEOUT).await?;
-        self.revert_commit(session).await
-    }
-
     /// Pre-work for sending `prompt` from a staged revert (`composer/submit.ts`): switches agent,
     /// commits the staged revert, and switches model synchronously on the session lane.
     pub(crate) async fn prepare_from_revert(&self, session: &str, prompt: &Prompt) -> Result<Prepared, WireError> {

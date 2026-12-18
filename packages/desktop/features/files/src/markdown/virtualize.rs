@@ -277,11 +277,54 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     finish_stack_body(stack, vdoc, &ctx, frontmatter)
 }
 
+/// Stack buffer holding `"mdr-{pane_tag:016x}-{row_idx}-inner"` (`<= 47` bytes on 64-bit) so
+/// both the row key (`as_str`) and memo key (`inner`) reuse [`VirtualDoc::emit_row_key`] with zero
+/// heap allocations.
+struct RowKeyBuf {
+    bytes: [u8; 64],
+    key_len: usize,
+}
+
+impl RowKeyBuf {
+    const INNER_SUFFIX: &[u8] = b"-inner";
+
+    #[inline]
+    fn new(vdoc: &VirtualDoc, row_idx: usize) -> Self {
+        let mut bytes = [0u8; 64];
+        let mut key_len = 0usize;
+        vdoc.emit_row_key(row_idx, &mut |key| {
+            let kb = key.as_bytes();
+            if let Some(end) = kb.len().checked_add(Self::INNER_SUFFIX.len())
+                && end <= bytes.len()
+            {
+                bytes[..kb.len()].copy_from_slice(kb);
+                bytes[kb.len()..end].copy_from_slice(Self::INNER_SUFFIX);
+                key_len = kb.len();
+            }
+        });
+        Self { bytes, key_len }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.key_len]).unwrap_or("")
+    }
+
+    #[inline]
+    fn inner(&self) -> &str {
+        let end = if self.key_len > 0 {
+            self.key_len + Self::INNER_SUFFIX.len()
+        } else {
+            0
+        };
+        std::str::from_utf8(&self.bytes[..end]).unwrap_or("")
+    }
+}
+
 struct PreparedRow {
     row_meta: RowEntry,
     match_range: Range<usize>,
     active_in_row: Option<usize>,
-    row_memo_key: String,
     memo_stamp: u64,
     row_pictures: Option<super::FilePictures>,
     diagram_shown: Option<u64>,
@@ -334,7 +377,6 @@ fn prepare_virtual_row(
         .then(|| super::FilePictures::new(host, &ctx.sid))
         .flatten();
     let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
-    let row_memo_key = vdoc.row_key(row_idx);
     let (collect_math, math_stamp) = if !vdoc.math {
         (false, 0u64)
     } else if let Some((table_idx, _)) = row_meta.table_piece() {
@@ -344,7 +386,11 @@ fn prepare_virtual_row(
             .is_some_and(super::tables::SplitTableMeta::has_math);
         (false, if has_math { super::math_gen_tracked() } else { 0 })
     } else if row_slice.is_some_and(rune_kit::math::may_have_math) {
-        (true, super::math_key_version_tracked(&row_memo_key))
+        let mut stamp = 0u64;
+        vdoc.emit_row_key(row_idx, &mut |key| {
+            stamp = super::math_key_version_tracked(key);
+        });
+        (true, stamp)
     } else {
         (false, 0u64)
     };
@@ -374,7 +420,6 @@ fn prepare_virtual_row(
         row_meta,
         match_range,
         active_in_row,
-        row_memo_key,
         memo_stamp: h.finish(),
         row_pictures,
         diagram_shown,
@@ -478,8 +523,9 @@ fn render_virtual_row<H: FilesHost + 'static>(
         return el();
     };
     let row_yh = recall.row_yh(row_idx as u32);
+    let row_key = RowKeyBuf::new(vdoc, row_idx);
     let inner = memo(
-        format!("{}-inner", prep.row_memo_key),
+        row_key.inner(),
         prep.memo_stamp,
         || {
             let Some(ws) = host.files().sessions.get(&ctx.sid) else {
@@ -559,7 +605,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
                 )
             };
             if prep.collect_math {
-                rune_kit::math::collect(&prep.row_memo_key, build)
+                rune_kit::math::collect(row_key.as_str(), build)
             } else {
                 build()
             }

@@ -118,27 +118,6 @@ pub fn description(action: &str) -> Option<&'static str> {
 /// The key of the permission's card, which takes focus when the request arrives.
 pub const PERMISSION_FOCUS: &str = "permission-card";
 
-/// Pending permissions eligible for the active page, in FIFO arrival order. A subagent's page
-/// shows its own and its descendants'.
-fn queue<S: DockHost>(s: &S) -> Vec<Pending> {
-    let Some(id) = s.active_session_id() else {
-        return Vec::new();
-    };
-    let pending = s.dock_pending(id);
-    if pending.is_empty() {
-        return pending;
-    }
-    let mut child = None;
-    // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
-    pending
-        .into_iter()
-        .filter(|p| {
-            matches!(p, Pending::Permission { session, required, .. } if *required || !s.dock_auto_accept(session))
-                && (!*child.get_or_insert_with(|| s.dock_parent(id).is_some()) || under(s, p.session(), id))
-        })
-        .collect()
-}
-
 /// Last reconciled permission-sync inputs stored directly on `Dock` (interior-mutable so
 /// settled-frame updates never dirty the tracked `Dock` slot, with full per-host isolation).
 pub(super) struct SettledSync {
@@ -311,14 +290,37 @@ pub fn sync<S: DockHost>(s: &mut S) -> bool {
 
 /// The currently shown permission and total queued count for the open page: `None` while a
 /// question stands in the composer's place or no permission waits. Keeps the pinned request until
-/// it leaves the queue, then advances to the oldest remaining request in FIFO order.
+/// it leaves the queue, then advances to the oldest remaining request in FIFO order. A subagent's
+/// page shows its own and its descendants'.
 fn active<S: DockHost>(s: &S) -> Option<(Pending, usize)> {
     let id = s.active_session_id()?;
-    if super::question::id(s).is_some() {
+    let mut pending = s.dock_pending(id);
+    if pending.is_empty() {
         return None;
     }
-    let asks = queue(s);
-    let total = asks.len();
+    let mut child = None;
+    let in_scope = |child: &mut Option<bool>, session: &str| {
+        !*child.get_or_insert_with(|| s.dock_parent(id).is_some()) || under(s, session, id)
+    };
+    // Match `question::asking` so `active` queries `dock_pending` only once.
+    if pending.iter().any(|p| {
+        matches!(
+            p,
+            Pending::Form { session, fields, secret: None, .. }
+                if !fields.is_empty() && in_scope(&mut child, session)
+        )
+    }) {
+        return None;
+    }
+    // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
+    pending.retain(|p| {
+        matches!(
+            p,
+            Pending::Permission { session, required, .. }
+                if *required || !s.dock_auto_accept(session)
+        ) && in_scope(&mut child, p.session())
+    });
+    let total = pending.len();
     if total == 0 {
         return None;
     }
@@ -326,11 +328,11 @@ fn active<S: DockHost>(s: &S) -> Option<(Pending, usize)> {
         QueueState::Showing {
             session,
             request_id,
-        } if session == id => asks.iter().position(|p| p.id() == request_id),
+        } if session == id => pending.iter().position(|p| p.id() == request_id),
         _ => None,
     };
     let idx = pinned.unwrap_or(0);
-    asks.into_iter().nth(idx).map(|p| (p, total))
+    pending.into_iter().nth(idx).map(|p| (p, total))
 }
 
 /// The permission the open page shows: none while a question stands in the composer's place or

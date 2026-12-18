@@ -5197,6 +5197,7 @@ declare module "opencode:plugin" {
         transcription: (input: {
           model: ModelRef
           audio: GenerateFile
+          images?: GenerateImageFile[]
           language?: string
           prompt?: string
           timestamps?: "segment" | "word"

@@ -175,6 +175,7 @@ impl RowSpec {
             && !open
             && !shutting
             && !needs_vp
+            && !scan.needs_block_width()
         {
             stamp_cache::store(
                 s,

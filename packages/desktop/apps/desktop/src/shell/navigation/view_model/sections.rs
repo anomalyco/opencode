@@ -25,7 +25,7 @@ pub(super) fn finish(
     let vhdr_key = format!("nav-vhdr-{}", item.id);
     let (rows, hidden_mark, hidden_sessions, unread, read, running) = match item.entries {
         SpecEntries::Drafts(drafts) => {
-            let rows = drafts.into_iter().filter(|d| !collapsed || d.selected).map(Row::Draft).collect();
+            let rows = drafts.into_iter().filter(|d| !collapsed || selected_key == Some(d.draft.key.as_ref())).map(Row::Draft).collect();
             let empty_keys: Rc<[(ServerKey, SharedStr)]> = Rc::from([]);
             (rows, None, Rc::clone(&empty_keys), Rc::clone(&empty_keys), empty_keys, 0)
         }
