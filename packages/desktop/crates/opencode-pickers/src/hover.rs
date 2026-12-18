@@ -86,6 +86,8 @@ impl Pointer {
     }
 }
 
+type RowsHash = RefCell<Option<(Weak<[Item]>, u64)>>;
+
 #[derive(Clone, Debug, Default)]
 pub struct Hover {
     state: State,
@@ -101,7 +103,7 @@ pub struct Hover {
     /// Cached `FxHasher` digest of the last [`super::PickerItems`] slice keyed by a [`Weak`]
     /// allocation handle so steady-state polls skip re-hashing without ABA pointer reuse or
     /// bumping `Tracked` state.
-    rows_hash: RefCell<Option<(Weak<[Item]>, u64)>>,
+    rows_hash: RowsHash,
     /// Where the list and the flyout draw, in window points ([`El::on_drawn_layout_tx`]): the
     /// flyout flips beside its row where it doesn't fit, which layout doesn't know.
     list: Cell<Option<Rect>>,
@@ -151,7 +153,7 @@ impl Hover {
     }
 }
 
-fn hash_items(items: &Rc<[Item]>, cache: &RefCell<Option<(Weak<[Item]>, u64)>>) -> u64 {
+fn hash_items(items: &Rc<[Item]>, cache: &RowsHash) -> u64 {
     if let Some((prev, hash)) = cache.borrow().as_ref()
         && prev.upgrade().is_some_and(|live| Rc::ptr_eq(&live, items))
     {
