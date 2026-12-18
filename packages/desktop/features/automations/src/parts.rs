@@ -304,7 +304,7 @@ fn build_line_numbers(body: &str, width: f32) -> String {
     numbers
 }
 
-pub(super) fn fold_key(id: &str, slot: &str) -> String {
+pub fn fold_key(id: &str, slot: &str) -> String {
     format!("{id}\0{slot}")
 }
 

@@ -19,6 +19,7 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | Path | Crate | Scope |
 | --- | --- | --- |
 | `features/annotations` | `opencode-feature-annotations` | Timeline/terminal quote toolbar, composer comment cards, floating quote-comment editor, and code/diff line comments |
+| `features/automations` | `opencode-feature-automations` | Automations screen, multi-server polling and mutation source, edit/delete dialogs, and schedule formatting |
 | `features/composer-input` | `opencode-feature-composer-input` | Composer attachments, remote upload runner/toast, file dropzone overlay, suggestions state machine, history popover, slash commands, and prompt history |
 | `features/connect` | `opencode-feature-connect` | Provider and integration connect dialog, catalog sync, picker catalog reads, and ChatGPT plan welcome |
 | `features/dictation` | `opencode-feature-dictation` | Hex voice dictation state machine, presence watcher, and composer toolbar controls |

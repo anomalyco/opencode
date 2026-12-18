@@ -20,7 +20,7 @@ use super::parts::{
 use super::source::{self, Entry, MutatePhase, Operation};
 
 /// The section that holds what a run does: its prompt, code or command.
-pub(super) const DO_BODY: &str = "auto-do-body";
+pub const DO_BODY: &str = "auto-do-body";
 
 pub(super) fn inspector<H: AutomationsHost + 'static>(s: &H, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
     let info = &entry.row;
