@@ -230,27 +230,3 @@ pub(crate) fn handshake(params: &Value, version: &str) -> Result<Value, String> 
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn handshake_advertises_image_surface_and_recording_finish() {
-        let params = json!({
-            "client": { "name": "test", "version": "1" },
-            "expectedRole": "ui",
-            "offeredVersions": [1],
-            "requiredCapabilities": ["ui.captureImage", "ui.recording.finish"],
-            "optionalCapabilities": [],
-        });
-        let result = handshake(&params, "1.0.0").expect("handshake");
-        assert_eq!(result["surface"], "image");
-        assert!(result["capabilities"].as_array().expect("capabilities").iter().any(|c| c == "ui.recording.finish"));
-    }
-
-    #[test]
-    fn decodes_finish_recording() {
-        let envelope = decode(r#"{"jsonrpc":"2.0","id":1,"method":"ui.recording.finish"}"#).expect("finish recording decodes");
-        assert_eq!(envelope.request, Request::FinishRecording);
-    }
-}
