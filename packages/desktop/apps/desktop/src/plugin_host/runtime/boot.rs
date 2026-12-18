@@ -24,7 +24,9 @@ use opencode_plugin_runtime::sources::Found;
 use rune::{KeyEvent, Tx, Waker};
 
 pub(crate) use adapter::PLUGIN_ROOT_WATCHER;
-pub(super) use adapter::{background, save_record, start_deferred_app_half};
+#[cfg(target_os = "macos")]
+pub(super) use adapter::start_deferred_app_half;
+pub(super) use adapter::{background, save_record};
 pub(crate) use opencode_plugin_runtime::boot::Boot;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use page_later::PageLater;
