@@ -195,10 +195,12 @@ pub fn poll_panels_deferred(
                     if let Some(reg) = reg {
                         let listed: HashSet<&str> =
                             reg.entries.iter().map(|e| e.key.as_str()).collect();
-                        // The side tab that left the strip since the last resolve, drawn while an
-                        // emptied region slides shut.
-                        let left = prev_reg.as_ref().and_then(|prev| {
-                            let side = prev.strip.iter().filter(|e| e.pane != SessionPane::Bottom && !listed.contains(e.key.as_str()));
+                        // The side tab that left this session's strip since its last resolve, shown
+                        // (a restored tab stays listed hidden until its plugin knows it). Only a tab
+                        // seen leaving shuts the region: a restore or session switch finding a stale
+                        // one doesn't. It's drawn while the region slides shut.
+                        let left = prev_reg.as_ref().filter(|prev| prev.session_id == sid).and_then(|prev| {
+                            let side = prev.strip.iter().filter(|e| e.pane != SessionPane::Bottom && !e.tab.hidden && !listed.contains(e.key.as_str()));
                             side.clone()
                                 .find(|e| prev.active.as_deref() == Some(e.key.as_str()))
                                 .or_else(|| side.clone().next_back())
@@ -229,16 +231,6 @@ pub fn poll_panels_deferred(
                                         .collect()
                                 },
                             );
-                            // Whether a side-pane tab leaves: the region shuts if that empties it.
-                            let side_tab_left = host.side().sessions.get(&sid).is_some_and(|st| {
-                                let t = &st.tab_state.tabs;
-                                t.all.iter().any(|k| {
-                                    !listed.contains(k.as_str())
-                                        && !foreign.contains(k)
-                                        && is_transient_key(k, &panels)
-                                        && session_tab_pane(t, k) != SessionPane::Bottom
-                                })
-                            });
                             if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
                                 changed |= prune_stale_transient(
                                     &mut st.tab_state,
@@ -247,7 +239,7 @@ pub fn poll_panels_deferred(
                                     &panels,
                                 );
                             }
-                            if side_tab_left {
+                            if let Some(left) = left {
                                 changed |= shut_side_region_left_empty(host, &sid, left, tx);
                             }
                         }

@@ -155,7 +155,7 @@ pub fn close_side_tab_for_session(
 pub(crate) fn shut_side_region_left_empty(
     host: &mut dyn PanelsHost,
     sid: &str,
-    held: Option<ResolvedEntry>,
+    left: ResolvedEntry,
     tx: &mut Tx,
 ) -> bool {
     if host.panel_session_id() != Some(sid) || !side_stored_open(host) {
@@ -168,8 +168,7 @@ pub(crate) fn shut_side_region_left_empty(
     if reg.as_ref().is_some_and(|r| !r.strip.is_empty()) {
         return false;
     }
-    let held = held.filter(|e| e.pane != SessionPane::Bottom);
-    shut_side_region(host, sid, held, SessionPane::Side, reg.as_deref(), tx);
+    shut_side_region(host, sid, Some(left), SessionPane::Side, reg.as_deref(), tx);
     true
 }
 
