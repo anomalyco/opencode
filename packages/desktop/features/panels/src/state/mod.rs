@@ -29,6 +29,7 @@ pub use actions::{
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
+pub(crate) use actions::shut_side_region_left_empty;
 pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
 /// `PANE_HEIGHT_MIN` (`side-region.tsx`): each pane of a split side region keeps this much.
