@@ -125,6 +125,9 @@ impl AttachmentsHost for App {
     }
 }
 
+/// Matches Rune's 32 MiB encoded clipboard image limit (`rune_transfer::clipboard::MAX_IMAGE_BYTES`).
+const MAX_STAGED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
 impl App {
     pub fn attach_path(&mut self, path: &Path) {
         opencode_feature_composer_input::attachments::attach_path(self, path);
@@ -152,7 +155,12 @@ impl App {
     ) -> session_view::composer::attachments::PasteOutcome {
         use session_view::composer::attachments::{PasteOutcome, next_pasted_name};
         if !crate::dropzone::accepts_attachments(self) {
-            return PasteOutcome::Unhandled;
+            return PasteOutcome::Rejected;
+        }
+        if bytes.len() > MAX_STAGED_IMAGE_BYTES {
+            let desc = opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = MAX_STAGED_IMAGE_BYTES >> 20);
+            crate::status_toast::fail(self, opencode_i18n::t!("prompt.toast.uploadFailed.title"), desc);
+            return PasteOutcome::Rejected;
         }
         let live = self.live();
         let payload = if live { bytes.to_vec() } else { Vec::new() };

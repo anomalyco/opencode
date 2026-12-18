@@ -177,9 +177,9 @@ pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteOutcome {
     Attached,
-    /// Rejected with a user-visible toast (e.g. >20 MiB inline, unavailable upload, or a host that
-    /// does not stage images for non-vision models); do not fall through to another image decoder
-    /// or double-toast.
+    /// Rejected (silently when attachments are blocked, or with a user-visible toast such as >20 MiB
+    /// inline, oversized or unavailable upload, or a host that does not stage images for non-vision
+    /// models); do not fall through to another image decoder or double-toast.
     Rejected,
     Unhandled,
 }
