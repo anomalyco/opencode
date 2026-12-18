@@ -413,6 +413,88 @@ describe("SessionModelRequest HTTP hooks", () => {
   )
 })
 
+describe("SessionModelRequest output limit hooks", () => {
+  const smallModel = SessionRunnerModel.resolved(
+    languageModel({
+      id: "gpt-small",
+      provider: "test",
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+    }),
+    {
+      capabilities: { tools: true, input: ["text"], output: ["text"] },
+      cost: [],
+      limit: { context: 32_000, output: 4_096 },
+    },
+  )
+
+  it.effect("re-fits the default output limit after a context hook shrinks the prompt", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages = [Message.user("PING")]
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: smallModel,
+        system: [SystemPart.make("system")],
+        messages: [Message.user("A".repeat(120_000))],
+        inputTokens: { measured: 0, estimated: 30_000 },
+      })
+
+      expect(prepared.request.maxTokens).toBe(4_096)
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("keeps an explicit output limit set by a context hook", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages = [Message.user("PING")]
+          event.options.maxTokens = 2_048
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: smallModel,
+        system: [SystemPart.make("system")],
+        messages: [Message.user("A".repeat(120_000))],
+        inputTokens: { measured: 0, estimated: 30_000 },
+      })
+
+      expect(prepared.request.maxTokens).toBe(2_048)
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("re-fits the default output limit after a context hook grows a measured prompt", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages = [...event.messages, Message.user([TextPart.make("B".repeat(12_000))])]
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: smallModel,
+        system: [SystemPart.make("system")],
+        messages: [Message.user("A".repeat(120_000))],
+        inputTokens: { measured: 30_000, estimated: 0 },
+      })
+
+      expect(prepared.request.maxTokens).toBe(1_024)
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+})
+
 describe("SessionModelRequest Code Mode parallel guidance", () => {
   const makeTools = (names: ReadonlyArray<string>) => ({
     definitions: names.map(
