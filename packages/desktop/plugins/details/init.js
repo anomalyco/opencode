@@ -1,9 +1,10 @@
-// Desktop's built-in Session details plugin (`packages/gui-plugins/src/details`): the popover
-// opened from the native session header button (order 20) or `mod+shift+y`, with the server's
-// Extensions: its MCP servers (each with its status, its switch
-// or Sign in, and its error), its plugins and its skills, each list beside its row; the MCP
-// error and sign-in dialogs; and in a narrow window the same card as More > Session details,
-// each row opening its list as a view of the drawer. Offered for sessions of a project only.
+// Desktop's built-in Session details plugin (`packages/gui-plugins/src/details`): the floating
+// content popover opened from the native session header button (order 20) or `mod+shift+y`, with
+// the session's server, its changes and branch, its automations, and the server's Extensions
+// (MCP, plugins, skills) as buttons. A button stacks that service's content popover underneath
+// the main one, with the MCP error and sign-in dialogs; in a narrow window the same information
+// is More > Session details, each section opening as a view of the drawer. Offered for sessions
+// of a project only.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
@@ -26,28 +27,162 @@ function getAutomations() {
 // `Popover.Anchor`, 12 from the end, 10 down, 28 tall).
 const ANCHOR = "session-header-anchor";
 
-// The card's heading text; frozen, so the host decodes it once.
+// Text styles the popover reuses; frozen, so the host decodes each once.
 const HEADING = Object.freeze({
     size: 13,
-    weight: "regular",
+    weight: "medium",
     lineHeight: 16,
-    color: "text-faint",
+    color: "text-chrome",
     truncate: true,
     shrink: true,
+    minW: 0,
     dir: "auto",
 });
-const HEADING_ROW = Object.freeze({ w: "full", minH: 28, pl: 12, pr: 36, py: 4, align: "center" });
 const HEADING_ROW_MOBILE = Object.freeze({ w: "full", minH: 44, pl: 12, pr: 36, py: 4, align: "center" });
-const POPOVER = Object.freeze({ key: "session-summary-popover" });
+const POPOVER = Object.freeze({ key: "session-summary-popover", w: 280, gap: 8 });
 const ROWS = Object.freeze({ key: "session-summary-rows", w: "full", gap: 2 });
-const FLYOUT = Object.freeze({
-    key: "details-flyout",
+const CARD = Object.freeze({
+    key: "session-summary-card",
+    role: "group",
     w: 280,
-    py: 2,
+    pad: 2,
+    gap: 2,
     radius: 6,
     fill: "surface-1",
     shadow: "floating",
 });
+const STACKED = Object.freeze({
+    key: "session-stacked-popover",
+    role: "group",
+    w: 280,
+    pad: 2,
+    gap: 2,
+    radius: 6,
+    fill: "surface-1",
+    shadow: "floating",
+    enter: "fade slide-up:8 scale:0.98 spring:0.26:0.06",
+    exit: "fade slide-down:6 scale:0.98 spring:0.18",
+});
+const SERVER_ROW = Object.freeze({ w: "full", minH: 44, pl: 10, pr: 10, py: 6, gap: 8, align: "center" });
+const CAPTION = Object.freeze({
+    size: 11,
+    weight: "regular",
+    lineHeight: 14,
+    color: "text-faint",
+    truncate: true,
+    shrink: true,
+    minW: 0,
+});
+const SERVER_NAME = Object.freeze({
+    size: 13,
+    weight: "medium",
+    lineHeight: 16,
+    color: "text-strong",
+    truncate: true,
+    shrink: true,
+    minW: 0,
+    dir: "auto",
+});
+const SERVER_LABEL = Object.freeze({
+    size: 10,
+    weight: "medium",
+    lineHeight: 14,
+    color: "text-muted",
+    noWrap: true,
+});
+const SECTION_TEXT = Object.freeze({
+    size: 11,
+    weight: "medium",
+    lineHeight: 14,
+    tracking: 0.03,
+    color: "text-faint",
+    truncate: true,
+    shrink: true,
+});
+const SECTION_ROW = Object.freeze({ w: "full", minH: 20, pl: 12, pr: 12, pt: 8, pb: 2, align: "center", gap: 6 });
+const DETAIL_ROW = Object.freeze({
+    role: "button",
+    w: "full",
+    minH: 28,
+    pl: 12,
+    pr: 12,
+    py: 4,
+    gap: 8,
+    align: "center",
+    radius: 4,
+    hover: "surface-hover",
+    hoverTransition: "instant",
+});
+const QUIET_ROW = Object.freeze({ w: "full", minH: 28, pl: 12, pr: 12, py: 4, gap: 8, align: "center" });
+const LABEL = Object.freeze({
+    size: 13,
+    weight: "regular",
+    lineHeight: 16,
+    color: "text-chrome",
+    truncate: true,
+    shrink: true,
+    minW: 0,
+    dir: "auto",
+});
+const DETAIL = Object.freeze({
+    size: 12,
+    weight: "regular",
+    lineHeight: 16,
+    color: "text-faint",
+    noWrap: true,
+    shrink: true,
+});
+const ADDED = Object.freeze({
+    size: 12,
+    weight: "regular",
+    lineHeight: 16,
+    color: "status-success",
+    noWrap: true,
+    shrink: true,
+});
+const REMOVED = Object.freeze({
+    size: 12,
+    weight: "regular",
+    lineHeight: 16,
+    color: "status-danger",
+    noWrap: true,
+    shrink: true,
+});
+const BUTTON_LABEL = Object.freeze({
+    size: 13,
+    weight: "regular",
+    lineHeight: 16,
+    color: "text-chrome",
+    truncate: true,
+    shrink: true,
+    minW: 0,
+});
+const BUTTON_COUNT = Object.freeze({
+    size: 11,
+    weight: "regular",
+    lineHeight: 16,
+    color: "text-faint",
+    noWrap: true,
+});
+const ICON = Object.freeze({ size: 16, color: "icon-weak", shrink: false });
+const CAPABILITY = Object.freeze({
+    role: "button",
+    w: "full",
+    minH: 32,
+    pl: 8,
+    pr: 8,
+    py: 5,
+    gap: 8,
+    align: "center",
+    radius: 5,
+    fill: "surface-2",
+    border: "border-weak",
+    borderWidth: 1,
+    hover: "surface-hover",
+    press: "surface-press",
+    hoverTransition: "instant",
+});
+const ALERT_DOT = Object.freeze({ w: 6, h: 6, radius: 3, fill: "status-danger", shrink: false });
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
@@ -61,6 +196,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Dialog = ctx.GetService("Dialog");
     const System = ctx.GetService("System");
     const Toast = ctx.GetService("Toast");
+    const Diff = ctx.GetService("Diff");
     function getLists() {
         if (_lists === null) {
             _lists = require("./lists.js");
@@ -73,7 +209,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const changed = ctx.CreateSignal();
     const editor = ctx.CreateEditor();
-    const state = { opens: 0, parsed: {}, dirOrder: [], actions: {} };
+    const state = { opens: 0, parsed: {}, dirOrder: [], actions: {}, stack: getMachine().stackInitial() };
     let routeState = null;
     let routeTimer = null;
     let disposed = false;
@@ -99,7 +235,6 @@ module.exports = plugin.defineWindow((ctx) => {
     function isSurfaceOpen() {
         return (
             Popover.IsOpen("main") ||
-            Popover.IsOpen("list") ||
             Layout.PanelState("main") === "visible" ||
             Layout.Narrow()
         );
@@ -182,6 +317,7 @@ module.exports = plugin.defineWindow((ctx) => {
         Commands,
         System,
         Toast,
+        Diff,
         state,
         mcp: mcpEnv,
         isRouteSettled,
@@ -250,6 +386,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!Popover.IsOpen("main")) {
             clearRouteIfActive();
             state.opens += 1;
+            state.stack = getMachine().stackInitial();
             for (const [key, action] of Object.entries(state.actions)) {
                 if (action.status === "copied") {
                     state.actions[key] = { status: "idle", issued: action.attempt };
@@ -269,24 +406,162 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
-    // The card's heading: Extensions, or the server's name when the app lists more than one.
-    function heading() {
-        const all = Servers.List();
-        if (all.length < 2) {
-            return I18n.T("server");
+    // Toggles (or switches) the service content popover stacked under the main card.
+    function dispatchStack(event) {
+        if (disposed) {
+            return;
         }
+        const [next] = getMachine().stack(state.stack, event);
+        state.stack = next;
+        redraw();
+    }
+
+    // The server this window works with, named at the top of the card.
+    function serverDetails() {
+        const all = Servers.List();
         const current = Servers.Current();
+        let found = null;
         for (const s of all) {
             if (s.key === current) {
-                return s.name;
+                found = s;
+                break;
             }
         }
-        return I18n.T("server");
+        if (found == null && all.length > 0) {
+            found = all.find((s) => s.current) || all[0];
+        }
+        return {
+            name:
+                found != null && typeof found.name === "string" && found.name !== ""
+                    ? found.name
+                    : current || I18n.T("server.local"),
+            label:
+                found != null && typeof found.label === "string" && found.label !== ""
+                    ? found.label
+                    : null,
+        };
+    }
+
+    // The narrow drawer's heading: the server's name.
+    function heading() {
+        return serverDetails().name;
     }
 
     // A narrow window's rows are 44 tall, the heading's too (`max-width: 767px`).
-    function headingRow(mobile) {
-        return ui.row(mobile ? HEADING_ROW_MOBILE : HEADING_ROW, [ui.text(heading(), HEADING)]);
+    function headingRow() {
+        return ui.row(HEADING_ROW_MOBILE, [ui.text(heading(), HEADING)]);
+    }
+
+    function rule(key) {
+        return ui.col({ key, w: "full", px: 8, py: 4 }, [ui.box({ w: "full", h: 1, fill: "border-weak" })]);
+    }
+
+    function sectionTitle(key, words) {
+        return ui.row(SECTION_ROW, { key }, [ui.text(words, SECTION_TEXT)]);
+    }
+
+    // The session folder's branch from `/api/vcs`, or null while it has none to show.
+    function readBranch(session) {
+        const path = "/api/vcs" + getLists().location(env, session.directory);
+        const res = Server.Resource(path, state.opens);
+        if (res.status !== "ready" || res.json == null || typeof res.json !== "object") {
+            return null;
+        }
+        const root = res.json.data != null && typeof res.json.data === "object" ? res.json.data : res.json;
+        const branch = root.branch != null && typeof root.branch === "object" ? root.branch : null;
+        if (branch == null) {
+            return null;
+        }
+        const current = typeof branch.current === "string" && branch.current !== "" ? branch.current : null;
+        const provider = typeof root.provider === "string" ? root.provider : null;
+        if (current == null && provider !== "git") {
+            return null;
+        }
+        return { current };
+    }
+
+    // The routed session's changes: its read, file count and +added/-removed lines, opening Review.
+    function changesRow(session) {
+        const summary = Diff.Summary(session.id);
+        const status = summary != null && typeof summary.status === "string" ? summary.status : "loading";
+        const detail = [];
+        if (status === "loading") {
+            detail.push(ui.text(I18n.T("loadingChanges"), DETAIL));
+        } else if (status === "no-vcs") {
+            detail.push(ui.text(I18n.T("noVcs"), DETAIL));
+        } else if (status === "offline") {
+            detail.push(ui.text(I18n.T("changesOffline"), DETAIL));
+        } else if (status === "error") {
+            detail.push(ui.text(I18n.T("changesFailed"), DETAIL));
+        } else if (summary != null && summary.dirty) {
+            detail.push(ui.text(I18n.T("changes.files", { count: summary.files }), DETAIL));
+            if (summary.added > 0) {
+                detail.push(ui.text("+" + summary.added, ADDED));
+            }
+            if (summary.removed > 0) {
+                detail.push(ui.text("-" + summary.removed, REMOVED));
+            }
+        } else {
+            detail.push(ui.text(I18n.T("noChanges"), DETAIL));
+        }
+        return ui.row(
+            DETAIL_ROW,
+            {
+                key: "details-changes",
+                label: I18n.T("changes"),
+                onPress: () => {
+                    clearRouteIfActive();
+                    Popover.Close();
+                    Layout.OpenPanel("review:changes", { sessionId: session.id });
+                },
+            },
+            [
+                ui.icon("review", ICON),
+                ui.text(I18n.T("changes"), LABEL, { grow: 1 }),
+                ui.row({ gap: 6, align: "center", shrink: true }, detail),
+            ]
+        );
+    }
+
+    function branchRow(session) {
+        const branch = readBranch(session);
+        if (branch == null) {
+            return null;
+        }
+        const words = branch.current != null ? branch.current : I18n.T("noBranch");
+        return ui.row(QUIET_ROW, { key: "details-branch" }, [
+            ui.icon("branch", ICON),
+            ui.text(I18n.T("branch"), LABEL, { grow: 1 }),
+            ui.text(words, DETAIL, { dir: "auto", truncate: true, shrink: true, minW: 0 }),
+        ]);
+    }
+
+    // A crisp capability button: icon, label and count beside it, an alert dot on failure, and an
+    // active fill while its stacked content popover shows.
+    function capabilityButton(service, active, load) {
+        const [failed, count] = getLists().summary(load);
+        const children = [
+            ui.icon(getLists().icon(service), ICON, { color: active ? "icon-strong" : "icon-weak" }),
+            ui.row({ gap: 5, align: "center", shrink: true, minW: 0 }, [
+                ui.text(I18n.T(service), BUTTON_LABEL),
+                ui.text(load.kind === "ready" ? String(count) : "…", BUTTON_COUNT),
+            ]),
+            ui.spacer(),
+        ];
+        if (failed) {
+            children.push(ui.box(ALERT_DOT, { key: "details-alert-" + service, help: I18n.T("failed") }));
+        }
+        return ui.row(
+            CAPABILITY,
+            {
+                key: "details-" + service,
+                label: I18n.T(service),
+                selected: active,
+                fill: active ? "accent-subtle" : "surface-2",
+                onPress: () => dispatchStack({ type: "toggle", service }),
+            },
+            children
+        );
     }
 
     // Present while the routed session belongs to a project, as Desktop's popover owns it.
@@ -305,11 +580,12 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
-    // The popover: the Extensions card. Each row shows its list beside the card (`list`).
+    // The floating content popover: server, session details, automations and the Extensions
+    // buttons, with the selected service's content popover stacked underneath it.
     ctx.AddPopover({
         id: "main",
         title: I18n.T("title"),
-        render: (_view, _props) => {
+        render: (view, _props) => {
             const session = Sessions.Routed();
             if (session == null) {
                 clearRouteIfActive();
@@ -317,75 +593,60 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             const directory = resolveDirectory(session.directory);
             const lists = getLists();
-            const rows = [];
-            for (const service of lists.all()) {
-                const [load] = lists.read(env, service, directory);
-                const [failed, count] = lists.summary(load);
-                rows.push(
-                    ui.flyoutRow({
-                        key: `details-${service}`,
-                        text: I18n.T(service),
-                        icon: lists.icon(service),
-                        detail: count > 0 ? String(count) : null,
-                        alert: failed,
-                        popover: "list",
-                        props: { service },
-                        side: "left",
-                    })
+            const server = serverDetails();
+            const children = [];
+            const serverChildren = [
+                ui.box({ w: 28, h: 28, radius: 6, fill: "surface-2", center: true }, [
+                    ui.icon("server", { size: 16, color: "icon-base" }),
+                ]),
+                ui.col({ gap: 1, grow: 1, shrink: true, minW: 0 }, [
+                    ui.text(I18n.T("server.label"), CAPTION),
+                    ui.text(server.name, SERVER_NAME),
+                ]),
+            ];
+            if (server.label != null) {
+                serverChildren.push(
+                    ui.box({ px: 6, py: 2, radius: 4, fill: "surface-2" }, [
+                        ui.text(server.label, SERVER_LABEL),
+                    ])
                 );
             }
-            // The session's automations, after the server's lists; hidden while it has none.
+            children.push(ui.row(SERVER_ROW, { key: "details-server" }, serverChildren));
+            children.push(rule("details-rule-session"));
+            children.push(sectionTitle("details-section-session", I18n.T("group.session")));
+            children.push(changesRow(session));
+            const branch = branchRow(session);
+            if (branch != null) {
+                children.push(branch);
+            }
+            // The session's automations, directly in the card; hidden while it has none.
             const scheduled = getAutomations().read(env, session.id);
             if (scheduled.length > 0) {
-                rows.push(
-                    ui.flyoutRow({
-                        key: "details-automations",
-                        text: I18n.T("automations"),
-                        icon: "clock",
-                        detail: String(scheduled.length),
-                        popover: "list",
-                        props: { service: "automations" },
-                        side: "left",
-                    })
+                children.push(rule("details-rule-automations"));
+                children.push(sectionTitle("details-section-automations", I18n.T("automations")));
+                children.push(
+                    ui.col(
+                        { key: "details-automations-section", w: "full", gap: 2, maxH: 200, scrollY: true },
+                        getAutomations().inline(env, session.id)
+                    )
                 );
             }
-            return ui.col(POPOVER, [
-                ui.col(
-                    {
-                        key: "session-summary-card",
-                        role: "group",
-                        label: I18n.T("title"),
-                        w: 280,
-                        pad: 2,
-                        gap: 2,
-                        radius: 6,
-                        fill: "surface-1",
-                        shadow: "floating",
-                    },
-                    [headingRow(false), ui.col(ROWS, rows)]
-                ),
-            ]);
-        },
-    });
-
-    // A row's list, beside the card (`session-service-flyout`).
-    ctx.AddPopover({
-        id: "list",
-        render: (view, props) => {
-            const session = Sessions.Routed();
-            const data = props.data;
-            if (session == null || data == null) {
-                if (session == null) {
-                    clearRouteIfActive();
-                }
-                return null;
+            children.push(rule("details-rule-extensions"));
+            children.push(sectionTitle("details-section-extensions", I18n.T("group.extensions")));
+            const stack = state.stack;
+            const activeService = stack.kind === "open" ? stack.service : null;
+            for (const service of lists.all()) {
+                const [load] = lists.read(env, service, directory);
+                children.push(capabilityButton(service, activeService === service, load));
             }
-            const service = data.service;
-            if (service === "automations") {
-                return ui.col(FLYOUT, [getAutomations().pane(env, session.id)]);
+            const primary = ui.col(CARD, { label: I18n.T("title") }, children);
+            let stacked = null;
+            if (activeService != null) {
+                stacked = ui.col(STACKED, { label: I18n.T(activeService) }, [
+                    lists.stacked(env, view, activeService, directory),
+                ]);
             }
-            const directory = resolveDirectory(session.directory);
-            return ui.col(FLYOUT, [getLists().pane(env, view, service, directory)]);
+            return ui.col(POPOVER, stacked != null ? [primary, stacked] : [primary]);
         },
     });
 
@@ -517,7 +778,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         fill: dark ? "surface-1" : "bg-base",
                         shadow: "raised",
                     },
-                    [headingRow(true), ui.col(ROWS, rows)]
+                    [headingRow(), ui.col(ROWS, rows)]
                 ),
             ]);
         },

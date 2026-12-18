@@ -200,7 +200,6 @@ function synced(env, directory, items) {
 function isOpen(env) {
     return (
         env.Popover.IsOpen("main") ||
-        env.Popover.IsOpen("list") ||
         env.mcp.Dialog.IsOpen("mcp-error") ||
         env.Layout.PanelState("main") === "visible" ||
         env.Layout.Narrow()
@@ -349,9 +348,26 @@ const SKILL_ROW = Object.freeze({
     hoverTransition: "instant",
 });
 const LIST = Object.freeze({ w: "full", px: 2, shrink: true, minH: 0, scrollY: true });
-const PANE = Object.freeze({ role: "group", w: "full", maxH: 480 });
-const FOOTER_FLYOUT = Object.freeze({ w: "full", pt: 6, px: 2 });
+const PANE = Object.freeze({ role: "group", w: "full", maxH: 360 });
+const FOOTER_STACKED = Object.freeze({ w: "full", pt: 6, px: 2 });
 const FOOTER_DRAWER = Object.freeze({ w: "full", pt: 6 });
+const STACK_HEADER = Object.freeze({ w: "full", minH: 32, pl: 12, pr: 12, py: 4, gap: 8, align: "center" });
+const STACK_TITLE = Object.freeze({
+    size: 13,
+    weight: "medium",
+    lineHeight: 16,
+    color: "text-chrome",
+    grow: 1,
+    shrink: true,
+    minW: 0,
+});
+const STACK_COUNT = Object.freeze({
+    size: 11,
+    weight: "regular",
+    lineHeight: 16,
+    color: "text-faint",
+    noWrap: true,
+});
 
 function label(words, color, name) {
     const ink = color || "text-chrome";
@@ -733,7 +749,7 @@ function itemRow(env, view, service, item, directory, placement, first) {
                 if (item.path) {
                     env.Links.Open({ href: item.path });
                 }
-                if (placement.kind === "flyout") {
+                if (placement.kind !== "drawer") {
                     env.Popover.Close();
                 }
             },
@@ -803,7 +819,7 @@ function footer(env, view, service, empty, directory, placement) {
         );
     }
     return ui.col(
-        placement.kind === "flyout" ? FOOTER_FLYOUT : FOOTER_DRAWER,
+        placement.kind === "drawer" ? FOOTER_DRAWER : FOOTER_STACKED,
         { key: `details-footer-${service}` },
         rows
     );
@@ -883,16 +899,24 @@ function body(env, view, service, load, directory, placement) {
     );
 }
 
-// A list's rows, then its footer, beside the card (`session-service-pane`: the rows scroll in
-// 480 at most, 2 in from the flyout's edges).
-lists.pane = function (env, view, service, directory) {
-    const placement = { kind: "flyout" };
+// The stacked content popover's body: its heading with the item count, the rows and the footer.
+lists.stacked = function (env, view, service, directory) {
+    const placement = { kind: "stacked" };
     const [load] = lists.read(env, service, directory);
-    const children = [ui.col(LIST, body(env, view, service, load, directory, placement))];
+    const header = [ui.icon(lists.icon(service), ICON), ui.text(env.I18n.T(service), STACK_TITLE)];
+    if (load.kind === "ready") {
+        header.push(ui.text(String(load.items.length), STACK_COUNT));
+    }
+    const children = [
+        ui.row(STACK_HEADER, { key: `details-stacked-header-${service}` }, header),
+        ui.col(PANE, { key: `details-stacked-pane-${service}`, label: env.I18n.T(service) }, [
+            ui.col(LIST, body(env, view, service, load, directory, placement)),
+        ]),
+    ];
     if (load.kind === "ready") {
         children.push(footer(env, view, service, load.items.length === 0, directory, placement));
     }
-    return ui.col(PANE, { key: `details-pane-${service}`, label: env.I18n.T(service) }, children);
+    return ui.col({ key: `details-stacked-${service}`, w: "full", gap: 2 }, children);
 };
 
 // A list as the narrow window's More drawer shows it in its own view (`session-summary-card

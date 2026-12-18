@@ -97,14 +97,14 @@ function next(env, a) {
     return env.I18n.T("automations.next.days", { count: Math.round(hours / 24) });
 }
 
-function open(env, id, flyout) {
-    if (flyout) {
+function open(env, id, close) {
+    if (close) {
         env.Popover.Close();
     }
     env.Commands.Run("automations.open", id);
 }
 
-function rows(env, items, flyout, minH) {
+function rows(env, items, close, minH) {
     const out = items.map((a, i) => {
         const note = next(env, a);
         const children = [ui.icon("clock", ICON), ui.text(a.name, NAME)];
@@ -113,26 +113,24 @@ function rows(env, items, flyout, minH) {
         }
         return ui.row(
             ROW,
-            { key: `details-automation-${a.id}`, label: a.name, minH, mt: i === 0 ? null : 2, onPress: () => open(env, a.id, flyout) },
+            { key: `details-automation-${a.id}`, label: a.name, minH, mt: i === 0 ? null : 2, onPress: () => open(env, a.id, close) },
             children
         );
     });
     out.push(ui.col(RULE, { key: "details-automations-rule" }, [ui.box(RULE_LINE)]));
     const all = env.I18n.T("automations.all");
     out.push(
-        ui.row(ROW, { key: "details-automations-all", label: all, minH, onPress: () => open(env, "", flyout) }, [
+        ui.row(ROW, { key: "details-automations-all", label: all, minH, onPress: () => open(env, "", close) }, [
             ui.text(all, NAME),
         ])
     );
     return out;
 }
 
-// The list beside the card.
-automations.pane = function (env, session) {
+// The session's automations inline in the main Session details card.
+automations.inline = function (env, session) {
     const items = automations.read(env, session);
-    return ui.col(PANE, { key: "details-pane-automations", label: env.I18n.T("automations") }, [
-        ui.col(LIST, rows(env, items, true, 28)),
-    ]);
+    return rows(env, items, true, 28);
 };
 
 // The list as a view of the narrow window's drawer.
