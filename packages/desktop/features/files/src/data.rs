@@ -434,42 +434,36 @@ pub fn read_directory(host: &dyn crate::FilesHost, sid: &str, path: &str) -> Opt
 /// (an MCP server's); a `/builtin/` path, and a `skill://` one on a server from before that
 /// endpoint (it answers 404), has its body inline in the skills list, where official read both
 /// until that change.
-/// Raw bytes of a virtual skill file (`skill://<id>/<file>` or `/builtin/<file>`).
-pub(crate) async fn fetch_skill_bytes(
-    server: &Server,
-    directory: &str,
-    path: &str,
-) -> Result<Option<Vec<u8>>, opencode_kit::wire_error::WireError> {
+/// Returns `(direct_file_route, skills_list_route)` for a virtual skill path.
+pub(crate) fn skill_read_routes(directory: &str, path: &str) -> (Option<String>, String) {
     let location = location(directory);
-    if let Some(rest) = skill_file(path) {
+    let direct = skill_file(path).map(|rest| {
         let (id, file) = rest.split_once('/').unwrap_or((rest, ""));
-        match server
-            .get_bytes(&format!(
-                "/api/experimental/skill/{}/file/{}?{location}",
-                percent_encode(id),
-                encode_fs_path(file)
-            ))
-            .await
-        {
-            Ok(bytes) => return Ok(Some(bytes)),
-            Err(e) if e.status() == Some(404) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let bytes = match server.get_bytes(&format!("/api/skill?{location}")).await {
-        Ok(bytes) => bytes,
-        Err(e) if e.status() == Some(404) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    Ok(opencode_kit::servers::fs::find_skill_content_bytes(&bytes, path).map(String::into_bytes))
+        format!(
+            "/api/experimental/skill/{}/file/{}?{location}",
+            percent_encode(id),
+            encode_fs_path(file)
+        )
+    });
+    (direct, format!("/api/skill?{location}"))
 }
 
 async fn fetch_skill_file(server: &Server, directory: &str, path: &str) -> FilePayload {
-    match fetch_skill_bytes(server, directory, path).await {
-        Ok(Some(bytes)) => payload(path, bytes),
-        Ok(None) => FilePayload::Missing,
-        Err(e) => FilePayload::Failed(e),
+    let (direct, list) = skill_read_routes(directory, path);
+    if let Some(route) = direct {
+        match server.get_bytes(&route).await {
+            Ok(bytes) => return payload(path, bytes),
+            Err(e) if e.status() == Some(404) => {}
+            Err(e) => return FilePayload::Failed(e),
+        }
     }
+    let bytes = match server.get_bytes(&list).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.status() == Some(404) => return FilePayload::Missing,
+        Err(e) => return FilePayload::Failed(e),
+    };
+    let body = opencode_kit::servers::fs::find_skill_content_bytes(&bytes, path);
+    body.map_or(FilePayload::Missing, |content| payload(path, content.into_bytes()))
 }
 
 /// The `location[directory]` query parameter for `directory`.

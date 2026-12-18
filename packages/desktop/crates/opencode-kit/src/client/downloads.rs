@@ -206,7 +206,7 @@ fn is_safe_download_route(route: &str) -> bool {
     true
 }
 
-fn unexpected_download_status(status: u16) -> String {
+pub(super) fn unexpected_download_status(status: u16) -> String {
     match status {
         204 => "an empty response (204)".to_owned(),
         206 => "unexpected partial content".to_owned(),
@@ -400,7 +400,7 @@ enum CopyError {
 #[cfg(not(target_arch = "wasm32"))]
 fn copy_limited(
     reader: &mut impl std::io::Read,
-    writer: &mut std::fs::File,
+    writer: &mut impl std::io::Write,
     limit: u64,
 ) -> Result<u64, CopyError> {
     use std::io::Write as _;
@@ -488,29 +488,52 @@ pub fn save_download_file(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn finish_download_stream(
+    path: &str,
+    resp: &mut ureq::http::Response<ureq::Body>,
+    declared_len: Option<u64>,
+    limit: u64,
+    writer: &mut impl std::io::Write,
+) -> Result<(), DownloadError> {
+    use crate::wire_error::{WireKind, read_failure};
+
+    let fail = |kind| DownloadError::Wire(WireError::new("GET", path, kind));
+    let mut reader = resp.body_mut().as_reader();
+    let total = copy_limited(&mut reader, writer, limit).map_err(|e| match e {
+        CopyError::TooLarge => fail(WireKind::TooLarge {
+            limit,
+            length: declared_len,
+        }),
+        CopyError::Read(err) => fail(read_failure(err)),
+        CopyError::Write(err) => DownloadError::Local(err.to_string()),
+    })?;
+    if let Some(len) = declared_len
+        && total != len
+    {
+        return Err(fail(WireKind::Dropped(format!(
+            "download ended early ({total} of {len} bytes)"
+        ))));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl super::Server {
-    /// Streams raw bytes from `path` directly into the Downloads folder as `name` (up to `limit`
-    /// bytes), sending credentials strictly via `Authorization` and refusing redirects, partial
-    /// content, non-`identity` `Content-Encoding`, and `text/html` answers. Stages through a
-    /// `.part` file so a failed or truncated response never leaves a partial file or overwrites an
-    /// existing download.
-    pub fn download_file(
+    fn send_download_get(
         &self,
         path: &str,
-        name: &str,
         limit: u64,
-    ) -> Result<String, DownloadError> {
+    ) -> Result<(ureq::http::Response<ureq::Body>, Option<u64>), DownloadError> {
         use std::io::Read as _;
         use std::time::Duration;
 
-        use crate::wire_error::{WireKind, explanation, read_failure, transport};
+        use crate::wire_error::{WireKind, explanation, transport};
 
         if !is_safe_download_route(path) {
             return Err(DownloadError::Local(
                 "Refusing unsafe download path".to_owned(),
             ));
         }
-        let (dir, safe_name) = resolve_download_target(name).map_err(DownloadError::Local)?;
         let fail = |kind| DownloadError::Wire(WireError::new("GET", path, kind));
         let agent = self.agent();
         let url = self.endpoint_url(path);
@@ -604,25 +627,36 @@ impl super::Server {
             }));
         }
 
+        Ok((resp, declared_len))
+    }
+
+    /// Streams raw bytes from `path` directly into the Downloads folder as `name` (up to `limit`
+    /// bytes), sending credentials strictly via `Authorization` and refusing redirects, partial
+    /// content, non-`identity` `Content-Encoding`, and `text/html` answers. Stages through a
+    /// `.part` file so a failed or truncated response never leaves a partial file or overwrites an
+    /// existing download.
+    pub fn download_file(
+        &self,
+        path: &str,
+        name: &str,
+        limit: u64,
+    ) -> Result<String, DownloadError> {
+        let (dir, safe_name) = resolve_download_target(name).map_err(DownloadError::Local)?;
+        let (mut resp, declared_len) = self.send_download_get(path, limit)?;
         write_download_atomic(dir, safe_name, |file| {
-            let mut reader = resp.body_mut().as_reader();
-            let total = copy_limited(&mut reader, file, limit).map_err(|e| match e {
-                CopyError::TooLarge => fail(WireKind::TooLarge {
-                    limit,
-                    length: declared_len,
-                }),
-                CopyError::Read(err) => fail(read_failure(err)),
-                CopyError::Write(err) => DownloadError::Local(err.to_string()),
-            })?;
-            if let Some(len) = declared_len
-                && total != len
-            {
-                return Err(fail(WireKind::Dropped(format!(
-                    "download ended early ({total} of {len} bytes)"
-                ))));
-            }
-            Ok(())
+            finish_download_stream(path, &mut resp, declared_len, limit, file)
         })
+    }
+
+    /// Fetches complete raw bytes from `path` (up to `limit` bytes), sending `Accept-Encoding:
+    /// identity`, requiring exact HTTP `200`, rejecting non-`identity` `Content-Encoding`, and
+    /// verifying `Content-Length` truncation.
+    pub async fn download_bytes(&self, path: &str, limit: u64) -> Result<Vec<u8>, DownloadError> {
+        let (mut resp, declared_len) = self.send_download_get(path, limit)?;
+        let cap = declared_len.map_or(0, |n| usize::try_from(n.min(limit)).unwrap_or(0));
+        let mut out = Vec::with_capacity(cap);
+        finish_download_stream(path, &mut resp, declared_len, limit, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -645,16 +679,7 @@ impl super::Server {
             .exchange_with_limit("GET", path, None, Some(Duration::from_secs(60)), &[], limit)
             .await
             .map_err(DownloadError::Wire)?;
-        if (200..=299).contains(&answer.status) && answer.status != 200 {
-            return Err(DownloadError::Wire(WireError::new(
-                "GET",
-                path,
-                WireKind::NotOpenCode {
-                    status: answer.status,
-                    what: unexpected_download_status(answer.status),
-                },
-            )));
-        }
+        // `Answer::bytes` enforces exact HTTP `200` (rejecting `204`, `206`, and other `2xx`).
         let bytes = answer.bytes("GET", path).map_err(DownloadError::Wire)?;
         if bytes.len() as u64 > limit {
             return Err(DownloadError::Wire(WireError::new(

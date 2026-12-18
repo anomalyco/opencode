@@ -19,6 +19,8 @@ use crate::FilesHost;
 
 /// Maximum concurrent background file downloads allowed at once.
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
+/// Maximum size for the fallback `/api/skill` JSON catalog read (`64 MiB`, matching `inline_limit`).
+const MAX_SKILL_LIST_BYTES: u64 = 64 << 20;
 
 type DownloadKey = (String, String);
 type DownloadOutcome = Result<String, DownloadError>;
@@ -167,21 +169,17 @@ fn local_workspace_root(host: &dyn FilesHost, sid: &str, directory: &str) -> Opt
 /// Whether `path` can be downloaded even when it is not an in-memory text document (cached PDF
 /// bytes, a local file inside the workspace root, or a live remote/machine/skill file).
 pub(crate) fn can_download(host: &dyn FilesHost, sid: &str, path: &str) -> bool {
-    if host
-        .files()
-        .sessions
-        .get(sid)
-        .and_then(|w| w.pdfs.get(path))
-        .is_some_and(crate::pdf::FilePdf::has_bytes)
-    {
-        return true;
-    }
+    let Some((server, directory)) = live_source(host, sid, path) else {
+        return host
+            .files()
+            .sessions
+            .get(sid)
+            .and_then(|w| w.pdfs.get(path))
+            .is_some_and(crate::pdf::FilePdf::has_bytes);
+    };
     if !is_safe_path(path) {
         return false;
     }
-    let Some((server, directory)) = live_source(host, sid, path) else {
-        return false;
-    };
     #[cfg(not(target_arch = "wasm32"))]
     if server.is_local() && !crate::data::is_virtual(path) {
         let Some(root) = local_workspace_root(host, sid, &directory) else {
@@ -211,30 +209,40 @@ pub(crate) fn start(
 ) {
     let save_name = browser_policy::sanitize_download_name(name);
     let key = download_key(host, sid, path);
-    let cached_text = if source {
-        host.files()
+    let live = live_source(host, sid, path);
+    // Reuse in-memory text only for fixtures and local non-virtual files (whose reads already
+    // enforce exact HTTP 200 in `Answer::bytes`). Remote text, PDFs, and virtual files always run
+    // through the hardened exact-200 / `Content-Encoding` / `Content-Length` path when live.
+    let use_cached_text = source
+        && match &live {
+            None => true,
+            Some((server, _)) => server.is_local() && !crate::data::is_virtual(path),
+        };
+    if use_cached_text {
+        let cached_text = host
+            .files()
             .sessions
             .get(sid)
             .and_then(|w| w.docs.get(path))
             .filter(|d| d.content().is_text())
-            .map(|d| d.text().to_owned())
-    } else {
-        None
+            .map(|d| d.text().to_owned());
+        if let Some(text) = cached_text {
+            save_bytes(host, key, save_name, text.into_bytes(), tx);
+            return;
+        }
+    }
+    let Some((server, directory)) = live else {
+        let cached_pdf = host
+            .files()
+            .sessions
+            .get(sid)
+            .and_then(|w| w.pdfs.get(path))
+            .and_then(|p| p.bytes.clone());
+        if let Some(bytes) = cached_pdf {
+            save_bytes(host, key, save_name, bytes, tx);
+        }
+        return;
     };
-    if let Some(text) = cached_text {
-        save_bytes(host, key, save_name, text.into_bytes(), tx);
-        return;
-    }
-    let cached_pdf = host
-        .files()
-        .sessions
-        .get(sid)
-        .and_then(|w| w.pdfs.get(path))
-        .and_then(|p| p.bytes.clone());
-    if let Some(bytes) = cached_pdf {
-        save_bytes(host, key, save_name, bytes, tx);
-        return;
-    }
     if !is_safe_path(path) {
         report(
             host,
@@ -245,9 +253,6 @@ pub(crate) fn start(
         );
         return;
     }
-    let Some((server, directory)) = live_source(host, sid, path) else {
-        return;
-    };
     if directory.contains('\0') {
         report(
             host,
@@ -276,12 +281,7 @@ pub(crate) fn start(
         });
     } else if crate::data::is_virtual_skill(path) {
         spawn_native(host, key, tx, move || {
-            let bytes = opencode_kit::async_task::block_on_fast(fetch_skill_download(
-                &server,
-                &directory,
-                &path_owned,
-            ))?;
-            save_download_bytes(&save_name, &bytes).map_err(DownloadError::Local)
+            download_skill_native(&server, &directory, &path_owned, &save_name)
         });
     } else {
         let (route, _) = crate::video::remote_read_request(&directory, path);
@@ -465,7 +465,7 @@ fn spawn_wasm(
     let spawned = opencode_kit::async_task::spawn_async("file-download", async move {
         let guard = DownloadGuard::new(sender, waker, guard_key);
         let bytes = if crate::data::is_virtual_skill(&path) {
-            fetch_skill_download(&server, &directory, &path).await
+            fetch_skill_wasm(&server, &directory, &path).await
         } else {
             let (route, _) = crate::video::remote_read_request(&directory, &path);
             server.download_bytes(&route, MAX_DOWNLOAD_BYTES).await
@@ -480,34 +480,58 @@ fn spawn_wasm(
     }
 }
 
-async fn fetch_skill_download(
+#[cfg(not(target_arch = "wasm32"))]
+fn download_skill_native(
+    server: &Server,
+    directory: &str,
+    path: &str,
+    save_name: &str,
+) -> DownloadOutcome {
+    let (direct, list) = crate::data::skill_read_routes(directory, path);
+    if let Some(route) = direct {
+        match server.download_file(&route, save_name, MAX_DOWNLOAD_BYTES) {
+            Err(DownloadError::Wire(err)) if err.status() == Some(404) => {}
+            other => return other,
+        }
+    }
+    let bytes = opencode_kit::async_task::block_on_fast(
+        server.download_bytes(&list, MAX_SKILL_LIST_BYTES),
+    )?;
+    let body = opencode_kit::servers::fs::find_skill_content_bytes(&bytes, path)
+        .map(String::into_bytes)
+        .ok_or_else(|| skill_not_found(path))?;
+    save_download_bytes(save_name, &body).map_err(DownloadError::Local)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_skill_wasm(
     server: &Server,
     directory: &str,
     path: &str,
 ) -> Result<Vec<u8>, DownloadError> {
-    match crate::data::fetch_skill_bytes(server, directory, path).await {
-        Ok(Some(bytes)) if bytes.len() as u64 > MAX_DOWNLOAD_BYTES => {
-            Err(DownloadError::Wire(WireError::new(
-                "GET",
-                path,
-                WireKind::TooLarge {
-                    limit: MAX_DOWNLOAD_BYTES,
-                    length: Some(bytes.len() as u64),
-                },
-            )))
+    let (direct, list) = crate::data::skill_read_routes(directory, path);
+    if let Some(route) = direct {
+        match server.download_bytes(&route, MAX_DOWNLOAD_BYTES).await {
+            Err(DownloadError::Wire(err)) if err.status() == Some(404) => {}
+            other => return other,
         }
-        Ok(Some(bytes)) => Ok(bytes),
-        Ok(None) => Err(DownloadError::Wire(WireError::new(
-            "GET",
-            path,
-            WireKind::Status {
-                status: 404,
-                tag: None,
-                message: None,
-            },
-        ))),
-        Err(err) => Err(DownloadError::Wire(err)),
     }
+    let bytes = server.download_bytes(&list, MAX_SKILL_LIST_BYTES).await?;
+    opencode_kit::servers::fs::find_skill_content_bytes(&bytes, path)
+        .map(String::into_bytes)
+        .ok_or_else(|| skill_not_found(path))
+}
+
+fn skill_not_found(path: &str) -> DownloadError {
+    DownloadError::Wire(WireError::new(
+        "GET",
+        path,
+        WireKind::Status {
+            status: 404,
+            tag: None,
+            message: None,
+        },
+    ))
 }
 
 /// Drains completed background file downloads and shows their toast feedback.
