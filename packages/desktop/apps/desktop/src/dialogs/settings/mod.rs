@@ -290,6 +290,10 @@ impl SettingsHost for App {
         let _ = tx;
     }
 
+    fn proxy_needs_restart(&self) -> bool {
+        net_trust::proxy::changed_since_launch()
+    }
+
     fn play_sound(&mut self, id: &str) {
         crate::sounds::play(id);
     }
@@ -608,6 +612,7 @@ impl SettingsHost for App {
     }
 
     fn on_settings_changed(&mut self) {
+        net_trust::proxy::configure(self.settings.proxy.config());
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
         crate::servers::sync_local_server_disabled(self.settings.disable_local_server, self.persists());
         crate::appearance::sync_renderer_boot_marker_on_save(self.settings.renderer, self.persists());
