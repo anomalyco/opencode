@@ -315,7 +315,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: Layo
     };
     (s.media_store().markdown.version(), s.media_store().videos.version(), math_ver).hash(&mut h);
     // A clip's tile shows once its file is known to be there, which makes its row taller.
-    (s.transcript_media() && (scan.has(FLAG_TICK) || s.reply_index(&t.session).is_some_and(|i| i.contains(&a.id)))).then(|| s.reply_media_version(&t.session)).hash(&mut h);
+    (s.transcript_media() && (body.may_have_inline_media() || s.reply_index(&t.session).is_some_and(|i| i.contains(&a.id)))).then(|| s.reply_media_version(&t.session)).hash(&mut h);
     Some(h.finish())
 }
 

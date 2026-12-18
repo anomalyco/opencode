@@ -48,6 +48,58 @@ pub fn mentions_video(source: &str) -> bool {
     })
 }
 
+/// Image, video, and audio extensions recognized in inline-code media mentions (`opencode#68464`).
+pub const INLINE_IMAGE_EXTENSIONS: [&str; 9] = ["png", "jpeg", "jpg", "gif", "webp", "svg", "avif", "bmp", "ico"];
+pub const INLINE_VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "m4v", "mov", "webm", "ogv"];
+pub const INLINE_AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"];
+
+const INLINE_MEDIA_EXTENSION_GROUPS: [&[&str]; 3] =
+    [&INLINE_IMAGE_EXTENSIONS, &INLINE_VIDEO_EXTENSIONS, &INLINE_AUDIO_EXTENSIONS];
+
+#[inline]
+fn has_inline_media_ext(tail: &[u8]) -> bool {
+    let Some(&first) = tail.first() else {
+        return false;
+    };
+    if tail.len() < 3 || !first.is_ascii_alphabetic() {
+        return false;
+    }
+    let first_lower = first.to_ascii_lowercase();
+    for group in INLINE_MEDIA_EXTENSION_GROUPS {
+        for &ext in group {
+            let bytes = ext.as_bytes();
+            if bytes[0] == first_lower
+                && tail.get(..bytes.len()).is_some_and(|head| head.eq_ignore_ascii_case(bytes))
+                && !tail.get(bytes.len()).is_some_and(u8::is_ascii_alphanumeric)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Cheap zero-allocation reject before decompressing or Markdown-parsing a reply for inline-code
+/// media galleries (`opencode#68464`: image, video, and audio extensions inside backtick spans).
+pub fn mentions_inline_media(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let Some(first_tick) = bytes.iter().position(|&b| b == b'`') else {
+        return false;
+    };
+    let last_tick = bytes.iter().rposition(|&b| b == b'`').unwrap_or(first_tick);
+    if first_tick >= last_tick {
+        return false;
+    }
+    let inner = &bytes[first_tick + 1..last_tick];
+    inner.iter().enumerate().any(|(pos, &b)| {
+        b == b'.'
+            && pos > 0
+            && inner[pos - 1] != b'`'
+            && !inner[pos - 1].is_ascii_whitespace()
+            && has_inline_media_ext(&inner[pos + 1..])
+    })
+}
+
 /// The folder `path` is in, without a trailing separator except on a root: `src/util`,
 /// `C:\repos`, `C:\`, `/`. Empty for a single segment or a root.
 pub fn parent(path: &str) -> &str {

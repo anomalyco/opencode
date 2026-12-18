@@ -684,7 +684,7 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
             let is_last = Some(from + off) == last_mi;
             match m {
                 Message::User { text, .. } => {
-                    if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.with_str(|b| b.contains("www."))) {
+                    if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.may_have_www()) {
                         e.media_flags |= MEDIA_MD;
                     }
                 }
@@ -694,11 +694,12 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
                         match part {
                             Part::Text { text } => {
                                 if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url()) { e.media_flags |= MEDIA_MD; }
-                                if e.media_flags & MEDIA_VIDEO == 0 && text.with_str(|b| b.contains('[') && opencode_kit::path::mentions_video(b)) {
+                                if e.media_flags & MEDIA_VIDEO == 0 && text.may_have_video_link() {
                                     e.media_flags |= MEDIA_VIDEO;
                                 }
-                                if e.media_flags & MEDIA_GALLERY == 0 && text.may_have_tick()
-                                    && text.with_str(|b| !session_view::media::parse::media_mentions(b).is_empty())
+                                if e.media_flags & MEDIA_GALLERY == 0
+                                    && text.may_have_inline_media()
+                                    && text.with_str(session_view::media::parse::has_media_mentions)
                                 {
                                     e.media_flags |= MEDIA_GALLERY;
                                 }
