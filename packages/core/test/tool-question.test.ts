@@ -76,6 +76,8 @@ describe("QuestionTool", () => {
       const registry = yield* Tool.Service
       const definition = (yield* toolDefinitions(registry)).find((tool) => tool.name === QuestionTool.name)
 
+      expect(definition?.description).toContain("at the end of a turn")
+      expect(definition?.description).not.toContain("during execution")
       expect(definition?.inputSchema).toHaveProperty("properties.questions.type", "array")
       expect(definition?.inputSchema).toHaveProperty("properties.questions.minItems", 1)
       expect(definition?.inputSchema).toHaveProperty("properties.questions.items")
@@ -255,6 +257,25 @@ describe("QuestionTool", () => {
         expect(error).toBeInstanceOf(QuestionTool.CancelledError)
         expect(error).toHaveProperty("message", "The user dismissed this question")
       }
+    }),
+  )
+
+  it.effect("anchors question form metadata to the execute call ID inside Code Mode", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      const code = `return await tools.question(${JSON.stringify(questionInput)})`
+      const result = yield* executeTool(yield* Tool.Service, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-ex-q", name: "execute", input: { code } },
+      })
+      expect(capturedInput()?.metadata).toEqual({
+        kind: "question",
+        tool: { messageID: toolIdentity.messageID, id: "call-ex-q" },
+      })
+      expect(result).toMatchObject({ output: { output: '{"answers":[["Build"]]}' } })
     }),
   )
 })

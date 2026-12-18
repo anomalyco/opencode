@@ -1,18 +1,24 @@
+import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Deferred, Effect, Option, Schema, Semaphore } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { Model } from "../../model.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
+import { Session } from "../../session.js"
 import { SessionAffinity } from "../../session/affinity.js"
+import { SessionMessage } from "../../session/message.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
+import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -21,19 +27,19 @@ const callbackPort = 1455
 const callbackFallbackPort = 1457
 const callbackBindAttempts = 10
 const callbackBindRetryDelay = 200
+
+export const CallbackBindRetryDelay = Context.Reference<number>("@opencode/OpenAI/CallbackBindRetryDelay", {
+  defaultValue: () => callbackBindRetryDelay,
+})
 const pollingSafetyMargin = 3000
 const codexBaseURL = "https://chatgpt.com/backend-api/codex"
 const browserMethodID = Integration.MethodID.make("chatgpt-browser")
 const headlessMethodID = Integration.MethodID.make("chatgpt-headless")
-// Codex rejects gpt-5.5 and older models, including gpt-5.3-codex-spark, for ChatGPT accounts.
+// Used when the catalog has no Codex list: Codex rejects gpt-5.5 and older models, including gpt-5.3-codex-spark,
+// for ChatGPT accounts.
 const codexDisallowed = new Set(["gpt-5.6"])
 // The image models the Codex client generates and edits with on the Codex login.
 const codexImageModels = new Set(["gpt-image-2"])
-
-type Pkce = {
-  verifier: string
-  challenge: string
-}
 
 type TokenResponse = {
   id_token: string
@@ -63,8 +69,8 @@ const browser = (app: App.Info) =>
     },
     authorize: () =>
       Effect.gen(function* () {
-        const pkce = yield* Effect.promise(generatePKCE)
-        const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
+        const pkce = yield* OauthLoopback.pkce()
+        const state = OauthLoopback.random()
         const code = yield* Deferred.make<string, Error>()
         // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
         const { createServer } = yield* Effect.promise(() => import("node:http"))
@@ -77,21 +83,25 @@ const browser = (app: App.Info) =>
           const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
           const value = url.searchParams.get("code")
           if (error) {
-            Effect.runFork(Deferred.fail(code, new Error(error)))
+            Deferred.doneUnsafe(code, Exit.fail(new Error(error)))
             response
               .writeHead(400, { "Content-Type": "text/html" })
-              .end(OauthCallbackPage.error(error, { provider: "ChatGPT" }))
+              .end(
+                url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                  ? OauthCallbackPage.cancelled({ provider: "ChatGPT" })
+                  : OauthCallbackPage.error(error, { provider: "ChatGPT" }),
+              )
             return
           }
           if (!value || url.searchParams.get("state") !== state) {
             const message = value ? "Invalid OAuth state" : "Missing authorization code"
-            Effect.runFork(Deferred.fail(code, new Error(message)))
+            Deferred.doneUnsafe(code, Exit.fail(new Error(message)))
             response
               .writeHead(400, { "Content-Type": "text/html" })
               .end(OauthCallbackPage.error(message, { provider: "ChatGPT" }))
             return
           }
-          Effect.runFork(Deferred.succeed(code, value))
+          Deferred.doneUnsafe(code, Exit.succeed(value))
           response
             .writeHead(200, { "Content-Type": "text/html" })
             .end(OauthCallbackPage.success({ provider: "ChatGPT" }))
@@ -114,21 +124,23 @@ const browser = (app: App.Info) =>
   }) satisfies IntegrationOAuthMethodRegistration
 
 function listen(server: Server) {
-  return bind(server, callbackPort).pipe(
-    Effect.as(callbackPort),
-    Effect.catchIf(addressInUse, () =>
-      cancel(callbackPort).pipe(
-        Effect.ignore,
-        Effect.andThen(Effect.sleep(callbackBindRetryDelay)),
-        Effect.andThen(bindWithRetry(server, callbackPort, callbackBindAttempts - 1)),
-        Effect.as(callbackPort),
-        Effect.catchIf(addressInUse, () =>
-          bindWithRetry(server, callbackFallbackPort, callbackBindAttempts).pipe(
-            Effect.as(callbackFallbackPort),
-            Effect.catchIf(addressInUse, () =>
-              Effect.fail(
-                new Error(
-                  `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+  return Effect.flatMap(CallbackBindRetryDelay, (retryDelay) =>
+    bind(server, callbackPort).pipe(
+      Effect.as(callbackPort),
+      Effect.catchIf(addressInUse, () =>
+        cancel(callbackPort).pipe(
+          Effect.ignore,
+          Effect.andThen(Effect.sleep(retryDelay)),
+          Effect.andThen(bindWithRetry(server, callbackPort, callbackBindAttempts - 1, retryDelay)),
+          Effect.as(callbackPort),
+          Effect.catchIf(addressInUse, () =>
+            bindWithRetry(server, callbackFallbackPort, callbackBindAttempts, retryDelay).pipe(
+              Effect.as(callbackFallbackPort),
+              Effect.catchIf(addressInUse, () =>
+                Effect.fail(
+                  new Error(
+                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+                  ),
                 ),
               ),
             ),
@@ -139,11 +151,11 @@ function listen(server: Server) {
   )
 }
 
-function bindWithRetry(server: Server, port: number, attempts: number): Effect.Effect<void, Error> {
+function bindWithRetry(server: Server, port: number, attempts: number, retryDelay: number): Effect.Effect<void, Error> {
   return bind(server, port).pipe(
     Effect.catchIf(
       (error) => addressInUse(error) && attempts > 1,
-      () => Effect.sleep(callbackBindRetryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1))),
+      () => Effect.sleep(retryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1, retryDelay))),
     ),
   )
 }
@@ -234,6 +246,128 @@ const headless = (app: App.Info) =>
     refresh: (value) => refresh(headlessMethodID, value, app),
   }) satisfies IntegrationOAuthMethodRegistration
 
+// Persistent mode is a session instruction, so turning it on or off reaches the model as a durable, in-order update.
+const PERSISTENT_KEY = "openai.persistent-mode"
+const PERSISTENT_INSTRUCTIONS = `<persistent_mode>
+Persistent mode is active until a later update disables it. Follow the user's goals through to a verified result. Respect explicit time limits, scope, pauses and stop requests.
+Before finishing, consider what you would do if the user said "keep going". If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
+</persistent_mode>`
+
+// HACK: Persistent mode's deadline and clock are recorded as hidden synthetic messages, then rewritten to developer
+// messages on the way out. A proper mechanism replaces this later this week; do not copy it.
+const PERSISTENT_REMINDER = "openai.persistent-reminder"
+// OpenAI's turn budget for gpt-6.3-astra, minus its pointer to a clock tool opencode doesn't have.
+const PERSISTENT_BUDGET = `# Instructions
+
+Be extremely persistent. Use your 24-hour time budget fully to produce the best answer you can. Keep improving and verifying your work before submitting your final answer.
+
+Before ending your turn, ask yourself what you would do next if the user simply replied “keep going.” If that would meaningfully improve, complete, or verify the requested result and is within scope, do it now and reassess.
+
+You will be given a deadline to complete your task. Make sure to be as thorough as possible within that time budget.`
+const PERSISTENT_BUDGET_MS = 86_400_000
+const PERSISTENT_RENEWAL_MS = 43_200_000
+const PERSISTENT_CLOCK_MS = 1_000
+const PersistentReminder = Schema.Struct({
+  clock: Schema.Number,
+  budget: Schema.optionalKey(Schema.Struct({ deadline: Schema.Number, renewed: Schema.Number })),
+})
+const decodeReminder = Schema.decodeUnknownOption(PersistentReminder)
+
+const utc = (at: number) => `${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC`
+
+const isPersistent = (model: Model.Ref | undefined) =>
+  model?.providerID === Provider.ID.openai && model.variant === "persistent"
+
+export const OpenAIPersistentRemindersPlugin = define({
+  id: "opencode.provider.openai.persistent-reminders",
+  effect: Effect.fn(function* (ctx) {
+    // HACK: core's own session service, until plugins can read history (planned with this hack's replacement). Every
+    // reminder carries the state after it, so the newest one survives compaction, restarts and reloads.
+    const sessions = yield* Session.Service
+    const reminderOf = (message: SessionMessage.Info) =>
+      message.type === "synthetic" ? decodeReminder(message.metadata?.[PERSISTENT_REMINDER]) : Option.none()
+    const lastReminder = Effect.fn("OpenAIPersistentReminders.last")(function* (sessionID: Session.ID, pages: number) {
+      let cursor: SessionMessage.ID | undefined
+      for (let page = 0; page < pages; page++) {
+        const messages = yield* sessions.messages({
+          sessionID,
+          type: "synthetic",
+          order: "desc",
+          limit: 20,
+          cursor: cursor === undefined ? undefined : { id: cursor, direction: "next" },
+        })
+        const found = Option.firstSomeOf(messages.map(reminderOf))
+        if (Option.isSome(found) || messages.length < 20) return Option.getOrUndefined(found)
+        cursor = messages.at(-1)?.id
+      }
+      return undefined
+    })
+    yield* ctx.session.hook("experimental.step", (event) =>
+      Effect.gen(function* () {
+        const remind = (texts: ReadonlyArray<string>, state: typeof PersistentReminder.Type) =>
+          texts.forEach((text) => event.messages.push({ text, metadata: { [PERSISTENT_REMINDER]: state } }))
+        const entries = yield* ctx.session.instructions.entry.list({ sessionID: event.sessionID })
+        const active =
+          entries.some((entry) => entry.key === PERSISTENT_KEY) &&
+          !(yield* ctx.session.get({ sessionID: event.sessionID })).parentID
+        if (!active) {
+          // Persistent steps each leave a reminder, so a live budget is among the newest synthetic messages.
+          const last = yield* lastReminder(event.sessionID, 1)
+          if (last?.budget)
+            remind(["The previous reasoning budget and deadline no longer apply."], { clock: last.clock })
+          return
+        }
+        // The newest reminder in the window since the last compaction is the session's newest one.
+        const window = yield* sessions.context(event.sessionID)
+        const shown = Option.getOrUndefined(Option.firstSomeOf(window.toReversed().map(reminderOf)))
+        const last = shown ?? (yield* lastReminder(event.sessionID, Number.POSITIVE_INFINITY))
+        const now = yield* Clock.currentTimeMillis
+        // Nothing happened since the last reminders, as when a control or a move takes over the boundary: no new turn.
+        const idle = window.length > 0 && Option.isSome(reminderOf(window[window.length - 1]))
+        const budget = event.first && !idle ? undefined : last?.budget
+        const renew = budget === undefined || now - budget.renewed >= PERSISTENT_RENEWAL_MS
+        const renewed = renew ? now : budget.renewed
+        const deadline = renew ? now + PERSISTENT_BUDGET_MS : budget.deadline
+        // A compacted window no longer shows the budget, even while its deadline carries on.
+        const full = budget === undefined || shown?.budget === undefined
+        const tick = full || shown === undefined || now - shown.clock >= PERSISTENT_CLOCK_MS
+        remind(
+          [
+            ...(full
+              ? [
+                  `<developer_instructions>${PERSISTENT_BUDGET}</developer_instructions>\n\nThe task deadline is ${utc(deadline)}.`,
+                ]
+              : renew
+                ? [
+                    `<developer_instructions>The task deadline is ${utc(deadline)}. This replaces the previous task deadline.</developer_instructions>`,
+                  ]
+                : []),
+            ...(tick ? [`<current_time_reminder>It is ${utc(now)}.</current_time_reminder>`] : []),
+          ],
+          { clock: tick ? now : (shown?.clock ?? now), budget: { deadline, renewed } },
+        )
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("failed to remind Persistent mode", { sessionID: event.sessionID, cause }),
+        ),
+      ),
+    )
+    const asDeveloper = (event: SessionRequest) =>
+      Effect.sync(() => {
+        if (!event.messages.some((message) => message.metadata?.[PERSISTENT_REMINDER] !== undefined)) return
+        event.messages = event.messages.map((message) =>
+          message.metadata?.[PERSISTENT_REMINDER] === undefined
+            ? message
+            : Message.make({
+                id: message.id,
+                role: "system",
+                content: message.content.flatMap((part) => (part.type === "text" ? [part] : [])),
+              }),
+        )
+      })
+    for (const name of ["context", "compaction", "generate"] as const) yield* ctx.session.hook(name, asDeveloper)
+  }),
+})
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
@@ -259,6 +393,8 @@ export const OpenAIPlugin = define({
       editor.method.update(headless(ctx.app))
     })
     yield* load()
+    // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.
+    const plan = yield* OpenAISubscriptionModels.track("openai-codex", ctx.provider.reload())
     // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
     const configured = yield* configuredSettings(Provider.ID.openai)
     yield* ctx.provider.transform((providers) => {
@@ -285,12 +421,35 @@ export const OpenAIPlugin = define({
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
+          const apiID = draft.modelID ?? draft.id
+          if (apiID === "gpt-6.3-astra" && !draft.variants.some((variant) => variant.id === "persistent")) {
+            draft.variants = [
+              ...draft.variants,
+              {
+                id: Model.VariantID.make("persistent"),
+                settings: {
+                  reasoningEffort: "disabled",
+                  reasoningSummary: "auto",
+                  include: ["reasoning.encrypted_content"],
+                },
+              },
+            ]
+          }
           if (!chatgpt) return
+          if (plan.current) {
+            if (!plan.current.has(draft.id)) {
+              draft.enabled = false
+              return
+            }
+            const modalities = plan.current.get(draft.id)
+            if (modalities) draft.capabilities = Model.mergeCapabilities(modalities, draft.capabilities)
+            draft.cost = []
+            return
+          }
           if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
             draft.enabled = false
             return
           }
-          const apiID = draft.modelID ?? draft.id
           if (draft.type === "image") {
             if (codexImageModels.has(apiID)) draft.cost = []
             else draft.enabled = false
@@ -323,6 +482,27 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
+    // A session without its own model runs its agent's, so the agent decides then.
+    const syncPersistent = (sessionID: Session.ID) =>
+      Effect.gen(function* () {
+        const session = yield* ctx.session.get({ sessionID })
+        // The default agent comes first.
+        const agents = session.model ? [] : (yield* ctx.agent.list()).data
+        const agent = session.agent === undefined ? agents[0] : agents.find((item) => item.id === session.agent)
+        const active = isPersistent(session.model ?? agent?.model)
+        const entries = yield* ctx.session.instructions.entry.list({ sessionID })
+        const present = entries.some((entry) => entry.key === PERSISTENT_KEY)
+        if (active && !present)
+          yield* ctx.session.instructions.entry.put({ sessionID, key: PERSISTENT_KEY, value: PERSISTENT_INSTRUCTIONS })
+        if (!active && present) yield* ctx.session.instructions.entry.remove({ sessionID, key: PERSISTENT_KEY })
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to sync Persistent mode", { sessionID, cause })))
+    // A prompt is admitted before its step reads instructions, so the first Persistent step already sees them.
+    yield* ctx.session.hook("prompt", (event) => syncPersistent(event.sessionID))
+    // Switching mid-turn applies from the next step.
+    yield* ctx.event.subscribe({ types: ["session.model.selected", "session.agent.selected"] }).pipe(
+      Stream.runForEach((event) => syncPersistent(event.data.sessionID)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {
@@ -341,7 +521,7 @@ function headers(contentType: string, app: App.Info) {
   return { "Content-Type": contentType, "User-Agent": App.useragent(app) }
 }
 
-function exchange(code: string, redirect: string, pkce: Pkce, app: App.Info) {
+function exchange(code: string, redirect: string, pkce: OauthLoopback.Pkce, app: App.Info) {
   return request<TokenResponse>(`${issuer}/oauth/token`, {
     method: "POST",
     headers: headers("application/x-www-form-urlencoded", app),
@@ -395,18 +575,7 @@ function credential(methodID: Integration.MethodID, tokens: TokenResponse) {
   })
 }
 
-async function generatePKCE(): Promise<Pkce> {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-  const verifier = Array.from(crypto.getRandomValues(new Uint8Array(43)), (byte) => chars[byte % chars.length]).join("")
-  const challenge = base64UrlEncode(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
-  return { verifier, challenge }
-}
-
-function base64UrlEncode(buffer: ArrayBuffer) {
-  return Buffer.from(buffer).toString("base64url")
-}
-
-function authorizeURL(redirect: string, pkce: Pkce, state: string) {
+function authorizeURL(redirect: string, pkce: OauthLoopback.Pkce, state: string) {
   return `${issuer}/oauth/authorize?${new URLSearchParams({
     response_type: "code",
     client_id: clientID,

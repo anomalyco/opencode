@@ -50,9 +50,39 @@ describe("InstructionBuiltIns", () => {
           `  Workspace root folder: ${projectDirectory}`,
           "  Is directory a git repo: yes",
           `  Platform: ${process.platform}`,
-          `  Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
           "</env>",
+          "",
+          `Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
         ].join("\n"),
+      )
+    }),
+  )
+
+  it.effect("omits and removes the server temporary directory when running on a paired machine", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(timestamp)
+      const context = yield* InstructionBuiltIns.Service
+
+      const remote = yield* readInitial(yield* context.load({ cwd: { path: "gpu:/work/app", machine: "gpu" } }))
+      expect(remote.values["core/temp-dir"]).toBeUndefined()
+      expect(remote.text).not.toContain(temporary)
+
+      const local = yield* readInitial(yield* context.load())
+      expect(local.values["core/temp-dir"]).toBe(temporary)
+
+      const movedToRemote = yield* readUpdate(
+        yield* context.load({ cwd: { path: "gpu:/work/app", machine: "gpu" } }),
+        local,
+      )
+      expect(movedToRemote.values["core/temp-dir"]).toBeUndefined()
+      expect(movedToRemote.text).toContain(
+        `The server temporary directory ${temporary} no longer applies while running on another machine.`,
+      )
+
+      const movedBack = yield* readUpdate(yield* context.load(), movedToRemote)
+      expect(movedBack.values["core/temp-dir"]).toBe(temporary)
+      expect(movedBack.text).toContain(
+        `Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
       )
     }),
   )

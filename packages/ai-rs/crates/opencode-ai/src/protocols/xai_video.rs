@@ -1,0 +1,320 @@
+//! xAI Video protocol (`/videos/generations`, `/videos/edits`, `/videos/extensions`, `/videos/{id}`).
+//!
+//! Mirrors `packages/ai/src/protocols/xai-video.ts`.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::api::Api;
+use crate::error::Result;
+use crate::generation::GenerationStatus;
+use crate::media::protocol::{
+    DecodeContext, FailureKind, MediaBody, MediaIdentity, MediaProtocolKind, MediaReference,
+    PollContext, StartedToken, StatusState, TextOutput, VideoRouteProtocol, encode_uri_component,
+    map_failure, media_reference, xai_usage,
+};
+use crate::media::video::{VideoRequest, VideoResponse};
+use crate::protocols::shared::json_number_f64;
+use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
+use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::transport::{BoxFuture, ExecutedResponse};
+
+pub const PATH: &str = "/videos/generations";
+pub const EDIT_PATH: &str = "/videos/edits";
+pub const EXTEND_PATH: &str = "/videos/extensions";
+pub const STATUS_PATH: &str = "/videos";
+
+const ROUTE: MediaIdentity = MediaIdentity::new("xai-video", "xAI Video", "xai");
+
+const STATUS_TABLE: &[(&str, StatusState)] = &[
+    ("pending", StatusState::Running),
+    ("done", StatusState::Completed),
+    ("failed", StatusState::Failed),
+    ("expired", StatusState::Expired),
+];
+
+const FAILURES: &[(&str, FailureKind)] = &[
+    ("invalid_argument", FailureKind::InvalidRequest),
+    ("failed_precondition", FailureKind::InvalidRequest),
+    ("permission_denied", FailureKind::Authentication),
+    ("imagine:content-moderated", FailureKind::ContentFilter),
+];
+
+/// Typed native options for xAI Video.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct XaiVideoOptions {
+    /// Mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Video.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<Value>,
+    /// Reference audios.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_audios: Option<Vec<Value>>,
+}
+
+impl From<XaiVideoOptions> for NativeOptions {
+    fn from(options: XaiVideoOptions) -> Self {
+        match serde_json::to_value(options) {
+            Ok(Value::Object(map)) => map,
+            _ => Map::new(),
+        }
+    }
+}
+
+pub struct XaiVideoProtocol;
+
+pub fn api() -> Api {
+    Api::video("xai-video", Arc::new(XaiVideoProtocol))
+}
+
+fn media_input_json(asset: &MediaAsset) -> Result<Value> {
+    match media_reference(asset, Some(ROUTE.provider), ROUTE.name)? {
+        MediaReference::Ref(id) => Ok(json!({ "file_id": id })),
+        MediaReference::DataUrl(url) | MediaReference::Url(url) => Ok(json!({ "url": url })),
+    }
+}
+
+fn map_job_status(output: &TextOutput, doc: &XaiVideoStatusDoc) -> Result<GenerationStatus> {
+    output.map_status(STATUS_TABLE, &doc.status, || {
+        let code = doc.error.as_ref().and_then(|e| e.code.as_deref());
+        let detail = doc.error.as_ref().and_then(|e| e.message.as_deref());
+        let code_part = code.map(|c| format!(" ({c})")).unwrap_or_default();
+        let detail_part = detail.map(|m| format!(": {m}")).unwrap_or_default();
+        output.failed(
+            format!("{} generation failed{code_part}{detail_part}", ROUTE.name),
+            map_failure(FAILURES, code),
+        )
+    })
+}
+
+fn progress_fraction(progress: Option<f64>) -> Option<f64> {
+    let p = progress?;
+    (0.0..=100.0).contains(&p).then_some(p / 100.0)
+}
+
+impl VideoRouteProtocol for XaiVideoProtocol {
+    fn id(&self) -> &'static str {
+        ROUTE.id
+    }
+
+    fn kind(&self) -> MediaProtocolKind {
+        MediaProtocolKind::Queued
+    }
+
+    fn start_path(&self, request: &VideoRequest) -> String {
+        match request.native.get("mode").and_then(Value::as_str) {
+            Some("edit") => EDIT_PATH.to_owned(),
+            Some("extend") => EXTEND_PATH.to_owned(),
+            _ => PATH.to_owned(),
+        }
+    }
+
+    fn encode_start(&self, request: &VideoRequest) -> Result<MediaBody> {
+        if request
+            .references
+            .iter()
+            .any(|a| a.kind() == MediaKind::Video)
+        {
+            return Err(ROUTE.unsupported(
+                "video.references",
+                format!("{} has no reference video input", ROUTE.name),
+            ));
+        }
+
+        let mut body = Map::new();
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
+        body.insert("prompt".into(), Value::String(request.prompt.clone()));
+        if let Some(start) = &request.start {
+            body.insert("image".into(), media_input_json(start)?);
+        }
+        if let Some(end) = &request.end {
+            body.insert("last_frame".into(), media_input_json(end)?);
+        }
+
+        let mut images = Vec::new();
+        let mut audios = Vec::new();
+        for asset in &request.references {
+            if asset.kind() == MediaKind::Audio {
+                let r = media_reference(asset, Some(ROUTE.provider), ROUTE.name)?;
+                audios.push(json!({ "url": r.value() }));
+            } else {
+                images.push(media_input_json(asset)?);
+            }
+        }
+        if !images.is_empty() {
+            body.insert("reference_images".into(), Value::Array(images));
+        }
+        if !audios.is_empty() {
+            body.insert("reference_audios".into(), Value::Array(audios));
+        }
+        if let Some(d) = request.duration
+            && let Some(num) = json_number_f64(d.as_secs_f64())
+        {
+            body.insert("duration".into(), num);
+        }
+        if let Some(aspect) = &request.aspect
+            && !(aspect == "auto" && request.start.is_some())
+        {
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
+        }
+        if let Some(res) = &request.resolution {
+            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+        }
+        if let Some(sound) = request.sound {
+            body.insert("generate_audio".into(), Value::Bool(sound));
+        }
+
+        let mut native_out = Map::new();
+        for (k, v) in &request.native {
+            if k == "mode" {
+                continue;
+            }
+            if !v.is_null() {
+                native_out.insert(k.clone(), v.clone());
+            }
+        }
+        deep_merge_json(&mut body, native_out);
+        if let Some(overlay) = request.http.body_object()? {
+            deep_merge_json(&mut body, overlay.clone());
+        }
+        Ok(MediaBody::json(body))
+    }
+
+    fn decode_start(
+        &self,
+        response: ExecutedResponse,
+        _context: DecodeContext<VideoRequest>,
+    ) -> BoxFuture<'static, Result<StartedToken>> {
+        Box::pin(async move {
+            let (_output, decoded): (_, XaiStartDoc) = ROUTE.decode_json(response).await?;
+            Ok(StartedToken {
+                token: decoded.request_id,
+                status: GenerationStatus::Running { progress: None },
+            })
+        })
+    }
+
+    fn status_path(&self, token: &str) -> String {
+        format!("{STATUS_PATH}/{}", encode_uri_component(token))
+    }
+
+    fn decode_status(
+        &self,
+        response: ExecutedResponse,
+        _context: PollContext,
+    ) -> BoxFuture<'static, Result<GenerationStatus>> {
+        Box::pin(async move {
+            let (output, decoded): (_, XaiVideoStatusDoc) = ROUTE.decode_json(response).await?;
+            let status = map_job_status(&output, &decoded)?;
+            match status {
+                GenerationStatus::Running { .. } => Ok(GenerationStatus::Running {
+                    progress: progress_fraction(decoded.progress),
+                }),
+                other => Ok(other),
+            }
+        })
+    }
+
+    fn result_path(&self, token: &str) -> String {
+        format!("{STATUS_PATH}/{}", encode_uri_component(token))
+    }
+
+    fn decode_result(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, Result<VideoResponse>> {
+        Box::pin(async move {
+            let (output, decoded): (_, XaiVideoStatusDoc) = ROUTE.decode_json(response).await?;
+            let status = map_job_status(&output, &decoded)?;
+            if !status.is_completed() {
+                return Err(output.unfinished(status, &context.token, None));
+            }
+            let moderated =
+                decoded.video.as_ref().and_then(|v| v.respect_moderation) == Some(false);
+            let url = decoded
+                .video
+                .as_ref()
+                .and_then(|v| v.url.as_deref())
+                .filter(|u| !u.is_empty());
+            let Some(url) = url else {
+                if moderated {
+                    return Err(output.content_policy(format!(
+                        "{} withheld the video for moderation",
+                        ROUTE.name
+                    )));
+                }
+                return Err(output.invalid(format!("{} completed without a video URL", ROUTE.name)));
+            };
+
+            let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
+            if let Some(dur) = decoded.video.as_ref().and_then(|v| v.duration) {
+                asset = asset.with_info(MediaInfo {
+                    duration_seconds: Some(dur),
+                    ..MediaInfo::default()
+                });
+            }
+
+            let usage_map = decoded.usage.as_ref().and_then(Value::as_object);
+            let usage = xai_usage(usage_map);
+
+            let mut xai_meta = Map::new();
+            xai_meta.insert("requestId".into(), Value::String(context.token));
+            if let Some(m) = decoded.model {
+                xai_meta.insert("model".into(), Value::String(m));
+            }
+            if let Some(rm) = decoded.video.as_ref().and_then(|v| v.respect_moderation) {
+                xai_meta.insert("respectModeration".into(), Value::Bool(rm));
+            }
+            if let Some(u) = usage_map {
+                xai_meta.insert("usage".into(), Value::Object(u.clone()));
+            }
+            let mut native = NativeMetadata::new();
+            native.insert("xai".into(), xai_meta);
+
+            Ok(VideoResponse {
+                videos: vec![asset],
+                usage,
+                native: Some(native),
+            })
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct XaiStartDoc {
+    request_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct XaiVideoStatusDoc {
+    status: String,
+    progress: Option<f64>,
+    video: Option<XaiVideoResult>,
+    error: Option<XaiVideoError>,
+    model: Option<String>,
+    usage: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct XaiVideoResult {
+    url: Option<String>,
+    duration: Option<f64>,
+    respect_moderation: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct XaiVideoError {
+    code: Option<String>,
+    message: Option<String>,
+}

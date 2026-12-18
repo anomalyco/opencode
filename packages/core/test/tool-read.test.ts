@@ -22,6 +22,8 @@ import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { Tool } from "@opencode/core/tool"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
+import { unsupportedParts } from "@opencode/core/session/model-request"
+import { Message, ToolResultPart } from "@opencode/ai/effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { SessionInstructions } from "@opencode/core/session/instructions"
 import { Environment } from "@opencode/core/environment/index"
@@ -86,7 +88,15 @@ const files: Environment.Files = {
 }
 const environment = Layer.succeed(
   Environment.Service,
-  Environment.Service.of({ id: Environment.localID, files, spawner: Environment.makeMemoryDriver().spawner }),
+  Environment.Service.of({
+    id: Environment.localID,
+    local: true,
+    available: true,
+    path,
+    files,
+    spawner: Environment.makeMemoryDriver().spawner,
+    spawnToFile: Environment.execSpawnToFile(Environment.makeMemoryDriver().spawner, path),
+  }),
 )
 const seed = (file: string, content: string | Uint8Array = "x\n") =>
   files.write(AbsolutePath.make(file), typeof content === "string" ? encoder.encode(content) : content)
@@ -208,7 +218,7 @@ describe("ReadTool", () => {
       })
       expect(execution.status).toBe("completed")
       if (execution.status !== "completed") return
-      expect(execution.output).toEqual({ type: "text", content: "hello", offset: 1, lineCount: 1 })
+      expect(execution.output).toEqual({ type: "text", content: "hello", offset: 1 })
       expect(execution.metadata).toEqual({ truncated: false })
       expect(execution.content).toEqual([{ type: "text", text: "Read file README.md, lines 1-1\n1: hello" }])
       expect(assertions).toMatchObject([{ sessionID, action: "read", resources: ["README.md"], save: ["*"] }])
@@ -226,9 +236,10 @@ describe("ReadTool", () => {
         type: "tool",
         name: "read",
         pinned: true,
+        signature: expect.not.stringContaining("lineCount"),
       })
-      expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toContain(
-        "Reading an image or PDF automatically attaches it to the execute result",
+      expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toBe(
+        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
       )
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])
@@ -298,7 +309,7 @@ describe("ReadTool", () => {
         name: "pixel.png",
       })
       expect(execution.content).toEqual([
-        { type: "text", text: "Image read successfully" },
+        { type: "text", text: "Image read successfully: pixel.png [image/png]" },
         { type: "file", uri: `data:image/png;base64,${png}`, mime: "image/png", name: "pixel.png" },
       ])
       expect(readPaths()).toEqual([AbsolutePath.make(path.join(process.cwd(), "pixel.png"))])
@@ -312,7 +323,7 @@ describe("ReadTool", () => {
       if (settled.status !== "completed") return
       expect(settled.metadata).toEqual({ truncated: false })
       expect(settled.content).toMatchObject([
-        { type: "text", text: "Image read successfully" },
+        { type: "text", text: "Image read successfully: pixel.png [image/png]" },
         { type: "file", mime: "image/png", uri: `data:image/png;base64,${png}` },
       ])
     }),
@@ -344,7 +355,7 @@ describe("ReadTool", () => {
         mime: "image/png",
       })
       expect(settled.content).toEqual([
-        { type: "text", text: "Image read successfully" },
+        { type: "text", text: "Image read successfully: large.png [image/png]" },
         { type: "file", uri: `data:image/png;base64,${png}`, mime: "image/png", name: "large.png" },
       ])
     }),
@@ -383,7 +394,7 @@ describe("ReadTool", () => {
       ).toMatchObject({
         status: "completed",
         content: [
-          { type: "text", text: "Image read successfully" },
+          { type: "text", text: "Image read successfully: truncated.png [image/png]" },
           { type: "text", text: "[1 image omitted: could not be decoded.]" },
         ],
       })
@@ -410,7 +421,7 @@ describe("ReadTool", () => {
       ).toMatchObject({
         status: "completed",
         content: [
-          { type: "text", text: "Image read successfully" },
+          { type: "text", text: "Image read successfully: wide.png [image/png]" },
           { type: "text", text: "[1 image omitted: could not be resized below the image size limit.]" },
         ],
       })
@@ -570,7 +581,7 @@ describe("ReadTool", () => {
       ).toMatchObject({
         status: "completed",
         content: [
-          { type: "text", text: "Image read successfully" },
+          { type: "text", text: "Image read successfully: pixel.png [image/png]" },
           { type: "text", text: "[1 image omitted: could not be resized below the image size limit.]" },
         ],
       })
@@ -591,7 +602,10 @@ describe("ReadTool", () => {
         }),
       ).toMatchObject({
         status: "completed",
-        content: [{ type: "text" }, { type: "file", mime: "image/png", name: "pixel.bin" }],
+        content: [
+          { type: "text", text: "Image read successfully: pixel.bin [image/png]" },
+          { type: "file", mime: "image/png", name: "pixel.bin" },
+        ],
       })
     }),
   )
@@ -617,9 +631,59 @@ describe("ReadTool", () => {
           name: "document.pdf",
         },
         content: [
-          { type: "text", text: "PDF read successfully" },
+          { type: "text", text: "PDF read successfully: document.pdf [application/pdf]" },
           { type: "file", uri: `data:application/pdf;base64,${pdf}`, mime: "application/pdf", name: "document.pdf" },
         ],
+      })
+    }),
+  )
+
+  it.effect("returns audio as native media that only reaches models accepting audio", () =>
+    Effect.gen(function* () {
+      readBytes = Buffer.from("\0\0\0\x18ftypM4A \0\0\0\0M4A isom", "latin1")
+      const registry = yield* Tool.Service
+      const result = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-audio", name: "read", input: { path: "clip.m4a" } },
+      })
+      const file = {
+        type: "file",
+        uri: `data:audio/mp4;base64,${Buffer.from(readBytes).toString("base64")}`,
+        mime: "audio/mp4",
+        name: "clip.m4a",
+      }
+      expect(result).toMatchObject({
+        status: "completed",
+        content: [{ type: "text", text: "Audio read successfully: clip.m4a [audio/mp4]" }, file],
+      })
+      if (result.status !== "completed") return
+
+      const sent = (input: string[]) =>
+        unsupportedParts(
+          [
+            Message.tool(
+              ToolResultPart.make({
+                id: "call-audio",
+                name: "read",
+                result: { type: "content", value: result.content },
+              }),
+            ),
+          ],
+          { tools: true, input, output: ["text"] },
+        )[0]?.content[0]
+      expect(sent(["text", "audio"])).toMatchObject({ result: { value: [{ type: "text" }, file] } })
+      // The same refusal an unsupported PDF gets.
+      expect(sent(["text", "image", "pdf"])).toMatchObject({
+        result: {
+          value: [
+            { type: "text", text: "Audio read successfully: clip.m4a [audio/mp4]" },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.m4a" (this model does not support audio input). Inform the user.',
+            },
+          ],
+        },
       })
     }),
   )
@@ -631,7 +695,7 @@ describe("ReadTool", () => {
           {
             name: "pixel.png",
             mime: "image/png",
-            text: "Image read successfully",
+            text: "Image read successfully: pixel.png [image/png]",
             bytes: Buffer.from(
               "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
               "base64",
@@ -640,7 +704,7 @@ describe("ReadTool", () => {
           {
             name: "document.pdf",
             mime: "application/pdf",
-            text: "PDF read successfully",
+            text: "PDF read successfully: document.pdf [application/pdf]",
             bytes: Buffer.from("%PDF-1.7\ncontent"),
           },
         ]
@@ -1045,7 +1109,13 @@ describe("ReadTool", () => {
         },
       ])
       expect(assertions).toMatchObject([{ sessionID, action: "read", resources: ["src"], save: ["*"] }])
-      expect(readPaths()).toEqual([AbsolutePath.make(path.join(process.cwd(), "src"))])
+      expect(readPaths().toSorted()).toEqual(
+        [
+          AbsolutePath.make(path.join(process.cwd(), "src")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "AGENTS.md")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "CLAUDE.md")),
+        ].toSorted(),
+      )
     }),
   )
 
@@ -1074,7 +1144,13 @@ describe("ReadTool", () => {
           text: "Read directory src, entries 1-1\nindex.ts\n[Output truncated. Continue reading with offset: 2]",
         },
       ])
-      expect(readPaths()).toEqual([AbsolutePath.make(path.join(process.cwd(), "src"))])
+      expect(readPaths().toSorted()).toEqual(
+        [
+          AbsolutePath.make(path.join(process.cwd(), "src")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "AGENTS.md")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "CLAUDE.md")),
+        ].toSorted(),
+      )
     }),
   )
 
@@ -1109,11 +1185,9 @@ describe("ReadTool", () => {
           input: { path: "large.txt", offset: 2, limit: 1 },
         },
       })
-      expect(result).toMatchObject({
-        status: "completed",
-        output: { type: "text", content: "hello", offset: 2, lineCount: 1, next: 3 },
-      })
+      expect(result).toMatchObject({ status: "completed" })
       if (result.status !== "completed") return
+      expect(result.output).toEqual({ type: "text", content: "hello", offset: 2, next: 3 })
       expect(result.metadata).toEqual({ truncated: true })
       expect(result.content).toEqual([
         {
@@ -1122,6 +1196,21 @@ describe("ReadTool", () => {
         },
       ])
       expect(readPaths()).toEqual([AbsolutePath.make(path.join(process.cwd(), "large.txt"))])
+
+      const following = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-large-next",
+          name: "read",
+          input: { path: "large.txt", offset: result.output.next },
+        },
+      })
+      expect(following).toMatchObject({ status: "completed" })
+      if (following.status !== "completed") return
+      expect(following.output).toEqual({ type: "text", content: "c", offset: 3 })
+      expect(following.content).toEqual([{ type: "text", text: "Read file large.txt, lines 3-3\n3: c" }])
     }),
   )
 
@@ -1212,7 +1301,7 @@ describe("ReadTool", () => {
           })
           expect(file).toMatchObject({
             status: "completed",
-            output: { type: "text", content: "Line 2", offset: 2, lineCount: 1 },
+            output: { type: "text", content: "Line 2", offset: 2 },
             content: [{ type: "text", text: "Read file skill://guide/references/style.md, lines 2-2\n2: Line 2" }],
           })
 
@@ -1274,7 +1363,7 @@ describe("ReadTool", () => {
           expect(pdf).toMatchObject({
             status: "completed",
             content: [
-              { type: "text", text: "PDF read successfully" },
+              { type: "text", text: "PDF read successfully: skill://guide/references/guide.pdf [application/pdf]" },
               {
                 type: "file",
                 uri: `data:application/pdf;base64,${Buffer.from("%PDF-1.7\nguide").toString("base64")}`,

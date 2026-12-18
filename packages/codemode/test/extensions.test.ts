@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Effect, Schema } from "effect"
-import { CodeMode, Extension, Tool } from "../src/index.js"
+import { Context, Deferred, Effect, Fiber, Option, Schema, Scope } from "effect"
+import { CodeMode, Extension, Host, Tool } from "../src/index.js"
 
 const held: Array<unknown> = []
 const config = { retries: 3, nested: { deep: true } }
@@ -104,11 +104,13 @@ describe("extension functions", () => {
               files.set(text, name)
               return { name, text }
             },
-            copy: async (dest: string, source: { text: () => Promise<string> }) => [
-              dest,
-              files.get(source.text),
-              await source.text(),
-            ],
+            copy: Host.fn(
+              (args) => {
+                const [dest, source] = args as [string, { text: () => Promise<string> }]
+                return Promise.all([dest, files.get(source.text), source.text()])
+              },
+              { type: "async", takesFunctions: true },
+            ),
           },
         }),
       ],
@@ -144,7 +146,9 @@ describe("extension functions", () => {
         Extension.make({
           name: "glob",
           globals: {
-            Glob: Extension.constructible((pattern: string) => ({ match: (name: string) => name.endsWith(pattern) })),
+            Glob: Host.fn((args) => ({ match: (name: string) => name.endsWith(args[0] as string) }), {
+              constructible: true,
+            }),
           },
         }),
       ],
@@ -164,8 +168,9 @@ describe("extension functions", () => {
         Extension.make({
           name: "sum",
           globals: {
-            Sum: Extension.constructible((...values: Array<number>) =>
-              Effect.succeed({ total: values.reduce((total, value) => total + value, 0) }),
+            Sum: Host.fn(
+              (args) => Effect.succeed({ total: args.reduce<number>((total, value) => total + (value as number), 0) }),
+              { constructible: true },
             ),
           },
         }),
@@ -177,10 +182,212 @@ describe("extension functions", () => {
     expect(await value(`return new Sum((async () => { await null; return 1 })(), 2).total + 1`, target)).toBe(4)
   })
 
+  test("a Host.namespace resolves host functions through the extension hooks", async () => {
+    const calls: Array<string> = []
+    const target = CodeMode.make({
+      extensions: [
+        Extension.make({
+          name: "lazy",
+          globals: {
+            ns: Host.namespace({
+              keys: () => ["read", "nested"],
+              resolve: (path) => {
+                const found = path.join(".")
+                if (found === "read") return Host.fn((args) => `read ${args[0]}`)
+                if (found === "nested.work") return Host.fn(() => 1)
+                return Host.missing(`no ${found}`)
+              },
+            }),
+          },
+        }),
+      ],
+      hooks: {
+        "extension.before": (call) => Effect.sync(() => void calls.push(call.name)),
+        "extension.after": (call, result) => Effect.sync(() => void calls.push(`${call.name} ${result.status}`)),
+      },
+    })
+    expect(await value(`return [await ns.read("a"), ns.nested.work(), Object.keys(ns)]`, target)).toEqual([
+      "read a",
+      1,
+      ["read", "nested"],
+    ])
+    expect(calls).toEqual(["ns.read", "ns.read success", "ns.nested.work", "ns.nested.work success"])
+    expect((await failure(`ns.missing()`, target)).message).toContain("no missing")
+  })
+
   test("a class global is only a function; calling it throws the host TypeError", async () => {
     const target = CodeMode.make({ extensions: [Extension.make({ name: "cls", globals: { Bag: class Bag {} } })] })
     expect((await failure(`Bag()`, target)).message).toContain("without")
     expect((await failure(`new Bag()`, target)).message).toContain("new Bag(...) is not supported")
+  })
+
+  test("Host.fn and Host.durableFn with properties are callable, expose members, and fire hooks with dotted names", async () => {
+    const events: Array<string> = []
+    const plainWithProps = Object.assign((value: string) => `plain:${value}`, {
+      helper: (value: string) => `helper:${value}`,
+    })
+    const target = CodeMode.make({
+      extensions: [
+        Extension.make({
+          name: "agents",
+          globals: {
+            fnWithProps: Host.fn((args) => `call:${args[0]}`, {
+              type: "async",
+              properties: {
+                version: 2,
+                nested: { ping: Host.fn(() => "pong") },
+              },
+            }),
+            agent: Host.durableFn({
+              start: (args) => Effect.succeed({ prompt: String(args[0]) }),
+              wait: (data) => Effect.succeed(`ran:${data.prompt}`),
+              cancel: () => Effect.void,
+              properties: {
+                start: Host.fn((args) => Effect.succeed(`started:${args[0]}`), { type: "async" }),
+              },
+            }),
+            plain: plainWithProps,
+          },
+        }),
+      ],
+      hooks: {
+        "extension.before": (call) => Effect.sync(() => void events.push(`before:${call.extension}:${call.name}`)),
+        "extension.after": (call, result) =>
+          Effect.sync(() => void events.push(`after:${call.extension}:${call.name}:${result.status}`)),
+      },
+    })
+    expect(
+      await value(
+        `return [
+          typeof fnWithProps,
+          await fnWithProps("a"),
+          fnWithProps.version,
+          fnWithProps.nested.ping(),
+          typeof agent,
+          await agent("task"),
+          await agent.start("worker"),
+          plain("x"),
+          plain.helper("y"),
+        ]`,
+        target,
+      ),
+    ).toEqual(["function", "call:a", 2, "pong", "function", "ran:task", "started:worker", "plain:x", "helper:y"])
+    expect(events).toEqual([
+      "before:agents:fnWithProps",
+      "after:agents:fnWithProps:success",
+      "before:agents:fnWithProps.nested.ping",
+      "after:agents:fnWithProps.nested.ping:success",
+      "before:agents:agent",
+      "after:agents:agent:success",
+      "before:agents:agent.start",
+      "after:agents:agent.start:success",
+      "before:agents:plain",
+      "after:agents:plain:success",
+      "before:agents:plain.helper",
+      "after:agents:plain.helper:success",
+    ])
+  })
+
+  test("a Host.durableFn with properties suspends and resumes cleanly", async () => {
+    const events: Array<string> = []
+    let starts = 0
+    let waits = 0
+    let firstWaiting = Deferred.makeUnsafe<void>()
+    let releaseWait = Deferred.makeUnsafe<string>()
+    const ext = Extension.make({
+      name: "agents",
+      globals: {
+        agent: Host.durableFn({
+          start: (args) =>
+            Effect.sync(() => {
+              starts++
+              return { prompt: String(args[0]) }
+            }),
+          wait: (data) =>
+            Effect.gen(function* () {
+              waits++
+              yield* Deferred.succeed(firstWaiting, undefined)
+              const answer = yield* Deferred.await(releaseWait)
+              return `${data.prompt}:${answer}`
+            }),
+          cancel: () => Effect.void,
+          properties: {
+            start: Host.fn((args) => Effect.succeed(`handle:${args[0]}`), { type: "async" }),
+          },
+        }),
+      },
+    })
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before:${call.name}`)),
+      "extension.after": (call, result) => Effect.sync(() => void events.push(`after:${call.name}:${result.status}`)),
+    }
+    const target = CodeMode.make({ extensions: [ext], hooks })
+    const program = target.program(
+      `const first = await agent("work"); const second = await agent.start("after"); return [first, second]`,
+      undefined,
+      { runId: "durable-props" },
+    )
+    const fiber = Effect.runFork(program.run())
+    await Effect.runPromise(Deferred.await(firstWaiting))
+    const suspended = await Effect.runPromise(program.suspend())
+    expect(suspended.ok).toBe("suspended")
+    if (suspended.ok !== "suspended") throw new Error("expected suspend")
+    expect(await Effect.runPromise(Fiber.join(fiber))).toBe(suspended)
+    expect(starts).toBe(1)
+    expect(waits).toBe(1)
+    expect(events).toEqual(["before:agent"])
+
+    firstWaiting = Deferred.makeUnsafe<void>()
+    releaseWait = Deferred.makeUnsafe<string>()
+    const resumed = CodeMode.make({ extensions: [ext], hooks }).resume(CodeMode.toBytes(suspended.state))
+    const resumedFiber = Effect.runFork(resumed.run())
+    await Effect.runPromise(Deferred.await(firstWaiting))
+    await Effect.runPromise(Deferred.succeed(releaseWait, "done"))
+    expect(await Effect.runPromise(Fiber.join(resumedFiber))).toMatchObject({
+      ok: true,
+      value: ["work:done", "handle:after"],
+    })
+    expect(starts).toBe(1)
+    expect(waits).toBe(2)
+    expect(events).toEqual(["before:agent", "after:agent:success", "before:agent.start", "after:agent.start:success"])
+  })
+  test("host function members cross the same with or without extension hooks", async () => {
+    const made = () => 1
+    const make = () =>
+      Extension.make({
+        name: "members",
+        globals: {
+          tool: Host.fn(() => 1, {
+            properties: {
+              later: async (value: number) => value + 1,
+              now: (value: number) => value + 1,
+              make: () => made,
+              same: (fn: unknown) => fn === made,
+            },
+          }),
+          job: Host.durableFn({
+            start: () => Effect.succeed({}),
+            wait: () => Effect.succeed({ value: 1 }),
+            cancel: () => Effect.void,
+            properties: { given: (fn: unknown) => typeof fn },
+          }),
+          ns: Host.namespace({
+            keys: () => ["read"],
+            resolve: (path) =>
+              path.join(".") === "read"
+                ? Host.fn(() => 1, { properties: { given: (fn: unknown) => typeof fn } })
+                : Host.missing(`no ${path.join(".")}`),
+          }),
+        },
+      })
+    const code = `const p = tool.later(1); const f = tool.make(); return [p instanceof Promise, await p, tool.now(1) instanceof Promise, tool.same(f), job.given(() => 1), typeof ns.read()]`
+    const plain = await value(code, CodeMode.make({ extensions: [make()] }))
+    const hooked = await value(
+      code,
+      CodeMode.make({ extensions: [make()], hooks: { "extension.before": () => Effect.void } }),
+    )
+    expect(plain).toEqual(hooked)
+    expect(plain).toEqual([true, 2, false, false, "undefined", "number"])
   })
 })
 
@@ -241,17 +448,17 @@ describe("values are converted at the boundary, never shared", () => {
     expect((held[0] as Headers).get("x-a")).toBe("2")
   })
 
-  test("bytes cross as copies in both directions; ArrayBuffer comes in as Uint8Array", async () => {
+  test("typed arrays cross as copies in both directions", async () => {
     const stored = new Uint8Array([1, 2, 3])
+    const wide = new Uint16Array([7, 8])
     const target = CodeMode.make({
       extensions: [
         Extension.make({
           name: "bin",
           globals: {
             stored: () => stored,
-            buffer: () => stored.buffer,
-            wide: () => new Uint16Array(1),
-            first: (bytes: Uint8Array) => {
+            wide: () => wide,
+            first: (bytes: Uint8Array | Uint16Array) => {
               bytes[0] = 99
               return bytes.constructor.name
             },
@@ -261,12 +468,28 @@ describe("values are converted at the boundary, never shared", () => {
     })
     expect(
       await value(
-        `const b = stored(); b[0] = 42; const mine = new Uint8Array([5]); const name = first(mine); return [[...b], [...stored()], [...buffer()], b instanceof Uint8Array, name, mine[0]]`,
+        `const b = stored(); b[0] = 42; const w = wide(); w[0] = 12; const mine = new Uint8Array([5])
+         const name = first(mine); const wname = first(w)
+         return [[...b], [...stored()], b instanceof Uint8Array, name, mine[0], [...w], [...wide()], w instanceof Uint16Array, wname]`,
         target,
       ),
-    ).toEqual([[42, 2, 3], [1, 2, 3], [1, 2, 3], true, "Uint8Array", 5])
+    ).toEqual([[42, 2, 3], [1, 2, 3], true, "Uint8Array", 5, [12, 8], [7, 8], true, "Uint16Array"])
     expect([...stored]).toEqual([1, 2, 3])
-    expect((await failure(`wide()`, target)).message).toContain("produced a Uint16Array, which the program cannot hold")
+    expect([...wide]).toEqual([7, 8])
+    expect((await failure(`wide()`, target)).message).toContain("A Uint16Array cannot cross to the host as data")
+  })
+
+  test("ArrayBuffers cross as copies in both directions", async () => {
+    held.length = 0
+    expect(
+      await value(
+        `const buf = keep(new Uint8Array([1, 2]).buffer)
+         new DataView(buf).setUint8(0, 9)
+         return [buf instanceof ArrayBuffer, ...new Uint8Array(buf)]`,
+      ),
+    ).toEqual([true, 9, 2])
+    expect(held[0]).toBeInstanceOf(ArrayBuffer)
+    expect(held[0]).toEqual(new Uint8Array([1, 2]).buffer)
   })
 
   test("a __proto__ key never reaches the host object", async () => {
@@ -393,7 +616,9 @@ describe("host values with overridden methods still cross as copies", () => {
     const host = new ArrayBuffer(4)
     new Uint8Array(host).set([5, 6])
     Object.defineProperty(host, "constructor", { value: { [Symbol.species]: () => kept } })
-    expect(await value(`const x = sample(); x[0] = 99; return [x[0], x[1]]`, returning(host))).toEqual([99, 6])
+    expect(await value(`const x = new Uint8Array(sample()); x[0] = 99; return [x[0], x[1]]`, returning(host))).toEqual([
+      99, 6,
+    ])
     expect([...new Uint8Array(kept)]).toEqual([0, 0, 0, 0])
     expect([...new Uint8Array(host)]).toEqual([5, 6, 0, 0])
   })
@@ -412,7 +637,7 @@ describe("host values with overridden methods still cross as copies", () => {
     const host = new ArrayBuffer(2)
     new Uint8Array(host).set([1, 2])
     Object.defineProperty(host, "slice", { value: () => host })
-    expect(await value(`const x = sample(); x[0] = 99; return x[0]`, returning(host))).toBe(99)
+    expect(await value(`const x = new Uint8Array(sample()); x[0] = 99; return x[0]`, returning(host))).toBe(99)
     expect([...new Uint8Array(host)]).toEqual([1, 2])
   })
 
@@ -503,14 +728,16 @@ describe("Effect globals", () => {
   const web = Extension.make({
     name: "web",
     globals: {
-      fetch: Extension.async((url: string) =>
-        Effect.gen(function* () {
-          const session = yield* Session
-          sent.push(url)
-          return { url, session: session.id }
-        }),
+      fetch: Host.fn(
+        (args) =>
+          Effect.gen(function* () {
+            const session = yield* Session
+            sent.push(args[0] as string)
+            return { url: args[0], session: session.id }
+          }),
+        { type: "async" },
       ),
-      fail: Extension.async(() => Effect.fail(new RangeError("denied"))),
+      fail: Host.fn(() => Effect.fail(new RangeError("denied")), { type: "async" }),
       fs: {
         readSync: (path: string) => Session.use((session) => Effect.succeed(`${session.id}:${path}`)),
         failSync: () => Effect.fail(new RangeError("missing")),
@@ -527,6 +754,29 @@ describe("Effect globals", () => {
     // An explicit tools type argument must name the extensions too, so their requirements are never dropped.
     // @ts-expect-error web is not in the default empty extensions list
     expect(CodeMode.make<{}>({ extensions: [web] })).toBeDefined()
+  })
+
+  test("Host.DurableFn and Host.Namespace requirements join the runtime", () => {
+    const durable = Extension.make({
+      name: "durable",
+      globals: {
+        job: Host.durableFn({
+          start: () => Session.use((session) => Effect.succeed({ id: session.id })),
+          wait: (data: { readonly id: string }) =>
+            Session.use((session) => Effect.succeed({ id: `${session.id}:${data.id}` })),
+          cancel: () => Effect.void,
+        }),
+        lazy: Host.namespace({
+          keys: () => ["id"],
+          resolve: () => Host.fn(() => Session.use((session) => Effect.succeed(session.id))),
+        }),
+      },
+    })
+    const runtime = CodeMode.make({ extensions: [durable] })
+    const provided: CodeMode.Runtime<Session> = runtime
+    // @ts-expect-error Session must be provided
+    const missing: CodeMode.Runtime<never> = runtime
+    expect([provided, missing]).toEqual([runtime, runtime])
   })
 
   test("an Effect global is a promise that runs with the execution's services", async () => {
@@ -574,6 +824,49 @@ describe("Effect globals", () => {
     )
     expect(result).toMatchObject({ ok: true, value: "fetch is not allowed" })
     expect(sent).toEqual([])
+  })
+
+  test("execute and program().run() close their scope on return, throw, timeout, and interruption", async () => {
+    const closed: Array<string> = []
+    const started = Deferred.makeUnsafe<void>()
+    const scoped = Extension.make({
+      name: "scoped",
+      globals: {
+        open: Host.fn(
+          (args) =>
+            Effect.gen(function* () {
+              const name = args[0] as string
+              const scope = yield* Effect.serviceOption(Scope.Scope)
+              if (Option.isSome(scope)) {
+                yield* Scope.addFinalizer(
+                  scope.value,
+                  Effect.sync(() => void closed.push(name)),
+                )
+              }
+              return name
+            }),
+          { type: "async" },
+        ),
+        hang: Host.fn(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)), { type: "async" }),
+      },
+    })
+    const runtime = CodeMode.make({ extensions: [scoped] })
+    const ok = await Effect.runPromise(runtime.execute(`await open("a"); return 1`))
+    expect(ok).toMatchObject({ ok: true, value: 1 })
+    const err = await Effect.runPromise(runtime.execute(`await open("b"); throw new Error("boom")`))
+    expect(err.ok).toBe(false)
+    const prog = await Effect.runPromise(runtime.program(`await open("c"); return 2`).run())
+    expect(prog).toMatchObject({ ok: true, value: 2 })
+
+    const timedOut = await Effect.runPromise(
+      CodeMode.make({ extensions: [scoped], limits: { timeoutMs: 25 } }).execute(`await open("d"); while (true) {}`),
+    )
+    expect(timedOut).toMatchObject({ ok: false, error: { kind: "TimeoutExceeded" } })
+
+    const interrupted = Effect.runFork(runtime.execute(`await open("e"); await hang()`))
+    await Effect.runPromise(Deferred.await(started))
+    await Effect.runPromise(Fiber.interrupt(interrupted))
+    expect(closed).toEqual(["a", "b", "c", "d", "e"])
   })
 })
 
@@ -710,7 +1003,7 @@ describe("host errors", () => {
       { retried: true },
       ["code", "errno", "path", "detail"],
       "Error: ENOENT: no such file or directory, open 'x'",
-      "Error: open failed",
+      "Error: open failed\n    at <program>:1:7",
     ])
   })
 
@@ -745,7 +1038,9 @@ describe("host errors", () => {
     })
     expect(await value(`try { boom() } catch (e) { return e.status }`, target)).toBe(404)
     expect(reason.status).toBe(404)
-    expect((await failure(`await get()`, target)).message).toBe('Uncaught: {"status":404,"nested":{"a":1}}')
+    expect((await failure(`await get()`, target)).message).toBe(
+      'Uncaught {"status":404,"nested":{"a":1}}\n    at <program>:1:7',
+    )
   })
 })
 
@@ -802,10 +1097,11 @@ describe("configuration", () => {
     ).toThrow(`Extension "other" isn't one this runtime was made with.`)
   })
 
-  test("a global must be a function or an object", () => {
-    expect(() => Extension.make({ name: "bad", globals: { n: 1 as never } })).toThrow(
-      'Extension "bad" global "n" must be a function or an object.',
-    )
+  test("a global may be plain data, such as a path separator", async () => {
+    const target = CodeMode.make({
+      extensions: [Extension.make({ name: "path", globals: { sep: "/", nested: { delimiter: ":" } } })],
+    })
+    expect(await value(`return [sep, nested.delimiter]`, target)).toEqual(["/", ":"])
   })
 
   test("a global may not shadow a built-in or another extension", () => {

@@ -55,7 +55,7 @@ function run(args: string[], stdin?: string) {
   return Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
 }
 
-test("export is raw by default and supports explicit sanitization", async () => {
+test.concurrent("export is raw by default and supports explicit sanitization", async () => {
   const sanitization: string[] = []
   const server = Bun.serve({
     port: 0,
@@ -94,7 +94,7 @@ test("export is raw by default and supports explicit sanitization", async () => 
   }
 }, 15_000)
 
-test("export requires a session outside an interactive terminal", async () => {
+test.concurrent("export requires a session outside an interactive terminal", async () => {
   const server = Bun.serve({
     port: 0,
     fetch(request) {
@@ -122,7 +122,7 @@ test("export requires a session outside an interactive terminal", async () => {
   }
 })
 
-test("export reports a missing session without a stack trace", async () => {
+test.concurrent("export reports a missing session without a stack trace", async () => {
   const sessionID = "ses_missing"
   const server = Bun.serve({
     port: 0,
@@ -150,7 +150,7 @@ test("export reports a missing session without a stack trace", async () => {
   }
 })
 
-test("import sends the file unchanged to the resolved location", async () => {
+test.concurrent("import sends the file unchanged to the resolved location", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-import-"))
   const file = path.join(root, "session.json")
   // The server upgrades transcripts exported by earlier releases, so legacy fields must reach it intact.
@@ -199,7 +199,7 @@ test("import sends the file unchanged to the resolved location", async () => {
   }
 })
 
-test("import reports an existing session without a stack trace", async () => {
+test.concurrent("import reports an existing session without a stack trace", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-import-conflict-"))
   const file = path.join(root, "session.json")
   await fs.writeFile(file, JSON.stringify(transfer))

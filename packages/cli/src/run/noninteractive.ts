@@ -95,7 +95,8 @@ export async function runNonInteractivePrompt(input: Input) {
   }
 
   const replyPermission = async (request: PermissionRequest) => {
-    if (!input.auto)
+    const approve = input.auto && request.metadata?.required !== true
+    if (!approve)
       UI.println(
         UI.Style.TEXT_WARNING_BOLD + "!",
         UI.Style.TEXT_NORMAL +
@@ -105,8 +106,8 @@ export async function runNonInteractivePrompt(input: Input) {
       .reply({
         sessionID: request.sessionID,
         requestID: request.id,
-        decision: input.auto ? "once" : "reject",
-        ...(input.auto ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
+        decision: approve ? "once" : "reject",
+        ...(approve ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
       })
       .catch(() => {})
   }
@@ -190,7 +191,10 @@ export async function runNonInteractivePrompt(input: Input) {
         if (error instanceof ClientError && error.reason === "UnsupportedContentType") return []
         throw error
       })
-    const running = jobs.filter((job) => job.time.started >= since)
+    // A persistent shell outlives the task on purpose; waiting on it would keep the run open forever.
+    const running = jobs.filter(
+      (job) => job.time.started >= since && !(job.kind === "shell" && job.persistent === true),
+    )
     running.forEach((job) => {
       state.jobSessions.add(job.sessionID)
       if (job.kind === "subagent") state.jobSessions.add(job.childSessionID)
@@ -200,11 +204,23 @@ export async function runNonInteractivePrompt(input: Input) {
       [...state.jobSessions].map((sessionID) => input.client.session.inbox.list({ sessionID })),
     )
     if (inboxes.some((inbox) => inbox.length > 0)) return running
+    // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
     const active = await input.client.session.active()
-    for (const sessionID of Object.keys(active)) {
-      if (await ownsSession(sessionID)) return running
-    }
-    return undefined
+    return Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID)) ? running : undefined
+  }
+
+  // Persistent shells outlive the turn by design; stop this run's remaining ones before the process exits.
+  const stopPersistentShells = async () => {
+    const since = (await state.admission?.catch(() => undefined))?.time.created
+    if (since === undefined) return
+    const jobs = await input.client.experimental.job
+      .list({ sessionID: input.sessionID, descendants: true })
+      .catch(() => [])
+    await Promise.all(
+      jobs
+        .filter((job) => job.time.started >= since && job.kind === "shell" && job.persistent === true)
+        .map((job) => input.client.experimental.job.cancel({ id: job.id, quiet: true }).catch(() => {})),
+    )
   }
 
   const lifecycle = async () => {
@@ -269,7 +285,9 @@ export async function runNonInteractivePrompt(input: Input) {
           ? input.client.shell.remove({ id: job.shellID, location: { directory: input.location.directory } })
           : job.kind === "subagent"
             ? input.client.session.interrupt({ sessionID: job.childSessionID })
-            : Promise.resolve()
+            : job.kind === "codemode"
+              ? input.client.experimental.job.cancel({ id: job.id })
+              : Promise.resolve()
         ).catch(() => {}),
       ),
     ])
@@ -277,12 +295,8 @@ export async function runNonInteractivePrompt(input: Input) {
       const ended = state.ended.promise
       await input.client.experimental.session.wait({ sessionID: input.sessionID })
       const pending = await background()
-      // Image, video and Code Mode jobs can't be cancelled through the API, so waiting on them would only hold the exit.
-      if (
-        !pending ||
-        (pending.length > 0 &&
-          pending.every((job) => job.kind === "image" || job.kind === "video" || job.kind === "codemode"))
-      )
+      // Image and video jobs can't be cancelled through the API, so waiting on them would only hold the exit.
+      if (!pending || (pending.length > 0 && pending.every((job) => job.kind === "image" || job.kind === "video")))
         return
       await ended
     }
@@ -308,6 +322,7 @@ export async function runNonInteractivePrompt(input: Input) {
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})
+    await stopPersistentShells()
   }
 }
 

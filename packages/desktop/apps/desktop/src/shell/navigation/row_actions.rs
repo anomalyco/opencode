@@ -1,0 +1,313 @@
+//! Inline row action buttons and session context menu for New navigation rows
+//! (`packages/app/src/shell/navigation/row-actions.tsx`, `opencode#67793`).
+
+use opencode_feature_settings::new_navigation::{HideAction, RowAction};
+use opencode_i18n::t;
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Pal;
+use opencode_ui::popup::{self, Item, Menu};
+use rune::{El, Tx, el, icon, row};
+use rune_theme_opencode::icons as ic;
+
+use super::view_model::{SessionRow, Status};
+use crate::App;
+use crate::session_menu::{Spot, Target};
+use crate::tabs::pins::{self, PinRef};
+
+pub(crate) const ACTION_BTN: f32 = 22.0;
+pub(crate) const ACTION_GAP: f32 = 2.0;
+const ACTION_CLEAR_GAP: f32 = 4.0;
+pub(super) const ROW_END_PAD: f32 = 6.0;
+/// The last action centres on the 16 pt status column, so it reaches this far past it.
+pub(super) const STATUS_OVERHANG: f32 = (ACTION_BTN - 16.0) * 0.5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ArchiveAction {
+    None,
+    Archive,
+    Unarchive,
+    ShowAgain,
+}
+
+impl ArchiveAction {
+    pub(super) fn for_row(sr: &SessionRow) -> Self {
+        if sr.session.parent_id.is_some() {
+            if sr.can_archive() { Self::ShowAgain } else { Self::None }
+        } else if sr.archived {
+            if sr.session.archived { Self::Unarchive } else { Self::ShowAgain }
+        } else {
+            Self::Archive
+        }
+    }
+}
+
+/// The session an action button acts on: a Recent row's, or a side tab's in the Sidebar sorted by Manual.
+pub(crate) struct ActionRow<'a> {
+    pub server: &'a opencode_kit::servers::ServerKey,
+    pub id: &'a str,
+    pub uid: &'a str,
+    pub activity: i64,
+    pub pinned: bool,
+    pub unread: bool,
+    /// Neither archived nor shown again from the archive: Hide applies.
+    pub hideable: bool,
+}
+
+impl<'a> ActionRow<'a> {
+    pub(super) fn of(sr: &'a SessionRow) -> Self {
+        Self {
+            server: &sr.session.server,
+            id: sr.session.id.as_str(),
+            uid: sr.uid(),
+            activity: sr.session.activity,
+            pinned: sr.pinned,
+            unread: sr.status == Status::Unread,
+            hideable: !sr.archived && !sr.session.archived,
+        }
+    }
+}
+
+fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
+    match act {
+        RowAction::HideUntilReply => row.hideable,
+        RowAction::Pin | RowAction::MarkRead => true,
+    }
+}
+
+pub(crate) fn visible_action_count(row: &ActionRow<'_>, actions: &[RowAction]) -> usize {
+    actions.iter().filter(|&&a| action_visible(row, a)).count()
+}
+
+pub(crate) fn actions_clear(count: usize) -> f32 {
+    if count == 0 { 0.0 } else { count as f32 * ACTION_BTN + (count - 1) as f32 * ACTION_GAP + ACTION_CLEAR_GAP }
+}
+
+/// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
+static PIN: rune::Icon = rune::Icon {
+    name: "pin",
+    view: 16.0,
+    body: r#"<path d="M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Hide-until-reply glyph (eye with diagonal slash, matching `packages/ui/src/icons/catalog.ts` eye).
+pub(crate) static EYE_OFF: rune::Icon = rune::Icon {
+    name: "eye-off",
+    view: 16.0,
+    body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Resolves the live `recent_page.time` for `(server, id)` at click time so cached sidebar rows
+/// never write a stale build-time `hidden_at` timestamp into "Hide until reply".
+pub(super) fn live_activity(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, fallback: i64) -> i64 {
+    crate::servers::runtime::with_server(s, server, |s| {
+        s.session_untracked(id)
+            .or_else(|| s.inbox_archived().iter().find(|a| a.id == id))
+            .map(|i| s.recent_page.time(i))
+    })
+    .flatten()
+    .unwrap_or(fallback)
+}
+
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// Hide's choices: for a while, until the agent replies, or for good.
+const HIDE_FOR: [(&str, i64); 4] = [("1h", HOUR_MS), ("4h", 4 * HOUR_MS), ("1d", 24 * HOUR_MS), ("1w", 7 * 24 * HOUR_MS)];
+
+/// The Hide submenu; picks come back as `hide:<choice>`. Standing on its own (`verb`), each
+/// choice says Hide so the menu reads as what it does.
+pub(crate) fn hide_menu(title: &str, verb: bool) -> Menu {
+    let labels = if verb {
+        [t!("rune.navigation.hide.verb.1h"), t!("rune.navigation.hide.verb.4h"), t!("rune.navigation.hide.verb.1d"), t!("rune.navigation.hide.verb.1w")]
+    } else {
+        [t!("rune.navigation.hide.1h"), t!("rune.navigation.hide.4h"), t!("rune.navigation.hide.1d"), t!("rune.navigation.hide.1w")]
+    };
+    let (reply, forever) = if verb {
+        (t!("rune.navigation.hide.verb.reply"), t!("rune.navigation.hide.verb.forever"))
+    } else {
+        (t!("rune.navigation.hide.reply"), t!("rune.navigation.hide.forever"))
+    };
+    HIDE_FOR
+        .iter()
+        .zip(labels)
+        .fold(Menu::new(title).min_width(160.0), |m, ((id, _), label)| {
+            m.item(Item::new(format!("hide:{id}"), label))
+        })
+        .separator()
+        .item(Item::new("hide:reply", reply))
+        .item(Item::new("hide:forever", forever))
+}
+
+/// Applies a `hide:<choice>` pick to `(server, id)`; `false` when `picked` isn't one.
+pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, picked: &str, tx: &mut Tx) -> bool {
+    let Some(choice) = picked.strip_prefix("hide:") else { return false };
+    super::archive::select_next_if_current(s, &crate::tabs::session_uid(server, id), tx);
+    match choice {
+        "reply" => {
+            let live = live_activity(s, server, id, activity);
+            crate::session_menu::preferences::hide_until_reply(s, server, id, live);
+        }
+        "forever" => crate::session_menu::preferences::update(s, crate::session_menu::preferences::Kind::Hidden, server, id, true),
+        other => {
+            if let Some((_, ms)) = HIDE_FOR.iter().find(|(c, _)| *c == other) {
+                let until = s.now_minute_ms() + ms;
+                crate::session_menu::preferences::hide_until(s, server, id, until);
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], always_show: bool, lane_h: f32) -> Option<El> {
+    // Pin out of flow at the end of the first line, the last button centred on the status column,
+    // so 22 pt buttons never grow the row or move the columns they cover.
+    let pinned = action_bar(p, &ActionRow::of(sr), actions)?.pin(None, Some((lane_h - ACTION_BTN) * 0.5), Some(-STATUS_OVERHANG), None);
+    Some(if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) })
+}
+
+/// The enabled actions' buttons in a row, laid out in flow for the caller to place.
+pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction]) -> Option<El> {
+    let mut bar = row().key("nav-actions").gap(ACTION_GAP).center_y();
+    let mut count = 0usize;
+    for &act in actions {
+        if !action_visible(target, act) {
+            continue;
+        }
+        count += 1;
+        let (srv, id, activity, pinned) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned);
+        let (glyph, label) = match act {
+            RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
+            RowAction::MarkRead => (&ic::CHECK, if target.unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
+            RowAction::HideUntilReply => (&EYE_OFF, t!("rune.navigation.rowAction.hide")),
+        };
+        let btn_key = format!("nav-act-{}-{}", act.name(), target.uid);
+        let anchor = btn_key.clone();
+        let btn = el()
+            .key(btn_key)
+            .role("button")
+            .label_static(label)
+            .help(label)
+            .focusable(true)
+            .size(ACTION_BTN, ACTION_BTN)
+            .radius(4.0)
+            .center()
+            .focus_inset(p)
+            .hover(p.layer2)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                let before = (*s.route).clone();
+                match act {
+                    RowAction::Pin => {
+                        let r = PinRef::new(srv.clone(), id.clone());
+                        pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
+                    }
+                    RowAction::MarkRead => {
+                        let target = Target::on(&srv, &id, Spot::Row);
+                        let cmd = if crate::session_menu::unread::manual(s, &srv, &id) { "read" } else { "unread" };
+                        crate::session_menu::run(s, &target, cmd, tx);
+                    }
+                    RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {
+                        let picked = format!("hide:{}", s.settings.new_navigation.hide_action.name());
+                        apply_hide(s, &srv, &id, activity, &picked, tx);
+                    }
+                    RowAction::HideUntilReply => {
+                        let (srv, id) = (srv.clone(), id.clone());
+                        let menu = hide_menu(t!("rune.navigation.rowAction.hide"), false);
+                        popup::open_drawn(s, menu, anchor.clone(), tx, move |s: &mut App, picked, tx| {
+                            let Some(picked) = picked else { return };
+                            tx.instant();
+                            let before = (*s.route).clone();
+                            apply_hide(s, &srv, &id, activity, picked, tx);
+                            super::archive::animate_unless_switched(s, &before, tx);
+                        });
+                        return;
+                    }
+                }
+                super::archive::animate_unless_switched(s, &before, tx);
+            })
+            .child(icon(glyph, 13.0).color(p.icon_muted));
+        bar = bar.child(btn);
+    }
+    (count > 0).then_some(bar)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_session_menu(
+    s: &mut App,
+    server: &opencode_kit::servers::ServerKey,
+    id: &str,
+    uid: &str,
+    activity: i64,
+    pinned: bool,
+    archived: bool,
+    _archive_action: ArchiveAction,
+    press: rune::PointerPress,
+    tx: &mut Tx,
+) {
+    crate::session_menu::hydrate(s);
+    let target = Target::on(server, id, Spot::Row);
+    let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
+    let read = crate::servers::runtime::with_server(s, server, |s| {
+        crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
+            crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),
+            _ => None,
+        })
+    })
+    .flatten();
+    let copy_sub = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::copy::submenu(s, server, id)).flatten();
+    let muted = crate::session_menu::preferences::muted(server, id);
+    // Rename, Copy and Export first, then everything else.
+    let mut menu = Menu::new(t!("command.category.session")).item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
+    if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub }) = copy_sub {
+        menu = menu.submenu(sid, title, sub);
+    }
+    menu = menu
+        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)))
+        .separator()
+        .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
+    // Rune-only (`pin_drag.rs`): official Recent's pinned rows offer these (`sidebar.recent.moveUp`).
+    if let Some((at, count)) = super::pin_drag::position(s, server, id).filter(|&(_, count)| count > 1) {
+        menu = menu
+            .item(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0))
+            .item(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count));
+    }
+    if !pinned && !archived && !id.is_empty() {
+        menu = menu.submenu("sec:add", t!("rune.sections.addTo"), crate::view::sidebar::sections::session_add_to(s, uid));
+    }
+    menu = menu
+        .items(read)
+        .items((!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") })));
+    if !archived {
+        menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide_menu(t!("rune.navigation.rowAction.hide"), false));
+    }
+    menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
+    let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
+    s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
+    tx.instant();
+    popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
+        s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
+        tx.instant();
+        let Some(picked) = picked else { return };
+        let before = (*s.route).clone();
+        match picked {
+            "rename" => s.open_rename_dialog(&target),
+            "pin" => {
+                let r = PinRef::new(srv.clone(), sid.clone());
+                pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
+            }
+            "pin-up" => super::pin_drag::move_by(s, &srv, &sid, -1),
+            "pin-down" => super::pin_drag::move_by(s, &srv, &sid, 1),
+            "mute" => crate::session_menu::preferences::update(
+                s,
+                crate::session_menu::preferences::Kind::Muted,
+                &srv,
+                &sid,
+                !muted,
+            ),
+            hide if apply_hide(s, &srv, &sid, activity, hide, tx) => {}
+            section if section.starts_with("sec:") && crate::view::sidebar::sections::run_session_menu(s, &suid, section, tx) => {}
+            "delete" => s.ask_delete_on(&srv, &sid),
+            other => crate::session_menu::run(s, &target, other, tx),
+        }
+        super::archive::animate_unless_switched(s, &before, tx);
+    });
+}

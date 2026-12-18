@@ -8,14 +8,9 @@ import { useEvent } from "../../../src/context/event"
 import { createApi, createEventStream, createFetch } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import type { LogLevel, LogSink } from "../../../src/context/log"
+import { until } from "../../fixture/turn"
 
-async function wait(fn: () => boolean, timeout = 2000) {
-  const start = Date.now()
-  while (!fn()) {
-    if (Date.now() - start > timeout) throw new Error("timed out waiting for condition")
-    await Bun.sleep(10)
-  }
-}
+const wait = until
 
 function event(payload: OpenCodeEvent, input: { directory: string }): OpenCodeEvent {
   return {
@@ -58,20 +53,23 @@ async function mount(reconnect?: (signal: AbortSignal) => Promise<{ api: OpenCod
   })
   const service = reconnect ? { reconnect, restart: () => Promise.resolve() } : undefined
 
-  const app = await testRender(() => (
-    <TestTuiContexts log={log}>
-      <ClientProvider api={createApi(calls.fetch)} service={service}>
-        <Probe
-          onReady={(ctx) => {
-            client = ctx.client
-            done()
-          }}
-          seen={seen}
-          directories={directories}
-        />
-      </ClientProvider>
-    </TestTuiContexts>
-  ))
+  const app = await testRender(
+    () => (
+      <TestTuiContexts log={log}>
+        <ClientProvider api={createApi(calls.fetch)} service={service}>
+          <Probe
+            onReady={(ctx) => {
+              client = ctx.client
+              done()
+            }}
+            seen={seen}
+            directories={directories}
+          />
+        </ClientProvider>
+      </TestTuiContexts>
+    ),
+    { targetFps: 240, maxFps: 1000 },
+  )
 
   await ready
   return { app, events, emit: events.emit, client, seen, directories }
@@ -263,7 +261,7 @@ describe("useEvent", () => {
           throw new Error("resolved event stream did not retry immediately")
         }),
       ])
-      await Bun.sleep(200)
+      await Bun.sleep(100)
       expect(calls).toBe(2)
     } finally {
       app.renderer.destroy()
