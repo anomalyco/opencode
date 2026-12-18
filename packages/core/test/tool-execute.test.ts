@@ -785,6 +785,34 @@ describe("execute output truncation", () => {
     ),
   )
 
+  it.live("a bare oversized string return is cut directly at the full limits with exact totals", () =>
+    run(
+      `return Array.from({ length: 3000 }, (_, i) => "line " + (i + 1)).join("\\n")`,
+      (text, metadata) =>
+        Effect.gen(function* () {
+          const outputPath = metadata?.outputPath
+          if (typeof outputPath !== "string") throw new Error("expected a saved output path")
+          expect(text).not.toContain("cut …]")
+          expect(text).toContain(`line 1000\n\n[lines 1001-2000 of 3000 cut (`)
+          expect(text).toContain(`; full output saved to ${outputPath}]\n\nline 2001\n`)
+          expect(text.endsWith("\nline 3000")).toBe(true)
+        }),
+    ),
+  )
+
+  it.live("a bare single-line string over 50 KiB keeps the full 50 KiB budget instead of shrinking to 16 KiB", () =>
+    run(`return "a".repeat(30 * 1024) + "b".repeat(30 * 1024)`, (text, metadata) =>
+      Effect.sync(() => {
+        const outputPath = metadata?.outputPath
+        if (typeof outputPath !== "string") throw new Error("expected a saved output path")
+        expect(text).not.toContain("cut …]")
+        expect(text).toBe(
+          `${"a".repeat(25 * 1024)}\n\n[part of line 1 of 1 cut (10 KB); full output saved to ${outputPath}]\n\n${"b".repeat(25 * 1024)}`,
+        )
+      }),
+    ),
+  )
+
   it.live("a result within the limits is sent as it is", () =>
     run(`console.log("hi"); return { output: "x".repeat(20 * 1024), exitCode: 0 }`, (text, metadata) =>
       Effect.sync(() => {

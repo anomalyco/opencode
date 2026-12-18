@@ -1591,6 +1591,11 @@ function callLine(call: ExecuteCall, limit: number) {
 const STRING_CUT_BYTES = 16 * 1024
 
 function cutStrings(result: CodeMode.Result): CodeMode.Result {
+  const hasLogs = result.logs !== undefined && result.logs.length > 0
+  const hasWarnings = result.ok && result.warnings !== undefined && result.warnings.length > 0
+  // A bare top-level string with no logs or warnings has nothing else to protect; let ToolOutput.truncate cut it once
+  // at the full line and byte limits with exact totals.
+  if (result.ok && typeof result.value === "string" && !hasLogs && !hasWarnings) return result
   const logs = result.logs?.map(cutString)
   if (!result.ok) return { ...result, ...(logs && { logs }) }
   return { ...result, value: cutValue(result.value), ...(logs && { logs }) }
