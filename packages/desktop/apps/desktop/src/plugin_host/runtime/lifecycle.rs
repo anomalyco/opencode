@@ -371,15 +371,21 @@ fn reload_inner(app: &mut App, i: usize, prepared: Option<hot::Prepared>, allow_
             Ok(())
         }
         Err(e) => {
-            half.made.borrow_mut().take();
+            // `Inner::swap` rolls `script.vm_id()` back to `prev_vm` on failure, so inspect
+            // `half.made` as well to withdraw contracts/resources registered by the aborted VM.
+            let made_vm = half.made.borrow_mut().take().map(|(v, _)| v);
             #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
             services::office::reap(&half, prev_vm);
-            if let Some(failed_vm) = vm
-                && vm != prev_vm
-            {
-                services::shaders::reap_plugin(app, &id, prev_vm);
-                services::session::owners::reap_plugin(app, &id, prev_vm);
-                services::store::withdraw_vm(&id, plugin::Kind::Window, failed_vm);
+            let mut reaped = false;
+            for failed_vm in [made_vm, vm].into_iter().flatten() {
+                if Some(failed_vm) != prev_vm {
+                    if !reaped {
+                        services::shaders::reap_plugin(app, &id, prev_vm);
+                        services::session::owners::reap_plugin(app, &id, prev_vm);
+                        reaped = true;
+                    }
+                    services::store::withdraw_vm(&id, plugin::Kind::Window, failed_vm);
+                }
             }
             Err(e.message)
         }

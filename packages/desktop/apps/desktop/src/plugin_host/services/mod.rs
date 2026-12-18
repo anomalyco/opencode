@@ -551,7 +551,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Tooltip(key) => super::ui::tooltip::dep_version(app, key).hash(&mut h),
         Dep::Server => (app.server_key(), app.can_write()).hash(&mut h),
         Dep::Servers => servers_version(app).hash(&mut h),
-        Dep::Contract(id) => store::contract_generation(id).hash(&mut h),
+        Dep::Contract(id) => store::contract_generation(app, id).hash(&mut h),
         Dep::Dev(name) => super::ui::surfaces::hash_data(&diag::get(app, name), &mut h),
         Dep::Console => super::console::version().hash(&mut h),
         Dep::Perf => crate::shell::perf::dep_version(app).hash(&mut h),

@@ -100,11 +100,19 @@ pub(in crate::plugin_host::runtime) fn adopt_card_reload(
     mut tx: Option<&mut Tx>,
 ) {
     let Some(i) = app.plugins.list.iter().position(|p| std::rc::Rc::ptr_eq(&p.half, half)) else {
-        half.made.borrow_mut().take();
+        if let Some((failed_vm, _)) = half.made.borrow_mut().take() {
+            services::store::withdraw_vm(&half.id, plugin::Kind::Window, failed_vm);
+        }
         return;
     };
     let vm = app.plugins.list[i].script().and_then(LiveVm::vm_id);
+    let made_vm = half.made.borrow().as_ref().map(|(v, _)| *v);
     if !half.adopt(vm) {
+        if let Some(failed_vm) = made_vm.filter(|&v| Some(v) != vm) {
+            services::shaders::reap_plugin(app, &half.id, vm);
+            services::session::owners::reap_plugin(app, &half.id, vm);
+            services::store::withdraw_vm(&half.id, plugin::Kind::Window, failed_vm);
+        }
         services::composer_state::refresh_composer_text_observers(app);
         return;
     }
