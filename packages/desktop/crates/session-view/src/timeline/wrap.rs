@@ -29,12 +29,18 @@ enum FoldEdge {
     Closed,
 }
 
-fn is_shutting_in(expanded: &Disclosures, key: &str) -> bool {
-    matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+#[inline]
+fn is_shutting(state: Option<Disclosure>) -> bool { matches!(state, Some(Disclosure::Shutting { .. })) }
+
+#[inline]
+fn get_disclosure_parts(expanded: &Disclosures, prefix: &str, rest: &str) -> Option<Disclosure> {
+    if prefix.is_empty() { expanded.get(rest) } else { expanded.get_prefixed(prefix, rest) }
 }
 
-fn is_open_in(expanded: &Disclosures, key: &str, default: bool) -> bool {
-    expanded.get(key).map_or(default, Disclosure::is_open)
+#[inline]
+fn parts_start_with((prefix, rest): (&str, &str), needle: &str) -> bool {
+    prefix.starts_with(needle)
+        || needle.strip_prefix(prefix).is_some_and(|tail| rest.starts_with(tail))
 }
 
 #[inline(never)]
@@ -196,7 +202,7 @@ fn wrap_row_settled(spec: &RowSpec, cx: &WrapContext<'_>, row: El) -> El {
         // over the rows below (t1107). A closed row keeps a 10 pt feather; in smooth
         // mode it glides on `growth(k)` (`0.32 s`, matching `TurnTail`) so newly arriving
         // closed tool rows never outrun a shrinking `TurnTail` or reverse rows downward.
-        let disc_state = cx.expanded.get(&spec.disclosure());
+        let disc_state = spec.get_disclosure(cx.expanded);
         let rising_tall =
             matches!(disc_state, Some(Disclosure::OpeningTail { skip, .. }) if skip > 0);
         let shutting_tail =
@@ -230,7 +236,7 @@ fn wrap_row_settled(spec: &RowSpec, cx: &WrapContext<'_>, row: El) -> El {
         // Changed files open and shut their own height (`turn_diff`), so the row is their
         // innermost owner and glides on the fold's spring. Shutting, the files past the
         // first five fold away under its clip while the row springs from N files to five.
-        let closing = is_shutting_in(cx.expanded, &spec.disclosure());
+        let closing = cx.expanded.has_timed() && is_shutting(spec.get_disclosure(cx.expanded));
         let row = if closing { row.clip_soft(0.0) } else { row };
         row.fold_glide(crate::disclosure::fold(k))
             .fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
@@ -310,52 +316,61 @@ impl RowSpec {
     /// block was built with (`TurnRowKind::Group`'s / `TurnRowKind::Fallback`'s `fold`: a group of
     /// thoughts alone opens by its first thought's row, work alone by its events row).
     pub(super) fn disclosure(&self) -> std::borrow::Cow<'_, str> {
-        use std::borrow::Cow;
+        let (prefix, rest) = self.disclosure_parts();
+        if prefix.is_empty() { std::borrow::Cow::Borrowed(rest) } else { std::borrow::Cow::Owned(format!("{prefix}{rest}")) }
+    }
+
+    #[inline]
+    fn disclosure_parts(&self) -> (&str, &str) {
         if let RowContent::Turn { detail, .. } = &self.content
-            && let super::TurnRowKind::Group {
-                fold: Some(fold), ..
-            }
-            | super::TurnRowKind::Fallback { fold: Some(fold) } = &detail.kind
+            && let TurnRowKind::Group { fold, .. } | TurnRowKind::Fallback { fold } = &detail.kind
+            && let Some(fold) = fold.as_deref()
         {
-            return Cow::Borrowed(fold);
+            return ("", fold);
         }
         if let RowContent::PendingNotice(id, _, _) = &self.content {
-            return Cow::Owned(format!("ev-{id}"));
+            return ("ev-", id.as_ref());
         }
-        let fit = |head: &str, next: &str| {
-            self.key
-                .strip_prefix(head)
-                .map(|rest| Cow::Owned(format!("{next}{rest}")))
-        };
-        fit("th-", "r-")
-            .or_else(|| fit("q-", "question-"))
-            .or_else(|| fit("p-", "tool:"))
-            .or_else(|| fit("n-", "ev-"))
-            .or_else(|| fit("td-", "turn-diff:"))
-            .unwrap_or(Cow::Borrowed(self.key.as_str()))
+        if let Some(rest) = self.key.strip_prefix("th-") { ("r-", rest) }
+        else if let Some(rest) = self.key.strip_prefix("q-") { ("question-", rest) }
+        else if let Some(rest) = self.key.strip_prefix("p-") { ("tool:", rest) }
+        else if let Some(rest) = self.key.strip_prefix("n-") { ("ev-", rest) }
+        else if let Some(rest) = self.key.strip_prefix("td-") { ("turn-diff:", rest) }
+        else { ("", self.key.as_str()) }
+    }
+
+    #[inline]
+    fn get_disclosure(&self, expanded: &Disclosures) -> Option<Disclosure> {
+        if expanded.none_touched() { return None; }
+        let (prefix, rest) = self.disclosure_parts();
+        get_disclosure_parts(expanded, prefix, rest)
     }
 
     /// Whether the fold this row holds is springing shut, so the row clips what it shows while
     /// its height falls: the disclosure's own state, or a failed question's tool error card,
     /// which folds by the call's key (`tool:{id}`) rather than the question's.
-    #[inline(never)]
+    #[inline]
     fn shutting_in(&self, expanded: &Disclosures) -> bool {
-        if is_shutting_in(expanded, &self.disclosure()) {
+        expanded.has_timed() && self.shutting_in_timed(expanded)
+    }
+
+    #[inline(never)]
+    fn shutting_in_timed(&self, expanded: &Disclosures) -> bool {
+        if is_shutting(self.get_disclosure(expanded)) {
             return true;
         }
         if let Some(id) = self.key.strip_prefix("c-ev-")
-            && is_shutting_in(expanded, &format!("ev-{id}"))
+            && is_shutting(expanded.get_prefixed("ev-", id))
         {
             return true;
         }
         if let Some(id) = self.key.strip_prefix("p-") {
-            let base = crate::tools::key(id);
-            return is_shutting_in(expanded, &format!("{base}/output"))
-                || is_shutting_in(expanded, &format!("{base}-error"));
+            return is_shutting(expanded.get_parts("tool:", id, "/output"))
+                || is_shutting(expanded.get_parts("tool:", id, "-error"));
         }
         self.key
             .strip_prefix("q-")
-            .is_some_and(|id| is_shutting_in(expanded, &crate::tools::key(id)))
+            .is_some_and(|id| is_shutting(expanded.get_prefixed("tool:", id)))
     }
 
     /// Only a group with its own disclosure has a rail and a virtual stack of steps.
@@ -390,33 +405,32 @@ impl RowSpec {
                 FoldEdge::Closed
             };
         }
-        let closed = if self.key.starts_with("th-") {
-            !is_open_in(
-                expanded,
-                &self.disclosure(),
-                detail.expanded(Category::Thinking),
-            )
+        let is_notice_or_quiet = || {
+            self.key.starts_with("n-")
+                || matches!(self.content, RowContent::Compaction { piece: crate::compaction::Piece::Quiet, .. })
+        };
+        let closed = if expanded.none_touched() {
+            if self.key.starts_with("th-") {
+                !detail.expanded(Category::Thinking)
+            } else if self.key.starts_with("c-") {
+                !(detail.expanded(Category::Thinking) && parts_start_with(self.disclosure_parts(), "r-"))
+            } else {
+                is_notice_or_quiet()
+            }
+        } else if self.key.starts_with("th-") {
+            !self.get_disclosure(expanded).map_or(detail.expanded(Category::Thinking), Disclosure::is_open)
         } else if self.key.starts_with("c-") {
-            let d = self.disclosure();
             let ev_open = self
                 .key
                 .strip_prefix("c-ev-")
-                .is_some_and(|id| expanded.contains(&format!("ev-{id}")));
-            !is_open_in(
-                expanded,
-                &d,
-                d.starts_with("r-") && detail.expanded(Category::Thinking),
-            ) && !ev_open
-        } else if self.key.starts_with("n-")
-            || matches!(
-                self.content,
-                RowContent::Compaction {
-                    piece: crate::compaction::Piece::Quiet,
-                    ..
-                }
-            )
-        {
-            !expanded.contains(&self.disclosure())
+                .is_some_and(|id| expanded.get_prefixed("ev-", id).is_some_and(Disclosure::is_open));
+            !ev_open && {
+                let parts = self.disclosure_parts();
+                let default_open = detail.expanded(Category::Thinking) && parts_start_with(parts, "r-");
+                !get_disclosure_parts(expanded, parts.0, parts.1).map_or(default_open, Disclosure::is_open)
+            }
+        } else if is_notice_or_quiet() {
+            !self.get_disclosure(expanded).is_some_and(Disclosure::is_open)
         } else {
             // `e-` (`RowContent::Error`) and any unmatched disclosure stay at `0.0` feather (#1362).
             false
@@ -442,15 +456,16 @@ impl RowSpec {
         }
         let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
         let prompt_present = prompt_state.is_some();
-        let prompt_shutting = matches!(prompt_state, Some(Disclosure::Shutting { .. }));
-        let quote_open = expanded.iter().any(|k| {
-            k.strip_prefix("quote-open:")
-                .and_then(|r| r.strip_prefix(id))
-                .is_some_and(|r| r.starts_with(':'))
-        });
-        let quote_shutting = expanded.any_shutting_parts("quote-open:", id, ":");
-        (prompt_present || quote_open || quote_shutting)
-            .then_some(prompt_shutting || quote_shutting)
+        if is_shutting(prompt_state) || expanded.any_shutting_parts("quote-open:", id, ":") {
+            return Some(true);
+        }
+        (prompt_present
+            || expanded.iter().any(|k| {
+                k.strip_prefix("quote-open:")
+                    .and_then(|r| r.strip_prefix(id))
+                    .is_some_and(|r| r.starts_with(':'))
+            }))
+        .then_some(false)
     }
 
     pub(super) fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
@@ -542,7 +557,7 @@ impl RowSpec {
     ) -> El {
         let open = match kind {
             crate::turns::Calls::Files => true,
-            crate::turns::Calls::Reads => s.expanded().contains(&self.disclosure()),
+            crate::turns::Calls::Reads => self.get_disclosure(s.expanded()).is_some_and(Disclosure::is_open),
             crate::turns::Calls::One => steps
                 .first()
                 .and_then(crate::turns::Step::tool_ref)
