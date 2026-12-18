@@ -381,7 +381,9 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
             && same(&k.sessions.server, &server)
             && sessions_key_matches(&k.sessions, route, &directory, counts, sessions_stamp)
         {
-            return Rc::clone(items);
+            let cached = Rc::clone(items);
+            drop(cache);
+            return with_plugin_items(host, query, cached);
         }
         let reused_recent = if let Some((k, _)) = &cache.items
             && cache_stamped(k)
