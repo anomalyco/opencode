@@ -92,6 +92,7 @@ mod native {
             .max_response_header_size(DEFAULT_INPUT_BUFFER_SIZE - 1)
             .max_idle_connections(DEFAULT_MAX_IDLE_CONNECTIONS)
             .max_idle_connections_per_host(DEFAULT_MAX_IDLE_CONNECTIONS_PER_HOST)
+            .middleware(crate::body::GzipMiddleware)
     }
 
     /// Widens a config builder's buffers to `64 KiB + 1` input (`64 KiB` max response headers,

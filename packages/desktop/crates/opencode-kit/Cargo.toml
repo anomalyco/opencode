@@ -16,8 +16,8 @@ serde_json.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 polling.workspace = true
+rune-deflate = { workspace = true, features = ["std"] }
 socket2 = "0.6"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 ureq.workspace = true

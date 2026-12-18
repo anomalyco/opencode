@@ -1,10 +1,12 @@
 //! Non-blocking socket reads: TLS flush, bounded per-turn read loop, and wire-byte decoding
 //! into SSE frames with per-read-chunk delta coalescing.
 
-use std::io::ErrorKind;
+use std::cell::RefCell;
+use std::io::{ErrorKind, Read};
+use std::rc::Rc;
 
-use flate2::{Decompress, FlushDecompress, Status};
 use rune_core::time::Instant;
+use rune_deflate::{Decoder, Format};
 
 use super::machines::{ReadBudget, SseExit, SseSocketEffect, SseSocketEvent, SseSocketState, TlsWriteState};
 use super::{ActiveSse, MAX_READS_PER_TURN};
@@ -190,9 +192,91 @@ fn feed_plain(
     })
 }
 
+/// Approximate heap retained by one active `rune_deflate::Decoder` (`32 KiB` DEFLATE sliding
+/// window + `8 KiB` internal input buffer).
+const GZIP_DECODER_HEAP_BYTES: usize = 32 * 1024 + 8 * 1024;
+
+struct GzipFeedBuf {
+    bytes: Vec<u8>,
+    pos: usize,
+}
+
+struct GzipFeedReader(Rc<RefCell<GzipFeedBuf>>);
+
+impl Read for GzipFeedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut feed = self.0.borrow_mut();
+        let avail = feed.bytes.len().saturating_sub(feed.pos);
+        if avail == 0 {
+            feed.bytes.clear();
+            feed.pos = 0;
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let take = avail.min(buf.len());
+        buf[..take].copy_from_slice(&feed.bytes[feed.pos..feed.pos + take]);
+        feed.pos += take;
+        if feed.pos == feed.bytes.len() {
+            feed.bytes.clear();
+            feed.pos = 0;
+        }
+        Ok(take)
+    }
+}
+
+/// Incremental gzip decoder owned by one `ActiveSse` on the single `opencode-events-rune` thread.
+///
+/// `rune_deflate::Decoder` owns its reader without exposing `get_mut()`, so each arriving chunk is
+/// staged into a single-threaded `GzipFeedBuf` that yields `ErrorKind::WouldBlock` once drained,
+/// keeping the decoder's phase, sliding window, and buffered bytes intact across SSE frames.
+pub(super) struct SseGzipDecoder {
+    feed: Rc<RefCell<GzipFeedBuf>>,
+    decoder: Decoder<GzipFeedReader>,
+}
+
+impl SseGzipDecoder {
+    pub(super) fn new() -> Self {
+        let feed = Rc::new(RefCell::new(GzipFeedBuf { bytes: Vec::new(), pos: 0 }));
+        let decoder = Decoder::new(GzipFeedReader(Rc::clone(&feed)), Format::Gzip);
+        Self { feed, decoder }
+    }
+
+    fn stage(&mut self, input: &[u8]) {
+        let mut feed = self.feed.borrow_mut();
+        feed.bytes.clear();
+        feed.pos = 0;
+        feed.bytes.extend_from_slice(input);
+    }
+
+    fn clear_feed(&mut self) {
+        let mut feed = self.feed.borrow_mut();
+        feed.bytes.clear();
+        feed.pos = 0;
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        let feed_cap = self.feed.borrow().bytes.capacity();
+        size_of::<Self>()
+            .saturating_add(size_of::<RefCell<GzipFeedBuf>>())
+            .saturating_add(feed_cap)
+            .saturating_add(GZIP_DECODER_HEAP_BYTES)
+    }
+
+    pub(super) fn shrink_idle(&mut self) {
+        let mut feed = self.feed.borrow_mut();
+        if feed.pos == feed.bytes.len() {
+            feed.bytes.clear();
+            feed.pos = 0;
+            feed.bytes.shrink_to(0);
+        }
+    }
+}
+
 fn inflate_chunk(
-    decompressor: &mut Decompress,
-    mut input: &[u8],
+    decompressor: &mut SseGzipDecoder,
+    input: &[u8],
     scratch: &mut [u8],
     epoch: u64,
     line_buf: &mut SseLineBuffer,
@@ -205,48 +289,38 @@ fn inflate_chunk(
     if scratch.is_empty() {
         return Err(down(WireKind::Other("missing gzip inflate buffer".into())));
     }
+    decompressor.stage(input);
     loop {
         if !sink.stream.live(epoch) {
+            decompressor.clear_feed();
             sink.stop_exit = Some(SseExit::Closed);
             return Ok(false);
         }
-        let before_in = decompressor.total_in();
-        let before_out = decompressor.total_out();
-        let status = decompressor
-            .decompress(input, scratch, FlushDecompress::Sync)
-            .map_err(|err| down(WireKind::Dropped(format!("invalid gzip in event stream: {err}"))))?;
-        let consumed = usize::try_from(decompressor.total_in().saturating_sub(before_in)).unwrap_or(input.len());
-        let produced = usize::try_from(decompressor.total_out().saturating_sub(before_out)).unwrap_or(scratch.len());
-        input = &input[consumed.min(input.len())..];
-
-        if produced > 0
-            && !feed_plain(&scratch[..produced.min(scratch.len())], epoch, line_buf, accumulator, sink)?
-        {
-            return Ok(false);
-        }
-
-        match status {
-            Status::StreamEnd => {
-                if !input.is_empty() {
-                    return Err(down(WireKind::Dropped("unexpected trailing bytes after gzip event stream".into())));
-                }
+        match decompressor.decoder.read(scratch) {
+            Ok(0) => {
+                decompressor.clear_feed();
                 return Err(down(WireKind::Dropped("the stream ended".into())));
             }
-            Status::BufError => {
-                if input.is_empty() && produced < scratch.len() {
-                    return Ok(true);
-                }
-                if consumed == 0 && produced == 0 {
-                    return Err(down(WireKind::Dropped("gzip inflate stalled in event stream".into())));
+            Ok(n) => {
+                let keep = match feed_plain(&scratch[..n], epoch, line_buf, accumulator, sink) {
+                    Ok(keep) => keep,
+                    Err(err) => {
+                        decompressor.clear_feed();
+                        return Err(err);
+                    }
+                };
+                if !keep {
+                    decompressor.clear_feed();
+                    return Ok(false);
                 }
             }
-            Status::Ok => {
-                if input.is_empty() && produced < scratch.len() {
-                    return Ok(true);
-                }
-                if consumed == 0 && produced == 0 {
-                    return Err(down(WireKind::Dropped("gzip inflate made no progress in event stream".into())));
-                }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                decompressor.clear_feed();
+                return Ok(true);
+            }
+            Err(err) => {
+                decompressor.clear_feed();
+                return Err(down(WireKind::Dropped(format!("invalid gzip in event stream: {err}"))));
             }
         }
     }

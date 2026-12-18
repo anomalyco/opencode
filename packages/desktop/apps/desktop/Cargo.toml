@@ -112,7 +112,6 @@ terminal = { path = "../../crates/terminal" }
 rune-drive = { path = "../../crates/rune-drive" }
 browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
-crc32fast = "1"
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
 getrandom = "0.4"
 hex-client = { path = "../../crates/hex-client" }
