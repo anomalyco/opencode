@@ -77,8 +77,11 @@ fn start(s: &mut App, tx: &mut Play<App>) {
 /// Pins or unpins `id`, as its row's pin button does.
 fn pin(s: &mut App, tx: &mut Play<App>, id: &str, on: bool) {
     tx.animated();
-    let r = PinRef::new(crate::servers::runtime::active(s).clone(), id);
+    let srv = crate::servers::runtime::active(s).clone();
+    let uid = crate::tabs::session_uid(&srv, id);
+    let r = PinRef::new(srv, id);
     pins::update(s, |d| if on { d.pin(r) } else { d.unpin(&r) });
+    crate::shell::navigation::list::hold_for_unpin(s, &uid, tx);
 }
 
 /// Folds or opens the `nth` collapsible section, as its header does.

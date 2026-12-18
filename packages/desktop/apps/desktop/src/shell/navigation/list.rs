@@ -24,6 +24,7 @@ use section::render_section_header;
 
 pub const SCROLL_KEY: &str = "nav-sessions-scroll";
 const SHELF_SCROLL_KEY: &str = "nav-running-shelf-scroll";
+const GUTTER_KEY: &str = "nav-sessions-gutter";
 
 /// How far the list's clip reaches into the sidebar's start padding (side tabs' sections reach as far).
 const GUTTER: f32 = 8.0;
@@ -57,6 +58,23 @@ pub fn animate_moves(s: &mut App, tx: &mut Tx, ingest: impl FnOnce(&mut App, &mu
         }
     }
     changed
+}
+
+/// After a change that unpinned `uid`, keeps the list's content where it shows while the
+/// pinned block above it shuts, so the list grows `uid`'s place open on its spring. A virtual list
+/// read away from its end lands a new row at its full height, pushing every row under it down in
+/// one frame, unless a kept element drives its viewport. Holding the content's top can only scroll
+/// it toward the top, which stays clamped at the top, so the list rides up with the block.
+pub fn hold_for_unpin(s: &App, uid: &str, tx: &mut Tx) {
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
+        return;
+    }
+    let (_, view) = super::cached_view(s);
+    let shelf = s.settings.new_navigation.running_tray().then_some(view.shelf_idx).flatten();
+    let listed = view.sections.iter().enumerate().any(|(i, sec)| Some(i) != view.pinned_idx && Some(i) != shelf && sec.rows.iter().any(|r| r.uid() == uid));
+    if listed {
+        tx.keep_on_screen(GUTTER_KEY);
+    }
 }
 
 fn moved(a: &ListView, b: &ListView) -> bool {
@@ -285,7 +303,8 @@ pub fn view(s: &App, p: &Pal) -> El {
                             render_row(s, &pal, row, next_depth, pos, size, shown, &built_input.servers, under_project, under_server, &built_actions, !built_view.relocated.contains(row.uid()))
                         }
                     };
-                    el().w_full().pt(above).child(child).focus_return("nav-sessions-panes")
+                    let wrap = el().w_full().pt(above).child(child).focus_return("nav-sessions-panes");
+                    if matches!(line, NavLine::Row { .. }) { super::row::slot(wrap) } else { wrap }
                 },
             )
             .virtual_rows_version(version)
@@ -313,7 +332,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         |a| a.nav_sessions,
         |a| &mut a.nav_sessions,
     );
-    let scroller = opencode_ui::scroller::scroller(SCROLL_KEY).hidden(viewport, col().key("nav-sessions-gutter").w_full().pl(GUTTER).child(body));
+    let scroller = opencode_ui::scroller::scroller(SCROLL_KEY).hidden(viewport, col().key(GUTTER_KEY).w_full().pl(GUTTER).child(body));
 
     let shelf = shelf_idx.map(|idx| {
         let sec = &list_view.sections[idx];
@@ -359,7 +378,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let pinned_rows = list_view.pinned_idx.map(|idx| {
         let rows = render_section_rows(s, p, &list_view.sections[idx], shown, &input.servers, &settings.row_actions, &list_view.relocated);
         // The list's 12 pt section gap below, as between any two sections.
-        col().key("nav-pinned-rows").w_full().pb(12.0).child(rows)
+        super::row::slot(col().key("nav-pinned-rows").w_full().pb(12.0).child(rows))
     });
     let pinned = col().key("nav-pinned").w_full().growth(GrowthSpec::default()).children(pinned_rows);
 

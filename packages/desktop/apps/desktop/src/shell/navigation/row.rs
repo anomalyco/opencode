@@ -95,9 +95,18 @@ pub(super) fn render_section_rows(
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        list = list.child(render_row(s, p, r, next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, !relocated.contains(r.uid())));
+        let row_el = render_row(s, p, r, next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, !relocated.contains(r.uid()));
+        list = list.child(slot(el().key(["nav-slot-", r.uid()].concat()).w_full().child(row_el)));
     }
     list
+}
+
+/// A row's place in a growth stack (the pinned block, the list's virtual rows). The row inside
+/// keeps its full height, so a row flying in arrives whole rather than cropped to a place that is
+/// still opening. The place folds open and shut on the flight's spring with no hold, so the place
+/// a flying row leaves closes as the one it heads for opens, and rows below stay still.
+pub(super) fn slot(wrap: El) -> El {
+    wrap.fold_glide(GrowthSpec::default().spring)
 }
 
 fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
