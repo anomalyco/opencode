@@ -197,9 +197,14 @@ thread_local! {
     static SURFACE_CTX: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
 }
 
+/// Borrows the currently rendering plugin surface key, or `""` outside a render, without cloning.
+pub(crate) fn with_current_surface<R>(f: impl FnOnce(&str) -> R) -> R {
+    SURFACE_CTX.with_borrow(|ctx| f(ctx.as_ref().map_or("", |(s, _)| s.as_str())))
+}
+
 /// Returns the currently rendering plugin surface key, or an empty string outside a render.
 pub(crate) fn current_surface() -> String {
-    SURFACE_CTX.with_borrow(|ctx| ctx.as_ref().map_or_else(String::new, |(s, _)| s.clone()))
+    with_current_surface(str::to_owned)
 }
 
 /// Scopes deterministic anchor keys for `ui.tooltip` calls within one surface render.
