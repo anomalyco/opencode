@@ -40,6 +40,39 @@ pub(super) fn mix_ran_hash(base_hash: u64, wire_ran: Option<i64>) -> u64 {
     }
 }
 
+/// Cold fallback used only when `MetaVisitor` fails (e.g. an overflowing sibling number such as
+/// `"count": 1e999` or trailing bytes) so top-level object `"filediff"` detection matches the
+/// standalone streaming check without running a second pass on valid metadata JSON.
+#[cold]
+fn has_filediff_object_fallback(raw_meta: &str) -> bool {
+    // In RFC 8259 JSON, only `\uXXXX` escapes can spell the ASCII letters of `"filediff"`.
+    if !raw_meta.contains("\"filediff\"") && !raw_meta.contains("\\u") {
+        return false;
+    }
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        lenient_arms!(bool, false);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<bool, A::Error> {
+            drain_seq(seq)?;
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut found = false;
+            while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                if !found && &*k == "filediff" {
+                    let rv = map.next_value::<&'de RawValue>()?;
+                    found = rv.get().trim_start().starts_with('{');
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(raw_meta);
+    de.deserialize_any(V).unwrap_or(false)
+}
+
 struct FileItemSeed<'a> {
     raw_index: usize,
     raw_src: &'a str,
@@ -358,8 +391,8 @@ pub(crate) fn scan_metadata_with_input(
 }
 
 /// Same as [`scan_metadata_with_input`], also returning whether `metadata_raw` contained a
-/// top-level JSON object `"filediff"` member (matching `files::watch::tool_may_mutate_files`'s
-/// `data["metadata"]["filediff"].is_object()`, before dead-member splicing) without a second pass.
+/// top-level JSON object `"filediff"` member (before dead-member splicing) in a single pass on
+/// valid metadata JSON, falling back only if the combined visitor or trailing-data check fails.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scan_metadata_with_filediff(
     tool_name: &str,
@@ -556,7 +589,7 @@ pub(super) fn scan_metadata_with_filediff(
 
     let (content_out, mut meta_out) = if parsed.is_err() {
         meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
-        has_filediff_object = false;
+        has_filediff_object = has_filediff_object_fallback(metadata_raw);
         spliced_members.clear();
         (wire_content_out, preset_meta_out)
     } else {
