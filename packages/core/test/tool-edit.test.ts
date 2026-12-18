@@ -440,6 +440,20 @@ describe("EditTool", () => {
     }),
   )
 
+  it.live("keeps whole characters in truncated edit hints", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const prefix = "a".repeat(199)
+        const line = `${prefix}😀`
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "miss.txt"), `${line}\noriginal`))
+        const result = yield* withTool(tmp.path, makeEditFixture(), (registry) =>
+          executeTool(registry, call({ path: "miss.txt", oldString: `${line}\nwrong`, newString: "x" })),
+        )
+        expect(result.error?.message).toContain(`1: ${prefix}…`)
+      }),
+    ),
+  )
+
   it.live("points a missed oldString at the closest lines, or at newString already applied, when read is allowed", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()

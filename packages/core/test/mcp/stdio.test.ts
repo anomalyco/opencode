@@ -64,6 +64,12 @@ test("closes the connection on a line one byte over 16 MiB", async () => {
   expect(output.messages).toEqual([])
 })
 
+test("keeps whole characters at the start of the stderr tail", async () => {
+  const tail = "x".repeat(999)
+  const output = await read([], { stderr: `😀${tail}` })
+  expect(output.errors).toEqual([`MCP server process exited with code 0: ${tail}`])
+})
+
 test("drains server stderr into the layer's debug logger", async () => {
   const logs: Array<{ level: string; message: unknown; annotations: Record<string, unknown> }> = []
   const logging = Logger.layer(
@@ -261,11 +267,12 @@ function spawnerLayer(input: {
 }
 
 /** Runs the transport against a process whose stdout yields `output`, then ends or, with `open`, waits to be killed. */
-async function read(output: ReadonlyArray<Uint8Array>, options?: { open: boolean }) {
+async function read(output: ReadonlyArray<Uint8Array>, options?: { open?: boolean; stderr?: string }) {
   const killed = Deferred.makeUnsafe<void>()
   const messages: Array<JSONRPCMessage> = []
   const errors: Array<string> = []
   const environment = spawnerLayer({
+    stderr: options?.stderr ? Stream.make(encoder.encode(options.stderr)) : Stream.empty,
     stdout: Stream.fromIterable(output).pipe(
       Stream.concat(options?.open ? Stream.fromEffect(Deferred.await(killed)).pipe(Stream.drain) : Stream.empty),
     ),
@@ -284,9 +291,9 @@ async function read(output: ReadonlyArray<Uint8Array>, options?: { open: boolean
         })
         const closed = new Promise<void>((resolve) => (transport.onclose = resolve))
         transport.onmessage = (message) => messages.push(message)
-        // stdout ending reports the exit; only framing errors matter here.
+        // Ignore the normal exit after stdout ends unless the test supplied stderr.
         transport.onerror = (error) => {
-          if (!error.message.startsWith("MCP server process exited")) errors.push(error.message)
+          if (options?.stderr || !error.message.startsWith("MCP server process exited")) errors.push(error.message)
         }
         yield* Effect.promise(() => transport.start())
         yield* Effect.promise(() => closed)
