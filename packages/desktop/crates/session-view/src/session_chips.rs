@@ -32,7 +32,7 @@ pub(crate) fn escape_into(out: &mut String, t: &str) {
 /// while unknown, archived, or active-session IDs stay inline code wrapped in `session-raw:<id>`
 /// so right-clicking still opens the session reference menu (`markdown-session-links.ts`, #63083).
 pub fn rewrite(src: &str, known: impl Fn(&str) -> Option<SessionRef>) -> Option<String> {
-    rewrite_tracked_inner(src, &known).map(|(out, _)| out)
+    rewrite_tracked(src, known).map(|(out, _)| out)
 }
 
 pub(crate) type RewriteEdit = (std::ops::Range<usize>, usize);
