@@ -58,6 +58,18 @@ pub(crate) fn set_scroll_offset(app: &mut App, plugin: &Rc<str>, key: String, of
         return;
     }
     let clamped = offset.max(0.0);
+    if app
+        .kernel
+        .slots
+        .try_untracked(&LAYOUT_SCROLL)
+        .and_then(|s| s.offsets.get(plugin.as_ref()))
+        .is_some_and(|map| match map.get(&key) {
+            Some(prev) => prev.to_bits() == clamped.to_bits(),
+            None => map.len() >= MAX_SCROLL_KEYS_PER_PLUGIN,
+        })
+    {
+        return;
+    }
     let slot = app.kernel.slots.get_mut(&LAYOUT_SCROLL);
     let map = slot.offsets.entry(Rc::clone(plugin)).or_default();
     if !map.contains_key(&key) && map.len() >= MAX_SCROLL_KEYS_PER_PLUGIN {

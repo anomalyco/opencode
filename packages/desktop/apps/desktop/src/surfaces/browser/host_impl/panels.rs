@@ -115,17 +115,23 @@ pub(super) fn close_browser_strip_tab_and_forget(
 }
 
 pub(super) fn remove_browser_tab_from_strips(app: &mut App, root: &str, key: &str) {
+    let has_key = |st: &SessionSideState| st.tab_state.tabs.all.iter().any(|k| k == key);
+    if !app.kernel.slots.try_untracked(&SIDE).is_some_and(|side| {
+        side.sessions.get(root).is_some_and(has_key) || side.sessions.values().any(has_key)
+    }) {
+        return;
+    }
     let side = app.kernel.slots.get_mut(&SIDE);
     let mut pruned = false;
     if let Some(st) = side.sessions.get_mut(root)
-        && st.tab_state.tabs.all.iter().any(|k| k == key)
+        && has_key(st)
     {
         close_empty_side_tab(st, key);
         pruned = true;
     }
     if !pruned {
         for st in side.sessions.values_mut() {
-            if st.tab_state.tabs.all.iter().any(|k| k == key) {
+            if has_key(st) {
                 close_empty_side_tab(st, key);
             }
         }
