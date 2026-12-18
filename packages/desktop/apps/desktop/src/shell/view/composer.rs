@@ -505,9 +505,6 @@ impl ComposerHost for App {
     fn composer_before_editor(&self, p: &Pal) -> Option<El> {
         crate::dictation::preview(self, p)
     }
-    fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
-        crate::dictation::status(self, p)
-    }
     fn composer_held_height(&self) -> Option<f32> {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }

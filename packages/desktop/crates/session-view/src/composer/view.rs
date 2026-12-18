@@ -350,7 +350,6 @@ fn finish_composer_box(
     preview: Option<El>,
     editor: El,
     toolbar: Option<El>,
-    below: Option<El>,
 ) -> El {
     box_el
         .preserve_focus_on_press(true)
@@ -369,7 +368,6 @@ fn finish_composer_box(
         )
         .child(editor)
         .children(toolbar)
-        .children(below)
 }
 
 /// Renders only an active request dock (question or permission) without the prompt composer,
@@ -579,8 +577,7 @@ fn composer_build<S: ComposerHost>(
             });
             let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
-            let below = s.composer_below_toolbar(p);
-            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar, below).on_press(
+            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar).on_press(
                 |s: &mut S, tx: &mut rune::Tx| {
                     if !s.composer_edit().focused {
                         let end = s.composer_edit().text.len();
