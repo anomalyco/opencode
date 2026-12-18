@@ -11,17 +11,21 @@ export interface CodeModeReplMetadata {
   readonly build?: string
 }
 
-export const CodeModeReplSessionTable = sqliteTable("codemode_repl_session", {
-  session_id: text()
-    .$type<SessionSchema.ID>()
-    .primaryKey()
-    .references(() => SessionTable.id, { onDelete: "cascade" }),
-  visible_seq: integer().notNull(),
-  root_blob: blob({ mode: "buffer" }).notNull(),
-  bytes: integer().notNull(),
-  metadata: text({ mode: "json" }).$type<CodeModeReplMetadata>(),
-  time_updated: integer().notNull(),
-})
+export const CodeModeReplSessionTable = sqliteTable(
+  "codemode_repl_session",
+  {
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .primaryKey()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    visible_seq: integer().notNull(),
+    root_blob: blob({ mode: "buffer" }).notNull(),
+    bytes: integer().notNull(),
+    metadata: text({ mode: "json" }).$type<CodeModeReplMetadata>(),
+    time_updated: integer().notNull(),
+  },
+  (table) => [index("codemode_repl_session_time_updated_idx").on(table.time_updated)],
+)
 
 /** Content-addressed compressed blobs written by the REPL `SessionStore` (SHA-256 hex key of uncompressed bytes). */
 export const CodeModeReplBlobTable = sqliteTable("codemode_repl_blob", {
