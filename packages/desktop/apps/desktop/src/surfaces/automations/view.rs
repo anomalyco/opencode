@@ -9,16 +9,13 @@ use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, TextInput};
 use rune_theme_opencode::icons as ic;
 
-use crate::App;
-
-use super::AUTOMATIONS;
-use super::{detail, list, parts, source};
+use super::{AutomationsHost, detail, list, parts, source};
 
 const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
-pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
+pub fn page<H: AutomationsHost + 'static>(s: &H, p: &Pal, panel_sz: [f32; 2]) -> El {
     let proj = source::projection(s);
     let filtered = source::filtered_entries(s, &proj.entries);
     let selected = source::selected_entry(s, &filtered);
@@ -59,7 +56,7 @@ pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
     }))
 }
 
-fn empty_header(s: &App, p: &Pal) -> El {
+fn empty_header(s: &dyn AutomationsHost, p: &Pal) -> El {
     row()
         .key("automations-header")
         .w_full()
@@ -68,12 +65,12 @@ fn empty_header(s: &App, p: &Pal) -> El {
         .gap(8.0)
         .center_y()
         .window_drag()
-        .child(crate::view::sidebar::collapsed_slot(s))
+        .child(s.collapsed_sidebar_slot())
         .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
 }
 
-fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
-    let st = s.kernel.slots.get(&AUTOMATIONS);
+fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool) -> El {
+    let st = s.automations();
     let k = &kit(p);
     let mut title_row = row()
         .key("automations-header")
@@ -83,7 +80,7 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
         .pr(10.0)
         .center_y()
         .window_drag()
-        .child(crate::view::sidebar::collapsed_slot(s))
+        .child(s.collapsed_sidebar_slot())
         .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
         .child(spacer());
     if has_draft {
@@ -91,7 +88,7 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Large)
             .label(t!("automations.new"))
-            .on_press(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
             .build(k)
             .key("automations-new")
             .help(t!("automations.new"))
@@ -110,15 +107,15 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
         .plain()
         .selection_style(p.field_selection);
     if !st.query.text.is_empty() {
-        search = search.clear_button().on_action(|s: &mut App, tx: &mut Tx| {
-            let query = &mut s.kernel.slots.get_mut(&AUTOMATIONS).query;
+        search = search.clear_button().on_action(|s: &mut H, tx: &mut Tx| {
+            let query = &mut s.automations_mut().query;
             query.replace_text("");
             query.focused = true;
             tx.instant();
         });
     }
     let search = search
-        .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&AUTOMATIONS).query)
+        .on_edit(|s: &mut H| &mut s.automations_mut().query)
         .build(k)
         .key("automations-search")
         .radius(6.0)
@@ -132,7 +129,7 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
         .child(parts::rule(p))
 }
 
-fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
+fn empty_state<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool) -> El {
     let loading = source::is_loading(s);
     let failed = source::is_failed(s);
     let heading = if failed {
@@ -169,7 +166,7 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         let cta = button(t!("automations.empty.cta"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .icon(&ic::PLUS)
-            .on_press(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
             .build(&kit(p))
             .key("automations-empty-cta");
         inner = inner.child(cta);

@@ -12,9 +12,7 @@ use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
 
-use crate::App;
-
-use super::AUTOMATIONS;
+use super::AutomationsHost;
 use super::fold::{self, Fold};
 
 pub(super) const TITLE: TextStyle = TextStyle::new(15.0, 560.0).lh(20.0).tracking(-0.13);
@@ -53,7 +51,7 @@ pub(super) fn inline_token(p: &Pal, token: &str) -> El {
 }
 
 /// A session link (`view.tsx:118-127`): medium text with subtle arrow on hover.
-pub(super) fn session_link(p: &Pal, key: &str, server: ServerKey, id: &str, title: String, font: TextStyle) -> El {
+pub(super) fn session_link<H: AutomationsHost + 'static>(p: &Pal, key: &str, server: ServerKey, id: &str, title: String, font: TextStyle) -> El {
     const BLEED: f32 = 4.0;
     let name = text(title.clone()).font(font).color(p.text);
     let session = id.to_owned();
@@ -74,13 +72,13 @@ pub(super) fn session_link(p: &Pal, key: &str, server: ServerKey, id: &str, titl
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press(move |s: &mut App, tx: &mut Tx| super::open_session(s, &server, &session, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| super::open_session(s, &server, &session, tx))
         .child(name.truncate().dir(Direction::Auto))
         .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon))
 }
 
 /// Clickable monospace directory path with hover copy glyph (`CopyPathButton`, `code-block.tsx:100-128`).
-pub(super) fn copy_path_button(s: &App, p: &Pal, id: &str, shown: String, full_path: String) -> El {
+pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id: &str, shown: String, full_path: String) -> El {
     let copy_key = format!("automation-copy-path:{id}");
     let done = s.copied(&copy_key);
     let tip = if done { t!("automations.copied") } else { t!("automations.copy") };
@@ -109,7 +107,7 @@ pub(super) fn copy_path_button(s: &App, p: &Pal, id: &str, shown: String, full_p
         .hover_group()
         .hover(p.hover)
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(path_copy.clone());
             s.mark_copied(copy_key.clone(), tx);
         })
@@ -135,7 +133,7 @@ pub(super) struct Section {
 }
 
 impl Section {
-    pub fn render(self, s: &App, p: &Pal, id: &str) -> El {
+    pub fn render<H: AutomationsHost + 'static>(self, s: &H, p: &Pal, id: &str) -> El {
         let slot = self.slot;
         let body = self.body;
         let style = match self.kind {
@@ -167,11 +165,11 @@ impl Section {
         let mut toggle = None;
         if matches!(self.kind, Body::Prompt | Body::Output) && fold::lines(&body, style, width) > fold::OVER {
             let key = fold_key(id, slot);
-            let open = s.kernel.slots.get(&AUTOMATIONS).folds.get(&key) == Fold::Open;
+            let open = s.automations().folds.get(&key) == Fold::Open;
             if !open {
                 clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
             }
-            toggle = Some(fold_toggle(p, key, open));
+            toggle = Some(fold_toggle::<H>(p, key, open));
         }
 
         col()
@@ -310,7 +308,7 @@ pub(super) fn fold_key(id: &str, slot: &str) -> String {
     format!("{id}\0{slot}")
 }
 
-fn fold_toggle(p: &Pal, fold_key: String, open: bool) -> El {
+fn fold_toggle<H: AutomationsHost + 'static>(p: &Pal, fold_key: String, open: bool) -> El {
     let label = if open { t!("ui.message.showLess") } else { t!("ui.message.readMore") };
     row()
         .key("fold-toggle")
@@ -327,15 +325,15 @@ fn fold_toggle(p: &Pal, fold_key: String, open: bool) -> El {
         .hover_group_focus()
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .instant_changes()
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.instant();
-            s.kernel.slots.get_mut(&AUTOMATIONS).folds.step(&fold_key, fold::Event::Toggle);
+            s.automations_mut().folds.step(&fold_key, fold::Event::Toggle);
         })
         .child(text(label).font(BODY_MED).color(p.muted).group_color(p.text))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
 }
 
-fn copy_button(s: &App, p: &Pal, copy_key: String, body: Rc<str>) -> El {
+fn copy_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, copy_key: String, body: Rc<str>) -> El {
     let done = s.copied(&copy_key);
     let label = if done { t!("automations.copied") } else { t!("automations.copy") };
     let glyph = if done {
@@ -357,7 +355,7 @@ fn copy_button(s: &App, p: &Pal, copy_key: String, body: Rc<str>) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(&*body);
             s.mark_copied(copy_key.clone(), tx);
         })

@@ -11,9 +11,7 @@ use opencode_kit::model::{AutomationAction, AutomationExpiry, AutomationInfo, Au
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use crate::App;
-
-use super::AUTOMATIONS;
+use super::AutomationsHost;
 use super::source::{self, Entry, ProbeToken};
 
 pub use dialog::view;
@@ -272,9 +270,9 @@ pub fn step(edit: &mut Edit, fields: &Fields, now: i64, event: Event) -> Effect 
     }
 }
 
-pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
-    let now = *s.now_ms;
-    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+pub fn dispatch(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
+    let now = s.now_ms();
+    let st = s.automations_mut();
     let effect = step(&mut st.edit, &st.edit_fields, now, event);
     if matches!(effect, Effect::Saved { .. } | Effect::Closed) {
         st.edit_fields = Fields::default();
@@ -284,7 +282,7 @@ pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
         Effect::Redraw => tx.instant(),
         Effect::Closed => tx.animated(),
         Effect::Send { server, id, update, token } => {
-            if s.kernel.slots.get(&AUTOMATIONS).fixture_mode {
+            if s.automations().fixture_mode {
                 let row = source::fixture_edit(s, &server, &id, &update);
                 dispatch(s, Event::Saved { token, row }, tx);
                 return;
@@ -302,16 +300,16 @@ pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
 }
 
 /// Opens the dialog on `entry`, its name focused.
-pub fn open(s: &mut App, entry: &Entry) {
-    let (form, fields) = Form::new(entry, *s.now_ms);
-    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+pub fn open(s: &mut dyn AutomationsHost, entry: &Entry) {
+    let (form, fields) = Form::new(entry, s.now_ms());
+    let st = s.automations_mut();
     st.edit_fields = fields;
     st.edit = Edit::Open(Box::new(form));
 }
 
 /// Closes the dialog without asking, as Cancel does.
-pub fn close(s: &mut App, tx: &mut Tx) -> bool {
-    let open = matches!(s.kernel.slots.get(&AUTOMATIONS).edit, Edit::Open(_));
+pub fn close(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool {
+    let open = matches!(s.automations().edit, Edit::Open(_));
     if open {
         dispatch(s, Event::Close, tx);
     }
@@ -319,39 +317,39 @@ pub fn close(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 /// Escape or a press outside: closes it, or asks first when there are changes.
-pub fn dismiss(s: &mut App, tx: &mut Tx) {
+pub fn dismiss(s: &mut dyn AutomationsHost, tx: &mut Tx) {
     dispatch(s, Event::Dismiss, tx);
 }
 
-pub fn keep_editing(s: &mut App, tx: &mut Tx) {
+pub fn keep_editing(s: &mut dyn AutomationsHost, tx: &mut Tx) {
     dispatch(s, Event::KeepEditing, tx);
 }
 
-pub fn submit(s: &mut App, tx: &mut Tx) {
+pub fn submit(s: &mut dyn AutomationsHost, tx: &mut Tx) {
     dispatch(s, Event::Submit(ProbeToken::new()), tx);
 }
 
-pub fn changed(s: &mut App, tx: &mut Tx) {
+pub fn changed(s: &mut dyn AutomationsHost, tx: &mut Tx) {
     dispatch(s, Event::Changed, tx);
 }
 
 /// A field changed where its hook has no `Tx`; a change only ever clears a refusal.
-pub fn touched(s: &mut App) {
-    let now = *s.now_ms;
-    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+pub fn touched(s: &mut dyn AutomationsHost) {
+    let now = s.now_ms();
+    let st = s.automations_mut();
     step(&mut st.edit, &st.edit_fields, now, Event::Changed);
 }
 
 /// Switches the timer to `Kind::ALL[i]`.
-pub fn pick(s: &mut App, i: usize, tx: &mut Tx) {
+pub fn pick(s: &mut dyn AutomationsHost, i: usize, tx: &mut Tx) {
     let Some(next) = Kind::ALL.get(i).copied() else { return };
     fields_mut(s).switch(next);
     changed(s, tx);
 }
 
 /// Switches the interval to the dialog's `i`th unit.
-pub fn pick_unit(s: &mut App, i: usize, tx: &mut Tx) {
-    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+pub fn pick_unit(s: &mut dyn AutomationsHost, i: usize, tx: &mut Tx) {
+    let st = s.automations_mut();
     let Edit::Open(form) = &st.edit else { return };
     let Schedule::Timer { units, .. } = &form.schedule else { return };
     let Some(unit) = units.get(i).copied() else { return };
@@ -360,18 +358,18 @@ pub fn pick_unit(s: &mut App, i: usize, tx: &mut Tx) {
 }
 
 /// Turns cron weekday `day` (0 is Sunday) on or off.
-pub fn toggle_day(s: &mut App, day: usize, tx: &mut Tx) {
+pub fn toggle_day(s: &mut dyn AutomationsHost, day: usize, tx: &mut Tx) {
     if let Some(on) = fields_mut(s).days.get_mut(day) {
         *on = !*on;
     }
     changed(s, tx);
 }
 
-pub fn set_ends(s: &mut App, on: bool, tx: &mut Tx) {
+pub fn set_ends(s: &mut dyn AutomationsHost, on: bool, tx: &mut Tx) {
     fields_mut(s).ends_on = on;
     changed(s, tx);
 }
 
-pub fn fields_mut(s: &mut App) -> &mut Fields {
-    &mut s.kernel.slots.get_mut(&AUTOMATIONS).edit_fields
+pub fn fields_mut(s: &mut dyn AutomationsHost) -> &mut Fields {
+    &mut s.automations_mut().edit_fields
 }

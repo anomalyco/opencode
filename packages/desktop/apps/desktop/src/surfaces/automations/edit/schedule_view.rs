@@ -8,8 +8,7 @@ use opencode_ui::widgets::button;
 use rune::{Direction, El, Tx, row, text};
 use rune_kit::{ButtonVariant, ControlSize, DateTimeField, Kit, NumberField, SegmentedControl, TextInput, TimeField};
 
-use crate::App;
-
+use super::super::AutomationsHost;
 use super::super::format::pending_trigger_label;
 use super::dialog::{LABEL, group, hint, label, problem_line, when_line};
 use super::schedule::{Fields, Kind, Unit};
@@ -20,7 +19,7 @@ const WEEK: [usize; 7] = [1, 2, 3, 4, 5, 6, 0];
 const KIND_KEYS: [&str; 4] = ["auto-edit-kind-once", "auto-edit-kind-interval", "auto-edit-kind-daily", "auto-edit-kind-cron"];
 const DAY_KEYS: [&str; 7] = ["auto-edit-day-0", "auto-edit-day-1", "auto-edit-day-2", "auto-edit-day-3", "auto-edit-day-4", "auto-edit-day-5", "auto-edit-day-6"];
 
-pub(super) fn view(p: &Pal, form: &Form, f: &Fields, now: i64, saving: bool, layer: &mut Vec<El>) -> El {
+pub(super) fn view<H: AutomationsHost + 'static>(p: &Pal, form: &Form, f: &Fields, now: i64, saving: bool, layer: &mut Vec<El>) -> El {
     let k = &kit(p);
     let heading = label(p, t!("rune.automations.edit.schedule"));
     let (units, zone) = match &form.schedule {
@@ -47,7 +46,7 @@ pub(super) fn view(p: &Pal, form: &Form, f: &Fields, now: i64, saving: bool, lay
         .label(t!("rune.automations.edit.schedule"))
         .fit()
         .aria_disabled(saving)
-        .on_pick(super::pick)
+        .on_pick(|s: &mut H, i: usize, tx: &mut Tx| super::pick(s, i, tx))
         .build(k)
         .key("auto-edit-kind");
     let input = match f.kind {
@@ -59,11 +58,11 @@ pub(super) fn view(p: &Pal, form: &Form, f: &Fields, now: i64, saving: bool, lay
             .large()
             .label(t!("rune.automations.edit.once"))
             .disabled(saving)
-            .on_edit(|s: &mut App| &mut super::fields_mut(s).once)
-            .on_change(|s: &mut App, _| super::touched(s))
+            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.once)
+            .on_change(|s: &mut H, _| super::touched(s))
             .build_with_picker(k, layer),
-        Kind::Interval => interval(p, k, f, units, saving),
-        Kind::Daily => daily(p, k, f, saving),
+        Kind::Interval => interval::<H>(p, k, f, units, saving),
+        Kind::Daily => daily::<H>(p, k, f, saving),
         Kind::Cron => TextInput::new(&f.cron)
             .large()
             .width(None)
@@ -72,9 +71,9 @@ pub(super) fn view(p: &Pal, form: &Form, f: &Fields, now: i64, saving: bool, lay
             .spellcheck(false)
             .selection_style(p.field_selection)
             .disabled(saving)
-            .on_edit(|s: &mut App| &mut super::fields_mut(s).cron)
-            .on_change(super::changed)
-            .on_submit(super::submit)
+            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.cron)
+            .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
+            .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
             .build(k)
             .key("auto-edit-cron"),
     };
@@ -86,7 +85,7 @@ pub(super) fn view(p: &Pal, form: &Form, f: &Fields, now: i64, saving: bool, lay
 }
 
 /// "Every [30] [minutes]".
-fn interval(p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El {
+fn interval<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El {
     let labels: Vec<&str> = units.iter().map(|unit| unit.label()).collect();
     let count = NumberField::new(&f.every)
         .integer()
@@ -96,15 +95,15 @@ fn interval(p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El {
         .width(Some(112.0))
         .label(t!("rune.automations.edit.interval"))
         .read_only(saving)
-        .on_edit(|s: &mut App| &mut super::fields_mut(s).every)
-        .on_change(|s: &mut App, _| super::touched(s))
+        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.every)
+        .on_change(|s: &mut H, _| super::touched(s))
         .build(k)
         .key("auto-edit-every");
     let unit = SegmentedControl::new(&labels, units.iter().position(|unit| *unit == f.unit))
         .label(t!("rune.automations.edit.interval"))
         .fit()
         .aria_disabled(saving)
-        .on_pick(super::pick_unit)
+        .on_pick(|s: &mut H, i: usize, tx: &mut Tx| super::pick_unit(s, i, tx))
         .build(k)
         .key("auto-edit-unit");
     row()
@@ -118,14 +117,14 @@ fn interval(p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El {
 }
 
 /// A toggle for each weekday and the time on them.
-fn daily(p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
+fn daily<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
     let days = WEEK.map(|day| {
         let on = f.days[day];
         button(date::weekday_name(day as u32, Width::Short), if on { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
             .control_size(ControlSize::Small)
             .pressed(on)
             .disabled(saving)
-            .on_press(move |s: &mut App, tx: &mut Tx| super::toggle_day(s, day, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| super::toggle_day(s, day, tx))
             .build(k)
             .key(DAY_KEYS[day])
     });
@@ -134,8 +133,8 @@ fn daily(p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
         .large()
         .label(t!("rune.automations.edit.time"))
         .disabled(saving)
-        .on_edit(|s: &mut App| &mut super::fields_mut(s).at)
-        .on_change(|s: &mut App, _| super::touched(s))
+        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.at)
+        .on_change(|s: &mut H, _| super::touched(s))
         .build(k)
         .key("auto-edit-at");
     row()
