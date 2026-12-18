@@ -1,13 +1,15 @@
 //! Cadence and trailing wakes for performance sampling.
 
-use super::{PERF_POLL_CADENCE_SECS, WakeEffect};
+#![forbid(unsafe_code)]
 
-/// Explicit cadence state machine for [`crate::shell::perf::poll`]: gates shared-feed mutex
+use super::cadence::{PERF_POLL_CADENCE_SECS, WakeEffect};
+
+/// Explicit cadence state machine for `shell::perf::poll`: gates shared-feed mutex
 /// locks, OS-memory ingest, and `PERF` slot mutations to [`PERF_POLL_CADENCE_SECS`] (`4 Hz`)
 /// while leaving `WindowMonitor` frame-end recording, trigger-freeze transitions, ceiling
 /// step-ups, and optional 3rd-party live charts immediate.
 #[derive(Clone, Copy, Default)]
-pub(crate) enum PerfPollClock {
+pub enum PerfPollClock {
     #[default]
     Unpolled,
     /// Settled on a `4 Hz` (`250 ms`) cadence; no deferral wake armed.
@@ -25,7 +27,7 @@ pub(crate) enum PerfPollClock {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum PerfPollEvent {
+pub enum PerfPollEvent {
     CheckDefer {
         clock: f64,
         activity_seq: u64,
@@ -42,7 +44,7 @@ pub(crate) enum PerfPollEvent {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum PerfPollEffect {
+pub enum PerfPollEffect {
     Run,
     Defer(WakeEffect),
     Done(WakeEffect),
@@ -63,7 +65,7 @@ impl PerfPollClock {
     }
 }
 
-pub(crate) fn step_perf_poll_clock(
+pub fn step_perf_poll_clock(
     state: &mut PerfPollClock,
     event: PerfPollEvent,
 ) -> PerfPollEffect {
