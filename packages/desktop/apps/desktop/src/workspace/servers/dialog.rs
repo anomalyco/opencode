@@ -520,8 +520,8 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let label = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
     let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
     let error = v.error.as_ref().map(|e| text(error_words(e)).font(rune::TextStyle::new(11.0, 440.0).lh(16.0)).color(token("state-fg-danger", p.danger)).wrap().role("alert").key("dialog-server-error"));
-    let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).selection_style(p.field_selection).invalid(invalid).disabled(v.disabled)
+    let field = |key: &str, edit: &TextEdit, name: &str, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
+        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(name.to_owned()).selection_style(p.field_selection).invalid(invalid).disabled(v.disabled)
             .on_edit(move |s: &mut App| pick(s))
             .on_change(move |s: &mut App, tx: &mut Tx| {
                 let value = pick(s).text.clone();
@@ -542,20 +542,21 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     let invalid = v.error.is_some();
     if state.method == Method::Password {
-        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
+        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
         g.extend(error);
         body = body.child(group(g));
     } else {
-        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
+        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link"), t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
         g.extend(error);
         body = body.child(group(g));
     }
-    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
+    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
     if state.method == Method::Password {
         let password_field = secret_field(
             k,
             p.field_selection,
             &d.password,
+            t!("dialog.server.add.password"),
             t!("dialog.server.add.passwordPlaceholder"),
             v.disabled,
             "dialog-server-password",
@@ -592,7 +593,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let submit = crate::widgets::button(submit_label, ButtonVariant::Contrast).disabled(v.disabled).on_press(|s: &mut App, tx: &mut Tx| submit_form(s, tx)).build(k).key("dialog-server-submit");
     // The clip goes on a child: on the card it would clip the card's own shadow too.
     let card = col().w_full().clip_rounded(12.0)
-        .child(row().key("dialog-server-header").w_full().padding(16.0).center_y().child(text(title).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
+        .child(row().key("dialog-server-header").w_full().padding(16.0).center_y().child(text(title).role("heading").level(2).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
         // `divider-v2`: a 1 point rule drawn at half its height (`scaleY(0.5)`).
         .child(rune::hairline(p.q.border_strong).w_full())
         .child(col().key("dialog-server-body").w_full().min_w(0.0).px(16.0).pt(16.0).pb(8.0).child(body))
@@ -615,6 +616,7 @@ pub(super) fn secret_field(
     k: &rune_kit::Kit,
     selection: rune::SelectionStyle,
     secret: &SecretInput,
+    label: &str,
     placeholder: &str,
     disabled: bool,
     key: &'static str,
@@ -641,7 +643,7 @@ pub(super) fn secret_field(
     }
     let field = rune_kit::headless::TextField::wrap(raw)
         .single_line()
-        .label(placeholder.to_owned())
+        .label(label.to_owned())
         .placeholder_text(placeholder.to_owned())
         .disabled(disabled)
         .invalid(false)
