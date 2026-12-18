@@ -8,6 +8,8 @@
 mod delete_dialog;
 mod detail;
 mod edit;
+mod find;
+mod fit;
 mod fold;
 pub mod format;
 mod list;
@@ -17,6 +19,8 @@ mod samples;
 pub mod source;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(super) mod story;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+mod stress;
 pub mod view;
 
 use std::collections::BTreeMap;
@@ -102,7 +106,7 @@ impl Default for State {
             fixture_mode: false,
             query: TextEdit::default(),
             selected: None,
-            show_done: false,
+            show_done: true,
             folds: fold::Folds::default(),
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,
@@ -141,6 +145,11 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
     tx.instant();
 }
 
+/// Find's shortcut while the page is open: it goes to the page's search field.
+pub fn find_shortcut(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    find::shortcut(s, ev, tx)
+}
+
 /// Opens /automations directly (used by Home's utility nav, home/route.tsx:44).
 pub fn open(s: &mut App, tx: &mut Tx) {
     s.close_settings();
@@ -164,6 +173,7 @@ pub fn open_by_id(s: &mut App, id: &str, tx: &mut Tx) {
             state.servers.iter().find(|(_, srv)| has(srv)).map_or(active, |(k, _)| k.clone())
         };
         s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(source::entry_key(&server, id));
+        find::reveal(s, tx);
     }
     open(s, tx);
 }

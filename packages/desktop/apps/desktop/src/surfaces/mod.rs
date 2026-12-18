@@ -40,5 +40,8 @@ mod automation_scenes {
         ("automations-failed", story::setup_failed),
         ("automations-edit", story::setup_edit),
         ("session-automations", story::setup_session),
+        ("automations-stress", story::setup_stress),
+        ("automations-stress-failed", story::setup_stress_failed),
+        ("automations-stress-find", story::setup_stress_find),
     ]);
 }

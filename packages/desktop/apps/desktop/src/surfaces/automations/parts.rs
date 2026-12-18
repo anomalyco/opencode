@@ -1,4 +1,4 @@
-//! Shared workbench sections, metadata and copy controls.
+//! The automation's bodies (prompt, code, arguments, command and output), links and copy controls.
 
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
@@ -33,12 +33,6 @@ pub(super) fn rule(p: &Pal) -> El {
 /// Single selectable text helper so `parts.rs` keeps its single allow-listed `.selectable(true)`.
 pub(super) fn selectable_text(body: Rc<str>, style: TextStyle, color: Color, dir: Direction) -> El {
     text(body).font(style).color(color).w_full().wrap_anywhere().selectable(true).dir(dir)
-}
-
-pub(super) fn field(p: &Pal, label: &str, values: El) -> El {
-    col().w_full().gap(1.0)
-        .child(text(label).font(META).color(p.faint))
-        .child(values.w_full().min_w(0.0))
 }
 
 /// Inline `send` token badge (`view.tsx:156`).
@@ -125,19 +119,28 @@ pub(super) enum Body {
     Output,
 }
 
+/// A prompt, code, arguments, a command or what a run printed, in the slot that keys it.
 pub(super) struct Section {
     pub slot: &'static str,
-    pub glyph: &'static rune::Icon,
-    pub title: &'static str,
-    pub description: Option<El>,
     pub body: Rc<str>,
     pub kind: Body,
 }
 
+/// A section's body for whoever frames it.
+pub(super) struct Pieces {
+    pub copy: El,
+    /// The text, clipped to its first lines while folded.
+    pub clip: El,
+    /// Read more or Show less, under a body that folds.
+    pub toggle: Option<El>,
+}
+
 impl Section {
-    pub fn render(self, s: &App, p: &Pal, id: &str) -> El {
+    /// With `folds` a long body shows its first lines until it is opened. Without, whoever lays
+    /// it out scrolls it.
+    pub fn pieces(&self, s: &App, p: &Pal, id: &str, folds: bool) -> Pieces {
         let slot = self.slot;
-        let body = self.body;
+        let body = Rc::clone(&self.body);
         let style = match self.kind {
             Body::Prompt => BODY,
             Body::Command => SHELL_CODE,
@@ -165,7 +168,7 @@ impl Section {
             .children(gutter)
             .child(col().key(clip_key).grow(1.0).shrink().min_w(0.0).child(words));
         let mut toggle = None;
-        if matches!(self.kind, Body::Prompt | Body::Output) && fold::lines(&body, style, width) > fold::OVER {
+        if folds && fold::lines(&body, style, width) > fold::OVER {
             let key = fold_key(id, slot);
             let open = s.kernel.slots.get(&AUTOMATIONS).folds.get(&key) == Fold::Open;
             if !open {
@@ -174,21 +177,7 @@ impl Section {
             toggle = Some(fold_toggle(p, key, open));
         }
 
-        col()
-            .key(slot)
-            .w_full()
-            .px(18.0)
-            .pt(16.0)
-            .pb(22.0)
-            .child(
-                row().w_full().center_y().gap(8.0)
-                    .child(icon(self.glyph, 16.0).color(p.icon_muted))
-                    .child(text(self.title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
-                    .child(copy_button(s, p, format!("automation-copy:{id}:{slot}"), body)),
-            )
-            .children(self.description)
-            .child(clip.mt(12.0))
-            .children(toggle)
+        Pieces { copy: copy_button(s, p, format!("automation-copy:{id}:{slot}"), body), clip, toggle }
     }
 }
 

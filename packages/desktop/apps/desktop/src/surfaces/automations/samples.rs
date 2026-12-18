@@ -7,10 +7,10 @@ use opencode_kit::model::{
 };
 
 /// A fixture project's ID and the folder an automation runs in.
-type Place = (&'static str, &'static str);
-const LUMEN: Place = ("6c756d656e000000", "/Users/demo/code/worktrees/lumen/reconnect-fix");
-const HARBOR: Place = ("686172626f720000", "/Users/demo/code/harbor");
-const OWNER: &str = "ses_fx0001aaaaaaaaaaaaaaaaaa";
+pub(super) type Place = (&'static str, &'static str);
+pub(super) const LUMEN: Place = ("6c756d656e000000", "/Users/demo/code/worktrees/lumen/reconnect-fix");
+pub(super) const HARBOR: Place = ("686172626f720000", "/Users/demo/code/harbor");
+pub(super) const OWNER: &str = "ses_fx0001aaaaaaaaaaaaaaaaaa";
 
 pub(super) const DIRS: [&str; 2] = [LUMEN.1, HARBOR.1];
 /// The row with the long prompt.
@@ -40,7 +40,7 @@ When the dashboard is unreachable, retry once after a minute. If it still fails,
 /// One paragraph with no line breaks, which only folds once its wrapped height is measured.
 const PARAGRAPH: &str = "Total last month's model spend by project and compare it with the month before. Start from the billing export, not the dashboard, because the dashboard rounds each day and the rounding adds up over a month. Group the rows by project, then by model, and keep the request count beside the cost so a project that got cheaper per request but busier is not read as a regression. For any project whose spend moved by more than a fifth, say which model drove the change and whether the request count, the average prompt size or the price changed. If a project appears for the first time, list it apart from the rest with its first day of use. If a project stopped, say when its last request was. Close with the three projects that spent the most and the three that grew the most, in two short lists, and a single sentence on whether the total is on track for the quarter's budget. Keep everything in one message, and do not attach the export. When the export for the month is not complete yet, say which days are missing and stop there rather than comparing a partial month with a whole one, and try again on the next run.";
 
-fn row(id: &str, name: &str, (project, dir): Place, trigger: AutomationTrigger, action: AutomationAction, now_ms: i64, age: i64) -> AutomationInfo {
+pub(super) fn row(id: &str, name: &str, (project, dir): Place, trigger: AutomationTrigger, action: AutomationAction, now_ms: i64, age: i64) -> AutomationInfo {
     AutomationInfo {
         id: id.into(),
         name: name.into(),
@@ -62,11 +62,11 @@ fn row(id: &str, name: &str, (project, dir): Place, trigger: AutomationTrigger, 
     }
 }
 
-fn cron(expr: &str) -> AutomationTrigger {
+pub(super) fn cron(expr: &str) -> AutomationTrigger {
     AutomationTrigger::Cron { cron: expr.into(), tz: None }
 }
 
-fn prompt(text: &str, session: &str) -> AutomationAction {
+pub(super) fn prompt(text: &str, session: &str) -> AutomationAction {
     AutomationAction::Prompt { prompt: text.into(), to: AutomationTarget::Session(session.into()) }
 }
 

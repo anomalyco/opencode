@@ -11,7 +11,7 @@ use crate::{App, Route};
 
 use super::source;
 
-pub(in crate::surfaces) const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6), ("Edit", 7)];
+pub(in crate::surfaces) const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6), ("Edit", 7), ("Long input", 8), ("Long failure", 9), ("Search", 10)];
 
 pub(in crate::surfaces) const KEYS: &[Trigger] = &[
     replay(open),
@@ -168,6 +168,9 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
         5 => setup_failed(s),
         6 => setup_workbench(s),
         7 => setup_edit(s),
+        8 => setup_stress(s),
+        9 => setup_stress_failed(s),
+        10 => setup_stress_find(s),
         _ => setup_default(s),
     }
 }
@@ -187,6 +190,31 @@ pub(in crate::surfaces) fn setup_edit(s: &mut App) {
 pub(in crate::surfaces) fn setup_failed(s: &mut App) {
     setup_default(s);
     if let Some(entry) = source::entries(s).iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
-        s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key.clone());
+        let key = entry.key.clone();
+        s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(key);
     }
+}
+
+/// Rows that stress the screen, opened on a script, arguments and output too long to show whole.
+pub(in crate::surfaces) fn setup_stress(s: &mut App) {
+    stress(s, Some(super::stress::CODE_ID));
+}
+
+/// [`setup_stress`] opened on a failure that printed hundreds of lines.
+pub(in crate::surfaces) fn setup_stress_failed(s: &mut App) {
+    stress(s, Some(super::stress::FAILED_ID));
+}
+
+/// [`setup_stress`] searched for a word that names, prompts, a command and a folder hold.
+pub(in crate::surfaces) fn setup_stress_find(s: &mut App) {
+    stress(s, None);
+    s.kernel.slots.get_mut(&super::AUTOMATIONS).query.replace_text("release");
+}
+
+fn stress(s: &mut App, id: Option<&str>) {
+    setup_base(s);
+    let rows = super::stress::rows(*s.now_ms);
+    source::seed_fixture(s, rows, &super::stress::DIRS);
+    let key = id.map(|id| source::entry_key(crate::servers::runtime::active(s), id));
+    s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = key;
 }
