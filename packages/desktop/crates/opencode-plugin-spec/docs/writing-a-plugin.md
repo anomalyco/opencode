@@ -218,6 +218,7 @@ A plugin is its folder and nothing else: `plugin.toml`, `*.js`/`*.jsx`/`*.ts`/`*
 - **Trust & capabilities.** Third-party installed and package plugins are default-deny and only receive the privileged capabilities declared in `plugin.toml` (`capabilities = [...]`); built-in admin APIs (`Updater`, `Plugins.UpdateAsync`, `Plugins.CheckUpdatesAsync`) stay reserved for built-in plugins. Before an installed, package, or overriding plugin first runs, the app asks *Enable plugin "<name>"?* and lists its source provenance and exact requested capabilities. The answer holds for the plugin's files as they are: the app remembers their SHA-256, and a changed file asks again, also when you reload the plugin after editing it. The plugin runs once the answer is saved, so a crash can't run it under an OK the app then forgets. *Not now* asks again on the next launch. Turning the plugin off in Settings forgets the OK: turning it on asks again.
 - **Reload.** Saving a file reloads the plugin in place in a development build, or in any build started with `--plugin-hot`. Settings › Extensions › Plugins also has Reload, and a switch that turns the plugin off.
 - **Inspect.** `opencode-desktop --plugin-index` prints every plugin, where it runs from, its state and what it contributed.
+
 ## 9. Zero-build TypeScript, JSX, and bundling
 
 OpenCode Desktop compiles `.ts`, `.jsx`, and `.tsx` entry files (`entry` / `app` in `plugin.toml`) and sibling modules directly on load using its embedded transformer, with no external build step required during development:
@@ -235,7 +236,7 @@ OpenCode Desktop compiles `.ts`, `.jsx`, and `.tsx` entry files (`entry` / `app`
   - Avoid `Symbol()` keys, `Proxy`, and ES5-downleveled `new fn()` helper classes (use ES2015+ `class` syntax).
   - Keep `@opencode/plugin`, `@opencode/ui`, and `@rune/ui` external.
 
-## 10. Contract 1.22 surfaces, services, and widgets
+## 10. Surfaces, services, and widgets
 
 ### Slots (19 `SlotName` targets)
 
@@ -253,15 +254,18 @@ Set `alwaysInTitlebar: true` on `TitlebarItemSpec` to keep a titlebar button in 
 
 `process`, `network`, `workspace-write`, `terminal`, `server-write`, `server-rpc` (implied by `server-write`), `servers`, `secrets`, `embeds`, `windows`, `microphone`, `clipboard-read`, `power`, and `shaders` (high-impact: slow or infinite fragment loops can stall or reset the GPU driver).
 
-### Key 1.22 services and helpers
+### Services and helpers
 
-- **`Store.Memory`:** In-memory reactive key-value values shared across the plugin's window half without writing to disk or declaring `[[stores]]`.
-- **`Contracts.Use("browser")` & open registries:** Consume the typed `BrowserContract` (`embeds` capability) on desktop, or register copy-isolated N-to-1 data snapshots (window-half entries scoped per window; app-half visible across windows) via `Contracts.Register(registryId, item)`, `Contracts.List(registryId)`, and `Contracts.RegistryChanged(registryId)`.
-- **Confined plugin data & remote workspace reads:** `App.ReadDataFileAsync`, `ReadDataBytesAsync`, `WriteDataFileAsync`, `ListDataDirAsync`, and `DeleteDataFileAsync` operate strictly inside `PluginDataDir` (or `TempDir` with `{ temp: true }`, serialized combined 64 MiB quota across persistent and temporary roots, no extra capability). On remote servers and `wasm32`, `Workspace` read APIs fall back to `/api/fs/*` (`size`/`modified` unavailable and reported as `0`).
-- **Binary processes & audio:** `Process` supports `{ encoding: "bytes" }`, `WriteBytes`, `OutputBytes`, and `stdoutBytes`/`stderrBytes`. `Audio.SetVolume(volume)` clamps gain to `0..1` on the plugin's active clip (no-op on backends without live gain control).
-- **Live surfaces & windows:** `Images.UpdateEncodedAsync` decodes PNG/JPEG/WebP off the UI thread; `Images.UpdateRgbaRect` patches a sub-rectangle and resubmits the updated full frame (returns `false` when readback is unavailable). `System.ClipboardTextAsync` reads plain clipboard text (`clipboard-read`). `Windows.Displays` and `Windows.ParentBounds` expose monitor and parent window geometry. `Server.OnEvent(type, { allServers: true })` receives events from every connected server with `event.server`.
-- **Theme, route, and session ownership:** `Theme.Scheme()` / `Theme.SetScheme("light" | "dark" | "system")`. `App.Route()` / `App.RouteChanged` report `{ kind, server?, sessionId?, directory?, settingsPage? }`. `Sessions.SetOwner(sessionId, { hideFromList?, icon?, badge? } | null)` hides owned sessions from sidebar/tab lists and appends `badge` to the row title (`icon` is stored for future sidebar icon support); entries reap automatically on stop or reload.
-- **Composer, UTF-16 editors, and mentions:** `Composer.IsEmpty`, `Directory`, `Agent`, `SetAgent`, `Selection`, `SetSelection`, `RevealCaret`, and the non-blocking `Composer.Submitted` signal. `Editor.SelectionUtf16` / `SetSelectionUtf16` complement the existing UTF-8 `Selection` / `SetSelection` methods. `ctx.AddMentionProvider` registers a synchronous `@` provider (32-item aggregate cap across providers, 500 ms inter-callback budget, 500 ms context-keyed TTL cache) that inserts plain text and attaches an optional `note`.
+| Area | APIs and behavior |
+| --- | --- |
+| In-memory store | `Store.Memory` holds reactive values in the window half with no disk write or `[[stores]]` entry. |
+| Contracts and registries | `Contracts.Use("browser")` returns the desktop `BrowserContract` (`embeds`). `Contracts.Register`, `List`, and `RegistryChanged` store copy-isolated N-to-1 entries (window-half entries stay scoped to one window; app-half entries are visible everywhere). |
+| Confined data files | `App.ReadDataFileAsync`, `ReadDataBytesAsync`, `WriteDataFileAsync`, `ListDataDirAsync`, and `DeleteDataFileAsync` stay inside `PluginDataDir` (or `TempDir` with `{ temp: true }`) with no extra capability, serialized under a shared 64 MiB quota. |
+| Remote workspace reads | On remote servers and `wasm32`, `Workspace` reads fall back to `/api/fs/*`, reporting `0` for `size` and `modified`. |
+| Binary processes and audio | `Process` supports `{ encoding: "bytes" }`, `WriteBytes`, `OutputBytes`, and `stdoutBytes`/`stderrBytes`. `Audio.SetVolume` clamps gain to `0..1` on the plugin's active clip. |
+| Surfaces, clipboard, windows | `Images.UpdateEncodedAsync` decodes PNG/JPEG/WebP off the UI thread; `Images.UpdateRgbaRect` patches a rect and resubmits the full frame (returns `false` when readback is unavailable). `System.ClipboardTextAsync` needs `clipboard-read`. `Windows.Displays` and `ParentBounds` return geometry. `Server.OnEvent(type, { allServers: true })` includes `event.server`. |
+| Theme, route, ownership | `Theme.Scheme`/`SetScheme`, `App.Route`/`RouteChanged`, and `Sessions.SetOwner` (`hideFromList` and `badge` are rendered; `icon` is stored for later; entries reap on stop or reload). |
+| Composer, editors, mentions | `Composer.IsEmpty`, `Directory`, `Agent`, `SetAgent`, `Selection`, `SetSelection`, `RevealCaret`, and `Submitted`. `Editor.SelectionUtf16`/`SetSelectionUtf16` pair with the UTF-8 methods. `ctx.AddMentionProvider` is synchronous (32-item aggregate cap, 500 ms inter-callback budget, 500 ms context-keyed TTL cache). |
 
 ### 2D vector canvas (`ui.canvas`)
 
