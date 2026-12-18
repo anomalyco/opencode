@@ -78,6 +78,27 @@ pub(crate) fn page_reload_kind(ev: &KeyEvent, tx: &Tx) -> Option<PageReload> {
     None
 }
 
+static PAGE_EDIT_KEYS: LazyLock<Keybind> = LazyLock::new(|| {
+    #[cfg(target_os = "macos")]
+    {
+        Keybind::new("mod+a, mod+c, mod+v, mod+x, mod+z, mod+shift+z")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Keybind::new("mod+a, mod+c, mod+v, mod+x, mod+z, mod+shift+z, ctrl+y")
+    }
+});
+
+/// Standard web-page editing chords that in-page zoom and reload resolvers must never hijack.
+pub(crate) fn is_page_edit_shortcut(ev: &KeyEvent) -> bool {
+    PAGE_EDIT_KEYS.matches(ev)
+}
+
+/// Layout-aware variant of [`is_page_edit_shortcut`].
+pub(crate) fn is_page_edit_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool {
+    PAGE_EDIT_KEYS.matches_tx(ev, tx)
+}
+
 pub(crate) fn is_shell_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
     if TAB_KEYS.matches_tx(ev, tx) {
         return true;

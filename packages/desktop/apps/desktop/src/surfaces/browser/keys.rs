@@ -13,6 +13,9 @@ use crate::keymap::{
 /// Resolves in-page browser zoom direction (`1` in, `-1` out, `0` reset) from the active
 /// `Bind::Zoom*` keymap entries so user overrides and `"none"` unbinds apply inside focused pages.
 pub fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
+    if PAGE_KEYS.matches(ev) {
+        return None;
+    }
     if Bind::ZoomIn.matches(ev) {
         Some(1)
     } else if Bind::ZoomOut.matches(ev) {
@@ -28,6 +31,9 @@ pub fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
 /// `browser.reloadPage`, `browser.reload`, or `browser.hardReload` releases the default chord to
 /// the web page.
 pub fn page_reload_kind(ev: &KeyEvent, tx: &Tx) -> Option<browser_pane::PageReload> {
+    if PAGE_KEYS.matches_tx(ev, tx) {
+        return None;
+    }
     if matches_override_or_default("browser.hardReload", &DEFAULT_BROWSER_HARD_RELOAD, ev, tx) {
         Some(browser_pane::PageReload::IgnoreCache)
     } else if BROWSER_RELOAD_PAGE.matches_tx(ev, tx)
@@ -46,12 +52,18 @@ fn matches_override_or_default(id: &str, default: &Keybind, ev: &KeyEvent, tx: &
     }
 }
 
-pub fn claims_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
+/// Like [`claims_app_shortcut`], also claiming non-modifier continuation strokes while `s`'s own
+/// multi-stroke chord machine is pending.
+pub fn claims_app_shortcut_for(s: &crate::App, ev: &KeyEvent, tx: &Tx) -> bool {
     if matches!(ev.key, Key::Modifier { .. }) {
         return false;
     }
-    if crate::key_sequence::is_pending() {
-        return true;
+    crate::key_sequence::is_pending(s) || claims_app_shortcut(ev, tx)
+}
+
+pub fn claims_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
+    if matches!(ev.key, Key::Modifier { .. }) {
+        return false;
     }
     // Windows AltGr typing arrives as Ctrl+Alt `Key::Text` (real chords that type nothing arrive
     // as `Key::Command`); never claim it from the page before checking `claims_from_browser`
@@ -127,8 +139,7 @@ static PAGE_KEYS: LazyLock<Keybind> = LazyLock::new(|| {
 });
 
 static DEFAULT_MOD_R: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+r"));
-static DEFAULT_BROWSER_RELOAD: LazyLock<Keybind> =
-    LazyLock::new(|| Keybind::new("f5").on(Mac, "none"));
+static DEFAULT_BROWSER_RELOAD: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("f5"));
 static DEFAULT_BROWSER_HARD_RELOAD: LazyLock<Keybind> =
     LazyLock::new(|| Keybind::new("ctrl+f5").on(Mac, "mod+alt+r"));
 

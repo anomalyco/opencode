@@ -9,8 +9,6 @@
 //! first ([`field_key`], from `App::shortcut`) and the window's key handler asks before anything
 //! else ([`window_key`]).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use opencode_i18n::t;
 use opencode_kernel::OverlayKind;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
@@ -47,34 +45,38 @@ pub(crate) struct State {
 
 pub(crate) static SEQUENCE: opencode_kernel::Slot<State> = opencode_kernel::Slot::new();
 
-/// Number of live windows whose `ChordMachine` is currently awaiting a continuation stroke.
-static PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-/// Whether any window's multi-stroke chord machine currently awaits a continuation stroke.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn is_pending() -> bool {
-    PENDING_COUNT.load(Ordering::Acquire) != 0
+/// Whether `s`'s multi-stroke chord machine currently awaits a continuation stroke.
+pub(crate) fn is_pending(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&SEQUENCE).is_some_and(|st| st.machine.is_pending())
 }
 
-impl State {
-    fn set_machine(&mut self, machine: ChordMachine) {
-        let was = self.machine.is_pending();
-        let now = machine.is_pending();
-        self.machine = machine;
-        if !was && now {
-            PENDING_COUNT.fetch_add(1, Ordering::Release);
-        } else if was && !now {
-            PENDING_COUNT.fetch_sub(1, Ordering::Release);
-        }
+/// Cancels any pending multi-stroke chord sequence in `s`, returning `true` if one was active.
+pub(crate) fn cancel(s: &mut App, tx: &mut Tx) -> bool {
+    if !is_pending(s) {
+        return false;
     }
+    let mut machine = s.kernel.slots.untracked(&SEQUENCE).machine.clone();
+    let effects = machine.step(ChordEvent::Cancel);
+    if effects.into_iter().any(|e| matches!(e, ChordEffect::PendingChanged)) {
+        set_machine(s, machine);
+        tx.instant();
+        return true;
+    }
+    false
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        if self.machine.is_pending() {
-            PENDING_COUNT.fetch_sub(1, Ordering::Release);
-        }
-    }
+/// Disarms any armed terminal leader prefix and cancels any pending multi-stroke chord on window
+/// blur, returning `true` if either visibly changed.
+pub(crate) fn disarm_on_blur(s: &mut App, tx: &mut Tx) -> bool {
+    disarm_leader(s, tx) | cancel(s, tx)
+}
+
+fn set_machine(s: &mut App, machine: ChordMachine) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let pending = machine.is_pending();
+    s.kernel.slots.get_mut(&SEQUENCE).machine = machine;
+    #[cfg(not(target_arch = "wasm32"))]
+    rune::Tracked::untracked(&s.workspace_panes.browser).host.set_sequence_pending(pending);
 }
 
 /// `key-sequence.tsx`'s row text: 13px on the compact 16px line.
@@ -289,7 +291,7 @@ fn try_leader_multi_stroke(s: &mut App, leader_buf: BufferedKey, ev: &KeyEvent, 
         drop(machine.step(ChordEvent::Cancel));
         drop(machine.step(buffer(leader_buf)));
         drop(machine.step(buffer(buffered(ev, tx, chord))));
-        s.kernel.slots.get_mut(&SEQUENCE).set_machine(machine);
+        set_machine(s, machine);
         tx.instant();
         return true;
     }
@@ -442,7 +444,7 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
     };
     if effects.into_iter().any(|e| matches!(e, ChordEffect::PendingChanged)) {
         tx.instant();
-        s.kernel.slots.get_mut(&SEQUENCE).set_machine(machine);
+        set_machine(s, machine);
     }
     if let Some((id, chord)) = run_id {
         run(s, &id, chord, tx);

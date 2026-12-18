@@ -1,8 +1,13 @@
 //! Keyboard, IME, and Wayland/X11 host-clipboard input routing for [`BrowserHost`].
 
+use std::sync::atomic::Ordering;
+
 use rune::{Ime, Key, KeyEvent, Tx};
 
-use crate::keys::{PageReload, is_shell_shortcut, named_key_str, page_reload_kind, page_zoom_dir};
+use crate::keys::{
+    PageReload, is_page_edit_shortcut, is_page_edit_shortcut_tx, is_shell_shortcut, named_key_str,
+    page_reload_kind, page_zoom_dir,
+};
 use crate::protocol::{HostMsg, pack_mods};
 
 use super::BrowserHost;
@@ -61,6 +66,15 @@ pub(crate) enum KeyForward {
 }
 
 impl BrowserHost {
+    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
+        self.shell_shortcut = Some(check);
+    }
+
+    /// Records whether the owning window's multi-stroke chord machine awaits a continuation stroke.
+    pub fn set_sequence_pending(&self, pending: bool) {
+        self.sequence_pending.store(pending, Ordering::Release);
+    }
+
     /// Whether browser text Copy/Cut/Paste should route through Rune's host clipboard instead of
     /// CEF's native clipboard. Active on Linux when Rune runs on Wayland while CEF runs under X11
     /// Ozone (XWayland), where CEF touching the X11 clipboard breaks the Wayland host clipboard
@@ -166,7 +180,7 @@ impl BrowserHost {
         if claimed_shortcut {
             return EmbedKeyOutcome::Ignored;
         }
-        if page_zoom_dir(ev).is_some() {
+        if !is_page_edit_shortcut(ev) && page_zoom_dir(ev).is_some() {
             return EmbedKeyOutcome::Handled;
         }
         if host_clipboard {
@@ -224,7 +238,14 @@ impl BrowserHost {
         }
     }
 
-    pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool, tx: &Tx) -> KeyForward {
+    pub(crate) fn forward_key(
+        &mut self,
+        tab_id: u64,
+        ev: &KeyEvent,
+        down: bool,
+        tx: &Tx,
+        check_pending: bool,
+    ) -> KeyForward {
         if self.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
             if !down && ev.key == Key::Function(6) {
                 self.suppressed_keys
@@ -291,10 +312,15 @@ impl BrowserHost {
                 return KeyForward::Forwarded;
             }
         }
-        if self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx)) {
+        if (check_pending
+            && self.sequence_pending.load(Ordering::Acquire)
+            && !matches!(ev.key, Key::Modifier { .. }))
+            || self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx))
+        {
             return KeyForward::Ignored;
         }
-        if let Some(dir) = page_zoom_dir(ev) {
+        let page_edit = is_page_edit_shortcut_tx(ev, tx);
+        if !page_edit && let Some(dir) = page_zoom_dir(ev) {
             if down {
                 self.reset_zoom_wheel(tab_id);
                 self.step_zoom(tab_id, dir);
@@ -372,7 +398,7 @@ impl BrowserHost {
                 }
             }
         }
-        if let Some(kind) = page_reload_kind(ev, tx) {
+        if !page_edit && let Some(kind) = page_reload_kind(ev, tx) {
             if down {
                 self.record_suppressed_key(&ev.key);
                 match kind {
