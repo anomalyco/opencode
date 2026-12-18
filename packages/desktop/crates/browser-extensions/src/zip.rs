@@ -25,7 +25,7 @@ use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
-use flate2::read::DeflateDecoder;
+use rune_deflate::{Decoder, Format};
 
 pub use directory::read_zip;
 
@@ -274,7 +274,7 @@ fn inflate_to_file(
     file: &mut std::fs::File,
     buf: &mut [u8],
 ) -> Result<(), String> {
-    let mut reader = DeflateDecoder::new(body).take(expected_size.saturating_add(1));
+    let mut reader = Decoder::new(body, Format::Raw).take(expected_size.saturating_add(1));
     let mut hasher = crc32fast::Hasher::new();
     let mut written: u64 = 0;
     loop {

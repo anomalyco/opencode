@@ -110,12 +110,10 @@ rune-drive = { path = "../../crates/rune-drive" }
 browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
 crc32fast = "1"
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
 getrandom = "0.4"
 hex-client = { path = "../../crates/hex-client" }
 jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
-png = "0.18"
 zune-core = { version = "0.5", default-features = false, features = ["std"] }
 zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
 opencode-feature-dictation = { path = "../../features/dictation" }
@@ -125,6 +123,8 @@ opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
 rune = { workspace = true, features = ["accessibility", "avif", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "keys-overlay", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "webp", "x11"] }
+rune-codecs.workspace = true
+rune-deflate.workspace = true
 rune-mac.workspace = true
 rune-notify.workspace = true
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
