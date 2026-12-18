@@ -7,7 +7,8 @@
 use opencode_ui::palette::Pal;
 use rune::{El, Spring, TextStyle, col, row, text};
 
-use crate::App;
+use super::host::TabPreviewHost;
+use super::preview::resolved_previewed;
 
 /// The card (`width: 256px; padding: 12px; gap: 4px; border-radius: 6px`).
 pub(super) const W: f32 = 256.0;
@@ -110,32 +111,23 @@ pub(super) fn card_body(content: &CardContent, p: &Pal) -> El {
         }))
 }
 
-pub(super) fn resolve_card(s: &App) -> Option<(String, String, bool, CardContent)> {
-    let (id, anchor, vertical) = s.resolved_previewed()?;
-    let tab = s.tab(id)?;
-    // Its session, on its own server (`props.session`): none, no card.
-    let face = crate::view::tab_strip::face(s, tab);
-    let title = face.session_title?;
-    let dir = if face.dir.is_empty() {
-        tab.directory.as_str()
-    } else {
-        face.dir
-    };
-    let project = crate::view::project_or_dir(face.project, dir);
+pub(super) fn resolve_card(
+    host: &dyn TabPreviewHost,
+) -> Option<(String, String, bool, CardContent)> {
+    let (id, anchor, vertical) = resolved_previewed(host)?;
+    let card = host.tab_card(id)?;
     // Paths prefer breaking after separators (`<wbr>`, `tab-popover.tsx:124-128`); a single folder
     // name wider than the card still breaks mid-word via `wrap_anywhere` (`tab-popover.css:81-82`).
-    let detail = breakable(&s.tilde(&tab.server, dir));
-    // The server, only while several are listed in the registry and it isn't the app's own (`servers.tag`, `tab-nav.tsx:202-207`).
-    let server = crate::servers::registry::tag_of(s, &tab.server);
+    let detail = breakable(&card.path);
     Some((
         id.to_owned(),
         anchor,
         vertical,
         CardContent {
-            project,
-            title: title.to_owned(),
+            project: card.project,
+            title: card.title,
             detail,
-            server,
+            server: card.server,
         },
     ))
 }
