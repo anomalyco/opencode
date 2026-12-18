@@ -20,29 +20,27 @@ feed_url="$update_base/api/$wire_channel/desktop/opencode"
 work=$(mktemp -d)
 entries_dir="" out_dir=""
 pids=()
-signal_tree() {
-  local sig=$1 pid=$2 child
-  if command -v pgrep > /dev/null 2>&1; then
-    while IFS= read -r child; do
-      if [ -n "$child" ]; then signal_tree "$sig" "$child"; fi
-    done < <(pgrep -P "$pid" 2> /dev/null || true)
-  fi
-  kill -s "$sig" "$pid" 2> /dev/null || true
-}
+# Each worker starts in its own process group (PGID == worker PID via `set -m`), and `run_bounded`
+# uses `timeout --foreground` so `update-delta` stays inside that group. Signaling `-$pid` reaches
+# surviving descendants even if the worker shell has already exited.
 cleanup_workers() {
   [ "${#pids[@]}" -gt 0 ] || return 0
   local pid alive _
-  for pid in "${pids[@]}"; do signal_tree TERM "$pid"; done
+  for pid in "${pids[@]}"; do
+    kill -s TERM -- "-$pid" 2> /dev/null || kill -s TERM "$pid" 2> /dev/null || true
+  done
   for _ in 1 2 3 4 5; do
     alive=0
     for pid in "${pids[@]}"; do
-      if kill -0 "$pid" 2> /dev/null; then alive=1; break; fi
+      if kill -0 -- "-$pid" 2> /dev/null || kill -0 "$pid" 2> /dev/null; then alive=1; break; fi
     done
     if [ "$alive" -eq 0 ]; then break; fi
     sleep 1
   done
   for pid in "${pids[@]}"; do
-    if kill -0 "$pid" 2> /dev/null; then signal_tree KILL "$pid"; fi
+    if kill -0 -- "-$pid" 2> /dev/null || kill -0 "$pid" 2> /dev/null; then
+      kill -s KILL -- "-$pid" 2> /dev/null || kill -s KILL "$pid" 2> /dev/null || true
+    fi
   done
   for pid in "${pids[@]}"; do wait "$pid" 2> /dev/null || true; done
   pids=()
@@ -81,7 +79,7 @@ max_conc=${DELTA_CONCURRENCY:-3}
 delta_threads=${DELTA_THREADS:-5}
 zstd_level=${DELTA_ZSTD_LEVEL:-19}
 [[ "$max_conc" =~ ^[1-9][0-9]*$ ]] || die "DELTA_CONCURRENCY must be a positive integer (got '$max_conc')"
-[[ "$delta_threads" =~ ^[1-9][0-9]*$ ]] || die "DELTA_THREADS must be a positive integer (got '$delta_threads')"
+{ [[ "$delta_threads" =~ ^[1-9][0-9]*$ ]] && [ "$delta_threads" -le 64 ]; } || die "DELTA_THREADS must be an integer in 1..=64 (got '$delta_threads')"
 { [[ "$zstd_level" =~ ^[1-9][0-9]*$ ]] && [ "$zstd_level" -le 22 ]; } || die "DELTA_ZSTD_LEVEL must be an integer in 1..=22 (got '$zstd_level')"
 url_re=${DELTA_ALLOWED_URL_RE:-'^(https://opencode\.ai/files/|http://127\.0\.0\.1:)'}
 in_dir=$(posix "$IN_DIR")
@@ -143,7 +141,7 @@ total_budget=${DELTA_DEADLINE_SECS:-840}
 deadline=$(($(date +%s) + total_budget))
 run_bounded() {
   local sec=$1; shift
-  if command -v timeout > /dev/null 2>&1; then timeout --kill-after=15s "$sec" "$@"; else "$@"; fi
+  if command -v timeout > /dev/null 2>&1; then timeout --foreground --kill-after=15s "$sec" "$@"; else "$@"; fi
 }
 
 priors=$(jq -c --arg cur "$OPENCODE_VERSION" --argjson k "$history_k" '
@@ -255,23 +253,33 @@ process_target() {
   rm -rf "$tdir"
 }
 
-pids=() idx=0 running=0 worker_rc=0
-for spec in "${target_specs[@]}"; do
-  while [ "$running" -ge "$max_conc" ]; do
-    done_pid="" rc=0
-    wait -n -p done_pid || rc=$?
+reap_one() {
+  local done_pid rc=0 p
+  local -a next_pids=()
+  wait -n -p done_pid || rc=$?
+  if [ -n "${done_pid:-}" ]; then
     if [ "$rc" -ne 0 ]; then worker_rc=$rc; fi
     running=$((running - 1))
-    if [ -n "$done_pid" ]; then
-      next_pids=()
-      for p in "${pids[@]}"; do
-        if [ "$p" != "$done_pid" ]; then next_pids+=("$p"); fi
-      done
-      pids=("${next_pids[@]}")
-    fi
-  done
+    for p in "${pids[@]}"; do
+      if [ "$p" != "$done_pid" ]; then next_pids+=("$p"); fi
+    done
+    pids=("${next_pids[@]}")
+  elif [ "$rc" -eq 127 ]; then
+    running=0
+    pids=()
+  else
+    sleep 1
+  fi
+}
+
+pids=() idx=0 running=0 worker_rc=0
+for spec in "${target_specs[@]}"; do
+  while [ "$running" -ge "$max_conc" ]; do reap_one; done
+  set -m
   process_target "$idx" "${spec%%=*}" "${spec#*=}" &
-  pids+=("$!"); idx=$((idx + 1)); running=$((running + 1))
+  pid=$!
+  set +m
+  pids+=("$pid"); idx=$((idx + 1)); running=$((running + 1))
 done
-for pid in "${pids[@]}"; do wait "$pid" || worker_rc=$?; done
+while [ "$running" -gt 0 ]; do reap_one; done
 [ "$worker_rc" -eq 0 ] || echo "::warning::One or more delta workers exited non-zero ($worker_rc); keeping verified patches" >&2
