@@ -128,8 +128,9 @@ fn build_menu(s: &App) -> Menu {
     }
     let nav = &s.settings.new_navigation;
     let servers = crate::servers::registry::visible(s).len();
-    let eff_group = nav.group_by.effective(servers);
-    let group_by = GroupBy::for_servers(servers).into_iter().fold(
+    let grouped = s.settings.grouped_sessions();
+    let eff_group = nav.group_by.effective(servers, grouped);
+    let group_by = GroupBy::for_servers(servers, grouped).into_iter().fold(
         Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
@@ -188,7 +189,9 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
 /// The List options menu with Recent's Open project rows, `targets` taking each one's project.
 fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
     let menu = build_menu(s);
-    if !(s.settings.new_navigation.recent_list() && s.settings.new_navigation.group_by == GroupBy::Project) {
+    let nav = &s.settings.new_navigation;
+    let servers = crate::servers::registry::visible(s).len();
+    if !(nav.recent_list() && nav.group_by.effective(servers, s.settings.grouped_sessions()) == GroupBy::Project) {
         return menu;
     }
     let projects = closed_projects(s, targets);

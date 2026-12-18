@@ -199,6 +199,12 @@ impl crate::Settings {
         self.snooze_tabs.unwrap_or(false)
     }
 
+    /// Experimental › Grouped sessions: Group by Project or Server, pins at the top of each group
+    /// (off by default).
+    pub fn grouped_sessions(&self) -> bool {
+        self.grouped_sessions.unwrap_or(false)
+    }
+
     /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
     /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on (on by
     /// default unless turned off).

@@ -322,7 +322,8 @@ pub fn view(s: &App, p: &Pal) -> El {
         // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
         // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
         // session list via `App::nav_order`.
-        let pinned = if crate::view::sidebar::pinned_area::has_visible_items(s) {
+        // Grouped sessions hold the pins at their groups' tops instead (`view_model::project`).
+        let pinned = if !super::pins_in_groups(s) && crate::view::sidebar::pinned_area::has_visible_items(s) {
             let mut shortcuts = [""; crate::view::sidebar::pinned_area::SHORTCUT_LIMIT];
             let len = if crate::tab_hints::shown(s) {
                 crate::view::sidebar::pinned_area::take_shortcut_uids(s, &list_view.order, &mut shortcuts)

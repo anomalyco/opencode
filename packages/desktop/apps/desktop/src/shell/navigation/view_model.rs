@@ -126,8 +126,9 @@ impl FlattenCtx<'_> {
 
 /// Projects `input` into the list, carrying each row's `epoch` over from `prev`, the list shown
 /// before it. `dropped`: a pinned row was just let go after a drag, and lands where it was dropped.
-pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&ListView>, dropped: bool) -> ListView {
+pub fn project(input: &ViewInput, settings: &NavigationSettings, grouped: bool, prev: Option<&ListView>, dropped: bool) -> ListView {
     let n = input.sessions.len();
+    let group_by = settings.group_by.effective(input.servers.len(), grouped);
     let requests = family_requests(&input.sessions, settings.subagents);
     let needs_you = |idx: usize| requests.contains_key(&idx);
     let is_hidden = |s: &NavSession| s.hidden || super::hide::is_hidden_until_reply(s, s.hidden_at);
@@ -272,7 +273,18 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         .iter()
         .filter_map(|k| by_key.get(k.as_str()).copied().filter(|&idx| zones[idx] == Some(Zone::Pinned)))
         .collect();
-    let pinned_entries = flatten.flatten_roots(pinned_roots);
+    // Grouped sessions: each group holds its pins at its top, in pin order, and the list has no
+    // pinned area.
+    let pin_rank: FxHashMap<usize, usize> =
+        if settings.pins_in_groups(input.servers.len(), grouped) { pinned_roots.iter().enumerate().map(|(rank, &idx)| (idx, rank)).collect() } else { FxHashMap::default() };
+    let cmp_group = |a: &usize, b: &usize| match (pin_rank.get(a), pin_rank.get(b)) {
+        (Some(ra), Some(rb)) => ra.cmp(rb),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => cmp_recent(a, b),
+    };
+    let (pinned_entries, grouped_pins) =
+        if pin_rank.is_empty() { (flatten.flatten_roots(pinned_roots), Vec::new()) } else { (Vec::new(), pinned_roots) };
     let archived_entries = build_entries(archived_list, &cmp_recent);
 
     let draft_rows = build_draft_rows(&input.drafts);
@@ -312,7 +324,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
     }
 
-    match settings.group_by.effective(input.servers.len()) {
+    body_sessions.extend(grouped_pins);
+    match group_by {
         GroupBy::None => specs.push(Spec::sessions(
             "main",
             SectionKind::Main,
@@ -355,6 +368,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             }
             // Buckets borrow `(server, project)`: the section id, server key, owned project id and
             // name are built once per bucket (its first session) instead of once per session.
+            // Grouped sessions merge a project across servers: the server derives a git project's
+            // id from its origin remote (`packages/core/src/project.ts`), so the same repository on
+            // two hosts shares it. The group then belongs to the first of those servers in order.
+            let server_rank = |key: &opencode_kit::servers::ServerKey| input.servers.iter().position(|srv| srv.key == *key).unwrap_or(input.servers.len());
             let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket> = FxHashMap::default();
             // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
             // loses the project (and its menu) as soon as its last visible session starts.
@@ -364,7 +381,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 let s = &input.sessions[idx];
                 let pid = s.project_id.as_deref();
                 let bucket = buckets
-                    .entry(pid.map(|pid| (s.server.as_str(), pid)))
+                    .entry(pid.map(|pid| (if grouped { "" } else { s.server.as_str() }, pid)))
                     .or_insert_with(|| match pid {
                         Some(pid) => {
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
@@ -373,6 +390,14 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                         }
                         None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), shelf: None },
                     });
+                if let (Some(pid), Some(home)) = (pid, &bucket.server)
+                    && server_rank(&s.server) < server_rank(home)
+                {
+                    if let Some(p) = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid) {
+                        bucket.name = p.name.to_string();
+                    }
+                    bucket.server = Some(s.server.clone());
+                }
                 if on_shelf {
                     bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1;
                 } else {
@@ -382,9 +407,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             let mut ordered: Vec<(String, ProjectBucket)> = buckets
                 .into_iter()
                 .map(|(key, bucket)| {
-                    let id = match key {
-                        Some((server, pid)) => format!("project:{server}\0{pid}"),
-                        None => "project:none".to_owned(),
+                    let id = match (key, &bucket.server) {
+                        (Some((_, pid)), Some(server)) => format!("project:{}\0{pid}", server.as_str()),
+                        _ => "project:none".to_owned(),
                     };
                     (id, bucket)
                 })
@@ -392,7 +417,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_group)));
             }
         }
         GroupBy::Server => {
@@ -414,7 +439,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 buckets.into_iter().map(|(server, bucket)| (format!("server:{server}"), bucket)).collect();
             ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.1, &b.1.1)).then_with(|| a.0.cmp(&b.0)));
             for (id, (_, name, list)) in ordered {
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_recent)));
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_group)));
             }
         }
         GroupBy::Date => {
@@ -502,7 +527,9 @@ fn carry_epochs(prev: &ListView, sections: &mut [Rc<Section>], dropped: bool) {
         } else {
             let before: Vec<&str> = was.rows.iter().map(Row::uid).collect();
             let after: Vec<&str> = sec.rows.iter().map(Row::uid).collect();
-            crate::view::sidebar::row_motion::jumped(&before, &after).into_iter().map(str::to_owned).collect()
+            // Grouped sessions hold pins in ordinary groups: a dropped pin lands there too.
+            let landed = |uid: &str| dropped && sec.rows.iter().any(|r| matches!(r, Row::Session(sr) if sr.pinned && sr.uid() == uid));
+            crate::view::sidebar::row_motion::jumped(&before, &after).into_iter().filter(|&uid| !landed(uid)).map(str::to_owned).collect()
         };
         if epochs.is_empty() && jumped.is_empty() {
             continue;

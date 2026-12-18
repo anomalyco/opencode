@@ -335,6 +335,7 @@ pub(super) fn patch_cached_drafts(
     prev_input: &ViewInput,
     prev_list: &ListView,
     settings: &NavigationSettings,
+    grouped: bool,
 ) -> Option<(Rc<ViewInput>, Rc<ListView>)> {
     let next_drafts = {
         let _paused = rune::tracked::Paused::new();
@@ -348,7 +349,7 @@ pub(super) fn patch_cached_drafts(
     let next_input = Rc::new(next_input);
     let next_list = Rc::new(
         super::view_model::try_patch_drafts(prev_list, &next_input.drafts).unwrap_or_else(|| {
-            super::view_model::project(&next_input, settings, Some(prev_list), super::pin_drag::dropped(s))
+            super::view_model::project(&next_input, settings, grouped, Some(prev_list), super::pin_drag::dropped(s))
         }),
     );
     Some((next_input, next_list))

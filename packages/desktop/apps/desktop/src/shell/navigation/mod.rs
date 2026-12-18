@@ -125,6 +125,8 @@ pub(super) struct NavCached {
     stamp: NavCacheStamp,
     sessions_structural: CellVer,
     settings: opencode_feature_settings::new_navigation::NavigationSettings,
+    /// Experimental › Grouped sessions, which `view_model::project` reads beside `settings`.
+    grouped: bool,
     route: CachedRoute,
     input: Rc<view_model::ViewInput>,
     pub(super) list: Rc<view_model::ListView>,
@@ -683,6 +685,13 @@ pub(crate) fn cached_or_collect_input(s: &App) -> Rc<view_model::ViewInput> {
     Rc::new(view_model::collect_input(s))
 }
 
+/// Whether the list's groups hold the pins at their tops instead of the pinned area
+/// (`NavigationSettings::pins_in_groups`).
+pub(crate) fn pins_in_groups(s: &App) -> bool {
+    let (input, _) = cached_view(s);
+    s.settings.new_navigation.pins_in_groups(input.servers.len(), s.settings.grouped_sessions())
+}
+
 /// Shared per-window cached `(ViewInput, ListView)` for `list::view` and `list::visible_uids`,
 /// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
 /// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
@@ -704,6 +713,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
         }
     }
     let nav_settings = &s.settings.new_navigation;
+    let grouped = s.settings.grouped_sessions();
     let next_route = active_cached_route(s);
     // Fast paths when every non-draft, non-route input stamp and navigation settings match:
     // 1. Draft-only: only `draft_stamp` moved on the same `Route::Draft` (and `settings_open`).
@@ -714,12 +724,13 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
         if let Some(prev) = cache.as_mut()
             && prev.stamp.rest == stamp.rest
             && prev.settings == *nav_settings
+            && prev.grouped == grouped
         {
             if prev.stamp.route == stamp.route
                 && prev.stamp.settings_open == stamp.settings_open
                 && prev.route == CachedRoute::Draft
             {
-                if let Some((next_input, next_list)) = drafts::patch_cached_drafts(s, &prev.input, &prev.list, nav_settings) {
+                if let Some((next_input, next_list)) = drafts::patch_cached_drafts(s, &prev.input, &prev.list, nav_settings, grouped) {
                     prev.input = next_input;
                     prev.list = next_list;
                 }
@@ -743,7 +754,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
                 let next_input = Rc::new(next_input);
                 let next_list = Rc::new(
                     view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref())
-                        .unwrap_or_else(|| view_model::project(&next_input, nav_settings, Some(&prev.list), pin_drag::dropped(s))),
+                        .unwrap_or_else(|| view_model::project(&next_input, nav_settings, grouped, Some(&prev.list), pin_drag::dropped(s))),
                 );
                 prev.stamp = stamp;
                 prev.route = next_route;
@@ -764,6 +775,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
         let mut cache = nav_state.view_cache.borrow_mut();
         if let Some(prev) = cache.as_mut()
             && prev.settings == *nav_settings
+            && prev.grouped == grouped
             && prev.input.same_as(&input)
         {
             prev.stamp = stamp;
@@ -773,11 +785,12 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
         }
     }
     let prev = nav_state.view_cache.borrow().as_ref().map(|prev| Rc::clone(&prev.list));
-    let list = Rc::new(view_model::project(&input, nav_settings, prev.as_deref(), pin_drag::dropped(s)));
+    let list = Rc::new(view_model::project(&input, nav_settings, grouped, prev.as_deref(), pin_drag::dropped(s)));
     *nav_state.view_cache.borrow_mut() = Some(NavCached {
         stamp,
         sessions_structural,
         settings: nav_settings.clone(),
+        grouped,
         route: next_route,
         input: Rc::clone(&input),
         list: Rc::clone(&list),
