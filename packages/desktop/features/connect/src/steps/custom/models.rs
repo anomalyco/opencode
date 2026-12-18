@@ -113,12 +113,15 @@ fn remove_model(host: &mut dyn ConnectHost, id: u32, tx: &mut Tx) {
 fn set_expanded(host: &mut dyn ConnectHost, target: Option<u32>, tx: &mut Tx) {
     tx.instant();
     if let Some(form) = host.connect_mut().custom_form_mut() {
+        let prev = form.expanded_model;
         form.expanded_model = target;
         if let Some(id) = target {
             form.suggestions.close();
             let key = format!("connect-custom-model-id-{id}");
             tx.focus(key.clone(), false);
             tx.scroll_into_view_in("connect-custom-content", key);
+        } else if let Some(id) = prev {
+            tx.focus(format!("connect-custom-model-edit-{id}"), false);
         }
     }
 }
