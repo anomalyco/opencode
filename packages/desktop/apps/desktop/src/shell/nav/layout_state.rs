@@ -25,6 +25,7 @@ pub(crate) struct PeekInput {
     pub(crate) queued: RefCell<Vec<PeekEvent>>,
     last_edge: Cell<bool>,
     last_corridor: Cell<bool>,
+    last_held: Cell<bool>,
 }
 
 impl PeekInput {
@@ -36,13 +37,24 @@ impl PeekInput {
         self.last_corridor.replace(inside) != inside
     }
 
+    pub(crate) fn replace_held(&self, held: bool) -> bool {
+        self.last_held.replace(held) != held
+    }
+
     fn note_event(&self, event: &PeekEvent) {
         match *event {
-            PeekEvent::Edge { inside, .. } => self.last_edge.set(inside),
-            PeekEvent::Corridor { inside, .. } => self.last_corridor.set(inside),
+            PeekEvent::Edge { inside, held, .. } => {
+                self.last_edge.set(inside);
+                self.last_held.set(held);
+            }
+            PeekEvent::Corridor { inside, held } => {
+                self.last_corridor.set(inside);
+                self.last_held.set(held);
+            }
             PeekEvent::Disabled => {
                 self.last_edge.set(false);
                 self.last_corridor.set(false);
+                self.last_held.set(false);
             }
             _ => {}
         }
@@ -379,6 +391,16 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let event = pointer.heard(event);
         let cx = PeekCx { dwell, at_edge: pointer.at_edge };
         next_peek.on(event, now, cx);
+    }
+    if next_peek.open() || pointer.held {
+        let now_held = crate::view::sidebar::peek_held(s);
+        if now_held != pointer.held {
+            let event = PeekEvent::Corridor { inside: pointer.in_corridor, held: now_held };
+            input.note_event(&event);
+            let event = pointer.heard(event);
+            let cx = PeekCx { dwell, at_edge: pointer.at_edge };
+            next_peek.on(event, now, cx);
+        }
     }
     input.pointer.set(pointer);
     if due(next_peek.due()) {

@@ -48,11 +48,12 @@ fn peek_tracking_active(state: SidebarPeekState) -> bool {
     !matches!(state, SidebarPeekState::Idle | SidebarPeekState::Suppressed)
 }
 
-/// Attaches edge and corridor pointer tracking to the enclosing `window` element while a hover
-/// peek is active (`Dwelling`, `Peeking`, `Grace`, `Leaving`, or `HandingOff`). Because `host` is
-/// the ancestor of both the raised peeking sidebar and `main-content`, pointer moves and leaves
-/// remain observable over every descendant row and button without intercepting clicks or menus,
-/// and zero per-move work runs while the sidebar is idle at rest.
+/// Attaches edge and corridor pointer tracking to the enclosing `window-body` element while a
+/// hover peek is active (`Dwelling`, `Peeking`, `Grace`, `Leaving`, or `HandingOff`). Mounting on
+/// `window-body` keeps it painted **below** its children (`drag-inset`, `titlebar-band`,
+/// `window-main`, and the raised peeking sidebar) so Windows `HTCAPTION` hit testing, titlebar
+/// hover, and clicks/menus on descendant rows are never shadowed, while pointer moves and leaves
+/// remain observable across the whole subtree with zero per-move work while idle at rest.
 pub(crate) fn track_peek(s: &App, host: El) -> El {
     if !s.shows_sidebar() || !peek_tracking_active(s.peek_state()) {
         return host;
@@ -77,29 +78,38 @@ fn on_edge_hover(s: &mut App, inside: bool, tx: &mut Tx) {
     }
 }
 
+/// Matches Rune's half-open rectangle containment (`[0, band_w)` in LTR, `[w - band_w, w)` in RTL).
+fn in_start_band(x: f32, w: f32, band_w: f32, rtl: bool) -> bool {
+    if rtl {
+        x >= (w - band_w).max(0.0) && x < w
+    } else {
+        x >= 0.0 && x < band_w.min(w)
+    }
+}
+
 fn update_peek_pointer(s: &mut App, ev: rune::PointerEvent, tx: &mut Tx) {
     let ch = chrome();
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let in_bounds = ev.x >= 0.0 && ev.x < ev.w && ev.y >= 0.0 && ev.y < ev.h;
-    let from_start = if rtl { ev.w - ev.x } else { ev.x };
-    let in_edge = in_bounds && from_start < PEEK_EDGE && ev.y >= ch.top() + EDGE_TOP;
+    let in_edge = in_start_band(ev.x, ev.w, PEEK_EDGE, rtl) && ev.y >= ch.top() + EDGE_TOP && ev.y < ev.h;
     let peek_gap = if s.peek_state_untracked().shown() { GAP_ROOM } else { 0.0 };
     let corridor_w = effective_w_untracked(s) + peek_gap + CORRIDOR;
-    let in_corridor = in_bounds && from_start < corridor_w && ev.y >= ch.row_h;
+    let in_corridor = in_start_band(ev.x, ev.w, corridor_w, rtl) && ev.y >= ch.row_h && ev.y < ev.h;
     set_peek_zones(s, in_edge, in_corridor, ev.pressing, tx);
 }
 
 fn set_peek_zones(s: &mut App, edge: bool, corridor: bool, pressing: bool, tx: &mut Tx) {
+    let held = peek_held(s);
     let input = s.kernel.slots.untracked(&crate::layout_state::PEEK_INPUT);
     let edge_changed = input.replace_edge(edge);
     let corridor_changed = input.replace_corridor(corridor);
-    if !edge_changed && !corridor_changed {
+    let held_changed = input.replace_held(held);
+    if !edge_changed && !corridor_changed && !held_changed {
         return;
     }
-    let held = held(s);
     // Queue corridor before edge so entering via `peek-edge` already sets `keep_open` before
-    // `Peeking` begins and `sidebar-inner` slides over `peek-edge`.
-    if corridor_changed {
+    // `Peeking` begins and `sidebar-inner` slides over `peek-edge`. Also emit corridor when only
+    // `held` changes so clearing a menu/rename outside the corridor never stays stuck open.
+    if corridor_changed || (held_changed && !edge_changed) {
         s.queue_peek(PeekEvent::Corridor { inside: corridor, held }, tx);
     }
     if edge_changed {
@@ -108,11 +118,11 @@ fn set_peek_zones(s: &mut App, edge: bool, corridor: bool, pressing: bool, tx: &
     }
 }
 
-/// A menu or a rename holds an open peek.
-fn held(s: &App) -> bool {
-    s.popup.is_open()
-        || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
-        || crate::tabs::sections::state(s).naming.editing().is_some()
+/// Whether a menu or inline rename currently holds an open peek (read strictly untracked).
+pub(crate) fn peek_held(s: &App) -> bool {
+    rune::Tracked::untracked(&s.popup).is_open()
+        || s.kernel.slots.untracked(&crate::session_menu::MENUS).renaming().is_some()
+        || s.kernel.slots.untracked(&crate::tabs::sections::SECTIONS).naming.editing().is_some()
 }
 
 /// Nothing holds the pointer elsewhere: no drag, resize or menu.
