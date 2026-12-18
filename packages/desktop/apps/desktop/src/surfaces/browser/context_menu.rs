@@ -7,32 +7,30 @@ use browser_pane::{
     PageContextMenu, PageDiagnostic,
 };
 use opencode_i18n::t;
+use opencode_ui::popup::{Item, Menu};
 use rune::{FileDialogOptions, Tx};
 
-use crate::App;
-use crate::popup::{Item, Menu};
+use super::host::BrowserSurfaceHost;
+use super::openers::{browser_tab_owner, open_new_browser_tab_beside_for};
 
 /// Polls engine-raised page context menus and structured page diagnostics (zero work when empty).
-pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+pub fn poll(app: &mut dyn BrowserSurfaceHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if app.workspace_panes.browser.host.has_context_menus() {
+    if app.browser().host.has_context_menus() {
         let pending: Vec<(u64, PageContextMenu)> =
-            app.workspace_panes.browser.host.drain_context_menus().collect();
+            app.browser_mut().host.drain_context_menus().collect();
         for (tab_id, menu) in pending {
             open_page_menu(app, tab_id, menu, tx);
             changed = true;
         }
     }
-    if app.workspace_panes.browser.host.has_diagnostics() {
-        let records: Vec<PageDiagnostic> =
-            app.workspace_panes.browser.host.drain_diagnostics().collect();
+    if app.browser().host.has_diagnostics() {
+        let records: Vec<PageDiagnostic> = app.browser_mut().host.drain_diagnostics().collect();
         log_diagnostics(app, records);
     }
-    if !rune::Tracked::untracked(&app.workspace_panes.browser).save_dialog_open
-        && rune::Tracked::untracked(&app.workspace_panes.browser)
-            .host
-            .has_download_save_requests()
-        && let Some(req) = app.workspace_panes.browser.host.pop_download_save_request()
+    if !app.browser_untracked().save_dialog_open
+        && app.browser_untracked().host.has_download_save_requests()
+        && let Some(req) = app.browser_mut().host.pop_download_save_request()
     {
         open_download_save_dialog(app, req, tx);
         changed = true;
@@ -40,16 +38,20 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-fn open_download_save_dialog(app: &mut App, req: DownloadSaveRequest, tx: &mut Tx) {
-    let Some(tab) = app.workspace_panes.browser.host.tab(req.tab_id) else {
-        app.workspace_panes.browser.host.answer_download_save(req.tab_id, req.id, None);
+fn open_download_save_dialog(
+    app: &mut dyn BrowserSurfaceHost,
+    req: DownloadSaveRequest,
+    tx: &mut Tx,
+) {
+    let Some(tab) = app.browser().host.tab(req.tab_id) else {
+        app.browser_mut().host.answer_download_save(req.tab_id, req.id, None);
         return;
     };
     if tab.preview.is_some() || tab.refusal.as_deref() == Some("browser.proxy.required") {
-        app.workspace_panes.browser.host.answer_download_save(req.tab_id, req.id, None);
+        app.browser_mut().host.answer_download_save(req.tab_id, req.id, None);
         return;
     }
-    app.workspace_panes.browser.save_dialog_open = true;
+    app.browser_mut().save_dialog_open = true;
     let options = FileDialogOptions {
         title: t!("desktop.dialog.saveFile").to_owned(),
         file_name: Some(browser_pane::policy::sanitize_download_name(&req.name)),
@@ -57,25 +59,25 @@ fn open_download_save_dialog(app: &mut App, req: DownloadSaveRequest, tx: &mut T
     };
     let tab_id = req.tab_id;
     let id = req.id;
-    tx.save_file(options, move |s: &mut App, answer, _| {
-        s.workspace_panes.browser.save_dialog_open = false;
-        let chosen = match answer {
-            Ok(Some(path))
-                if s.workspace_panes
-                    .browser
-                    .host
-                    .tab(tab_id)
-                    .is_some_and(|t| {
+    app.save_file_dialog(
+        options,
+        tx,
+        Box::new(move |s: &mut dyn BrowserSurfaceHost, answer, _| {
+            s.browser_mut().save_dialog_open = false;
+            let chosen = match answer {
+                Ok(Some(path))
+                    if s.browser().host.tab(tab_id).is_some_and(|t| {
                         t.preview.is_none()
                             && t.refusal.as_deref() != Some("browser.proxy.required")
                     }) =>
-            {
-                path.to_str().map(str::to_owned)
-            }
-            _ => None,
-        };
-        s.workspace_panes.browser.host.answer_download_save(tab_id, id, chosen);
-    });
+                {
+                    path.to_str().map(str::to_owned)
+                }
+                _ => None,
+            };
+            s.browser_mut().host.answer_download_save(tab_id, id, chosen);
+        }),
+    );
 }
 
 fn live_driver(
@@ -91,30 +93,35 @@ fn live_driver(
     captured
 }
 
-fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx) {
-    let Some(tab) = app.workspace_panes.browser.host.tab(tab_id) else {
-        app.workspace_panes.browser.host.run_context_menu_action(tab_id, info.id, None);
+fn open_page_menu(
+    app: &mut dyn BrowserSurfaceHost,
+    tab_id: u64,
+    info: PageContextMenu,
+    tx: &mut Tx,
+) {
+    let Some(tab) = app.browser().host.tab(tab_id) else {
+        app.browser_mut().host.run_context_menu_action(tab_id, info.id, None);
         return;
     };
     if tab.refusal.as_deref() == Some("browser.proxy.required") {
         // Suspended remote tab: cancel immediately rather than showing non-functional commands.
-        app.workspace_panes.browser.host.run_context_menu_action(tab_id, info.id, None);
+        app.browser_mut().host.run_context_menu_action(tab_id, info.id, None);
         return;
     }
     let can_back = tab.can_go_back;
     let can_forward = tab.can_go_forward;
     let is_preview = tab.preview.is_some();
-    let menu_extras = app.workspace_panes.browser.host.engine_menu_extras();
-    let host_clipboard = app.workspace_panes.browser.host.uses_host_clipboard();
+    let menu_extras = app.browser().host.engine_menu_extras();
+    let host_clipboard = app.browser().host.uses_host_clipboard();
     let (ox, oy) = tab.surface_origin;
     let z = tab.view_zoom.max(0.01);
     let anchor = (ox + (info.x as f32) / z, oy + (info.y as f32) / z);
-    let can_open_page = app.browser_tab_external_url(tab_id).is_some();
     let allow_ext_menu = tab.preview.is_none()
         && !tab.prompts.agent_driven
         && matches!(tab.context, browser_pane::ContextKind::Default);
+    let can_open_page = app.browser_tab_external_url(tab_id).is_some();
     let captured_opener = app.browser_context_for_opener(tab_id);
-    let captured_owner = app.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+    let captured_owner = browser_tab_owner(app, tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
     let captured_external_link_ok = info
         .link_url
         .as_deref()
@@ -155,7 +162,10 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
             Item::new("save-image", t!("rune.browser.menu.saveImage")).enabled(info.has_image_contents),
         ];
         if menu_extras && !is_preview {
-            items.push(Item::new("copy-image", t!("rune.browser.menu.copyImage")).enabled(info.has_image_contents));
+            items.push(
+                Item::new("copy-image", t!("rune.browser.menu.copyImage"))
+                    .enabled(info.has_image_contents),
+            );
         }
         items.push(Item::new("copy-image-address", t!("rune.browser.menu.copyImageAddress")));
         groups.push(items);
@@ -163,9 +173,18 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
 
     // 5. Spelling suggestions (`page-menu.ts:119-128`)
     let show_spelling = !menu_extras || info.spellcheck;
-    if info.is_editable && show_spelling && let Some(word) = &info.misspelled_word && !word.is_empty() {
+    if info.is_editable
+        && show_spelling
+        && let Some(word) = &info.misspelled_word
+        && !word.is_empty()
+    {
         let mut items: Vec<Item> = Vec::with_capacity(info.suggestions.len() + 1);
-        items.extend(info.suggestions.iter().enumerate().map(|(i, s)| Item::new(format!("replace:{i}"), s.clone())));
+        items.extend(
+            info.suggestions
+                .iter()
+                .enumerate()
+                .map(|(i, s)| Item::new(format!("replace:{i}"), s.clone())),
+        );
         items.push(Item::new("add-word", t!("rune.browser.menu.addWord")));
         groups.push(items);
     }
@@ -206,9 +225,18 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
             for tag in &info.dictionaries {
                 let checked = info.languages.iter().any(|l| l == tag);
                 let enabled = !(info.languages.len() == 1 && info.languages[0] == *tag);
-                langs = langs.item(Item::new(["lang:", tag.as_str()].concat(), tag.clone()).checked(checked).enabled(enabled));
+                langs = langs.item(
+                    Item::new(["lang:", tag.as_str()].concat(), tag.clone())
+                        .checked(checked)
+                        .enabled(enabled),
+                );
             }
-            menu = menu.submenu_enabled("languages", t!("rune.browser.menu.languages"), info.spellcheck, langs);
+            menu = menu.submenu_enabled(
+                "languages",
+                t!("rune.browser.menu.languages"),
+                info.spellcheck,
+                langs,
+            );
         }
     }
 
@@ -217,9 +245,19 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
     if allow_ext_menu && !info.extensions.is_empty() {
         menu = menu.separator();
         for group in &info.extensions {
-            let sub = build_extension_submenu(&group.title, &group.ext_id, &group.items, &mut ext_actions, 0);
+            let sub = build_extension_submenu(
+                &group.title,
+                &group.ext_id,
+                &group.items,
+                &mut ext_actions,
+                0,
+            );
             if !sub.is_empty() {
-                menu = menu.submenu(["ext-group:", group.ext_id.as_str()].concat(), group.title.clone(), sub);
+                menu = menu.submenu(
+                    ["ext-group:", group.ext_id.as_str()].concat(),
+                    group.title.clone(),
+                    sub,
+                );
             }
         }
     }
@@ -232,156 +270,180 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
     let dictionaries = info.dictionaries;
 
     tx.instant();
-    crate::popup::open(app, menu, anchor, tx, move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
-        let mut engine_cmd: Option<ContextMenuCommand> = None;
-        match picked {
-            Some("back") => engine_cmd = Some(ContextMenuCommand::Back),
-            Some("forward") => engine_cmd = Some(ContextMenuCommand::Forward),
-            Some("reload") => engine_cmd = Some(ContextMenuCommand::Reload),
-            Some("hard-reload") => engine_cmd = Some(ContextMenuCommand::HardReload),
-            Some("open-page") => s.open_browser_tab_externally(tab_id, tx),
-            Some("open-link") => {
-                if let Some(url) = link_url
-                    && let Some(live_tab) = s.workspace_panes.browser.host.tab(tab_id)
-                    && let Some((captured_driver, mut ctx)) = captured_opener.clone()
-                {
-                    let driver = live_driver(captured_driver, live_tab);
-                    let proxy_ok = match &mut ctx {
-                        browser_pane::ContextKind::RemoteServer { server_id, proxy } => {
-                            *proxy = s.workspace_panes.browser.host.remote_proxy(server_id.trim()).cloned();
-                            proxy.is_some()
+    app.open_popup_menu(
+        menu,
+        anchor,
+        tx,
+        Box::new(move |s: &mut dyn BrowserSurfaceHost, picked: Option<&str>, tx: &mut Tx| {
+            let mut engine_cmd: Option<ContextMenuCommand> = None;
+            match picked {
+                Some("back") => engine_cmd = Some(ContextMenuCommand::Back),
+                Some("forward") => engine_cmd = Some(ContextMenuCommand::Forward),
+                Some("reload") => engine_cmd = Some(ContextMenuCommand::Reload),
+                Some("hard-reload") => engine_cmd = Some(ContextMenuCommand::HardReload),
+                Some("open-page") => s.open_browser_tab_externally(tab_id, tx),
+                Some("open-link") => {
+                    if let Some(url) = link_url
+                        && let Some(live_tab) = s.browser().host.tab(tab_id)
+                        && let Some((captured_driver, mut ctx)) = captured_opener.clone()
+                    {
+                        let driver = live_driver(captured_driver, live_tab);
+                        let proxy_ok = match &mut ctx {
+                            browser_pane::ContextKind::RemoteServer { server_id, proxy } => {
+                                *proxy = s.browser().host.remote_proxy(server_id.trim()).cloned();
+                                proxy.is_some()
+                            }
+                            _ => true,
+                        };
+                        if proxy_ok {
+                            let owner = browser_tab_owner(s, tab_id)
+                                .map(|(k, sid)| (k.clone(), sid.to_owned()))
+                                .or_else(|| captured_owner.clone());
+                            open_new_browser_tab_beside_for(
+                                s,
+                                owner.as_ref().map(|(k, _)| k),
+                                owner.as_ref().map(|(_, sid)| sid.as_str()),
+                                &url,
+                                tab_id,
+                                true,
+                                ctx,
+                                driver,
+                            );
                         }
-                        _ => true,
-                    };
-                    if proxy_ok {
-                        let owner = s.browser_tab_owner(tab_id).map(|(k, sid)| (k.clone(), sid.to_owned())).or_else(|| captured_owner.clone());
-                        s.open_new_browser_tab_beside_for(
-                            owner.as_ref().map(|(k, _)| k),
-                            owner.as_ref().map(|(_, sid)| sid.as_str()),
-                            &url, tab_id, true, ctx, driver,
-                        );
                     }
                 }
-            }
-            Some("external-link") => {
-                if let Some(url) = link_url
-                    && captured_external_link_ok
-                    && s.external_url_allowed_for_tab(tab_id, &url)
-                {
-                    crate::open_in::open_external(tx, &url);
-                }
-            }
-            Some("copy-link") => {
-                if let Some(url) = link_url {
-                    tx.copy(url);
-                }
-            }
-            Some("open-image") => {
-                if let Some(url) = src_url
-                    && let Some(live_tab) = s.workspace_panes.browser.host.tab(tab_id)
-                    && let Some((captured_driver, mut ctx)) = captured_opener.clone()
-                {
-                    let driver = live_driver(captured_driver, live_tab);
-                    let proxy_ok = match &mut ctx {
-                        browser_pane::ContextKind::RemoteServer { server_id, proxy } => {
-                            *proxy = s.workspace_panes.browser.host.remote_proxy(server_id.trim()).cloned();
-                            proxy.is_some()
-                        }
-                        _ => true,
-                    };
-                    if proxy_ok {
-                        let owner = s.browser_tab_owner(tab_id).map(|(k, sid)| (k.clone(), sid.to_owned())).or_else(|| captured_owner.clone());
-                        s.open_new_browser_tab_beside_for(
-                            owner.as_ref().map(|(k, _)| k),
-                            owner.as_ref().map(|(_, sid)| sid.as_str()),
-                            &url, tab_id, true, ctx, driver,
-                        );
+                Some("external-link") => {
+                    if let Some(url) = link_url
+                        && captured_external_link_ok
+                        && s.external_url_allowed_for_tab(tab_id, &url)
+                    {
+                        s.open_external_url(tx, &url);
                     }
                 }
-            }
-            Some("save-image") => {
-                if let Some(url) = src_url {
-                    engine_cmd = Some(ContextMenuCommand::SaveImage { url });
+                Some("copy-link") => {
+                    if let Some(url) = link_url {
+                        tx.copy(url);
+                    }
                 }
-            }
-            Some("copy-image") => {
-                if menu_extras && !is_preview {
-                    engine_cmd = Some(ContextMenuCommand::CopyImage);
+                Some("open-image") => {
+                    if let Some(url) = src_url
+                        && let Some(live_tab) = s.browser().host.tab(tab_id)
+                        && let Some((captured_driver, mut ctx)) = captured_opener.clone()
+                    {
+                        let driver = live_driver(captured_driver, live_tab);
+                        let proxy_ok = match &mut ctx {
+                            browser_pane::ContextKind::RemoteServer { server_id, proxy } => {
+                                *proxy = s.browser().host.remote_proxy(server_id.trim()).cloned();
+                                proxy.is_some()
+                            }
+                            _ => true,
+                        };
+                        if proxy_ok {
+                            let owner = browser_tab_owner(s, tab_id)
+                                .map(|(k, sid)| (k.clone(), sid.to_owned()))
+                                .or_else(|| captured_owner.clone());
+                            open_new_browser_tab_beside_for(
+                                s,
+                                owner.as_ref().map(|(k, _)| k),
+                                owner.as_ref().map(|(_, sid)| sid.as_str()),
+                                &url,
+                                tab_id,
+                                true,
+                                ctx,
+                                driver,
+                            );
+                        }
+                    }
                 }
-            }
-            Some("copy-image-address") => {
-                if let Some(url) = src_url {
-                    tx.copy(url);
+                Some("save-image") => {
+                    if let Some(url) = src_url {
+                        engine_cmd = Some(ContextMenuCommand::SaveImage { url });
+                    }
                 }
-            }
-            Some("cut") => {
-                engine_cmd = Some(if s.workspace_panes.browser.host.uses_host_clipboard() {
-                    ContextMenuCommand::CutToHost
-                } else {
-                    ContextMenuCommand::Cut
-                });
-            }
-            Some("copy") => {
-                engine_cmd = Some(if s.workspace_panes.browser.host.uses_host_clipboard() {
-                    ContextMenuCommand::CopyToHost
-                } else {
-                    ContextMenuCommand::Copy
-                });
-            }
-            Some("paste") => {
-                if s.workspace_panes.browser.host.uses_host_clipboard() {
-                    tx.read_clipboard(move |s: &mut App, content, _| {
-                        s.workspace_panes.browser.host.paste_host_clipboard(tab_id, content.text());
+                Some("copy-image") => {
+                    if menu_extras && !is_preview {
+                        engine_cmd = Some(ContextMenuCommand::CopyImage);
+                    }
+                }
+                Some("copy-image-address") => {
+                    if let Some(url) = src_url {
+                        tx.copy(url);
+                    }
+                }
+                Some("cut") => {
+                    engine_cmd = Some(if s.browser().host.uses_host_clipboard() {
+                        ContextMenuCommand::CutToHost
+                    } else {
+                        ContextMenuCommand::Cut
                     });
-                } else {
-                    engine_cmd = Some(ContextMenuCommand::Paste);
                 }
-            }
-            Some("paste-plain") => {
-                if s.workspace_panes.browser.host.uses_host_clipboard() {
-                    tx.read_clipboard(move |s: &mut App, content, _| {
-                        s.workspace_panes.browser.host.paste_host_clipboard(tab_id, content.text());
+                Some("copy") => {
+                    engine_cmd = Some(if s.browser().host.uses_host_clipboard() {
+                        ContextMenuCommand::CopyToHost
+                    } else {
+                        ContextMenuCommand::Copy
                     });
-                } else {
-                    engine_cmd = Some(ContextMenuCommand::PastePlain);
                 }
-            }
-            Some("select-all") => engine_cmd = Some(ContextMenuCommand::SelectAll),
-            Some("spellcheck") => {
-                if menu_extras {
-                    engine_cmd = Some(ContextMenuCommand::ToggleSpellcheck);
+                Some("paste") => {
+                    if s.browser().host.uses_host_clipboard() {
+                        s.read_clipboard_text(
+                            tx,
+                            Box::new(move |s: &mut dyn BrowserSurfaceHost, text: &str, _| {
+                                s.browser_mut().host.paste_host_clipboard(tab_id, text);
+                            }),
+                        );
+                    } else {
+                        engine_cmd = Some(ContextMenuCommand::Paste);
+                    }
                 }
-            }
-            Some("add-word") => {
-                if let Some(word) = misspelled {
-                    engine_cmd = Some(ContextMenuCommand::AddToDictionary { word });
+                Some("paste-plain") => {
+                    if s.browser().host.uses_host_clipboard() {
+                        s.read_clipboard_text(
+                            tx,
+                            Box::new(move |s: &mut dyn BrowserSurfaceHost, text: &str, _| {
+                                s.browser_mut().host.paste_host_clipboard(tab_id, text);
+                            }),
+                        );
+                    } else {
+                        engine_cmd = Some(ContextMenuCommand::PastePlain);
+                    }
                 }
-            }
-            Some(other) => {
-                if let Some(rest) = other.strip_prefix("replace:")
-                    && let Ok(idx) = rest.parse::<usize>()
-                    && let Some(word) = suggestions.get(idx).cloned()
-                {
-                    engine_cmd = Some(ContextMenuCommand::ReplaceMisspelling { word });
-                } else if menu_extras
-                    && let Some(tag) = other.strip_prefix("lang:")
-                    && dictionaries.iter().any(|d| d == tag)
-                {
-                    engine_cmd = Some(ContextMenuCommand::ToggleLanguage { value: tag.to_owned() });
-                } else if let Some(rest) = other.strip_prefix("ext:")
-                    && let Ok(idx) = rest.parse::<usize>()
-                    && let Some((ext_id, item_id)) = ext_actions.get(idx).cloned()
-                {
-                    engine_cmd = Some(ContextMenuCommand::ExtensionItem { ext_id, item_id });
+                Some("select-all") => engine_cmd = Some(ContextMenuCommand::SelectAll),
+                Some("spellcheck") => {
+                    if menu_extras {
+                        engine_cmd = Some(ContextMenuCommand::ToggleSpellcheck);
+                    }
                 }
+                Some("add-word") => {
+                    if let Some(word) = misspelled {
+                        engine_cmd = Some(ContextMenuCommand::AddToDictionary { word });
+                    }
+                }
+                Some(other) => {
+                    if let Some(rest) = other.strip_prefix("replace:")
+                        && let Ok(idx) = rest.parse::<usize>()
+                        && let Some(word) = suggestions.get(idx).cloned()
+                    {
+                        engine_cmd = Some(ContextMenuCommand::ReplaceMisspelling { word });
+                    } else if let Some(tag) = other.strip_prefix("lang:")
+                        && menu_extras
+                        && dictionaries.iter().any(|d| d == tag)
+                    {
+                        engine_cmd = Some(ContextMenuCommand::ToggleLanguage {
+                            value: tag.to_owned(),
+                        });
+                    } else if let Some(rest) = other.strip_prefix("ext:")
+                        && let Ok(idx) = rest.parse::<usize>()
+                        && let Some((ext_id, item_id)) = ext_actions.get(idx).cloned()
+                    {
+                        engine_cmd = Some(ContextMenuCommand::ExtensionItem { ext_id, item_id });
+                    }
+                }
+                None => {}
             }
-            None => {}
-        }
-        s.workspace_panes
-            .browser
-            .host
-            .run_context_menu_action(tab_id, menu_id, engine_cmd);
-    });
+            s.browser_mut().host.run_context_menu_action(tab_id, menu_id, engine_cmd);
+        }),
+    );
 }
 
 fn build_extension_submenu(
@@ -401,9 +463,14 @@ fn build_extension_submenu(
             continue;
         }
         if !item.children.is_empty() {
-            let child = build_extension_submenu(&item.title, ext_id, &item.children, actions, depth + 1);
+            let child =
+                build_extension_submenu(&item.title, ext_id, &item.children, actions, depth + 1);
             if !child.is_empty() {
-                menu = menu.submenu(format!("ext-sub:{}:{}", ext_id, actions.len()), item.title.clone(), child);
+                menu = menu.submenu(
+                    format!("ext-sub:{}:{}", ext_id, actions.len()),
+                    item.title.clone(),
+                    child,
+                );
             }
             continue;
         }
@@ -420,66 +487,75 @@ fn build_extension_submenu(
     menu
 }
 
-fn log_diagnostics(app: &App, records: Vec<PageDiagnostic>) {
+fn log_diagnostics(app: &dyn BrowserSurfaceHost, records: Vec<PageDiagnostic>) {
     super::rpc::diag_log::log_page_diagnostics(app.persists(), records);
 }
 
-impl App {
-    /// Routes host-bridged browser text copies/cuts (`EngineMsg::CopiedText`) and Copy image
-    /// results (`EngineMsg::CopiedImage`) to Rune's host clipboard.
-    pub(super) fn copy_browser_clipboard(&mut self) {
-        if rune::Tracked::untracked(&self.workspace_panes.browser).host.has_copied_texts() {
-            let entries: Vec<_> = self.workspace_panes.browser.host.drain_copied_texts().collect();
-            for entry in entries {
-                self.later(Box::new(move |_s: &mut App, tx: &mut Tx| {
-                    if let Some(token) = entry.cut_token {
-                        let tab_id = entry.tab_id;
-                        tx.copy_then(entry.text, move |s: &mut App, res, _tx| {
-                            if res.is_ok() {
-                                s.workspace_panes.browser.host.confirm_cut(tab_id, token);
+/// Routes host-bridged browser text copies/cuts (`EngineMsg::CopiedText`) and Copy image
+/// results (`EngineMsg::CopiedImage`) to Rune's host clipboard.
+pub(super) fn copy_browser_clipboard(app: &mut dyn BrowserSurfaceHost) {
+    if app.browser_untracked().host.has_copied_texts() {
+        let entries: Vec<_> = app.browser_mut().host.drain_copied_texts().collect();
+        for entry in entries {
+            app.defer(Box::new(move |s: &mut dyn BrowserSurfaceHost, tx: &mut Tx| {
+                if let Some(token) = entry.cut_token {
+                    let tab_id = entry.tab_id;
+                    s.copy_text_then(
+                        tx,
+                        entry.text,
+                        Box::new(move |s: &mut dyn BrowserSurfaceHost, ok: bool, _tx| {
+                            if ok {
+                                s.browser_mut().host.confirm_cut(tab_id, token);
                             }
-                        });
-                    } else if let Some(token) = entry.write_token {
-                        let tab_id = entry.tab_id;
-                        tx.copy_then(entry.text, move |s: &mut App, res, _tx| {
-                            s.workspace_panes
-                                .browser
-                                .host
-                                .confirm_clipboard_write(tab_id, token, res.is_ok());
-                        });
-                    } else {
-                        tx.copy(entry.text);
-                    }
-                }));
+                        }),
+                    );
+                } else if let Some(token) = entry.write_token {
+                    let tab_id = entry.tab_id;
+                    s.copy_text_then(
+                        tx,
+                        entry.text,
+                        Box::new(move |s: &mut dyn BrowserSurfaceHost, ok: bool, _tx| {
+                            s.browser_mut().host.confirm_clipboard_write(tab_id, token, ok);
+                        }),
+                    );
+                } else {
+                    tx.copy(entry.text);
+                }
+            }));
+        }
+    }
+    if !app.browser_untracked().host.has_copied_images() {
+        return;
+    }
+    let images: Vec<Result<String, String>> =
+        app.browser_mut().host.drain_copied_images().collect();
+    for item in images {
+        match item {
+            Ok(png_b64) => {
+                let image = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    png_b64,
+                )
+                .ok()
+                .and_then(rune::ClipboardImage::from_png);
+                if let Some(image) = image {
+                    app.defer(Box::new(move |_s: &mut dyn BrowserSurfaceHost, tx: &mut Tx| {
+                        tx.copy_rich(rune::ClipboardContent::default().with_image(image));
+                    }));
+                } else {
+                    app.toast_fail(
+                        t!("rune.browser.menu.copyImageFailed").to_owned(),
+                        String::new(),
+                    );
+                }
             }
-        }
-        if !rune::Tracked::untracked(&self.workspace_panes.browser).host.has_copied_images() {
-            return;
-        }
-        let images: Vec<Result<String, String>> =
-            self.workspace_panes.browser.host.drain_copied_images().collect();
-        for item in images {
-            match item {
-                Ok(png_b64) => {
-                    let image = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png_b64)
-                        .ok()
-                        .and_then(rune::ClipboardImage::from_png);
-                    if let Some(image) = image {
-                        self.later(Box::new(move |_s: &mut App, tx: &mut Tx| {
-                            tx.copy_rich(rune::ClipboardContent::default().with_image(image));
-                        }));
-                    } else {
-                        crate::status_toast::fail(self, t!("rune.browser.menu.copyImageFailed"), "");
-                    }
-                }
-                Err(reason) => {
-                    let desc = if reason == "too_large" {
-                        t!("rune.browser.menu.copyImageTooLarge")
-                    } else {
-                        ""
-                    };
-                    crate::status_toast::fail(self, t!("rune.browser.menu.copyImageFailed"), desc);
-                }
+            Err(reason) => {
+                let desc = if reason == "too_large" {
+                    t!("rune.browser.menu.copyImageTooLarge").to_owned()
+                } else {
+                    String::new()
+                };
+                app.toast_fail(t!("rune.browser.menu.copyImageFailed").to_owned(), desc);
             }
         }
     }

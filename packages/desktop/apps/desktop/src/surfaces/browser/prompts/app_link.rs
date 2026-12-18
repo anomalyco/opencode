@@ -17,9 +17,15 @@ use rune::{Direction, El, Family, TextStyle, Tx, col, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 
-use crate::App;
-use crate::palette::{Pal, kit};
-use crate::view::UI_SMALL;
+use opencode_ui::palette::{Pal, kit};
+use opencode_ui::style::UI_SMALL;
+
+use super::super::host::BrowserSurfaceHost;
+use super::super::links::{
+    confirm_app_link_review, dismiss_app_link_review, note_app_link_pointer,
+    observe_app_link_review_layout, observe_app_link_target_box, observe_app_link_target_text,
+};
+use super::super::openers::{browser_panel_shows, browser_tab_owner};
 
 const MONO_SMALL: TextStyle = TextStyle::new(12.0, 400.0).family(Family::Mono).lh(16.0);
 /// Matches official `refusal-bar.tsx:92` `max-h-20` (80 px = 5 lines at 16 px line height).
@@ -27,11 +33,11 @@ const TARGET_MAX_H: f32 = 80.0;
 
 /// Renders the active app-link review bar for browser tab `tab_id` when the window is focused and
 /// the tab is owned by the active session.
-pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
-    if s.plugins.window_blurred.get() || !s.browser_tab_owner(tab_id).is_some_and(|(srv, owner)| s.browser_panel_shows(srv, owner)) {
+pub fn app_link_review_bar<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Option<El> {
+    if s.window_blurred() || !browser_tab_owner(s, tab_id).is_some_and(|(srv, owner)| browser_panel_shows(s, srv, owner)) {
         return None;
     }
-    let review = s.workspace_panes.browser.active_app_reviews.borrow().get(&tab_id)?.clone();
+    let review = s.browser().active_app_reviews.borrow().get(&tab_id)?.clone();
     let k = &kit(p);
     let origin = match review.source {
         AppSchemeSource::Conversation => t!("plugin.browser.notice.conversation"),
@@ -49,14 +55,14 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     let win_rect = rune::memo::layout_with("zoom", |r| r);
     let confirm_token = review.token.clone();
     let confirm_down_token = review.token.clone();
-    let action_btn = crate::widgets::button(action_label, ButtonVariant::Neutral)
+    let action_btn = opencode_ui::widgets::button(action_label, ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            app.confirm_app_link_review(&confirm_token, tx);
+        .on_press(move |app: &mut H, tx: &mut Tx| {
+            confirm_app_link_review(app, &confirm_token, tx);
         })
         .build(k)
-        .on_drag(move |app: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
-            app.note_app_link_pointer(&confirm_down_token, true, d.phase, d.cancelled(), tx);
+        .on_drag(move |app: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
+            note_app_link_pointer(app, &confirm_down_token, true, d.phase, d.cancelled(), tx);
         })
         .key("browser-refusal-action");
 
@@ -72,11 +78,11 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         .center()
         .radius(4.0)
         .hover(p.hover)
-        .on_drag(move |app: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
-            app.note_app_link_pointer(&dismiss_down_token, false, d.phase, d.cancelled(), tx);
+        .on_drag(move |app: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
+            note_app_link_pointer(app, &dismiss_down_token, false, d.phase, d.cancelled(), tx);
         })
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            app.dismiss_app_link_review(&dismiss_token, tx);
+        .on_press(move |app: &mut H, tx: &mut Tx| {
+            dismiss_app_link_review(app, &dismiss_token, tx);
         })
         .child(icon(&ic::CLOSE, 14.0).color(p.icon_muted));
 
@@ -104,8 +110,8 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         .font(MONO_SMALL)
         .color(p.muted)
         .wrap_anywhere()
-        .on_drawn_layout_tx(move |app: &mut App, rect, tx| {
-            app.observe_app_link_target_text(&text_token, rect, tx);
+        .on_drawn_layout_tx(move |app: &mut H, rect, tx| {
+            observe_app_link_target_text(app, &text_token, rect, tx);
         });
 
     let box_token = review.token.clone();
@@ -113,10 +119,10 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         .key("browser-refusal-target")
         .w_full()
         .max_h(TARGET_MAX_H)
-        .on_drawn_layout_tx(move |app: &mut App, rect, tx| {
-            app.observe_app_link_target_box(&box_token, rect, win_rect, tx);
+        .on_drawn_layout_tx(move |app: &mut H, rect, tx| {
+            observe_app_link_target_box(app, &box_token, rect, win_rect, tx);
         })
-        .child(opencode_ui::scroller::scroller("browser-refusal-target-scroll").build::<App>(
+        .child(opencode_ui::scroller::scroller("browser-refusal-target-scroll").build::<H>(
             p,
             col().w_full().max_h(TARGET_MAX_H),
             target_text,
@@ -136,8 +142,8 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         col()
             .key("browser-refusal")
             .w_full()
-            .on_drawn_layout_tx(move |app: &mut App, rect, tx| {
-                app.observe_app_link_review_layout(&layout_token, rect, tx);
+            .on_drawn_layout_tx(move |app: &mut H, rect, tx| {
+                observe_app_link_review_layout(app, &layout_token, rect, tx);
             })
             .child(content)
             .child(col().w_full().h(1.0).fill(p.border_muted)),

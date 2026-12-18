@@ -3,25 +3,44 @@
 //! that this build has none).
 
 use browser_pane::{Distrust, ENGINE_DOWNLOAD_MB, EngineStatus, Fault, Net};
+use std::sync::OnceLock;
+
 use opencode_ui::focus::FocusExt;
+use opencode_ui::odometer::odometer_end;
+use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popover::{MENU, surface as popover_surface};
+use opencode_ui::style::{UI_MED, UI_SMALL};
 use rune::{El, Spring, Tx, col, el, icon, row, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
-use crate::App;
-use crate::odometer::odometer_end;
-use crate::palette::{Pal, kit};
-use crate::view::{UI_MED, UI_SMALL};
+use super::host::{BrowserPaneTarget, BrowserSurfaceHost};
+
+type CurrentSurfaceFn = fn(&mut dyn FnMut(&str));
+
+static CURRENT_SURFACE: OnceLock<CurrentSurfaceFn> = OnceLock::new();
+
+/// Registers the host shell's active plugin-surface lookup once at startup.
+pub fn configure_current_surface(f: CurrentSurfaceFn) {
+    let _ = CURRENT_SURFACE.set(f);
+}
+
+fn with_current_surface(mut f: impl FnMut(&str)) {
+    if let Some(cb) = CURRENT_SURFACE.get() {
+        cb(&mut f);
+    } else {
+        f("");
+    }
+}
 
 /// Neutral button opening `tab_id`'s requested web URL in the OS default browser when one exists
 /// and passes `external_url_allowed_for_tab`.
-fn open_external_btn(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
+fn open_external_btn<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Option<El> {
     s.browser_tab_external_url(tab_id)?;
     let label = opencode_i18n::t!("plugin.browser.external.open");
     Some(
-        crate::widgets::button(label, ButtonVariant::Neutral)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.open_browser_tab_externally(tab_id, tx))
+        opencode_ui::widgets::button(label, ButtonVariant::Neutral)
+            .on_press(move |s: &mut H, tx: &mut Tx| s.open_browser_tab_externally(tab_id, tx))
             .build(&kit(p))
             .key("browser-open-external-btn")
             .focus_default(p),
@@ -30,7 +49,7 @@ fn open_external_btn(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
 
 /// The address "Open in system browser" opens, in text: the views without an engine hide the
 /// address bar, and the button must not open something the person can't see.
-fn requested_url(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
+fn requested_url(s: &dyn BrowserSurfaceHost, p: &Pal, tab_id: u64) -> Option<El> {
     let url = s.browser_tab_external_url(tab_id)?;
     Some(text(url).key("browser-requested-url").font(UI_SMALL).color(p.text).wrap().align(rune::Align::Center).max_w(360.0))
 }
@@ -48,7 +67,7 @@ thread_local! {
 }
 
 /// Restores the outer unkeyed browser/embed surface counter when a plugin surface render finishes.
-pub(crate) struct SurfaceRenderGuard(Option<u32>);
+pub struct SurfaceRenderGuard(Option<u32>);
 
 impl Drop for SurfaceRenderGuard {
     fn drop(&mut self) {
@@ -57,12 +76,12 @@ impl Drop for SurfaceRenderGuard {
 }
 
 /// Scopes deterministic per-render ordinals for unkeyed browser and embed surface instances.
-pub(crate) fn begin_surface_render() -> SurfaceRenderGuard {
+pub fn begin_surface_render() -> SurfaceRenderGuard {
     SurfaceRenderGuard(SURFACE_RENDER_SEQ.replace(Some(0)))
 }
 
 /// Restores the outer mounted panel slot when `plugin_host::ui::panels::render` finishes.
-pub(crate) struct PanelRenderGuard(Option<u8>);
+pub struct PanelRenderGuard(Option<u8>);
 
 impl Drop for PanelRenderGuard {
     fn drop(&mut self) {
@@ -72,14 +91,14 @@ impl Drop for PanelRenderGuard {
 
 /// Scopes the mounted physical pane slot (`Side`, `Split`, `Bottom`, or narrow `mobile`) so
 /// switching instance tabs inside one pane keeps one `surface_id` while split panes stay distinct.
-pub(crate) fn begin_panel_render(pane: crate::panels::SessionPane, mobile: bool) -> PanelRenderGuard {
+pub fn begin_panel_render(pane: BrowserPaneTarget, mobile: bool) -> PanelRenderGuard {
     let slot = if mobile {
         3
     } else {
         match pane {
-            crate::panels::SessionPane::Side => 0,
-            crate::panels::SessionPane::Split => 1,
-            crate::panels::SessionPane::Bottom => 2,
+            BrowserPaneTarget::Side => 0,
+            BrowserPaneTarget::Split => 1,
+            BrowserPaneTarget::Bottom => 2,
         }
     };
     PanelRenderGuard(PANEL_RENDER_SLOT.replace(Some(slot)))
@@ -95,7 +114,7 @@ pub(crate) fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: 
     plugin.hash(&mut h);
     // Panel surface keys embed the active tab instance (`panel:<spec>:<sid>:<instance>`), so hash
     // the mounted pane slot instead of the raw `panel:*` key (retaining nested/non-panel keys).
-    crate::plugin_host::ui::tooltip::with_current_surface(|surface| match PANEL_RENDER_SLOT.get() {
+    with_current_surface(|surface| match PANEL_RENDER_SLOT.get() {
         Some(slot) if surface.starts_with("panel:") => {
             1u8.hash(&mut h);
             slot.hash(&mut h);
@@ -133,8 +152,8 @@ pub(crate) fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: 
 
 /// Page `tab_id`'s surface for instance `surface_id`, `scale` device pixels a point, or the
 /// engine's state while it can't show pages; `None` when the engine is ready and the page isn't open.
-pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Option<El> {
-    let status = s.workspace_panes.browser.host.status();
+pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Option<El> {
+    let status = s.browser().host.status();
     // The background download, when the pane opens on it, shows here and goes on.
     if let Some(card) = engine_progress_card(p, &status, BROWSER_PROGRESS_KEYS, || {
         open_external_btn(s, p, tab_id).map(|b| b.mt(4.0))
@@ -145,8 +164,8 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
         EngineStatus::Unsupported => unsupported(p, requested_url(s, p, tab_id), open_external_btn(s, p, tab_id)),
         EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Paused(_) => unreachable!(),
         EngineStatus::NotInstalled => {
-            let dl_btn = crate::widgets::button(opencode_i18n::t!("plugin.file.view.download"), ButtonVariant::Contrast)
-                .on_press(|s: &mut App| s.start_browser_install())
+            let dl_btn = opencode_ui::widgets::button(opencode_i18n::t!("plugin.file.view.download"), ButtonVariant::Contrast)
+                .on_press(|s: &mut H| s.start_browser_install())
                 .build(&kit(p))
                 .key("browser-download-btn")
                 .label_static(opencode_i18n::t!("rune.browser.engine.download"))
@@ -165,8 +184,8 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
         EngineStatus::Failed(failure) => {
             let ext_btn = open_external_btn(s, p, tab_id);
             let retry_btn = failure.fault.retryable().then(|| {
-                crate::widgets::button(opencode_i18n::t!("rune.home.noServer.retryShort"), ButtonVariant::Neutral)
-                    .on_press(|s: &mut App| s.start_browser_install())
+                opencode_ui::widgets::button(opencode_i18n::t!("rune.home.noServer.retryShort"), ButtonVariant::Neutral)
+                    .on_press(|s: &mut H| s.start_browser_install())
                     .build(&kit(p))
                     .key("browser-retry-btn")
                     .label_static(opencode_i18n::t!("rune.browser.engine.retryDownload"))
@@ -188,44 +207,43 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
                 .children(actions)
         }
         EngineStatus::Unchecked | EngineStatus::Installed | EngineStatus::Connecting | EngineStatus::Ready => {
-            let tab = s.workspace_panes.browser.host.tab(tab_id)?;
+            let tab = s.browser().host.tab(tab_id)?;
             super::poll::note_surface_drawn(tab.id);
             let bars = super::prompts::view_bars(s, p, tab.id);
             let modal = super::prompts::view_modal(s, p, tab.id);
-            let zoom = s.effective_zoom();
+            let zoom = s.zoom();
             let ext_popup = s
-                .workspace_panes
-                .browser
+                .browser()
                 .host
                 .popup_surface_el(
                     "browser-ext-popup",
                     scale / zoom,
                     zoom,
-                    |app: &mut App| &mut app.workspace_panes.browser.host,
+                    |app: &mut H| &mut app.browser_mut().host,
                 )
                 .map(|surface| {
                     // Canonical concentric `popover::MENU` floating surface (`inset 2 + row 4 = 6 pt`);
                     // the clip goes on the inner column so the outer floating shadow is never clipped.
-                    let popup_ime = s.workspace_panes.browser.host.popup_focused().then(|| {
-                        let (x, y, w, h) = s.workspace_panes.browser.host.popup_ime_rect(zoom);
+                    let popup_ime = s.browser().host.popup_focused().then(|| {
+                        let (x, y, w, h) = s.browser().host.popup_ime_rect(zoom);
                         el().key("browser-ext-popup-ime")
                             .absolute(x, y)
                             .size(w, h)
                             .a11y_hidden()
                             .ime_cursor()
                     });
-                    let card = popover_surface::<App>(p, MENU, "browser-ext-popup-card", opencode_i18n::t!("settings.tab.extensions"))
+                    let card = popover_surface::<H>(p, MENU, "browser-ext-popup-card", opencode_i18n::t!("settings.tab.extensions"))
                         .pin(Some(4.0), Some(8.0), None, None)
                         .padding(MENU.inset)
                         .child(col().clip_rounded(MENU.row_radius).child(surface).children(popup_ime));
                     el().key("browser-ext-popup-backdrop")
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .on_press(move |app: &mut App, tx: &mut Tx| {
+                        .on_press(move |app: &mut H, tx: &mut Tx| {
                             if app.active_browser_tab_id() == Some(tab_id) {
-                                app.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
+                                app.browser_mut().host.close_extension_popup_without_engine_focus();
                                 tx.focus("browser-surface", false);
                                 app.focus_browser_page(tab_id);
-                                app.workspace_panes.browser.host.focus_tab(tab_id);
+                                app.browser_mut().host.focus_tab(tab_id);
                             } else {
                                 super::extensions::dismiss_popup_preserving_focus(app, tx.focused());
                             }
@@ -240,9 +258,9 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
                 .grow(1.0)
                 .min_h(0.0)
                 .w_full()
-                .on_layout_tx(|app: &mut App, [_, _, w, h], tx| {
+                .on_layout_tx(|app: &mut H, [_, _, w, h], tx| {
                     set_browser_pane_size(app, w, h);
-                    let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+                    let browser = app.browser_untracked();
                     if matches!(browser.overlay.state, super::comment::Overlay::Idle)
                         && browser.host.popup_tab_id().is_none()
                     {
@@ -250,8 +268,7 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
                     }
                 })
                 .child(
-                    s.workspace_panes
-                        .browser
+                    s.browser()
                         .host
                         .surface_el_with_read(
                             "browser-surface",
@@ -259,11 +276,9 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
                             tab.id,
                             scale / zoom,
                             zoom,
-                            |app: &App| {
-                                &rune::Tracked::untracked(&app.workspace_panes.browser).host
-                            },
-                            |app: &mut App| &mut app.workspace_panes.browser.host,
-                            App::focus_browser_page,
+                            |app: &H| &app.browser_untracked().host,
+                            |app: &mut H| &mut app.browser_mut().host,
+                            |app: &mut H, id| app.focus_browser_page(id),
                         )
                         .description_static(opencode_i18n::t!("rune.a11y.browser.leave")),
                 )
@@ -278,10 +293,8 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
                 .fill(p.bg_base)
                 .children(bars)
                 .child(page_stack)
-                .on_magnify(move |app: &mut App, _: rune::MagnifyEvent, tx: &mut Tx| {
-                    rune::Tracked::untracked(&app.workspace_panes.browser)
-                        .host
-                        .reset_zoom_wheel(tab_id);
+                .on_magnify(move |app: &mut H, _: rune::MagnifyEvent, tx: &mut Tx| {
+                    app.browser_untracked().host.reset_zoom_wheel(tab_id);
                     tx.live_only();
                     true
                 })
@@ -289,27 +302,27 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
     })
 }
 
-/// Updates `overlay` via `Tracked::untracked` (`Cell`) and skips `DerefMut` on `Tracked<BrowserPane>`
+/// Updates `overlay` via `browser_untracked` (`Cell`) and skips `DerefMut` on `Tracked<BrowserPane>`
 /// when the finite positive pane size is unchanged for this `(Tracked::id, host_ptr)`.
-fn set_browser_pane_size(app: &mut App, w: f32, h: f32) {
+fn set_browser_pane_size(app: &mut dyn BrowserSurfaceHost, w: f32, h: f32) {
     const CAP: usize = 32;
     thread_local! {
         static LAST: std::cell::RefCell<std::collections::VecDeque<((u64, usize), (u32, u32))>> =
             const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     }
     let key = {
-        let b = rune::Tracked::untracked(&app.workspace_panes.browser);
+        let b = app.browser_untracked();
         b.overlay.set_pane_size(w, h);
         if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
             return;
         }
-        (rune::Tracked::id(&app.workspace_panes.browser), std::ptr::from_ref(&b.host) as usize)
+        (app.browser_cell().0, std::ptr::from_ref(&b.host) as usize)
     };
     let bits = (w.to_bits(), h.to_bits());
     if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {
         return;
     }
-    app.workspace_panes.browser.host.set_pane_size(w, h);
+    app.browser_mut().host.set_pane_size(w, h);
     LAST.with_borrow_mut(|entries| {
         if let Some((_, v)) = entries.iter_mut().find(|(k, _)| *k == key) {
             *v = bits;

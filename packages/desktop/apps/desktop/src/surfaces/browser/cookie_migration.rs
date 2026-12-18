@@ -29,7 +29,7 @@ use browser_pane::protocol::WireCookie;
 use rune::time::Instant;
 
 use super::cookie_import::{ANSWER_TIMEOUT, batches, engine_up};
-use crate::App;
+use super::host::BrowserSurfaceHost;
 
 const MARKER_NAMESPACE: &str = "plugin.browser";
 const MARKER_KEY: &str = "rune.electronCookiesMigrated";
@@ -55,17 +55,17 @@ fn build_claim_payload(now_ms: i64) -> String {
     .to_string()
 }
 
-fn is_recoverable_key_unavailable(val: &serde_json::Value) -> bool {
+fn is_recoverable_key_unavailable(val: &serde_json::Value, build_version: &str) -> bool {
     if val.get("status").and_then(|s| s.as_str()) != Some("key_unavailable") { return false; }
     if matches!(val.get("stage").and_then(|s| s.as_str()), Some("keychain_locked" | "suppress_failed")) { return true; }
-    val.get("app_version").and_then(|s| s.as_str()) != Some(crate::updater::build_version())
+    val.get("app_version").and_then(|s| s.as_str()) != Some(build_version)
 }
 
-fn classify_marker(raw: Option<&str>, now_ms: i64, current_pid: u32) -> MarkerStatus {
+fn classify_marker(raw: Option<&str>, now_ms: i64, current_pid: u32, build_version: &str) -> MarkerStatus {
     let Some(raw) = raw else { return MarkerStatus::Claimable };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else { return MarkerStatus::Settled };
     if val.get("status").and_then(|s| s.as_str()) != Some("in_progress") {
-        return if is_recoverable_key_unavailable(&val) { MarkerStatus::Claimable } else { MarkerStatus::Settled };
+        return if is_recoverable_key_unavailable(&val, build_version) { MarkerStatus::Claimable } else { MarkerStatus::Settled };
     }
     let pid = val.get("pid").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
     let at = val.get("at").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -77,10 +77,10 @@ fn classify_marker(raw: Option<&str>, now_ms: i64, current_pid: u32) -> MarkerSt
     }
 }
 
-fn is_marker_settled(raw: Option<&str>) -> bool {
+fn is_marker_settled(raw: Option<&str>, build_version: &str) -> bool {
     let Some(raw) = raw else { return false };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else { return true };
-    val.get("status").and_then(|s| s.as_str()) != Some("in_progress") && !is_recoverable_key_unavailable(&val)
+    val.get("status").and_then(|s| s.as_str()) != Some("in_progress") && !is_recoverable_key_unavailable(&val, build_version)
 }
 
 /// Worker-thread output after read, silent decryption, `prepare_for_import`, and exact JSON batching.
@@ -481,298 +481,297 @@ pub(super) fn step(state: &mut State, event: Event) -> Vec<Effect> {
     effects
 }
 
-impl App {
-    /// Preempts silent Electron cookie migration when the user starts a manual import or clear.
-    pub(super) fn preempt_electron_cookie_migration(&mut self) {
-        if matches!(rune::Tracked::untracked(&self.workspace_panes.browser).cookies.migration, State::Settled) {
-            return;
-        }
-        let persist_marker = self.persists()
-            && crate::storage::on_disk()
-            && crate::storage::is_ready()
-            && !is_marker_settled(crate::storage::text(MARKER_NAMESPACE, MARKER_KEY).as_deref());
-        let effects = step(
-            &mut self.workspace_panes.browser.cookies.migration,
-            Event::PreemptedByUser { persist_marker },
-        );
-        self.apply_migration_effects(effects, Instant::now());
+/// Preempts silent Electron cookie migration when the user starts a manual import or clear.
+pub(super) fn preempt_electron_cookie_migration(app: &mut dyn BrowserSurfaceHost) {
+    if matches!(app.browser_untracked().cookies.migration, State::Settled) {
+        return;
+    }
+    let persist_marker = app.persists()
+        && app.storage_on_disk()
+        && opencode_platform::storage::is_ready()
+        && !is_marker_settled(app.storage_text(MARKER_NAMESPACE, MARKER_KEY).as_deref(), app.build_version());
+    let effects = step(
+        &mut app.browser_mut().cookies.migration,
+        Event::PreemptedByUser { persist_marker },
+    );
+    apply_migration_effects(app, effects, Instant::now());
+}
+
+/// Drives the one-shot lazy Electron cookie migration state machine. Returns true when state
+/// changed in a way that updates cookie count or browser UI.
+pub(super) fn pump_electron_cookie_migration(app: &mut dyn BrowserSurfaceHost, connected: bool, ready: bool) -> bool {
+    let now = Instant::now();
+    let is_done = matches!(
+        app.browser_untracked().cookies.migration,
+        State::Settled | State::Deferred
+    );
+    if is_done {
+        return false;
+    }
+    if !app.persists() || !app.storage_on_disk() || app.use_mock_browser() || app.browser_unsupported() {
+        return false;
     }
 
-    /// Drives the one-shot lazy Electron cookie migration state machine. Returns true when state
-    /// changed in a way that updates cookie count or browser UI.
-    pub(super) fn pump_electron_cookie_migration(&mut self, connected: bool, ready: bool) -> bool {
-        let now = Instant::now();
-        let is_done = matches!(
-            rune::Tracked::untracked(&self.workspace_panes.browser).cookies.migration,
-            State::Settled | State::Deferred
-        );
-        if is_done {
+    let mut changed = false;
+
+    // 1. Trigger once lazily when the engine is already live & ready and storage is hydrated.
+    if matches!(app.browser_untracked().cookies.migration, State::Idle) {
+        if !connected || !ready || !opencode_platform::storage::is_ready() {
             return false;
         }
-        if !self.persists() || !crate::storage::on_disk() || self.use_mock_browser() || self.browser_unsupported() {
+        let pane = app.browser_untracked();
+        if !engine_up(&pane.host) || pane.cookies.import.is_some() || pane.cookies.clear.is_some() {
             return false;
         }
-
-        let mut changed = false;
-
-        // 1. Trigger once lazily when the engine is already live & ready and storage is hydrated.
-        if matches!(rune::Tracked::untracked(&self.workspace_panes.browser).cookies.migration, State::Idle) {
-            if !connected || !ready || !crate::storage::is_ready() {
-                return false;
-            }
-            let pane = rune::Tracked::untracked(&self.workspace_panes.browser);
-            if !engine_up(&pane.host) || pane.cookies.import.is_some() || pane.cookies.clear.is_some() {
-                return false;
-            }
-            let now_ms = crate::wall_ms();
-            let current_pid = std::process::id();
-            let claim = build_claim_payload(now_ms);
-            let event = match crate::storage::try_claim(MARKER_NAMESPACE, MARKER_KEY, claim.clone(), move |existing| {
-                classify_marker(existing, now_ms, current_pid) == MarkerStatus::Claimable
-            }) {
-                opencode_storage::StateClaim::Claimed => Event::ClaimWon { claim },
-                opencode_storage::StateClaim::Rejected(existing) => {
-                    match classify_marker(existing.as_deref(), now_ms, current_pid) {
-                        MarkerStatus::Settled => Event::MarkerPresent,
-                        MarkerStatus::InProgressOther | MarkerStatus::Claimable => Event::ClaimBusy,
-                    }
+        let now_ms = opencode_platform::wall_ms();
+        let current_pid = std::process::id();
+        let build_version = app.build_version();
+        let claim = build_claim_payload(now_ms);
+        let event = match app.storage_try_claim(MARKER_NAMESPACE, MARKER_KEY, claim.clone(), Box::new(move |existing| {
+            classify_marker(existing, now_ms, current_pid, build_version) == MarkerStatus::Claimable
+        })) {
+            opencode_storage::StateClaim::Claimed => Event::ClaimWon { claim },
+            opencode_storage::StateClaim::Rejected(existing) => {
+                match classify_marker(existing.as_deref(), now_ms, current_pid, build_version) {
+                    MarkerStatus::Settled => Event::MarkerPresent,
+                    MarkerStatus::InProgressOther | MarkerStatus::Claimable => Event::ClaimBusy,
                 }
-                opencode_storage::StateClaim::Unavailable => return false,
-            };
-            let effects = step(&mut self.workspace_panes.browser.cookies.migration, event);
-            changed |= self.apply_migration_effects(effects, now);
-            return changed;
-        }
-
-        // Stop immediately if a sibling window settled or preempted the marker while we ran.
-        if is_marker_settled(crate::storage::text(MARKER_NAMESPACE, MARKER_KEY).as_deref()) {
-            let effects = step(&mut self.workspace_panes.browser.cookies.migration, Event::MarkerPresent);
-            changed |= self.apply_migration_effects(effects, now);
-            return changed;
-        }
-
-        // 2. Advance active phases (`CheckingProfile`, `Reading`, `Sending`).
-        let checking_req = match &rune::Tracked::untracked(&self.workspace_panes.browser).cookies.migration {
-            State::CheckingProfile { request_id, deadline, .. } => Some((*request_id, *deadline)),
-            _ => None,
+            }
+            opencode_storage::StateClaim::Unavailable => return false,
         };
-        if let Some((req_id, deadline)) = checking_req {
-            let pane = &mut self.workspace_panes.browser;
-            let listed = pane.host.take_profile_events_matching(|ev| {
-                matches!(ev, ProfileEvent::CookiesListed { request_id, .. } if *request_id == req_id)
-            });
-            let event = if let Some(ProfileEvent::CookiesListed { cookies, error, .. }) = listed.into_iter().next() {
-                if error.is_some() {
-                    Some(Event::ProfileCheckFailed)
-                } else {
-                    Some(Event::ProfileCounted { count: cookies.len() })
-                }
-            } else if !pane.host.has_live_sidecar() {
-                Some(Event::EngineLost)
-            } else if now >= deadline {
-                Some(Event::TimedOut)
+        let effects = step(&mut app.browser_mut().cookies.migration, event);
+        changed |= apply_migration_effects(app, effects, now);
+        return changed;
+    }
+
+    // Stop immediately if a sibling window settled or preempted the marker while we ran.
+    if is_marker_settled(app.storage_text(MARKER_NAMESPACE, MARKER_KEY).as_deref(), app.build_version()) {
+        let effects = step(&mut app.browser_mut().cookies.migration, Event::MarkerPresent);
+        changed |= apply_migration_effects(app, effects, now);
+        return changed;
+    }
+
+    // 2. Advance active phases (`CheckingProfile`, `Reading`, `Sending`).
+    let checking_req = match &app.browser_untracked().cookies.migration {
+        State::CheckingProfile { request_id, deadline, .. } => Some((*request_id, *deadline)),
+        _ => None,
+    };
+    if let Some((req_id, deadline)) = checking_req {
+        let pane = app.browser_mut();
+        let listed = pane.host.take_profile_events_matching(|ev| {
+            matches!(ev, ProfileEvent::CookiesListed { request_id, .. } if *request_id == req_id)
+        });
+        let event = if let Some(ProfileEvent::CookiesListed { cookies, error, .. }) = listed.into_iter().next() {
+            if error.is_some() {
+                Some(Event::ProfileCheckFailed)
             } else {
-                None
-            };
-            if let Some(ev) = event {
-                let effects = step(&mut self.workspace_panes.browser.cookies.migration, ev);
-                changed |= self.apply_migration_effects(effects, now);
+                Some(Event::ProfileCounted { count: cookies.len() })
             }
-            return changed;
-        }
-
-        let reading_state = match &rune::Tracked::untracked(&self.workspace_panes.browser).cookies.migration {
-            State::Reading { slot, deadline, .. } => Some((slot.clone(), *deadline)),
-            _ => None,
+        } else if !pane.host.has_live_sidecar() {
+            Some(Event::EngineLost)
+        } else if now >= deadline {
+            Some(Event::TimedOut)
+        } else {
+            None
         };
-        if let Some((slot, deadline)) = reading_state {
-            let taken = slot.lock().ok().and_then(|mut s| s.take());
-            let event = match taken {
-                Some(result) => Some(Event::ReadFinished { result, now }),
-                None if now >= deadline => Some(Event::TimedOut),
-                None => None,
-            };
-            if let Some(ev) = event {
-                let effects = step(&mut self.workspace_panes.browser.cookies.migration, ev);
-                changed |= self.apply_migration_effects(effects, now);
-            }
+        if let Some(ev) = event {
+            let effects = step(&mut app.browser_mut().cookies.migration, ev);
+            changed |= apply_migration_effects(app, effects, now);
         }
+        return changed;
+    }
 
-        // Drain the single in-flight batch acknowledgement first.
-        let in_flight_info = match &rune::Tracked::untracked(&self.workspace_panes.browser).cookies.migration {
-            State::Sending(s) => s.in_flight.map(|id| (id, s.deadline)),
-            _ => None,
+    let reading_state = match &app.browser_untracked().cookies.migration {
+        State::Reading { slot, deadline, .. } => Some((slot.clone(), *deadline)),
+        _ => None,
+    };
+    if let Some((slot, deadline)) = reading_state {
+        let taken = slot.lock().ok().and_then(|mut s| s.take());
+        let event = match taken {
+            Some(result) => Some(Event::ReadFinished { result, now }),
+            None if now >= deadline => Some(Event::TimedOut),
+            None => None,
         };
-        if let Some((req_id, deadline)) = in_flight_info {
-            let acked = self.workspace_panes.browser.host.take_profile_events_matching(|ev| {
-                matches!(ev, ProfileEvent::CookiesImported { request_id, .. } if *request_id == req_id)
-            });
-            let event = if let Some(ProfileEvent::CookiesImported {
+        if let Some(ev) = event {
+            let effects = step(&mut app.browser_mut().cookies.migration, ev);
+            changed |= apply_migration_effects(app, effects, now);
+        }
+    }
+
+    // Drain the single in-flight batch acknowledgement first.
+    let in_flight_info = match &app.browser_untracked().cookies.migration {
+        State::Sending(s) => s.in_flight.map(|id| (id, s.deadline)),
+        _ => None,
+    };
+    if let Some((req_id, deadline)) = in_flight_info {
+        let acked = app.browser_mut().host.take_profile_events_matching(|ev| {
+            matches!(ev, ProfileEvent::CookiesImported { request_id, .. } if *request_id == req_id)
+        });
+        let event = if let Some(ProfileEvent::CookiesImported {
+            request_id,
+            imported,
+            failed,
+            skipped_existing,
+            aborted_nonempty,
+            error,
+        }) = acked.into_iter().next()
+        {
+            Some(Event::BatchAcked {
                 request_id,
                 imported,
                 failed,
                 skipped_existing,
                 aborted_nonempty,
-                error,
-            }) = acked.into_iter().next()
-            {
-                Some(Event::BatchAcked {
-                    request_id,
-                    imported,
-                    failed,
-                    skipped_existing,
-                    aborted_nonempty,
-                    error: error.is_some(),
-                    now,
-                })
-            } else if !rune::Tracked::untracked(&self.workspace_panes.browser).host.has_live_sidecar() {
-                Some(Event::EngineLost)
-            } else if now >= deadline {
-                Some(Event::TimedOut)
-            } else {
-                None
-            };
-            if let Some(ev) = event {
-                let effects = step(&mut self.workspace_panes.browser.cookies.migration, ev);
-                changed |= self.apply_migration_effects(effects, now);
-            }
-        }
-
-        // Dispatch at most one next batch per poll tick once no batch is in flight.
-        let ready_to_send = match &rune::Tracked::untracked(&self.workspace_panes.browser).cookies.migration {
-            State::Sending(s) if s.in_flight.is_none() => Some(s.deadline),
-            _ => None,
+                error: error.is_some(),
+                now,
+            })
+        } else if !app.browser_untracked().host.has_live_sidecar() {
+            Some(Event::EngineLost)
+        } else if now >= deadline {
+            Some(Event::TimedOut)
+        } else {
+            None
         };
-        if let Some(deadline) = ready_to_send {
-            let host = &rune::Tracked::untracked(&self.workspace_panes.browser).host;
-            let event = if engine_up(host) {
-                Some(Event::SendNextBatch)
-            } else if !host.has_live_sidecar() {
-                Some(Event::EngineLost)
-            } else if now >= deadline {
-                Some(Event::TimedOut)
-            } else {
-                None
-            };
-            if let Some(ev) = event {
-                let effects = step(&mut self.workspace_panes.browser.cookies.migration, ev);
-                changed |= self.apply_migration_effects(effects, now);
-            }
+        if let Some(ev) = event {
+            let effects = step(&mut app.browser_mut().cookies.migration, ev);
+            changed |= apply_migration_effects(app, effects, now);
         }
-
-        changed
     }
 
-    fn apply_migration_effects(&mut self, effects: Vec<Effect>, now: Instant) -> bool {
-        let mut changed = false;
-        let mut queue = VecDeque::from(effects);
-        while let Some(effect) = queue.pop_front() {
-            match effect {
-                Effect::RequestProfileCookies => {
-                    let request_id = self.workspace_panes.browser.host.request_profile_cookies(None);
-                    let next = step(
-                        &mut self.workspace_panes.browser.cookies.migration,
-                        Event::ProfileCheckSent { request_id, now },
-                    );
-                    queue.extend(next);
-                }
-                Effect::SpawnReadWorker => {
-                    let slot: ReadSlot = Arc::new(Mutex::new(None));
-                    let filled = slot.clone();
-                    let waker = (*self.waker).clone();
-                    let official_dirs = crate::dirs::official();
-                    let now_secs = (crate::wall_ms() as f64) / 1000.0;
-                    let spawned = std::thread::Builder::new()
-                        .name("browser-electron-cookie-migrate".into())
-                        .spawn(move || {
-                            let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
-                            let prepared = match read_electron_cookies_silent(&official_dirs, &scratch) {
-                                SilentElectronRead::NoSource => PreparedElectronRead::NoSource,
-                                SilentElectronRead::KeyUnavailable { source_dir, os_status, stage } => {
-                                    PreparedElectronRead::KeyUnavailable { source_dir, os_status, stage }
-                                }
-                                SilentElectronRead::Failed(_) => PreparedElectronRead::Failed,
-                                SilentElectronRead::Read { source_dir, read } => {
-                                    let (valid, dropped) = prepare_for_import(&read.cookies, now_secs);
-                                    let skipped = read.skipped.saturating_add(dropped);
-                                    let mut pending = batches(valid);
-                                    pending.reverse();
-                                    PreparedElectronRead::Ready {
-                                        source_dir,
-                                        batches: pending,
-                                        failed: read.failed,
-                                        protected: read.protected,
-                                        skipped,
-                                    }
-                                }
-                            };
-                            if let Ok(mut s) = filled.lock() {
-                                *s = Some(prepared);
+    // Dispatch at most one next batch per poll tick once no batch is in flight.
+    let ready_to_send = match &app.browser_untracked().cookies.migration {
+        State::Sending(s) if s.in_flight.is_none() => Some(s.deadline),
+        _ => None,
+    };
+    if let Some(deadline) = ready_to_send {
+        let host = &app.browser_untracked().host;
+        let event = if engine_up(host) {
+            Some(Event::SendNextBatch)
+        } else if !host.has_live_sidecar() {
+            Some(Event::EngineLost)
+        } else if now >= deadline {
+            Some(Event::TimedOut)
+        } else {
+            None
+        };
+        if let Some(ev) = event {
+            let effects = step(&mut app.browser_mut().cookies.migration, ev);
+            changed |= apply_migration_effects(app, effects, now);
+        }
+    }
+
+    changed
+}
+
+fn apply_migration_effects(app: &mut dyn BrowserSurfaceHost, effects: Vec<Effect>, now: Instant) -> bool {
+    let mut changed = false;
+    let mut queue = VecDeque::from(effects);
+    while let Some(effect) = queue.pop_front() {
+        match effect {
+            Effect::RequestProfileCookies => {
+                let request_id = app.browser_mut().host.request_profile_cookies(None);
+                let next = step(
+                    &mut app.browser_mut().cookies.migration,
+                    Event::ProfileCheckSent { request_id, now },
+                );
+                queue.extend(next);
+            }
+            Effect::SpawnReadWorker => {
+                let slot: ReadSlot = Arc::new(Mutex::new(None));
+                let filled = slot.clone();
+                let waker = app.raw_waker();
+                let official_dirs = app.official_dirs();
+                let now_secs = (opencode_platform::wall_ms() as f64) / 1000.0;
+                let spawned = std::thread::Builder::new()
+                    .name("browser-electron-cookie-migrate".into())
+                    .spawn(move || {
+                        let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
+                        let prepared = match read_electron_cookies_silent(&official_dirs, &scratch) {
+                            SilentElectronRead::NoSource => PreparedElectronRead::NoSource,
+                            SilentElectronRead::KeyUnavailable { source_dir, os_status, stage } => {
+                                PreparedElectronRead::KeyUnavailable { source_dir, os_status, stage }
                             }
-                            if let Some(w) = &waker {
-                                w();
+                            SilentElectronRead::Failed(_) => PreparedElectronRead::Failed,
+                            SilentElectronRead::Read { source_dir, read } => {
+                                let (valid, dropped) = prepare_for_import(&read.cookies, now_secs);
+                                let skipped = read.skipped.saturating_add(dropped);
+                                let mut pending = batches(valid);
+                                pending.reverse();
+                                PreparedElectronRead::Ready {
+                                    source_dir,
+                                    batches: pending,
+                                    failed: read.failed,
+                                    protected: read.protected,
+                                    skipped,
+                                }
                             }
-                        });
-                    let next = step(
-                        &mut self.workspace_panes.browser.cookies.migration,
-                        Event::WorkerStarted { slot: spawned.ok().map(|_| slot), now },
-                    );
-                    queue.extend(next);
-                }
-                Effect::SendBatch { cookies, only_if_empty, preserve_existing } => {
-                    let request_id = self.workspace_panes.browser.host.import_profile_cookies_guarded(
-                        None,
-                        cookies,
-                        only_if_empty,
-                        preserve_existing,
-                    );
-                    let next = step(
-                        &mut self.workspace_panes.browser.cookies.migration,
-                        Event::BatchSent { request_id, now },
-                    );
-                    queue.extend(next);
-                }
-                Effect::InvalidateCookieCount => {
-                    self.workspace_panes.browser.cookies.mark_count_stale();
-                    changed = true;
-                }
-                Effect::PersistSettled { reason, source_dir, imported, failed, protected, skipped, os_status, stage } => {
-                    let source = source_dir.as_deref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
-                    let mut payload = serde_json::json!({
-                        "status": reason.as_str(),
-                        "source": source,
-                        "imported": imported,
-                        "failed": failed,
-                        "protected": protected,
-                        "skipped": skipped,
-                        "app_version": crate::updater::build_version(),
-                        "at": crate::wall_ms(),
+                        };
+                        if let Ok(mut s) = filled.lock() {
+                            *s = Some(prepared);
+                        }
+                        if let Some(w) = &waker {
+                            w();
+                        }
                     });
-                    if let Some(code) = os_status { payload["os_status"] = serde_json::json!(code); }
-                    if let Some(stage) = stage { payload["stage"] = serde_json::json!(stage); }
-                    crate::storage::set_and_commit(MARKER_NAMESPACE, MARKER_KEY, payload.to_string());
-                    super::rpc::diag_log::log_page_event(
-                        self.persists(),
-                        "info",
-                        "electron browser cookie migration settled",
-                        None,
-                        payload,
-                    );
-                }
-                Effect::ReleaseClaim(claim) => {
-                    crate::storage::release_claim(MARKER_NAMESPACE, MARKER_KEY, &claim);
-                }
-                Effect::LogDeferred(reason) => {
-                    super::rpc::diag_log::log_page_event(
-                        self.persists(),
-                        "info",
-                        "electron browser cookie migration deferred",
-                        None,
-                        serde_json::json!({ "reason": reason }),
-                    );
-                }
+                let next = step(
+                    &mut app.browser_mut().cookies.migration,
+                    Event::WorkerStarted { slot: spawned.ok().map(|_| slot), now },
+                );
+                queue.extend(next);
+            }
+            Effect::SendBatch { cookies, only_if_empty, preserve_existing } => {
+                let request_id = app.browser_mut().host.import_profile_cookies_guarded(
+                    None,
+                    cookies,
+                    only_if_empty,
+                    preserve_existing,
+                );
+                let next = step(
+                    &mut app.browser_mut().cookies.migration,
+                    Event::BatchSent { request_id, now },
+                );
+                queue.extend(next);
+            }
+            Effect::InvalidateCookieCount => {
+                app.browser_mut().cookies.mark_count_stale();
+                changed = true;
+            }
+            Effect::PersistSettled { reason, source_dir, imported, failed, protected, skipped, os_status, stage } => {
+                let source = source_dir.as_deref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+                let mut payload = serde_json::json!({
+                    "status": reason.as_str(),
+                    "source": source,
+                    "imported": imported,
+                    "failed": failed,
+                    "protected": protected,
+                    "skipped": skipped,
+                    "app_version": app.build_version(),
+                    "at": opencode_platform::wall_ms(),
+                });
+                if let Some(code) = os_status { payload["os_status"] = serde_json::json!(code); }
+                if let Some(stage) = stage { payload["stage"] = serde_json::json!(stage); }
+                app.storage_set_and_commit(MARKER_NAMESPACE, MARKER_KEY, payload.to_string());
+                super::rpc::diag_log::log_page_event(
+                    app.persists(),
+                    "info",
+                    "electron browser cookie migration settled",
+                    None,
+                    payload,
+                );
+            }
+            Effect::ReleaseClaim(claim) => {
+                app.storage_release_claim(MARKER_NAMESPACE, MARKER_KEY, &claim);
+            }
+            Effect::LogDeferred(reason) => {
+                super::rpc::diag_log::log_page_event(
+                    app.persists(),
+                    "info",
+                    "electron browser cookie migration deferred",
+                    None,
+                    serde_json::json!({ "reason": reason }),
+                );
             }
         }
-        changed
     }
+    changed
 }

@@ -470,7 +470,7 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
         hash_json(nd, &mut ph);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let _panel_slot = crate::surfaces::browser::view::begin_panel_render(ctx.pane, ctx.mobile);
+    let _panel_slot = crate::surfaces::browser::view::begin_panel_render(crate::surfaces::browser::pane_target(ctx.pane), ctx.mobile);
     #[cfg(not(target_arch = "wasm32"))]
     let track_surface = (ctx.visible && !ctx.mobile)
         .then(|| (plugins.renders.get(), crate::surfaces::browser::poll::begin_panel_surface_render()));
