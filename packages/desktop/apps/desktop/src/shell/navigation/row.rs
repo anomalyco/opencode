@@ -1,6 +1,8 @@
 //! Session and draft row views, inline row actions, and session context menu for New navigation
 //! (`packages/app/src/shell/navigation/{row,row-actions}.tsx`, `opencode#67793`).
 
+use std::collections::HashSet;
+
 use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
@@ -41,6 +43,7 @@ pub(super) fn render_row(
     under_project: bool,
     under_server: bool,
     actions: &[RowAction],
+    fly: bool,
 ) -> El {
     let el = match r {
         Row::Draft(d) => render_draft_row(s, p, d, pos, size),
@@ -60,14 +63,17 @@ pub(super) fn render_row(
             }
         }
     };
-    // A row that changes status section, or crosses between the pinned block and the list,
-    // mounts under a new key: it flies from where it was drawn on the list's growth spring
-    // rather than fading out and in. A row new to the list slides down into its slot as the
-    // slot grows open. Reduce Motion turns both into Rune's short fade in place.
-    el.matched(["nav-fly-", r.uid()].concat())
-        .matched_crop()
-        .matched_motion(GrowthSpec::default().spring)
-        .transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()))
+    // A row that crosses between the pinned block and the list mounts under a new key: it flies
+    // from where it was drawn on the list's growth spring rather than fading out and in. A row
+    // that only changes section within the list (`!fly`) fades out in place and slides into its
+    // new slot as a new row does: flying, it drew at full height over the rows below while its
+    // new slot grew open and its old one held, so two rows sat on top of each other. Reduce
+    // Motion turns every move into Rune's short fade in place.
+    let el = el.transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()));
+    if !fly {
+        return el;
+    }
+    el.matched(["nav-fly-", r.uid()].concat()).matched_crop().matched_motion(GrowthSpec::default().spring)
 }
 
 pub(super) fn render_section_rows(
@@ -77,6 +83,7 @@ pub(super) fn render_section_rows(
     shown: Shown,
     servers: &[NavServer],
     actions: &[RowAction],
+    relocated: &HashSet<String>,
 ) -> El {
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
@@ -87,7 +94,7 @@ pub(super) fn render_section_rows(
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        list = list.child(render_row(s, p, r, next_depth, idx + 1, size, shown, servers, under_project, under_server, actions));
+        list = list.child(render_row(s, p, r, next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, !relocated.contains(r.uid())));
     }
     list
 }
