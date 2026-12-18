@@ -321,8 +321,9 @@ fn timeline_inner<S: TimelineHost>(
     };
     crate::style::set_sticky_top(sticky);
     crate::knobs::sync_tables(s.knobs());
+    let suppress_decorative = s.software_decorative_reduced();
     let (word_fade, growth_spec) =
-        chrome::stream_growth_spec(s.knobs(), s.software_decorative_reduced());
+        chrome::stream_growth_spec(s.knobs(), suppress_decorative);
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
     if let Some(t) = t {
         chrome::record_fully_projected(s.transcript_source_id(), t.session.as_str());
@@ -355,18 +356,23 @@ fn timeline_inner<S: TimelineHost>(
     // `Tx::assistive_technology()` returns true unconditionally on wasm32, so keep caret browsing
     // gated to native builds to avoid drawing a click caret on Web for pointer users.
     let native_assistive = s.assistive() && cfg!(not(target_arch = "wasm32"));
-    let mut stack = marks.stack(
-        chrome::timeline_stack_base(p, fade_floor, native_assistive)
-            .on_selection_change(
-                move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
-                    on_selection_change(s, &select_key, change, tx)
-                },
-            )
-            // Rows stack on whole points, as Desktop's virtualizer rounds each row's measured
-            // height and places it at the running total (`virtualizer.tsx:362,370,1081`).
-            .whole_rows()
-            .growth(growth_spec),
-    );
+    let base_stack = chrome::timeline_stack_base(p, fade_floor, native_assistive)
+        .on_selection_change(
+            move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
+                on_selection_change(s, &select_key, change, tx)
+            },
+        )
+        // Rows stack on whole points, as Desktop's virtualizer rounds each row's measured
+        // height and places it at the running total (`virtualizer.tsx:362,370,1081`).
+        .whole_rows();
+    // Omit `.growth(...)` when decorative motion is suppressed on settled software tiers:
+    // `GrowTrack::step_by` still velocity-clamps substeps even when `spring == Spring::NONE`.
+    let base_stack = if suppress_decorative {
+        base_stack
+    } else {
+        base_stack.growth(growth_spec)
+    };
+    let mut stack = marks.stack(base_stack);
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark and regression-test reference.
     if eager && let Some(t) = t {
