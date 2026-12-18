@@ -26,6 +26,7 @@ fn main() -> io::Result<()> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=locales");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_I18N");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUILD_CHANNEL");
