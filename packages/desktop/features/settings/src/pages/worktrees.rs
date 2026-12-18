@@ -15,6 +15,7 @@ use opencode_i18n::t;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::path;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
@@ -91,7 +92,7 @@ pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Opt
     let active = s.active_session_directory();
     let server = s.active_server_key();
     let n = list.len();
-    let closing = |w: &Worktree| s.settings_pages().worktrees.delete.row(&server, &w.key()).1;
+    let closing = |w: &Worktree| s.settings_pages().worktrees.delete.row(&server, path::trim(&w.dir)).1;
     let rows: Vec<El> = list
         .iter()
         .enumerate()
@@ -208,14 +209,13 @@ fn worktree_row<H: SettingsHost + 'static>(s: &H, p: &Pal, w: &Worktree, active:
     let linked = sessions_in(s, &w.dir);
     let server = s.active_server_key();
     let machine = &s.settings_pages().worktrees.delete;
-    let (deleting, collapsing) = machine.row(&server, &w.key());
+    let wt_key = path::trim(&w.dir);
+    let (deleting, collapsing) = machine.row(&server, wt_key);
     let busy = machine.busy();
     let base = path::basename(&w.dir).to_owned();
     let parent = w.dir.strip_suffix(&base).unwrap_or_default().to_owned();
-    let key = format!("settings-worktree-delete-{}", w.key());
     let confirm = t!("workspace.delete.confirm", name = base);
-    let delete = row()
-        .key(key)
+    let delete = with_prefixed_key("settings-worktree-delete-", wt_key, |k| row().key(k))
         .role("button")
         .label(confirm)
         .size(20.0, 20.0)
@@ -265,8 +265,7 @@ fn worktree_row<H: SettingsHost + 'static>(s: &H, p: &Pal, w: &Worktree, active:
                 .help_above()
         })
     };
-    let mut r = col()
-        .key(format!("settings-worktree-{}", w.key()))
+    let mut r = with_prefixed_key("settings-worktree-", wt_key, |k| col().key(k))
         .w_full()
         .gap(12.0)
         .pb(if divided { 20.0 } else { 0.0 })
@@ -289,8 +288,7 @@ fn worktree_row<H: SettingsHost + 'static>(s: &H, p: &Pal, w: &Worktree, active:
             .opacity(if divided { 1.0 } else { 0.0 })
             .opacity_motion(FADE)
     }));
-    let motion = col()
-        .key(format!("settings-worktree-motion-{}", w.key()))
+    let motion = with_prefixed_key("settings-worktree-motion-", wt_key, |k| col().key(k))
         .w_full()
         .clip_soft(0.0)
         .opacity(if collapsing { 0.0 } else { 1.0 })
@@ -304,8 +302,7 @@ fn sessions(now_ms: i64, p: &Pal, linked: &[&SessionInfo]) -> El {
     let rows = linked.iter().enumerate().map(|(i, x)| {
         let time = (n > 1 && x.updated > 0).then(|| text(relative_time(now_ms, x.updated)).font(BODY).color(p.faint));
         let title = if x.title.is_empty() { t!("rune.session.untitled").to_owned() } else { x.title.to_string() };
-        row()
-            .key(format!("settings-worktree-session-{}", x.id))
+        with_prefixed_key("settings-worktree-session-", x.id.as_str(), |k| row().key(k))
             .w_full()
             .py(10.0)
             .pl(12.0)

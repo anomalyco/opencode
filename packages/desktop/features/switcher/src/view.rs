@@ -6,6 +6,7 @@ use opencode_i18n::t;
 use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL, touch_controls};
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 use opencode_ui::widgets::DialogSize;
 use rune::{Cx, Direction, El, Span, TextStyle, Tx, col, el, row, text};
 
@@ -127,8 +128,7 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
         }
         sec_rows_h = (sec_rows_h - dlg::COMPACT_ROW_GAP).max(0.0);
         if let Some(region) = host.switcher().section_regions.get(sec_idx) {
-            let rows_host = col()
-                .key(format!("sw-rows-region-{group}"))
+            let rows_host = with_prefixed_key("sw-rows-region-", group, |k| col().key(k))
                 .w(rows_w)
                 .h(sec_rows_h)
                 .retained(region, move |s: &H, cx: &mut Cx<H>| {
@@ -169,7 +169,7 @@ fn build_section_rows<H: SwitcherHost + 'static>(
     let host: &dyn SwitcherHost = s;
     let rows = entries_cached(host);
     let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
-    let mut out = col().key(format!("sw-rows-{target_group}")).w_full().gap(dlg::COMPACT_ROW_GAP);
+    let mut out = with_prefixed_key("sw-rows-", target_group, |k| col().key(k)).w_full().gap(dlg::COMPACT_ROW_GAP);
     let Some(i) = rows.iter().position(|e| e.group == target_group) else {
         host.switcher().band.built(&window);
         return out;
@@ -229,8 +229,7 @@ fn dialog_placeholder(s: &dyn SwitcherHost) -> &'static str {
 fn section_shell(p: &Pal, group: &'static str, bare: bool, last: bool) -> El {
     // Space inside the section, so the next header meets this one and pushes it up. For a
     // reader the section is a group named by its header, and the header only a picture.
-    col()
-        .key(format!("sw-section-{group}"))
+    with_prefixed_key("sw-section-", group, |k| col().key(k))
         .w_full()
         .pt(if bare { 4.0 } else { 0.0 })
         .gap(dlg::COMPACT_ROW_GAP)
@@ -291,5 +290,9 @@ fn scroll_box(s: &dyn SwitcherHost, scroll_h: f32, label: &'static str) -> El {
 
 /// `count` rows left unbuilt before row `n` of `group`, as tall as they and the gaps between them.
 fn gap_for(group: &str, n: usize, (count, h): (usize, f32)) -> El {
-    el().key(format!("sw-gap-{group}-{n}")).w_full().h(h + (count - 1) as f32 * dlg::COMPACT_ROW_GAP).a11y_hidden()
+    let mut n_buf = [0u8; 20];
+    with_stack_key_parts(&["sw-gap-", group, "-", format_u64(n as u64, &mut n_buf)], |k| el().key(k))
+        .w_full()
+        .h(h + (count - 1) as f32 * dlg::COMPACT_ROW_GAP)
+        .a11y_hidden()
 }
