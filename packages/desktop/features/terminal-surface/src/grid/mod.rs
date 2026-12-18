@@ -31,7 +31,7 @@ pub use self::rows::{clear_idle_rows, trim_hidden_rows};
 pub(crate) use self::rows::{
     estimated_bytes as grid_rows_estimated_bytes, evict_expired_rows, evict_tab_rows,
     evict_tab_rows_if_hidden, has_cached_rows, is_tab_active_in_grid, is_tab_narrow_shown,
-    mark_tab_narrow_shown, scan_hidden_rows,
+    mark_tab_narrow_shown, only_cached_tab_is_shown, scan_hidden_rows,
 };
 use self::shell::{
     MarksIslandCfg, PaneLayout, PaneState, ScreenIslandCfg, ScrollbarIslandCfg,
