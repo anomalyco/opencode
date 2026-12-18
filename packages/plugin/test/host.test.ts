@@ -450,4 +450,72 @@ describe("Host.resolve", () => {
       manifest: plugin.url("gui/plugin.toml"),
     })
   })
+
+  it("prefers ./gui-experimental when both ./gui-experimental and ./gui-rune export plugin.toml", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: {
+            "./gui-experimental": "./exp/plugin.toml",
+            "./gui-rune": "./rune/plugin.toml",
+          },
+        }),
+        "exp/plugin.toml": 'id = "exp"\ncontract = "1.22"\n',
+        "rune/plugin.toml": 'id = "rune"\ncontract = "1.22"\n',
+      },
+      true,
+    )
+    assert.deepEqual(Host.resolve(plugin.target).gui, {
+      format: "psychoscript",
+      manifest: plugin.url("exp/plugin.toml"),
+    })
+  })
+
+  it("reports guiError when ./gui-rune is declared in exports but its target file is missing", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: { ".": "./dist/server.js", "./gui-rune": "./gui/missing.toml" },
+        }),
+        "dist/server.js": source,
+      },
+      true,
+    )
+    const resolved = Host.resolve(plugin.target)
+    assert.equal(resolved.server, plugin.url("dist/server.js"))
+    assert.equal(resolved.gui, undefined)
+    assert.equal(typeof resolved.guiError, "string")
+  })
+
+  it("resolves conditional exports pointing ./gui-rune at plugin.toml", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: {
+            "./gui-rune": { default: "./gui/plugin.toml" },
+          },
+        }),
+        "gui/plugin.toml": 'id = "cond"\ncontract = "1.22"\n',
+      },
+      true,
+    )
+    assert.deepEqual(Host.resolve(plugin.target).gui, {
+      format: "psychoscript",
+      manifest: plugin.url("gui/plugin.toml"),
+    })
+  })
+
+  it("reports guiError when local gui/plugin.toml is a directory rather than a file", async () => {
+    await using plugin = await fixture({
+      "gui/plugin.toml/nested.txt": "not a manifest",
+      "index.ts": source,
+    })
+    const resolved = Host.resolve(plugin.target)
+    assert.equal(resolved.server, plugin.url("index.ts"))
+    assert.equal(resolved.gui, undefined)
+    assert.match(resolved.guiError ?? "", /plugin\.toml is not a file/)
+  })
 })
