@@ -191,7 +191,6 @@ pub(super) fn context_button(
             let mut btn = row()
                 .key(btn_key)
                 .role("button")
-                .has_popup(rune::HasPopup::Dialog)
                 .expanded(open)
                 .h(28.0)
                 .px(6.0)
