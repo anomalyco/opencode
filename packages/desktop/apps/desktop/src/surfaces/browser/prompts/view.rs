@@ -98,7 +98,11 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         if *repeat && !leave {
             let checked = dialog_form.is_some_and(|f| f.stop);
             let toggle = row()
-                .key(pane_modal_key(PROMPT_STOP_KEY, tab_id)).role("checkbox").focusable(true).focus_default(p)
+                .key(pane_modal_key(PROMPT_STOP_KEY, tab_id))
+                .role("checkbox")
+                .checked(checked)
+                .focusable(true)
+                .focus_default(p)
                 .radius(4.0).label_static(t!("rune.browser.prompt.stop")).gap(8.0).center_y()
                 .on_press(move |app: &mut App, tx: &mut Tx| {
                     activate_prompt_tab(app, tab_id, tx);

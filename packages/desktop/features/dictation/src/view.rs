@@ -133,14 +133,13 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 let card = notice_stack(p, "dictation-error", max_w)
                     .role("dialog")
                     .label(problem.says.clone())
-                    .on_press(|_: &mut H| {})
-                    // A press outside the card hides it without consuming the click; presses
-                    // inside reach the fix button normally.
-                    .on_any_press(|s: &mut H, _, ev, _| {
-                        if ev.x < 0.0 || ev.y < 0.0 || ev.x > ev.w || ev.y > ev.h {
-                            dismiss_notice(s);
+                    .focus_return(anchor)
+                    .modal_tx(true, |s: &mut H, tx: &mut Tx| {
+                        if dismiss_notice(s) {
+                            tx.follow_edge();
                         }
                     })
+                    .on_press(|_: &mut H| {})
                     .child(message)
                     .child(row().w(content_w).justify_center().center_y().child(fix_button));
                 vec![anchored_notice(card, anchor)]

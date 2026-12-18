@@ -357,7 +357,7 @@ fn build_pill(
         None if preview_only => status.map(|st| cut(tail_box().child(in_slot(st)))),
         None => {
             let close_uid = m.uid.to_owned();
-            let close = row().key(format!("sec-close-{}", m.uid)).role("button").label_static(t!("common.closeTab")).focusable(true)
+            let close = row().key(format!("sec-close-{}", m.uid)).role("button").label(close_tab_label(&m.face.title)).focusable(true)
                 .absolute(0.0, 0.0).size(SLOT, SLOT).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&close_uid, tx))
                 .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
@@ -452,6 +452,15 @@ pub(super) fn preview_tab(
     wrap
 }
 
+fn close_tab_label(title: &str) -> String {
+    let word = t!("common.closeTab");
+    if title.is_empty() {
+        word.to_owned()
+    } else {
+        format!("{word} {title}")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_tab_row(
     s: &App,
@@ -478,7 +487,7 @@ fn build_tab_row(
         .label(m.face.title.clone())
         .focus_selected(m.active)
         .focus_inset(p);
-    if m.muted || show_draft {
+    if m.raw_mark.is_some() || m.muted || show_draft {
         r = r.description(super::super::pins::row_description(m.raw_mark, m.muted, show_draft));
     }
     r = r

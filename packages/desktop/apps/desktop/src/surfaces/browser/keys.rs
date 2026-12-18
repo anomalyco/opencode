@@ -29,6 +29,7 @@ pub fn claims_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
         Key::Function(3) if mod_only && ev.mods.shift && !ev.mods.alt => true,
         Key::Function(3) if !cfg!(target_os = "macos") && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => true,
         Key::Function(5) if !cfg!(target_os = "macos") && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => true,
+        Key::Function(6) if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo => true,
         Key::Command(_) | Key::Text(_) => matches_app_key(ev, tx),
         _ => false,
     }
