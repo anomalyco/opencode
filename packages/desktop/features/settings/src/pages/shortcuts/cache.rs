@@ -36,16 +36,16 @@ impl Default for InstanceId {
     }
 }
 
-pub(super) struct Entry {
-    pub(super) id: String,
-    pub(super) title: String,
+pub(crate) struct Entry {
+    pub(crate) id: String,
+    pub(crate) title: String,
     pub(super) section: Section,
     /// Ordered alternative bindings (`KeyBindings`); the first sequence is what the row displays.
     pub(super) bindings: KeyBindings,
     /// Canonical default bindings before user overrides on the current platform.
     pub(super) default_bindings: KeyBindings,
     /// Preformatted localized display labels matching `bindings.sequences()` in order.
-    pub(super) labels: Box<[Box<str>]>,
+    pub(crate) labels: Box<[Box<str>]>,
     /// Tooltip listing all distinct alternative labels when more than one is bound.
     pub(super) all_labels_tooltip: Option<Box<str>>,
     /// Whether `bindings` differs from `default_bindings` on the current platform.
@@ -78,14 +78,14 @@ fn all_labels_tooltip(labels: &[Box<str>]) -> Option<Box<str>> {
 }
 
 #[derive(Clone)]
-pub(super) struct CachedEntries {
+pub(crate) struct CachedEntries {
     instance_id: u64,
     pub(super) overrides_ver: u64,
     catalog_ver: u64,
     pub(super) catalog_digest: u64,
     pub(super) locale: &'static str,
     /// All shortcut entries sorted by `(section_index, compare_names(title), id)`.
-    pub(super) entries: Rc<[Entry]>,
+    pub(crate) entries: Rc<[Entry]>,
     /// Contiguous `(start, end)` slice in `entries` for each `Section::ALL` index.
     pub(super) sections: [(usize, usize); 6],
     /// Whether at least one listed entry differs from its default binding.
@@ -210,7 +210,7 @@ fn make_entry(
     Entry { id, title, section, bindings, default_bindings, labels, all_labels_tooltip, modified }
 }
 
-pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
+pub(crate) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
     ensure_rest_hook();
     let instance_id = s.settings_pages().shortcuts.instance_id.get();
     let overrides_ver = overrides::version();

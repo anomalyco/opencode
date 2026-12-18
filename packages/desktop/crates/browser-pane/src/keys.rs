@@ -1,6 +1,6 @@
 //! Which keys stay with the app, and the engine's names for the rest.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 use rune::{Key, KeyEvent, Keybind, Tx};
 
@@ -12,8 +12,20 @@ static ZOOM_IN_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+=, m
 static ZOOM_OUT_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+-, mod+shift+-, mod+_"));
 static ZOOM_RESET_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+0"));
 
+static PAGE_ZOOM_RESOLVER: RwLock<Option<fn(&KeyEvent) -> Option<i32>>> = RwLock::new(None);
+
+/// Registers the host hook resolving page zoom direction (`1` in, `-1` out, `0` reset) from live
+/// keymap bindings instead of the default `ZOOM_*_KEYS` tables.
+pub fn set_page_zoom_resolver(resolver: fn(&KeyEvent) -> Option<i32>) {
+    *PAGE_ZOOM_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(resolver);
+}
+
 /// Page zoom direction requested by `ev` (`packages/gui-plugins/src/browser/chromium.ts:124-130`).
 pub(crate) fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
+    let resolver = *PAGE_ZOOM_RESOLVER.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(resolve) = resolver {
+        return resolve(ev);
+    }
     if ZOOM_IN_KEYS.matches(ev) {
         Some(1)
     } else if ZOOM_OUT_KEYS.matches(ev) {

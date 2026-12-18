@@ -84,6 +84,15 @@ pub(super) fn has_table() -> bool {
     FLAGS.load(Ordering::Acquire) & HAS_TABLE != 0
 }
 
+/// Whether Settings installed an override for table row `b` (including `"none"` or a chord).
+pub fn is_overridden(b: Bind) -> bool {
+    if FLAGS.load(Ordering::Acquire) & HAS_TABLE == 0 {
+        return false;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state.table.get(b as usize).is_some_and(Option::is_some)
+}
+
 /// Changes whenever [`apply`] installs new shortcut overrides.
 pub fn version() -> u64 {
     VERSION.load(Ordering::Acquire)
