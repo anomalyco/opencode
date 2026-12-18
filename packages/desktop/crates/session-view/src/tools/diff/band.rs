@@ -31,7 +31,7 @@ use crate::style::{INSTANT, readable};
 pub(super) const BAND_LINES: usize = 16;
 
 #[derive(Clone, Copy)]
-pub(super) enum DiffEntry {
+pub(in super::super) enum DiffEntry {
     Single(usize),
     Band { start: usize, len: usize },
 }
@@ -133,10 +133,38 @@ fn line_fits_unwrapped(raw: &str, max_cols: usize) -> bool {
 
 #[inline]
 fn has_weight_override(theme: &SyntaxTheme, highlights: DiffLineHighlights<'_>) -> bool {
-    theme.has_weights()
-        && highlights
-            .iter()
-            .any(|(_, _, paint)| matches!(paint, Paint::Kind(k) if theme.weight(k).is_some()))
+    highlights
+        .iter()
+        .any(|(_, _, paint)| matches!(paint, Paint::Kind(k) if theme.weight(k).is_some()))
+}
+
+#[inline]
+fn item_text<'a>(item: Item, fd: &'a FileDiff, prepared: &PreparedDiff) -> Option<&'a str> {
+    match item {
+        Item::Line(hi, li) => Some(fd.hunks[hi].lines[li].text.as_str()),
+        Item::GapLine(gi, off) => {
+            let gap = prepared.gaps()[gi];
+            let (old_no, new_no) = (
+                gap.old_start.saturating_add(off as u32),
+                gap.new_start.saturating_add(off as u32),
+            );
+            Some(fd.context_line(old_no, new_no).unwrap_or(""))
+        }
+        Item::Separator(_) | Item::Gap(_) | Item::GapCollapse(_) => None,
+    }
+}
+
+#[inline]
+fn item_highlights<'a>(
+    item: Item,
+    fd: &FileDiff,
+    prepared: &'a PreparedDiff,
+) -> DiffLineHighlights<'a> {
+    match item {
+        Item::Line(hi, li) => prepared.hunk_line_highlights(hi, &fd.hunks[hi], li),
+        Item::GapLine(gi, off) => prepared.gap_line_highlights(gi, fd, off),
+        Item::Separator(_) | Item::Gap(_) | Item::GapCollapse(_) => DiffLineHighlights::EMPTY,
+    }
 }
 
 #[inline]
@@ -145,27 +173,8 @@ fn item_text_and_highlights<'a>(
     fd: &'a FileDiff,
     prepared: &'a PreparedDiff,
 ) -> Option<(&'a str, DiffLineHighlights<'a>)> {
-    match item {
-        Item::Line(hi, li) => {
-            let h = &fd.hunks[hi];
-            Some((
-                h.lines[li].text.as_str(),
-                prepared.hunk_line_highlights(hi, h, li),
-            ))
-        }
-        Item::GapLine(gi, off) => {
-            let gap = prepared.gaps()[gi];
-            let (old_no, new_no) = (
-                gap.old_start.saturating_add(off as u32),
-                gap.new_start.saturating_add(off as u32),
-            );
-            Some((
-                fd.context_line(old_no, new_no).unwrap_or(""),
-                prepared.gap_line_highlights(gi, fd, off),
-            ))
-        }
-        Item::Separator(_) | Item::Gap(_) | Item::GapCollapse(_) => None,
-    }
+    let raw = item_text(item, fd, prepared)?;
+    Some((raw, item_highlights(item, fd, prepared)))
 }
 
 /// Partitions `items` into coalesced unwrapped bands (`2..=BAND_LINES`) and single-row items
@@ -180,16 +189,29 @@ pub(super) fn plan_entries(
     if max_cols == 0 {
         return (0..items.len()).map(DiffEntry::Single).collect();
     }
+    let check_weights = theme.has_weights() && prepared.has_syntax();
+    // Check raw text and width before querying highlights so unweighted themes, plain-text diffs,
+    // empty lines, and non-fitting lines never force lazy off-screen chunk lexing.
+    let eligible = |idx: usize| -> Option<bool> {
+        let item = items[idx];
+        let raw = item_text(item, fd, prepared)?;
+        if !line_fits_unwrapped(raw, max_cols) {
+            return None;
+        }
+        let non_empty = !raw.is_empty();
+        // `diff_cache::chunks` emits zero spans for empty lines (`at == end`), so only non-empty
+        // lines can carry a weighted token when `check_weights` is `true`.
+        if check_weights
+            && non_empty
+            && has_weight_override(theme, item_highlights(item, fd, prepared))
+        {
+            return None;
+        }
+        Some(non_empty)
+    };
     let mut out = Vec::with_capacity(items.len().div_ceil(4).max(1));
     let mut i = 0;
     while i < items.len() {
-        let eligible = |idx: usize| -> Option<bool> {
-            let (raw, hl) = item_text_and_highlights(items[idx], fd, prepared)?;
-            if !line_fits_unwrapped(raw, max_cols) || has_weight_override(theme, hl) {
-                return None;
-            }
-            Some(!raw.is_empty())
-        };
         let Some(first_non_empty) = eligible(i) else {
             out.push(DiffEntry::Single(i));
             i += 1;

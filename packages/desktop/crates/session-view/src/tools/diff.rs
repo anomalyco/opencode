@@ -19,9 +19,10 @@ use rustc_hash::FxHasher;
 mod band;
 mod keys;
 
-use band::{DiffEntry, band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, single_line_color_text};
+pub(super) use band::DiffEntry;
+use band::{band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, single_line_color_text};
 use keys::{StackRowKey, fmt_line_no};
-use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PreparedDiff, file_gaps};
+use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PlanKey, PlanWeights, PreparedDiff, file_gaps};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -398,9 +399,40 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
     let mut out = col().key(card_key.as_str()).dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
     if bottom_r > 0.0 { out = out.corners([0.0, 0.0, bottom_r, bottom_r]); }
     if items.len() > VIRTUAL {
-        let entries: Rc<[DiffEntry]> = plan_entries(items, &fd, &prepared, &look.theme, max_cols).into();
+        let (entries, gap_prefix) = if prepared.was_cached() {
+            let plan_key = PlanKey { expand_stamp, item_count: items.len(), max_cols };
+            let weights = if max_cols > 0 && look.theme.has_weights() && prepared.has_syntax() {
+                PlanWeights::Weighted { web_syntax_gen: rune_kit::syntax::web_ready_generation(), theme: &look.theme }
+            } else {
+                PlanWeights::Unweighted
+            };
+            let (cached_entries, cached_prefix) =
+                super::diff_cache::lookup_plan(prepared.id(), &plan_key, weights, gap_prefix);
+            let (entries, new_plan) = match cached_entries {
+                Some(entries) => (entries, None),
+                None => {
+                    let entries: Rc<[DiffEntry]> = Rc::from(plan_entries(items, &fd, &prepared, &look.theme, max_cols));
+                    let store = (plan_key, weights, Rc::clone(&entries));
+                    (entries, Some(store))
+                }
+            };
+            let (prefix, new_prefix) = match cached_prefix {
+                Some(prefix) => (prefix, None),
+                None => {
+                    let prefix: Rc<str> = Rc::from(gap_prefix);
+                    let store = Rc::clone(&prefix);
+                    (prefix, Some(store))
+                }
+            };
+            if new_plan.is_some() || new_prefix.is_some() {
+                super::diff_cache::store_plan(prepared.id(), new_plan, new_prefix);
+            }
+            (entries, prefix)
+        } else {
+            (Rc::from(plan_entries(items, &fd, &prepared, &look.theme, max_cols)), Rc::from(gap_prefix))
+        };
         let rows = VirtualItems { prepared, expanded, expand_stamp };
-        return virtual_view::<S>(look, fd, rows, entries, max_cols, Rc::from(gap_prefix), scope, bottom_r, out);
+        return virtual_view::<S>(look, fd, rows, entries, max_cols, gap_prefix, scope, bottom_r, out);
     }
     let build_inline = || {
         let entries = plan_entries(items, &fd, &prepared, &look.theme, max_cols);
