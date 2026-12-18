@@ -25,7 +25,7 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use opencode_feature_settings::{CODE_FONTS, Choice, Settings, TERMINAL_FONTS, UI_FONTS};
     use opencode_kernel::Slot;
@@ -35,8 +35,8 @@ mod imp {
     use super::super::diagnostics::sanitize_safe_id;
     use super::super::host::{
         BrowserSnapshot, BuildInfo, ExportLogsHost, ExportPaths, FailedApply, InstalledRelease,
-        PluginEntry, PluginsSnapshot, PreviousExit, ServerEntry, ServersSnapshot, SettingsSnapshot,
-        UpdaterDiagnostic, UpdaterStoreDiagnostic, WindowSnapshot, WorkerHooks,
+        PluginEntry, PluginsSnapshot, PreviousExit, ReadFile, ServerEntry, ServersSnapshot,
+        SettingsSnapshot, UpdaterDiagnostic, UpdaterStoreDiagnostic, WindowSnapshot, WorkerHooks,
     };
     #[cfg(feature = "perf-monitor")]
     use super::super::host::{MaintenanceReclaim, PerfSnapshot};
@@ -390,9 +390,7 @@ mod imp {
         }
     }
 
-    fn read_updater_store(
-        read_file: fn(&Path, u64) -> Option<Vec<u8>>,
-    ) -> Option<UpdaterStoreDiagnostic> {
+    fn read_updater_store(read_file: ReadFile) -> Option<UpdaterStoreDiagnostic> {
         crate::updater::read_store_diagnostic_with(read_file).map(|s| UpdaterStoreDiagnostic {
             ready_version: s.ready_version,
             installed_release: s.installed_release.map(|r| InstalledRelease {

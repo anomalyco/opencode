@@ -114,6 +114,9 @@ pub struct UpdaterStoreDiagnostic {
     pub failed_apply: Option<FailedApply>,
 }
 
+/// Bounded nofollow file reader callback passed to the updater store diagnostic loader.
+pub type ReadFile = fn(&Path, u64) -> Option<Vec<u8>>;
+
 /// `Send + 'static` build identity and stateless host callbacks executed on the worker thread.
 #[derive(Clone, Copy)]
 pub struct WorkerHooks {
@@ -121,7 +124,7 @@ pub struct WorkerHooks {
     pub last_exit_record_bytes: u64,
     pub decode_last_exit: fn(&[u8]) -> Option<PreviousExit>,
     pub format_utc_iso: fn(u64, &mut [u8; 20]) -> usize,
-    pub read_updater_store: fn(fn(&Path, u64) -> Option<Vec<u8>>) -> Option<UpdaterStoreDiagnostic>,
+    pub read_updater_store: fn(ReadFile) -> Option<UpdaterStoreDiagnostic>,
     pub suppress_reveal: fn() -> bool,
 }
 
