@@ -304,7 +304,7 @@ pub fn rows(host: &dyn ProjectSwitcherHost) -> Vec<SwitcherRow> {
     rows_slice(host).into_vec()
 }
 
-pub(super) fn rows_slice(host: &dyn ProjectSwitcherHost) -> branches::CachedRows {
+fn rows_slice(host: &dyn ProjectSwitcherHost) -> branches::CachedRows {
     let ps = host.project_switcher();
     let Some(open) = ps.state.open_state() else {
         return branches::CachedRows::Owned(Vec::new());
