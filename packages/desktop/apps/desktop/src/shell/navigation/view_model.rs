@@ -181,20 +181,16 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         let is_active = active(idx, s);
         let is_sel = selected_key == Some(s.key.as_ref());
         let orphan_subagent = settings.subagents && s.parent_id.is_some() && ancestors[idx].missing;
-        if is_listed && !orphan_subagent && (is_active || settings.archived) {
+        if is_listed && !orphan_subagent {
             base_count += 1;
         }
         if !is_listed || (orphan_subagent && !is_sel && !needs_you(idx)) {
             zones.push(None);
             continue;
         }
-        if !is_sel && !is_active && !settings.archived {
-            zones.push(None);
-            continue;
-        }
         let z = if pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
-        } else if !is_active && settings.archived && !orphan_subagent {
+        } else if !is_active && !orphan_subagent {
             Zone::Archived
         } else {
             Zone::Active

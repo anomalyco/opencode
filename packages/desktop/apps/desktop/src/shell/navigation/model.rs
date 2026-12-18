@@ -8,38 +8,44 @@ use std::rc::Rc;
 use opencode_kit::model::{InternedDir, OptParentId, SharedStr};
 use opencode_kit::servers::ServerKey;
 
-/// Copy-on-write `Rc`-backed container for `NavState` tables shared with [`ViewInput`].
+/// Copy-on-write section IDs shared with [`ViewInput`].
 ///
 /// Reads deref directly; mutations copy-on-write via [`Rc::make_mut`] only when a cached
 /// [`ViewInput`] still shares the backing table, while [`Self::share`] clones the handle in O(1).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Shared<T>(Rc<T>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollapsedSections(Rc<HashSet<String>>);
 
-impl<T> Shared<T> {
+impl Default for CollapsedSections {
+    fn default() -> Self {
+        Self(Rc::new(HashSet::from(["archived".to_owned()])))
+    }
+}
+
+impl CollapsedSections {
     #[inline]
-    pub fn share(&self) -> Rc<T> {
+    pub fn share(&self) -> Rc<HashSet<String>> {
         Rc::clone(&self.0)
     }
 
     #[cfg(feature = "perf-monitor")]
     #[inline]
-    pub fn as_rc(&self) -> &Rc<T> {
+    pub fn as_rc(&self) -> &Rc<HashSet<String>> {
         &self.0
     }
 }
 
-impl<T> Deref for Shared<T> {
-    type Target = T;
+impl Deref for CollapsedSections {
+    type Target = HashSet<String>;
 
     #[inline]
-    fn deref(&self) -> &T {
+    fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<T: Clone> DerefMut for Shared<T> {
+impl DerefMut for CollapsedSections {
     #[inline]
-    fn deref_mut(&mut self) -> &mut T {
+    fn deref_mut(&mut self) -> &mut Self::Target {
         Rc::make_mut(&mut self.0)
     }
 }
