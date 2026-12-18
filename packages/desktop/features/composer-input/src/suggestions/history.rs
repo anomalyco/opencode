@@ -85,17 +85,54 @@ pub(super) fn has_history_id(host: &dyn SuggestionsHost, query: &str, id: &str) 
     contains_fold(&entry.text, &query)
 }
 
-/// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`: a
-/// zero-alloc ASCII byte scan when both are ASCII, the Unicode lowercase otherwise.
+/// The first (newest) matching history row ID for `query`, stopping at the first match instead of
+/// scanning every entry or allocating the full ID list.
+pub(super) fn first_history_id(host: &dyn SuggestionsHost, query: &str) -> Option<String> {
+    let query = fold_query(query);
+    host.prompts()
+        .entries(host.shell_mode())
+        .iter()
+        .enumerate()
+        .find_map(|(i, entry)| contains_fold(&entry.text, &query).then(|| format!("history:{i}")))
+}
+
+/// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`, without
+/// allocating `hay.to_lowercase()` except for long-query/haystack Two-Way fallback or when
+/// contextual Greek final sigma (`Σ` -> `ς`/`σ`) can affect a non-ASCII query.
 fn contains_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let nb = needle_lower.as_bytes();
+    // Avoid quadratic `O(n * m)` worst-case scans by delegating long queries to `str::contains` (Two-Way).
+    if needle_lower.len() > 32 && hay.len() > 128 {
+        return hay.to_lowercase().contains(needle_lower);
+    }
+    let nb = needle_lower.as_bytes();
+    let ascii_needle = needle_lower.is_ascii();
+    // Only `İ` (`\u{0130}` -> `i\u{0307}`) and `K` (`\u{212A}` -> `k`) lowercase from non-ASCII
+    // into ASCII, and UTF-8 multi-byte sequences never contain ASCII bytes. Check `nb` before
+    // `hay.is_ascii()` so queries without `i` or `k` skip scanning the entire prompt twice.
+    if ascii_needle && ((!nb.contains(&b'i') && !nb.contains(&b'k')) || hay.is_ascii()) {
         return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
     }
-    hay.to_lowercase().contains(needle_lower)
+    if !ascii_needle && hay.contains('Σ') {
+        return hay.to_lowercase().contains(needle_lower);
+    }
+    let mut needle_chars = needle_lower.chars();
+    let Some(first) = needle_chars.next() else {
+        return true;
+    };
+    let rest = needle_chars.as_str();
+    let mut stream = hay.chars().flat_map(char::to_lowercase);
+    while let Some(ch) = stream.next() {
+        if ch == first {
+            let mut probe = stream.clone();
+            if rest.chars().all(|want| probe.next() == Some(want)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 struct PreparedHistory<'a> {

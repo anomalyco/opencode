@@ -945,7 +945,7 @@ function* verifyEphemeralDeltas(s: Scenario, kind: FragmentKind) {
   const expectedContext = [{ type: "user", text: prompt }, fixture.expectedAssistant]
   yield* s.admit(prompt)
   const live = fixture.delta
-    ? yield* s.bus.subscribe(fixture.delta).pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+    ? yield* s.bus.subscribe(fixture.delta).pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped)
     : undefined
   yield* Effect.yieldNow
   yield* s.llm.push(fixture.completeEvents)
@@ -962,7 +962,8 @@ function* verifyEphemeralDeltas(s: Scenario, kind: FragmentKind) {
     : []
   if (live) {
     const streamed = Array.from(yield* Fiber.join(live))
-    expect(streamed).toHaveLength(1)
+    // The leading chunk publishes at once; the other 31 batch into the flush at block end.
+    expect(streamed).toHaveLength(2)
     expect(
       streamed
         .map((event) => {
@@ -8677,6 +8678,7 @@ describe("SessionRunnerLLM", () => {
         Stream.fromIterable([
           StreamEvent.textStart({ id: "text" }),
           StreamEvent.textDelta({ id: "text", text: "Hel" }),
+          StreamEvent.textDelta({ id: "text", text: "lo" }),
         ]),
         Stream.fromEffect(Deferred.succeed(paused, undefined)).pipe(Stream.flatMap(() => Stream.never)),
       ),
@@ -8684,17 +8686,17 @@ describe("SessionRunnerLLM", () => {
     const running = yield* s.resume.pipe(Effect.forkScoped)
     yield* Deferred.await(paused)
 
-    // Deltas are broadcast in batches; before the batch, a read matches what clients received.
+    // The leading delta is broadcast at once and later ones in batches; a read matches what clients received.
     expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
       type: "assistant",
-      content: [{ type: "text", text: "" }],
+      content: [{ type: "text", text: "Hel" }],
     })
     yield* TestClock.adjust("100 millis")
 
     // A client that opens the session now reads the text streamed so far before the part ends.
     expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
       type: "assistant",
-      content: [{ type: "text", text: "Hel" }],
+      content: [{ type: "text", text: "Hello" }],
     })
     yield* Fiber.interrupt(running)
   })

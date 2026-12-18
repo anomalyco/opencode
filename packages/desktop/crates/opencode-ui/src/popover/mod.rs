@@ -19,7 +19,9 @@ pub mod nav;
 mod pin;
 mod slide;
 
+use std::borrow::Cow;
 use std::ops::Range;
+use std::rc::Rc;
 
 use rune::{Align, Color, El, Side, Span, TextEdit, TextStyle, Transition, Tx, col, el, icon, rich, row, text};
 use rune_knobs::Knobs;
@@ -566,7 +568,27 @@ pub struct ComposerPopupRow {
     pub trail: ComposerRowTrail,
 }
 
-type ComposerPopupCb<H> = std::rc::Rc<dyn Fn(&mut H, &str, &mut Tx)>;
+/// Borrowed or owned trailing content drawn at the end of a [`ComposerPopupRowRef`].
+pub enum ComposerRowTrailRef<'a> { None, MutedText(Cow<'a, str>), Keycaps(&'a [String]) }
+
+/// Borrowed or owned option row built lazily for mounted indices in [`composer_popup_with`].
+pub struct ComposerPopupRowRef<'a> {
+    pub id: &'a str,
+    pub key: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub lead: Option<El>,
+    pub description: Cow<'a, str>,
+    pub trail: ComposerRowTrailRef<'a>,
+}
+
+type ComposerPopupCb<H> = Rc<dyn Fn(&mut H, &str, &mut Tx)>;
+
+fn collapse_cow(s: Cow<'_, str>) -> String {
+    match s {
+        Cow::Owned(owned) => rune::text::collapse_whitespace_owned(owned),
+        Cow::Borrowed(borrowed) => rune::text::collapse_whitespace(borrowed).into_owned(),
+    }
+}
 
 /// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
 /// optional lead, a label, a muted description (`:1378-1404`), and an optional trail.
@@ -579,27 +601,99 @@ pub fn composer_popup<H: 'static>(
     hover: impl Fn(&mut H, &str, &mut Tx) + 'static,
     pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
 ) -> El {
-    composer_popup_inner::<H>(
-        p,
-        spec,
-        rows,
-        active,
-        std::rc::Rc::new(hover),
-        std::rc::Rc::new(pick),
-    )
+    let (count, style, mut iter) = (rows.len(), spec.style, rows.into_iter());
+    let (hover, pick): (ComposerPopupCb<H>, ComposerPopupCb<H>) = (Rc::new(hover), Rc::new(pick));
+    composer_popup_inner::<H>(p, spec, count, &mut |_, in_window, row_h| {
+        let r = iter.next()?;
+        let is_active = active == Some(r.id.as_str());
+        if !is_active && !in_window { return None; }
+        let trail = match r.trail {
+            ComposerRowTrail::None => ComposerRowTrailRef::None,
+            ComposerRowTrail::MutedText(keys) => ComposerRowTrailRef::MutedText(Cow::Owned(keys)),
+            ComposerRowTrail::Keycaps(ref caps) => ComposerRowTrailRef::Keycaps(caps.as_slice()),
+        };
+        let row_ref = ComposerPopupRowRef {
+            id: r.id.as_str(), key: Cow::Owned(r.key), label: Cow::Owned(r.label),
+            lead: r.lead, description: Cow::Owned(r.description), trail,
+        };
+        Some(composer_popup_row(p, style, row_h, row_ref, is_active, &hover, &pick))
+    })
+}
+
+/// Lazy counterpart to [`composer_popup`]: evaluates `row` only for active rows and rows inside
+/// the active [`ViewportWindow`], so offscreen indices build no row payloads or cloned strings.
+#[inline]
+pub fn composer_popup_with<'a, H: 'static>(
+    p: &Pal,
+    spec: ComposerPopupSpec,
+    count: usize,
+    is_active: impl Fn(usize) -> bool,
+    mut row: impl FnMut(usize) -> ComposerPopupRowRef<'a>,
+    hover: impl Fn(&mut H, &str, &mut Tx) + 'static,
+    pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
+) -> El {
+    let style = spec.style;
+    let (hover, pick): (ComposerPopupCb<H>, ComposerPopupCb<H>) = (Rc::new(hover), Rc::new(pick));
+    composer_popup_inner::<H>(p, spec, count, &mut |idx, in_window, row_h| {
+        let active = is_active(idx);
+        if !active && !in_window { return None; }
+        Some(composer_popup_row(p, style, row_h, row(idx), active, &hover, &pick))
+    })
+}
+
+fn composer_popup_row<H: 'static>(
+    p: &Pal, style: ComposerPopupStyle, row_h: f32, r: ComposerPopupRowRef<'_>,
+    is_active: bool, hover: &ComposerPopupCb<H>, pick: &ComposerPopupCb<H>,
+) -> El {
+    let id_hover: Rc<str> = Rc::from(r.id);
+    let id_press = Rc::clone(&id_hover);
+    let (hover, press) = (Rc::clone(hover), Rc::clone(pick));
+    let label = if r.label.contains(['\n', '\r', '\x0B', '\x0C', '\u{0085}', '\u{2028}', '\u{2029}']) {
+        rune::text::collapse_whitespace(&r.label).into_owned()
+    } else {
+        r.label.as_ref().to_owned()
+    };
+    let description = collapse_cow(r.description);
+    let mut words = row().key("words").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(r.lead);
+    words = words.child(text(label).key("label").font(COMPOSER_WORDS).color(p.text));
+    if !description.is_empty() {
+        words = words.child(text(description).key("description").font(COMPOSER_WORDS).color(p.muted).truncate());
+    }
+    let trail = match r.trail {
+        ComposerRowTrailRef::None => None,
+        ComposerRowTrailRef::MutedText(keys) => {
+            let keys = collapse_cow(keys);
+            (!keys.is_empty()).then(|| text(keys).key("keys").font(COMPOSER_WORDS).color(p.muted))
+        }
+        ComposerRowTrailRef::Keycaps(caps) => (!caps.is_empty()).then(|| {
+            let tone = if is_active { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
+            crate::keycap::chord(p, caps, crate::keycap::Size::Sm, tone).key("keys")
+        }),
+    };
+    let fill = match style {
+        ComposerPopupStyle::ListSurface => lit(p, is_active),
+        ComposerPopupStyle::ComposerRaised => if is_active { p.hover } else { Color::TRANSPARENT },
+    };
+    row()
+        .key(r.key.into_owned()).role("option").label(r.label.into_owned()).focus_selected(is_active).preserve_focus_on_press(true)
+        // Rows reorder as search results arrive; they land in place rather than sliding.
+        .instant_changes()
+        .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill).clip_soft(0.0)
+        .child(words).children(trail)
+        // Pointer move highlights immediately (`onPointerMove`); not `on_hover` which animates fill.
+        .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hover(s, &id_hover, tx))
+        // Picks on release over the row it went down on (`editor.tsx:1388`, `onClick`); VoiceOver too.
+        .on_press(move |s: &mut H, tx: &mut Tx| press(s, &id_press, tx))
 }
 
 fn composer_popup_inner<H: 'static>(
     p: &Pal,
     spec: ComposerPopupSpec,
-    rows: Vec<ComposerPopupRow>,
-    active: Option<&str>,
-    hover: ComposerPopupCb<H>,
-    pick: ComposerPopupCb<H>,
+    count: usize,
+    next_row: &mut dyn FnMut(usize, bool, f32) -> Option<El>,
 ) -> El {
     let style = spec.style;
     let row_h = composer_row_h();
-    let count = rows.len();
     let searching = spec.search.is_some();
     let search_h = if searching { SEARCH_H } else { 0.0 };
     let section = spec.section.filter(|(_, split)| *split > 0 && *split < count);
@@ -619,46 +713,6 @@ fn composer_popup_inner<H: 'static>(
     }
     let window = (count > COMPOSER_WINDOW_THRESHOLD)
         .then(|| ViewportWindow::read(&scroll, &list_key, h).clamped(total_h, h));
-    let build_row = |r: ComposerPopupRow, is_active: bool| {
-        let (id_hover, id_press) = (r.id.clone(), r.id);
-        let (hover, press) = (hover.clone(), pick.clone());
-        let label = if r.label.contains(['\n', '\r', '\x0B', '\x0C', '\u{0085}', '\u{2028}', '\u{2029}']) {
-            rune::text::collapse_whitespace(&r.label).into_owned()
-        } else {
-            r.label.clone()
-        };
-        let description = rune::text::collapse_whitespace_owned(r.description);
-        let mut words = row().key("words").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(r.lead);
-        words = words.child(text(label).key("label").font(COMPOSER_WORDS).color(p.text));
-        if !description.is_empty() {
-            words = words.child(text(description).key("description").font(COMPOSER_WORDS).color(p.muted).truncate());
-        }
-        let trail = match r.trail {
-            ComposerRowTrail::None => None,
-            ComposerRowTrail::MutedText(keys) => {
-                let keys = rune::text::collapse_whitespace_owned(keys);
-                (!keys.is_empty()).then(|| text(keys).key("keys").font(COMPOSER_WORDS).color(p.muted))
-            }
-            ComposerRowTrail::Keycaps(caps) => (!caps.is_empty()).then(|| {
-                let tone = if is_active { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
-                crate::keycap::chord(p, &caps, crate::keycap::Size::Sm, tone).key("keys")
-            }),
-        };
-        let fill = match style {
-            ComposerPopupStyle::ListSurface => lit(p, is_active),
-            ComposerPopupStyle::ComposerRaised => if is_active { p.hover } else { Color::TRANSPARENT },
-        };
-        row()
-            .key(r.key).role("option").label(r.label).focus_selected(is_active).preserve_focus_on_press(true)
-            // Rows reorder as search results arrive; they land in place rather than sliding.
-            .instant_changes()
-            .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill).clip_soft(0.0)
-            .child(words).children(trail)
-            // Pointer move highlights immediately (`onPointerMove`); not `on_hover` which animates fill.
-            .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hover(s, &id_hover, tx))
-            // Picks on release over the row it went down on (`editor.tsx:1388`, `onClick`); VoiceOver too.
-            .on_press(move |s: &mut H, tx: &mut Tx| press(s, &id_press, tx))
-    };
     let mut items = Vec::with_capacity(if window.is_some() { 32 } else { count + usize::from(section.is_some()) * 2 });
     let mut y = COMPOSER_PAD + search_h;
     let split = section.map(|(title, split)| {
@@ -676,16 +730,16 @@ fn composer_popup_inner<H: 'static>(
             out.push(el().key(format!("popup-gap-{first}")).w_full().h(n as f32 * row_h).transition(Transition::none()));
         }
     };
-    for (idx, r) in rows.into_iter().enumerate() {
+    for idx in 0..count {
         if split == Some(idx) {
             flush_gap(&mut items, &mut skipped);
             items.push(el().key("section-sep").w_full().py(4.0).px(8.0).child(el().w_full().h(1.0).fill(p.border_muted)));
             y += COMPOSER_SECTION_SEP_H;
         }
-        let is_active = active == Some(r.id.as_str());
-        if is_active || window.is_none_or(|w| w.contains(y, row_h)) {
+        let in_window = window.is_none_or(|w| w.contains(y, row_h));
+        if let Some(row_el) = next_row(idx, in_window, row_h) {
             flush_gap(&mut items, &mut skipped);
-            items.push(build_row(r, is_active).position_in_set(idx + 1, count));
+            items.push(row_el.position_in_set(idx + 1, count));
         } else if let Some((_, n)) = &mut skipped {
             *n += 1;
         } else {

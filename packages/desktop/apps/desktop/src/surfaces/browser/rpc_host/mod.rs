@@ -1,32 +1,28 @@
-//! Desktop host adapter implementing [`BrowserSurfaceHost`], [`BrowserRpcHost`], and
-//! [`Feature<App>`] for the embedded browser's `experimental.browser` v4 RPC driver.
+//! Desktop host adapter implementing [`BrowserRpcHost`] and [`Feature<App>`] for the embedded
+//! browser's `experimental.browser` v4 RPC driver.
 
 mod parked;
 mod tabs;
 
 use std::collections::BTreeSet;
 
-use browser_pane::{ContextKind, PreviewSpec};
-use browser_policy::Refusal;
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::browser_rpc::CONTROL_EVENT;
 use opencode_kit::client::{EventReceiver, Incoming, Server};
-use opencode_kit::model::{BrowserGrant, SessionInfo};
+use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
 use rustc_hash::FxHashSet;
 use serde_json::Value;
 
-use crate::panels::{SIDE, panel_key};
 use crate::{App, Route};
 
+use super::BrowserPane;
 use super::host::{
-    AgentTabTarget, BrowserRpcHost, BrowserSurfaceHost, BusyCellsStamp, CellStamp,
-    DeferredSubagentReadiness, RpcReconcileHostStamp, TabsSyncHostCells,
+    AgentTabTarget, BrowserRpcHost, BusyCellsStamp, CellStamp, DeferredSubagentReadiness,
+    RpcReconcileHostStamp, TabsSyncHostCells,
 };
-use super::preview::PreviewTarget;
 use super::rpc::BrowserRpcState;
-use super::{BrowserPane, PLUGIN};
 
 pub static BROWSER_RPC: Slot<BrowserRpcState> = Slot::new();
 
@@ -96,125 +92,6 @@ impl App {
 #[inline]
 fn cell<T>(t: &Tracked<T>) -> CellStamp {
     (Tracked::id(t), Tracked::version(t))
-}
-
-impl BrowserSurfaceHost for App {
-    crate::kernel::forward_app_methods! {
-        fn live_server_cloned(&self) -> Option<Server>;
-        fn session(&self, id: &str) -> Option<&SessionInfo>;
-        fn session_untracked(&self, id: &str) -> Option<&SessionInfo>;
-        fn session_busy(&self, id: &str) -> bool;
-        fn subtree_busy(&self, id: &str) -> bool;
-        fn family_busy(&self, id: &str) -> bool;
-        fn browser_rpc_enabled(&self) -> bool;
-        fn use_mock_browser(&self) -> bool;
-        fn browser_preview_supported(&self) -> bool;
-        fn browser_tab_owner(&self, tab_id: u64) -> Option<(&ServerKey, &str)>;
-        fn browser_panel_shows(&self, server: &ServerKey, sid: &str) -> bool;
-        fn browser_server_for_session(&self, sid: Option<&str>) -> ServerKey;
-        fn session_server_is_local_for(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> bool;
-        fn browser_context_for_session_for(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> ContextKind;
-        fn browser_file_roots_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>) -> Vec<String>;
-        fn active_browser_tab_for_session_on(&self, server: &ServerKey, sid: &str) -> Option<u64>;
-        fn normalize_browser_url_for_session_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>, raw: &str, agent: bool) -> Result<String, String>;
-        fn resolve_preview_target_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>, url: &str, agent: bool) -> PreviewTarget;
-        fn resolve_workspace_file_target_with_suffix(&self, owner: Option<&ServerKey>, sid: &str, fallback_dir: Option<&str>, rel_path: &str, suffix: &str, agent: bool) -> PreviewTarget;
-        fn broad_workspace_refusal_for_path(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>, target: &str) -> Option<Refusal>;
-        fn mark_browser_tab_unseen(&mut self, tab_id: u64);
-        fn navigate_browser_tab(&mut self, tab_id: u64, url: &str);
-        fn navigate_browser_tab_with_agent(&mut self, tab_id: u64, url: &str, agent: bool);
-        fn reopen_resolved_preview_tab_for(&mut self, tab_id: u64, owner: Option<&ServerKey>, sid: Option<&str>, display_url: &str, spec: PreviewSpec);
-        fn wake_browser_tab(&mut self, tab_id: u64, focused: bool) -> bool;
-        fn close_browser_tab_for_session_on(&mut self, server: &ServerKey, sid: &str, tab_id: u64, tx: &mut Tx);
-    }
-
-    fn browser(&self) -> &BrowserPane {
-        &self.workspace_panes.browser
-    }
-
-    fn browser_untracked(&self) -> &BrowserPane {
-        Tracked::untracked(&self.workspace_panes.browser).as_ref()
-    }
-
-    fn browser_mut(&mut self) -> &mut BrowserPane {
-        &mut self.workspace_panes.browser
-    }
-
-    fn browser_cell(&self) -> CellStamp {
-        cell(&self.workspace_panes.browser)
-    }
-
-    fn effective_browser_cell(&self) -> CellStamp {
-        super::poll_fast::effective_browser_cell(self)
-    }
-
-    fn absorb_cdp_only_bump(&self, pre_ver: u64, post_ver: u64) {
-        super::poll_fast::absorb_cdp_only_bump(self, pre_ver, post_ver);
-    }
-
-    fn active_server(&self) -> &ServerKey {
-        crate::servers::runtime::active(self)
-    }
-
-    fn routed_session(&self) -> Option<(&ServerKey, &str)> {
-        match &*self.route {
-            Route::Session { server, id } => Some((server, id.as_str())),
-            _ => None,
-        }
-    }
-
-    fn routed_session_untracked(&self) -> Option<(&ServerKey, &str)> {
-        match Tracked::untracked(&self.route) {
-            Route::Session { server, id } => Some((server, id.as_str())),
-            _ => None,
-        }
-    }
-
-    fn is_draft_route_untracked(&self) -> bool {
-        matches!(Tracked::untracked(&self.route), Route::Draft(_))
-    }
-
-    fn is_embed_tab(&self, tab_id: u64) -> bool {
-        crate::plugin_host::native::embeds::is_embed_tab(self, tab_id)
-    }
-
-    fn has_embed_pending_cdp(&self) -> bool {
-        !self
-            .kernel
-            .slots
-            .untracked(&crate::plugin_host::native::embeds::EMBEDS)
-            .pending_cdp
-            .is_empty()
-    }
-
-    fn panes_shown(&self) -> (bool, bool) {
-        crate::panels::panes_shown(self)
-    }
-
-    fn note_panel_moved(&self) {
-        crate::panels::state::flight::note_moved(self);
-    }
-
-    fn side_version(&self) -> u64 {
-        self.kernel.slots.version(&SIDE)
-    }
-
-    fn side_structural_version(&self) -> u64 {
-        crate::panels::structural_version(self).1
-    }
-
-    fn is_browser_tab_selected_in_open_pane(&self, browser: &BrowserPane, tab_id: u64) -> bool {
-        super::residency::is_selected_in_open_pane(self, browser, tab_id)
-    }
-
-    fn is_browser_side_tab_visible(&self, tab_id: u64) -> bool {
-        self.side_tab_visible(&panel_key(PLUGIN, &tab_id.to_string()))
-    }
-
-    fn open_side_tab_for_browser_tab(&mut self, server: &ServerKey, sid: &str, tab_id: u64) {
-        let key = panel_key(PLUGIN, &tab_id.to_string());
-        self.open_side_tab_for_owner_keeping_keyboard(server, sid, &key);
-    }
 }
 
 impl BrowserRpcHost for App {

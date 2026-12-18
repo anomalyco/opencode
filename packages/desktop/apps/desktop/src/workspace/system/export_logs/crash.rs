@@ -15,9 +15,7 @@ use serde_json::{Value, json};
 
 use super::archive::{open_regular_nofollow, read_small_file_nofollow};
 use super::diagnostics::sanitize_version_str;
-use crate::launch::last_exit::{
-    self, FLAG_HEAP_ALLOC, FLAG_OS_EXCEPTION, FLAG_PANIC, Previous, RECORD_BYTES, Reason,
-};
+use super::host::{PreviousExit, WorkerHooks};
 
 const LAST_FAULT_PROBE_BYTES: u64 = 512;
 
@@ -30,16 +28,17 @@ struct LastFaultInfo {
 
 /// Builds the anonymized `opencode.export.crash.v1` JSON payload for `Export Logs`.
 pub(super) fn build_crash_json(
-    previous_in_memory: Option<Previous>,
+    previous_in_memory: Option<PreviousExit>,
     iso: &str,
     data_dir: Option<&Path>,
     logs_dir: Option<&Path>,
+    worker: WorkerHooks,
 ) -> Value {
-    let from_disk = || -> Option<Previous> {
+    let fmt_ms = |ms| format_unix_ms(ms, worker.format_utc_iso);
+    let from_disk = || -> Option<PreviousExit> {
         let path = data_dir?.join("last-exit.bin");
-        let bytes = read_small_file_nofollow(&path, RECORD_BYTES as u64)?;
-        let arr: [u8; RECORD_BYTES] = bytes.as_slice().try_into().ok()?;
-        last_exit::decode_record(&arr, false).map(|(p, _)| p)
+        let bytes = read_small_file_nofollow(&path, worker.last_exit_record_bytes)?;
+        (worker.decode_last_exit)(&bytes)
     };
     let holds = opencode_storage::holds_profile();
     let holds_profile = holds == Some(true);
@@ -47,21 +46,21 @@ pub(super) fn build_crash_json(
         Some(prev) => ("in_memory", Some(prev)),
         None => ("disk_fallback", from_disk()),
     };
-    let last_fault = inspect_last_fault(logs_dir);
+    let last_fault = inspect_last_fault(logs_dir, worker.format_utc_iso);
     // When this process does NOT hold the profile lease and reads a live `Running` record on disk,
     // label it as `active_peer_running` / `liveCurrentProcess` instead of a false `interrupted`.
     let peer_running = source == "disk_fallback"
         && !holds_profile
-        && matches!(previous, Some(Previous::Interrupted { .. }));
+        && matches!(previous, Some(PreviousExit::Interrupted { .. }));
     let (record_kind, live_current, previous_exit) = if peer_running
-        && let Some(Previous::Interrupted { pid: _, seq, recorded_at_ms }) = previous
+        && let Some(PreviousExit::Interrupted { seq, recorded_at_ms }) = previous
     {
         (
             "active_peer_running",
             json!({
                 "status": "running",
                 "seq": seq,
-                "startedAt": recorded_at_ms.and_then(format_unix_ms),
+                "startedAt": recorded_at_ms.and_then(fmt_ms),
             }),
             Value::Null,
         )
@@ -69,49 +68,37 @@ pub(super) fn build_crash_json(
         // Explicitly omit raw PIDs (`pid`) and `session_hash` from exported crash metadata.
         let record = match previous {
             None => json!({ "status": "none" }),
-            Some(Previous::Clean) => json!({ "status": "clean" }),
-            Some(Previous::Interrupted { pid: _, seq, recorded_at_ms }) => json!({
+            Some(PreviousExit::Clean) => json!({ "status": "clean" }),
+            Some(PreviousExit::Interrupted { seq, recorded_at_ms }) => json!({
                 "status": "interrupted",
                 "seq": seq,
-                "startedAt": recorded_at_ms.and_then(format_unix_ms),
+                "startedAt": recorded_at_ms.and_then(fmt_ms),
             }),
-            Some(Previous::Ended {
+            Some(PreviousExit::Ended {
                 reason,
-                flags,
+                flag_kind,
                 code,
-                pid: _,
+                is_os_exception,
                 requested_bytes,
                 avail_commit_bytes,
                 seq,
-                session_hash: _,
                 consecutive,
                 opened_home,
                 recorded_at_ms,
             }) => {
-                let reason_str = match reason {
-                    Reason::OutOfMemory => "out_of_memory",
-                    Reason::StackOverflow => "stack_overflow",
-                    Reason::Fatal => "fatal",
-                };
-                let flag_kind = match flags {
-                    FLAG_HEAP_ALLOC => "heap_alloc",
-                    FLAG_OS_EXCEPTION => "os_exception",
-                    FLAG_PANIC => "panic",
-                    _ => "unknown",
-                };
-                let code_hex = (flags == FLAG_OS_EXCEPTION).then(|| format!("0x{code:08X}"));
+                let code_hex = is_os_exception.then(|| format!("0x{code:08X}"));
                 json!({
                     "status": "ended",
-                    "reason": reason_str,
+                    "reason": reason,
                     "flagKind": flag_kind,
                     "code": code,
                     "codeHex": code_hex,
                     "requestedBytes": requested_bytes,
-                    "availCommitBytes": (avail_commit_bytes != u64::MAX).then_some(avail_commit_bytes),
+                    "availCommitBytes": avail_commit_bytes,
                     "seq": seq,
                     "consecutive": consecutive,
                     "openedHome": opened_home,
-                    "endedAt": recorded_at_ms.and_then(format_unix_ms),
+                    "endedAt": recorded_at_ms.and_then(fmt_ms),
                 })
             }
         };
@@ -121,9 +108,9 @@ pub(super) fn build_crash_json(
     json!({
         "schema": "opencode.export.crash.v1",
         "capturedAt": iso,
-        "version": crate::updater::build_version(),
-        "channel": crate::updater::build_channel(),
-        "commit": crate::updater::build_commit(),
+        "version": worker.build.version,
+        "channel": worker.build.channel,
+        "commit": worker.build.commit,
         "holdsProfile": holds_profile,
         "source": source,
         "recordKind": record_kind,
@@ -137,17 +124,20 @@ pub(super) fn build_crash_json(
 }
 
 /// Formats Unix epoch milliseconds as `YYYY-MM-DDTHH:MM:SS.sssZ`, matching `capturedAt` while
-/// reusing [`last_exit::format_utc_iso`]'s bounded (`1970..=9999`, non-zero) UTC conversion.
-fn format_unix_ms(ms: u64) -> Option<String> {
+/// reusing the host's bounded (`1970..=9999`, non-zero) UTC conversion.
+fn format_unix_ms(ms: u64, format_utc_iso: fn(u64, &mut [u8; 20]) -> usize) -> Option<String> {
     let mut buf = [0u8; 20];
-    if last_exit::format_utc_iso(ms, &mut buf) != buf.len() {
+    if format_utc_iso(ms, &mut buf) != buf.len() {
         return None;
     }
     let seconds = std::str::from_utf8(&buf[..19]).ok()?;
     Some(format!("{seconds}.{:03}Z", ms % 1_000))
 }
 
-fn inspect_last_fault(logs_dir: Option<&Path>) -> Option<LastFaultInfo> {
+fn inspect_last_fault(
+    logs_dir: Option<&Path>,
+    format_utc_iso: fn(u64, &mut [u8; 20]) -> usize,
+) -> Option<LastFaultInfo> {
     let (file, bytes) = open_regular_nofollow(&logs_dir?.join("last-fault.txt")).ok()??;
     let modified_at = file
         .metadata()
@@ -155,7 +145,7 @@ fn inspect_last_fault(logs_dir: Option<&Path>) -> Option<LastFaultInfo> {
         .and_then(|meta| meta.modified().ok())
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|dur| u64::try_from(dur.as_millis()).ok())
-        .and_then(format_unix_ms);
+        .and_then(|ms| format_unix_ms(ms, format_utc_iso));
     let version = read_last_fault_version(file);
     Some(LastFaultInfo { modified_at, bytes, version })
 }
