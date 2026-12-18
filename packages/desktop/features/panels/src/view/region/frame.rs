@@ -155,7 +155,11 @@ pub(super) fn side_region_outer_base() -> El {
     el().key("side-region")
         .role("complementary")
         .h_full()
-        .motion(SIDE_SPRING)
+        .motion(if opencode_ui::style::settled_software() {
+            rune::Spring::NONE
+        } else {
+            SIDE_SPRING
+        })
         // Desktop moves the side panel by layout (the chat's width springs, `session/screen.tsx`),
         // and Chromium paints a box layout moves on whole device pixels each frame, so the card's
         // ring and shadow keep their resting profile mid-flight instead of blending.
@@ -462,7 +466,13 @@ pub(super) fn finish_side_region(
             .corners([CARD_RADIUS; 4])
             .fill(p.bg_deep)
             .opacity(if prep.col_open { 0.0 } else { 1.0 })
-            .opacity_motion(if prep.col_open { OPEN_FADE } else { CLOSE_FADE })
+            .opacity_motion(if opencode_ui::style::settled_software() {
+                opencode_ui::style::INSTANT
+            } else if prep.col_open {
+                OPEN_FADE
+            } else {
+                CLOSE_FADE
+            })
             .a11y_hidden(),
     );
     if prep.col_open && prep.resizing_w {

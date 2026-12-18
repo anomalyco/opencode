@@ -104,10 +104,12 @@ pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, 
 /// from a peek only widens the aside under it.
 pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let switching = s.switching_layout();
+    let sw = opencode_ui::style::settled_software();
     // The aside reaches into the gap before the panel, taking it back with its end margin so the
     // panel keeps its place: scroll thumbs can run past the sidebar's end inside the aside's clip.
     // Snap springs and live resize to whole device pixels so docked tabs stay on `PaintKeep::shift`.
-    let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(if switching { GLIDE } else { SIDEBAR_SPRING }).motion_snaps();
+    let aside_spring = if sw { Spring::NONE } else if switching { GLIDE } else { SIDEBAR_SPRING };
+    let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(aside_spring).motion_snaps();
     let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !s.shows_sidebar() {
         lv.dock.cancel();
@@ -116,7 +118,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
     let (w, open, peek) = (effective_w(s), *s.sidebar_open, s.peek_state());
     let peek_shown = peek.shown();
-    let reduced = *s.appearance_state.reduced_motion;
+    let reduced = *s.appearance_state.reduced_motion || sw;
     // Past the window's start: closed, or a peek sliding away. Under Reduce Motion a peek fades
     // where it is instead.
     let away = !open && !peek.open();
@@ -125,10 +127,14 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // Keep the dock's trailing edge on the split, including mid-reversal. A peek instead
     // pins to the window's start and stays there as the dock opens underneath it.
     let start = peek_shown.then_some(if away && !reduced { -surface } else { 0.0 });
-    let slide = match peek {
-        SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
-        _ if peek_shown => Spring::new(PEEK_IN, 0.0),
-        _ => SIDEBAR_SPRING,
+    let slide = if sw {
+        Spring::NONE
+    } else {
+        match peek {
+            SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
+            _ if peek_shown => Spring::new(PEEK_IN, 0.0),
+            _ => SIDEBAR_SPRING,
+        }
     };
     // Docked collapse/expand dims the sidebar into `p.bg_deep` with a leaf scrim instead of
     // animating `sidebar-inner`'s subtree opacity: fractional subtree opacity under `aside`'s
@@ -137,8 +143,8 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // `p.bg_deep`-backed surface produces the same pixels in the main pass with zero extra passes.
     // A peek is solid from its first frame (fading in place over the panel only under Reduce Motion).
     let (inner_opacity, inner_fade): (f32, rune::Anim) = match () {
-        _ if peek_shown && reduced => (if away { 0.0 } else { 1.0 }, PEEK_FADE.into()),
-        _ if !peek_shown && reduced && !open => (0.0, SIDEBAR_SPRING.into()),
+        _ if peek_shown && reduced => (if away { 0.0 } else { 1.0 }, if sw { INSTANT } else { PEEK_FADE.into() }),
+        _ if !peek_shown && reduced && !open => (0.0, if sw { INSTANT } else { SIDEBAR_SPRING.into() }),
         _ => (1.0, INSTANT),
     };
     let (dim_opacity, dim_fade): (f32, rune::Anim) = if peek_shown || reduced {
