@@ -109,6 +109,19 @@ struct Details {
     calls: Vec<NamedCall>,
 }
 
+impl Details {
+    fn heap_bytes(&self) -> usize {
+        let base = self
+            .id
+            .capacity()
+            .saturating_add(self.code.len())
+            .saturating_add(self.output.capacity())
+            .saturating_add(self.error.as_deref().map_or(0, str::len))
+            .saturating_add(self.calls.capacity().saturating_mul(std::mem::size_of::<NamedCall>()));
+        self.calls.iter().fold(base, |acc, call| acc.saturating_add(call.heap_bytes()))
+    }
+}
+
 /// The result zone's content, from what the script returned.
 enum Shown {
     /// Nothing returned (yet): the code takes the result's place.
@@ -120,6 +133,23 @@ enum Shown {
     /// A top-level array's item indices number the gutter.
     Tree { raw: Rc<str>, lines: Rc<[TreeLine]> },
     Oversized { raw: Rc<str>, first: Rc<str>, last: Rc<str>, bytes: usize },
+}
+
+impl Shown {
+    fn heap_bytes(&self, shared_error: Option<&Rc<str>>) -> usize {
+        match self {
+            Self::Nothing => 0,
+            Self::Error(lines) => lines.heap_bytes(shared_error),
+            Self::Text(lines) | Self::Json { lines, .. } => lines.heap_bytes(None),
+            Self::Tree { raw, lines } => lines.iter().fold(
+                raw.len().saturating_add(lines.len().saturating_mul(std::mem::size_of::<TreeLine>())),
+                |acc, line| acc.saturating_add(line.heap_bytes()),
+            ),
+            Self::Oversized { raw, first, last, .. } => {
+                raw.len().saturating_add(first.len()).saturating_add(last.len())
+            }
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -242,6 +272,15 @@ impl PreparedDetails {
             Shown::Nothing | Shown::Tree { .. } | Shown::Oversized { .. } => None,
         }
     }
+
+    /// Approximate heap bytes retained by this entry (including its boxed `Rc<PreparedDetails>`
+    /// payload), deduplicating `Rc<str>` buffers shared with `self.details`.
+    fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.details.heap_bytes())
+            .saturating_add(self.shown.heap_bytes(self.details.error.as_ref()))
+            .saturating_add(self.code_lines.heap_bytes(Some(&self.details.code)))
+    }
 }
 
 /// Whether a JSON result hides text: a string with a line break or longer than a short line.
@@ -272,9 +311,26 @@ fn clear_details_cache() {
     }).unwrap_or_default();
 }
 
-fn clear_on_rest() {
+pub(super) fn clear_on_rest() {
     clear_details_cache();
     chrome::clear_char_widths();
+}
+
+/// Approximate UI-thread heap bytes retained in `DETAILS_CACHE` (`CHAR_WIDTHS` is an inline `Copy`
+/// `Cell<Option<CharWidths>>` with `0` heap bytes).
+pub(super) fn cache_bytes() -> usize {
+    DETAILS_CACHE
+        .try_with(|cell| {
+            let Ok(slot) = cell.try_borrow() else { return 0 };
+            let Some(entry) = slot.as_ref() else { return 0 };
+            entry
+                .key
+                .session
+                .capacity()
+                .saturating_add(entry.key.call_id.capacity())
+                .saturating_add(entry.prepared.as_deref().map_or(0, PreparedDetails::heap_bytes))
+        })
+        .unwrap_or(0)
 }
 
 fn ensure_details_rest_hook() {

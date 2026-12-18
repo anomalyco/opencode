@@ -30,6 +30,14 @@ pub(super) struct TreeLine {
     segs: Vec<(u32, u32, Ink)>,
 }
 
+impl TreeLine {
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.text
+            .capacity()
+            .saturating_add(self.segs.capacity().saturating_mul(std::mem::size_of::<(u32, u32, Ink)>()))
+    }
+}
+
 const DEPTH_COLS: usize = 2;
 
 struct Builder {
