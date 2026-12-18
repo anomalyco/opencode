@@ -73,18 +73,22 @@ fn wire_header_actions(node: El, id: &str) -> El {
 }
 
 /// A folded section's end: an unsent draft's mark, and in the end slot what its tabs are doing,
-/// which `hover_hide` gives way to the remove button under the pointer.
+/// paired with the remove button when `remove_id` is `Some`.
 fn collapsed_tail(
     s: &App,
     p: &Pal,
     tabs: &[usize],
     collapsed: bool,
     status: Option<TabItemStatus>,
-    hover_hide: bool,
+    remove_id: Option<&str>,
 ) -> (Option<El>, El, bool) {
     let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
     let draft_el = hidden_draft.then(|| super::super::pins::draft_mark(p));
-    (draft_el, end_slot(p, status, hover_hide), hidden_draft)
+    let slot = match remove_id {
+        Some(id) => removable_end_slot(p, id, status),
+        None => end_slot(p, status, false),
+    };
+    (draft_el, slot, hidden_draft)
 }
 
 /// The slot at a header's end, on the rows' status column: `status` while folded.
@@ -97,15 +101,37 @@ pub(crate) fn end_slot(p: &Pal, status: Option<TabItemStatus>, hover_hide: bool)
     }
 }
 
-/// The ✕ that removes a section (its tabs or sessions go back to the list), shown under the pointer.
-fn remove_button(p: &Pal, id: &str) -> El {
+/// End slot for a removable section: swaps `status` for the remove ✕ on hover, or lays them
+/// side-by-side when `hover_none()` keeps ✕ permanently visible.
+fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
+    let hover_none = session_view::style::hover_none();
     let id = id.to_owned();
-    let remove = row().key("remove").role("button").label_static(t!("rune.sections.remove")).help(t!("rune.sections.remove"))
-        .absolute(0.0, 0.0).size(super::row::SLOT, super::row::SLOT).center().radius(4.0)
-        .focus_inset(p).hover(p.hover).press(p.pressed)
+    let remove = row()
+        .key("remove")
+        .role("button")
+        .label_static(t!("rune.sections.remove"))
+        .help(t!("rune.sections.remove"))
+        .size(super::row::SLOT, super::row::SLOT)
+        .center()
+        .radius(4.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
         .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
-    session_view::style::hover_reveal(remove)
+    match (hover_none, status) {
+        (true, Some(m)) => {
+            super::row::side_by_side_slot("end", super::row::status_mark(p, m), remove)
+        }
+        (_, status) => {
+            let remove = if hover_none {
+                remove
+            } else {
+                remove.group_opacity(0.0, 1.0)
+            };
+            end_slot(p, status, true).child(remove.absolute(0.0, 0.0))
+        }
+    }
 }
 
 /// Visual-only header for the floating section drag preview in `preview.rs`.
@@ -114,7 +140,7 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
     let group = sec::model::is_group(&section.id);
     let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
-    let (draft_el, slot, _) = collapsed_tail(s, p, tabs, collapsed, status, false);
+    let (draft_el, slot, _) = collapsed_tail(s, p, tabs, collapsed, status, None);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
         .children(group.then(|| group_avatar(s, p, section, tabs))).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
         .child(row().key("tail").gap(3.0).center_y().children(draft_el).child(slot))
@@ -168,8 +194,14 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
     let marked = status.is_some();
-    let (draft_el, slot, hidden_draft) = collapsed_tail(s, p, tabs, collapsed, status, !group);
-    let slot = if group { slot } else { slot.child(remove_button(p, &section.id)) };
+    let (draft_el, slot, hidden_draft) = collapsed_tail(
+        s,
+        p,
+        tabs,
+        collapsed,
+        status,
+        (!group).then_some(section.id.as_str()),
+    );
     let end = section_head::tail(draft_el, slot);
     let avatar = group.then(|| group_avatar(s, p, section, tabs));
     let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
@@ -198,7 +230,7 @@ pub(crate) fn recent(s: &App, p: &Pal, key: String, id: &str, name: &str, collap
     if let Some((_, field)) = sec::state(s).naming.editing().filter(|(editing, _)| *editing == id) {
         return head.child(name_field(p, field, section_head::PAD_START, section_head::RADIUS));
     }
-    let slot = end_slot(p, status.filter(|_| collapsed), true).child(remove_button(p, id));
+    let slot = removable_end_slot(p, id, status.filter(|_| collapsed));
     let (toggle_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned());
     let (head, pad_end) = section_head::end(
         s,

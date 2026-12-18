@@ -261,15 +261,21 @@ impl Default for SidebarLive {
 /// Kernel slot owning this window's live sidebar resize handles (keeps `App` field count flat).
 pub(crate) static SIDEBAR_LIVE: opencode_kernel::Slot<SidebarLive> = opencode_kernel::Slot::new();
 
-/// Effective sidebar width: active interior-mutable drag width while dragging, else `*s.sidebar_w`.
-pub(crate) fn effective_w(s: &App) -> f32 {
-    let base = *s.sidebar_w;
+/// Effective sidebar width without subscribing to `s.sidebar_w`.
+fn effective_w_untracked(s: &App) -> f32 {
+    let base = *rune::Tracked::untracked(&s.sidebar_w);
     if matches!(rune::Tracked::untracked(&s.gestures.sidebar_drag), Resize::Dragging(_))
         && let Some(w) = s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.get().current_value()
     {
         return w;
     }
     base
+}
+
+/// Effective sidebar width: active interior-mutable drag width while dragging, else `*s.sidebar_w`.
+pub(crate) fn effective_w(s: &App) -> f32 {
+    let _ = *s.sidebar_w;
+    effective_w_untracked(s)
 }
 
 /// A floating mount covers the panel gutter as additional end padding
@@ -297,12 +303,25 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
 /// Untracked inputs shared by every sidebar cache boundary. Nested regions propagate
 /// Tracked/Cx reads, not input hashes: the outer region must see gutter changes too.
 pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
+    let hover_none = opencode_ui::style::hover_none();
+    let touch_buckets = (hover_none
+        && s.shows_sidebar()
+        && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs)
+        .then(|| {
+            sections::touch_action_buckets(
+                effective_w_untracked(s),
+                opencode_ui::scroller::gutter(crate::tabs::sections::SCROLL_KEY),
+                rune::Tracked::untracked(&s.settings).new_navigation.row_actions.len(),
+            )
+        });
     (
         (
             p.theme,
             p.generation,
             p.dark,
             opencode_ui::style::settled_software(),
+            hover_none,
+            touch_buckets,
         ),
         chrome(),
         opencode_i18n::locale().id(),
@@ -550,6 +569,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                     if !drag_changed && next_w.is_none() {
                         return tx.live_only();
                     }
+                    let prev_w = prev_state.current_value().unwrap_or(stored_w);
                     let width = next_w.or_else(|| next_state.current_value()).unwrap_or(stored_w);
                     let drag_from = match next_drag { Resize::Dragging(from) => Some(from), _ => None };
                     let on_session = s.active_session_id().is_some() && !s.settings_open();
@@ -601,6 +621,20 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                                 s,
                                 crate::panels::SessionPane::Bottom,
                             ) && crate::panels::width::drag_bucket_crossed(&side.bottom_drag_w, pane_w));
+                    }
+                    if !need_commit
+                        && open_shown
+                        && opencode_ui::style::hover_none()
+                        && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs
+                    {
+                        let max_actions =
+                            rune::Tracked::untracked(&s.settings).new_navigation.row_actions.len();
+                        if max_actions > 0 {
+                            let gutter_w =
+                                opencode_ui::scroller::gutter(crate::tabs::sections::SCROLL_KEY);
+                            need_commit |= sections::touch_action_buckets(prev_w, gutter_w, max_actions)
+                                != sections::touch_action_buckets(width, gutter_w, max_actions);
+                        }
                     }
                     if need_commit { tx.instant(); } else { tx.live_only(); }
                 }

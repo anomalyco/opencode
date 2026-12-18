@@ -19,8 +19,10 @@ use rune_kit::shell::TabItemStatus;
 /// mark, a folded section's, and the button that takes the mark's place under the pointer, all
 /// on one column down the list.
 pub(super) const SLOT: f32 = 20.0;
+const SLOT_GAP: f32 = 2.0;
 pub(super) const SLOT_END: f32 = 4.0;
 const END_CLEAR: f32 = SLOT + SLOT_END;
+const TOUCH_ACTS_END: f32 = SLOT_END + SLOT + SLOT + SLOT_GAP + ACTION_GAP;
 const TITLE_FADE: f32 = super::super::section_head::FADE;
 /// Row horizontal chrome: 8 pt start pad + 16 pt avatar + 8 pt gap + 8 pt end pad.
 const ROW_CHROME_W: f32 = 8.0 + 16.0 + 8.0 + 8.0;
@@ -40,6 +42,7 @@ pub(super) struct RowCtx<'a> {
     reduced_motion: bool,
     show_hints: bool,
     sidebar_w: f32,
+    touch_caps: Option<(u8, u8)>,
     pub(super) current_tab: Option<&'a str>,
     menu_on: Option<&'a Target>,
     /// Show on row and Actions, as Recent's rows take them.
@@ -52,6 +55,12 @@ impl<'a> RowCtx<'a> {
         // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
         let _ = &*s.appearance_state.icons;
         let sidebar_w = *s.sidebar_w;
+        let hover_none = session_view::style::hover_none();
+        let actions = &s.settings.new_navigation.row_actions;
+        let touch_caps = hover_none.then(|| {
+            let gutter_w = opencode_ui::scroller::gutter(sec::SCROLL_KEY);
+            touch_action_buckets(super::super::effective_w(s), gutter_w, actions.len())
+        });
         let reduced_motion = *s.appearance_state.reduced_motion;
         let current_tab = if s.settings_open() { None } else { s.current_tab_str() };
         let menu_on = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref();
@@ -64,14 +73,15 @@ impl<'a> RowCtx<'a> {
             scale_bits: session_view::scroller::device_scale().to_bits(),
             font_epoch: rune::text::font_epoch(),
             locale_id: opencode_i18n::locale().id(),
-            hover_none: session_view::style::hover_none(),
+            hover_none,
             reduced_motion,
             show_hints,
             sidebar_w,
+            touch_caps,
             current_tab,
             menu_on,
             shown: super::look::shown(s),
-            actions: &s.settings.new_navigation.row_actions,
+            actions,
         }
     }
 }
@@ -117,6 +127,75 @@ fn stack_key<'a>(buf: &'a mut [u8; 160], overflow: &'a mut String, prefix: &str,
 /// `what` centred in the slot, out of flow: the button that shares the slot can't push it aside.
 pub(super) fn in_slot(what: El) -> El {
     row().key("mark").absolute(0.0, 0.0).size(SLOT, SLOT).center().a11y_hidden().child(what)
+}
+
+/// Status `mark` and its trailing `action` (close/remove) laid out inline-start to inline-end
+/// (RTL-aware) when `hover_none()` keeps `action` permanently visible so the two never overlap.
+pub(super) fn side_by_side_slot(key: &'static str, mark: El, action: El) -> El {
+    row()
+        .key(key)
+        .size(SLOT * 2.0 + SLOT_GAP, SLOT)
+        .gap(SLOT_GAP)
+        .center_y()
+        .child(
+            row()
+                .key("mark")
+                .size(SLOT, SLOT)
+                .center()
+                .a11y_hidden()
+                .child(mark),
+        )
+        .child(action)
+}
+
+fn touch_action_cap(sidebar_w: f32, gutter_w: f32, has_avatar: bool, max_actions: usize) -> u8 {
+    let pill_w =
+        (sidebar_w - super::super::INSET_START - super::super::INSET_END - gutter_w).max(0.0);
+    let lead_clear = if has_avatar { 8.0 + 16.0 } else { 8.0 };
+    let avail = (pill_w - TOUCH_ACTS_END - lead_clear).max(0.0);
+    let limit = max_actions.min(u8::MAX as usize);
+    let mut cap = 0usize;
+    while cap < limit && actions_clear(cap + 1) <= avail {
+        cap += 1;
+    }
+    cap as u8
+}
+
+/// Coarse `(with_avatar, without_avatar)` inline action-count caps beside the 42×20 touch
+/// status+close pair, so live sidebar drag rebuilds only when a fitting-count threshold crosses.
+pub(crate) fn touch_action_buckets(sidebar_w: f32, gutter_w: f32, max_actions: usize) -> (u8, u8) {
+    (
+        touch_action_cap(sidebar_w, gutter_w, true, max_actions),
+        touch_action_cap(sidebar_w, gutter_w, false, max_actions),
+    )
+}
+
+/// Longest prefix of `actions` with at most `max_visible` visible buttons, plus that visible count.
+fn fit_actions<'a>(
+    row: &ActionRow<'_>,
+    actions: &'a [RowAction],
+    max_visible: usize,
+) -> (&'a [RowAction], usize) {
+    let mut best_len = 0;
+    let mut best_count = 0;
+    for len in 1..=actions.len() {
+        let count = visible_action_count(row, &actions[..len]);
+        if count <= max_visible {
+            best_len = len;
+            best_count = count;
+        } else {
+            break;
+        }
+    }
+    (&actions[..best_len], best_count)
+}
+
+fn row_status(m: &TabMeta<'_>) -> Option<TabItemStatus> {
+    if m.muted {
+        return None;
+    }
+    m.raw_mark
+        .filter(|st| !m.active || matches!(st, TabItemStatus::Busy | TabItemStatus::Attention))
 }
 
 /// What a status draws in a row's slot: the busy glyph, or a status dot.
@@ -258,6 +337,7 @@ fn build_pill(
     p: &Pal,
     m: &TabMeta<'_>,
     sidebar_w: f32,
+    touch_cap: Option<u8>,
     show_hints: bool,
     hover_none: bool,
     editing: Option<El>,
@@ -266,24 +346,37 @@ fn build_pill(
     preview_only: bool,
     bare: bool,
 ) -> PillBuilt {
-    let mark = if m.muted { None } else { m.raw_mark };
     let avatar = match (m.draft, m.shortcut) {
         (true, Some(n)) => draft_avatar(p, m.active, n, show_hints),
         (true, None) => icon(&crate::view::tab_strip::DRAFT_PENCIL, 16.0).color(if m.active { p.icon } else { p.icon_muted }),
         (false, _) => crate::icons::tab_badge(s, p, m.face.project, &project_or_dir(m.face.project, m.face.dir), m.shortcut, show_hints),
     };
-    let status = mark.filter(|st| !m.active || matches!(st, TabItemStatus::Busy | TabItemStatus::Attention)).map(|st| status_mark(p, st));
+    let status = row_status(m).map(|st| status_mark(p, st));
     let has_status = status.is_some();
     let is_editing = editing.is_some();
+    let has_close = !is_editing && !preview_only && drag_count.is_none();
+    let tail_extra = if hover_none && has_close && has_status {
+        SLOT + SLOT_GAP
+    } else {
+        0.0
+    };
+    let end_clear = END_CLEAR + tail_extra;
     let show_draft = m.has_draft && !is_editing && drag_count.is_none();
     let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
     let ink = if m.active { p.text } else if m.picked { p.muted } else { p.faint };
     let make_label = || text(m.face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
     // Actions (Recent's `inline_actions`) show on hover left of the slot's ✕; with none turned on,
     // the row is as it always was.
-    let acts = m.act.as_ref().filter(|_| !is_editing && drag_count.is_none() && !preview_only).and_then(|(row, actions)| {
-        let bar = action_bar(p, row, actions)?;
-        Some((bar, visible_action_count(row, actions)))
+    let has_avatar = m.draft || (!bare && m.line2.design.tile());
+    let acts_end = SLOT_END + SLOT + tail_extra + ACTION_GAP;
+    // When the 42×20 touch pair is active, trim trailing inline actions that would collide with
+    // the leading avatar at narrow sidebar widths (all actions stay in the row's context menu).
+    let acts = m.act.as_ref().filter(|_| has_close).and_then(|(row, actions)| {
+        let (shown, count) = match touch_cap.filter(|_| tail_extra > 0.0) {
+            Some(cap) => fit_actions(row, actions, usize::from(cap)),
+            None => (*actions, visible_action_count(row, actions)),
+        };
+        Some((action_bar(p, row, shown)?, count))
     });
     let always_acts = acts.is_some() && (m.marked || hover_none);
     let hover_acts = acts.is_some() && !always_acts;
@@ -295,13 +388,17 @@ fn build_pill(
             // `rest` under the pointer, a swap that never moves the row. Marks in flow after the
             // title (speaker, draft) already hold part of that room.
             let in_flow = match (show_draft, m.heard.is_some()) {
-                (true, true) => 8.0 + 16.0 + 18.0 + 8.0 + 16.0,
-                (true, false) => 8.0 + 16.0 + 18.0,
-                (false, true) => 8.0 + 16.0 + END_CLEAR - 8.0,
+                (true, true) => 8.0 + 16.0 + 18.0 + tail_extra + 8.0 + 16.0,
+                (true, false) => 8.0 + 16.0 + 18.0 + tail_extra,
+                (false, true) => 8.0 + 16.0 + end_clear - 8.0,
                 (false, false) => 0.0,
             };
-            let rest_clear = if in_flow == 0.0 && (m.active || status.is_some() || hover_none) { END_CLEAR } else { 0.0 };
-            let hover_clear = (END_CLEAR + actions_clear(count) - in_flow).max(rest_clear);
+            let rest_clear = if in_flow == 0.0 && (m.active || has_status || hover_none) {
+                end_clear
+            } else {
+                0.0
+            };
+            let hover_clear = (end_clear + actions_clear(count) - in_flow).max(rest_clear);
             let layer = |key: &'static str, clear: f32| {
                 let lane = row().key(key).pin(Some(0.0), Some(0.0), Some(clear), Some(0.0)).center_y();
                 if clear > 0.0 {
@@ -320,9 +417,9 @@ fn build_pill(
         None if show_draft || m.heard.is_some() => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
         }
-        None if m.active || status.is_some() || drag_count.is_some() || hover_none => {
-            row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().mr(END_CLEAR)
-                .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-END_CLEAR))
+        None if m.active || has_status || drag_count.is_some() || hover_none => {
+            row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().mr(end_clear)
+                .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-end_clear))
         }
         None if preview_only => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
@@ -357,11 +454,41 @@ fn build_pill(
         None if preview_only => status.map(|st| cut(tail_box().child(in_slot(st)))),
         None => {
             let close_uid = m.uid.to_owned();
-            let close = row().key(format!("sec-close-{}", m.uid)).role("button").label(close_tab_label(&m.face.title)).focusable(true)
-                .absolute(0.0, 0.0).size(SLOT, SLOT).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
+            let close = row()
+                .key(format!("sec-close-{}", m.uid))
+                .role("button")
+                .label(close_tab_label(&m.face.title))
+                .focusable(true)
+                .size(SLOT, SLOT)
+                .center()
+                .radius(4.0)
+                .focus_inset(p)
+                .hover(p.hover)
+                .press(p.pressed)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&close_uid, tx))
                 .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
-            Some(cut(tail_box().children(status.map(|st| in_slot(st).group_opacity(1.0, 0.0))).child(session_view::style::hover_reveal(close).instant_changes())))
+            match (hover_none, status) {
+                (true, Some(st)) => Some(cut(
+                    side_by_side_slot("tail", st, close.instant_changes()).pin(
+                        None,
+                        Some((super::ROW_H - SLOT) * 0.5),
+                        Some(SLOT_END),
+                        None,
+                    ),
+                )),
+                (_, status) => {
+                    let close = if hover_none {
+                        close
+                    } else {
+                        close.group_opacity(0.0, 1.0)
+                    };
+                    Some(cut(
+                        tail_box()
+                            .children(status.map(|st| in_slot(st).group_opacity(1.0, 0.0)))
+                            .child(close.absolute(0.0, 0.0).instant_changes()),
+                    ))
+                }
+            }
         }
     }).flatten();
     let fill = if m.active || lifted {
@@ -380,8 +507,8 @@ fn build_pill(
         _ if hover_acts => mark.group_opacity(1.0, 0.0),
         _ => mark,
     };
-    let speaker = m.heard.map(|id| give_way(super::super::pins::speaker_mark(p, id).mr(if show_draft { 0.0 } else { END_CLEAR - 8.0 })));
-    let draft_badge = show_draft.then(|| give_way(el().key("draft-badge").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 }).child(super::super::pins::draft_mark(p))));
+    let speaker = m.heard.map(|id| give_way(super::super::pins::speaker_mark(p, id).mr(if show_draft { 0.0 } else { end_clear - 8.0 })));
+    let draft_badge = show_draft.then(|| give_way(el().key("draft-badge").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 + tail_extra }).child(super::super::pins::draft_mark(p))));
     // Show on row's second line, under the title, as on Recent's rows.
     let design = m.line2.design;
     let meta = if m.active || m.picked { p.muted } else { p.faint };
@@ -397,7 +524,7 @@ fn build_pill(
         .fill(p.bg_deep)
         .child(super::look::wash(fill))
         // The project's avatar leads only while its name isn't shown, as Recent's tile does.
-        .children((m.draft || (!bare && design.tile())).then(|| el().size(16.0, 16.0).center().a11y_hidden().child(avatar)));
+        .children(has_avatar.then(|| el().size(16.0, 16.0).center().a11y_hidden().child(avatar)));
     let pill = if two {
         let line1 = row().key("line1").w_full().h(16.0).gap(8.0).center_y().child(title).children(speaker).children(draft_badge);
         pill.child(col().key("lines").grow(1.0).shrink().min_w(0.0).gap(LINE_GAP).child(line1).children(line2))
@@ -405,7 +532,7 @@ fn build_pill(
         pill.child(title).children(speaker).children(draft_badge)
     };
     let acts = acts.map(|(bar, _)| {
-        let bar = bar.pin(None, Some((super::ROW_H - ACTION_BTN) * 0.5), Some(SLOT_END + SLOT + ACTION_GAP), None);
+        let bar = bar.pin(None, Some((super::ROW_H - ACTION_BTN) * 0.5), Some(acts_end), None);
         if always_acts { bar } else { bar.group_opacity(0.0, 1.0) }
     });
     let mut pill = pill.children(tail).children(acts);
@@ -433,7 +560,7 @@ pub(super) fn preview_tab(
 ) -> El {
     let active = !s.settings_open() && s.current_tab_str() == Some(t.uid_str());
     let meta = tab_meta(s, t, nav_order, active, None, true, super::look::shown(s), &[], bare);
-    let built = build_pill(s, p, &meta, 0.0, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
+    let built = build_pill(s, p, &meta, 0.0, None, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
     let row_h = built.row_h;
     let two = row_h > super::ROW_H;
     let stacked = drag_count.map(|_| {
@@ -475,7 +602,9 @@ fn build_tab_row(
 ) -> El {
     let hidden_by_preview = place.hidden;
     let is_editing = editing.is_some();
-    let built = build_pill(s, p, m, ctx.sidebar_w, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
+    let has_avatar = m.draft || (!place.bare && m.line2.design.tile());
+    let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if has_avatar { with_av } else { no_av });
+    let built = build_pill(s, p, m, ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let row_h = built.row_h;
     let anchor = format!("sec-tab-{}", m.uid);
     let layout_key = format!("row:{}", m.uid);
@@ -578,13 +707,24 @@ pub(super) fn tab_row(
         return build_tab_row(s, p, &meta, index, ctx, place, shift, slot_key, editing);
     }
 
+    let touch_fit_count = ctx.touch_caps.and_then(|(with_av, no_av)| {
+        row_status(&meta)?;
+        let cap = if meta.draft || (!place.bare && meta.line2.design.tile()) {
+            with_av
+        } else {
+            no_av
+        };
+        meta.act
+            .as_ref()
+            .map(|(row, actions)| fit_actions(row, actions, usize::from(cap)).1)
+    });
     let project_key = meta.face.project.map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
     });
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
-        (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits()),
+        (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
