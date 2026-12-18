@@ -586,6 +586,18 @@ pub(crate) fn review_doc_path(s: &App, sid: &str, key: &str) -> String {
     crate::review::annotation_doc_path(&review.refs, &directory, main_root, key)
 }
 
+/// The `(directory, relative path)` a canonical annotation key reads on the server: a main-root
+/// key resolves in the session directory; a reference key `@configAlias/rel` resolves in that
+/// reference root's own path (from the review's catalog).
+pub(crate) fn annotation_read_target(s: &App, directory: &str, key: &str) -> Option<(String, String)> {
+    let Some((root, rel)) = opencode_kit::references::parse_reference_path(key) else {
+        return Some((directory.to_owned(), key.to_owned()));
+    };
+    let review = s.kernel.slots.untracked(&crate::review::REVIEW);
+    let path = review.refs.root(root)?.path.clone();
+    Some((path, rel.to_owned()))
+}
+
 pub(crate) fn other_file_impl(s: &App, spot: &Spot) -> bool {
     let doc = review_doc_path(s, &spot.session, &spot.path);
     let Some(sr) = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session) else { return false };
