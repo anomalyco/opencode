@@ -140,3 +140,45 @@ export const Info = Schema.Struct({
       empty: (id: ID): Info => ({ id, name: id, activation: "auto", package: "" }),
     })),
   )
+
+// Only bundled adapters, so creating a custom provider can't make the server load arbitrary code.
+export const CustomPackage = Schema.Literals([
+  "@opencode/ai/providers/openai-compatible",
+  "@opencode/ai/providers/anthropic-compatible",
+]).annotate({ identifier: "Provider.CustomPackage" })
+export type CustomPackage = typeof CustomPackage.Type
+
+export const CustomDiscoveryFormat = Schema.Literals(["openai", "openrouter", "litellm"]).annotate({
+  identifier: "Provider.CustomDiscoveryFormat",
+})
+export type CustomDiscoveryFormat = typeof CustomDiscoveryFormat.Type
+
+export interface CustomDiscovery extends Schema.Schema.Type<typeof CustomDiscovery> {}
+export const CustomDiscovery = Schema.Struct({
+  format: CustomDiscoveryFormat,
+  path: Schema.String.check(Schema.isPattern(/^\/(?![/\\])[^\\\s]*$/u)).pipe(optional),
+}).annotate({ identifier: "Provider.CustomDiscovery" })
+
+export interface CustomModel extends Schema.Schema.Type<typeof CustomModel> {}
+export const CustomModel = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.String.pipe(optional),
+  context: Schema.Int.check(Schema.isGreaterThan(0)).pipe(optional),
+  output: Schema.Int.check(Schema.isGreaterThan(0)).pipe(optional),
+  tools: Schema.Boolean.pipe(optional),
+  images: Schema.Boolean.pipe(optional),
+  reasoning: Schema.Boolean.pipe(optional),
+}).annotate({ identifier: "Provider.CustomModel" })
+
+/** A provider added from a client: written to the global config, with its API key stored as a credential. */
+export interface Custom extends Schema.Schema.Type<typeof Custom> {}
+export const Custom = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-_]*$/u)),
+  name: Schema.NonEmptyString,
+  package: CustomPackage,
+  baseURL: Schema.String.check(Schema.isPattern(/^https?:\/\/[^\s]+$/u)),
+  apiKey: Schema.String.pipe(optional),
+  headers: Schema.Record(Schema.String, Schema.String).pipe(optional),
+  discovery: CustomDiscovery.pipe(optional),
+  models: Schema.Array(CustomModel).pipe(optional),
+}).annotate({ identifier: "Provider.Custom" })

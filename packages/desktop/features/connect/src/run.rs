@@ -6,13 +6,14 @@
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::integration::{AttemptStatus, Method, MethodKind};
+use opencode_kit::integration::{AttemptStatus, CatalogModel, Method, MethodKind};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune::machine::Attempt;
 use serde_json::Value;
 
 use crate::catalog::{self, CatalogRead, SyncAfter};
+use crate::custom::CreateRequest;
 use crate::dialog::{CLAUDE, CLAUDE_CHECK_TIMEOUT_S, CONSOLE, Effect, Event, Snapshot};
 use crate::machine::{Catalog, Effect as SignIn, Event as Answer, Outcome, Signin};
 use crate::picker_reads::{self, PickerList, PickerRead};
@@ -121,6 +122,8 @@ pub enum ConnectRequest {
         attempt_id: String,
     },
     SubmitEntry(Box<SubmitEntryRequest>),
+    CreateCustomProvider(Box<CreateRequest>),
+    SearchModelCatalog { session: u32, generation: u32, query: Box<str> },
     AccountActivate(Box<AccountOpRequest>),
     AccountRemove(Box<AccountOpRequest>),
     AccountRename {
@@ -179,10 +182,10 @@ pub enum ConnectReply {
         dir: Option<String>,
         result: Result<(), String>,
     },
-    ClaudeTimedOut {
-        session: u32,
-        check: u32,
-    },
+    ClaudeTimedOut { session: u32, check: u32 },
+    CustomCreated { session: u32, attempt: u32, result: Result<(), Box<str>> },
+    CustomTimedOut { session: u32, attempt: u32 },
+    ModelCatalog { session: u32, generation: u32, items: Box<[CatalogModel]> },
     RetryConsoleRefresh {
         dir: Option<String>,
         provider: String,
@@ -324,6 +327,14 @@ pub async fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectRe
             let result = srv.credential_rename(&credential, &label).await;
             ConnectReply::AccountRenamed { dir, result }
         }
+        ConnectRequest::CreateCustomProvider(req) => ConnectReply::CustomCreated {
+            session: req.session, attempt: req.attempt,
+            result: srv.create_custom_provider(req.dir.as_deref(), &req.input).await.map_err(String::into_boxed_str),
+        },
+        ConnectRequest::SearchModelCatalog { session, generation, query } => ConnectReply::ModelCatalog {
+            session, generation,
+            items: srv.search_model_catalog(&query).await.unwrap_or_default().into_boxed_slice(),
+        },
         ConnectRequest::CredentialRemove { account } => {
             drop(srv.credential_remove(&account).await);
             ConnectReply::None
@@ -408,11 +419,13 @@ pub fn apply_reply_on(host: &mut dyn ConnectHost, reply_server: &ServerKey, repl
             }
             catalog::sync_catalogs_on(host, reply_server, dir);
         }
-        ConnectReply::ClaudeTimedOut { session, check } => {
-            if dialog_matches(host, reply_server) {
-                crate::connect_event(host, Event::ClaudeTimedOut { session, check }, tx);
-            }
+        ConnectReply::ClaudeTimedOut { session, check } if dialog_matches(host, reply_server) => {
+            crate::connect_event(host, Event::ClaudeTimedOut { session, check }, tx);
         }
+        ConnectReply::CustomCreated { session, attempt, result } => crate::steps::custom::apply_created(host, reply_server, session, attempt, result, tx),
+        ConnectReply::ModelCatalog { session, generation, items } => crate::steps::custom::apply_catalog(host, reply_server, session, generation, items, tx),
+        ConnectReply::CustomTimedOut { session, attempt } if dialog_matches(host, reply_server) => crate::connect_event(host, Event::CustomTimedOut { session, attempt }, tx),
+        ConnectReply::ClaudeTimedOut { .. } | ConnectReply::CustomTimedOut { .. } => {}
         ConnectReply::RetryConsoleRefresh { dir, provider, session, attempt, tries } => {
             if dialog_matches(host, reply_server) {
                 refresh_connection(host, reply_server, dir, provider, session, attempt, Some(tries));
@@ -446,6 +459,9 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, server: &ServerKey, dir: Op
         Effect::ClaudeConfirm { session, check } => {
             catalog::sync_catalogs_with_on(host, server, dir.map(str::to_owned), SyncAfter::ClaudeConfirm { session, check });
         }
+        Effect::CustomSave { session, attempt, input } => crate::steps::custom::run_save(host, server, dir, session, attempt, *input),
+        Effect::CustomTimer { session, attempt } => host.spawn_job_on(server, ConnectJob::Timer { delay: Duration::from_millis(crate::custom::MODELS_TIMEOUT_MS), reply: ConnectReply::CustomTimedOut { session, attempt } }),
+        Effect::Sync => crate::steps::custom::run_sync(host, server, dir),
         Effect::Reveal(provider) => {
             let keys: Vec<String> = crate::connection_models(host, &provider).into_iter().map(|m| m.key.into_string()).collect();
             host.reveal_models(&keys);

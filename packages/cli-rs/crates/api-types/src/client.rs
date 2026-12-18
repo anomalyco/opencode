@@ -731,6 +731,15 @@ pub fn model_default(input: &ModelDefaultInput) -> Call<ModelDefaultOutput> {
     call
 }
 
+/// `GET /api/experimental/model/catalog` (`catalog`)
+pub fn experimental_model_catalog(input: &ExperimentalModelCatalogInput) -> Call<ExperimentalModelCatalogOutput> {
+    let mut call = Call::new("GET", "/api/experimental/model/catalog".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    if let Some(value) = &input.q {
+        call.query("q", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/generate/text` (`text`)
 pub fn experimental_generate_text(input: &ExperimentalGenerateTextInput) -> Call<ExperimentalGenerateTextOutput> {
     let mut call = Call::new(
@@ -932,6 +941,33 @@ pub fn provider_get(input: &ProviderGetInput) -> Call<ProviderGetOutput> {
     call.path = format!("/api/provider/{}", call.param(&input.provider_id));
     if let Some(value) = &input.location {
         call.query("location", value);
+    }
+    call
+}
+
+/// `POST /api/experimental/provider/custom` (`custom.create`)
+pub fn experimental_provider_custom_create(input: &ExperimentalProviderCustomCreateInput) -> Call<()> {
+    let mut call =
+        Call::new("POST", "/api/experimental/provider/custom".to_owned(), Reply::Empty, 204, &[400, 401, 404, 409]);
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("id", &input.id);
+    call.field("name", &input.name);
+    call.field("package", &input.package);
+    call.field("baseURL", &input.base_url);
+    if let Some(value) = &input.api_key {
+        call.field("apiKey", value);
+    }
+    if let Some(value) = &input.headers {
+        call.field("headers", value);
+    }
+    if let Some(value) = &input.discovery {
+        call.field("discovery", value);
+    }
+    if let Some(value) = &input.models {
+        call.field("models", value);
     }
     call
 }
@@ -2988,6 +3024,9 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "model.default" => {
             Some((|| Ok(model_default(&ModelDefaultInput { location: field(input, "location")? }).cast()))())
         }
+        "experimental.model.catalog" => {
+            Some((|| Ok(experimental_model_catalog(&ExperimentalModelCatalogInput { q: field(input, "q")? }).cast()))())
+        }
         "experimental.generate.text" => Some((|| {
             Ok(experimental_generate_text(&ExperimentalGenerateTextInput {
                 prompt: field(input, "prompt")?,
@@ -3070,6 +3109,20 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(provider_get(&ProviderGetInput {
                 provider_id: field(input, "providerID")?,
                 location: field(input, "location")?,
+            })
+            .cast())
+        })()),
+        "experimental.provider.custom.create" => Some((|| {
+            Ok(experimental_provider_custom_create(&ExperimentalProviderCustomCreateInput {
+                location: field(input, "location")?,
+                id: field(input, "id")?,
+                name: field(input, "name")?,
+                package: field(input, "package")?,
+                base_url: field(input, "baseURL")?,
+                api_key: field(input, "apiKey")?,
+                headers: field(input, "headers")?,
+                discovery: field(input, "discovery")?,
+                models: field(input, "models")?,
             })
             .cast())
         })()),

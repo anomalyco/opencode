@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod custom;
 pub mod dialog;
 pub mod form;
 mod list_intern;
@@ -36,7 +37,7 @@ pub use catalog::{
 pub use picker_reads::{PickerList, PickerRead, PickerReads, SyncActiveStamp};
 pub use run::{ConnectJob, ConnectReply, ConnectRequest, apply_reply, apply_reply_on, execute_request};
 
-use dialog::{Accounts, Dialog, Event, Provider, Step};
+use dialog::{Accounts, Dialog, Event, Mode, Provider, Step};
 
 /// Overlay stack identifier for the Connect provider dialog (`opencode_kernel::OverlayStack`).
 pub const OVERLAY_ID: &str = "dialog.connect";
@@ -89,6 +90,8 @@ pub struct Open {
     /// The account whose options are open.
     pub menu: Option<AccountMenu>,
     pub rename: TextEdit,
+    /// Transient inputs while on the Custom provider step; dropped when leaving the step.
+    pub custom: Option<Box<custom::Form>>,
 }
 
 /// Copy-request status inside the ChatGPT Business workspace usage limit dialog (`#64926`).
@@ -522,6 +525,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
             field: TextEdit::new(""),
             menu: None,
             rename: TextEdit::new(""),
+            custom: None,
         })),
         tx,
     );
@@ -548,6 +552,9 @@ fn grouped(host: &dyn ConnectHost, id: &str) -> bool {
 
 /// Picks `id` from the list: a grouped provider opens its group first (`controller.ts` `select`).
 pub(crate) fn select(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
+    if id == custom::ROW_ID {
+        return connect_event(host, Event::CustomOpened, tx);
+    }
     let in_group = host.connect().dialog().is_some_and(|o| o.dialog.group.as_deref() == Some(id));
     if !in_group && grouped(host, id) {
         return connect_event(host, Event::GroupSelected(id.to_owned()), tx);
@@ -591,13 +598,36 @@ pub fn preview_step(host: &mut dyn ConnectHost, provider: &str, step: Step) {
     if let Some(open) = host.connect_mut().dialog_mut() {
         open.dialog = Dialog {
             session: 1,
-            provider: Some(Provider { id: provider.into(), accounts: Accounts::default(), step, closed: false }),
+            mode: Mode::Provider(Box::new(Provider { id: provider.into(), accounts: Accounts::default(), step, closed: false })),
             ..Dialog::default()
         };
-        let in_models = matches!(open.dialog.provider.as_ref().map(|p| &p.step), Some(Step::Models));
+        let in_models = matches!(open.dialog.provider().map(|p| &p.step), Some(Step::Models));
         open.search = if in_models { focused("") } else { TextEdit::new("") };
         open.active = None;
     }
+}
+
+/// Opens the Connect dialog directly onto the custom provider form (for scene previews).
+pub fn preview_custom(host: &mut dyn ConnectHost) {
+    let mut tx = Tx::default();
+    open(host, None, false, &mut tx);
+    connect_event(host, Event::CustomOpened, &mut tx);
+}
+
+/// Opens the Connect dialog directly onto Step 2 (Models) with seeded catalog suggestions (for scene previews).
+pub fn preview_custom_models(host: &mut dyn ConnectHost, suggestions: Vec<opencode_kit::integration::CatalogModel>) {
+    let mut tx = Tx::default();
+    open(host, None, false, &mut tx);
+    connect_event(host, Event::CustomOpened, &mut tx);
+    if let Some(form) = host.connect_mut().dialog_mut().and_then(|o| o.custom.as_deref_mut()) {
+        form.name = TextEdit::new("Acme AI");
+        form.id = TextEdit::new("acme-ai");
+        form.base_url = TextEdit::new("https://api.acme.example/v1");
+        let active = (!suggestions.is_empty()).then_some(0);
+        form.suggestions = custom::Suggestions::Ready { generation: 1, items: suggestions.into_boxed_slice(), active };
+        form.next_search = 1;
+    }
+    connect_event(host, Event::CustomStep(custom::Step::Models), &mut tx);
 }
 
 /// Target location of the currently open Connect dialog on the active server: `None` when
@@ -628,25 +658,31 @@ pub fn accounts_of(host: &dyn ConnectHost, id: &str) -> Accounts {
 
 /// Runs one event through the dialog and its effects.
 pub fn connect_event(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) {
-    let (effects, moved, server, dir, scope) = {
+    let (effects, moved, custom_step_changed, server, dir, scope) = {
         let Some(open) = host.connect_mut().dialog_mut() else { return };
-        let server = open.server.clone();
-        let dir = open.dir.clone();
-        let scope = open.scope.clone();
+        let (server, dir, scope) = (open.server.clone(), open.dir.clone(), open.scope.clone());
+        let prev_step = open.dialog.custom_step();
         let (next, effects) = dialog::transition(&open.dialog, event);
-        // A transition to another step (or method, or form) starts its inputs afresh.
         let moved = steps::inputs_id(&open.dialog) != steps::inputs_id(&next);
+        let custom_step_changed = prev_step != next.custom_step();
         open.dialog = next;
-        (effects, moved, server, dir, scope)
+        (effects, moved, custom_step_changed, server, dir, scope)
     };
     if moved {
         fresh_inputs(host);
         view::enter_group(host);
-        let in_models = host.connect().dialog().and_then(|o| o.dialog.provider.as_ref()).is_some_and(|p| matches!(p.step, Step::Models));
-        if in_models {
-            tx.focus("connect-models-search", false);
-        } else if host.connect().dialog().is_some_and(|o| o.dialog.provider.is_some() || o.dialog.group.is_some()) {
-            tx.focus("connect-focus-host", false);
+    }
+    if moved || custom_step_changed {
+        let target = host.connect().dialog().map(|o| (o.dialog.custom_step(), o.dialog.provider().is_some_and(|p| matches!(p.step, Step::Models)), !o.dialog.is_picker() || o.dialog.group.is_some()));
+        match target {
+            Some((Some(custom::Step::Endpoint), ..)) => tx.focus("connect-custom-name", false),
+            Some((Some(custom::Step::Models), ..)) => {
+                tx.focus("connect-custom-model-search", false);
+                steps::custom::ensure_initial_search(host, true);
+            }
+            Some((_, true, _)) if moved => tx.focus("connect-models-search", false),
+            Some((_, _, true)) if moved => tx.focus("connect-focus-host", false),
+            _ => {}
         }
     }
     for effect in effects {
@@ -658,14 +694,20 @@ pub fn connect_event(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) {
 fn fresh_inputs(host: &mut dyn ConnectHost) {
     let Some(open) = host.connect_mut().dialog_mut() else { return };
     let value = steps::field_default(&open.dialog);
-    let in_models = open.dialog.provider.as_ref().is_some_and(|p| matches!(p.step, Step::Models));
+    let in_models = open.dialog.provider().is_some_and(|p| matches!(p.step, Step::Models));
     open.field = focused(&value);
     open.entry = focused("");
-    if in_models {
-        open.search = focused("");
-        open.active = None;
+    if open.dialog.custom().is_some() {
+        open.custom = Some(Box::default());
+        open.search.focused = false;
     } else {
-        open.search.focused = open.dialog.provider.is_none() && open.dialog.group.is_none();
+        open.custom = None;
+        if in_models {
+            open.search = focused("");
+            open.active = None;
+        } else {
+            open.search.focused = open.dialog.is_picker() && open.dialog.group.is_none();
+        }
     }
     open.menu = None;
 }
@@ -679,15 +721,15 @@ pub fn catalogs_changed(host: &mut dyn ConnectHost, tx: &mut Tx) {
 /// The catalogs changed on `server`: updates the open dialog when it targets `server`.
 pub fn catalogs_changed_on(host: &mut dyn ConnectHost, server: &ServerKey, tx: &mut Tx) {
     let h: &dyn ConnectHost = &*host;
-    let Some((id, claude)) = h
-        .connect()
-        .dialog()
-        .filter(|o| h.same_peer_key(&o.server, server))
-        .and_then(|o| o.dialog.provider.as_ref())
-        .map(|p| (p.id.clone(), matches!(p.step, Step::Claude { .. })))
-    else {
+    let Some(open) = h.connect().dialog().filter(|o| h.same_peer_key(&o.server, server)) else { return };
+    if let Some((attempt, id)) = open.dialog.custom().and_then(custom::Submit::loading_provider) {
+        let (session, id) = (open.dialog.session, id.to_owned());
+        if has_models(host, &id) {
+            connect_event(host, Event::CustomModelsLoaded { session, attempt }, tx);
+        }
         return;
-    };
+    }
+    let Some((id, claude)) = open.dialog.provider().map(|p| (p.id.clone(), matches!(p.step, Step::Claude { .. }))) else { return };
     let accounts = accounts_of(host, &id);
     connect_event(host, Event::AccountsSynced(accounts.clone()), tx);
     if claude {
@@ -729,8 +771,8 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let (menu_open, in_picker, in_models) = match host.connect().dialog() {
         Some(open) => (
             open.menu.is_some(),
-            open.dialog.provider.is_none(),
-            open.dialog.provider.as_ref().is_some_and(|p| matches!(p.step, Step::Models)),
+            open.dialog.is_picker(),
+            open.dialog.provider().is_some_and(|p| matches!(p.step, Step::Models)),
         ),
         None => return false,
     };
@@ -738,6 +780,7 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if steps::custom::dismiss_suggestions(host, tx) { return true; }
         close(host, tx);
         return true;
     }

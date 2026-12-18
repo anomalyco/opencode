@@ -2713,6 +2713,17 @@ declare module "opencode:plugin" {
     temperature?: boolean
   }
 
+  export type ModelCatalogEntry = {
+    id: string
+    name: string
+    provider: string
+    context: number
+    output: number
+    tools: boolean
+    images: boolean
+    reasoning: boolean
+  }
+
   export type ModelCompatibility = {
     reasoningField?: ModelReasoningField
     requireReasoning?: boolean
@@ -3121,6 +3132,25 @@ declare module "opencode:plugin" {
     requireSignature?: boolean
     mediaInput?: ModelMediaInput
   }
+
+  export type ProviderCustomDiscovery = {
+    format: ProviderCustomDiscoveryFormat
+    path?: string
+  }
+
+  export type ProviderCustomDiscoveryFormat = "openai" | "openrouter" | "litellm"
+
+  export type ProviderCustomModel = {
+    id: string
+    name?: string
+    context?: number
+    output?: number
+    tools?: boolean
+    images?: boolean
+    reasoning?: boolean
+  }
+
+  export type ProviderCustomPackage = "@opencode/ai/providers/openai-compatible" | "@opencode/ai/providers/anthropic-compatible"
 
   export type ProviderID = string
 
@@ -5337,6 +5367,11 @@ declare module "opencode:plugin" {
           }>
         }
       }
+      model: {
+        catalog: (input?: {
+          q?: string
+        }) => Promise<ModelCatalogEntry[]>
+      }
       persistentPty: {
         connectToken: (input: {
           ptyID: string
@@ -5383,6 +5418,21 @@ declare module "opencode:plugin" {
           }
           title?: string | null
         }) => Promise<PersistentPtyInfo>
+      }
+      provider: {
+        custom: {
+          create: (input: {
+            location?: { directory?: string }
+            id: string
+            name: string
+            package: ProviderCustomPackage
+            baseURL: string
+            apiKey?: string
+            headers?: Record<string, string>
+            discovery?: ProviderCustomDiscovery
+            models?: ProviderCustomModel[]
+          }) => Promise<void>
+        }
       }
       push: {
         device: {

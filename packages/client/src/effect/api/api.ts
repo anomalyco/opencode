@@ -1571,6 +1571,16 @@ export interface ModelApi<E = never> {
   readonly default: ModelDefaultOperation<E>
 }
 
+export type ExperimentalModelCatalogInput = { readonly q?: string | undefined }
+export type ExperimentalModelCatalogOutput = ReadonlyArray<Model.CatalogEntry>
+export type ExperimentalModelCatalogOperation<E = never> = (
+  input?: ExperimentalModelCatalogInput,
+) => Effect.Effect<ExperimentalModelCatalogOutput, E>
+
+export interface ExperimentalModelApi<E = never> {
+  readonly catalog: ExperimentalModelCatalogOperation<E>
+}
+
 export type ExperimentalGenerateTextInput = { readonly prompt: string; readonly model?: Model.Ref | undefined }
 export type ExperimentalGenerateTextOutput = { readonly text: string }
 export type ExperimentalGenerateTextOperation<E = never> = (
@@ -1709,6 +1719,26 @@ export type ProviderGetOperation<E = never> = (input: ProviderGetInput) => Effec
 export interface ProviderApi<E = never> {
   readonly list: ProviderListOperation<E>
   readonly get: ProviderGetOperation<E>
+}
+
+export type ExperimentalProviderCustomCreateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly id: string
+  readonly name: string
+  readonly package: Provider.CustomPackage
+  readonly baseURL: string
+  readonly apiKey?: string | undefined
+  readonly headers?: { readonly [x: string]: string } | undefined
+  readonly discovery?: Provider.CustomDiscovery | undefined
+  readonly models?: ReadonlyArray<Provider.CustomModel> | undefined
+}
+export type ExperimentalProviderCustomCreateOutput = void
+export type ExperimentalProviderCustomCreateOperation<E = never> = (
+  input: ExperimentalProviderCustomCreateInput,
+) => Effect.Effect<ExperimentalProviderCustomCreateOutput, E>
+
+export interface ExperimentalProviderApi<E = never> {
+  readonly custom: { readonly create: ExperimentalProviderCustomCreateOperation<E> }
 }
 
 export type IntegrationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
@@ -3629,8 +3659,10 @@ export interface AppApi<E = never> {
   readonly session: SessionApi<E>
   readonly experimental: ExperimentalApi<E> & {
     readonly session: ExperimentalSessionApi<E>
+    readonly model: ExperimentalModelApi<E>
     readonly generate: ExperimentalGenerateApi<E>
     readonly voice: ExperimentalVoiceApi<E>
+    readonly provider: ExperimentalProviderApi<E>
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>

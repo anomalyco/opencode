@@ -5984,6 +5984,27 @@ pub struct ModelDefaultOutput {
     pub data: Option<ModelInfo>,
 }
 
+/// Input of `Client::experimental_model_catalog`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalModelCatalogInput {
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub context: i64,
+    pub output: i64,
+    pub tools: bool,
+    pub images: bool,
+    pub reasoning: bool,
+}
+
+/// Output of `Client::experimental_model_catalog`.
+pub type ExperimentalModelCatalogOutput = Vec<ModelCatalogEntry>;
+
 /// Input of `Client::experimental_generate_text`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalGenerateTextInput {
@@ -7047,6 +7068,61 @@ pub struct ProviderGetInput {
 pub struct ProviderGetOutput {
     pub location: LocationPublicRef,
     pub data: ProviderInfo,
+}
+
+literal_enum! {
+/// `Provider.CustomPackage`
+ProviderCustomPackage {
+    OpencodeAiProvidersOpenaiCompatible => "@opencode/ai/providers/openai-compatible",
+    OpencodeAiProvidersAnthropicCompatible => "@opencode/ai/providers/anthropic-compatible",
+}
+}
+
+literal_enum! {
+/// `Provider.CustomDiscoveryFormat`
+ProviderCustomDiscoveryFormat {
+    Openai => "openai",
+    Openrouter => "openrouter",
+    Litellm => "litellm",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderCustomDiscovery {
+    pub format: ProviderCustomDiscoveryFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProviderCustomModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+}
+
+/// Input of `Client::experimental_provider_custom_create`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentalProviderCustomCreateInput {
+    pub location: Option<LocationQueryInput>,
+    pub id: String,
+    pub name: String,
+    pub package: ProviderCustomPackage,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub headers: Option<IndexMap<String, String>>,
+    pub discovery: Option<ProviderCustomDiscovery>,
+    pub models: Option<Vec<ProviderCustomModel>>,
 }
 
 /// Input of `Client::integration_list`.

@@ -9,17 +9,21 @@ use crate::machine::{self as conn, Screen, State as Conn};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame {
     Picker,
+    Custom,
     Models,
     Accounts,
     Provider,
 }
 
 pub fn frame(d: &Dialog) -> Frame {
-    match d.provider.as_ref().map(|p| &p.step) {
-        None => Frame::Picker,
-        Some(Step::Models) => Frame::Models,
-        Some(Step::Accounts { .. }) => Frame::Accounts,
-        Some(_) => Frame::Provider,
+    match &d.mode {
+        super::Mode::Picker => Frame::Picker,
+        super::Mode::Custom { .. } => Frame::Custom,
+        super::Mode::Provider(p) => match &p.step {
+            Step::Models => Frame::Models,
+            Step::Accounts { .. } => Frame::Accounts,
+            _ => Frame::Provider,
+        },
     }
 }
 
@@ -40,7 +44,7 @@ pub enum Body {
 }
 
 pub fn body(d: &Dialog) -> Body {
-    let Some(p) = &d.provider else { return Body::Picker };
+    let Some(p) = d.provider() else { return Body::Picker };
     match &p.step {
         Step::Models => Body::Models,
         Step::Accounts { action, connect } => {

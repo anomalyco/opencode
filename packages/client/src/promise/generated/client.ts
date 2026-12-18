@@ -115,6 +115,8 @@ import type {
   ModelListOutput,
   ModelDefaultInput,
   ModelDefaultOutput,
+  ExperimentalModelCatalogInput,
+  ExperimentalModelCatalogOutput,
   ExperimentalGenerateTextInput,
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
@@ -136,6 +138,8 @@ import type {
   ProviderListOutput,
   ProviderGetInput,
   ProviderGetOutput,
+  ExperimentalProviderCustomCreateInput,
+  ExperimentalProviderCustomCreateOutput,
   IntegrationListInput,
   IntegrationListOutput,
   IntegrationGetInput,
@@ -1305,6 +1309,20 @@ export function make(options: ClientOptions) {
             requestOptions,
           ),
       },
+      model: {
+        catalog: (input?: ExperimentalModelCatalogInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalModelCatalogOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/model/catalog`,
+              query: { q: input?.["q"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
       generate: {
         text: (input: ExperimentalGenerateTextInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalGenerateTextOutput }>(
@@ -1449,6 +1467,32 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+      },
+      provider: {
+        custom: {
+          create: (input: ExperimentalProviderCustomCreateInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalProviderCustomCreateOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/provider/custom`,
+                query: { location: input["location"] },
+                body: {
+                  id: input["id"],
+                  name: input["name"],
+                  package: input["package"],
+                  baseURL: input["baseURL"],
+                  apiKey: input["apiKey"],
+                  headers: input["headers"],
+                  discovery: input["discovery"],
+                  models: input["models"],
+                },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404, 409],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
       },
       integration: {
         wellknown: {

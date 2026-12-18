@@ -109,6 +109,20 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         anthropic_and_claude(s);
         super::open(s, Some("anthropic"), false, &mut rune::Tx::default());
     }),
+    ("connect-custom", |s| {
+        anthropic_and_claude(s);
+        super::preview_custom(s);
+    }),
+    ("connect-custom-models", |s| {
+        use opencode_kit::integration::CatalogModel;
+        anthropic_and_claude(s);
+        super::preview_custom_models(s, vec![
+            CatalogModel { id: "claude-sonnet-4-5".into(), name: "Claude Sonnet 4.5".into(), provider: "Anthropic".into(), context: 200_000, output: 64_000, tools: true, images: true, reasoning: true },
+            CatalogModel { id: "gpt-5".into(), name: "GPT-5".into(), provider: "OpenAI".into(), context: 400_000, output: 128_000, tools: true, images: true, reasoning: true },
+            CatalogModel { id: "qwen3-coder".into(), name: "Qwen3 Coder".into(), provider: "Qwen".into(), context: 262_144, output: 65_536, tools: true, images: false, reasoning: false },
+            CatalogModel { id: "deepseek-chat".into(), name: "DeepSeek V3".into(), provider: "DeepSeek".into(), context: 131_072, output: 8_192, tools: true, images: false, reasoning: false },
+        ]);
+    }),
     ("connect-models", single_models),
     ("connect-models-multi", multi_models),
     ("connect-models-long", long_models),

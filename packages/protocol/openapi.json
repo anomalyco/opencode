@@ -5613,6 +5613,75 @@
         "summary": "Get default model"
       }
     },
+    "/api/experimental/model/catalog": {
+      "get": {
+        "tags": ["model"],
+        "operationId": "experimental.model.catalog",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Optional search query matched against model ID, display name, and provider name."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Model.CatalogEntry"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Return deduplicated chat model definitions from the bundled/cached models.dev catalog for autocomplete. Experimental: may change without compatibility guarantees.",
+        "summary": "Search model catalog"
+      }
+    },
     "/api/experimental/generate/text": {
       "post": {
         "tags": ["generate"],
@@ -6797,6 +6866,97 @@
         },
         "description": "Retrieve a single AI provider so clients can inspect its availability and endpoint settings.",
         "summary": "Get provider"
+      }
+    },
+    "/api/experimental/provider/custom": {
+      "post": {
+        "tags": ["provider"],
+        "operationId": "experimental.provider.custom.create",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Add an OpenAI- or Anthropic-compatible provider to the global configuration and store its API key as a credential. Experimental: may change without compatibility guarantees.",
+        "summary": "Create custom provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Provider.Custom"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/integration": {
@@ -26932,6 +27092,41 @@
         "required": ["tools", "input", "output"],
         "additionalProperties": false
       },
+      "Model.CatalogEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "context": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "tools": {
+            "type": "boolean"
+          },
+          "images": {
+            "type": "boolean"
+          },
+          "reasoning": {
+            "type": "boolean"
+          }
+        },
+        "required": ["id", "name", "provider", "context", "output", "tools", "images", "reasoning"],
+        "additionalProperties": false
+      },
       "Model.Compatibility": {
         "type": "object",
         "properties": {
@@ -28368,6 +28563,101 @@
           }
         },
         "additionalProperties": false
+      },
+      "Provider.Custom": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-_]*$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "package": {
+            "$ref": "#/components/schemas/Provider.CustomPackage"
+          },
+          "baseURL": {
+            "type": "string",
+            "pattern": "^https?:\\/\\/[^\\s]+$"
+          },
+          "apiKey": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/Provider.CustomDiscovery"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider.CustomModel"
+            }
+          }
+        },
+        "required": ["id", "name", "package", "baseURL"],
+        "additionalProperties": false
+      },
+      "Provider.CustomDiscovery": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/Provider.CustomDiscoveryFormat"
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^\\/(?![/\\\\])[^\\\\\\s]*$"
+          }
+        },
+        "required": ["format"],
+        "additionalProperties": false
+      },
+      "Provider.CustomDiscoveryFormat": {
+        "type": "string",
+        "enum": ["openai", "openrouter", "litellm"]
+      },
+      "Provider.CustomModel": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "context": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "output": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "tools": {
+            "type": "boolean"
+          },
+          "images": {
+            "type": "boolean"
+          },
+          "reasoning": {
+            "type": "boolean"
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "Provider.CustomPackage": {
+        "type": "string",
+        "enum": ["@opencode/ai/providers/openai-compatible", "@opencode/ai/providers/anthropic-compatible"]
       },
       "Provider.Encoding": {
         "type": "string",

@@ -2,13 +2,13 @@
 
 use opencode_kit::integration::MethodKind;
 
-use super::{CONSOLE, ClaudePhase, Dialog, Effect, Event, Provider, ReturnTo, Snapshot, Step, Transition, with_step, wrap};
+use super::{CONSOLE, ClaudePhase, Dialog, Effect, Event, Mode, Provider, ReturnTo, Snapshot, Step, Transition, with_step, wrap};
 use crate::machine::{self as conn, Effect as ConnEffect, State as Conn};
 
 pub(super) fn models(d: &Dialog, p: &Provider, e: Event) -> Transition {
     match e {
         Event::ModelConfirmed(key) => {
-            let next = Dialog { completed: true, provider: Some(Provider { closed: true, ..p.clone() }), ..d.clone() };
+            let next = Dialog { completed: true, mode: Mode::Provider(Box::new(Provider { closed: true, ..p.clone() })), ..d.clone() };
             (next, vec![Effect::Close, Effect::Apply { key, variant: None }])
         }
         _ => (d.clone(), vec![]),
@@ -47,7 +47,7 @@ pub(super) fn connect_transition(d: &Dialog, p: &Provider, step: &Step, (next, e
     }
     // The model list shows only each family's newest by default: show what the connection unlocked.
     let reveal = [notify, vec![Effect::Reveal(p.id.clone())]].concat();
-    let moved_p = moved.provider.clone().unwrap_or_else(|| p.clone());
+    let moved_p = moved.provider().cloned().unwrap_or_else(|| p.clone());
     if catalog.as_ref().is_some_and(|c| c.pending) {
         let step = Step::NoModels { back, pending: true, connect: next };
         return (with_step(&moved, &moved_p, step), reveal);
@@ -55,7 +55,7 @@ pub(super) fn connect_transition(d: &Dialog, p: &Provider, step: &Step, (next, e
     // A sign-in with a preset default model selects it and closes instead of opening the Models step
     // (`packages/app/src/providers/connect/dialog-machine.ts:758-767`, `opencode#67447`).
     if let Some(choice) = catalog.as_ref().and_then(|c| c.sign_in_model.clone()) {
-        let done = Dialog { completed: true, provider: Some(Provider { closed: true, ..moved_p }), ..moved };
+        let done = Dialog { completed: true, mode: Mode::Provider(Box::new(Provider { closed: true, ..moved_p })), ..moved };
         return (
             done,
             [
@@ -85,5 +85,5 @@ pub(super) fn finish(d: &Dialog, p: &Provider, has_models: bool, connect: Option
     {
         return (with_step(d, p, Step::NoModels { back, pending: false, connect }), toast);
     }
-    (Dialog { provider: Some(Provider { closed: true, ..p.clone() }), ..d.clone() }, [toast, vec![Effect::Close]].concat())
+    (Dialog { mode: Mode::Provider(Box::new(Provider { closed: true, ..p.clone() })), ..d.clone() }, [toast, vec![Effect::Close]].concat())
 }

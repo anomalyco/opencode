@@ -19,7 +19,7 @@ fn form_input(host: &mut dyn ConnectHost, i: form::Input, tx: &mut Tx) {
 
 fn submit_continue(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let pre = host.connect().dialog().and_then(|o| {
-        let Conn::Form(_, f) = o.dialog.provider.as_ref()?.step.connect()? else { return None };
+        let Conn::Form(_, f) = o.dialog.provider()?.step.connect()? else { return None };
         match f.step.kind {
             form::Kind::Text { .. } => Some(form::Input::TextChanged(o.field.text.clone())),
             form::Kind::Choice { choice: form::Choice::Custom { .. }, .. } => Some(form::Input::CustomChanged(o.field.text.clone())),
