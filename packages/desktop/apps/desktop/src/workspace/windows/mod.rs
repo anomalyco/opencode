@@ -9,8 +9,6 @@
 //! [`adapter`] preserve existing `crate::windows::*` paths, [`Window`], and `impl App` methods,
 //! while `peer`, `open`, `tear`, `settings_sync`, `tray`, and `tear_stories` remain desktop-only.
 
-#![forbid(unsafe_code)]
-
 #[cfg(not(target_arch = "wasm32"))]
 use rune::WindowHandle;
 
