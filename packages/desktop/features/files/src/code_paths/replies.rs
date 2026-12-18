@@ -222,10 +222,15 @@ fn expand_tilde<'a>(norm: &'a str, home: &str) -> Option<Cow<'a, str>> {
     }
     let home_norm = normalize_slashes(home);
     let base = home_norm.trim_end_matches('/');
-    if base.is_empty() {
-        return None;
-    }
-    Some(Cow::Owned(if rest.is_empty() { base.to_owned() } else { format!("{base}/{rest}") }))
+    Some(if rest.is_empty() {
+        if base.is_empty() {
+            Cow::Borrowed("/")
+        } else {
+            Cow::Owned(base.to_owned())
+        }
+    } else {
+        Cow::Owned(format!("{base}/{rest}"))
+    })
 }
 
 fn code_may_match_created(code: &str, created: &CreatedPath<'_>, directory: &str, home: &str) -> bool {
