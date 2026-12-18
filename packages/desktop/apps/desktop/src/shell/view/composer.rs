@@ -307,6 +307,14 @@ impl ComposerHost for App {
     fn composer_accepts_images(&self) -> bool {
         !self.composer_ext.pickers.models_loaded() || self.attachment_input().image
     }
+    fn composer_stage_pasted_image(
+        &mut self,
+        mime: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Option<session_view::composer::attachments::PasteOutcome> {
+        Some(self.stage_pasted_image(mime, ext, bytes))
+    }
     fn composer_paste_rejected(&mut self, title: &str, description: &str) {
         crate::status_toast::fail(self, title, description);
     }
@@ -529,6 +537,10 @@ impl ComposerHost for App {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        // Keep pinned timeline rows riding the composer edge on animated edits (typing line wraps,
+        // `FallbackText::apply` paste, field-menu undo/redo/paste plain, touch Return, and `!`
+        // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
+        tx.follow_edge();
         let before = composer_on_change_guards(self);
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
@@ -543,7 +555,6 @@ impl ComposerHost for App {
         {
             // The + button and the pickers fade out over 200 ms (`editor.tsx:178-182`).
             tx.animated();
-            tx.follow_edge();
             return;
         }
         crate::quote::typed(self, tx);

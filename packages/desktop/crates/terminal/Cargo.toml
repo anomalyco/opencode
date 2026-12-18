@@ -28,7 +28,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "BinaryType", "CloseEvent", "Document", "Element", "Event", "Headers", "MessageEvent", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "RequestMode", "Response", "Url", "WebSocket", "Window"] }
 
 [build-dependencies]
-rune-sha.workspace = true
+sha2 = "0.10"
 
 [lints]
 workspace = true

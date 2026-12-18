@@ -17,84 +17,37 @@ use crate::palette::{Pal, kit, pal};
 use crate::plugin_host::{FlyoutEvent, cx, flyout, native, requests, services};
 
 pub fn all() -> Vec<HostNode> {
-    let mut all = ui_nodes::base_nodes::<App>(
-        |id| cx::with_app(|app| crate::keymap::command_chord(app, id)).flatten(),
-        |command| cx::with_app(|app| catalog_command_chord(app, command)).flatten(),
-    );
+    let mut all = ui_nodes::base_nodes::<App>(|id| {
+        cx::with_app(|app| crate::keymap::active_command_strokes(app, id)).unwrap_or_default()
+    });
     all.extend([
-        ui_nodes::node("image", services::images::node),
-        ui_nodes::node("video", services::video::video_node),
-        ui_nodes::node("surface", super::surface::node),
-        ui_nodes::node("canvas", super::canvas::node),
-        ui_nodes::node("shader", super::shader::node),
-        ui_nodes::node("chart", super::widgets::chart),
-        ui_nodes::node("shimmer", shimmer),
-        ui_nodes::node("switch", switch),
-        ui_nodes::node("select", select),
-        ui_nodes::node("field", field::field),
-        ui_nodes::node("pill", pill),
-        ui_nodes::node("settingsRow", settings_row),
-        ui_nodes::node("settingsList", settings_list),
-        ui_nodes::node("flyoutRow", flyout_row),
-        ui_nodes::node("dialogHeader", dialog_header),
-        ui_nodes::node("tooltip", super::tooltip::node),
-        ui_nodes::node("dragItem", super::dnd::drag_item),
-        ui_nodes::node("dropZone", super::dnd::drop_zone),
-        ui_nodes::node("splitPane", super::split_pane::node),
-        ui_nodes::node("code", super::code_node::node),
-        ui_nodes::node("markdown", markdown::markdown),
-        ui_nodes::node("genUi", gen_ui),
+        ui_nodes::node_fn("image", services::images::node),
+        ui_nodes::node_fn("video", services::video::video_node),
+        ui_nodes::node_fn("surface", super::surface::node),
+        ui_nodes::node_fn("canvas", super::canvas::node),
+        ui_nodes::node_fn("shader", super::shader::node),
+        ui_nodes::node_fn("chart", super::widgets::chart),
+        ui_nodes::node_fn("shimmer", shimmer),
+        ui_nodes::node_fn("switch", switch),
+        ui_nodes::node_fn("select", select),
+        ui_nodes::node_fn("field", field::field),
+        ui_nodes::node_fn("pill", pill),
+        ui_nodes::node_fn("settingsRow", settings_row),
+        ui_nodes::node_fn("settingsList", settings_list),
+        ui_nodes::node_fn("flyoutRow", flyout_row),
+        ui_nodes::node_fn("dialogHeader", dialog_header),
+        ui_nodes::node_fn("tooltip", super::tooltip::node),
+        ui_nodes::node_fn("dragItem", super::dnd::drag_item),
+        ui_nodes::node_fn("dropZone", super::dnd::drop_zone),
+        ui_nodes::node_fn("splitPane", super::split_pane::node),
+        ui_nodes::node_fn("code", super::code_node::node),
+        ui_nodes::node_fn("markdown", markdown::markdown),
+        ui_nodes::node_fn("genUi", gen_ui),
     ]);
     all.extend(native::nodes());
     #[cfg(feature = "office")]
     all.extend(super::office_nodes::all());
     all
-}
-
-/// Resolves the default non-keymap chord of the first entry with id `command` in `App::catalog()`
-/// without building, interning, sorting, or evaluating flags for the full catalog; only the
-/// matched keybind string (or a lower-`order` override of the same id) is parsed, which allocates
-/// a short chord `Vec` inside Rune.
-fn catalog_command_chord(app: &App, command: &str) -> Option<rune::Chord> {
-    let mut best = app.kernel.commands.get(command).map(|entry| {
-        let chord = if entry.bind_id.and_then(crate::keymap::Bind::by_id).is_some() {
-            None
-        } else {
-            entry.chord()
-        };
-        (i64::from(entry.order), chord)
-    });
-    #[cfg(target_arch = "wasm32")]
-    let mut seen_plugin = false;
-    for (_, p) in app.plugins.listed() {
-        for c in &p.half.contribs.borrow().commands {
-            if c.key != command {
-                continue;
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                seen_plugin = true;
-            }
-            let order = c.spec.order.unwrap_or(i64::MAX);
-            if best.is_none_or(|(best_order, _)| order < best_order) {
-                let chord = c
-                    .spec
-                    .bind
-                    .as_deref()
-                    .and_then(|b| b.parse::<rune::Keybind>().ok())
-                    .and_then(|k| k.chords().first().copied());
-                best = Some((order, chord));
-            }
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    if !seen_plugin
-        && let Some((order, chord)) = crate::plugin_host::runtime::psbc_web::loading_command_chord(app, command)
-        && best.is_none_or(|(best_order, _)| order < best_order)
-    {
-        best = Some((order, chord));
-    }
-    best.and_then(|(_, chord)| chord)
 }
 
 /// `ui.genUi`: a ```` ```ui ```` outline as parts (`rune_parts`). In a reply's code block it is

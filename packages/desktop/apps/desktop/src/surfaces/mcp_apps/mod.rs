@@ -30,7 +30,7 @@ mod view;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -152,6 +152,7 @@ mod native {
         pub(super) waker: Option<Arc<dyn Fn() + Send + Sync>>,
         pub(super) focused_tab: Option<u64>,
         pub(super) last_status_seq: u64,
+        quiet_stamp: Cell<Option<McpAppsQuietStamp>>,
         next_mount_gen: u64,
     }
 
@@ -176,6 +177,7 @@ mod native {
                 waker: None,
                 focused_tab: None,
                 last_status_seq: 0,
+                quiet_stamp: Cell::new(None),
                 next_mount_gen: 1,
             }
         }
@@ -407,6 +409,53 @@ mod native {
         })
     }
 
+    /// Exact untracked input stamp gating the per-entry scan in [`pending_work`] once every entry
+    /// is `ViewPhase::Ready` with a live attached, idle, error-free, undrifted tab (no pending
+    /// prompt) and matching host context.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct McpAppsQuietStamp {
+        mcp_apps: (u64, u64),
+        browser: (u64, u64),
+        status_seq: u64,
+        checkout: (u64, u64),
+        source: (u64, u64),
+        flags: (u64, u64),
+        sessions_lineage: (u64, u64),
+        tabs: (u64, u64),
+        theme: usize,
+        theme_gen: u64,
+        locale: usize,
+        appearance_bits: u8,
+    }
+
+    fn quiet_stamp(app: &App, status_seq: u64) -> McpAppsQuietStamp {
+        use rune::Tracked;
+        let slots = &app.kernel.slots;
+        let appearance_bits = u8::from(Tracked::untracked(&app.plugins).dark.get())
+            | (u8::from(rune::theme::blends_srgb()) << 1)
+            | (u8::from(crate::themes::raised_contrast()) << 2)
+            | (u8::from(opencode_ui::readability::active()) << 3);
+        McpAppsQuietStamp {
+            mcp_apps: (slots.cell_id(&MCP_APPS), slots.version(&MCP_APPS)),
+            browser: (
+                Tracked::id(&app.workspace_panes.browser),
+                Tracked::version(&app.workspace_panes.browser),
+            ),
+            status_seq,
+            checkout: (Tracked::id(app.checkout.tracked()), app.checkout.version()),
+            source: (Tracked::id(&app.source), Tracked::version(&app.source)),
+            flags: slots
+                .try_tracked(&crate::session::meta::flags::FLAGS)
+                .map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t))),
+            sessions_lineage: crate::session_cost::sessions_lineage_version(app),
+            tabs: (Tracked::id(&app.tabs), Tracked::version(&app.tabs)),
+            theme: crate::themes::active(),
+            theme_gen: crate::themes::generation(),
+            locale: opencode_i18n::I18N.locale_untracked(),
+            appearance_bits,
+        }
+    }
+
     pub(super) enum PendingWork {
         Idle,
         Immediate,
@@ -421,23 +470,33 @@ mod native {
             || state.load_ready.load(Ordering::Acquire) > 0
             || McpAppHttpServer::has_inbound()
         {
+            state.quiet_stamp.set(None);
             return PendingWork::Immediate;
         }
         if state.entries.is_empty() {
+            state.quiet_stamp.set(None);
             return PendingWork::Idle;
         }
         let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
-        if state.last_status_seq != host.status_seq() {
+        let status_seq = host.status_seq();
+        if state.last_status_seq != status_seq {
+            state.quiet_stamp.set(None);
             return PendingWork::Immediate;
+        }
+        let stamp = quiet_stamp(app, status_seq);
+        if state.quiet_stamp.get() == Some(stamp) {
+            return PendingWork::Idle;
         }
         let active = crate::servers::runtime::active(app);
         let ctx = current_host_context(app);
-        let can_open = can_open_tab(app);
+        let mut can_open: Option<bool> = None;
+        let mut cacheable = true;
         let has_work = state.entries.iter().any(|(key, entry)| {
             if key.server == *active && crate::session::meta::flags::mcp_apps_disabled(app, &key.session) {
                 return true;
             }
             let Some(ready) = entry.ready() else {
+                cacheable = false;
                 return false;
             };
             if ready.sent_context.dark != ctx.dark
@@ -447,26 +506,42 @@ mod native {
                 return true;
             }
             match &ready.tab {
-                TabPhase::Spawning => can_open && is_entry_wanted(app, state, key, entry),
+                TabPhase::Spawning => {
+                    cacheable = false;
+                    *can_open.get_or_insert_with(|| can_open_tab(app))
+                        && is_entry_wanted(app, state, key, entry)
+                }
                 TabPhase::Attached {
                     tab_id,
                     last_loading,
                     last_load_error,
                 } => match host.tab(*tab_id) {
                     Some(tab) => {
+                        if tab.load_error.is_some() {
+                            cacheable = false;
+                        }
                         tab.loading
                             || *last_loading
                             || tab.load_error != *last_load_error
                             || tab.prompts.waiting_on_user()
                             || is_drifted_url(&tab.url, &ready.url)
                     }
-                    None => can_open && is_entry_wanted(app, state, key, entry),
+                    None => {
+                        cacheable = false;
+                        *can_open.get_or_insert_with(|| can_open_tab(app))
+                            && is_entry_wanted(app, state, key, entry)
+                    }
                 },
             }
         });
         if has_work {
+            state.quiet_stamp.set(None);
             PendingWork::WithContext(ctx)
         } else {
+            let settled = cacheable
+                && crate::themes::generation() == stamp.theme_gen
+                && crate::themes::active() == stamp.theme;
+            state.quiet_stamp.set(settled.then_some(stamp));
             PendingWork::Idle
         }
     }

@@ -20,9 +20,8 @@ pub(crate) mod sections;
 pub(crate) mod selection;
 
 pub(crate) use dock::{dock_arming, docked_flight, toggle_dock};
-use peek_chrome::CORRIDOR;
 pub use peek_chrome::{PEEK_DELAY, PEEK_IN, PEEK_OUT, PEEK_SHADOW, PEEK_SHADOW_BLUR};
-pub(crate) use peek_chrome::{collapsed_slot, peek};
+pub(crate) use peek_chrome::{collapsed_slot, peek, peek_held, track_peek};
 pub(super) use peek_chrome::{collapsed_width, sidebar_toggle, toggle_button};
 
 // ---------------------------------------------------------------------------------------------
@@ -233,8 +232,6 @@ pub(crate) struct SidebarLive {
     pub(crate) aside_w: rune::Live<f32>,
     /// `sidebar-inner` surface width (`w + peek_gap`).
     pub(crate) inner_w: rune::Live<f32>,
-    /// `peek-corridor` width (`w + peek_gap + CORRIDOR`).
-    pub(crate) corridor_w: rune::Live<f32>,
     /// Space the header reserves for the toggle at the collapsed end of the flight.
     space_w: rune::Live<f32>,
     /// Physical displacement from the collapsed position, or from the drag anchor.
@@ -250,7 +247,6 @@ impl Default for SidebarLive {
             drag: std::cell::Cell::new(SplitDragState::Idle),
             aside_w: rune::Live::new(SIDEBAR_W + GAP_ROOM),
             inner_w: rune::Live::new(SIDEBAR_W),
-            corridor_w: rune::Live::new(SIDEBAR_W + CORRIDOR),
             space_w: rune::Live::new(0.0),
             toggle_offset: rune::Live::new([0.0, 0.0]),
             bottom_dock_w: rune::Live::new(0.0),
@@ -276,12 +272,6 @@ fn effective_w_untracked(s: &App) -> f32 {
 pub(crate) fn effective_w(s: &App) -> f32 {
     let _ = *s.sidebar_w;
     effective_w_untracked(s)
-}
-
-/// A floating mount covers the panel gutter as additional end padding
-/// (`shell/shell.tsx`, `sidebar-peek.css`, 9b57cc05cb). Rows stay docked in place.
-pub(super) fn surface_width(s: &App) -> f32 {
-    effective_w(s) + if s.peek_state().shown() { GAP_ROOM } else { 0.0 }
 }
 
 /// Narrow untracked `SessionInfo` stamp for the active sidebar surface: Tabs hashes
@@ -519,7 +509,6 @@ fn snap_sidebar_live(s: &App, width: f32, drag_from: Option<f32>) {
     let peek_gap = if s.peek_state().shown() { GAP_ROOM } else { 0.0 };
     lv.aside_w.snap(width + GAP_ROOM);
     lv.inner_w.snap(width + peek_gap);
-    lv.corridor_w.snap(width + peek_gap + CORRIDOR);
     let dx = drag_from.map_or(0.0, |from| sidebar_direction().apply(width - from));
     lv.toggle_offset.snap([dx, 0.0]);
     let laid_w = s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();

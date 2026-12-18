@@ -534,7 +534,7 @@ impl App {
             m
         });
         let key = |p: &Project| latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active);
-        self.projects.sort_by_key(|p| std::cmp::Reverse(key(p)));
+        self.projects.sort_by(|a, b| crate::projects::cmp_projects_at(a, key(a), b, key(b)));
     }
 
     /// Effective UI scale combining window zoom and OS text scale (`packages/app/src/settings/model.tsx`

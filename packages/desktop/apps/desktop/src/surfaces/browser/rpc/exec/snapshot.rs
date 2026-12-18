@@ -21,11 +21,11 @@ use self::stage::{CheckFrameStage, SnapshotStage};
 use super::super::session::SessionAttachment;
 use super::read::{queue_live_frame_refresh, step_live_frame_refresh};
 use super::{ExecPhase, StepOutcome, send_rpc_cdp};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 pub(super) fn try_start(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
 ) -> Option<StepOutcome> {
     match cmd.action_type()? {
@@ -36,9 +36,9 @@ pub(super) fn try_start(
     }
 }
 
-fn start_frames(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_frames(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let (_, host_id) = resolve_guarded_tab(att, app, cmd, "frames")?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     let pending = queue_live_frame_refresh(att, app, host_id);
     if pending.is_empty() {
         return Err(op_fail("Failed to query live frame tree on this tab."));
@@ -48,7 +48,7 @@ fn start_frames(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Re
 
 fn start_snapshot(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     is_find: bool,
 ) -> Result<StepOutcome, Outcome> {
@@ -88,7 +88,7 @@ fn start_snapshot(
             .and_then(Value::as_u64)
             .map_or(DEFAULT_MAX_CHARS, |v| (v as usize).clamp(1_000, 100_000)),
     };
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     let expected_gen = cmd.generation.unwrap_or_else(|| att.generation_of(host_id));
     let expected_target = cmd.target.clone();
     let (cdp_session, stage) = if frame_id.is_some() {
@@ -114,7 +114,7 @@ fn start_snapshot(
     })))
 }
 
-pub(super) fn step_frames(att: &mut SessionAttachment, app: &mut App, st: &mut FramesState) -> Option<Outcome> {
+pub(super) fn step_frames(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, st: &mut FramesState) -> Option<Outcome> {
     match step_live_frame_refresh(att, app, st.host_id, &mut st.pending, Some(&mut st.top_tree)) {
         Ok(false) => return None,
         Ok(true) => {}

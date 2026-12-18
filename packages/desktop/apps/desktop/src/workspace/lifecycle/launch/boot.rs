@@ -663,7 +663,11 @@ impl App {
         // A window that started in its opener's copy (a torn-out tab's) reads only what it
         // lacks: the copy is live, and newer than these reads.
         let joined = crate::windows::peer::joined(self);
-        if !joined || self.projects.is_empty() { *self.projects = opencode_kit::model::parse_projects(&f.projects); }
+        if !joined || self.projects.is_empty() {
+            let mut projects = opencode_kit::model::parse_projects(&f.projects);
+            crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), &mut projects);
+            *self.projects = projects;
+        }
         if let Some(a) = f.active.as_ref().filter(|_| !joined) {
             let map = a.get("data").unwrap_or(a);
             *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();

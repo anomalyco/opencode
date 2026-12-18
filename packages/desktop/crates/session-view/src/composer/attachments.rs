@@ -177,10 +177,28 @@ pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteOutcome {
     Attached,
-    /// Rejected with a user-visible toast (e.g. >20 MiB or non-vision model); do not fall through
-    /// to another image decoder or double-toast.
+    /// Rejected (silently when attachments are blocked, or with a user-visible toast such as >20 MiB
+    /// inline, oversized or unavailable upload, or a host that does not stage images for non-vision
+    /// models); do not fall through to another image decoder or double-toast.
     Rejected,
     Unhandled,
+}
+
+fn image_extension<'a>(mime: &str, ext: &'a str) -> &'a str {
+    match mime.split(';').next().unwrap_or_default().trim() {
+        m if m.eq_ignore_ascii_case("image/png") => "png",
+        m if m.eq_ignore_ascii_case("image/jpeg") || m.eq_ignore_ascii_case("image/jpg") => "jpg",
+        m if m.eq_ignore_ascii_case("image/webp") => "webp",
+        m if m.eq_ignore_ascii_case("image/gif") => "gif",
+        _ => {
+            let trimmed = ext.trim().trim_start_matches('.');
+            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                trimmed
+            } else {
+                "png"
+            }
+        }
+    }
 }
 
 /// Picks the lowest unused `pasted-image-N.<ext>` name across `existing`.
@@ -201,7 +219,9 @@ pub fn next_pasted_name(kind: &str, ext: &str, taken: impl Fn(&str) -> bool) -> 
 }
 
 /// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`,
-/// enforcing the 20 MiB inline limit and the selected model's vision support with a clear toast.
+/// staging them as an uploaded path attachment when the selected model cannot read images inline
+/// (falling back to a rejection toast when the host cannot stage them) and enforcing the 20 MiB
+/// inline limit otherwise.
 pub fn try_attach_pasted_image<S: ComposerHost>(
     s: &mut S,
     mime: &str,
@@ -215,13 +235,19 @@ pub fn try_attach_pasted_image<S: ComposerHost>(
     if bytes.is_empty() {
         return PasteOutcome::Unhandled;
     }
+    let accepts = s.composer_accepts_images();
+    if !accepts
+        && let Some(outcome) = s.composer_stage_pasted_image(mime, image_extension(mime, ext), &bytes)
+    {
+        return outcome;
+    }
     if bytes.len() > MAX_BYTES {
         let title = opencode_i18n::t!("rune.attach.failed");
         let desc = opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = MAX_BYTES >> 20);
         s.composer_paste_rejected(title, &desc);
         return PasteOutcome::Rejected;
     }
-    if !s.composer_accepts_images() {
+    if !accepts {
         let title = opencode_i18n::t!("rune.attach.failed");
         s.composer_paste_rejected(title, "The selected model does not support image attachments.");
         return PasteOutcome::Rejected;

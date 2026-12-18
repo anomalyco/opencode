@@ -146,12 +146,13 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let touch = cx.touch_controls();
     session_view::style::set_pointer(cx.hover_none(), touch);
     // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
-    // height subscription so short desktop windows never rebuild per pixel). Touch viewports read
-    // Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so phones
-    // rotated to landscape (`932×430`) stay narrow at full width and `resizes-content` tablet
-    // keyboards never flip wide -> narrow mid-typing.
+    // height subscription so short desktop windows never rebuild per pixel). Web touch viewports
+    // read Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so
+    // rotated phones (`932×430`) stay narrow; native desktop omits the height check because
+    // Windows leaves `unoccluded_viewport_size()` equal to the live window size, so a docked touch
+    // keyboard shrinking height below 500 pt must not collapse Sidebar layout into narrow mode.
     let was_narrow = s.layout.narrow.is_narrow();
-    let measured = if touch {
+    let measured = if cfg!(target_arch = "wasm32") && touch {
         let (uw, uh) = cx.unoccluded_viewport_size();
         if uw.is_finite() && uw > 0.0 { s.layout.narrow.measure_viewport(uw, uh, true) } else { was_narrow }
     } else {
@@ -652,11 +653,11 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     if side_tabs && chrome().sidebar_header() {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
-    let foot_clear = sb.foot_clear;
+    let foot_clear = safe_area::shell_foot_clear(sb.foot_clear, kb, chrome(), cx);
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
-    let mut body = row().key("window-body").w_full().grow(1.0).min_h(0.0);
+    let mut body = sidebar::track_peek(s, row().key("window-body").w_full().grow(1.0).min_h(0.0));
     // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129); mouse
     // Back/Forward side buttons step it on button-down via `on_button` (Rune exposes no release
     // handler for extra buttons, and `on_button` avoids exposing a no-op `AXPress`/`Invoke`
@@ -775,20 +776,14 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     }
     if let Route::Session { server, id } = &*s.route {
         let root = s.root_of(id);
-        if crate::tabs::pins::visible_refs(s)
-            .iter()
-            .any(|r| r.server == *server && r.session_id == root)
-        {
+        if crate::tabs::pins::is_visible_pin(s, server, root) {
             let prefix = if side { "pin-" } else { "pin-h-" };
             return Some(format!("{prefix}{}\0{root}", server.as_str()));
         }
     }
     let uid = s.current_tab_str()?;
     if side {
-        crate::tabs::sections::laid(s)
-            .visible()
-            .any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))
-            .then(|| format!("sec-tab-{uid}"))
+        crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
     } else {
         Some(format!("t-{uid}"))
     }

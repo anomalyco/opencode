@@ -10,8 +10,8 @@ use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
 use super::super::format::{compare_automations, local_tz_offsets, trigger_label};
-use super::{AUTOMATIONS, CmdOffer, ServerState};
-use crate::App;
+use super::super::host::AutomationsHost;
+use super::{CmdOffer, ServerState};
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -221,7 +221,7 @@ fn row_recipient_id(action: &AutomationAction) -> Option<&str> {
 }
 
 fn resolve_title<'a>(
-    s: &'a App,
+    s: &'a dyn AutomationsHost,
     session_titles: Option<&FxHashMap<&'a str, &'a str>>,
     tab_titles: &FxHashMap<(&'a str, &'a str), &'a str>,
     srv_key: &'a ServerKey,
@@ -307,42 +307,38 @@ fn build_entry(
 
 /// The title of session `id` on `server`, when the app knows it: from the server the window works
 /// against, or from an open tab.
-pub fn session_title(s: &App, server: &ServerKey, id: &str) -> Option<String> {
-    if server == crate::servers::runtime::active(s)
+pub fn session_title(s: &dyn AutomationsHost, server: &ServerKey, id: &str) -> Option<String> {
+    if server == s.active_server()
         && let Some(info) = s.session(id)
         && !info.title.trim().is_empty()
     {
         return Some(info.title.to_string());
     }
-    s.tabs
-        .iter()
-        .find(|t| !t.is_draft() && t.server == *server && t.id == id && !t.title.trim().is_empty())
-        .map(|t| t.title.clone())
+    s.session_tab_title(server, id).map(str::to_owned)
 }
 
-pub fn projection(s: &App) -> Projection {
-    let st = s.kernel.slots.get(&AUTOMATIONS);
-    let active_srv = crate::servers::runtime::active(s);
+pub fn projection(s: &dyn AutomationsHost) -> Projection {
+    let st = s.automations();
+    let active_srv = s.active_server();
     let total_rows: usize = st.servers.values().map(|srv| srv.rows.len()).sum();
     if total_rows == 0 {
         st.clear_entries_cache();
         return Projection::empty();
     }
 
-    let projects = &*s.projects;
-    let sessions = &*s.sessions;
-    let tabs = &*s.tabs;
+    let projects = s.projects();
+    // `sessions_structural_version` below keys the cache without subscribing `automations-panel`
+    // to raw `.cost` ticks; `sync_selection` touches `AUTOMATIONS` when a structural session update
+    // changes any projected entry while the screen is open.
+    let sessions = s.sessions_untracked();
     let stamp = EntriesStamp {
-        slot_id: s.kernel.slots.cell_id(&AUTOMATIONS),
+        slot_id: s.automations_cell_id(),
         rows_version: st.rows_version,
-        projects: (
-            rune::Tracked::id(&s.projects),
-            rune::Tracked::version(&s.projects),
-        ),
-        sessions: crate::session_cost::sessions_structural_version(s),
-        tabs: (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
+        projects: s.projects_stamp(),
+        sessions: s.sessions_structural_version(),
+        tabs: s.tabs_stamp(),
         locale: opencode_i18n::I18N.locale(),
-        tz_offsets: local_tz_offsets(*s.now_ms),
+        tz_offsets: local_tz_offsets(s.now_ms()),
     };
     if let Ok(cache) = st.entries_cache.try_borrow()
         && let Some(hit) = cache.as_ref()
@@ -403,7 +399,7 @@ pub fn projection(s: &App) -> Projection {
     let mut session_titles: Option<FxHashMap<&str, &str>> = None;
     if active_session_refs > 1
         && !sessions.is_empty()
-        && sessions.len() < crate::session_catalog::THRESHOLD
+        && sessions.len() < opencode_runtime::catalog::THRESHOLD
     {
         let mut map: FxHashMap<&str, &str> = FxHashMap::default();
         map.reserve(sessions.len());
@@ -414,13 +410,12 @@ pub fn projection(s: &App) -> Projection {
     }
 
     let mut tab_titles: FxHashMap<(&str, &str), &str> = FxHashMap::default();
-    if has_session_refs && !tabs.is_empty() {
-        tab_titles.reserve(tabs.len());
-        for t in tabs {
-            if !t.is_draft() && !t.title.trim().is_empty() {
-                tab_titles
-                    .entry((t.server.as_str(), t.id.as_str()))
-                    .or_insert(t.title.as_str());
+    if has_session_refs {
+        let titles = s.session_tab_titles();
+        if !titles.is_empty() {
+            tab_titles.reserve(titles.len());
+            for (srv, id, title) in titles {
+                tab_titles.entry((srv, id)).or_insert(title);
             }
         }
     }
@@ -497,12 +492,43 @@ pub fn projection(s: &App) -> Projection {
     projection
 }
 
-pub fn entries(s: &App) -> Rc<[Rc<Entry>]> {
+pub fn entries(s: &dyn AutomationsHost) -> Rc<[Rc<Entry>]> {
     projection(s).entries
 }
 
-pub fn filtered_entries<'a>(s: &App, all: &'a [Rc<Entry>]) -> Vec<&'a Rc<Entry>> {
-    let raw = s.kernel.slots.get(&AUTOMATIONS).query.text.trim();
+/// Refreshes the cached projection and reconciles `selected` while Automations is open.
+/// When `check_sessions` is true and any projected entry changed without moving `selected`,
+/// touches `AUTOMATIONS` so `automations-panel` rebuilds despite reading `s.sessions` untracked.
+pub(super) fn sync_selection(s: &mut dyn AutomationsHost, check_sessions: bool) -> bool {
+    let prev = check_sessions
+        .then(|| {
+            s.automations_untracked()
+                .entries_cache
+                .try_borrow()
+                .ok()
+                .and_then(|c| c.as_ref().map(|hit| Rc::clone(&hit.projection.entries)))
+        })
+        .flatten();
+    let all = projection(s).entries;
+    let filtered = filtered_entries(s, &all);
+    let want_sel = selected_entry(s, &filtered).map(|e| e.key.as_str());
+    if s.automations_untracked().selected.as_deref() != want_sel {
+        s.automations_mut().selected = want_sel.map(str::to_owned);
+        return true;
+    }
+    if prev.is_some_and(|old| {
+        !Rc::ptr_eq(&old, &all)
+            && (old.len() != all.len()
+                || old.iter().zip(all.iter()).any(|(a, b)| !Rc::ptr_eq(a, b)))
+    }) {
+        s.touch_automations();
+        return true;
+    }
+    false
+}
+
+pub fn filtered_entries<'a>(s: &dyn AutomationsHost, all: &'a [Rc<Entry>]) -> Vec<&'a Rc<Entry>> {
+    let raw = s.automations().query.text.trim();
     if raw.is_empty() {
         return all.iter().collect();
     }
@@ -518,8 +544,11 @@ pub fn filtered_entries<'a>(s: &App, all: &'a [Rc<Entry>]) -> Vec<&'a Rc<Entry>>
         .collect()
 }
 
-pub fn selected_entry<'a>(s: &App, filtered: &[&'a Rc<Entry>]) -> Option<&'a Rc<Entry>> {
-    let sel = s.kernel.slots.get(&AUTOMATIONS).selected.as_deref();
+pub fn selected_entry<'a>(
+    s: &dyn AutomationsHost,
+    filtered: &[&'a Rc<Entry>],
+) -> Option<&'a Rc<Entry>> {
+    let sel = s.automations().selected.as_deref();
     sel.and_then(|k| filtered.iter().copied().find(|e| e.key == k))
         .or_else(|| filtered.first().copied())
 }
@@ -529,54 +558,32 @@ pub fn multi_project(all: &[Rc<Entry>]) -> bool {
         .is_some_and(|first| all[1..].iter().any(|e| e.project_name != first.project_name))
 }
 
-pub(super) fn return_tab_dir(s: &App, server: &ServerKey) -> Option<String> {
-    let uid = s.gestures.home_return_tab.as_deref()?;
-    let tab = s.tab(uid).filter(|t| crate::servers::runtime::same_peer_key(&t.server, server))?;
-    let dir = if !tab.is_draft()
-        && crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s))
-    {
-        s.session(&tab.id)
-            .map(|i| i.directory.as_str())
-            .filter(|d| !d.is_empty())
-            .unwrap_or(tab.directory.as_str())
-    } else {
-        tab.directory.as_str()
-    };
-    (!dir.is_empty()).then(|| dir.to_owned())
-}
-
-fn default_draft_dir(s: &App, server: &ServerKey) -> Option<String> {
-    if let Some(dir) = return_tab_dir(s, server) {
+fn default_draft_dir(s: &dyn AutomationsHost, server: &ServerKey) -> Option<String> {
+    if let Some(dir) = s.return_tab_dir(server) {
         return Some(dir);
     }
-    if server == crate::servers::runtime::active(s) {
-        if let Some(dir) = s
-            .last_used_project()
-            .map(|p| p.directory.as_str())
-            .filter(|d| !d.is_empty())
-        {
+    if server == s.active_server() {
+        if let Some(dir) = s.last_used_project_dir().filter(|d| !d.is_empty()) {
             return Some(dir.to_owned());
         }
-        if let Some(dir) = crate::start_location::server_directory(s).filter(|d| !d.is_empty()) {
+        if let Some(dir) = s.server_directory().filter(|d| !d.is_empty()) {
             return Some(dir.to_owned());
         }
-        return (!s.default_dir.is_empty()).then(|| (*s.default_dir).clone());
+        let default = s.default_dir();
+        return (!default.is_empty()).then(|| default.to_owned());
     }
-    s.tabs
-        .iter()
-        .find(|t| t.server == *server && !t.directory.is_empty())
-        .map(|t| t.directory.clone())
+    s.first_tab_dir(server).map(str::to_owned)
 }
 
-pub fn draft_target(s: &App, selected: Option<&Entry>) -> Option<(ServerKey, String)> {
-    let st = s.kernel.slots.get(&AUTOMATIONS);
+pub fn draft_target(s: &dyn AutomationsHost, selected: Option<&Entry>) -> Option<(ServerKey, String)> {
+    let st = s.automations();
     if let Some(entry) = selected {
         let srv = st.servers.get(&entry.server)?;
         let offered = srv.commands.get(&entry.row.directory) == Some(&CmdOffer::Offered)
             || srv.commands.get("") == Some(&CmdOffer::Offered);
         return offered.then(|| (entry.server.clone(), entry.row.directory.clone()));
     }
-    let active = crate::servers::runtime::active(s);
+    let active = s.active_server();
     let pick = |key: &ServerKey, srv: &ServerState| -> Option<String> {
         if let Some((d, _)) = srv
             .commands

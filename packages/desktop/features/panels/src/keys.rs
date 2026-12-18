@@ -26,12 +26,11 @@ pub fn select_adjacent_side_tab(host: &mut dyn PanelsHost, offset: i32, tx: &mut
     if keys.len() <= 1 {
         return false;
     }
-    let empty = SessionTabs::default();
-    let stored = host
-        .side()
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(&reg.session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let cur = reg.pane_active(pane, stored);
     if let Some(next) = adjacent(&keys, cur.as_deref(), offset) {
         select_side_tab(host, &next, tx);
@@ -386,8 +385,11 @@ fn close_pane_active_tab(
     tx: &mut Tx,
 ) -> bool {
     let pane_act = reg.and_then(|r| {
-        let empty = SessionTabs::default();
-        let stored = host.side().sessions.get(sid).map_or(&empty, |s| &s.tab_state.tabs);
+        let stored = if let Some(s) = host.side().sessions.get(sid) {
+            &s.tab_state.tabs
+        } else {
+            SessionTabs::empty()
+        };
         r.pane_active(pane, stored)
     });
     if let Some(nt) = shown_new_tab(host, sid, pane, pane_act.as_deref()).cloned() {

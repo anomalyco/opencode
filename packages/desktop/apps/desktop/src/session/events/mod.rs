@@ -391,8 +391,9 @@ impl App {
             if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
         }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
-        if ty == "project.updated" && let Some(updated) = opencode_kit::model::parse_project(data) {
-            match self.projects.iter_mut().find(|p| p.id == updated.id && updated.id != "global") {
+        if ty == "project.updated" && let Some(mut updated) = opencode_kit::model::parse_project(data) {
+            crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+            match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
                 Some(p) => *p = updated,
                 None => self.projects.push(updated),
             }

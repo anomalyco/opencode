@@ -1,6 +1,6 @@
 //! The narrow titlebar's tabs (`titlebar.tsx:581-706`, `titlebar.css:32-107`): one trigger in
-//! place of Search and the tab strip, showing the open tab's avatar, title and the tab
-//! count, which opens a drawer of every tab, New session, Search, Settings and Help.
+//! place of Home, Search and the tab strip, showing the open tab's avatar, title and the tab
+//! count, which opens a drawer of every tab, New session, Home, Search, Settings and Help.
 
 use opencode_i18n::t;
 use rune::{El, Icon, PointerPress, TextStyle, Tx, col, el, icon, row, text};
@@ -42,6 +42,13 @@ pub fn toggle_tabs_drawer(host: &mut dyn NarrowHost, tx: &mut Tx) {
 
 fn press_new_session(host: &mut dyn NarrowHost, tx: &mut Tx) {
     host.new_session(tx);
+    crate::tabs_drawer(host, TabsEvent::Close, tx);
+}
+
+fn press_home(host: &mut dyn NarrowHost, tx: &mut Tx) {
+    if !host.home_shown() {
+        host.open_home(tx);
+    }
     crate::tabs_drawer(host, TabsEvent::Close, tx);
 }
 
@@ -88,6 +95,7 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         (Some(t), None) => s.tab_avatar(p, &t.uid),
     };
     let title = match &tab {
+        None if s.home_shown() => t!("home.title").to_owned(),
         None => t!("command.session.new").to_owned(),
         Some(t) => t.title.clone(),
     };
@@ -120,8 +128,28 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     b
 }
 
+const DRAWER_MT: f32 = 8.0;
+const DRAWER_GAP: f32 = 8.0;
+const FOOT_PT: f32 = 8.0;
+const FOOT_GAP: f32 = 4.0;
+const ROW_H_TOUCH: f32 = 44.0;
+const ROW_H_POINTER: f32 = 28.0;
+/// Minimum tab-list height (two 44 pt rows plus one 2 pt gap) required before keeping the
+/// footer pinned; shorter viewports scroll tabs and footer together in a single viewport.
+const MIN_TABS_H: f32 = 44.0 * 2.0 + 2.0;
+
+fn button_height() -> f32 {
+    if opencode_ui::style::touch_controls() { ROW_H_TOUCH } else { ROW_H_POINTER }
+}
+
 /// The drawer's contents (`mobile-tabs-drawer`): 8 below the handle, its sections 8 apart.
 pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
+    let h = s.narrow_state().height();
+    drawer_for_height(s, p, if h > 0.0 { h } else { 800.0 / s.zoom().max(0.5) })
+}
+
+pub(crate) fn drawer_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f32) -> El {
+    let home = s.home_shown();
     let current = s.current_tab_uid();
     let all_tabs = s.narrow_tabs();
     let pinned_count = all_tabs.iter().take_while(|t| t.pinned).count();
@@ -145,6 +173,22 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .focus_inset(p)
         .hover(p.layer2)
         .on_press(|s: &mut H, tx: &mut Tx| press_new_session(s, tx));
+    let mut home_row = button(
+        "narrow-tabs-home",
+        home.then_some(p.pressed),
+        &SESSIONS_STACK,
+        16.0,
+        t!("home.title"),
+        if home { p.text } else { p.faint },
+        if home { p.icon } else { p.icon_faint },
+    )
+    .w_full()
+    .focus_inset(p)
+    .hover(if home { rune::Color::TRANSPARENT } else { p.layer2 })
+    .on_press(|s: &mut H, tx: &mut Tx| press_home(s, tx));
+    if home {
+        home_row = home_row.fill(p.layer2);
+    }
     let search = button("narrow-tabs-search", None, &ic::MAGNIFYING_GLASS, 16.0, t!("command.session.search"), p.faint, p.icon_faint)
         .w_full()
         .focus_inset(p)
@@ -161,31 +205,48 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .focus_inset(p)
         .hover(p.layer2)
         .on_press(|s: &mut H, tx: &mut Tx| press_help(s, tx));
-    col()
+    let foot = col()
+        .key("narrow-tabs-foot")
+        .w_full()
+        .gap(FOOT_GAP)
+        .pt(FOOT_PT)
+        .child(el().key("rule").pin(Some(0.0), Some(0.0), Some(0.0), None).h(hairline).fill(p.border_muted))
+        .child(home_row)
+        .child(search)
+        .child(row().key("narrow-tabs-utility").w_full().gap(FOOT_GAP).center_y().child(settings).child(help));
+    let fixed_h = DRAWER_MT + 2.0 * DRAWER_GAP + FOOT_PT + 2.0 * FOOT_GAP + 4.0 * button_height();
+    let sticky_foot = opencode_ui::sheet::content_max_h(win_h) >= fixed_h + MIN_TABS_H;
+    let drawer = col()
         .key("narrow-tabs-drawer")
         .w_full()
-        .mt(8.0)
-        .gap(8.0)
-        .min_h(0.0)
-        // The drawer's vertical tab strip: no bar, as Desktop hides it (`no-scrollbar`, `tab-strip.tsx:629`).
-        .child(opencode_ui::scroller::scroller("narrow-tabs-scroll").hidden(col().w_full().shrink().min_h(0.0), tabs))
-        .child(new.w_full())
-        .child(
-            col()
-                .key("narrow-tabs-foot")
-                .w_full()
-                .gap(4.0)
-                .pt(8.0)
-                .child(el().key("rule").pin(Some(0.0), Some(0.0), Some(0.0), None).h(hairline).fill(p.border_muted))
-                .child(search)
-                .child(row().key("narrow-tabs-utility").w_full().gap(4.0).center_y().child(settings).child(help)),
-        )
+        .mt(DRAWER_MT)
+        .gap(DRAWER_GAP)
+        .shrink()
+        .min_h(0.0);
+    if sticky_foot {
+        drawer
+            // The drawer's vertical tab strip: no bar, as Desktop hides it (`no-scrollbar`, `tab-strip.tsx:629`).
+            .child(opencode_ui::scroller::scroller("narrow-tabs-scroll").hidden(col().w_full().shrink().min_h(0.0), tabs))
+            .child(new.w_full())
+            .child(foot)
+    } else {
+        // On short viewports (such as phone landscape), scroll tabs and footer together in one
+        // viewport so the tab list never collapses to zero or pushes footer actions past `max_h`.
+        let body = col()
+            .key("narrow-tabs-body")
+            .w_full()
+            .gap(DRAWER_GAP)
+            .child(tabs)
+            .child(new.w_full())
+            .child(foot);
+        drawer.child(opencode_ui::scroller::scroller("narrow-tabs-scroll").hidden(col().w_full().shrink().min_h(0.0), body))
+    }
 }
 
 /// A drawer button: 28 tall (44 tall under `touch_controls()`, matching `tab_row`),
 /// `px-2 gap-2`, 6 pt corners, `glyph` at `size` and `label`.
 fn button(key: &str, washed: Option<rune::Color>, glyph: &'static rune::Icon, size: f32, label: &str, ink: rune::Color, glyph_ink: rune::Color) -> El {
-    let h = if opencode_ui::style::touch_controls() { 44.0 } else { 28.0 };
+    let h = button_height();
     row()
         .key(key.to_owned())
         .role("button")

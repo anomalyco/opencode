@@ -239,7 +239,7 @@ impl Dependencies {
             self.diagram.then(|| (s.diagrams().open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), crate::genui::diagram_width_for(s, Some(session)).to_bits())),
             self.media_stamp(s, session),
             self.text_stamp(s, session),
-            super::code_wrap_stamp(s.code_wrap_overrides(), key),
+            s.code_wrap_row_info(key).0,
         ).hash(&mut h);
         h.finish()
     }

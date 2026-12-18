@@ -391,9 +391,12 @@ impl App {
             return visible;
         };
         let active_srv = crate::servers::runtime::active(self);
-        let empty = SessionTabs::default();
         let side = self.kernel.slots.get(&crate::panels::SIDE);
-        let tabs = side.sessions.get(&reg.session_id).map_or(&empty, |st| &st.tab_state.tabs);
+        let tabs = if let Some(st) = side.sessions.get(&reg.session_id) {
+            &st.tab_state.tabs
+        } else {
+            SessionTabs::empty()
+        };
         let panel_surfaces = self.workspace_panes.browser.panel_surfaces.borrow();
         for pane in SESSION_PANES {
             if !pane_is_open(pane, side_is_open, bottom_is_open) {

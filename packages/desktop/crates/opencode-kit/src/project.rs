@@ -68,8 +68,8 @@ fn str_of(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
 }
 
-fn int_of(v: &Value) -> i64 {
-    v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)
+fn opt_int_of(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))
 }
 
 type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
@@ -118,6 +118,7 @@ fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut Hash
 }
 
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
+static GIT_VERSION: AtomicU64 = AtomicU64::new(0);
 
 static SANDBOX_STORE: OnceLock<Mutex<ScopedMap<crate::path::Directories>>> = OnceLock::new();
 static GIT_STORE: OnceLock<Mutex<ScopedMap<bool>>> = OnceLock::new();
@@ -163,6 +164,12 @@ pub(crate) fn estimated_bytes() -> usize {
 /// a project's worktree list.
 pub fn project_sandboxes_version() -> u64 {
     SANDBOX_VERSION.load(Ordering::Acquire)
+}
+
+/// Monotonic version bumped whenever a project's cached Git flag changes in [`parse_project`] or
+/// [`commit_projects`].
+pub fn project_git_version() -> u64 {
+    GIT_VERSION.load(Ordering::Acquire)
 }
 
 /// Non-canonical worktree directories the server reported on project `id` (`sandboxes`).
@@ -463,10 +470,16 @@ pub fn parse_project(p: &Value) -> Option<Project> {
             let mut outer = project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
             scoped_entry(&mut outer, scope).insert(id.clone(), has_vcs);
         });
-        with_scope(|scope| {
+        let git_changed = with_scope(|scope| {
             let mut outer = git_store().lock().unwrap_or_else(PoisonError::into_inner);
-            scoped_entry(&mut outer, scope).insert(id.clone(), is_git);
+            scoped_entry(&mut outer, scope)
+                .insert(id.clone(), is_git)
+                .unwrap_or(false)
+                != is_git
         });
+        if git_changed {
+            GIT_VERSION.fetch_add(1, Ordering::Release);
+        }
         with_scope(|scope| {
             let mut outer = meta_store().lock().unwrap_or_else(PoisonError::into_inner);
             scoped_entry(&mut outer, scope).insert(id.clone(), meta);
@@ -495,9 +508,12 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         id,
         name,
         directory: dir,
-        // `time.active`, the order the server lists projects in (`desc(time_active), asc(id)`); a
-        // server from before it had one has `time.updated`.
-        active: Some(int_of(&p["time"]["active"])).filter(|a| *a > 0).unwrap_or_else(|| int_of(&p["time"]["updated"])),
+        // `time.active`, the order the server lists projects in (`desc(time_active), asc(id)`); keep
+        // an explicit `0` and fall back to `time.updated` only when absent, null, or invalid.
+        active: opt_int_of(&p["time"]["active"])
+            .filter(|a| *a >= 0)
+            .or_else(|| opt_int_of(&p["time"]["updated"]))
+            .unwrap_or(0),
         icon: ProjectIcon::parse(&p["icon"]),
     })
 }
@@ -512,6 +528,7 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
     let any_id = raw.iter().any(|w| !w.project.id.is_empty());
     let any_sandboxes = raw.iter().any(|w| !w.project.id.is_empty() && !w.sandboxes.is_empty());
     with_scope(|scope| {
+        let mut git_changed = false;
         if any_id {
             {
                 let mut outer = project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
@@ -526,8 +543,13 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                 let mut outer = git_store().lock().unwrap_or_else(PoisonError::into_inner);
                 let store = scoped_entry(&mut outer, scope);
                 for w in &raw {
-                    if !w.project.id.is_empty() {
-                        store.insert(w.project.id.clone(), w.is_git);
+                    if !w.project.id.is_empty()
+                        && store
+                            .insert(w.project.id.clone(), w.is_git)
+                            .unwrap_or(false)
+                            != w.is_git
+                    {
+                        git_changed = true;
                     }
                 }
             }
@@ -566,6 +588,9 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                     }
                 }
             }
+        }
+        if git_changed {
+            GIT_VERSION.fetch_add(1, Ordering::Release);
         }
         if changed > 0 {
             SANDBOX_VERSION.fetch_add(changed, Ordering::Release);

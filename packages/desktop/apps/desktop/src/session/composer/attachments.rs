@@ -125,6 +125,9 @@ impl AttachmentsHost for App {
     }
 }
 
+/// Matches Rune's 32 MiB encoded clipboard image limit (`rune_transfer::clipboard::MAX_IMAGE_BYTES`).
+const MAX_STAGED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
 impl App {
     pub fn attach_path(&mut self, path: &Path) {
         opencode_feature_composer_input::attachments::attach_path(self, path);
@@ -140,6 +143,35 @@ impl App {
 
     pub fn pick_attachment(&mut self, tx: &mut Tx) {
         opencode_feature_composer_input::attachments::pick_attachment(self, tx);
+    }
+
+    /// Uploads clipboard image bytes to the server's temp directory when the selected model does
+    /// not accept inline images, so the agent receives a server-readable path attachment.
+    pub(crate) fn stage_pasted_image(
+        &mut self,
+        mime: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> session_view::composer::attachments::PasteOutcome {
+        use session_view::composer::attachments::{PasteOutcome, next_pasted_name};
+        if !crate::dropzone::accepts_attachments(self) {
+            return PasteOutcome::Rejected;
+        }
+        if bytes.len() > MAX_STAGED_IMAGE_BYTES {
+            let desc = opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = MAX_STAGED_IMAGE_BYTES >> 20);
+            crate::status_toast::fail(self, opencode_i18n::t!("prompt.toast.uploadFailed.title"), desc);
+            return PasteOutcome::Rejected;
+        }
+        let live = self.live();
+        let payload = if live { bytes.to_vec() } else { Vec::new() };
+        let a = &self.composer_ext.attach;
+        let name = next_pasted_name("image", ext, |name| {
+            a.files.iter().any(|f| f.name == name)
+                || a.paths.iter().any(|p| p.name == name)
+                || a.uploads.list().iter().any(|u| u.name == name)
+        });
+        upload_clipboard(self, name, mime, payload);
+        if live { PasteOutcome::Attached } else { PasteOutcome::Rejected }
     }
 }
 

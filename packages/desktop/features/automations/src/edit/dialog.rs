@@ -8,9 +8,7 @@ use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dia
 use rune::{Cx, Direction, El, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::{ButtonVariant, ControlSize, DateTimeField, Kit, TextArea, TextAreaMetrics, TextInput};
 
-use crate::App;
-
-use super::super::AUTOMATIONS;
+use super::super::AutomationsHost;
 use super::super::format::{local_tz_name, relative_time};
 use super::schedule::{Fields, Problem};
 use super::{Edit, Form, Phase, Schedule};
@@ -20,12 +18,12 @@ pub(super) const HINT: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0);
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(18.0);
 const MONO: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).mono();
 
-pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
-    let st = s.kernel.slots.get(&AUTOMATIONS);
+pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let st = s.automations();
     let Edit::Open(form) = &st.edit else {
         return Vec::new();
     };
-    let (f, k, now) = (&st.edit_fields, &kit(p), *s.now_ms);
+    let (f, k, now) = (&st.edit_fields, &kit(p), s.now_ms());
     let saving = matches!(form.phase, Phase::Saving(_));
     let title = t!("rune.automations.edit.title");
     // The calendar popovers, drawn over the dialog.
@@ -37,14 +35,14 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .label(t!("rune.automations.edit.name"))
         .selection_style(p.field_selection)
         .disabled(saving)
-        .on_edit(|s: &mut App| &mut super::fields_mut(s).name)
-        .on_change(super::changed)
-        .on_submit(super::submit)
+        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.name)
+        .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
+        .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
         .build(k)
         .key("auto-edit-name");
     let name_problem = f.name.text.trim().is_empty().then_some(Problem::NoName);
-    let schedule = super::schedule_view::view(p, form, f, now, saving, &mut layer);
-    let ends = ends(p, k, form, f, now, saving, &mut layer);
+    let schedule = super::schedule_view::view::<H>(p, form, f, now, saving, &mut layer);
+    let ends = ends::<H>(p, k, form, f, now, saving, &mut layer);
 
     let fields = col()
         .key("auto-edit-form")
@@ -55,30 +53,30 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .gap(20.0)
         .child(group("auto-edit-name-group", vec![label(p, t!("rune.automations.edit.name")), name]).children(problem_line(p, name_problem)))
         .child(schedule)
-        .child(body(p, k, form, f, saving))
+        .child(body::<H>(p, k, form, f, saving))
         .child(ends);
     // Its content's height until the card reaches its most, then it scrolls.
     let viewport = col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::strength(16.0));
-    let scroll = session_view::scroller::scroller("auto-edit-scroll").build::<App>(p, viewport, fields);
+    let scroll = session_view::scroller::scroller("auto-edit-scroll").build::<H>(p, viewport, fields);
 
     let card = dialog_card(p, DialogKind::Form)
         .key("auto-edit-card")
         .role("dialog")
         .label_static(title)
         .clip_soft(0.0)
-        .modal_tx(true, super::dismiss)
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| super::dismiss(s, tx))
         .child(row().key("auto-edit-header").w_full().padding(16.0).child(text(title).font(TITLE).color(p.text)))
         .child(rune::hairline(p.border).w_full())
         .child(scroll)
         .child(rune::hairline(p.border).w_full())
-        .child(footer(p, k, form, f, now));
-    let mut out = sized_modal("auto-edit-dialog", p, DialogSize::Large, Fit::Content, dialog_window(cx, s.effective_zoom()), card);
+        .child(footer::<H>(p, k, form, f, now));
+    let mut out = sized_modal("auto-edit-dialog", p, DialogSize::Large, Fit::Content, dialog_window(cx, s.zoom()), card);
     out.extend(layer);
     out
 }
 
 /// The prompt, script or command: editable on a timer, as it is on an event watch.
-fn body(p: &Pal, k: &Kit, form: &Form, f: &Fields, saving: bool) -> El {
+fn body<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields, saving: bool) -> El {
     let (heading, mono) = match form.action() {
         AutomationAction::Prompt { .. } => (t!("rune.automations.edit.prompt"), false),
         AutomationAction::Code { .. } => (t!("rune.automations.edit.code"), true),
@@ -110,9 +108,9 @@ fn body(p: &Pal, k: &Kit, form: &Form, f: &Fields, saving: bool) -> El {
         .label(heading)
         .spellcheck(!mono)
         .disabled(saving)
-        .on_edit(|s: &mut App| &mut super::fields_mut(s).body)
-        .on_change(super::changed)
-        .on_submit(super::submit)
+        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.body)
+        .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
+        .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
         .build(code_kit.as_ref().unwrap_or(k))
         .key("auto-edit-body")
         .dir(dir);
@@ -124,13 +122,13 @@ fn body(p: &Pal, k: &Kit, form: &Form, f: &Fields, saving: bool) -> El {
 }
 
 /// No end until one is added; then a date and time with what it means, and a way to remove it.
-fn ends(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64, saving: bool, layer: &mut Vec<El>) -> El {
+fn ends<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64, saving: bool, layer: &mut Vec<El>) -> El {
     let heading = label(p, t!("rune.automations.edit.ends"));
     if !f.ends_on {
         let add = button(t!("rune.automations.edit.addEnd"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(saving)
-            .on_press(|s: &mut App, tx: &mut Tx| super::set_ends(s, true, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| super::set_ends(s, true, tx))
             .build(k)
             .key("auto-edit-add-end");
         let note = text(t!("rune.automations.edit.noEnd")).font(HINT).color(p.muted);
@@ -143,12 +141,12 @@ fn ends(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64, saving: bool, layer
         .large()
         .label(t!("rune.automations.edit.ends"))
         .disabled(saving)
-        .on_edit(|s: &mut App| &mut super::fields_mut(s).ends)
-        .on_change(|s: &mut App, _| super::touched(s))
+        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.ends)
+        .on_change(|s: &mut H, _| super::touched(s))
         .build_with_picker(k, layer);
     let remove = button(t!("rune.automations.edit.removeEnd"), ButtonVariant::Ghost)
         .disabled(saving)
-        .on_press(|s: &mut App, tx: &mut Tx| super::set_ends(s, false, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| super::set_ends(s, false, tx))
         .build(k)
         .key("auto-edit-remove-end");
     let line = match form.ends_change(f, now) {
@@ -159,12 +157,12 @@ fn ends(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64, saving: bool, layer
 }
 
 /// Cancel and Save with the server's reason for a refused save, or the question Escape asks.
-fn footer(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64) -> El {
+fn footer<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64) -> El {
     let bar = row().key("auto-edit-footer").w_full().padding(16.0).gap(8.0).center_y();
     if matches!(form.phase, Phase::Discard) {
-        let keep = button(t!("rune.automations.edit.keepEditing"), ButtonVariant::Ghost).on_press(super::keep_editing).build(k).key("auto-edit-keep");
+        let keep = button(t!("rune.automations.edit.keepEditing"), ButtonVariant::Ghost).on_press(|s: &mut H, tx: &mut Tx| super::keep_editing(s, tx)).build(k).key("auto-edit-keep");
         let discard = button(t!("rune.automations.edit.discard"), ButtonVariant::Danger)
-            .on_press(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut H, tx: &mut Tx| {
                 super::close(s, tx);
             })
             .build(k)
@@ -179,14 +177,14 @@ fn footer(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64) -> El {
     };
     let can_save = !saving && form.changes(f, now).is_ok_and(|update| !update.is_empty());
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut H, tx: &mut Tx| {
             super::close(s, tx);
         })
         .build(k)
         .key("auto-edit-cancel");
     let save = button(if saving { t!("rune.automations.edit.saving") } else { t!("common.save") }, ButtonVariant::Contrast)
         .disabled(!can_save)
-        .on_press(super::submit)
+        .on_press(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
         .build(k)
         .key("auto-edit-save");
     bar.children(error).child(spacer()).child(cancel).child(save)

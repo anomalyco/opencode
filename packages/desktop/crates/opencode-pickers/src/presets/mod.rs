@@ -20,7 +20,7 @@ use rune::Icon;
 pub const PRESET_SLOTS: usize = 9;
 
 /// Effort levels lowest first. A catalog's other variant names list after these, by name.
-const EFFORT_ORDER: [&str; 8] = ["none", "thinking", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_ORDER: [&str; 9] = ["off", "none", "thinking", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Rune's Inline speed mark. Keep the same solid silhouette even when the toggle is off.
 pub static BOLT: Icon = Icon {

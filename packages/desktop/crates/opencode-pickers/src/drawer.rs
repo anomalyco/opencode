@@ -72,6 +72,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
     col()
         .key("picker-drawer-models")
         .w_full()
+        .shrink()
         .min_h(0.0)
         .gap(8.0)
         .child(

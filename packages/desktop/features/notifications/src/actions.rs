@@ -6,6 +6,8 @@
 //! answer whole (several questions, a request the window no longer holds) opens the session
 //! instead, as a click on the toast does.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use opencode_kit::model::{FieldKind, Pending};
@@ -145,11 +147,29 @@ impl QueuedClick {
     }
 }
 
+/// Clicks from any thread, for whichever window they're for ([`take`]), paired with
+/// their retry [`WaitState`] so orphaned clicks keep their deadline across windows.
+static CLICKS: Mutex<Vec<QueuedClick>> = Mutex::new(Vec::new());
+/// Fast-path gate mirroring `!CLICKS.is_empty()` so idle polls skip locking [`CLICKS`].
+/// Mutated only while holding [`CLICKS`].
+static HAS_CLICKS: AtomicBool = AtomicBool::new(false);
+
+/// Appends a queued click and sets [`HAS_CLICKS`] (`Release`) while holding [`CLICKS`].
+pub(crate) fn push_queued(queued: QueuedClick) {
+    let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    all.push(queued);
+    HAS_CLICKS.store(true, Ordering::Release);
+}
+
 /// The queued clicks for this window: those it posted, and those whose window is gone,
 /// carrying any in-flight [`WaitState`].
 pub(crate) fn take_queued(host: &dyn NotificationsHost) -> Vec<QueuedClick> {
-    let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if !HAS_CLICKS.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
     if all.is_empty() {
+        HAS_CLICKS.store(false, Ordering::Relaxed);
         return Vec::new();
     }
     let window_id = host.window_id();
@@ -168,6 +188,9 @@ pub(crate) fn take_queued(host: &dyn NotificationsHost) -> Vec<QueuedClick> {
     };
     let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(mine);
     *all = kept;
+    if all.is_empty() {
+        HAS_CLICKS.store(false, Ordering::Relaxed);
+    }
     taken
 }
 
@@ -265,8 +288,7 @@ fn step_wait(state: &mut WaitState, WaitEvent::Check { now, status }: WaitEvent)
 }
 
 fn has_queued_clicks() -> bool {
-    let all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
-    !all.is_empty()
+    HAS_CLICKS.load(Ordering::Acquire)
 }
 
 fn is_actionable_for_server(click: &rune_notify::Click, own_base: Option<&str>, server: &ServerKey) -> bool {
@@ -282,8 +304,11 @@ pub(crate) fn forget_server(host: &dyn NotificationsHost, server: &ServerKey) {
         return;
     }
     let own_base = host.own_server_base();
-    let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|q| !is_actionable_for_server(&q.click, own_base.as_deref(), server));
+    if all.is_empty() {
+        HAS_CLICKS.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Drops queued actionable clicks (and their wait state) once `request` on `server`
@@ -293,10 +318,13 @@ pub(crate) fn forget_request(host: &dyn NotificationsHost, server: &ServerKey, r
         return;
     }
     let own_base = host.own_server_base();
-    let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|q| {
         !(q.click.get("request") == Some(request) && is_actionable_for_server(&q.click, own_base.as_deref(), server))
     });
+    if all.is_empty() {
+        HAS_CLICKS.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Answers `click`'s button, when it's one this window can answer, advancing `wait` across polls.

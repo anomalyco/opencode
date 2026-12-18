@@ -609,7 +609,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
             _ => (0u8, settled).hash(&mut h),
         }
         if info.settled_fences > 0 {
-            (crate::copied::stamp(s), s.wrap_code_blocks(), super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
+            (crate::copied::stamp(s), s.wrap_code_blocks(), s.code_wrap_row_info(row_key).0,
                 rune_kit::syntax::web_ready_generation(), (!bool_code_ov).then_some(style)).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {

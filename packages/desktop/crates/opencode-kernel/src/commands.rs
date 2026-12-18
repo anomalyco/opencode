@@ -346,6 +346,12 @@ impl<S> CommandRegistry<S> {
             .map(|(entry, kb)| (entry, kb.as_ref().and_then(|k| k.chords().first().copied())))
     }
 
+    /// Iterates registered commands in ascending [`CommandEntry::order`] together with their full
+    /// cached default [`rune::Keybind`] (preserving all comma-separated alternatives).
+    pub fn iter_with_keybinds(&self) -> impl Iterator<Item = (&CommandEntry<S>, Option<&rune::Keybind>)> {
+        self.entries.iter().zip(self.keybinds.iter()).map(|(entry, kb)| (entry, kb.as_ref()))
+    }
+
     /// Finds the first command associated with host keymap `bind_id`, returning it when enabled.
     pub fn find_bind(&self, bind_id: &str, state: &S) -> Option<CommandEntry<S>> {
         let entry = self.entries.iter().find(|entry| entry.bind_id == Some(bind_id))?;

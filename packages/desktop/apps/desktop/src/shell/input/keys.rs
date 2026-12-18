@@ -19,6 +19,9 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::key_sequence::window_key(s, ev, tx) {
         return true;
     }
+    if s.settings_is_capturing() && s.settings_key(ev, tx) {
+        return true;
+    }
     crate::tab_hints::key_down(s, ev, tx);
     // A key before the after-frame turn still finds the dormant built-ins' shortcuts.
     crate::plugin_host::doze_owed(s);
@@ -75,6 +78,9 @@ pub(crate) fn timeline_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some("input.timeline_key"),
         || {
             if crate::key_sequence::window_key(s, ev, tx) {
+                return true;
+            }
+            if s.settings_is_capturing() && s.settings_key(ev, tx) {
                 return true;
             }
             crate::tab_hints::key_down(s, ev, tx);

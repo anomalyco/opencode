@@ -172,10 +172,3 @@ pub enum CmdOffer {
     Absent,
     Failed { last_at: f64 },
 }
-
-#[derive(Clone, Copy)]
-pub(super) enum SharedCommand {
-    Pending,
-    Offered,
-    Absent,
-}

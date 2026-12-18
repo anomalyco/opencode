@@ -7,23 +7,21 @@ use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window, sized_m
 use rune::{Cx, El, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
 
-use crate::App;
+use super::{AutomationsHost, DeleteModal};
 
-use super::{AUTOMATIONS, DeleteModal};
-
-pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
-    let DeleteModal::Confirm { key, server, id, name } = &s.kernel.slots.get(&AUTOMATIONS).delete_modal else {
+pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let DeleteModal::Confirm { key, server, id, name } = &s.automations().delete_modal else {
         return vec![];
     };
     let (key, server, id, name) = (key.clone(), server.clone(), id.clone(), name.clone());
     let k = &kit(p);
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press(|s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
+        .on_press(|s: &mut H, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
         .build(k)
         .key("auto-delete-cancel")
         .autofocus();
     let delete = button(t!("automations.delete.button"), ButtonVariant::Danger)
-        .on_press(move |s: &mut App, tx: &mut Tx| { super::confirm_delete(s, &key, &server, &id, tx); tx.animated(); })
+        .on_press(move |s: &mut H, tx: &mut Tx| { super::confirm_delete(s, &key, &server, &id, tx); tx.animated(); })
         .build(k)
         .key("auto-delete-confirm");
     let delete = opencode_ui::widgets::danger_surface(p, delete);
@@ -32,7 +30,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .role("dialog")
         .label_static(t!("automations.delete.title"))
         .clip_soft(0.0)
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
         .child(
             col()
                 .key("auto-delete-header")
@@ -43,5 +41,5 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .child(text(t!("automations.delete.confirm", name = name)).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("auto-delete-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(delete));
-    sized_modal("auto-delete-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()), card)
+    sized_modal("auto-delete-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
 }

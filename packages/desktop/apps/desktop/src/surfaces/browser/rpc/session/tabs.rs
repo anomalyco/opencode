@@ -8,25 +8,21 @@ use browser_pane::tools::diagnostics::TabDiagnostics;
 use opencode_kit::browser_rpc::{BrowserState, Tab, new_file_id, new_tab_id};
 
 use super::{SessionAttachment, captures};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 impl SessionAttachment {
     /// Reconciles this session's `tab_<uuid> <-> host_tab_id` map against `BrowserHost` strictly
     /// scoped to `self.session_id`, excluding `ContextKind::Private` tabs.
-    pub fn sync_tabs(&mut self, app: &mut App) -> (BrowserState, u64) {
+    pub fn sync_tabs(&mut self, app: &mut dyn BrowserRpcHost) -> (BrowserState, u64) {
         self.renderer_epoch
-            .get_or_insert_with(|| app.workspace_panes.browser.host.renderer_epoch());
-        let host_ids: Vec<u64> = app
-            .workspace_panes
-            .browser
+            .get_or_insert_with(|| app.browser().host.renderer_epoch());
+        let host_ids: Vec<u64> = app.browser()
             .tabs_for(&self.server_key, &self.session_id)
             .map(|ids| {
                 ids.iter()
                     .copied()
                     .filter(|&id| {
-                        app.workspace_panes
-                            .browser
-                            .host
+                        app.browser().host
                             .tab(id)
                             .is_some_and(|t| !matches!(t.context, browser_pane::ContextKind::Private))
                     })
@@ -63,10 +59,10 @@ impl SessionAttachment {
             self.download_wire_ids.retain(|(hid, _), _| *hid != host_id);
             if let Some(rec) = self.cpu_started.remove(&host_id)
                 && rec.auto_stopped.is_none()
-                && app.workspace_panes.browser.host.tab_open_in_engine(host_id)
+                && app.browser().host.tab_open_in_engine(host_id)
             {
-                let _ = app.workspace_panes.browser.host.send_typed_cdp(host_id, "Profiler.stop", serde_json::json!({}), None);
-                let _ = app.workspace_panes.browser.host.send_typed_cdp(host_id, "Profiler.disable", serde_json::json!({}), None);
+                let _ = app.browser_mut().host.send_typed_cdp(host_id, "Profiler.stop", serde_json::json!({}), None);
+                let _ = app.browser_mut().host.send_typed_cdp(host_id, "Profiler.disable", serde_json::json!({}), None);
             }
             self.heap_chunks.remove(&host_id);
             if self.trace_recording.as_ref().is_some_and(|r| r.host_id == host_id)
@@ -116,7 +112,7 @@ impl SessionAttachment {
                     wid
                 })
                 .clone();
-            let Some(tab) = app.workspace_panes.browser.host.tab(*host_id) else { continue };
+            let Some(tab) = app.browser().host.tab(*host_id) else { continue };
             let url_changed = match self.last_urls.entry(*host_id) {
                 Entry::Occupied(mut e) => {
                     let changed = e.get() != &tab.url && !tab.url.is_empty();
@@ -175,7 +171,7 @@ impl SessionAttachment {
 
         if !removed_ids.is_empty() || !added_ids.is_empty() {
             let owner = self.owner_token();
-            let router = &mut app.kernel.slots.get_mut(&super::super::BROWSER_RPC).router;
+            let router = &mut app.rpc_mut().router;
             for hid in removed_ids {
                 router.unregister_tab(hid, &owner.key);
             }
@@ -188,7 +184,7 @@ impl SessionAttachment {
         (state, hash)
     }
 
-    pub fn resolve_tab(&self, app: &App, wire_tab_id: &str) -> Result<u64, String> {
+    pub fn resolve_tab(&self, app: &dyn BrowserRpcHost, wire_tab_id: &str) -> Result<u64, String> {
         let Some(&host_id) = self.wire_to_host.get(wire_tab_id) else {
             return Err(
                 "Browser tab is unavailable. Call browser.tabs.list({}) and use an existing tabID from this session; a closed tab is not replaced automatically."
@@ -201,7 +197,7 @@ impl SessionAttachment {
                     .into(),
             );
         }
-        let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
+        let Some(tab) = app.browser().host.tab(host_id) else {
             return Err(
                 "Browser tab is unavailable. Call browser.tabs.list({}) and use an existing tabID from this session."
                     .into(),
@@ -213,9 +209,9 @@ impl SessionAttachment {
         Ok(host_id)
     }
 
-    pub fn wire_tab(&self, app: &App, host_id: u64) -> Option<Tab> {
+    pub fn wire_tab(&self, app: &dyn BrowserRpcHost, host_id: u64) -> Option<Tab> {
         let wire_id = self.host_to_wire.get(&host_id)?;
-        let tab = app.workspace_panes.browser.host.tab(host_id)?;
+        let tab = app.browser().host.tab(host_id)?;
         let generation = *self.generations.get(&host_id).unwrap_or(&1);
         Some(build_wire_tab(wire_id, tab, generation))
     }

@@ -730,10 +730,12 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
         files.sort_unstable();
         return files;
     }
-    let mut ranked =
-        opencode_search::file_rank::rank_file_query_with(&files, q, rune::text::compare_names);
-    ranked.truncate(limit);
-    ranked
+    opencode_search::file_rank::rank_file_query_top_k_with(
+        &files,
+        q,
+        limit,
+        rune::text::compare_names,
+    )
 }
 
 fn picker_dialog_options(title: Option<String>) -> rune::FileDialogOptions {

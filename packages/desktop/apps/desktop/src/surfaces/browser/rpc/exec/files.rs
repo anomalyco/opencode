@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::super::session::SessionAttachment;
 use super::point::PointResolver;
 use super::{ExecPhase, StepOutcome, cdp_err_msg, check_page_guards};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 const UPLOADS_DIR: &str = "opencode-page-uploads";
 const UPLOADS_MARKER: &str = ".opencode-page-uploads";
@@ -31,10 +31,10 @@ pub(super) struct UploadState {
 }
 
 impl UploadState {
-    pub fn cancel_cleanup(&mut self, app: &mut App) {
+    pub fn cancel_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
         match &mut self.stage {
             UploadStage::WaitUpload { cdp_req } | UploadStage::WaitDrop { cdp_req } => {
-                app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
+                app.browser_mut().host.cancel_cdp(*cdp_req);
             }
             UploadStage::DropPoint { resolver, .. } => resolver.cancel_cleanup(app),
         }
@@ -49,7 +49,7 @@ pub(super) enum UploadStage {
 
 pub(super) fn try_start(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
 ) -> Option<StepOutcome> {
     match cmd.action_type()? {
@@ -61,7 +61,7 @@ pub(super) fn try_start(
 
 fn start_upload_or_drop(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     is_drop: bool,
 ) -> StepOutcome {
@@ -95,13 +95,13 @@ fn start_upload_or_drop(
             "Upload command has no server-transferred file bytes. Supply server-local paths to browser.files.upload/drop.",
         ));
     }
-    if !app.workspace_panes.browser.host.engine_agent_files() {
+    if !app.browser().host.engine_agent_files() {
         return StepOutcome::Done(Outcome::fail(
             failure_code::UNSUPPORTED,
             "File uploads and drops require an updated browser engine.",
         ));
     }
-    let Some(profile_dir) = app.workspace_panes.browser.host.uploads_profile_dir() else {
+    let Some(profile_dir) = app.browser().host.uploads_profile_dir() else {
         return StepOutcome::Done(Outcome::fail(
             failure_code::OPERATION_FAILED,
             "Browser profile directory is unavailable for confined upload staging.",
@@ -112,9 +112,9 @@ fn start_upload_or_drop(
         Err(msg) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
     };
 
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     if !is_drop {
-        match app.workspace_panes.browser.host.upload_files(host_id, bid, staged, ref_session, frame_id) {
+        match app.browser_mut().host.upload_files(host_id, bid, staged, ref_session, frame_id) {
             Ok(cdp_req) => StepOutcome::Pending(ExecPhase::Upload(UploadState {
                 host_id,
                 stage: UploadStage::WaitUpload { cdp_req },
@@ -134,13 +134,13 @@ fn start_upload_or_drop(
 
 pub(super) fn step_upload(
     att: &SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut UploadState,
 ) -> Option<Outcome> {
     let stage = std::mem::replace(&mut st.stage, UploadStage::WaitUpload { cdp_req: 0 });
     match stage {
         UploadStage::WaitUpload { cdp_req } | UploadStage::WaitDrop { cdp_req } => {
-            let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
+            let Some(resp) = app.browser_mut().host.take_cdp_response(cdp_req) else {
                 st.stage = UploadStage::WaitUpload { cdp_req };
                 return None;
             };
@@ -161,7 +161,7 @@ pub(super) fn step_upload(
                 Ok(pt) => pt,
                 Err(o) => return Some(o),
             };
-            match app.workspace_panes.browser.host.drop_files(st.host_id, x, y, staged) {
+            match app.browser_mut().host.drop_files(st.host_id, x, y, staged) {
                 Ok(next_req) => {
                     st.stage = UploadStage::WaitDrop { cdp_req: next_req };
                     None
@@ -173,8 +173,8 @@ pub(super) fn step_upload(
 }
 
 /// Removes `<profile>/opencode-page-uploads/<host_id>` only when the ownership marker is present.
-pub(in super::super) fn cleanup_tab_uploads(app: &App, host_id: u64) {
-    let Some(profile_dir) = app.workspace_panes.browser.host.uploads_profile_dir() else { return };
+pub(in super::super) fn cleanup_tab_uploads(app: &dyn BrowserRpcHost, host_id: u64) {
+    let Some(profile_dir) = app.browser().host.uploads_profile_dir() else { return };
     let root = profile_dir.join(UPLOADS_DIR);
     if !root.join(UPLOADS_MARKER).is_file() {
         return;

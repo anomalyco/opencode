@@ -200,9 +200,10 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         .wrap_anywhere()
         .w_full()
         .min_h(spec.min_editor_h)
-        // Official Desktop snaps composer line-wrap height in
-        // 0 ms (`packages/app/src/composer/editor/editor.tsx`);
-        // prompt submit flights still animate via `tx.animated()`.
+        // Keep dependent layout animated so line wraps glide in lockstep with `tx.follow_edge()`
+        // instead of emitting `Commit::Instant` on every keystroke, which drops active bottom
+        // scroll slack and `follow_edge` while a paste, dictation, or send transition settles.
+        .animate_edit_layout()
         .placeholder(spec.placeholder.0, spec.placeholder.1)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)

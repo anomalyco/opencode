@@ -754,11 +754,11 @@ impl BrowserHost {
         self.shared_probe.load().connected
     }
 
+    // Sender caching is intentionally omitted: `run_client_forwarder` only exits on `Shutdown` or
+    // when every `client_tx` drops, so a cached clone would pin it after background disconnects.
     pub(crate) fn send(&self, msg: HostMsg) {
-        let guard = self.lock_shared();
-        if let Some(tx) = guard.outbox() {
-            tx.send(msg).ok();
-        }
+        if !self.is_connected() && matches!(msg, HostMsg::MouseMove { leave: false, .. } | HostMsg::Wheel { .. }) { return; }
+        if let Some(tx) = self.lock_shared().outbox() { tx.send(msg).ok(); }
     }
 }
 

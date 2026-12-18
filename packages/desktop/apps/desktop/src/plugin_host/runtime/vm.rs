@@ -175,7 +175,7 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
             .filter(|s| s.vm_id() == Some(old_vm))
         {
             script
-                .spawn_fn_with(&old_fire, |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
+                .spawn_fn_with(&old_fire, |ctx| [old_sig.val(ctx), ctx.new_str(reason)], None)
                 .ok();
             return true;
         }
@@ -188,7 +188,7 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
         && script.vm_id() == Some(old_vm)
     {
         script
-            .spawn_fn_with(&old_fire, |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
+            .spawn_fn_with(&old_fire, |ctx| [old_sig.val(ctx), ctx.new_str(reason)], None)
             .ok();
     }
 }

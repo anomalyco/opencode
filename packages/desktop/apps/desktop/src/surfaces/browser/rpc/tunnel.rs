@@ -25,8 +25,8 @@ use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
-use super::{BROWSER_RPC, WorkerMsg};
-use crate::App;
+use super::WorkerMsg;
+use super::super::host::BrowserRpcHost;
 
 /// Short grace window before suspending a live remote `TunnelProxy` on transient `/api/event`
 /// SSE disconnect (`on_sse_disconnected`), preventing brief SSE blips from killing active
@@ -100,7 +100,7 @@ struct DesiredTunnel {
 /// Sends `experimental.browser/tunnel.grant` on the active remote [`TunnelProxy`] for a trusted
 /// desktop navigation URL (`packages/gui-plugins/src/browser/pane.ts:609-644`, opencode#66217).
 /// No-op for local servers, non-HTTP(S) URLs, or legacy servers that did not advertise `tunnel.ws.v1`.
-pub fn grant_remote_navigation_for(app: &App, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) {
+pub fn grant_remote_navigation_for(app: &dyn BrowserRpcHost, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) {
     let inferred;
     let server_key = match owner {
         Some(k) => k,
@@ -113,7 +113,7 @@ pub fn grant_remote_navigation_for(app: &App, owner: Option<&ServerKey>, sid: Op
         return;
     }
     let Some(target) = parse_http_url_target(url) else { return };
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let st = app.rpc_untracked();
     if let Some(active) = st.tunnels.tunnels.get(server_key) {
         active.proxy.grant_private_target(target, Vec::new());
     }
@@ -154,13 +154,13 @@ fn parse_http_url_target(raw: &str) -> Option<TunnelTarget> {
 /// preserving session site permissions and open page state. Once grace elapses without SSE
 /// recovery (or if the attachment itself drops), `sync_remote_tunnels` suspends the proxy
 /// (`503 Service Unavailable`, zero egress); permanent detach/sign-out/removal clears the proxy.
-pub(super) fn suspend_server_tunnels(app: &mut App, server_key: &ServerKey) {
-    if !app.kernel.slots.untracked(&BROWSER_RPC).tunnels.has_server(server_key) {
+pub(super) fn suspend_server_tunnels(app: &mut dyn BrowserRpcHost, server_key: &ServerKey) {
+    if !app.rpc_untracked().tunnels.has_server(server_key) {
         return;
     }
     let persists = app.persists();
     let now = Instant::now();
-    let mut mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
+    let mut mgr = std::mem::take(&mut app.rpc_mut().tunnels);
     if let Some(cur) = mgr.tunnels.get_mut(server_key)
         && cur.suspension == TunnelSuspension::Active
     {
@@ -176,14 +176,14 @@ pub(super) fn suspend_server_tunnels(app: &mut App, server_key: &ServerKey) {
             }),
         );
     }
-    app.kernel.slots.get_mut(&BROWSER_RPC).tunnels = mgr;
+    app.rpc_mut().tunnels = mgr;
 }
 
 /// Reconciles active [`TunnelProxy`] instances against currently attached remote-server sessions
 /// and updates `BrowserHost::set_partition_proxy` on every start, rotation, or permanent stop.
-pub(super) fn sync_remote_tunnels(app: &mut App) {
+pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
     {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         if st.tunnels.tunnels.is_empty()
             && st.sessions.iter().all(|((k, _), att)| k.is_sidecar() && att.server.is_local())
         {
@@ -191,7 +191,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
         }
     }
     let now = Instant::now();
-    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+    let host = &app.browser_untracked().host;
     let engine_known = host.engine_caps_known();
     let engine_remote_ok = !engine_known || host.engine_remote_proxy();
 
@@ -199,7 +199,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
     let mut sse_grace_ok: BTreeSet<ServerKey> = BTreeSet::new();
     let mut reconnecting: BTreeSet<ServerKey> = BTreeSet::new();
     if engine_remote_ok {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         for ((key, sid), att) in &st.sessions {
             let same_machine = key.is_sidecar() && att.server.is_local();
             if same_machine {
@@ -254,8 +254,8 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
     }
 
     {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        let st = app.rpc_untracked();
+        let host = &app.browser_untracked().host;
         let existing_ok = st.tunnels.tunnels.iter().all(|(key, cur)| {
             desired.contains_key(key)
                 || (reconnecting.contains(key)
@@ -275,17 +275,17 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
         }
     }
     let (worker_tx, waker) = {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         (
             st.worker_tx.clone(),
-            rune::Tracked::untracked(&app.workspace_panes.browser)
+            app.browser_untracked()
                 .host
                 .message_waker()
                 .or_else(|| st.waker.clone()),
         )
     };
     let persists = app.persists();
-    let mut mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
+    let mut mgr = std::mem::take(&mut app.rpc_mut().tunnels);
 
     let mut stale: Vec<ServerKey> = Vec::new();
     for (key, cur) in &mut mgr.tunnels {
@@ -321,7 +321,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                 key.as_str(),
                 serde_json::json!({ "port": old.proxy.port }),
             );
-            app.workspace_panes.browser.host.set_partition_proxy(key.as_str(), None);
+            app.browser_mut().host.set_partition_proxy(key.as_str(), None);
             old.proxy.close();
         }
     }
@@ -334,7 +334,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                 cur.proxy.set_suspended(false);
             }
             cur.suspension = TunnelSuspension::Active;
-            if app.workspace_panes.browser.host.remote_proxy(key.as_str()).is_none() {
+            if app.browser().host.remote_proxy(key.as_str()).is_none() {
                 let cfg = RemoteProxyConfig {
                     host: "127.0.0.1".to_owned(),
                     port: cur.proxy.port,
@@ -342,9 +342,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                     password: Some(cur.proxy.credentials.password.clone()),
                     realm: Some(PROXY_REALM.to_owned()),
                 };
-                app.workspace_panes
-                    .browser
-                    .host
+                app.browser_mut().host
                     .set_partition_proxy(key.as_str(), Some(cfg));
             }
             continue;
@@ -409,9 +407,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                     password: Some(proxy.credentials.password.clone()),
                     realm: Some(PROXY_REALM.to_owned()),
                 };
-                app.workspace_panes
-                    .browser
-                    .host
+                app.browser_mut().host
                     .set_partition_proxy(key.as_str(), Some(cfg));
                 if let Some(mut prev) = mgr.tunnels.insert(
                     key,
@@ -433,7 +429,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                     key.as_str(),
                     serde_json::json!({ "error": opencode_kit::browser_rpc::sanitize_token(&e, 160) }),
                 );
-                app.workspace_panes.browser.host.set_partition_proxy(key.as_str(), None);
+                app.browser_mut().host.set_partition_proxy(key.as_str(), None);
                 if let Some(mut prev) = mgr.tunnels.remove(&key) {
                     prev.proxy.close();
                 }
@@ -441,5 +437,5 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
         }
     }
 
-    app.kernel.slots.get_mut(&BROWSER_RPC).tunnels = mgr;
+    app.rpc_mut().tunnels = mgr;
 }

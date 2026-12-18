@@ -21,7 +21,7 @@ use rune::Tx;
 use serde_json::json;
 
 use super::session::SessionAttachment;
-use crate::{App, Route};
+use super::super::host::BrowserRpcHost;
 
 /// Upper bound on queued off-screen file previews per session attachment.
 const MAX_PENDING_PREVIEWS: usize = 64;
@@ -104,23 +104,19 @@ impl PendingPreviews {
     }
 }
 
-impl App {
-    /// Crate-visible bridge for `surfaces::browser::preview` to read `BROWSER_RPC`'s recorded
-    /// directory for `(key, sid)` without widening `BrowserRpcState::sessions` visibility.
-    /// Callers running during `rpc` poll dispatch (while `sessions` is temporarily taken via
-    /// `std::mem::take`) also forward `att.location.directory` via `fallback_dir`.
-    pub(crate) fn browser_rpc_session_directory(&self, key: &ServerKey, sid: &str) -> Option<String> {
-        self.kernel
-            .slots
-            .try_untracked(&super::BROWSER_RPC)
-            .and_then(|st| st.sessions.get(&(key.clone(), sid.to_owned())))
-            .map(|att| att.location.directory.as_str())
-            .filter(|d| !d.is_empty())
-            .map(str::to_owned)
-    }
+/// Reads `BROWSER_RPC`'s recorded directory for `(key, sid)` without widening
+/// `BrowserRpcState::sessions` visibility. Callers running during `rpc` poll dispatch (while
+/// `sessions` is temporarily taken via `std::mem::take`) also forward `att.location.directory`
+/// via `fallback_dir`.
+pub(crate) fn browser_rpc_session_directory(app: &dyn BrowserRpcHost, key: &ServerKey, sid: &str) -> Option<String> {
+    app.try_rpc_untracked()
+        .and_then(|st| st.sessions.get(&(key.clone(), sid.to_owned())))
+        .map(|att| att.location.directory.as_str())
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned)
 }
 
-fn session_dir(att: &SessionAttachment, app: &App) -> String {
+fn session_dir(att: &SessionAttachment, app: &dyn BrowserRpcHost) -> String {
     super::reconcile::session_directory_for(app, &att.server_key, &att.session_id, &att.location.directory)
 }
 
@@ -131,7 +127,7 @@ fn workspace_uses_windows(dir: &str) -> bool {
 /// Whether `raw_path` targets an HTML document after trimming, stripping `?`/`#`, and
 /// percent-decoding any `file:` URL so encoded/trailing-space HTML paths never enter the
 /// non-HTML Files path.
-pub(super) fn is_html_preview_request(att: &SessionAttachment, app: &App, raw_path: &str) -> bool {
+pub(super) fn is_html_preview_request(att: &SessionAttachment, app: &dyn BrowserRpcHost, raw_path: &str) -> bool {
     let trimmed = raw_path.trim();
     let win_rules = workspace_uses_windows(&session_dir(att, app));
     if trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
@@ -145,9 +141,9 @@ pub(super) fn is_html_preview_request(att: &SessionAttachment, app: &App, raw_pa
 
 /// Whether `att`'s session is currently routed on screen on its own server with its workspace
 /// directory populated (official `packages/gui-plugins/src/browser/model.ts:308, 433`).
-pub(super) fn is_on_screen_ready(app: &App, att: &SessionAttachment) -> bool {
-    matches!(&*app.route, Route::Session { server, id } if *server == att.server_key && id == &att.session_id)
-        && if att.server_key == *crate::servers::runtime::active(app) {
+pub(super) fn is_on_screen_ready(app: &dyn BrowserRpcHost, att: &SessionAttachment) -> bool {
+    app.routed_session().is_some_and(|(server, id)| *server == att.server_key && id == att.session_id)
+        && if att.server_key == *app.active_server() {
             app.session(&att.session_id)
                 .is_some_and(|info| !info.directory.is_empty())
         } else {
@@ -242,7 +238,7 @@ fn push_segments(out: &mut String, path: &str) -> Option<()> {
     Some(())
 }
 
-fn match_workspace_root(att: &SessionAttachment, app: &App, dir: &str, candidate: &str) -> Option<(String, String)> {
+fn match_workspace_root(att: &SessionAttachment, app: &dyn BrowserRpcHost, dir: &str, candidate: &str) -> Option<(String, String)> {
     if let Some(rel) = relative_to_root(candidate, dir) {
         return Some((dir.to_owned(), rel));
     }
@@ -266,7 +262,7 @@ fn match_workspace_root(att: &SessionAttachment, app: &App, dir: &str, candidate
 }
 
 /// Normalizes and validates a non-HTML `preview` path against `att`'s session directory.
-fn resolve_file_preview_path(att: &SessionAttachment, app: &App, raw_path: &str) -> Result<(String, String), &'static str> {
+fn resolve_file_preview_path(att: &SessionAttachment, app: &dyn BrowserRpcHost, raw_path: &str) -> Result<(String, String), &'static str> {
     let dir = session_dir(att, app);
     let win_rules = workspace_uses_windows(&dir);
     let trimmed = raw_path.trim();
@@ -306,7 +302,7 @@ fn resolve_file_preview_path(att: &SessionAttachment, app: &App, raw_path: &str)
 
 /// Handles a non-HTML `preview` RPC command: opens immediately when on screen, otherwise queues
 /// until the user returns to `att`'s session.
-pub(super) fn request(att: &mut SessionAttachment, app: &mut App, raw_path: &str, tx: &mut Tx) -> Outcome {
+pub(super) fn request(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, raw_path: &str, tx: &mut Tx) -> Outcome {
     let (_, rel) = match resolve_file_preview_path(att, app, raw_path) {
         Ok(resolved) => resolved,
         Err(msg) => return Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, msg),
@@ -323,7 +319,7 @@ pub(super) fn request(att: &mut SessionAttachment, app: &mut App, raw_path: &str
 }
 
 /// Flushes any queued non-HTML previews once `att`'s session is routed on screen and ready.
-pub(super) fn flush(att: &mut SessionAttachment, app: &mut App, tx: &mut Tx) -> bool {
+pub(super) fn flush(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
     if !att.pending_previews.has_queued() || !is_on_screen_ready(app, att) {
         return false;
     }
@@ -331,7 +327,7 @@ pub(super) fn flush(att: &mut SessionAttachment, app: &mut App, tx: &mut Tx) -> 
     apply_effect(app, &att.session_id, effect, tx)
 }
 
-fn apply_effect(app: &mut App, sid: &str, effect: PreviewEffect, tx: &mut Tx) -> bool {
+fn apply_effect(app: &mut dyn BrowserRpcHost, sid: &str, effect: PreviewEffect, tx: &mut Tx) -> bool {
     match effect {
         PreviewEffect::None => false,
         PreviewEffect::Open(paths) => {
@@ -345,14 +341,6 @@ fn apply_effect(app: &mut App, sid: &str, effect: PreviewEffect, tx: &mut Tx) ->
 
 /// Opens `path` directly in the Files viewer with `background: true` semantics (keeping keyboard
 /// focus and narrow-screen view) and refreshes any already-loaded copy so agent edits are not stale.
-fn open_preview_file(app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
-    // Note: the Office plugin (`plugins/microsoft-office/init.js`) caches opened
-    // `.docx`/`.xlsx`/`.pptx` documents by `(path, kind, directory)` independently of `ws.docs`.
-    let force_refresh = crate::files::prepare_preview_reload(app, sid, path);
-    app.keeping_keyboard(|s| {
-        s.open_workspace_file_viewer(sid, path, false, None, false, tx);
-    });
-    if force_refresh {
-        crate::files::read_file(app, sid, path, true);
-    }
+fn open_preview_file(app: &mut dyn BrowserRpcHost, sid: &str, path: &str, tx: &mut Tx) {
+    app.open_non_html_preview_in_files(sid, path, tx);
 }

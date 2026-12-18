@@ -12,9 +12,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use opencode_ui::keymap::{Section, all, overrides, sequence};
-use rune::{Chord, KeyBindings, KeySequence, Keybind};
+use opencode_ui::keymap::{Bind, Section, all, overrides, sequence};
+use rune::{Chord, KeyBindings, KeyPlatform, KeySequence, Keybind};
 
+use super::conflicts::bindings_equal;
 use crate::host::{CommandItem, SettingsHost};
 
 /// Monotonic per-`State` identifier so dropped-and-reallocated hosts at the same address (ABA)
@@ -41,8 +42,14 @@ pub(super) struct Entry {
     pub(super) section: Section,
     /// Ordered alternative bindings (`KeyBindings`); the first sequence is what the row displays.
     pub(super) bindings: KeyBindings,
+    /// Canonical default bindings before user overrides on the current platform.
+    pub(super) default_bindings: KeyBindings,
     /// Preformatted localized display labels matching `bindings.sequences()` in order.
     pub(super) labels: Box<[Box<str>]>,
+    /// Tooltip listing all distinct alternative labels when more than one is bound.
+    pub(super) all_labels_tooltip: Option<Box<str>>,
+    /// Whether `bindings` differs from `default_bindings` on the current platform.
+    pub(super) modified: bool,
 }
 
 impl Entry {
@@ -59,6 +66,17 @@ fn format_labels(bindings: &KeyBindings) -> Box<[Box<str>]> {
     bindings.sequences().iter().map(|seq| sequence::label(seq.chords()).into_boxed_str()).collect()
 }
 
+fn all_labels_tooltip(labels: &[Box<str>]) -> Option<Box<str>> {
+    let mut unique: Vec<&str> = Vec::new();
+    for item in labels {
+        let s = item.as_ref();
+        if !s.is_empty() && !unique.contains(&s) {
+            unique.push(s);
+        }
+    }
+    (unique.len() > 1).then(|| unique.join(", ").into_boxed_str())
+}
+
 #[derive(Clone)]
 pub(super) struct CachedEntries {
     instance_id: u64,
@@ -70,6 +88,8 @@ pub(super) struct CachedEntries {
     pub(super) entries: Rc<[Entry]>,
     /// Contiguous `(start, end)` slice in `entries` for each `Section::ALL` index.
     pub(super) sections: [(usize, usize); 6],
+    /// Whether at least one listed entry differs from its default binding.
+    pub(super) any_modified: bool,
 }
 
 thread_local! {
@@ -109,10 +129,29 @@ pub(super) fn section_index(section: Section) -> usize {
     }
 }
 
-fn keybind_bindings(kb: &Keybind) -> KeyBindings {
+pub(super) fn keybind_bindings(kb: &Keybind) -> KeyBindings {
     KeyBindings::from_sequences(
         kb.chords().iter().copied().map(KeySequence::single).collect::<Vec<_>>(),
     )
+}
+
+fn catalog_default_bindings(c: &CommandItem) -> KeyBindings {
+    c.keybind
+        .as_ref()
+        .map(keybind_bindings)
+        .or_else(|| c.chord.map(KeyBindings::from))
+        .unwrap_or_default()
+}
+
+/// Canonical default [`KeyBindings`] for command `id` on the current platform, if known.
+pub(super) fn default_bindings_for(s: &dyn SettingsHost, id: &str) -> Option<KeyBindings> {
+    if let Some(bind) = Bind::by_id(id) {
+        return Some(keybind_bindings(bind.default_keybind()));
+    }
+    if let Some(entry) = entries(s).iter().find(|e| e.id == id) {
+        return Some(entry.default_bindings.clone());
+    }
+    s.commands_catalog().into_iter().find(|c| c.id == id).map(|c| catalog_default_bindings(&c))
 }
 
 /// `groupFor`: a command without a section of its own goes by its id's prefix.
@@ -137,9 +176,38 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
     let mut h = DefaultHasher::new();
     catalog.len().hash(&mut h);
     for c in catalog {
-        (c.id, c.title.as_str(), c.section.map(section_index), c.chord, c.has_keys, c.follows).hash(&mut h);
+        (
+            c.id,
+            c.title.as_str(),
+            c.section.map(section_index),
+            c.chord,
+            c.keybind.as_ref().map(Keybind::chords),
+            c.has_keys,
+            c.follows,
+        )
+            .hash(&mut h);
     }
     h.finish()
+}
+
+fn make_entry(
+    id: String,
+    title: String,
+    section: Section,
+    default_bindings: KeyBindings,
+    stored: Option<KeyBindings>,
+    platform: KeyPlatform,
+) -> Entry {
+    let (bindings, modified) = match stored {
+        Some(kb) => {
+            let modified = !bindings_equal(&kb, &default_bindings, platform);
+            (kb, modified)
+        }
+        None => (default_bindings.clone(), false),
+    };
+    let labels = format_labels(&bindings);
+    let all_labels_tooltip = all_labels_tooltip(&labels);
+    Entry { id, title, section, bindings, default_bindings, labels, all_labels_tooltip, modified }
 }
 
 pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
@@ -180,16 +248,15 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
     }) {
         return reused;
     }
+    let platform = KeyPlatform::current();
     let mut seen: HashSet<&'static str> = HashSet::new();
     let mut out: Vec<Entry> = all()
         .iter()
         .filter(|b| b.listed)
         .map(|b| {
             seen.insert(b.id);
-            let bindings = overrides::bindings(b.id)
-                .unwrap_or_else(|| keybind_bindings(b.bind.default_keybind()));
-            let labels = format_labels(&bindings);
-            Entry { id: b.id.to_owned(), title: b.title(), section: b.section, bindings, labels }
+            let default_bindings = keybind_bindings(b.bind.default_keybind());
+            make_entry(b.id.to_owned(), b.title(), b.section, default_bindings, overrides::bindings(b.id), platform)
         })
         .collect();
     for c in catalog {
@@ -197,20 +264,14 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
             continue;
         }
         let stored = overrides::bindings(c.id);
-        // What official lists, not what its code means to (`keybinds.tsx:171-185` with
-        // `command.tsx:367-376`): the list is read from the persisted command catalog, which keeps
-        // `follows` but not `hidden`, so a hidden command is listed (the updater's Check for
-        // Updates) and one that follows another's keybind isn't (the browser's Close browser tab),
-        // unless the user has bound it itself. Upstream's `if (opt.hidden) continue` over the
-        // catalog never fires: if upstream starts persisting `hidden`, skip hidden ones here too.
+        // Keep upstream catalog parity: `follows` commands stay hidden unless overridden by the user.
         if c.follows.is_some() && stored.is_none() {
             continue;
         }
         seen.insert(c.id);
-        let bindings = stored.or_else(|| c.chord.map(KeyBindings::from)).unwrap_or_default();
-        let labels = format_labels(&bindings);
+        let default_bindings = catalog_default_bindings(&c);
         let section = c.section.unwrap_or_else(|| group_for(c.id));
-        out.push(Entry { id: c.id.to_owned(), title: c.title, section, bindings, labels });
+        out.push(make_entry(c.id.to_owned(), c.title, section, default_bindings, stored, platform));
     }
     out.sort_unstable_by(|a, b| {
         section_index(a.section)
@@ -228,6 +289,7 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         *slot = (start, end);
         start = end;
     }
+    let any_modified = out.iter().any(|e| e.modified);
     let built = CachedEntries {
         instance_id,
         overrides_ver,
@@ -236,6 +298,7 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         locale,
         entries: Rc::from(out),
         sections,
+        any_modified,
     };
     ENTRIES_CACHE.with_borrow_mut(|slot| *slot = Some(built.clone()));
     built

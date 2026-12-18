@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::exec::ActiveCommand;
 use super::frames::TabFrameState;
-use crate::App;
+use super::super::host::BrowserRpcHost;
 
 /// Per-session capture byte ceiling (16 MiB; fits two full `MAX_FILE_BYTES` = 5 MiB snapshots for `heap.compare` plus headroom).
 const MAX_SESSION_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
@@ -220,7 +220,7 @@ impl SessionAttachment {
 
     /// Ends any active commands, traces, and CPU/heap profiling on session disposal so Chromium's
     /// browser-wide tracing controller never stays wedged.
-    pub fn dispose_cleanup(&mut self, app: &mut App) {
+    pub fn dispose_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
         let _ = self.pending_previews.step(super::pending_previews::PreviewEvent::Reset);
         let cmds = std::mem::take(&mut self.active_commands);
         for mut cmd in cmds {
@@ -240,14 +240,14 @@ impl SessionAttachment {
             super::exec::profile::abort_trace(app, rec.host_id);
         }
         for (hid, rec) in self.cpu_started.drain() {
-            if rec.auto_stopped.is_none() && app.workspace_panes.browser.host.tab_open_in_engine(hid) {
-                let _ = app.workspace_panes.browser.host.send_typed_cdp(hid, "Profiler.stop", serde_json::json!({}), None);
-                let _ = app.workspace_panes.browser.host.send_typed_cdp(hid, "Profiler.disable", serde_json::json!({}), None);
+            if rec.auto_stopped.is_none() && app.browser().host.tab_open_in_engine(hid) {
+                let _ = app.browser_mut().host.send_typed_cdp(hid, "Profiler.stop", serde_json::json!({}), None);
+                let _ = app.browser_mut().host.send_typed_cdp(hid, "Profiler.disable", serde_json::json!({}), None);
             }
         }
         for (hid, _) in self.heap_chunks.drain() {
-            if app.workspace_panes.browser.host.tab_open_in_engine(hid) {
-                let _ = app.workspace_panes.browser.host.send_typed_cdp(hid, "HeapProfiler.disable", serde_json::json!({}), None);
+            if app.browser().host.tab_open_in_engine(hid) {
+                let _ = app.browser_mut().host.send_typed_cdp(hid, "HeapProfiler.disable", serde_json::json!({}), None);
             }
         }
         captures::offload_map(std::mem::take(&mut self.captures));
@@ -349,7 +349,7 @@ impl SessionAttachment {
 
     /// Advances this attachment to `epoch`, clearing dead-renderer state and any active trace lock
     /// when `BrowserHost::renderer_epoch` moved since this session last observed the engine.
-    pub(super) fn sync_renderer_epoch_to(&mut self, app: &mut App, epoch: u64) -> bool {
+    pub(super) fn sync_renderer_epoch_to(&mut self, app: &mut dyn BrowserRpcHost, epoch: u64) -> bool {
         match self.renderer_epoch {
             None => {
                 self.renderer_epoch = Some(epoch);
@@ -358,13 +358,13 @@ impl SessionAttachment {
             Some(prev) if prev == epoch => false,
             Some(_) => {
                 self.renderer_epoch = Some(epoch);
-                if app.kernel.slots.untracked(&super::BROWSER_RPC).active_trace_host.is_some() {
-                    let st = app.kernel.slots.get_mut(&super::BROWSER_RPC);
+                if app.rpc_untracked().active_trace_host.is_some() {
+                    let st = app.rpc_mut();
                     if let Some(hid) = st.active_trace_host.take() {
                         st.router.clear_trace_subscriber(hid);
                     }
                 }
-                let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+                let host = &app.browser_untracked().host;
                 self.reset_for_engine_disconnect(host)
             }
         }
@@ -390,14 +390,14 @@ impl SessionAttachment {
     /// Bootstraps `Page.enable`, `Runtime.enable`, `Target.setAutoAttach({ flatten: true })`, AND
     /// an initial `Page.getFrameTree` once per tab so `main_frame_id` and pre-existing frames are
     /// populated immediately.
-    pub fn ensure_tab_cdp(&mut self, app: &mut App, host_id: u64) {
+    pub fn ensure_tab_cdp(&mut self, app: &mut dyn BrowserRpcHost, host_id: u64) {
         if self.cdp_bootstrapped.contains(&host_id)
-            || !app.workspace_panes.browser.host.engine_agent_tools()
-            || !app.workspace_panes.browser.host.tab_open_in_engine(host_id)
+            || !app.browser().host.engine_agent_tools()
+            || !app.browser().host.tab_open_in_engine(host_id)
         {
             return;
         }
-        let host = &mut app.workspace_panes.browser.host;
+        let host = &mut app.browser_mut().host;
         let _ = host.send_typed_cdp(host_id, "Page.enable", serde_json::json!({}), None);
         let _ = host.send_typed_cdp(host_id, "Runtime.enable", serde_json::json!({}), None);
         let _ = host.send_typed_cdp(host_id, "Log.enable", serde_json::json!({}), None);
@@ -431,12 +431,12 @@ impl SessionAttachment {
 
     /// Drains any completed bootstrap `Page.getFrameTree` responses (top-level and OOPIF) into `self.frames`.
     /// Returns `true` when an isolated context was still initializing and should retry bootstrap.
-    pub fn drain_bootstrap_frames(&mut self, app: &mut App) -> bool {
+    pub fn drain_bootstrap_frames(&mut self, app: &mut dyn BrowserRpcHost) -> bool {
         let mut retry_needed = false;
         let pending = std::mem::take(&mut self.bootstrap_frame_reqs);
         let mut remaining = Vec::new();
         for (host_id, req_id, sid) in pending {
-            if let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req_id) {
+            if let Some(resp) = app.browser_mut().host.take_cdp_response(req_id) {
                 match resp {
                     Ok(val) => {
                         if self.frames.entry(host_id).or_default().ingest_frame_tree(&val, sid.as_deref()) {
@@ -465,11 +465,8 @@ impl SessionAttachment {
 
     /// Returns all known document URLs in `host_id` (main document + all in-process & OOPIF
     /// subframes). Fails closed if the 256-frame tracking cap overflowed.
-    pub fn source_urls(&self, app: &App, host_id: u64) -> Result<Vec<String>, String> {
-        let main_url = app
-            .workspace_panes
-            .browser
-            .host
+    pub fn source_urls(&self, app: &dyn BrowserRpcHost, host_id: u64) -> Result<Vec<String>, String> {
+        let main_url = app.browser().host
             .tab(host_id)
             .map(|t| t.url.as_str())
             .unwrap_or("");
@@ -496,12 +493,9 @@ impl SessionAttachment {
 
     /// Returns the download's origin URL(s), preferring the engine-recorded `DownloadFile.source_url`
     /// captured in `on_before_download` before any post-download redirect.
-    pub fn download_resources(&self, app: &App, host_id: u64, wire_id: &str) -> Result<Vec<String>, String> {
+    pub fn download_resources(&self, app: &dyn BrowserRpcHost, host_id: u64, wire_id: &str) -> Result<Vec<String>, String> {
         if let Some(eid) = self.resolve_download_engine_id(host_id, wire_id) {
-            if let Some(src) = app
-                .workspace_panes
-                .browser
-                .host
+            if let Some(src) = app.browser().host
                 .tab(host_id)
                 .and_then(|t| t.files.iter().find(|f| f.id == eid))
                 .and_then(|f| f.source_url.as_ref())
@@ -550,13 +544,13 @@ impl SessionAttachment {
 }
 
 /// Resets dead-renderer state across all live `BROWSER_RPC.sessions` in O(1) on unchanged frames.
-pub(super) fn sync_all_renderer_epochs(app: &mut App) -> bool {
-    let epoch = rune::Tracked::untracked(&app.workspace_panes.browser).host.renderer_epoch();
-    if app.kernel.slots.untracked(&super::BROWSER_RPC).last_renderer_epoch == epoch {
+pub(super) fn sync_all_renderer_epochs(app: &mut dyn BrowserRpcHost) -> bool {
+    let epoch = app.browser_untracked().host.renderer_epoch();
+    if app.rpc_untracked().last_renderer_epoch == epoch {
         return false;
     }
-    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
-    let st = app.kernel.slots.get_mut(&super::BROWSER_RPC);
+    let (browser, st) = app.browser_untracked_and_rpc_mut();
+    let host = &browser.host;
     st.last_renderer_epoch = epoch;
     let mut mutated = false;
     if let Some(hid) = st.active_trace_host.take() {

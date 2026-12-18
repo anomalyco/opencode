@@ -16,7 +16,7 @@ use super::profile_analyze::{
     finalize_trace, gzip_bytes, wire_file_from_capture,
 };
 use super::{ExecPhase, StepOutcome, cdp_err_msg, op_fail, resolve_guarded_tab};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 pub(super) struct ProfileState {
     pub host_id: u64,
@@ -34,8 +34,8 @@ pub(super) enum ProfileStage {
 }
 
 impl ProfileState {
-    pub fn cancel_cleanup(&mut self, att: &mut SessionAttachment, app: &mut App) {
-        app.workspace_panes.browser.host.cancel_cdp(self.stage.cdp_req());
+    pub fn cancel_cleanup(&mut self, att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost) {
+        app.browser_mut().host.cancel_cdp(self.stage.cdp_req());
         match self.stage {
             ProfileStage::TraceStart { .. } | ProfileStage::TraceStop { .. } => {
                 if att.trace_recording.as_ref().is_some_and(|r| r.host_id == self.host_id) {
@@ -45,14 +45,14 @@ impl ProfileState {
             }
             ProfileStage::CpuEnable { .. } | ProfileStage::CpuStart { .. } | ProfileStage::CpuStop { .. } => {
                 att.cpu_started.remove(&self.host_id);
-                if app.workspace_panes.browser.host.tab_open_in_engine(self.host_id) {
+                if app.browser().host.tab_open_in_engine(self.host_id) {
                     let _ = send_empty_cdp(app, self.host_id, "Profiler.stop");
                     let _ = send_empty_cdp(app, self.host_id, "Profiler.disable");
                 }
             }
             ProfileStage::HeapEnable { .. } | ProfileStage::HeapTake { .. } => {
                 att.heap_chunks.remove(&self.host_id);
-                if app.workspace_panes.browser.host.tab_open_in_engine(self.host_id) {
+                if app.browser().host.tab_open_in_engine(self.host_id) {
                     let _ = send_empty_cdp(app, self.host_id, "HeapProfiler.disable");
                 }
             }
@@ -60,21 +60,21 @@ impl ProfileState {
     }
 }
 
-fn send_empty_cdp(app: &mut App, host_id: u64, method: &str) -> Result<u64, String> {
-    app.workspace_panes.browser.host.send_typed_cdp(host_id, method, json!({}), None)
+fn send_empty_cdp(app: &mut dyn BrowserRpcHost, host_id: u64, method: &str) -> Result<u64, String> {
+    app.browser_mut().host.send_typed_cdp(host_id, method, json!({}), None)
 }
 
-pub(in super::super) fn clear_trace_owner(app: &mut App, host_id: u64) {
-    let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+pub(in super::super) fn clear_trace_owner(app: &mut dyn BrowserRpcHost, host_id: u64) {
+    let st = app.rpc_mut();
     if st.active_trace_host == Some(host_id) { st.active_trace_host = None; }
     st.router.clear_trace_subscriber(host_id);
 }
 
 /// Sends `Tracing.end` (when the tab is still open in the engine) and releases the app-wide trace
 /// owner lock so tab close, session disposal, or command cancel never wedges Chromium's tracing.
-pub(in super::super) fn abort_trace(app: &mut App, host_id: u64) {
+pub(in super::super) fn abort_trace(app: &mut dyn BrowserRpcHost, host_id: u64) {
     clear_trace_owner(app, host_id);
-    if app.workspace_panes.browser.host.tab_open_in_engine(host_id) {
+    if app.browser().host.tab_open_in_engine(host_id) {
         let _ = send_empty_cdp(app, host_id, "Tracing.end");
     }
 }
@@ -158,7 +158,7 @@ pub(in super::super) fn ingest_cdp_event(att: &mut SessionAttachment, ev: &brows
 /// timers and bounded stop/flush timeouts (`profiling-machine.ts:8-14, 200-270`).
 pub(in super::super) fn poll_auto_stops(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     now: Instant,
 ) -> Option<Instant> {
     let mut wake: Option<Instant> = None;
@@ -171,7 +171,7 @@ pub(in super::super) fn poll_auto_stops(
     {
         if let Some(req) = rec.auto_stop_req {
             if !rec.auto_stop_ended
-                && let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req)
+                && let Some(resp) = app.browser_mut().host.take_cdp_response(req)
             {
                 match resp {
                     Ok(_) => rec.auto_stop_ended = true,
@@ -187,7 +187,7 @@ pub(in super::super) fn poll_auto_stops(
                 finish_trace = true;
             } else if let Some(deadline) = rec.auto_stop_deadline {
                 if now >= deadline {
-                    app.workspace_panes.browser.host.cancel_cdp(req);
+                    app.browser_mut().host.cancel_cdp(req);
                     rec.auto_stop_req = None;
                     rec.auto_stop_deadline = None;
                     rec.auto_stopped = Some(Err(TRACE_FLUSH_TIMEOUT_MSG.to_owned()));
@@ -235,13 +235,13 @@ pub(in super::super) fn poll_auto_stops(
             && rec.auto_stopped.is_none()
         {
             if let Some(req) = rec.auto_stop_req {
-                if let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req) {
+                if let Some(resp) = app.browser_mut().host.take_cdp_response(req) {
                     rec.auto_stop_req = None;
                     rec.auto_stop_deadline = None;
                     completed = Some(resp);
                 } else if let Some(deadline) = rec.auto_stop_deadline {
                     if now >= deadline {
-                        app.workspace_panes.browser.host.cancel_cdp(req);
+                        app.browser_mut().host.cancel_cdp(req);
                         rec.auto_stop_req = None;
                         rec.auto_stop_deadline = None;
                         rec.auto_stopped = Some(Err(CPU_STOP_TIMEOUT_MSG.to_owned()));
@@ -286,7 +286,7 @@ pub(in super::super) fn poll_auto_stops(
 
 pub(super) fn try_start(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     now: Instant,
 ) -> Option<StepOutcome> {
@@ -306,7 +306,7 @@ pub(super) fn try_start(
             failure_code::UNSUPPORTED,
             format!(
                 "browser.lighthouse is unavailable in {}: Node.js Lighthouse is not bundled in the native Rust desktop app. Use browser.trace.*, browser.cpu.*, browser.heap.*, and browser.snapshot instead.",
-                crate::launch::window_title(),
+                app.window_title(),
             ),
         ))),
         _ => None,
@@ -318,14 +318,14 @@ pub(super) fn try_start(
 /// and the engine-wide single-trace lock; prevents unfiltered traces on `156.0.26-4`).
 fn resolve_profile_tab(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
     name: &str,
     need_engine: bool,
 ) -> Result<u64, Outcome> {
     let (_, host_id) = resolve_guarded_tab(att, app, cmd, name)?;
     if need_engine {
-        let host = &app.workspace_panes.browser.host;
+        let host = &app.browser().host;
         if !host.engine_frame_authority() || !host.engine_trace_isolation() {
             return Err(Outcome::fail(
                 failure_code::UNSUPPORTED,
@@ -340,14 +340,14 @@ fn pending_profile(host_id: u64, stage: ProfileStage) -> Result<StepOutcome, Out
     Ok(StepOutcome::Pending(ExecPhase::Profile(ProfileState { host_id, stage })))
 }
 
-fn recording_started_outcome(att: &SessionAttachment, app: &App, host_id: u64) -> Option<Outcome> {
+fn recording_started_outcome(att: &SessionAttachment, app: &dyn BrowserRpcHost, host_id: u64) -> Option<Outcome> {
     let tab = att.wire_tab(app, host_id)?;
     Some(Outcome::ok(json!({ "tab": tab, "recording": true }), Vec::new()))
 }
 
 fn recording_capture_outcome(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     host_id: u64,
     file_id: &str,
     duration_ms: f64,
@@ -370,12 +370,12 @@ fn recording_capture_outcome(
 
 fn start_trace(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     now: Instant,
 ) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_profile_tab(att, app, cmd, "trace.start", true)?;
-    if let Some(owner) = app.kernel.slots.untracked(&super::super::BROWSER_RPC).active_trace_host {
+    if let Some(owner) = app.rpc_untracked().active_trace_host {
         let msg = if owner == host_id {
             "A performance trace is already active in this tab. Use browser.trace.stop({tabID}) to finish it before starting another."
         } else {
@@ -388,7 +388,7 @@ fn start_trace(
     }
     let duration_ms = cmd.action.get("durationMs").and_then(Value::as_u64).unwrap_or(TRACE_DEFAULT_DURATION_MS).clamp(1_000, 30_000);
     let resources = att.source_urls(app, host_id).map_err(op_fail)?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     let categories = [
         "devtools.timeline",
         "disabled-by-default-devtools.timeline",
@@ -406,14 +406,11 @@ fn start_trace(
             "excludedCategories": ["*"]
         }
     });
-    let cdp_req = app
-        .workspace_panes
-        .browser
-        .host
+    let cdp_req = app.browser_mut().host
         .send_typed_cdp(host_id, "Tracing.start", params, None)
         .map_err(op_fail)?;
     let owner = att.owner_token();
-    let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+    let st = app.rpc_mut();
     st.active_trace_host = Some(host_id);
     st.router.set_trace_subscriber(host_id, owner);
     att.trace_recording = Some(TraceRecording {
@@ -436,7 +433,7 @@ fn start_trace(
     pending_profile(host_id, ProfileStage::TraceStart { cdp_req })
 }
 
-fn stop_trace(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn stop_trace(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_profile_tab(att, app, cmd, "trace.stop", false)?;
     if att.trace_recording.as_ref().is_none_or(|r| r.host_id != host_id) {
         return Err(op_fail("No performance trace is currently recording on this tab."));
@@ -466,13 +463,13 @@ fn stop_trace(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Resu
     pending_profile(host_id, ProfileStage::TraceStop { cdp_req, ended: false, authorized: cmd.target.clone() })
 }
 
-fn start_cpu(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
+fn start_cpu(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_profile_tab(att, app, cmd, "cpu.start", true)?;
     if att.cpu_started.get(&host_id).is_some_and(|r| r.auto_stopped.is_none()) {
         return Err(op_fail("CPU profiling is already active on this tab. Call browser.cpu.stop first."));
     }
     let resources = att.source_urls(app, host_id).map_err(op_fail)?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     att.cpu_started.insert(host_id, CpuRecording {
         key: format!("cpu:{host_id}:{}", new_file_id()),
         started_at: now, stop_at: None, resources, resources_overflow: false,
@@ -484,7 +481,7 @@ fn start_cpu(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Ins
     }
 }
 
-fn stop_cpu(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn stop_cpu(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_profile_tab(att, app, cmd, "cpu.stop", false)?;
     if !att.cpu_started.contains_key(&host_id) {
         return Err(op_fail("No CPU profile is recording on this tab."));
@@ -514,12 +511,12 @@ fn stop_cpu(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result
     pending_profile(host_id, ProfileStage::CpuStop { cdp_req, authorized: cmd.target.clone() })
 }
 
-fn start_heap_snapshot(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_heap_snapshot(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_profile_tab(att, app, cmd, "heap.snapshot", true)?;
     if att.heap_chunks.contains_key(&host_id) {
         return Err(op_fail("A heap snapshot is already being captured in this tab."));
     }
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     att.heap_chunks.insert(host_id, (String::new(), false));
     match send_empty_cdp(app, host_id, "HeapProfiler.enable") {
         Ok(cdp_req) => pending_profile(host_id, ProfileStage::HeapEnable { cdp_req }),
@@ -529,13 +526,13 @@ fn start_heap_snapshot(att: &mut SessionAttachment, app: &mut App, cmd: &Command
 
 pub(super) fn step_profile(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut ProfileState,
     now: Instant,
 ) -> Option<Outcome> {
     match &mut st.stage {
         ProfileStage::TraceStart { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             match resp {
                 Ok(_) => {
                     if let Some(rec) = att.trace_recording.as_mut()
@@ -555,7 +552,7 @@ pub(super) fn step_profile(
         }
         ProfileStage::TraceStop { cdp_req, ended, authorized } => {
             if !*ended {
-                let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+                let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
                 if let Err(e) = resp {
                     att.trace_recording = None;
                     clear_trace_owner(app, st.host_id);
@@ -586,7 +583,7 @@ pub(super) fn step_profile(
             }
         }
         ProfileStage::CpuEnable { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             if let Err(e) = resp {
                 att.cpu_started.remove(&st.host_id);
                 return Some(op_fail(cdp_err_msg(&e)));
@@ -597,7 +594,7 @@ pub(super) fn step_profile(
             }
         }
         ProfileStage::CpuStart { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             match resp {
                 Ok(_) => {
                     if let Some(rec) = att.cpu_started.get_mut(&st.host_id) {
@@ -610,7 +607,7 @@ pub(super) fn step_profile(
             }
         }
         ProfileStage::CpuStop { cdp_req, authorized } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let mut rec = att.cpu_started.remove(&st.host_id)?;
             let _ = send_empty_cdp(app, st.host_id, "Profiler.disable");
             let saved = finalize_cpu(att, app, st.host_id, &mut rec, resp, now);
@@ -630,12 +627,12 @@ pub(super) fn step_profile(
             }
         }
         ProfileStage::HeapEnable { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             if let Err(e) = resp {
                 att.heap_chunks.remove(&st.host_id);
                 return Some(op_fail(cdp_err_msg(&e)));
             }
-            match app.workspace_panes.browser.host.send_typed_cdp(
+            match app.browser_mut().host.send_typed_cdp(
                 st.host_id,
                 "HeapProfiler.takeHeapSnapshot",
                 json!({ "reportProgress": false }),
@@ -652,7 +649,7 @@ pub(super) fn step_profile(
             }
         }
         ProfileStage::HeapTake { cdp_req } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let (raw, overflowed) = att.heap_chunks.remove(&st.host_id).unwrap_or_default();
             let _ = send_empty_cdp(app, st.host_id, "HeapProfiler.disable");
             if let Err(e) = resp {
