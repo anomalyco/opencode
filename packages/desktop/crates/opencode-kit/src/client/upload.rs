@@ -112,6 +112,7 @@ impl Server {
         #[cfg(not(target_arch = "wasm32"))]
         let req = req
             .config()
+            .max_idle_age(super::http::WRITE_IDLE_REUSE)
             .timeout_connect(Some(UPLOAD_CONNECT_TIMEOUT))
             .timeout_recv_response(Some(UPLOAD_RESPONSE_TIMEOUT))
             .timeout_per_read(Some(UPLOAD_PER_READ_TIMEOUT))
@@ -120,10 +121,12 @@ impl Server {
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size.to_string());
         let mut reader = Progress { body, sent: 0, report: sent, stopped: false };
+        self.invalidate_inflight_gets();
         #[cfg(not(target_arch = "wasm32"))]
         let result = req.send(ureq::SendBody::from_reader(&mut reader));
         #[cfg(target_arch = "wasm32")]
         let result = req.send_async(ureq::SendBody::from_reader(&mut reader)).await;
+        self.invalidate_inflight_gets();
         if reader.stopped {
             return Err(UploadError::Aborted);
         }

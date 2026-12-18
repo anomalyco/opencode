@@ -53,6 +53,11 @@ fn inline_limit(path: &str) -> u64 {
 /// `GET`/`HEAD` against older 5 s servers or tight proxies.
 pub(crate) const IDLE_REUSE: Duration = Duration::from_secs(30);
 
+/// Idle-connection age cap for non-idempotent writes (`POST`/`PUT`/`PATCH`/`DELETE`), kept
+/// strictly under legacy servers' 5 s `keepAliveTimeout` because writes are not retried on EOF.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const WRITE_IDLE_REUSE: Duration = Duration::from_secs(4);
+
 #[cfg(not(target_arch = "wasm32"))]
 fn is_stale_socket_error(err: &ureq::Error) -> bool {
     matches!(
@@ -183,6 +188,13 @@ impl Server {
         self.transport.etag.clear();
     }
 
+    /// Advances the native single-flight generation so subsequent `GET`s start fresh instead of
+    /// joining requests started before a mutation, invalidation, or reconnect.
+    pub fn invalidate_inflight_gets(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.transport.flight.bump_generation();
+    }
+
     /// One request: `body` sent as JSON when there is one, `timeout` for the whole exchange.
     pub(crate) async fn exchange(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> Result<Answer, WireError> {
         self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path)).await
@@ -191,11 +203,20 @@ impl Server {
     pub(crate) async fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
         let url = self.endpoint_url(path);
         #[cfg(not(target_arch = "wasm32"))]
-        if method == "GET" && body.is_none() && let Some(req_key) = super::flight::RequestKey::build(&url, headers, self.auth.as_deref()) {
-            return self.exchange_get_singleflight(path, &url, timeout, headers, limit, req_key).await;
+        {
+            if method == "GET" && body.is_none() && let Some(req_key) = super::flight::RequestKey::build(&url, headers, self.auth.as_deref()) {
+                return self.exchange_get_singleflight(path, &url, timeout, headers, limit, req_key).await;
+            }
+            let is_write = !matches!(method, "GET" | "HEAD");
+            if is_write {
+                self.transport.flight.bump_generation();
+            }
+            let result = self.exchange_once(method, path, &url, body, timeout, headers, limit, None).await;
+            if is_write {
+                self.transport.flight.bump_generation();
+            }
+            return result;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.exchange_once(method, path, &url, body, timeout, headers, limit, None).await;
         #[cfg(target_arch = "wasm32")]
         self.exchange_once(method, path, &url, body, timeout, headers, limit).await
     }
@@ -259,11 +280,11 @@ impl Server {
             ("HEAD", _) => call_idempotent(timeout, || {
                 self.dress_with_limit(a.head(url), headers, timeout, limit)
             }),
-            ("DELETE", None) => self.dress_with_limit(a.delete(url), headers, timeout, limit).call(),
-            ("DELETE", Some(b)) => self.dress_with_limit(a.delete(url).force_send_body(), headers, timeout, limit).header("Content-Type", "application/json").send(b),
-            ("PATCH", b) => self.dress_with_limit(a.patch(url), headers, timeout, limit).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
-            ("PUT", b) => self.dress_with_limit(a.put(url), headers, timeout, limit).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
-            (_, b) => self.dress_with_limit(a.post(url), headers, timeout, limit).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
+            ("DELETE", None) => self.dress_write(a.delete(url), headers, timeout).call(),
+            ("DELETE", Some(b)) => self.dress_write(a.delete(url).force_send_body(), headers, timeout).header("Content-Type", "application/json").send(b),
+            ("PATCH", b) => self.dress_write(a.patch(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
+            ("PUT", b) => self.dress_write(a.put(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
+            (_, b) => self.dress_write(a.post(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
         };
         #[cfg(target_arch = "wasm32")]
         let sent = match (method, body) {
@@ -597,6 +618,15 @@ impl Server {
     #[cfg(not(target_arch = "wasm32"))]
     fn dress_with_limit<B>(&self, req: ureq::RequestBuilder<B>, headers: &[(&str, &str)], timeout: Option<Duration>, _limit: u64) -> ureq::RequestBuilder<B> {
         self.dress(req, headers, timeout)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dress_write<B>(&self, req: ureq::RequestBuilder<B>, headers: &[(&str, &str)], timeout: Option<Duration>) -> ureq::RequestBuilder<B> {
+        let mut cfg = self.dress(req, headers, None).config().max_idle_age(WRITE_IDLE_REUSE);
+        if let Some(t) = timeout {
+            cfg = cfg.timeout_global(Some(t));
+        }
+        cfg.build()
     }
 }
 

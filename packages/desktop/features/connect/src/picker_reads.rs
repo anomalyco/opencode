@@ -415,9 +415,7 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
         CatalogEvent::Refresh { active_dir } => {
             let target = active_dir.filter(|d| !d.is_empty()).unwrap_or("");
             state.retain_locations(|k| k == target);
-            if !matches!(state.slots.get(target), Some(CatalogSlot::Loading { dirty_at: None, .. })) {
-                effects.push(state.start_fetch(target, PickerRead::Fresh));
-            }
+            effects.push(state.start_fetch(target, PickerRead::Fresh));
         }
         CatalogEvent::RefreshDir { dir } => {
             if !state.is_in_flight(dir) {
