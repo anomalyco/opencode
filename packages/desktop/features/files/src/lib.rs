@@ -503,6 +503,8 @@ pub struct FilesPane {
     /// once the last open tab for that directory closes.
     pub(crate) shared_dirs: HashMap<path_index::DirKey, std::rc::Weak<std::cell::RefCell<path_index::SharedDir>>>,
     pub empty_doc: CodeDocState,
+    /// Shared empty session returned when a session is absent or its binding changed.
+    empty_session: SessionFiles,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
     /// How wide rendered Markdown and HTML run, the same for every file.
@@ -583,6 +585,7 @@ impl Default for FilesPane {
             media: Default::default(),
             spoken_match: None,
             empty_doc: CodeDocState::default(),
+            empty_session: SessionFiles::default(),
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
             read_width: markdown::ReadWidth::default(),
@@ -621,6 +624,16 @@ impl Default for FilesPane {
 }
 
 impl FilesPane {
+    /// Shared empty session, avoiding per-frame `SessionFiles::default()` construction.
+    pub fn empty_session(&self) -> &SessionFiles {
+        &self.empty_session
+    }
+
+    /// Returns `sid`'s session files, or the shared empty session when absent.
+    pub fn session_or_empty(&self, sid: &str) -> &SessionFiles {
+        self.sessions.get(sid).unwrap_or(&self.empty_session)
+    }
+
     pub fn reply_version(&self, sid: &str) -> u64 {
         self.replies.version(sid)
     }

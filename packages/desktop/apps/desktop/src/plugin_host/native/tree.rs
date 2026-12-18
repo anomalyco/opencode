@@ -386,8 +386,7 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
             crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
-    let empty = crate::files::SessionFiles::default();
-    let ws = app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).unwrap_or(&empty);
+    let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);
     }

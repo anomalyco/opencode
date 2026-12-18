@@ -14,7 +14,7 @@ use opencode_ui::style::INSTANT;
 use opencode_ui::tab::TabExt;
 
 use crate::data::{file_tab_key, file_tab_path};
-use crate::{FilesHost, SessionFiles, ops, view, viewer};
+use crate::{FilesHost, ops, view, viewer};
 
 /// What a session's Files view shows: the tree (All files), or its selected file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,8 +74,7 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
     width: f32,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let empty = SessionFiles::default();
-    let ws = s.files().sessions.get(sid).unwrap_or(&empty);
+    let ws = s.files().session_or_empty(sid);
     let (opened, active) = s.session_open_file_tabs(sid);
     let selected = active
         .and_then(|act| opened.iter().find(|id| *id == &act).cloned())
