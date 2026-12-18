@@ -233,11 +233,12 @@ fn designated_html_pose_slot(
     else {
         return None;
     };
-    let empty_tabs = crate::panels::SessionTabs::default();
+    let mut empty_tabs = None;
     let stored = side
         .sessions
         .get(&reg.session_id)
-        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+        .map(|st| &st.tab_state.tabs)
+        .unwrap_or_else(|| empty_tabs.insert(crate::panels::SessionTabs::default()));
     let active_key = reg.pane_active(owner_pane, stored)?;
     let active_path = active_key
         .strip_prefix("file:")

@@ -330,7 +330,10 @@ pub fn projection(s: &App) -> Projection {
     }
 
     let projects = &*s.projects;
-    let sessions = &*s.sessions;
+    // `sessions_structural_version` below keys the cache without subscribing `automations-panel`
+    // to raw `.cost` ticks; `sync_selection` touches `AUTOMATIONS` when a structural session update
+    // changes any projected entry while the screen is open.
+    let sessions = rune::Tracked::untracked(&s.sessions);
     let tabs = &*s.tabs;
     let stamp = EntriesStamp {
         slot_id: s.kernel.slots.cell_id(&AUTOMATIONS),
@@ -499,6 +502,39 @@ pub fn projection(s: &App) -> Projection {
 
 pub fn entries(s: &App) -> Rc<[Rc<Entry>]> {
     projection(s).entries
+}
+
+/// Refreshes the cached projection and reconciles `selected` while Automations is open.
+/// When `check_sessions` is true and any projected entry changed without moving `selected`,
+/// touches `AUTOMATIONS` so `automations-panel` rebuilds despite reading `s.sessions` untracked.
+pub(super) fn sync_selection(s: &mut App, check_sessions: bool) -> bool {
+    let prev = check_sessions
+        .then(|| {
+            s.kernel
+                .slots
+                .untracked(&AUTOMATIONS)
+                .entries_cache
+                .try_borrow()
+                .ok()
+                .and_then(|c| c.as_ref().map(|hit| Rc::clone(&hit.projection.entries)))
+        })
+        .flatten();
+    let all = projection(s).entries;
+    let filtered = filtered_entries(s, &all);
+    let want_sel = selected_entry(s, &filtered).map(|e| e.key.as_str());
+    if s.kernel.slots.untracked(&AUTOMATIONS).selected.as_deref() != want_sel {
+        s.kernel.slots.get_mut(&AUTOMATIONS).selected = want_sel.map(str::to_owned);
+        return true;
+    }
+    if prev.is_some_and(|old| {
+        !Rc::ptr_eq(&old, &all)
+            && (old.len() != all.len()
+                || old.iter().zip(all.iter()).any(|(a, b)| !Rc::ptr_eq(a, b)))
+    }) {
+        s.kernel.slots.touch(&AUTOMATIONS);
+        return true;
+    }
+    false
 }
 
 pub fn filtered_entries<'a>(s: &App, all: &'a [Rc<Entry>]) -> Vec<&'a Rc<Entry>> {

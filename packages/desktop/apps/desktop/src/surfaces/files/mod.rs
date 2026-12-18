@@ -563,7 +563,9 @@ impl FilesHost for App {
             .slots
             .get(&crate::review::REVIEW)
             .session_for(sid, live_base)
-            .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
+            .and_then(|sr| sr.tree.get(path))
+            .filter(|n| !n.dir)
+            .and_then(|n| n.data.as_ref())
             .map(|m| m.status)
     }
 

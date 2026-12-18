@@ -444,11 +444,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         checkout: s.checkout.version(),
         default_dir: rune::Tracked::version(&s.default_dir),
         commands: s.kernel.slots.version(&crate::add_menu::ADD_MENU),
-        locale: opencode_i18n::I18N.locale(),
+        locale: opencode_i18n::I18N.locale_untracked(),
         slot: s.kernel.slots.version(&AUTOMATIONS),
     };
     let stamp = stamp_now(s);
-    let (refresh_selection, fixture_mode, revalidate) = {
+    let (refresh_selection, check_sessions, fixture_mode, revalidate) = {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
         let prev_stamp = st.poll_stamp.get();
         let stamp_changed = prev_stamp != Some(stamp);
@@ -458,18 +458,18 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
         let revalidate =
             prev_stamp.is_some_and(|p| (!p.open && open) || p.sidecar != stamp.sidecar);
+        let check_sessions = prev_stamp.is_none_or(|p| !p.open || p.sessions != stamp.sessions);
         // The visibility bit in PollStamp invalidates the projection on every reopen.
         // Hidden list and command results still update the source rows and capabilities above.
-        (open && (stamp_changed || changed), st.fixture_mode, revalidate)
+        (
+            open && (stamp_changed || changed),
+            check_sessions,
+            st.fixture_mode,
+            revalidate,
+        )
     };
     if refresh_selection {
-        let all = entries(s);
-        let filtered = filtered_entries(s, &all);
-        let want_sel = selected_entry(s, &filtered).map(|e| e.key.as_str());
-        if s.kernel.slots.untracked(&AUTOMATIONS).selected.as_deref() != want_sel {
-            s.kernel.slots.get_mut(&AUTOMATIONS).selected = want_sel.map(str::to_owned);
-            changed = true;
-        }
+        changed |= entries::sync_selection(s, check_sessions);
     }
 
     if fixture_mode {
