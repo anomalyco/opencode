@@ -56,12 +56,6 @@ pub fn history_ids(host: &dyn SuggestionsHost, query: &str) -> Vec<String> {
 }
 
 /// The sent prompts the history list's query finds, newest first, by id (`history:<n>`) and
-/// borrowed title, so callers allocate prompt text only for rows they render or retain.
-pub fn history_rows_ref<'a>(host: &'a dyn SuggestionsHost, query: &str) -> Vec<(String, &'a str)> {
-    collect_matching(host, query, |i, text| (format!("history:{i}"), text))
-}
-
-/// The sent prompts the history list's query finds, newest first, by id (`history:<n>`) and
 /// title (`interaction.ts` `suggestions`: the label and the description, lowercased).
 pub fn history_rows(host: &dyn SuggestionsHost, query: &str) -> Vec<(String, String)> {
     collect_matching(host, query, |i, text| (format!("history:{i}"), text.to_owned()))
