@@ -261,6 +261,8 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     let (hover, moved, press) = (ask.clone(), ask.clone(), ask);
     let (row_key, laid) = (key.clone(), key.clone());
     Ok(r.key(key)
+        .has_popup(rune::HasPopup::Menu)
+        .expanded(expanded)
         .on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
             app.plugins.aim.rows.borrow_mut().insert(laid.clone(), rect);
             tx.live_only();
