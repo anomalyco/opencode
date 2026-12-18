@@ -44,7 +44,7 @@ pub(crate) enum Design {
     TimeProject,
     /// Project tile, title, a time column, status; the server below.
     TimeServer,
-    /// Title and status; the project and the server at opposite ends below.
+    /// Title and status over "server / project".
     ProjectServer,
     /// Title, a time column, status over "server / project".
     All,
@@ -95,9 +95,9 @@ impl Design {
         matches!(self, Self::Time | Self::TimeProject | Self::TimeServer | Self::All)
     }
 
-    /// The split second lines (project below, project and server apart) sit 1 pt lower and pad 1 pt less below.
+    /// The project alone below sits 1 pt lower and pads 1 pt less below.
     fn split(self) -> bool {
-        matches!(self, Self::Project | Self::ProjectServer)
+        self == Self::Project
     }
 
     pub(super) fn line_gap(self) -> f32 {
@@ -125,13 +125,7 @@ impl Design {
             Self::Project => line.gap(8.0).child(meta_text(project, meta)),
             Self::TimeProject => line.gap(5.0).pr(22.0).child(meta_text(project, meta)),
             Self::TimeServer => line.gap(5.0).pr(22.0).child(host(p, server, true, meta).shrink()),
-            Self::ProjectServer => line
-                .gap(8.0)
-                .pr(22.0)
-                .justify_between()
-                .child(meta_text(project, meta))
-                .child(host(p, server, true, meta).max_w(HOST_MAX)),
-            Self::All => line
+            Self::ProjectServer | Self::All => line
                 .gap(5.0)
                 .pr(22.0)
                 .child(host(p, server, false, p.muted).max_w(HOST_MAX))
