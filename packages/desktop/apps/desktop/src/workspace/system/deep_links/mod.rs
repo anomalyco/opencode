@@ -261,11 +261,12 @@ fn notification_click_from_url(url: &str, scheme: &str) -> Option<rune_notify::C
     {
         rune_notify::click_from_url(url)
             .or_else(|| rune_notify::click_from_url_with_scheme(url, scheme))
+            .filter(|click| parse::is_valid_notification_id(&click.id))
     }
     #[cfg(not(windows))]
     {
         let _ = scheme;
-        rune_notify::click_from_url(url)
+        rune_notify::click_from_url(url).filter(|click| parse::is_valid_notification_id(&click.id))
     }
 }
 
