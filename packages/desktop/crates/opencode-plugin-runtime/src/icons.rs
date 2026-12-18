@@ -16,6 +16,7 @@
 //! immediately; already-mounted views holding a cloned `OwnedIcon` (`Arc`) keep rendering safely
 //! until frame teardown and free deterministically on drop.
 
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -67,7 +68,48 @@ const EPHEMERAL_ICON_LIMITS: DynamicIconLimits = DynamicIconLimits {
 /// Per-thread `resolve` lookup cache capacity.
 const MAX_TLS_RESOLVED: usize = 128;
 
-type ResolvedCache = (u64, Vec<(Box<str>, Box<str>, IconSource)>);
+#[derive(Eq, PartialEq, Hash)]
+struct ResolvedKey(Box<str>, Box<str>);
+
+trait ResolvedKeyRef {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl PartialEq for dyn ResolvedKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn ResolvedKeyRef + '_ {}
+
+impl Hash for dyn ResolvedKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (plugin, name) = self.parts();
+        plugin.hash(state);
+        name.hash(state);
+    }
+}
+
+impl ResolvedKeyRef for ResolvedKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl ResolvedKeyRef for (&str, &str) {
+    fn parts(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn ResolvedKeyRef + 'a> for ResolvedKey {
+    fn borrow(&self) -> &(dyn ResolvedKeyRef + 'a) {
+        self
+    }
+}
+
+type ResolvedCache = (u64, HashMap<ResolvedKey, IconSource>);
 
 thread_local! {
     static RESOLVED: RefCell<ResolvedCache> = RefCell::default();
@@ -339,10 +381,12 @@ pub fn estimated_bytes() -> usize {
                 resolved
                     .1
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<(Box<str>, Box<str>, IconSource)>()),
+                    .saturating_mul(std::mem::size_of::<(ResolvedKey, IconSource)>() + 1),
             );
-            for (plugin, name, _) in &resolved.1 {
-                total = total.saturating_add(plugin.len()).saturating_add(name.len());
+            for key in resolved.1.keys() {
+                total = total
+                    .saturating_add(key.0.len())
+                    .saturating_add(key.1.len());
             }
         }
     });
@@ -651,9 +695,7 @@ pub fn resolve(plugin: &str, name: &str) -> IconSource {
             *at = named;
             seen.clear();
         }
-        seen.iter()
-            .find(|(p, n, _)| **n == *name && **p == *plugin)
-            .map(|(_, _, icon)| icon.clone())
+        seen.get(&(plugin, name) as &dyn ResolvedKeyRef).cloned()
     });
     if let Some(icon) = hit {
         return icon;
@@ -662,7 +704,7 @@ pub fn resolve(plugin: &str, name: &str) -> IconSource {
     if NAMED.load(Ordering::Relaxed) == named {
         RESOLVED.with_borrow_mut(|(_, seen)| {
             if seen.len() < MAX_TLS_RESOLVED {
-                seen.push((plugin.into(), name.into(), found.clone()));
+                seen.insert(ResolvedKey(plugin.into(), name.into()), found.clone());
             }
         });
     }
