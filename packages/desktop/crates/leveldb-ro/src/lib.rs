@@ -518,7 +518,7 @@ fn apply_version_edit(rec: &[u8], manifest: &mut Manifest) -> io::Result<()> {
 
 fn apply_write_batch(rec: &[u8], entries: &mut EntryMap<'_>) -> io::Result<()> {
     if rec.len() < WRITE_BATCH_HEADER_LEN {
-        return Ok(());
+        return Err(invalid_data("truncated write batch header"));
     }
     let mut seq = u64::from_le_bytes([
         rec[0], rec[1], rec[2], rec[3], rec[4], rec[5], rec[6], rec[7],
