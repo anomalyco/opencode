@@ -160,7 +160,9 @@ impl Server {
         }
         let base_cell = std::mem::size_of::<std::sync::OnceLock<(String, ureq::Agent)>>();
         #[cfg(not(target_arch = "wasm32"))]
-        let base_cell = base_cell.saturating_add(self.transport.flight.estimated_bytes());
+        let base_cell = base_cell
+            .saturating_add(self.transport.flight.estimated_bytes())
+            .saturating_add(self.transport.etag.estimated_bytes());
         let Some((cached_base, _agent)) = self.agent.get() else {
             return base_cell;
         };
@@ -175,6 +177,12 @@ impl Server {
         }
     }
 
+    /// Drops all cached conditional-`GET` `ETag` entries held by this connection pool.
+    pub fn clear_etag_cache(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.transport.etag.clear();
+    }
+
     /// One request: `body` sent as JSON when there is one, `timeout` for the whole exchange.
     pub(crate) async fn exchange(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> Result<Answer, WireError> {
         self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path)).await
@@ -183,18 +191,23 @@ impl Server {
     pub(crate) async fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
         let url = self.endpoint_url(path);
         #[cfg(not(target_arch = "wasm32"))]
-        if method == "GET" && body.is_none() && let Some(key) = super::flight::FlightKey::build(&url, headers, self.auth.as_deref(), limit) {
-            return self.exchange_get_singleflight(path, &url, timeout, headers, limit, key).await;
+        if method == "GET" && body.is_none() && let Some(req_key) = super::flight::RequestKey::build(&url, headers, self.auth.as_deref()) {
+            return self.exchange_get_singleflight(path, &url, timeout, headers, limit, req_key).await;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.exchange_once(method, path, &url, body, timeout, headers, limit, None).await;
+        #[cfg(target_arch = "wasm32")]
         self.exchange_once(method, path, &url, body, timeout, headers, limit).await
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn exchange_get_singleflight(&self, path: &str, url: &str, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, key: super::flight::FlightKey) -> Result<Answer, WireError> {
+    async fn exchange_get_singleflight(&self, path: &str, url: &str, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, req_key: super::flight::RequestKey) -> Result<Answer, WireError> {
         let started = Instant::now();
+        let cache_key = super::etag_cache::is_cacheable_path(path).then(|| req_key.clone());
+        let key = super::flight::FlightKey::from_request(req_key, limit);
         match self.transport.flight.enter(key) {
             super::flight::Enter::Lead(guard) => {
-                let result = self.exchange_once("GET", path, url, None, timeout, headers, limit).await;
+                let result = self.exchange_get_cached(path, url, timeout, headers, limit, cache_key.as_ref()).await;
                 guard.finish(result.as_ref().ok().filter(|a| (200..300).contains(&a.status)));
                 result
             }
@@ -206,13 +219,36 @@ impl Server {
                     if remaining == Some(Duration::ZERO) {
                         return Err(WireError::new("GET", path, WireKind::TimedOut));
                     }
-                    self.exchange_once("GET", path, url, None, remaining, headers, limit).await
+                    self.exchange_get_cached(path, url, remaining, headers, limit, cache_key.as_ref()).await
                 }
             },
         }
     }
 
-    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn exchange_get_cached(&self, path: &str, url: &str, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, cache_key: Option<&super::flight::RequestKey>) -> Result<Answer, WireError> {
+        let started = Instant::now();
+        let cached_etag = cache_key.and_then(|k| self.transport.etag.etag_for(k, limit));
+        let answer = if let Some(ref etag) = cached_etag {
+            let mut extra = Vec::with_capacity(headers.len() + 1);
+            extra.extend_from_slice(headers);
+            extra.push(("If-None-Match", etag.as_str()));
+            self.exchange_once("GET", path, url, None, timeout, &extra, limit, cache_key.map(|k| (k, Some(etag.as_str())))).await?
+        } else {
+            self.exchange_once("GET", path, url, None, timeout, headers, limit, cache_key.map(|k| (k, None))).await?
+        };
+        if answer.status == 304 && cached_etag.is_some() {
+            let remaining = timeout.map(|t| t.saturating_sub(started.elapsed()));
+            if remaining == Some(Duration::ZERO) {
+                return Err(WireError::new("GET", path, WireKind::TimedOut));
+            }
+            return self.exchange_once("GET", path, url, None, remaining, headers, limit, cache_key.map(|k| (k, None))).await;
+        }
+        Ok(answer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, #[cfg(not(target_arch = "wasm32"))] cache: Option<(&super::flight::RequestKey, Option<&str>)>) -> Result<Answer, WireError> {
         let fail = |kind| WireError::new(method, path, kind);
         let a = self.agent();
         #[cfg(not(target_arch = "wasm32"))]
@@ -245,6 +281,25 @@ impl Server {
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (status, content_type, location) = (resp.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
         let retry_after = Answer::parse_retry_after(resp.headers());
+        #[cfg(not(target_arch = "wasm32"))]
+        let resp_etag = (cache.is_some() && matches!(status, 200 | 304)).then(|| header("etag")).flatten();
+        #[cfg(not(target_arch = "wasm32"))]
+        let no_store = cache.is_some()
+            && resp.headers().get_all("cache-control").iter().filter_map(|v| v.to_str().ok()).any(super::etag_cache::has_no_store);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((key, sent_etag)) = cache {
+            if no_store {
+                self.transport.etag.remove(key);
+                if status == 304 && sent_etag.is_some() {
+                    return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
+                }
+            } else if status == 304 && let Some(sent_etag) = sent_etag {
+                if let Some((cached_ct, cached_body)) = self.transport.etag.hydrate_if_matching(key, sent_etag, limit, resp_etag.as_deref()) {
+                    return Ok(Answer { status: 200, content_type: cached_ct, location: None, body: cached_body, first_byte });
+                }
+                return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         if matches!(status, 401 | 403) {
             super::web::handle_auth_status(self, status, path == "/api/info");
@@ -363,6 +418,14 @@ impl Server {
                 body: format!("Rate limited; retry after {secs}s").into_bytes(),
                 first_byte,
             });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if status == 200 && !no_store && let Some((key, _)) = cache {
+            if is_json(&content_type) && let Some(ref tag) = resp_etag {
+                self.transport.etag.insert(key.clone(), tag, &content_type, &body);
+            } else {
+                self.transport.etag.remove(key);
+            }
         }
         Ok(Answer { status, content_type, location, body, first_byte })
     }
