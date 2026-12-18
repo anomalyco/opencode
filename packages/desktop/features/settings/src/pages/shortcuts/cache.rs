@@ -1,15 +1,17 @@
 //! Cached, pre-sorted shortcut entry table for Settings › Shortcuts.
 //!
-//! Keeps a single-slot thread-local cache keyed on `(overrides::version(), catalog_digest, locale)`
-//! so typing in the filter, toggling capture on a row, or revealing a search result never rebuilds
-//! or re-sorts the full command table.
+//! Keeps a single-slot thread-local cache keyed on
+//! `(host_ptr, overrides::version(), commands_catalog_version(), locale)` (with digest reuse across
+//! unrelated contribution bumps) so typing in the filter, toggling capture on a row, or revealing
+//! a search result never clones `commands_catalog()`, re-sorts the table, or reformats labels.
+//! Cleared on thread rest.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_ui::keymap::{Section, all, overrides};
+use opencode_ui::keymap::{Section, all, overrides, sequence};
 use rune::{Chord, KeyBindings, KeySequence, Keybind};
 
 use crate::host::{CommandItem, SettingsHost};
@@ -20,17 +22,29 @@ pub(super) struct Entry {
     pub(super) section: Section,
     /// Ordered alternative bindings (`KeyBindings`); the first sequence is what the row displays.
     pub(super) bindings: KeyBindings,
+    /// Preformatted localized display labels matching `bindings.sequences()` in order.
+    pub(super) labels: Box<[Box<str>]>,
 }
 
 impl Entry {
     pub(super) fn first(&self) -> &[Chord] {
         self.bindings.first().map_or(&[], KeySequence::chords)
     }
+
+    pub(super) fn first_label(&self) -> &str {
+        self.labels.first().map_or("", Box::as_ref)
+    }
+}
+
+fn format_labels(bindings: &KeyBindings) -> Box<[Box<str>]> {
+    bindings.sequences().iter().map(|seq| sequence::label(seq.chords()).into_boxed_str()).collect()
 }
 
 #[derive(Clone)]
 pub(super) struct CachedEntries {
+    host_ptr: usize,
     pub(super) overrides_ver: u64,
+    catalog_ver: u64,
     pub(super) catalog_digest: u64,
     pub(super) locale: &'static str,
     /// All shortcut entries sorted by `(section_index, compare_names(title), id)`.
@@ -41,6 +55,20 @@ pub(super) struct CachedEntries {
 
 thread_local! {
     static ENTRIES_CACHE: RefCell<Option<CachedEntries>> = const { RefCell::new(None) };
+    static REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_on_rest() {
+    ENTRIES_CACHE.with_borrow_mut(|slot| *slot = None);
+}
+
+#[inline]
+fn ensure_rest_hook() {
+    REST_REGISTERED.with(|registered| {
+        if !registered.replace(true) {
+            rune::register_thread_rest_hook(clear_on_rest);
+        }
+    });
 }
 
 pub(super) fn section_index(section: Section) -> usize {
@@ -88,16 +116,38 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
 }
 
 pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
+    ensure_rest_hook();
+    let host_ptr = std::ptr::from_ref(s).cast::<()>().addr();
     let overrides_ver = overrides::version();
+    let catalog_ver = s.commands_catalog_version();
     let locale = opencode_i18n::locale().id();
-    let catalog = s.commands_catalog();
-    let catalog_digest = hash_catalog(&catalog);
     if let Some(hit) = ENTRIES_CACHE.with_borrow(|slot| {
         slot.as_ref()
-            .filter(|c| c.overrides_ver == overrides_ver && c.catalog_digest == catalog_digest && c.locale == locale)
+            .filter(|c| {
+                c.host_ptr == host_ptr
+                    && c.overrides_ver == overrides_ver
+                    && c.catalog_ver == catalog_ver
+                    && c.locale == locale
+            })
             .cloned()
     }) {
         return hit;
+    }
+    let catalog = s.commands_catalog();
+    let catalog_digest = hash_catalog(&catalog);
+    if let Some(reused) = ENTRIES_CACHE.with_borrow_mut(|slot| {
+        let cached = slot.as_mut()?;
+        if cached.overrides_ver == overrides_ver
+            && cached.catalog_digest == catalog_digest
+            && cached.locale == locale
+        {
+            cached.host_ptr = host_ptr;
+            cached.catalog_ver = catalog_ver;
+            return Some(cached.clone());
+        }
+        None
+    }) {
+        return reused;
     }
     let mut seen: HashSet<&'static str> = HashSet::new();
     let mut out: Vec<Entry> = all()
@@ -107,7 +157,8 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
             seen.insert(b.id);
             let bindings = overrides::bindings(b.id)
                 .unwrap_or_else(|| keybind_bindings(b.bind.default_keybind()));
-            Entry { id: b.id.to_owned(), title: b.title(), section: b.section, bindings }
+            let labels = format_labels(&bindings);
+            Entry { id: b.id.to_owned(), title: b.title(), section: b.section, bindings, labels }
         })
         .collect();
     for c in catalog {
@@ -126,8 +177,9 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         }
         seen.insert(c.id);
         let bindings = stored.or_else(|| c.chord.map(KeyBindings::from)).unwrap_or_default();
+        let labels = format_labels(&bindings);
         let section = c.section.unwrap_or_else(|| group_for(c.id));
-        out.push(Entry { id: c.id.to_owned(), title: c.title, section, bindings });
+        out.push(Entry { id: c.id.to_owned(), title: c.title, section, bindings, labels });
     }
     out.sort_unstable_by(|a, b| {
         section_index(a.section)
@@ -146,7 +198,9 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         start = end;
     }
     let built = CachedEntries {
+        host_ptr,
         overrides_ver,
+        catalog_ver,
         catalog_digest,
         locale,
         entries: Rc::from(out),

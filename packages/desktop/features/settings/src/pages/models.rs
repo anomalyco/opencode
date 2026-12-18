@@ -2,7 +2,9 @@
 //! each with a switch that shows or hides it in the model list, a search over them, and each
 //! provider folding shut.
 
-use std::cell::RefCell;
+mod cache;
+
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -47,14 +49,43 @@ pub(super) struct ConsoleGroup {
     pub providers: Vec<ProviderRow>,
 }
 
-pub(super) fn console_group(s: &dyn SettingsHost) -> Option<ConsoleGroup> {
-    let providers = s.provider_rows(None);
-    let root = providers.iter().find(|p| p.id == "opencode" && p.integration.as_deref() == Some("opencode"))?;
+/// Lightweight Console group view for Models (avoids cloning `ProviderRow`s or a `HashSet`).
+struct ConsoleIds {
+    workspace: String,
+    ids: Vec<String>,
+}
+
+impl ConsoleIds {
+    fn contains(&self, id: &str) -> bool {
+        self.ids.iter().any(|x| x == id)
+    }
+}
+
+fn console_workspace(s: &dyn SettingsHost) -> Option<String> {
     let integrations = s.integrations(None)?;
-    let workspace = integrations.iter().find(|i| i.id == "opencode")?.accounts().first()?.label.clone();
-    let grouped: Vec<ProviderRow> = providers.iter().filter(|p| p.integration.as_deref() == Some("opencode")).cloned().collect();
+    Some(integrations.iter().find(|i| i.id == "opencode")?.accounts().first()?.label.clone())
+}
+
+fn console_ids(s: &dyn SettingsHost) -> Option<ConsoleIds> {
+    // Check integrations first (same `CATALOGS` slot read) so signed-out hosts skip `provider_rows`.
+    let workspace = console_workspace(s)?;
+    let providers = s.provider_rows(None);
+    if !providers.iter().any(|p| p.id == "opencode" && p.integration.as_deref() == Some("opencode")) {
+        return None;
+    }
+    let ids = providers.into_iter().filter(|p| p.integration.as_deref() == Some("opencode")).map(|p| p.id).collect();
+    Some(ConsoleIds { workspace, ids })
+}
+
+pub(super) fn console_group(s: &dyn SettingsHost) -> Option<ConsoleGroup> {
+    let workspace = console_workspace(s)?;
+    let providers = s.provider_rows(None);
+    if !providers.iter().any(|p| p.id == "opencode" && p.integration.as_deref() == Some("opencode")) {
+        return None;
+    }
+    let grouped: Vec<ProviderRow> = providers.into_iter().filter(|p| p.integration.as_deref() == Some("opencode")).collect();
     let ids = grouped.iter().map(|p| p.id.clone()).collect();
-    Some(ConsoleGroup { workspace, root_id: root.id.clone(), ids, providers: grouped })
+    Some(ConsoleGroup { workspace, root_id: "opencode".to_owned(), ids, providers: grouped })
 }
 
 /// Switches to Settings › Models, clears its filter, expands the path to `provider`, and scrolls
@@ -104,7 +135,7 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
         Reveal::Waiting { provider, server: reveal_server, expanded, .. } => {
             if !expanded {
                 let has_paid = s.models().iter().any(|m| m.provider() == provider && !m.free());
-                let in_console = has_paid && console_group(s).is_some_and(|cg| cg.ids.contains(&provider));
+                let in_console = has_paid && console_ids(s).is_some_and(|cg| cg.contains(&provider));
                 if in_console {
                     Folds::expand(s, &[CONSOLE_GROUP_KEY, provider.as_str()]);
                 } else {
@@ -125,11 +156,16 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     }
 }
 
+type FoldCache = Option<(Option<String>, HashSet<String>)>;
+
 /// The providers folded shut, kept per server under Desktop's global
 /// `settings-v2.models.providers` (`collapsed`, by provider): read the first time Models
 /// draws for each server, written on each fold.
 #[derive(Default)]
-pub struct Folds(RefCell<Option<(Option<String>, HashSet<String>)>>);
+pub struct Folds {
+    cache: RefCell<FoldCache>,
+    last_mounted: Cell<Option<(usize, u64)>>,
+}
 
 impl Folds {
     fn load(srv: Option<&str>) -> HashSet<String> {
@@ -150,7 +186,7 @@ impl Folds {
     fn with<R>(&self, s: &dyn SettingsHost, f: impl FnOnce(&HashSet<String>) -> R) -> R {
         let srv = server(s);
         {
-            let cache = self.0.borrow();
+            let cache = self.cache.borrow();
             if let Some((cached, shut)) = cache.as_ref()
                 && *cached == srv
             {
@@ -158,7 +194,7 @@ impl Folds {
             }
         }
         let loaded = Self::load(srv.as_deref());
-        let mut cache = self.0.borrow_mut();
+        let mut cache = self.cache.borrow_mut();
         let entry = cache.insert((srv, loaded));
         f(&entry.1)
     }
@@ -192,7 +228,7 @@ impl Folds {
                 all.insert(base.to_owned(), json!({ "collapsed": collapsed }));
             });
         }
-        s.settings_pages_mut().collapsed = Folds(RefCell::new(Some((srv, shut))));
+        s.settings_pages_mut().collapsed = Folds { cache: RefCell::new(Some((srv, shut))), last_mounted: Cell::new(None) };
     }
 }
 
@@ -213,21 +249,18 @@ pub(super) const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-pl
 /// Groups non-speed models by provider in Desktop's order (popular providers first, then by
 /// provider display name, then by model name), optionally filtered by `query`.
 pub(super) fn group_models<'a>(models: &'a [Model], query: &str) -> Vec<(String, Vec<&'a Model>)> {
-    let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider()) {
-        Some(at) => (at, String::new()),
-        None => (POPULAR.len(), m.group.to_lowercase()),
-    };
-    // Rank each model once while filtering (one lowercase group per model, not two per
-    // comparison), then sort stably exactly as before.
-    let mut ranked: Vec<((usize, String), &Model)> = models
-        .iter()
-        .filter(|m| !m.is_speed())
-        .filter(|m| query.is_empty() || opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_ref(), m.id()]).is_some())
-        .map(|m| (rank(m), m))
-        .collect();
-    ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| rune::text::compare_names(&a.name, &b.name)));
+    if models.is_empty() {
+        return Vec::new();
+    }
+    let order = cache::sorted_non_speed_order(models);
     let mut out: Vec<(String, Vec<&Model>)> = Vec::new();
-    for (_, m) in ranked {
+    for &idx in order.iter() {
+        let m = &models[idx];
+        if !query.is_empty()
+            && opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_ref(), m.id()]).is_none()
+        {
+            continue;
+        }
         match out.last_mut() {
             Some((p, items)) if p.as_str() == m.provider() => items.push(m),
             _ => out.push((m.provider().to_owned(), vec![m])),
@@ -319,16 +352,38 @@ fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bo
 }
 
 #[inline(never)]
-fn retain_mounted_models(s: &dyn SettingsHost, split: &opencode_kit::model::FreeSplit<'_>, managed: Option<&ConsoleGroup>, searching: bool) -> bool {
-    s.settings_pages().collapsed.with(s, |collapsed| {
+fn retain_mounted_models(s: &dyn SettingsHost, split: &opencode_kit::model::FreeSplit<'_>, managed: Option<&ConsoleIds>, searching: bool) -> bool {
+    let pages = s.settings_pages();
+    pages.collapsed.with(s, |collapsed| {
         let open = |key: &str| searching || !collapsed.contains(key);
         let console_open = open(CONSOLE_GROUP_KEY);
-        // A search or fold can put a new row at an unmounted row's old coordinates.
-        let mounted: HashSet<&str> = split.groups.iter().chain(&split.free)
-            .filter(|g| open(&g.category) && (console_open || !managed.is_some_and(|cg| cg.ids.contains(&g.category))))
-            .flat_map(|g| g.items.iter().map(|m| m.key.as_ref()))
-            .collect();
-        s.settings_pages().models_paint.retain_keys(|key| mounted.contains(key));
+        let visible = |category: &str| open(category) && (console_open || !managed.is_some_and(|cg| cg.contains(category)));
+        let mut h = DefaultHasher::new();
+        let mut count = 0usize;
+        for g in split.groups.iter().chain(&split.free) {
+            if visible(&g.category) {
+                for m in &g.items {
+                    m.key.hash(&mut h);
+                    count += 1;
+                }
+            }
+        }
+        let stamp = (count, h.finish());
+        if pages.collapsed.last_mounted.get() != Some(stamp) {
+            // A search or fold can put a new row at an unmounted row's old coordinates.
+            if count == 0 {
+                pages.models_paint.retain_keys(|_| false);
+            } else {
+                let mut mounted: HashSet<&str> = HashSet::with_capacity(count);
+                for g in split.groups.iter().chain(&split.free) {
+                    if visible(&g.category) {
+                        mounted.extend(g.items.iter().map(|m| m.key.as_ref()));
+                    }
+                }
+                pages.models_paint.retain_keys(|key| mounted.contains(key));
+            }
+            pages.collapsed.last_mounted.set(Some(stamp));
+        }
         console_open
     })
 }
@@ -357,8 +412,8 @@ fn is_section_open(s: &dyn SettingsHost, key: &str, searching: bool) -> bool {
 }
 
 #[inline(never)]
-fn collect_console_nested<'a, 'm>(split: &'a opencode_kit::model::FreeSplit<'m>, cg: &ConsoleGroup) -> Vec<(&'a String, &'a Vec<&'m Model>)> {
-    split.groups.iter().filter(|x| cg.ids.contains(&x.category)).map(|x| (&x.category, &x.items)).collect()
+fn collect_console_nested<'a, 'm>(split: &'a opencode_kit::model::FreeSplit<'m>, cg: &ConsoleIds) -> Vec<(&'a String, &'a Vec<&'m Model>)> {
+    split.groups.iter().filter(|x| cg.contains(&x.category)).map(|x| (&x.category, &x.items)).collect()
 }
 
 #[inline(never)]
@@ -400,7 +455,7 @@ fn record_model_rect(s: &dyn SettingsHost, key: &str, rect: [f32; 4], tx: &mut T
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let searching = !s.settings_pages().search.text.trim().is_empty();
     let split = opencode_kit::model::split_free_models(groups(s));
-    let managed = console_group(s);
+    let managed = console_ids(s);
     let console_open = retain_mounted_models(s, &split, managed.as_ref(), searching);
     let mut sections = Vec::new();
     if !s.settings().model_roles() {
@@ -411,7 +466,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     } else {
         let mut emitted_console = false;
         for g in &split.groups {
-            if let Some(cg) = &managed && cg.ids.contains(&g.category) {
+            if let Some(cg) = &managed && cg.contains(&g.category) {
                 if !emitted_console {
                     emitted_console = true;
                     let nested = collect_console_nested(&split, cg);
@@ -497,7 +552,7 @@ fn console_section_frame(trigger: El, open: bool, rail_and_cards: Option<(El, Ve
 fn console_section<H: SettingsHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
-    cg: &ConsoleGroup,
+    cg: &ConsoleIds,
     nested: &[(&String, &Vec<&Model>)],
     open: bool,
     searching: bool,

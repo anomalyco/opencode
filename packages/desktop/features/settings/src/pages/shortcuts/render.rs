@@ -178,9 +178,8 @@ fn filter_section_rows<'a>(slice: &'a [Entry], filter: SearchFilter<'_>) -> Sect
                 .iter()
                 .filter(|e| {
                     opencode_search::model_search::score(query, &[&e.title]).is_some()
-                        || e.bindings.sequences().iter().any(|seq| {
-                            opencode_search::model_search::score(query, &[&label(seq.chords())])
-                                .is_some()
+                        || e.labels.iter().any(|keys| {
+                            opencode_search::model_search::score(query, &[keys.as_ref()]).is_some()
                         })
                 })
                 .collect(),
@@ -416,7 +415,7 @@ fn shortcut_button_face(p: &Pal, capture: &Capture, e: &Entry) -> (El, bool, boo
         String::new()
     };
     let first = e.first();
-    let keys = label(first);
+    let keys = e.first_label();
     let (a11y_words, content, compact_pad) = if recording && !prefix.is_empty() {
         let caps = sequence::caps(capture.prefix());
         let el = row()
@@ -439,7 +438,7 @@ fn shortcut_button_face(p: &Pal, capture: &Capture, e: &Entry) -> (El, bool, boo
     } else {
         let caps = sequence::caps(first);
         (
-            keys.clone(),
+            keys.to_owned(),
             keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row),
             true,
         )
