@@ -8,7 +8,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::compress::StepOutcome;
-use crate::ffi::{GHOSTTY_MODE_COLOR_SCHEME_REPORT, GhosttyMode, GhosttySizeReportSize};
+use crate::ffi::{
+    GHOSTTY_MODE_COLOR_SCHEME_REPORT, GHOSTTY_MODE_DECLRMM, GHOSTTY_MODE_DECOM, GhosttyMode,
+    GhosttySizeReportSize,
+};
 use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
 use crate::ghostty::render::RenderScratch;
 use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
@@ -25,6 +28,14 @@ pub(crate) enum SnapshotDirty {
     Clean,
     /// Terminal output, theme, resize, selection, or search changed since the last snapshot.
     Dirty,
+}
+
+#[derive(Clone, Copy)]
+struct ClearAnchor {
+    cursor_y: u16,
+    rows: u16,
+    keep_from: u16,
+    erase_from: u16,
 }
 
 /// Cached viewport [`HyperlinkView`] matching the linked rows in [`VtCore::last_viewport_rows`]
@@ -330,12 +341,28 @@ impl VtCore {
         self.term.compress_incremental()
     }
 
-    /// Active viewport `(cursor_y, rows, keep_from)` after snapping to the bottom of the primary
-    /// screen, where `keep_from <= cursor_y` is the first row to keep (the idle OSC 133 prompt
-    /// start when still in view, otherwise `cursor_y` itself).
+    /// Row IDs currently visible in the viewport (used to preserve surviving screen marks when
+    /// `clear_screen` falls back to scrollback-only `ED 3`).
     #[cold]
     #[inline(never)]
-    fn clear_anchor(&mut self) -> Option<(u16, u16, u16)> {
+    fn viewport_row_ids(&mut self) -> Vec<u128> {
+        let mut frame = self.render.update(&self.term);
+        let mut rows = frame.rows_iter();
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next_row() {
+            ids.push(row.id_and_dirty().0);
+        }
+        ids
+    }
+
+    /// Computes `(cursor_y, rows, keep_from, erase_from)` after snapping to the bottom of the
+    /// primary screen: `keep_from` starts at the idle OSC 133 prompt row or the start of the
+    /// cursor's soft-wrapped line (whichever is earlier), and `erase_from` starts after the last
+    /// soft-wrapped continuation row of the cursor's line so editing an earlier wrapped row does
+    /// not erase its continuations.
+    #[cold]
+    #[inline(never)]
+    fn clear_anchor(&mut self) -> Option<ClearAnchor> {
         let prompt_id = self.marks.idle_prompt_row();
         let mut frame = self.render.update(&self.term);
         let meta = frame.meta();
@@ -343,27 +370,57 @@ impl VtCore {
             return None;
         }
         let cursor_y = meta.cursor.viewport_y;
-        let mut keep_from = cursor_y;
-        if let Some(target_id) = prompt_id {
-            let mut rows = frame.rows_iter();
-            let mut row_idx = 0u16;
-            while row_idx <= cursor_y
-                && let Some(row) = rows.next_row()
+        let mut rows = frame.rows_iter();
+        let mut row_idx = 0u16;
+        let mut prompt_y = None;
+        let mut wrap_start = 0u16;
+        let mut erase_from = cursor_y.saturating_add(1);
+        while row_idx < meta.rows
+            && let Some(mut row) = rows.next_row()
+        {
+            if row_idx <= cursor_y
+                && prompt_y.is_none()
+                && let Some(target_id) = prompt_id
+                && row.id_and_dirty().0 == target_id
             {
-                if row.id_and_dirty().0 == target_id {
-                    keep_from = row_idx;
+                prompt_y = Some(row_idx);
+            }
+            let wrapped = row.open_cells().0.wrapped;
+            if row_idx < cursor_y {
+                if !wrapped {
+                    wrap_start = row_idx.saturating_add(1);
+                }
+            } else {
+                if row_idx > cursor_y {
+                    erase_from = row_idx.saturating_add(1);
+                }
+                if !wrapped {
                     break;
                 }
-                row_idx = row_idx.saturating_add(1);
             }
+            row_idx = row_idx.saturating_add(1);
         }
-        Some((cursor_y, meta.rows, keep_from))
+        let keep_from = prompt_y.map_or(wrap_start, |py| py.min(wrap_start)).min(cursor_y);
+        Some(ClearAnchor {
+            cursor_y,
+            rows: meta.rows,
+            keep_from,
+            erase_from: erase_from.min(meta.rows),
+        })
     }
 
-    /// Clears the visible primary screen (moving the active prompt or cursor row to the top so
-    /// shells keep their prompt and cursor column) and all scrollback (`ED 3`), resets the
-    /// high-water scrollback byte cap back to the current pane size, and drops finished OSC 133
+    /// Clears the visible primary screen (moving the active prompt or soft-wrapped cursor line to
+    /// the top so shells keep their prompt and cursor column) and all scrollback (`ED 3`), resets
+    /// the high-water scrollback byte cap back to the current pane size, and drops cleared OSC 133
     /// command marks. No-op on the alternate screen so full-screen programs remain intact.
+    ///
+    /// Falls back to scrollback-only `ED 3` when `DECOM` (`?6`) or `DECLRMM` (`?69`) is active.
+    /// Pinned `libghostty-vt` v1.4.0 does not expose `DECSTBM` top/bottom margins, the saved
+    /// cursor slot, SGR style, a `pending_wrap` setter, or VT parser ground-state inspection via
+    /// `ghostty_terminal_get`: when shifting or erasing rows, `DECSC`/`DECRC` overwrites any
+    /// app-saved cursor, a trailing `CUU` clears `pending_wrap` (preserved by `DECRC` when
+    /// `keep_from == 0`), and a custom `DECSTBM` region with `DECOM`/`DECLRMM` off is not
+    /// reset (since `CSI r` would jump the cursor to `(1, 1)` and discard the region).
     pub(crate) fn clear_screen(&mut self) {
         use std::fmt::Write as _;
 
@@ -374,34 +431,42 @@ impl VtCore {
             self.select(crate::types::SelectionOp::Clear);
         }
         self.term.scroll_viewport(ScrollOp::Bottom);
+        let margin_mode = self.term.mode_enabled(GHOSTTY_MODE_DECOM)
+            || self.term.mode_enabled(GHOSTTY_MODE_DECLRMM);
+        let mut cleared_viewport = false;
         let mut seq = String::with_capacity(48);
-        if let Some((cursor_y, rows, keep_from)) = self.clear_anchor() {
-            let new_y = cursor_y.saturating_sub(keep_from);
-            let erase_below = new_y.saturating_add(1) < rows;
-            if keep_from > 0 || erase_below {
+        if !margin_mode && let Some(anchor) = self.clear_anchor() {
+            let erase_below = anchor.erase_from < anchor.rows;
+            // Skip DECSC/DECRC entirely when already at row 0 with nothing below to erase so an
+            // app's saved cursor and pending-wrap state stay untouched.
+            if anchor.keep_from > 0 || erase_below {
+                cleared_viewport = true;
                 // Save cursor and SGR (`DECSC`), reset SGR so `SU` and `ED 0` fill with the
                 // default background, shift `keep_from..` to row 0, erase strictly below the
-                // cursor row (preserving text right of the cursor on the active line), then
-                // restore cursor and SGR (`DECRC`) and move up by the exact number of scrolled rows.
+                // cursor's wrapped line (keeping text right of the cursor and wrapped
+                // continuations), then restore cursor and SGR (`DECRC`) and move up by the
+                // number of scrolled rows.
                 seq.push_str("\x1b7\x1b[m");
-                if keep_from > 0 {
-                    write!(&mut seq, "\x1b[{keep_from}S").ok();
+                if anchor.keep_from > 0 {
+                    write!(&mut seq, "\x1b[{}S", anchor.keep_from).ok();
                 }
                 if erase_below {
-                    if keep_from > 0 {
-                        write!(&mut seq, "\x1b[{keep_from}A").ok();
+                    if anchor.keep_from > 0 {
+                        write!(&mut seq, "\x1b[{}A", anchor.keep_from).ok();
                     }
-                    seq.push_str("\x1b[1B\x1b[1G\x1b[0J");
+                    let step_down = anchor.erase_from.saturating_sub(anchor.cursor_y);
+                    write!(&mut seq, "\x1b[{step_down}B\x1b[1G\x1b[0J").ok();
                 }
                 seq.push_str("\x1b8");
-                if keep_from > 0 {
-                    write!(&mut seq, "\x1b[{keep_from}A").ok();
+                if anchor.keep_from > 0 {
+                    write!(&mut seq, "\x1b[{}A", anchor.keep_from).ok();
                 }
             }
         }
         seq.push_str("\x1b[3J");
-        // Feed directly to Ghostty without scanning for OSC 133 so any in-flight sequence from
-        // PTY output stays undisturbed.
+        // Feed via `feed_vt` to bypass the desktop OSC 133 scanner, not `libghostty-vt`'s active
+        // VT parser (same as the prior `ED 3` clear): a split PTY escape sequence arriving
+        // concurrently during active streaming output can still be interrupted by the injected ESC.
         self.written = self.written.saturating_add(seq.len() as u64);
         self.feed_vt(seq.as_bytes());
         let size = self.cb().size;
@@ -411,7 +476,12 @@ impl VtCore {
             self.term.set_scrollback_max_bytes(target);
         }
         if !self.marks.is_empty() {
-            self.marks.clear_history(&[]);
+            if cleared_viewport {
+                self.marks.clear_history(&[]);
+            } else {
+                let visible_ids = self.viewport_row_ids();
+                self.marks.clear_history(&visible_ids);
+            }
         }
         self.last_viewport_rows.clear();
         self.trim_row_cache();
