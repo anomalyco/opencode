@@ -536,6 +536,7 @@ pub fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
 
 /// The host to ask a favicon for: a public name, not GitHub's (it keeps its mark), nor a
 /// reserved, local, credentialed, or private one (`publicFaviconHost`, `privateFaviconSuffix`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn favicon_host(url: &str) -> Option<String> {
     if !browser_policy::is_public_http_url(url) {
         return None;
@@ -560,6 +561,7 @@ pub(crate) fn favicon_host(url: &str) -> Option<String> {
     public.then(|| authority.to_ascii_lowercase())
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn percent_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }

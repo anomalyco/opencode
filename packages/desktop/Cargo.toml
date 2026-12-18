@@ -172,6 +172,8 @@ opt-level = 2
 opt-level = 3
 [profile.dev.package.rune]
 opt-level = 3
+[profile.dev.package.rune-cpu-boot]
+opt-level = 3
 [profile.dev.package.rune-paint]
 opt-level = 3
 [profile.dev.package.rune-text]

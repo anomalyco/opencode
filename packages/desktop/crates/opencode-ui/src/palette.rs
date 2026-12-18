@@ -576,13 +576,14 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
 
 pub trait Elevate {
     /// Lifts a surface by a back-to-front elevation (`[far, near, ring, top]`, e.g. `p.raised`,
-    /// `p.floating`, `p.overlay`), folding forward so ring and top edge paint over the drops.
+    /// `p.floating`, `p.overlay`), skipping blurred drops on settled software renderers.
     fn elevate(self, elevation: [Shadow; 4]) -> Self;
 }
 
 impl Elevate for El {
     fn elevate(self, elevation: [Shadow; 4]) -> El {
-        elevation.into_iter().fold(self, El::box_shadow)
+        let soft = crate::style::settled_software();
+        elevation.into_iter().filter(|s| !soft || s.blur <= 0.0).fold(self, El::box_shadow)
     }
 }
 
