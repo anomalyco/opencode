@@ -115,8 +115,13 @@ fn step(menu: &Menu, active: Option<usize>, key: &Key) -> Option<usize> {
         Key::Home | Key::PageUp => 0,
         Key::End | Key::PageDown => last,
         Key::Text(t) => {
-            let c = t.chars().next()?.to_lowercase().to_string();
-            let starts = |&&n: &&usize| menu.title_at(n).is_some_and(|title| title.to_lowercase().starts_with(&c));
+            let ch = t.chars().next()?;
+            let starts = |&&n: &&usize| {
+                menu.title_at(n).is_some_and(|title| {
+                    let mut tc = title.chars().flat_map(char::to_lowercase);
+                    ch.to_lowercase().all(|lc| tc.next() == Some(lc))
+                })
+            };
             let after = at.map_or(0, |i| i + 1);
             let n = offered.iter().skip(after).find(starts).or_else(|| offered.iter().find(starts))?;
             offered.iter().position(|o| o == n)?
