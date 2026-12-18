@@ -152,11 +152,14 @@ libmimalloc-sys = { path = "vendor/libmimalloc-sys" }
 [profile.dev]
 debug = "line-tables-only"
 
-# Optimize workspace build scripts (such as opencode-i18n JSON tables, apps/desktop `.psbc` JS
-# compilation, and terminal/build.rs) at -O2 without debuginfo, matching `[profile.dev.package."*"]`
-# below so AArch64 avoids rustc 1.99.1's `-O1` miscompilation while keeping build scripts fast.
+# Keep workspace build scripts and workspace host build-deps (opencode-desktop, terminal,
+# opencode-i18n, opencode-ui, opencode-plugin-spec) at -O0 without debuginfo: -O0 still avoids
+# rustc 1.99.1's AArch64 `-O1` miscompilation, and compile+run is net -3.22 s on Apple M4 across
+# the 4 measured build scripts (opencode-desktop 5.17 -> 3.09 s, terminal 2.69 -> 0.88 s,
+# opencode-ui 0.45 -> 0.43 s, opencode-i18n 1.30 -> 1.99 s). Cargo applies `package."*"` after
+# `build-override`, so external host crates stay at `-O2` (see `docs/fast-builds.md`).
 [profile.dev.build-override]
-opt-level = 2
+opt-level = 0
 debug = false
 
 # Keep dependencies lean in dev with opt-level = 2, not 1: rustc 1.99.1 on aarch64 miscompiles
@@ -188,6 +191,16 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.memchr]
 opt-level = 3
+
+# Outside normal windowed app frames (`rune-devtools` still holds optional `--desktop` compositing
+# in `tooling/virtual_desktop/composite.rs`, `inspect_socket` recording in
+# `tooling/inspect_socket/recording.rs`, and debug-only `tooling/perf_warn.rs` meters): skip -O2
+# LLVM codegen in dev (109.40 s / 100.07 s CG and 43.98 s / 39.01 s CG on Apple M4); -O0 avoids
+# rustc 1.99.1's AArch64 -O1 bug.
+[profile.dev.package.rune-devtools]
+opt-level = 0
+[profile.dev.package.rune-shell]
+opt-level = 0
 
 # What ships, and what timing measures (build it with apps/desktop/scripts/release.ps1, which adds the
 # profile-guided optimisation profile): the whole program optimised as one (fat LTO, one codegen unit),
