@@ -7,10 +7,9 @@
 //! align vertically down lists. Multi-character labels (`Esc`, `Tab`, `Ctrl`, `Shift`, `F12`, or
 //! multi-stroke tokens like `⌘K`) expand horizontally with symmetric padding.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 
-use rune::{Color, Direction, El, Family, OpticalSize, TextStyle, row, text};
+use rune::{Color, Direction, El, OpticalSize, TextStyle, row, text};
 
 use crate::palette::Pal;
 
@@ -29,110 +28,10 @@ pub const LABEL_SM: TextStyle = TextStyle::new(10.0, 530.0)
 /// How far horizontal optical centering leans from a glyph's ink bounds toward its centre of mass
 /// (helps asymmetric directional symbols like `←`, `→`, `⇥`, `⌫`).
 const HORIZONTAL_PULL: f32 = 0.3;
-/// Maximum cached [`optical_offset`] entries per thread before clearing stale entries.
-const MAX_OPTICAL_CACHE: usize = 256;
-
-#[inline]
-fn canon_f32_bits(x: f32) -> u32 {
-    if x == 0.0 {
-        0
-    } else if x.is_nan() {
-        f32::NAN.to_bits()
-    } else {
-        x.to_bits()
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum OpticalSizeKey {
-    Auto,
-    FontDefault,
-    Fixed(u32),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct OpticalKey {
-    ch: char,
-    scale_bits: u32,
-    font_epoch: u64,
-    system_fonts: bool,
-    locale: &'static str,
-    size_bits: u32,
-    weight_bits: u32,
-    family: Family,
-    line_height_bits: u32,
-    tracking_bits: u32,
-    variations: &'static str,
-    features: &'static str,
-    optical_size: OpticalSizeKey,
-    italic: bool,
-}
-
-impl OpticalKey {
-    fn new(ch: char, scale: f32, font_epoch: u64, style: TextStyle) -> Self {
-        let TextStyle {
-            size,
-            weight,
-            family,
-            line_height,
-            tracking,
-            variations,
-            features,
-            optical_size,
-            italic,
-        } = style;
-        Self {
-            ch,
-            scale_bits: canon_f32_bits(scale),
-            font_epoch,
-            system_fonts: rune::text::system_fonts_enabled(),
-            locale: opencode_i18n::locale().tag(),
-            size_bits: canon_f32_bits(size),
-            weight_bits: canon_f32_bits(weight),
-            family,
-            line_height_bits: canon_f32_bits(line_height),
-            tracking_bits: canon_f32_bits(tracking),
-            variations,
-            features,
-            optical_size: match optical_size {
-                OpticalSize::Auto => OpticalSizeKey::Auto,
-                OpticalSize::FontDefault => OpticalSizeKey::FontDefault,
-                OpticalSize::Fixed(pt) => OpticalSizeKey::Fixed(canon_f32_bits(pt)),
-            },
-            italic,
-        }
-    }
-}
 
 thread_local! {
     /// Backing pixel scale text is laid out at this frame (`Cx::env().scale`).
     static SCALE: Cell<f32> = const { Cell::new(2.0) };
-    /// Bounded per-thread cache of [`optical_offset`] results, cleared on thread rest.
-    static OPTICAL_CACHE: RefCell<HashMap<OpticalKey, (f32, f32)>> = RefCell::new(HashMap::new());
-    static OPTICAL_REST_HOOK: Cell<bool> = const { Cell::new(false) };
-}
-
-fn clear_optical_cache_on_rest() {
-    OPTICAL_CACHE
-        .try_with(|cell| {
-            let Ok(mut cache) = cell.try_borrow_mut() else {
-                return;
-            };
-            cache.clear();
-            cache.shrink_to_fit();
-        })
-        .ok();
-}
-
-#[inline]
-fn ensure_optical_rest_hook() {
-    OPTICAL_REST_HOOK
-        .try_with(|done| {
-            if !done.replace(true) {
-                rune::register_thread_rest_hook(clear_optical_cache_on_rest);
-            }
-        })
-        .ok();
 }
 
 /// Records the window's backing pixel scale for baseline-accurate optical glyph centering.
@@ -243,27 +142,15 @@ fn is_at_most_one_char(s: &str) -> bool {
 /// Baseline punctuation (`,`, `.`, `;`) and ceiling quotes (`'`, `"`) clamp their shift so `,`
 /// lifts off the floor without reading as `'`, and `.` lifts without reading as `·`.
 pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
-    let Some(ch) = single_char(upper) else {
+    if single_char(upper).is_none_or(char::is_whitespace) {
         return (0.0, 0.0);
-    };
-    if ch.is_whitespace() {
-        return (0.0, 0.0);
-    }
-    let scale = SCALE.get();
-    let font_epoch = rune::text::font_epoch();
-    let key = OpticalKey::new(ch, scale, font_epoch, style);
-    if let Some(hit) = OPTICAL_CACHE
-        .try_with(|cell| cell.try_borrow().ok().and_then(|cache| cache.get(&key).copied()))
-        .ok()
-        .flatten()
-    {
-        return hit;
     }
     let ratio = style.size / 11.0;
     let Some(ink) = rune::text::ink(upper, style) else {
         return fallback_offset(upper, ratio);
     };
     let (w, h) = rune::text::measure(upper, &[], style, None);
+    let scale = SCALE.get();
     let f = scale / 8.0;
     let optical_size = match style.optical_size {
         OpticalSize::Auto => OpticalSize::Fixed(style.size),
@@ -291,25 +178,7 @@ pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
         _ => raw_dy,
     };
     let snap = |v: f32| (v * scale).round() / scale;
-    let offset = (snap(dx), snap(dy));
-    if rune::text::font_epoch() == font_epoch {
-        ensure_optical_rest_hook();
-        OPTICAL_CACHE
-            .try_with(|cell| {
-                let Ok(mut cache) = cell.try_borrow_mut() else {
-                    return;
-                };
-                if cache.len() >= MAX_OPTICAL_CACHE && !cache.contains_key(&key) {
-                    cache.retain(|k, _| k.font_epoch == font_epoch);
-                    if cache.len() >= MAX_OPTICAL_CACHE {
-                        cache.clear();
-                    }
-                }
-                cache.insert(key, offset);
-            })
-            .ok();
-    }
-    offset
+    (snap(dx), snap(dy))
 }
 
 fn fallback_offset(upper: &str, ratio: f32) -> (f32, f32) {

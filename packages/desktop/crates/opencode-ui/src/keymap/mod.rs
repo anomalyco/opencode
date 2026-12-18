@@ -392,12 +392,11 @@ pub fn modifier_label(m: rune::ChordMod) -> String {
 
 /// The bindings `ev` is, here.
 pub fn hits<'a>(ev: &'a KeyEvent, tx: &'a Tx) -> impl Iterator<Item = Bind> + 'a {
-    let has_overrides = overrides::has_table();
     all()
         .iter()
         .filter(move |b| {
             sequence::fired_is(b.id).unwrap_or_else(|| {
-                if has_overrides {
+                if overrides::has_table() {
                     b.bind.keybind().matches_tx(ev, tx)
                 } else {
                     b.keybind.matches_tx(ev, tx)
