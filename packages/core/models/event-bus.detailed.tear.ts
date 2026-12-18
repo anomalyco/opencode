@@ -64,28 +64,30 @@ type Action =
   | { readonly op: "eb:reserve"; readonly agg: (typeof EB_AGGS)[number]; readonly delta: number }
   | { readonly op: "eb:replay"; readonly mode: "next" | "idempotent" | "gap" }
   | { readonly op: "eb:spaceOp"; readonly kind: "set" | "remove" | "purge"; readonly key: (typeof EB_KEYS)[number] }
-  | { readonly op: "eb:blob"; readonly kind: "put" | "remove" }
+  | { readonly op: "eb:blobPut" }
 
 interface State extends EventBusState {
   rolledBackIds: string[]
   committedProjKeys: string[]
   rolledBackProjKeys: string[]
   replayHead: number
-  lastReplay: { readonly id: string; readonly seq: number; readonly created: number; readonly tag: string } | null
   detSpaceHead: number
   detSpaceFloor: number
-  blobId: string | null
-  blobBytes: number
 }
 
 interface Snap extends EventBusSnap {
-  readonly replayIds: Record<string, number>
   readonly replayLatest: number
-  readonly existingRolledBack: string[]
   readonly projKeys: string[]
   readonly detHead: number
   readonly detFloor: number
-  readonly activeBlobCount: number
+}
+
+const replayChains = new WeakMap<CoreApp<Services>, Promise<unknown>>()
+function serializeReplay<T>(app: CoreApp<Services>, fn: () => Promise<T>): Promise<T> {
+  const prev = replayChains.get(app) ?? Promise.resolve()
+  const next = prev.then(fn, fn)
+  replayChains.set(app, next)
+  return next
 }
 
 const detailedHost = host<CoreApp<Services>, Action, unknown, Snap>({
@@ -194,54 +196,56 @@ const detailedHost = host<CoreApp<Services>, Action, unknown, Snap>({
       )
     }
     if (action.op === "eb:replay") {
-      return app.run(
-        Effect.gen(function* () {
-          const { db } = yield* Database.Service
-          const bus = yield* Bus.Service
-          if (action.mode === "idempotent") {
-            const existing = yield* db
-              .select({ id: EventTable.id, seq: EventTable.seq, created: EventTable.created, data: EventTable.data })
-              .from(EventTable)
-              .where(eq(EventTable.aggregate_id, REPLAY_AGG))
-              .get()
-              .pipe(Effect.orDie)
-            if (!existing) return { op: action.op, mode: action.mode, skipped: true }
-            const data = typeof existing.data === "string" ? JSON.parse(existing.data) : existing.data
+      // Serialize replay calls so latestSequence + bus.replay do not race a concurrent replay on REPLAY_AGG.
+      return serializeReplay(app, () =>
+        app.run(
+          Effect.gen(function* () {
+            const { db } = yield* Database.Service
+            const bus = yield* Bus.Service
+            if (action.mode === "idempotent") {
+              const existing = yield* db
+                .select({ id: EventTable.id, seq: EventTable.seq, created: EventTable.created, data: EventTable.data })
+                .from(EventTable)
+                .where(eq(EventTable.aggregate_id, REPLAY_AGG))
+                .get()
+                .pipe(Effect.orDie)
+              if (!existing) return { op: action.op, mode: action.mode, skipped: true }
+              const data = typeof existing.data === "string" ? JSON.parse(existing.data) : existing.data
+              const exit = yield* Effect.exit(
+                bus.replay({
+                  id: existing.id,
+                  type: RESOLVED_TYPE,
+                  created: existing.created,
+                  seq: existing.seq,
+                  aggregateID: REPLAY_AGG,
+                  data,
+                }),
+              )
+              return { op: action.op, mode: action.mode, ok: Exit.isSuccess(exit), id: existing.id, seq: existing.seq }
+            }
+            const latest = yield* Bus.latestSequence(db, REPLAY_AGG)
+            const seq = latest + (action.mode === "next" ? 1 : 2)
+            const id = Event.ID.make(app.nextId("evt_eb_r"))
             const exit = yield* Effect.exit(
               bus.replay({
-                id: existing.id,
+                id,
                 type: RESOLVED_TYPE,
-                created: existing.created,
-                seq: existing.seq,
+                created: 1,
+                seq,
                 aggregateID: REPLAY_AGG,
-                data,
+                data: resolvedData(REPLAY_AGG, id),
               }),
             )
-            return { op: action.op, mode: action.mode, ok: Exit.isSuccess(exit), id: existing.id, seq: existing.seq }
-          }
-          const latest = yield* Bus.latestSequence(db, REPLAY_AGG)
-          const seq = latest + (action.mode === "next" ? 1 : 2)
-          const id = Event.ID.make(app.nextId("evt_eb_r"))
-          const exit = yield* Effect.exit(
-            bus.replay({
+            return {
+              op: action.op,
+              mode: action.mode,
+              ok: Exit.isSuccess(exit),
+              rejected: isInvalidDurable(exit),
               id,
-              type: RESOLVED_TYPE,
-              created: 1,
               seq,
-              aggregateID: REPLAY_AGG,
-              data: resolvedData(REPLAY_AGG, id),
-            }),
-          )
-          // Under concurrency: 2, a concurrent `next` replay may advance latest to L+1 before `gap` runs, making L+2 valid.
-          return {
-            op: action.op,
-            mode: action.mode,
-            ok: Exit.isSuccess(exit),
-            rejected: isInvalidDurable(exit),
-            id,
-            seq,
-          }
-        }),
+            }
+          }),
+        ),
       )
     }
     if (action.op === "eb:spaceOp") {
@@ -265,13 +269,10 @@ const detailedHost = host<CoreApp<Services>, Action, unknown, Snap>({
     return app.run(
       Effect.gen(function* () {
         const store = yield* BlobStore.Service
-        if (action.kind === "put") {
-          const content = new TextEncoder().encode(app.nextId("payload"))
-          const saved = yield* store.write(Stream.make(content), { name: "f.txt", mime: "text/plain" })
-          const got = yield* store.get(saved.id)
-          return { op: action.op, kind: "put", id: saved.id, bytes: got.bytes, expected: content.byteLength }
-        }
-        return { op: action.op, kind: "remove" }
+        const content = new TextEncoder().encode(app.nextId("payload"))
+        const saved = yield* store.write(Stream.make(content), { name: "f.txt", mime: "text/plain" })
+        const got = yield* store.get(saved.id)
+        return { op: action.op, id: saved.id, bytes: got.bytes, expected: content.byteLength }
       }),
     )
   },
@@ -280,17 +281,8 @@ const detailedHost = host<CoreApp<Services>, Action, unknown, Snap>({
     const extra = await app.run(
       Effect.gen(function* () {
         const { db } = yield* Database.Service
-        const replayRows = yield* db
-          .select({ id: EventTable.id, seq: EventTable.seq })
-          .from(EventTable)
-          .where(eq(EventTable.aggregate_id, REPLAY_AGG))
-          .all()
-          .pipe(Effect.orDie)
-        const replayIds: Record<string, number> = {}
-        for (const r of replayRows) replayIds[r.id] = r.seq
         const proj = yield* SpaceRows.read(db, PROJ_SPACE, { type: "snapshot", since: 0 }, 200)
         return {
-          replayIds,
           replayLatest: yield* Bus.latestSequence(db, REPLAY_AGG),
           projKeys: proj.rows.filter((r) => r.value !== null).map((r) => r.key),
           detHead: yield* SpaceRows.head(db, DET_SPACE),
@@ -298,7 +290,7 @@ const detailedHost = host<CoreApp<Services>, Action, unknown, Snap>({
         }
       }),
     )
-    return { ...base, ...extra, existingRolledBack: [], activeBlobCount: 0 }
+    return { ...base, ...extra }
   },
 })
 
@@ -314,11 +306,8 @@ export default test({
     committedProjKeys: [],
     rolledBackProjKeys: [],
     replayHead: -1,
-    lastReplay: null,
     detSpaceHead: 0,
     detSpaceFloor: 0,
-    blobId: null,
-    blobBytes: 0,
   }),
   choices: (w): Choice<Action>[] => {
     const out: Choice<Action>[] = [...eventBusChoices(w.state, w.snapshots.app, w.step)]
@@ -337,7 +326,7 @@ export default test({
       choice({ op: "eb:spaceOp", kind: "set", key: "eb-k0" }, 2),
       choice({ op: "eb:spaceOp", kind: "remove", key: "eb-k0" }, 1),
       choice({ op: "eb:spaceOp", kind: "purge", key: "eb-k0" }, 1),
-      choice({ op: "eb:blob", kind: "put" }, 1),
+      choice({ op: "eb:blobPut" }, 1),
     )
     return out
   },
@@ -383,17 +372,18 @@ export default test({
     }
     if (r.op === "eb:replay" && !r.skipped) {
       if (r.mode === "idempotent") assert(r.ok === true, "eb.replay-idempotent", JSON.stringify(r))
-      if (r.mode === "next" || r.mode === "gap") {
-        assert(r.ok === true || r.rejected === true, "eb.replay-ok-or-invalid", JSON.stringify(r))
-        if (r.ok === true && (r.seq as number) > w.state.replayHead) w.state.replayHead = r.seq as number
+      if (r.mode === "next") {
+        assert(r.ok === true, "eb.replay-next-ok", JSON.stringify(r))
+        if ((r.seq as number) > w.state.replayHead) w.state.replayHead = r.seq as number
       }
+      if (r.mode === "gap") assert(r.rejected === true, "eb.replay-gap-rejected", JSON.stringify(r))
     }
     if (r.op === "eb:spaceOp") {
       assert((r.head as number) >= (r.before as number), "eb.det-space-head-monotonic", JSON.stringify(r))
       if ((r.head as number) > w.state.detSpaceHead) w.state.detSpaceHead = r.head as number
       if ((r.floor as number) > w.state.detSpaceFloor) w.state.detSpaceFloor = r.floor as number
     }
-    if (r.op === "eb:blob" && r.kind === "put") {
+    if (r.op === "eb:blobPut") {
       assert(r.bytes === r.expected, "eb.blob-roundtrip-bytes", JSON.stringify(r))
     }
   },
