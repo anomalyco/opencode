@@ -232,14 +232,24 @@ fn plan_suffix(messages: &[Message], max_bytes: usize) -> (usize, usize, usize) 
     (messages.len() - count, HEADER_FIXED + varint_len(count), body_len)
 }
 
-fn write_raw_messages(mut buf: Vec<u8>, slice: &[Message], header_len: usize) -> Vec<u8> {
-    buf.clear();
-    buf.resize(header_len, 0);
-    let mut w = W::from_vec(buf);
-    for m in slice { message(&mut w, m); }
-    let mut raw = w.into_inner();
-    write_raw_header(&mut raw[..header_len], slice.len());
-    raw
+/// Serializes `messages[start..]` into `buf`, shrinking from the front if concurrent `user_extras`
+/// store growth pushed the written frame past `max_bytes` while `count > 1`.
+fn write_suffix_within(mut buf: Vec<u8>, messages: &[Message], mut start: usize, max_bytes: usize) -> (Vec<u8>, usize, usize) {
+    loop {
+        let slice = &messages[start..];
+        let header_len = HEADER_FIXED + varint_len(slice.len());
+        buf.clear();
+        buf.resize(header_len, 0);
+        let mut w = W::from_vec(buf);
+        for m in slice { message(&mut w, m); }
+        buf = w.into_inner();
+        if slice.len() == 1 || buf.len() <= max_bytes {
+            write_raw_header(&mut buf[..header_len], slice.len());
+            return (buf, header_len, slice.len());
+        }
+        start += 1;
+        start += plan_suffix(&messages[start..], max_bytes).0;
+    }
 }
 
 /// Serializes the longest suffix of `messages` whose uncompressed length fits in `max_bytes`
@@ -251,9 +261,9 @@ pub fn encode_suffix_raw_within(messages: &[Message], max_bytes: usize) -> RawEn
         return RawEncoded { raw: vec![VERSION, 0, CODEC_RAW], header_len: HEADER_FIXED + 1, count: 0 };
     }
     let (start, header_len, body_len) = plan_suffix(messages, max_bytes);
-    let slice = &messages[start..];
-    let raw = write_raw_messages(Vec::with_capacity(header_len.saturating_add(body_len)), slice, header_len);
-    RawEncoded { raw, header_len, count: slice.len() }
+    let (raw, header_len, count) =
+        write_suffix_within(Vec::with_capacity(header_len.saturating_add(body_len)), messages, start, max_bytes);
+    RawEncoded { raw, header_len, count }
 }
 
 /// Encodes the longest suffix of `messages` whose uncompressed serialized length fits in
@@ -264,10 +274,10 @@ pub fn encode_suffix_within(messages: &[Message], max_bytes: usize) -> Vec<u8> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (start, header_len, body_len) = plan_suffix(messages, max_bytes);
-        let slice = &messages[start..];
         super::tool::ColdStr::with_preview_raw_scratch(|scratch| {
             super::tool::ColdStr::reserve_tls_scratch(scratch, header_len.saturating_add(body_len));
-            *scratch = write_raw_messages(std::mem::take(scratch), slice, header_len);
+            let (raw, header_len, _) = write_suffix_within(std::mem::take(scratch), messages, start, max_bytes);
+            *scratch = raw;
             try_pack_raw(scratch, header_len).unwrap_or_else(|| {
                 if scratch.capacity() > super::tool::ColdStr::MAX_TLS_SCRATCH_CAP {
                     std::mem::take(scratch)
