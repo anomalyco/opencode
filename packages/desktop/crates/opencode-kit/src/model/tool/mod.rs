@@ -382,11 +382,11 @@ impl ToolPayload {
     }
 
     pub(super) fn write_preview(&self, w: &mut super::preview::W) {
-        // Encode and drop each field sequentially so peak transient decode memory is 1 field.
-        w.s(&self.0.input.as_cow());
-        w.s(&self.0.metadata.as_cow());
-        w.os(self.0.tail.content_output().map(ColdStr::as_cow).as_deref());
-        w.os(self.0.tail.meta_output().map(ColdStr::as_cow).as_deref());
+        // Stream compressed fields straight into the wire buffer (and skip decompression when sizing).
+        w.cold_str(&self.0.input);
+        w.cold_str(&self.0.metadata);
+        w.opt_cold_str(self.0.tail.content_output());
+        w.opt_cold_str(self.0.tail.meta_output());
         w.os(self.0.tail.wire_error());
         w.oi(self.0.wire_ran());
     }
