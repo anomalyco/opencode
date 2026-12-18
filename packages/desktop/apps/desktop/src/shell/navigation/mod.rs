@@ -152,10 +152,9 @@ pub struct NavState {
     settled: std::cell::RefCell<Option<(Rc<view_model::ListView>, crate::Route)>>,
 }
 
-/// The open session the list shows as open: idle, out of Unread or Failed, as an open session
-/// has no mark. It follows the route a frame after the page switches (`place_open`, from
-/// `new_navigation.poll`), so the opened row leaves its section, and the one left returns to
-/// its own, on the list's springs while the switch itself lands at once.
+/// The open session retained from a closed project (`source::collect_server`, `opencode#69108`).
+/// Stays `Nothing` whenever the open session is not inside a closed project so ordinary session
+/// switches never bump `NEW_NAV` and defeat `cached_view`'s selection fast path.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Placed {
     #[default]
@@ -163,16 +162,42 @@ pub(crate) enum Placed {
     Session { server: ServerKey, id: String },
 }
 
-/// Moves `Placed` to the open session; `true` when it changed.
-pub(crate) fn place_open(s: &mut App) -> bool {
-    let open = match rune::Tracked::untracked(&s.route) {
-        crate::Route::Session { server, id } => Placed::Session { server: server.clone(), id: id.clone() },
-        _ => Placed::Nothing,
-    };
-    if s.kernel.slots.untracked(&NEW_NAV).placed == open {
+fn session_in_closed_project(s: &App, server: &ServerKey, id: &str) -> bool {
+    let here = crate::servers::runtime::active(s);
+    if server != here {
+        return s.checkout.with_parked_nav(server, |_, closed, _, _, _| !closed.is_empty()).unwrap_or(false);
+    }
+    let closed = rune::Tracked::untracked(&s.project_state.closed);
+    if closed.is_empty() {
         return false;
     }
-    state_mut(s).placed = open;
+    let is_closed = |pid: &str| !pid.is_empty() && closed.iter().any(|c| c == pid);
+    let root = s.root_of(id);
+    let nav = s.kernel.slots.untracked(&NEW_NAV);
+    let cache = nav.view_cache.borrow();
+    let Some(prev) = cache.as_ref() else {
+        return true;
+    };
+    let mut key_buf = String::new();
+    let mut check = |sid: &str| {
+        let k = nav_key_in(&mut key_buf, here, sid);
+        prev.input.sessions.iter().find(|n| &*n.key == k).is_none_or(|n| n.project_id.as_deref().is_some_and(is_closed))
+    };
+    check(root) || (root != id && check(id))
+}
+
+/// Moves `Placed` when entering or leaving a session inside a closed project; `true` when changed.
+pub(crate) fn place_open(s: &mut App) -> bool {
+    let target = match rune::Tracked::untracked(&s.route) {
+        crate::Route::Session { server, id } if session_in_closed_project(s, server, id) => {
+            Placed::Session { server: server.clone(), id: id.clone() }
+        }
+        _ => Placed::Nothing,
+    };
+    if s.kernel.slots.untracked(&NEW_NAV).placed == target {
+        return false;
+    }
+    state_mut(s).placed = target;
     true
 }
 

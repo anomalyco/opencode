@@ -37,7 +37,15 @@ pub(crate) fn fold(reduced_motion: bool) -> Transition {
 /// a row. Of two equal runs the one keeping the rows that moved down wins, so a row that moved up
 /// is the one that jumped. Rows new to `next` aren't counted.
 pub(crate) fn jumped<'a>(prev: &[&str], next: &[&'a str]) -> Vec<&'a str> {
-    let placed: Vec<(&'a str, usize)> = next.iter().filter_map(|&uid| prev.iter().position(|&p| p == uid).map(|at| (uid, at))).collect();
+    let placed: Vec<(&'a str, usize)> = if prev.len() > 8 {
+        let mut index = rustc_hash::FxHashMap::with_capacity_and_hasher(prev.len(), Default::default());
+        for (at, &uid) in prev.iter().enumerate() {
+            index.entry(uid).or_insert(at);
+        }
+        next.iter().filter_map(|&uid| index.get(uid).map(|&at| (uid, at))).collect()
+    } else {
+        next.iter().filter_map(|&uid| prev.iter().position(|&p| p == uid).map(|at| (uid, at))).collect()
+    };
     // Patience sorting: `tails[k]` ends the run of length `k + 1` with the smallest old place.
     let mut tails: Vec<usize> = Vec::new();
     let mut before: Vec<Option<usize>> = vec![None; placed.len()];

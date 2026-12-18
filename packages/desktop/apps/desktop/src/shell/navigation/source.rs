@@ -236,10 +236,13 @@ fn collect_server<'a>(
     }
     let sc_projects = sc.projects.clone();
 
-    let open_on_server = match &s.kernel.slots.untracked(&super::NEW_NAV).placed {
-        super::Placed::Session { server, id } if server == snap.server => Some(id.as_str()),
-        super::Placed::Session { .. } | super::Placed::Nothing => None,
-    };
+    let open_on_server = (!snap.closed.is_empty()).then(|| match rune::Tracked::untracked(&s.route) {
+        crate::Route::Session { server, id } if server == snap.server => Some(id.as_str()),
+        _ => match &s.kernel.slots.untracked(&super::NEW_NAV).placed {
+            super::Placed::Session { server, id } if server == snap.server => Some(id.as_str()),
+            super::Placed::Session { .. } | super::Placed::Nothing => None,
+        },
+    }).flatten();
     let mut working_jobs = s.working_jobs_on(snap.server).peekable();
     let need_index = working_jobs.peek().is_some()
         || !snap.running.is_empty()
