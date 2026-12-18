@@ -36,12 +36,15 @@ pub(super) struct MediaMeta {
     pub(super) job_id: Option<Box<str>>,
     pub(super) saved_paths: Box<[Box<str>]>,
     pub(super) render: RenderMeta,
+    pub(super) prompt_preview: Option<Box<str>>,
+    pub(super) input_duration: Option<f64>,
 }
 
 impl MediaMeta {
     fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>();
         bytes = bytes.saturating_add(self.job_id.as_ref().map_or(0, |s| s.len()));
+        bytes = bytes.saturating_add(self.prompt_preview.as_ref().map_or(0, |s| s.len()));
         bytes = bytes.saturating_add(
             self.saved_paths
                 .len()
@@ -587,6 +590,8 @@ impl<'de> DeserializeSeed<'de> for WireMediaMetaSeed {
                     job_id,
                     saved_paths: saved_paths.into_boxed_slice(),
                     render,
+                    prompt_preview: None,
+                    input_duration: None,
                 })
             }
         }
@@ -616,9 +621,48 @@ pub(super) fn parse_saved_paths(
     output_paths(output_text)
 }
 
-/// Returns cached parsed media metadata, job ID, progress fields, and completed saved paths for
-/// `(kind, payload)` without repeating `ColdStr` decompression or JSON parsing across per-frame
-/// callers (`job_stamp`, `shows_body`, `own_media`, `saved_tool_paths`, `tool`).
+fn parse_prompt_preview(input: &serde_json::Value) -> Option<Box<str>> {
+    let line = input["prompt"]
+        .as_str()
+        .or_else(|| input["input"].as_str())
+        .or_else(|| input["script"].as_str())?
+        .lines()
+        .next()?
+        .trim();
+    let mut cut = line
+        .char_indices()
+        .nth(100)
+        .map_or(line, |(at, _)| &line[..at]);
+    if cut.len() < line.len() {
+        cut = cut.trim_end();
+    }
+    (!cut.is_empty()).then(|| {
+        if cut.len() < line.len() {
+            format!("{cut}\u{2026}").into_boxed_str()
+        } else {
+            Box::from(cut)
+        }
+    })
+}
+
+fn parse_input(payload: &ToolPayload) -> (Option<Box<str>>, Option<f64>) {
+    // `ToolPayload` exposes only `input(&self) -> Value` (no `raw_input(&self)`), delegating to
+    // `opencode_kit::json::from_str` already compiled in `opencode-kit` (preserving lone-surrogate
+    // sanitization, duplicate-key last-wins, and invalid-JSON semantics without adding a
+    // `serde_json::Value` `Deserialize` monomorphization in `session-view`).
+    let input = payload.input();
+    let prompt_preview = parse_prompt_preview(&input);
+    let input_duration = input["duration"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0);
+    (prompt_preview, input_duration)
+}
+
+/// Returns cached parsed media metadata, job ID, progress fields, completed saved paths, and
+/// input-derived `(prompt_preview, input_duration)` for `(kind, payload)` without repeating
+/// `ColdStr` decompression or JSON parsing across per-frame callers (`job_stamp`, `shows_body`,
+/// `own_media`, `saved_tool_paths`, `tool`). On metadata-only updates whose `input_hash` is still
+/// resident in `MEDIA_META_CACHE`, the previously extracted input fields are reused directly.
 pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta> {
     let summary = payload.summary();
     let completed_out_len = payload.output_len(&ToolStatus::Completed);
@@ -630,6 +674,22 @@ pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta>
         running_out_len: payload.output_len(&ToolStatus::Running),
         kind: kind_tag(kind),
     };
+    let mut cached_input = None;
+    if let Some(hit) = MEDIA_META_CACHE.with_borrow_mut(|cache| {
+        if let Some(pos) = cache.iter().rposition(|(k, _, _)| *k == key)
+            && let Some(entry) = cache.remove(pos)
+        {
+            let out = Rc::clone(&entry.2);
+            cache.push_back(entry);
+            return Some(out);
+        }
+        cached_input = cache.iter().rev().find_map(|(k, _, v)| {
+            (k.input_hash == key.input_hash).then(|| (v.prompt_preview.clone(), v.input_duration))
+        });
+        None
+    }) {
+        return hit;
+    }
     byte_lru_cache(
         &MEDIA_META_CACHE,
         &MEDIA_META_REST,
@@ -640,6 +700,10 @@ pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta>
         || {
             let raw_meta = payload.raw_metadata();
             let mut meta = parse_metadata(kind, &raw_meta);
+            let (prompt_preview, input_duration) =
+                cached_input.unwrap_or_else(|| parse_input(payload));
+            meta.prompt_preview = prompt_preview;
+            meta.input_duration = input_duration;
             if meta.saved_paths.is_empty() && completed_out_len > 0 {
                 let out = payload.output(&ToolStatus::Completed);
                 let paths = output_paths(out.as_deref().unwrap_or(""));
