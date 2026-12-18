@@ -330,10 +330,18 @@ impl Source {
             }
             Message::User { id, text } => {
                 (2u8, id, text.len()).hash(h);
+                let live = text.as_live_str();
                 if text.is_settled() { (0u8, text.content_hash()).hash(h); }
-                else if let Some(raw) = text.as_live_str() { (1u8, raw).hash(h); }
+                else if let Some(raw) = live { (1u8, raw).hash(h); }
                 else { return false; }
-                if text.may_have_session_id() { hash_bubble(id, &text.as_cow(), h); }
+                // Matches `App::bubble_text` (`features/mentions/src/badge.rs:110-114`): `set_user_mentions`
+                // does not advance `prompt_extras_generation`, so check `@` / recorded mentions too.
+                let needs_bubble = text.may_have_session_id()
+                    || live.map_or_else(|| !opencode_kit::mention::user_mentions(id).is_empty(), |raw| raw.contains('@'));
+                needs_bubble.hash(h);
+                if needs_bubble {
+                    if let Some(raw) = live { hash_bubble(id, raw, h); } else { hash_bubble(id, &text.as_cow(), h); }
+                }
             }
             Message::Note { id, .. } => (3u8, id).hash(h),
             Message::Compaction(_) => (4u8, msg.id()).hash(h),
@@ -541,7 +549,7 @@ impl Index {
                 Some((p, j)) => Arc::clone(&p.keys[j]),
                 None => { source.write_key(i, &mut key_buf); Arc::<str>::from(key_buf.as_str()) }
             };
-            match matched.filter(|&(p, j)| p.source.rows[j].sig == row.sig) {
+            match matched.filter(|&(p, j)| p.source.rows[j].sig == row.sig && p.source.body(j) == source.body(i)) {
                 Some((p, j)) => {
                     letters.push_str(&p.letters[p.start(j)..p.ends[j] - 1]);
                     rendered.push(p.rendered[j].clone());

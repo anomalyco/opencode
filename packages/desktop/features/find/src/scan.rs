@@ -38,7 +38,7 @@ pub(crate) const COPY_BUDGET: usize = 16_384;
 /// Maximum UTF-8 bytes copied per UI frame in [`copy_rows`] so giant prose/code turns never stall a frame.
 pub(crate) const COPY_BYTE_BUDGET: usize = 256 * 1024;
 
-pub(crate) struct CopyHashes { hash: DefaultHasher, fp: Option<(u64, DefaultHasher)> }
+pub(crate) struct CopyHashes { hash: DefaultHasher, extras_gen: u64, fp: Option<DefaultHasher> }
 
 /// Find's copy of the open transcript's rows: none under way; under way, `done` messages read
 /// and hashed as it goes; or done.
@@ -80,12 +80,16 @@ pub(crate) enum Matching {
 
 type LitSnapshot = (Box<str>, usize, Option<Vec<Range<usize>>>);
 
-fn str_sig(s: &str) -> u64 {
+fn str_sig(s: &str, tag: Option<u64>) -> u64 {
     let b = s.as_bytes();
     let mut h = DefaultHasher::new();
-    b.len().hash(&mut h);
-    b[..b.len().min(32)].hash(&mut h);
-    b[b.len().saturating_sub(32)..].hash(&mut h);
+    (b.len(), tag).hash(&mut h);
+    if tag.is_none() && b.len() <= 4096 {
+        b.hash(&mut h);
+    } else {
+        b[..b.len().min(32)].hash(&mut h);
+        b[b.len().saturating_sub(32)..].hash(&mut h);
+    }
     h.finish()
 }
 
@@ -587,11 +591,11 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
         Copying::Running {
             source_id, session, flags, structural_rev, first_id, last_copied_id, last_prompt, next, done, hashes,
         } if source_id == key.0 && session == current && flags == cur_flags && structural_rev == cur_rev
-            && done <= shown && first_id.as_deref() == cur_first
+            && hashes.extras_gen == cur_extras && done <= shown && first_id.as_deref() == cur_first
             && (done == 0 || last_copied_id.as_deref() == t.messages.get(done - 1).map(Message::id)) =>
         {
-            let CopyHashes { hash, fp } = *hashes;
-            (next, done, hash, last_prompt, fp.filter(|(g, _)| *g == cur_extras).map(|(_, h)| h), None)
+            let CopyHashes { hash, fp, .. } = *hashes;
+            (next, done, hash, last_prompt, fp, None)
         }
         other => {
             retire_copying(other);
@@ -610,15 +614,9 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
         .then(|| shown.checked_sub(1).filter(|&i| matches!(t.messages[i], Message::Assistant(_))))
         .flatten();
     let mut copied_bytes = 0usize;
-    let push = |next: &mut Source,
-                hash: &mut DefaultHasher,
-                bytes: &mut usize,
-                id: &str,
-                n: u32,
-                kind: Kind,
-                body: &str,
-                prompt: Option<u32>| {
-        let sig = str_sig(body);
+    let push = |next: &mut Source, hash: &mut DefaultHasher, bytes: &mut usize,
+                id: &str, n: u32, kind: Kind, body: &str, tag: Option<u64>, prompt: Option<u32>| {
+        let sig = str_sig(body, tag);
         (id, n, kind as u8, sig).hash(hash);
         *bytes = bytes.saturating_add(body.len());
         next.push(id, n, kind, body, sig, prompt);
@@ -646,17 +644,20 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
                     }
                     let text_cow = text.as_cow();
                     let kind = if outlines && text.may_have_fence() && (text_cow.contains("```ui") || text_cow.contains("~~~ui")) { Kind::Outline } else { Kind::Reply };
-                    push(&mut next, &mut hash, &mut copied_bytes, &a.id, n, kind, &text_cow, last_prompt);
+                    let tag = a.part_gen(pi).map(std::num::NonZeroU64::get).or_else(|| text.is_settled().then(|| text.content_hash()));
+                    push(&mut next, &mut hash, &mut copied_bytes, &a.id, n, kind, &text_cow, tag, last_prompt);
                 }
             }
             Message::User { id, text } if !text.is_blank() || !opencode_kit::model::user_comments(id).is_empty() => {
                 last_prompt = Some(next.len() as u32);
                 let text_cow = text.as_cow();
+                let tag = (text.is_settled() || text.len() <= 4096).then(|| text.content_hash());
                 if user_md && session_view::user_markdown::has_markdown(&text_cow) {
-                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow, None);
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow, tag, None);
                 } else {
                     let shown = s.bubble_text(id, &text_cow);
-                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown, None);
+                    let btag = tag.filter(|_| matches!(shown, std::borrow::Cow::Borrowed(_)));
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown, btag, None);
                 }
             }
             Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => {
@@ -668,7 +669,7 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
     }
     if done < shown {
         let last_copied_id = done.checked_sub(1).and_then(|i| t.messages.get(i)).map(|m| m.id().to_owned());
-        let hashes = Box::new(CopyHashes { hash, fp: fp.map(|h| (cur_extras, h)) });
+        let hashes = Box::new(CopyHashes { hash, extras_gen: cur_extras, fp });
         return Copying::Running {
             source_id: key.0, session: current.to_owned(), flags: cur_flags, structural_rev: cur_rev,
             first_id: cur_first.map(str::to_owned), last_copied_id, last_prompt, next, done, hashes,
