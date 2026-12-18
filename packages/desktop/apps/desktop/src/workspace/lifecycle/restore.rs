@@ -271,7 +271,7 @@ impl RestoreHost for App {
             closed: rune::Tracked::version(&self.gestures.closed),
             project_state: self.project_state.state_version(),
             side: slots.version(&crate::panels::SIDE),
-            browser: rune::Tracked::version(&self.workspace_panes.browser),
+            browser: App::browser_tabs_stamp(self),
             restore: slots.version(&RESTORE),
             parked_drafts: slots.untracked(&RESTORE).parked_drafts_version().wrapping_add(slots.try_untracked(&crate::queue::QUEUE_OPS).map_or(0, |q| q.parked_drafts_rev())),
             add_menu: slots.version(&crate::add_menu::ADD_MENU),
