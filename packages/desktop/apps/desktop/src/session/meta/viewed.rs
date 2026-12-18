@@ -49,8 +49,16 @@ impl Viewing {
         matches!(self, Viewing::Viewed { pending_root: Some(_), .. })
     }
 
-    fn is_pending(&self, server: &ServerKey, root: &str) -> bool {
-        matches!(self, Viewing::Viewed { server: sv, pending_root: Some(r), .. } if r == root && same_peer_key(sv, server))
+    /// `Some(needs_rekey)` when a pending post-open read matches `(server, id)` or `root`.
+    fn pending_match(&self, server: &ServerKey, id: &str, root: &str) -> Option<bool> {
+        match self {
+            Viewing::Viewed { server: sv, session: sid, pending_root: Some(r) }
+                if same_peer_key(sv, server) && (r == root || r == id || sid.as_str() == id) =>
+            {
+                Some(r != root)
+            }
+            _ => None,
+        }
     }
 
     fn set_pending(&mut self, root: String) {
@@ -59,9 +67,11 @@ impl Viewing {
         }
     }
 
-    fn take_pending(&mut self, server: &ServerKey, root: &str) -> bool {
-        if let Viewing::Viewed { server: sv, pending_root, .. } = self {
-            return pending_root.take().is_some_and(|r| r == root && same_peer_key(sv, server));
+    fn take_pending(&mut self, server: &ServerKey, id: &str, root: &str) -> bool {
+        if let Viewing::Viewed { server: sv, session: sid, pending_root } = self {
+            return pending_root
+                .take()
+                .is_some_and(|r| same_peer_key(sv, server) && (r == root || r == id || sid.as_str() == id));
         }
         false
     }
@@ -535,23 +545,27 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // Each load opening it brings (its page, a cold or gapped transcript, its first history, a
     // bridge) settles the whole window as it lands, which would cut the row's exit from Unread:
     // wait for them (each landing wakes this poll), and for a frame that doesn't settle or snap.
-    if s.kernel.slots.untracked(&VIEWING).is_pending(&server, &root) {
+    let pending_match = s.kernel.slots.untracked(&VIEWING).pending_match(&server, &id, &root);
+    let opening_active = s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_none());
+    if pending_match.is_some() || opening_active {
         let open_failed = s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_some());
         let loading = !open_failed
-            && (s.opening.as_ref().is_some_and(|o| o.id == id)
+            && (opening_active
                 || (s.live() && !rune::Tracked::untracked(&s.transcripts).contains_key(&id))
                 || s.launch.cold_transcripts.contains_key(&id)
                 || s.transcript_edits.has_unhealed_gap(&id)
                 || s.pages.awaiting_settle(&id));
-        if loading {
-            return false;
-        }
-        if tx.commit.lands() || tx.commit.snaps() {
-            tx.wake_after(Duration::ZERO);
+        if loading || tx.commit.lands() || tx.commit.snaps() {
+            if pending_match == Some(true) {
+                s.kernel.slots.get_mut(&VIEWING).set_pending(root);
+            }
+            if !loading {
+                tx.wake_after(Duration::ZERO);
+            }
             return false;
         }
     }
-    let cleared_open = pending && s.kernel.slots.get_mut(&VIEWING).take_pending(&server, &root);
+    let cleared_open = pending && s.kernel.slots.get_mut(&VIEWING).take_pending(&server, &id, &root);
     if cleared_open {
         crate::session_menu::unread::set(s, &current, &root, false);
     }
