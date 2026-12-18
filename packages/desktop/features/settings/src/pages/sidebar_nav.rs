@@ -1,8 +1,8 @@
-//! Settings > Preferences > Navigation: Tabs or Sidebar, and the Sidebar's Sort (Recent or Manual);
-//! the sidebar's own List options menu holds the rest (`packages/app/src/shell/navigation/settings-page.tsx`,
+//! Settings > Preferences > Navigation: Tabs or Sidebar; the sidebar's own List options menu holds
+//! the rest, its Sort included (`packages/app/src/shell/navigation/settings-page.tsx`,
 //! `opencode#67793`, `opencode#67795`).
 
-use opencode_i18n::{key, t};
+use opencode_i18n::t;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use rune::{El, Tx};
@@ -10,40 +10,15 @@ use rune::{El, Tx};
 use crate::host::SettingsHost;
 use crate::mode_card::{Sketch, card, group};
 use crate::new_navigation::{NavMode, SidebarSort};
-use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
-use crate::{Settings, change_settings, setting_at};
-
-const NAV_SECTION: opencode_i18n::Key = key!("navigation.page.title");
-
-fn nav_sidebar(st: &Settings, _: &dyn SettingsHost) -> bool {
-    st.new_navigation.mode == NavMode::Sessions
-}
+use crate::preferences::PreferenceRow;
+use crate::{change_settings, setting_at};
 
 fn pick_mode(host: &mut dyn SettingsHost, mode: NavMode, tx: &mut Tx) {
     change_settings(host, |x| x.new_navigation.mode = mode);
     host.sync_tab_layout(tx);
 }
 
-fn pick_sort(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
-    let sort = SidebarSort::parse(Some(id));
-    change_settings(host, |x| x.new_navigation.sidebar_sort = sort);
-    host.sync_tab_layout(tx);
-}
-
-const SIDEBAR_SORT: PreferenceRow = PreferenceRow::select(
-    PreferencePage::General,
-    PreferenceKey::new("settings-navigation-sidebar-sort", "settings-navigation-sidebar-sort"),
-    key!("rune.navigation.sort.title"),
-    RowDescription::Static(key!("rune.navigation.sort.description")),
-    |_| map_options(&SidebarSort::ALL, SidebarSort::name, SidebarSort::label),
-    ChoiceCurrent::Static(|s| s.new_navigation.sidebar_sort.name()),
-    ChoiceWrite::Host(pick_sort),
-)
-.section(NAV_SECTION)
-.keywords("sort order recent manual side tabs sections")
-.visible(nav_sidebar);
-
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[SIDEBAR_SORT];
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[];
 
 /// Navigation rows at the top of Settings > Preferences.
 pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<(&'static str, El)> {
@@ -62,7 +37,7 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             )
         },
     );
-    let mut out = vec![(
+    vec![(
         "settings-navigation-mode",
         setting_at(
             p,
@@ -72,9 +47,5 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             cards,
             false,
         ),
-    )];
-    if nav.mode == NavMode::Sessions {
-        preferences::push_row(s, p, &SIDEBAR_SORT, &mut out);
-    }
-    out
+    )]
 }

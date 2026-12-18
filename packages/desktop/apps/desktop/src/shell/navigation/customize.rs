@@ -1,8 +1,8 @@
 //! List options menu for New navigation's Sessions sidebar
-//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`); sorted by Manual, only
-//! its Group by.
+//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then sorted by
+//! Manual only its Group by.
 
-use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, toggle_row_action};
+use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -63,17 +63,27 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
 
-/// The Sidebar sorted by Manual's menu: only Group by (none, or project).
+/// Sort: Recent (every session) or Manual (your open tabs, like side tabs).
+fn sort_menu(s: &App) -> Menu {
+    let current = s.settings.new_navigation.sidebar_sort;
+    let sort = SidebarSort::ALL.into_iter().fold(Menu::new(t!("rune.navigation.sort.title")).min_width(160.0), |m, o| {
+        m.item(Item::new(format!("navv:sort:{}", o.name()), o.label()).radio(o == current))
+    });
+    Menu::new(t!("navigation.view.title"))
+        .align(Align::End)
+        .min_width(220.0)
+        .gap(4.0)
+        .submenu_value("navv:sort", t!("rune.navigation.sort.title"), current.label(), sort)
+}
+
+/// The Sidebar sorted by Manual's menu: Sort and Group by (none, or project).
 fn manual_menu(s: &App) -> Menu {
     let current = s.settings.new_navigation.manual_group_by;
     let group_by = ManualGroupBy::ALL.into_iter().fold(
         Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
         |m, g| m.item(Item::new(format!("navv:manualGroupBy:{}", g.name()), g.label()).radio(g == current)),
     );
-    Menu::new(t!("navigation.view.title"))
-        .align(Align::End)
-        .min_width(220.0)
-        .gap(4.0)
+    sort_menu(s)
         .submenu_value("navv:manualGroupBy", t!("navigation.setting.groupBy.title"), current.label(), group_by)
 }
 
@@ -99,17 +109,20 @@ fn build_menu(s: &App) -> Menu {
         m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)))
     });
 
-    Menu::new(t!("navigation.view.title"))
-        .align(Align::End)
-        .min_width(220.0)
-        .gap(4.0)
+    sort_menu(s)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
         .submenu("navv:row", t!("rune.navigation.view.row"), row)
         .submenu("navv:actions", t!("rune.navigation.view.actions"), actions)
 }
 
-fn handle_pick(s: &mut App, picked: &str, _tx: &mut Tx) {
+fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     let Some(rest) = picked.strip_prefix("navv:") else { return };
+    if let Some(v) = rest.strip_prefix("sort:") {
+        let next = SidebarSort::parse(Some(v));
+        s.change_settings(|x| x.new_navigation.sidebar_sort = next);
+        s.sync_tab_layout(tx);
+        return;
+    }
     if let Some(v) = rest.strip_prefix("manualGroupBy:") {
         let next = ManualGroupBy::parse(Some(v));
         s.change_settings(|x| x.new_navigation.manual_group_by = next);
