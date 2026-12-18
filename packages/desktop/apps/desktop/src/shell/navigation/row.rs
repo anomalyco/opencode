@@ -22,7 +22,7 @@ mod items;
 mod nesting;
 
 pub(super) use design::{Design, Shown};
-use design::{server_tag, time_label};
+use design::{project_label, server_tag, time_label};
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
@@ -372,9 +372,12 @@ fn render_session_row(
             .child({
                 let trail = row()
                     .key("trail")
+                    .shrink()
+                    .min_w(0.0)
                     .gap(6.0)
                     .center_y()
                     .children(has_draft.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
+                    .children(design.project_column().then(|| project_label(&info.project_name, meta)))
                     .children(age_label.as_deref().filter(|_| design.time_column()).map(|age| time_label(age, meta)))
                     .child(el().key("nav-row-status").size(16.0, 16.0).center().children(mark));
                 match () {

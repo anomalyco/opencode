@@ -36,7 +36,7 @@ pub(crate) enum Design {
     Plain,
     /// Project tile, title, a time column, status.
     Time,
-    /// Title and status; the project's name below. A row that names its project needs no tile.
+    /// Title, the project's name in the end column, status.
     Project,
     /// Title with a server tag, status.
     Server,
@@ -66,7 +66,7 @@ impl Design {
     }
 
     pub(crate) fn two_line(self) -> bool {
-        !matches!(self, Self::Plain | Self::Time | Self::Server)
+        !matches!(self, Self::Plain | Self::Time | Self::Project | Self::Server)
     }
 
     pub(crate) fn height(self) -> f32 {
@@ -95,17 +95,17 @@ impl Design {
         matches!(self, Self::Time | Self::TimeProject | Self::TimeServer | Self::All)
     }
 
-    /// The project alone below sits 1 pt lower and pads 1 pt less below.
-    fn split(self) -> bool {
+    /// The project's name sits in a column between the title and the status mark, as the age does.
+    pub(super) fn project_column(self) -> bool {
         self == Self::Project
     }
 
     pub(super) fn line_gap(self) -> f32 {
-        if self.split() { LINE_GAP + 1.0 } else { LINE_GAP }
+        LINE_GAP
     }
 
     pub(super) fn pad_bottom(self) -> f32 {
-        if self.split() { 5.0 } else { 6.0 }
+        6.0
     }
 
     pub(super) fn gap(self) -> f32 {
@@ -122,7 +122,6 @@ impl Design {
         let line = row().key("line2").w_full().h(16.0).center_y();
         let server = server.unwrap_or_default();
         Some(match self {
-            Self::Project => line.gap(8.0).child(meta_text(project, meta)),
             Self::TimeProject => line.gap(5.0).pr(22.0).child(meta_text(project, meta)),
             Self::TimeServer => line.gap(5.0).pr(22.0).child(host(p, server, true, meta).shrink()),
             Self::ProjectServer | Self::All => line
@@ -131,7 +130,7 @@ impl Design {
                 .child(host(p, server, false, p.muted).max_w(HOST_MAX))
                 .child(text("/").font(SUB_META).color(p.icon_faint))
                 .child(meta_text(project, meta)),
-            Self::Plain | Self::Time | Self::Server => return None,
+            Self::Plain | Self::Time | Self::Project | Self::Server => return None,
         })
     }
 }
@@ -139,6 +138,11 @@ impl Design {
 /// The age, right-aligned in a 26 pt column so short ages line up; longer ones widen it.
 pub(super) fn time_label(age: &str, color: Color) -> El {
     row().key("time").min_w(26.0).h(16.0).justify_end().center_y().child(text(age.to_owned()).font(TIME).color(color))
+}
+
+/// The project's name in the end column, where the age goes when Time is shown.
+pub(super) fn project_label(name: &str, color: Color) -> El {
+    row().key("project").max_w(HOST_MAX).shrink().min_w(0.0).h(16.0).justify_end().center_y().child(meta_text(name, color))
 }
 
 /// The server's name in a tag at the end of the title's lane.
