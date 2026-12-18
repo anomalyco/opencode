@@ -327,11 +327,41 @@ impl App {
         }
     }
 
+    /// Tabs can move to the side temporarily without changing the saved navigation mode.
+    /// In Sidebar mode the same command collapses the dock for hover-peek.
+    pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) -> bool {
+        if self.narrow() {
+            return false;
+        }
+        if self.settings.effective_tab_layout() == TabLayout::Horizontal {
+            let next = match self.tab_layout() {
+                TabLayout::Horizontal => {
+                    *self.sidebar_open = true;
+                    TabLayout::Vertical
+                }
+                TabLayout::Vertical => TabLayout::Horizontal,
+            };
+            self.switch_tab_layout(next, tx);
+            return true;
+        }
+        crate::view::sidebar::toggle_dock(self, tx);
+        *self.sidebar_open = !*self.sidebar_open;
+        let event = if *self.sidebar_open { PeekEvent::DockOpened } else { PeekEvent::DockClosed };
+        self.peek_event(event, *self.clock);
+        if self.peek_state().due().is_some() {
+            tx.wake_after(Duration::from_secs_f64(PEEK_HANDOFF_TIMEOUT));
+        }
+        true
+    }
+
     /// Reconciles the shell layout with Settings' Layout and Tab position, and starts the switch.
-    /// It ends a tab drag, a rename and the peek first, so nothing is mid-gesture while the tabs fly.
     pub fn sync_tab_layout(&mut self, tx: &mut Tx) {
         crate::model_prefs::ensure_layout_stores(self);
-        let layout = self.settings.effective_tab_layout();
+        self.switch_tab_layout(self.settings.effective_tab_layout(), tx);
+    }
+
+    /// End a tab drag, a rename and the peek first, so nothing is mid-gesture while the tabs fly.
+    fn switch_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {
         if !self.layout.motion.switch(layout, *self.clock) {
             return;
         }

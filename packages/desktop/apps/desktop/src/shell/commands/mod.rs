@@ -263,11 +263,6 @@ fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
     s.toggle_sidebar(tx);
 }
 
-/// Top tabs have no sidebar to toggle (`shell.tsx` registers the command for side tabs only).
-fn has_sidebar(s: &App) -> bool {
-    s.shows_sidebar()
-}
-
 /// Registers core shell, navigation, tab, zoom, and window commands into `b`.
 pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     // `session.new` has no keybind of its own; it runs `tab.new` (`use-session-commands.tsx:446-451`).
@@ -298,7 +293,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     b.add_command(
         CommandEntry::<App>::from_key("sidebar", opencode_i18n::key!("command.sidebar.toggle"), order::SIDEBAR, toggle_sidebar)
             .bind_id(Bind::Sidebar.id())
-            .when(has_sidebar),
+            .when(|s| !s.narrow()),
     );
     b.add_command(
         CommandEntry::<App>::from_key("config.reload", opencode_i18n::key!("command.config.reload"), order::RELOAD, reload)
