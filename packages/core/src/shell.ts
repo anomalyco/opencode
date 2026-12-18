@@ -36,6 +36,7 @@ import { FileRetention } from "./file-retention.js"
 import { Location } from "./location.js"
 import { PersistentPty } from "./persistent-pty.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { Sandbox } from "./sandbox.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
 import { EnvSecret } from "./env-secret.js"
@@ -1049,7 +1050,8 @@ const layer = () =>
           outputPath: storagePath,
         }
 
-        if (daemonRuns && target.local) {
+        // The process daemon spawns outside the sandbox, so sandboxed commands take the Environment's spawner.
+        if (daemonRuns && target.local && !Sandbox.enabled(yield* config.entries())) {
           return yield* daemonRuns.create(baseInput).pipe(
             Effect.catchTags({
               "PersistentPty.UnavailableError": (error) =>

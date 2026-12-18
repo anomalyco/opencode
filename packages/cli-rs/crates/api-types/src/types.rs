@@ -15044,6 +15044,8 @@ pub struct ConfigEntryDocumentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<IndexMap<String, ConfigEntryDocumentInfoAgentsValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watcher: Option<ConfigEntryDocumentInfoWatcher>,

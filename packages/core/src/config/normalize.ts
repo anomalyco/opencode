@@ -235,6 +235,7 @@ export function normalize(input: unknown): Result {
     timezone: Info.fields.timezone,
     automations: Info.fields.automations,
     snapshots: Info.fields.snapshots,
+    sandbox: Info.fields.sandbox,
     media: Info.fields.media,
     tool_output: Info.fields.tool_output,
     websearch: Info.fields.websearch,

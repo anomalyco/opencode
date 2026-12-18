@@ -137,9 +137,9 @@ export const localFiles: Files = {
     }),
 }
 
-export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver => ({
+export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"], files: Files = localFiles): Driver => ({
   spawner,
-  overrides: localFiles,
+  overrides: files,
 })
 
 /**
