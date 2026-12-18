@@ -25,16 +25,16 @@ pub(crate) mod plain;
 pub(crate) mod save;
 pub mod script;
 pub mod secret;
+mod trigger_inner;
 
-use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolPayload, ToolStatus, ToolSummary};
-use rune::{El, col, row, text};
+use rune::{El, col};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{INSTANT, TOOL_CODE, UI};
+use crate::style::{TOOL_CODE, UI};
 
 pub(crate) use console::{
     MAX_H as CONSOLE_MAX_H, current_output, current_output_len, script_console,
@@ -96,6 +96,8 @@ pub(crate) fn forget_sessions(session_ids: &[String]) {
 pub(crate) use lists::{column_below, column_layout, column_min};
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
+pub use trigger_inner::{Press, Trigger, body, still};
+pub(super) use trigger_inner::action_line;
 
 pub(crate) fn preview_words<S: TimelineHost>(p: &Pal, head: &str) -> El {
     log::visible::<S>(p, head, TOOL_CODE, p.muted, true, 20.0)
@@ -282,15 +284,16 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
         cx
     };
     if c.shows_error_card() {
-        return crate::disclosure::is_open(s, &key(c.id), default_open(s, c));
+        let default = default_open(s, c);
+        return s
+            .expanded()
+            .get_prefixed("tool:", c.id)
+            .map_or(default, crate::disclosure::Disclosure::is_open);
     }
     match c.name {
         "wait" => Display::of(s, cx, c, true).open(),
         "shell" if is_shell_msg => {
-            let (st, exit) = (c.summary().meta_status(), c.summary().exit());
-            let has_err = matches!(st, Some("timeout" | "killed"))
-                || (st == Some("exited") && exit.is_some_and(|e| e != 0));
-            has_err
+            trigger_inner::shell_message_failed(c)
                 || console::current_output_len(s, c) > log::INLINE
                 || Display::of(s, cx, c, true).open()
         }
@@ -397,22 +400,17 @@ pub(crate) fn view_in<S: TimelineHost>(
 /// A shell command run from the composer (`SessionShellMessage`): its shell call, and under it
 /// the error card of a command that timed out, was cancelled or exited with another code than 0.
 fn shell_message<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let call = col().key("shell-message");
-    let call = if Display::of(s, cx, c, true).open() {
-        call.self_start()
-    } else {
-        call.w_full()
-    };
-    let call = call.child(console::shell(s, p, cx, c));
+    let open = Display::of(s, cx, c, true).open();
+    let shell = console::shell(s, p, cx, c);
     let Some((id, err_payload)) = chrome::shell_message_error_payload(c) else {
-        return call;
+        return trigger_inner::shell_message_frame(shell, open, None);
     };
     let failed = Call::from_payload(&id, c.name, &ToolStatus::Error, &err_payload);
     // Desktop's card stays shut until pressed (`ToolErrorCard` without `defaultOpen`); the
     // command and its card are as wide as the wider of them.
     let wide = lists::column_min(s, cx.session, error::shut_width(s, cx.session, &failed));
-    call.min_w(wide)
-        .child(error::card_with(s, p, cx.session, &failed, false, 24.0))
+    let card = error::card_with(s, p, cx.session, &failed, false, 24.0);
+    trigger_inner::shell_message_frame(shell, open, Some((wide, card)))
 }
 
 /// `build` for `calls`, kept until one of them, the parts of them held open, their copy
@@ -491,14 +489,7 @@ fn cached_with<S: TimelineHost>(
     let expanded = s.expanded();
     let any_touched = !expanded.none_touched();
     for c in calls {
-        (
-            c.id,
-            c.name,
-            std::mem::discriminant(c.status),
-            s.tool_row_action_version(c.id),
-        )
-            .hash(&mut h);
-        (c.summary().input.input_hash, c.summary().metadata_hash).hash(&mut h);
+        trigger_inner::hash_call_identity(&mut h, c, s.tool_row_action_version(c.id));
         if flat && c.name == "execute" {
             execute::shown_calls(s, c.id).hash(&mut h);
         } else if (flatten || c.is_script_error()) && let Some(sid) = c.summary().source_call_id() {
@@ -520,40 +511,7 @@ fn cached_with<S: TimelineHost>(
         crate::copied::stamp_containing(s, c.id).hash(&mut h);
     }
     // The memo keys its root with its own id, so the row keeps its keys one level down.
-    rune::memo(format!("tm-{}", first.id), h.finish(), || {
-        col().w_full().child(build())
-    })
-}
-
-/// A trigger's words: Desktop's `TriggerTitle`.
-#[derive(Default)]
-pub struct Trigger {
-    /// Shimmers while the call runs.
-    pub title: Cow<'static, str>,
-    /// Desktop's compact tools (shell, execute): a medium title, 6 pt gaps and a 16 pt arrow
-    /// box. The rest set their title in the regular weight inside a group, 8 pt from the words
-    /// after it.
-    pub compact: bool,
-    pub subtitle: Option<String>,
-    pub console_command: bool,
-    pub args: Vec<String>,
-    /// "(3 matches)" after a dot, from a search's count.
-    pub matches: Option<String>,
-    /// The subtitle in the code font (a shell's command).
-    pub code: bool,
-    /// A link in the subtitle's place (a fetch's URL).
-    pub link: Option<El>,
-    /// A tag at the end of the line, and whether it reads as a failure: how a command ended when
-    /// it did not succeed (`timeline-next/tools/shell.tsx`'s `shellOutcome`).
-    pub tag: Option<(String, bool)>,
-}
-
-/// What a trigger does when pressed.
-pub enum Press {
-    /// Nothing: the call has nothing more to show.
-    None,
-    /// Opens and closes the call (or part of it) kept open under this key.
-    Toggle(String),
+    trigger_inner::memo_tool(first.id, h.finish(), build)
 }
 
 /// A call's trigger line: the trigger itself, keyed `tool-{id}` (its words, and the arrow when it
@@ -588,7 +546,11 @@ fn trigger_line<S: TimelineHost>(
     press: Press,
     action: Option<El>,
 ) -> (El, bool) {
-    let title_el = title(s, p, &t.title, UI, d);
+    let title_el = if d.busy() {
+        crate::working::shimmer(s, p, &t.title, UI).key("title")
+    } else {
+        trigger_inner::static_title(p, &t.title, UI)
+    };
     let toggles = matches!(press, Press::Toggle(_));
     let built = chrome::trigger_button_face(
         p,
@@ -609,8 +571,7 @@ fn trigger_line<S: TimelineHost>(
     };
     let code_act = source_execute_code_action(s, p, cx.session, c);
     let host = s.tool_row_action(p, cx.session, c);
-    let actions: Vec<El> = action.into_iter().chain(code_act).chain(host).collect();
-    chrome::finish_trigger_line(button, actions, built.decorated)
+    trigger_inner::finish_trigger_actions(button, [action, code_act, host], built.decorated)
 }
 
 pub(crate) fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
@@ -622,23 +583,6 @@ pub(crate) fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
     } else {
         *c
     }
-}
-
-pub(super) fn action_line(line: El, button: El, actions: Vec<El>) -> El {
-    if actions.is_empty() {
-        line.child(button.grow(1.0))
-    } else {
-        line.justify_between()
-            .child(button)
-            .child(row().key("actions").gap(2.0).center_y().children(actions))
-    }
-}
-
-fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {
-    if d.busy() {
-        return crate::working::shimmer(s, p, t, font).key("title");
-    }
-    text(t.to_owned()).key("title").font(font).color(p.muted)
 }
 
 /// Hover-only `</>` button that opens `ExecuteDetails` for the parent `execute` script of a
@@ -656,22 +600,6 @@ pub(super) fn source_execute_code_action<S: TimelineHost>(
     let source_id = c.summary().source_call_id()?;
     let viewable = execute::can_view_code(s, session, source_id);
     viewable.then(|| execute::view_code_button::<S>(p, session, source_id).ml(4.0))
-}
-
-/// A tool with nothing to open: its trigger line, the hover group its buttons follow.
-pub fn still(line: El) -> El {
-    col()
-        .w_full()
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .child(line)
-}
-
-/// What an open call shows, under its trigger: `rail` insets it 12, as Desktop insets a tool's
-/// content; a shell's console and a file's diff run full width.
-pub fn body(content: El, rail: bool, gap: f32) -> El {
-    let b = col().key("body").w_full().pt(gap).child(content);
-    if rail { b.pl(12.0) } else { b }
 }
 
 /// A trigger line, and `content` under it while open, folding open and shut; the whole tool is

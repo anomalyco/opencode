@@ -3,8 +3,9 @@
 
 use rune::{El, Span, Tx, col, el, icon, row, text};
 
-use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger};
+use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger, trigger_inner};
 use crate::TimelineHost;
+use crate::disclosure::Disclosure;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
@@ -25,7 +26,11 @@ pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
     let hit = rune::memo::layout_with("timeline-area", pred).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, pred),
-        None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
+        None => {
+            let (mut buf, mut owned) = ([0u8; 160], String::new());
+            let key = crate::timeline::stream_prefix::stack_suffixed_key(&mut buf, &mut owned, "scroll-", session);
+            rune::memo::layout_with(key, pred)
+        }
     });
     (max_w, hit)
 }
@@ -130,11 +135,11 @@ pub(crate) fn read_group_in<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[C
     let pending = calls.iter().any(|c| busy(c.status, cx.live));
     // Only show the disclosure if the words would clip without its arrow.
     let long = column_below(s, cx.session, inset + needed_base + action_w);
-    let k = super::key(first.id);
-    let open = long && s.expanded().contains(&k);
-    let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI).key("title") } else { text(opencode_i18n::t!("ui.tool.read")).key("title").font(UI).color(p.muted) };
+    let k = long.then(|| super::key(first.id));
+    let open = k.as_deref().is_some_and(|key| s.expanded().contains(key));
+    let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI).key("title") } else { trigger_inner::static_title(p, opencode_i18n::t!("ui.tool.read"), UI) };
     let mut r = read_group_row_face(p, first.id, title, list, args, [open, long]);
-    if long {
+    if let Some(k) = k {
         r = r.on_press(crate::disclosure::toggle::<S>(k, format!("tool-{}", first.id)));
     }
     read_group_finish(r, code_act, open)
@@ -147,6 +152,24 @@ pub(super) fn read_args_summary(sum: &opencode_kit::model::ToolSummary) -> Vec<S
         .collect()
 }
 
+#[inline(never)]
+fn search_trigger(name: &str, sum: &opencode_kit::model::ToolSummary, subtitle: Option<String>) -> Trigger {
+    let (title, count) = match name {
+        "list" => (opencode_i18n::t!("ui.tool.list"), None),
+        "glob" => (opencode_i18n::t!("ui.tool.glob"), sum.meta_count()),
+        _ => (opencode_i18n::t!("ui.tool.grep"), sum.meta_matches()),
+    };
+    let mut args = Vec::new();
+    if name != "list" {
+        args.extend(sum.input.pattern().filter(|x| !x.is_empty()).map(|x| format!("pattern={x}")));
+    }
+    if name == "grep" {
+        args.extend(sum.include().map(|x| format!("include={x}")));
+    }
+    let tag = count.filter(|n| *n > 0).map(|n| (opencode_i18n::plural!("ui.messagePart.context.matchCount", n), false));
+    Trigger { title: title.into(), subtitle, args, tag, ..Default::default() }
+}
+
 /// List, Glob and Grep: the tool, the directory it looked in, its pattern and how many it
 /// found. Desktop's grouped row is a trigger alone; this one opens to what the search returned,
 /// as Desktop's separate-mode renderer does, an intentional Rune design.
@@ -155,21 +178,8 @@ pub fn search<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     // returned, so it has nothing to open (`timeline-next/tools/explore.tsx`, `SearchItem`).
     let d = Display::of(s, cx, c, false);
     let sum = c.summary();
-    let (title, count) = match c.name {
-        "list" => (opencode_i18n::t!("ui.tool.list"), None),
-        "glob" => (opencode_i18n::t!("ui.tool.glob"), sum.meta_count()),
-        _ => (opencode_i18n::t!("ui.tool.grep"), sum.meta_matches()),
-    };
-    let mut args = Vec::new();
-    if c.name != "list" {
-        args.extend(sum.input.pattern().filter(|x| !x.is_empty()).map(|x| format!("pattern={x}")));
-    }
-    if c.name == "grep" {
-        args.extend(sum.include().map(|x| format!("include={x}")));
-    }
-    let tag = count.filter(|n| *n > 0).map(|n| (opencode_i18n::plural!("ui.messagePart.context.matchCount", n), false));
     let searched = sum.input.path().or_else(|| s.session_directory(cx.session)).unwrap_or("/");
-    let t = Trigger { title: title.into(), subtitle: directory(s, cx.session, searched), args, tag, ..Default::default() };
+    let t = search_trigger(c.name, sum, directory(s, cx.session, searched));
     still(trigger(s, p, cx, c, d, t, Press::None, None))
 }
 
@@ -240,12 +250,12 @@ pub fn websearch<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             return body(super::console::capped(super::console::output_view::<S>(p,cx.session,c.id,&out,true)),true,4.0);
         }
         let links = extract_unique_urls(&out);
-        let more_key = sub_key(c.id, "more");
-        let all = s.expanded().contains(&more_key);
+        let all = links.len() > LINKS
+            && s.expanded().get_parts("tool:", c.id, "/more").is_some_and(Disclosure::is_open);
         let shown = if all || links.len() <= LINKS { links.len() } else { LINKS };
         let link_els: Vec<El> = links.iter().take(shown).map(|u| link::<S>(p, u)).collect();
         let more_btn = (shown < links.len()).then(|| {
-            websearch_more_face(p, links.len() - shown).on_press(crate::disclosure::toggle::<S>(more_key, format!("tool-{}", c.id)))
+            websearch_more_face(p, links.len() - shown).on_press(crate::disclosure::toggle::<S>(sub_key(c.id, "more"), format!("tool-{}", c.id)))
         });
         body(websearch_links_list(link_els, more_btn), true, 4.0)
     })
@@ -332,7 +342,7 @@ pub fn skill_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> 
     let names: Vec<(String, bool)> = calls.iter().filter_map(|c| skill_name(c).map(|n| (n.to_owned(), busy(c.status, cx.live)))).collect();
     if names.is_empty() {
         let d = Display::of(s, cx, first, false);
-        let title = if d.busy() { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.skill"), UI) } else { text(opencode_i18n::t!("ui.tool.skill")).font(UI).color(p.muted) };
+        let title = if d.busy() { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.skill"), UI) } else { trigger_inner::static_title(p, opencode_i18n::t!("ui.tool.skill"), UI) };
         return skill_empty_row(first.id, title, code_act);
     }
     let (before, after) = skill_template_parts(names.len());
@@ -376,17 +386,20 @@ pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: 
     loaded_item_frame(p, label, value, kind)
 }
 
-/// Any other tool, an MCP server's: "Called `tool`", the first of its description, query, URL,
-/// path, pattern or name, and up to three more of its plain inputs.
-pub fn generic<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let d = Display::of(s, cx, c, false);
-    let sum = c.summary();
+#[inline(never)]
+fn generic_trigger(name: &str, sum: &opencode_kit::model::ToolSummary) -> Trigger {
     let subtitle = sum.generic_subtitle().map(str::to_owned);
     let args = sum
         .input
         .custom()
         .map(|ci| ci.generic_args.iter().map(ToString::to_string).collect())
         .unwrap_or_default();
-    let t = Trigger { title: opencode_i18n::t!("ui.basicTool.called", tool = c.name).into(), subtitle, args, ..Default::default() };
-    still(trigger(s, p, cx, c, d, t, Press::None, None))
+    Trigger { title: opencode_i18n::t!("ui.basicTool.called", tool = name).into(), subtitle, args, ..Default::default() }
+}
+
+/// Any other tool, an MCP server's: "Called `tool`", the first of its description, query, URL,
+/// path, pattern or name, and up to three more of its plain inputs.
+pub fn generic<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    let d = Display::of(s, cx, c, false);
+    still(trigger(s, p, cx, c, d, generic_trigger(c.name, c.summary()), Press::None, None))
 }
