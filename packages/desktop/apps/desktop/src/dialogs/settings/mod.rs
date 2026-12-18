@@ -657,8 +657,6 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
-    if matches!(*s.route, crate::Route::Session { .. }) {
-        tx.focus("settings", tx.focus_visible());
-    }
+pub(super) fn on_toggle_settings_opened_app(_s: &mut App, tx: &mut Tx) {
+    tx.focus_when_shown("settings", tx.focus_visible());
 }
