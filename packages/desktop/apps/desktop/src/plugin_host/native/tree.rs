@@ -216,6 +216,22 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         });
     }
 
+    // The review tree's root ordering (`"main-first"` | `"name"`), set from the panel's sort menu.
+    let k_sort = kind.clone();
+    method(ctx, obj, "SetRootSort", move |ctx, args| {
+        let sort = arg_str(ctx, args, 0)?.to_owned();
+        let TreeKind::Diff { sid } = &k_sort else { return Ok(Val::UNDEFINED) };
+        let sid = sid.clone();
+        with_app("FileTreeModel", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                crate::review::set_root_sort(s, &sid, &sort);
+            }));
+            Ok(())
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+
     let k_rev = kind.clone();
     method(ctx, obj, "Reveal", move |ctx, args| {
         let path = arg_str(ctx, args, 0)?;
@@ -633,9 +649,12 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                 let (id, dir) = (tr.id.to_owned(), node.dir);
                 let glyph = (!dir).then(|| tree_icons::file(node.name.as_str()));
                 let on = selected.as_deref() == Some(tr.id);
+                // Root folder rows (`@<root>` ids, bare names shown) draw in the base text colour
+                // so a multi-root tree's roots read apart from the rows inside them.
+                let strong = dir && tr.depth == 0 && id.starts_with('@');
                 // Review uses the same `@pierre/trees` component (`12px`, weight `500`) as Files
                 // (`packages/gui-plugins/src/review/panel.tsx:473`, `file/pierre-tree.tsx:37, 79`).
-                let row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE)
+                let row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE, strong)
                     .position_in_set(i + 1, count)
                     .children((!dir).then(|| kinds.get(tr.id).and_then(|k| letter(&pal, k).map(|l| l.ml(6.0)))).flatten())
                     .children(sr.folder_label(tr.id).map(|label| text(label).font(MONO_COUNT).color(pal.faint).ml(6.0)));

@@ -58,6 +58,7 @@ panel.doc = function (env, sid) {
     if (doc == null) {
         const stored = env.source.Get(sid);
         doc = env.Diff.Open({ sessionId: sid, source: stored.mode || "git" });
+        doc.Tree().SetRootSort(env.expand.Get().rootSort || "main-first");
         env.docs[sid] = doc;
         touchSessionOrder(env, sid);
         evictSessions(env, sid);
@@ -429,27 +430,60 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
     const headerEnd = [];
     const roots = rootAliases(doc);
     if (roots.length > 0) {
-        const collapseLabel = env.I18n.T("ui.sessionReviewV2.collapseRoots");
-        const expandLabel = env.I18n.T("ui.sessionReviewV2.expandRoots");
+        const viewPrefs = env.expand.Get();
+        const rootsMode = viewPrefs.rootsMode || "expand";
+        const rootSort = viewPrefs.rootSort || "main-first";
         headerEnd.push(
-            ui.iconButton({
-                key: "review-roots-collapse",
-                icon: "review-collapse-lines",
-                label: collapseLabel,
-                help: collapseLabel,
-                onPress: () => {
+            ui.segmented({
+                key: "review-roots-seg",
+                shrink: true,
+                value: rootsMode,
+                items: [
+                    {
+                        id: "expand",
+                        icon: "review-expand-lines",
+                        label: env.I18n.T("ui.sessionReviewV2.expandRoots"),
+                        key: "review-roots-expand",
+                    },
+                    {
+                        id: "collapse",
+                        icon: "review-collapse-lines",
+                        label: env.I18n.T("ui.sessionReviewV2.collapseRoots"),
+                        key: "review-roots-collapse",
+                    },
+                ],
+                onChange: (event) => {
+                    const mode = event.value === "expand" ? "expand" : "collapse";
+                    env.expand.Set({ ...env.expand.Get(), rootsMode: mode });
                     const tree = doc.Tree();
-                    for (const alias of roots) tree.Collapse(alias);
+                    for (const alias of roots) {
+                        if (mode === "expand") tree.Expand(alias);
+                        else tree.Collapse(alias);
+                    }
                 },
             }),
             ui.iconButton({
-                key: "review-roots-expand",
-                icon: "review-expand-lines",
-                label: expandLabel,
-                help: expandLabel,
-                onPress: () => {
-                    const tree = doc.Tree();
-                    for (const alias of roots) tree.Expand(alias);
+                key: "review-roots-sort",
+                icon: "sliders",
+                label: env.I18n.T("ui.sessionReviewV2.sortRoots"),
+                help: env.I18n.T("ui.sessionReviewV2.sortRoots"),
+                onPress: async () => {
+                    const items = [
+                        {
+                            id: "main-first",
+                            title: env.I18n.T("ui.sessionReviewV2.sortRoots.mainFirst"),
+                            checked: rootSort === "main-first",
+                        },
+                        {
+                            id: "name",
+                            title: env.I18n.T("ui.sessionReviewV2.sortRoots.name"),
+                            checked: rootSort === "name",
+                        },
+                    ];
+                    const picked = await env.Menu.OpenAsync({ anchorKey: "review-roots-sort", items, minWidth: 180 });
+                    if (picked == null || picked === rootSort) return;
+                    env.expand.Set({ ...env.expand.Get(), rootSort: picked });
+                    doc.Tree().SetRootSort(picked);
                 },
             })
         );
@@ -654,7 +688,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, main
                         },
                     ],
                     onChange: (event) => {
-                        env.expand.Set({ expandMode: event.value || "collapse" });
+                        env.expand.Set({ ...env.expand.Get(), expandMode: event.value || "collapse" });
                     },
                 })
             );

@@ -295,6 +295,15 @@ pub fn build_change_tree(
     for id in collapsed {
         tree.set_expanded(id, false);
     }
+    // Root folders are `@<root>` paths in a multi-root review: show the bare root name while
+    // the node id keeps the `@` path for tree operations (expand, select, focus).
+    let roots: Vec<String> = tree.children(None).filter(|id| id.starts_with('@')).map(str::to_owned).collect();
+    for id in roots {
+        let name = id.trim_start_matches('@').to_owned();
+        if !name.contains('/') && let Some(node) = tree.get_mut(&id) {
+            node.name = name;
+        }
+    }
     if let Some(first) = metas.first() {
         tree.select(&first.path);
     }
