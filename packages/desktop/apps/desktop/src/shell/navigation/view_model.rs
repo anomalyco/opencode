@@ -486,7 +486,17 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         (inline, shelf)
     };
     let pinned_idx = sections.iter().position(|sec| sec.kind == SectionKind::Pinned && !sec.rows.is_empty());
-    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, pinned_idx }
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, pinned_idx, relocated: Default::default() }
+}
+
+/// Rows in `next` that sat in another section of `prev`'s list, leaving out moves to or from the
+/// pinned block.
+pub(super) fn relocated(prev: &ListView, next: &ListView) -> std::collections::HashSet<String> {
+    fn listed(view: &ListView) -> impl Iterator<Item = (&str, &str)> {
+        view.sections.iter().filter(|sec| sec.kind != SectionKind::Pinned).flat_map(|sec| sec.rows.iter().map(|r| (r.uid(), sec.id.as_str())))
+    }
+    let before: FxHashMap<&str, &str> = listed(prev).collect();
+    listed(next).filter(|(uid, sec)| before.get(uid).is_some_and(|was| was != sec)).map(|(uid, _)| uid.to_owned()).collect()
 }
 
 fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
@@ -551,6 +561,7 @@ pub(super) fn try_patch_selection(
             lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
             shelf_idx: prev_list.shelf_idx,
             pinned_idx: prev_list.pinned_idx,
+            relocated: Default::default(),
         });
     }
     let locate_safe = |key: &str| -> Option<(usize, usize)> {
@@ -602,6 +613,7 @@ pub(super) fn try_patch_selection(
         lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
         shelf_idx: prev_list.shelf_idx,
         pinned_idx: prev_list.pinned_idx,
+        relocated: Default::default(),
     })
 }
 

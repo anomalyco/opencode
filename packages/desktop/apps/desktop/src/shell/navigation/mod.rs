@@ -672,8 +672,11 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             next_input.selected = next_selected;
             let next_input = Rc::new(next_input);
             let next_list = Rc::new(
-                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref())
-                    .unwrap_or_else(|| view_model::project(&next_input, nav_settings)),
+                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref()).unwrap_or_else(|| {
+                    let mut list = view_model::project(&next_input, nav_settings);
+                    list.relocated = view_model::relocated(&prev.list, &list);
+                    list
+                }),
             );
             prev.stamp = stamp;
             prev.route = next_route;
@@ -701,7 +704,11 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             return (Rc::clone(&prev.input), Rc::clone(&prev.list));
         }
     }
-    let list = Rc::new(view_model::project(&input, nav_settings));
+    let mut list = view_model::project(&input, nav_settings);
+    if let Some(prev) = nav_state.view_cache.borrow().as_ref() {
+        list.relocated = view_model::relocated(&prev.list, &list);
+    }
+    let list = Rc::new(list);
     *nav_state.view_cache.borrow_mut() = Some(NavCached {
         stamp,
         sessions_structural,

@@ -514,6 +514,8 @@ pub struct ListView {
     /// Index of the `SectionKind::Pinned` section, rendered above the Sessions bar instead of
     /// in the virtualized lines.
     pub pinned_idx: Option<usize>,
+    /// Rows that changed list section since the previous view (`view_model::relocated`).
+    pub relocated: HashSet<String>,
 }
 
 impl ListView {

@@ -139,7 +139,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             || menus.renaming().is_some_and(|r| r.id == t.id && r.server == t.server)
             || st.drag.hides_tab(uid)
     };
-    let place = |uid: &str, over: bool| look::Place { over, hidden: tab_hidden(uid) };
+    let place = |uid: &str, over: bool| look::Place { over, hidden: tab_hidden(uid), bare: false };
     // List options sit on the first header below the pins; with none, under a plain Sessions
     // header in the same look.
     let options_at = laid.entries.iter().position(|e| matches!(e, Entry::Section(..)));
@@ -249,7 +249,8 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                         if row_in_band || keep_tab(t, i) {
                             flush_rows(&mut rows_out, &mut row_run);
                             let uid = t.uid_str();
-                            rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, place(uid, created)));
+                            let bare = section.id.starts_with(sec::model::GROUP);
+                            rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, look::Place { bare, ..place(uid, created) }));
                         } else {
                             let (from, h) = row_run.unwrap_or((j, 0.0));
                             row_run = Some((from, h + SLOT_H));

@@ -30,21 +30,13 @@ const GUTTER: f32 = 8.0;
 /// A 28 pt row (or a heading) and the gap above it; taller row designs give their own estimate.
 const COMPACT_EST: f32 = 28.0 + ROW_GAP;
 
-fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
+fn space_above(lines: &[NavLine], i: usize) -> f32 {
     let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
     if prev.sec() == lines[i].sec() {
         return ROW_GAP;
     }
-    // Groups folded down to their headings sit 6 pt apart (half the 12 pt section gap;
-    // `navigation.css` `[data-kind="group"][data-collapsed] + [data-kind="group"]`, `opencode#68927`).
-    let prev_sec = &view.sections[prev.sec() as usize];
-    let cur_sec = &view.sections[lines[i].sec() as usize];
-    let group = |kind| matches!(kind, SectionKind::Group | SectionKind::User);
-    if group(prev_sec.kind) && prev_sec.collapsed && prev_sec.rows.is_empty() && group(cur_sec.kind) {
-        6.0
-    } else {
-        12.0
-    }
+    // Sections sit 12 pt apart, folded or not, as side tabs' do (`SECTION_GAP`).
+    12.0
 }
 
 /// Calls `tx.animated()` when `ingest` (server news, fixture playback) moved the list's rows:
@@ -270,7 +262,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                 move |_: &App, i, emit| keys_view.emit_line_vkey(keys_lines[i], emit),
                 move |s: &App, i| {
                     let line = built_lines[i];
-                    let above = space_above(&built_view, &built_lines, i);
+                    let above = space_above(&built_lines, i);
                     let child = match line {
                         NavLine::Header { sec } => {
                             let section = &built_view.sections[sec as usize];
@@ -290,7 +282,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
                             let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
                             let (row, pos, size) = (&section.rows[row_idx], pos as usize, size as usize);
-                            render_row(s, &pal, row, next_depth, pos, size, shown, &built_input.servers, under_project, under_server, &built_actions)
+                            render_row(s, &pal, row, next_depth, pos, size, shown, &built_input.servers, under_project, under_server, &built_actions, !built_view.relocated.contains(row.uid()))
                         }
                     };
                     el().w_full().pt(above).child(child).focus_return("nav-sessions-panes")
@@ -339,7 +331,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             .pb(10.0)
             .child(render_section_header(s, p, sec, false));
         if !sec.rows.is_empty() {
-            let rows = render_section_rows(s, p, sec, shown, &input.servers, &settings.row_actions);
+            let rows = render_section_rows(s, p, sec, shown, &input.servers, &settings.row_actions, &list_view.relocated);
             tray = tray.child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
                 col().w_full().shrink().min_h(0.0).pl(INSET_START).pr(INSET_END + GAP_ROOM),
                 rows,
@@ -365,7 +357,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     // block is a growth stack that stays mounted, so the first pin opens it and the last one closes
     // it on the rows' springs while the list slides.
     let pinned_rows = list_view.pinned_idx.map(|idx| {
-        let rows = render_section_rows(s, p, &list_view.sections[idx], shown, &input.servers, &settings.row_actions);
+        let rows = render_section_rows(s, p, &list_view.sections[idx], shown, &input.servers, &settings.row_actions, &list_view.relocated);
         // The list's 12 pt section gap below, as between any two sections.
         col().key("nav-pinned-rows").w_full().pb(12.0).child(rows)
     });

@@ -1,8 +1,8 @@
 //! List options menu for New navigation's Sessions sidebar
-//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`); sorted by Manual, only
-//! its Group by.
+//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then sorted by
+//! Manual only its Group by.
 
-use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, toggle_row_action};
+use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -63,17 +63,27 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
 
-/// The Sidebar sorted by Manual's menu: only Group by (none, or project).
+/// Sort: Recent (every session) or Manual (your open tabs, like side tabs).
+fn sort_menu(s: &App) -> Menu {
+    let current = s.settings.new_navigation.sidebar_sort;
+    let sort = SidebarSort::ALL.into_iter().fold(Menu::new(t!("rune.navigation.sort.title")).min_width(160.0), |m, o| {
+        m.item(Item::new(format!("navv:sort:{}", o.name()), o.label()).radio(o == current))
+    });
+    Menu::new(t!("navigation.view.title"))
+        .align(Align::End)
+        .min_width(220.0)
+        .gap(4.0)
+        .submenu_value("navv:sort", t!("rune.navigation.sort.title"), current.label(), sort)
+}
+
+/// The Sidebar sorted by Manual's menu: Sort and Group by (none, or project).
 fn manual_menu(s: &App) -> Menu {
     let current = s.settings.new_navigation.manual_group_by;
     let group_by = ManualGroupBy::ALL.into_iter().fold(
         Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
         |m, g| m.item(Item::new(format!("navv:manualGroupBy:{}", g.name()), g.label()).radio(g == current)),
     );
-    Menu::new(t!("navigation.view.title"))
-        .align(Align::End)
-        .min_width(220.0)
-        .gap(4.0)
+    sort_menu(s)
         .submenu_value("navv:manualGroupBy", t!("navigation.setting.groupBy.title"), current.label(), group_by)
 }
 
@@ -91,25 +101,28 @@ fn build_menu(s: &App) -> Menu {
 
     let row = Menu::new(t!("rune.navigation.view.row"))
         .min_width(160.0)
-        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time))
-        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project))
-        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)));
+        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
+        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
+        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()));
 
     let actions = RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
-        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)))
+        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)).keep_open())
     });
 
-    Menu::new(t!("navigation.view.title"))
-        .align(Align::End)
-        .min_width(220.0)
-        .gap(4.0)
+    sort_menu(s)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
         .submenu("navv:row", t!("rune.navigation.view.row"), row)
         .submenu("navv:actions", t!("rune.navigation.view.actions"), actions)
 }
 
-fn handle_pick(s: &mut App, picked: &str, _tx: &mut Tx) {
+fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     let Some(rest) = picked.strip_prefix("navv:") else { return };
+    if let Some(v) = rest.strip_prefix("sort:") {
+        let next = SidebarSort::parse(Some(v));
+        s.change_settings(|x| x.new_navigation.sidebar_sort = next);
+        s.sync_tab_layout(tx);
+        return;
+    }
     if let Some(v) = rest.strip_prefix("manualGroupBy:") {
         let next = ManualGroupBy::parse(Some(v));
         s.change_settings(|x| x.new_navigation.manual_group_by = next);
@@ -135,6 +148,16 @@ fn handle_pick(s: &mut App, picked: &str, _tx: &mut Tx) {
     }
 }
 
+/// The List options menu with Recent's Open project rows, `targets` taking each one's project.
+fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
+    let menu = build_menu(s);
+    if !(s.settings.new_navigation.recent_list() && s.settings.new_navigation.group_by == GroupBy::Project) {
+        return menu;
+    }
+    let projects = closed_projects(s, targets);
+    if projects.is_empty() { menu } else { menu.separator().submenu("navv:open", t!("command.project.open"), projects) }
+}
+
 /// Sliders icon button opening the List options menu (`NavigationViewMenu`).
 pub fn button(s: &App, p: &Pal) -> El {
     let open = s.popup.open_at(ANCHOR);
@@ -154,15 +177,15 @@ pub fn button(s: &App, p: &Pal) -> El {
         // On a section header: the header doesn't light up too.
         .hover_alone()
         .menu_button(ANCHOR, |s: &mut App, tx: &mut Tx| {
-            let mut menu = build_menu(s);
             let mut targets = Vec::new();
-            if s.settings.new_navigation.recent_list() && s.settings.new_navigation.group_by == GroupBy::Project {
-                let projects = closed_projects(s, &mut targets);
-                if !projects.is_empty() {
-                    menu = menu.separator().submenu("navv:open", t!("command.project.open"), projects);
-                }
-            }
-            popup::open_drawn(s, menu, ANCHOR.to_owned(), tx, move |s: &mut App, picked, tx| {
+            full_menu(s, &mut targets);
+            // Show on row and Actions are toggles: flipping one leaves the menu open.
+            let rows = |s: &App| full_menu(s, &mut Vec::new());
+            let toggle = |s: &mut App, id: &str, tx: &mut Tx| {
+                tx.instant();
+                handle_pick(s, id, tx);
+            };
+            popup::open_drawn_live(s, rows, ANCHOR.to_owned(), tx, toggle, move |s: &mut App, picked, tx| {
                 if let Some(id) = picked {
                     tx.instant();
                     let picked = id.strip_prefix("navv:open:").and_then(|n| n.parse::<usize>().ok());
