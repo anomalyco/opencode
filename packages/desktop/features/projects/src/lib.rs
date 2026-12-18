@@ -15,6 +15,7 @@ pub mod jobs;
 pub mod remote_picker;
 mod seed;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::{Deref, DerefMut};
@@ -246,11 +247,66 @@ pub fn is_project_closed(host: &dyn ProjectsHost, id: &str) -> bool {
     !id.is_empty() && host.project_state().closed.iter().any(|c| c == id)
 }
 
+/// Deterministic project recency order matching the server (`desc(time_active), asc(id)`),
+/// breaking ties on shared IDs (such as `"global"`) by normalized directory then raw path.
+#[inline]
+pub fn cmp_projects(a: &Project, b: &Project) -> Ordering {
+    cmp_projects_at(a, a.active, b, b.active)
+}
+
+/// Like [`cmp_projects`], comparing caller-supplied activity timestamps first (for example
+/// `latest_session.max(project.active)`) before falling back to `active`, `id`, and directory.
+#[inline]
+pub fn cmp_projects_at(a: &Project, a_active: i64, b: &Project, b_active: i64) -> Ordering {
+    b_active
+        .cmp(&a_active)
+        .then_with(|| b.active.cmp(&a.active))
+        .then_with(|| a.id.cmp(&b.id))
+        .then_with(|| {
+            let da = opencode_servers::home::same_directory_cow(&a.directory);
+            let db = opencode_servers::home::same_directory_cow(&b.directory);
+            str::cmp(&da, &db)
+        })
+        .then_with(|| a.directory.cmp(&b.directory))
+}
+
+/// Whether two [`Project`] rows represent the same project entry on a server.
+///
+/// Named/VCS projects match by `id`; shared `"global"` and empty-ID entries also compare by
+/// normalized directory so distinct folders never overwrite or alias each other.
+#[inline]
+pub fn same_project_entry(a: &Project, b: &Project) -> bool {
+    a.id == b.id
+        && ((!a.id.is_empty() && a.id != "global")
+            || opencode_servers::home::same_directory_cow(&a.directory)
+                == opencode_servers::home::same_directory_cow(&b.directory))
+}
+
+/// Keeps each incoming project's `active` timestamp monotonic with `existing` so local
+/// [`touch_project`] bumps (not yet persisted when a cached session opens or throttled by the
+/// server's activation interval) and newer SSE updates do not snap backward on `/api/project`
+/// refreshes, `project.updated` metadata events, or boot replacement of saved projects.
+pub fn preserve_project_activity(existing: &[Project], incoming: &mut [Project]) {
+    if existing.is_empty() || incoming.is_empty() {
+        return;
+    }
+    for next in incoming {
+        if let Some(prev_active) = existing
+            .iter()
+            .filter(|old| same_project_entry(old, next))
+            .map(|old| old.active)
+            .max()
+        {
+            next.active = next.active.max(prev_active);
+        }
+    }
+}
+
 /// All projects on the server, most recently active first, one per directory
 /// (`projects.unique()` in `packages/app/src/runtime/server/runtime.tsx`).
 pub fn unique_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
     let mut by_activity: Vec<&Project> = host.projects().iter().collect();
-    by_activity.sort_by_key(|p| std::cmp::Reverse(p.active));
+    by_activity.sort_by(|a, b| cmp_projects(a, b));
     let mut seen_dirs = HashSet::new();
     by_activity
         .into_iter()
@@ -521,12 +577,13 @@ pub fn apply_project_opened(
     host: &mut dyn ProjectsHost,
     requested: &str,
     location: LocationInfo,
-    projects: Vec<Project>,
+    mut projects: Vec<Project>,
     session: Option<SessionInfo>,
     tx: &mut Tx,
 ) {
     tx.instant();
     registration_finished(host, requested);
+    preserve_project_activity(host.projects(), &mut projects);
     *host.projects_mut() = projects;
     let dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
     let root = clean_dir(if location.canonical.is_empty() { &dir } else { &location.canonical });
