@@ -13,7 +13,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
-import { Clock, DateTime, Duration, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
+import { Clock, DateTime, Duration, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "../lib/effect"
 import { host } from "./host"
@@ -56,6 +56,7 @@ const run = Effect.fnUntraced(function* (
   ping = Duration.zero,
 ) {
   const warms: number[] = []
+  const pings: Array<Parameters<Session.Interface["generate"]>[0]> = []
   const events = yield* Queue.unbounded<
     SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted
   >()
@@ -71,15 +72,6 @@ const run = Effect.fnUntraced(function* (
       event: { subscribe: () => Stream.fromQueue(events) },
       session: {
         get: () => Effect.succeed(session),
-        generate: () =>
-          Clock.currentTimeMillis.pipe(
-            Effect.map((now) => {
-              const cache = usage[warms.length] ?? unreported
-              warms.push(now / 60_000)
-              return { text: "OK", tokens: { input: 0, output: 1, reasoning: 0, cache }, cost: Money.USD.zero }
-            }),
-            Effect.tap(() => Effect.sleep(ping)),
-          ),
         hook: (name, callback) => {
           hooks.set(name, callback as (input: SessionContext) => Effect.Effect<void>)
           return Effect.succeed({ dispose: Effect.void })
@@ -88,7 +80,26 @@ const run = Effect.fnUntraced(function* (
     }),
   ).pipe(
     Effect.provide(
-      Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
+      Layer.mergeAll(
+        Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
+        Layer.mock(Session.Service, {
+          revert: {
+            stage: () => Effect.die("unused"),
+            clear: () => Effect.die("unused"),
+            commit: () => Effect.die("unused"),
+          },
+          generate: (input) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((now) => {
+                const cache = usage[warms.length] ?? unreported
+                warms.push(now / 60_000)
+                pings.push(input)
+                return { text: "OK", tokens: { input: 0, output: 1, reasoning: 0, cache }, cost: Money.USD.zero }
+              }),
+              Effect.tap(() => Effect.sleep(ping)),
+            ),
+        }),
+      ),
     ),
   )
   const hook = (name: string) => {
@@ -127,7 +138,7 @@ const run = Effect.fnUntraced(function* (
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, remove, turn, at }
+  return { warms, pings, send, end, compact, compactionFailed, remove, turn, at }
 })
 
 describe("WarmingPlugin interval", () => {
@@ -166,6 +177,17 @@ describe("WarmingPlugin interval", () => {
       yield* warming.turn
       for (const minutes of [2, 4]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([2, 4])
+    }),
+  )
+})
+
+describe("WarmingPlugin request", () => {
+  it.effect("resends the turn's own request with the keep-alive prompt", () =>
+    Effect.gen(function* () {
+      const warming = yield* run({ prompt: "Reply with exactly: OK" })
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.pings).toEqual([{ sessionID, prompt: "Reply with exactly: OK", turn: true }])
     }),
   )
 })

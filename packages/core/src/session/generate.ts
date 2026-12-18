@@ -57,6 +57,12 @@ export interface Input {
   readonly model?: Model.Ref
   /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
+  /**
+   * Resend the Session's latest primary request as it was sent, with `prompt` appended, so it reads that request's
+   * prompt cache. Hooks don't run again and the other options don't apply. Without a recorded request, the request is
+   * built from history as usual.
+   */
+  readonly turn?: boolean
 }
 
 const userMessage = Effect.fnUntraced(function* (input: Input) {
@@ -111,6 +117,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           return { session: input.session, model, prepared: req }
         })
       : Effect.gen(function* () {
+          const turn = input.turn ? yield* context.request.turn(input.session.id) : undefined
+          if (turn) {
+            const request = { ...turn.request, messages: [...turn.request.messages, message] }
+            return { session: input.session, model: turn.model, prepared: { request, options: turn.options } }
+          }
           const selection = yield* context.select(input.session.id)
           const model = yield* context.resolveModel(
             input.model === undefined ? selection.session : { ...selection.session, model: input.model },

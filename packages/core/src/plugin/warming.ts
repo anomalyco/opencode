@@ -3,11 +3,11 @@ export * as WarmingPlugin from "./warming.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import type { Provider } from "@opencode/schema/provider"
-import type { Session } from "@opencode/schema/session"
 import { ConfigWarming } from "@opencode/schema/config/warming"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
 import { Config } from "../config.js"
+import { Session } from "../session.js"
 import { resolveModel } from "./optimize.js"
 
 const decodeWarming = Schema.decodeUnknownOption(ConfigWarming.Warming)
@@ -41,6 +41,7 @@ export const Plugin = define({
   id: "opencode.warming",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
+    const sessions = yield* Session.Service
     // A model's or provider's `cache.warming` overrides the top-level `warming`.
     const decide = Effect.fn("WarmingPlugin.decide")(function* (event: SessionHooks["context"]) {
       // Warming must never fail the request it hooks, so an unreadable catalog falls back to the top-level setting.
@@ -111,8 +112,9 @@ export const Plugin = define({
 
         sent = yield* Clock.currentTimeMillis
         yield* Effect.logInfo("warming session", { sessionID })
-        const result = yield* ctx.session
-          .generate({ sessionID, prompt: settings.prompt })
+        // Resending the turn's own request keeps its prompt cache even when plugins shape generate requests differently.
+        const result = yield* sessions
+          .generate({ sessionID, prompt: settings.prompt, turn: true })
           .pipe(
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)

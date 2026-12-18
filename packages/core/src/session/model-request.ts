@@ -70,6 +70,9 @@ const ESTIMATE_ERROR = 0.15
 const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
+// How many top-level Sessions keep their latest primary request. Each holds a whole transcript, so only the most
+// recently active ones keep theirs; the rest rebuild their request when a keep-alive needs it.
+const TURNS_KEPT = 16
 
 export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
 /** Tool failures and interactions that stop the step or require a new Location. */
@@ -86,6 +89,13 @@ export interface Prepared<Event = SessionRequest> {
   readonly executeTool: (
     input: Parameters<Tool.Snapshot["execute"]>[0],
   ) => Effect.Effect<Tool.NormalizedResult, ExecuteError>
+}
+
+/** A top-level Session's latest primary request, as sent, with what is needed to send it again. */
+export interface Turn {
+  readonly model: SessionRunnerModel.Resolved
+  readonly request: LLMRequest
+  readonly options: StreamOptions
 }
 
 export interface Input {
@@ -452,6 +462,13 @@ export interface Interface {
   readonly compaction: (input: Input) => Effect.Effect<Prepared<SessionCompaction>>
   readonly generate: (input: Input) => Effect.Effect<Prepared<SessionGenerate>>
   readonly title: (input: Input) => Effect.Effect<Prepared<SessionTitle>>
+  /**
+   * The latest primary request of a recently active top-level Session, after every hook. Resending it keeps its prompt
+   * cache, which a request rebuilt through other hooks may not match.
+   */
+  readonly turn: (sessionID: SessionSchema.ID) => Effect.Effect<Turn | undefined>
+  /** Drops a Session's latest primary request once its history no longer starts with it, as after a compaction. */
+  readonly forget: (sessionID: SessionSchema.ID) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionModelRequest") {}
@@ -472,6 +489,8 @@ export const layer = Layer.effect(
     const app = yield* App.Service
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
+    // Insertion order is recency: each primary request moves its Session to the end.
+    const turns = new Map<SessionSchema.ID, Turn>()
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -640,6 +659,15 @@ export const layer = Layer.effect(
             }
           : undefined
 
+      // Only top-level Sessions are warmed. A keep-alive is sent over HTTP, so it keeps the HTTP hooks but not the
+      // WebSocket.
+      if (kind === "primary" && !session.parentID) {
+        turns.delete(session.id)
+        turns.set(session.id, { model, request, options: http ? { http } : {} })
+        const oldest = turns.keys().next()
+        if (!oldest.done && turns.size > TURNS_KEPT) turns.delete(oldest.value)
+      }
+
       return {
         event: system === shaped.system ? shaped : { ...shaped, system },
         request,
@@ -688,6 +716,8 @@ export const layer = Layer.effect(
       compaction: (input) => prepare("compaction", input, agentHook("compaction", input.agent)),
       generate: (input) => prepare("generate", input, agentHook("generate", input.agent)),
       title: (input) => prepare("title", input, (draft) => hooks.trigger("session", "title", draft)),
+      turn: (sessionID) => Effect.sync(() => turns.get(sessionID)),
+      forget: (sessionID) => Effect.sync(() => void turns.delete(sessionID)),
     })
   }),
 )

@@ -1115,6 +1115,8 @@ export const layer = Layer.effect(
         },
         { metadata },
       )
+      // The next primary request starts from the summary, so the last one no longer matches the Session's prompt cache.
+      yield* requests.forget(sessionID)
       return { status: "completed" }
     })
 

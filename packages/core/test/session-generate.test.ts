@@ -461,6 +461,52 @@ it.effect(
   { timeout: 15_000 },
 )
 
+it.effect("resends the latest primary request with a context-only hook's changes", () =>
+  Effect.gen(function* () {
+    requests.length = 0
+    options.length = 0
+    instruction = "Initial context"
+    const { db, bus, instructions, session, instances } = yield* setup
+    yield* InstructionState.prepare(db, bus, instructions, sessionID)
+    const hooks = yield* PluginHooks.Service
+    const context = yield* SessionContext.Service
+    let generates = 0
+    yield* hooks.register("session", "context", (event) =>
+      Effect.sync(() => event.system.push(SystemPart.make("Only on turns"))),
+    )
+    yield* hooks.register("session", "generate", () => Effect.sync(() => generates++))
+    const primary = yield* context.request.primary({
+      session,
+      agent: Agent.ID.make("build"),
+      model: yield* context.resolveModel(session, { kind: "primary", agent: Agent.ID.make("build") }),
+      system: [SystemPart.make("Turn system")],
+      messages: [Message.user("Earlier turn")],
+    })
+    const keepAlive = () =>
+      SessionGenerate.generate({ session, prompt: "Reply with exactly: OK", turn: true }).pipe(
+        Effect.provideService(Instance.Service, instances),
+      )
+
+    const result = yield* keepAlive()
+
+    expect(generates).toBe(0)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toEqual({
+      ...primary.request,
+      messages: [...primary.request.messages, Message.user("Reply with exactly: OK")],
+    })
+    expect(requests[0]?.system.map((part) => part.text)).toEqual(["Turn system", "Only on turns"])
+    expect(options[0]?.webSocket).toBeUndefined()
+    expect(result.tokens).toEqual({ input: 60, output: 10, reasoning: 0, cache: { read: 30, write: 10 } })
+
+    // Once compaction replaces the history, the request is built through the generate hooks again.
+    yield* context.request.forget(sessionID)
+    yield* keepAlive()
+    expect(generates).toBe(1)
+    expect(requests[1]?.system.map((part) => part.text)).not.toContain("Only on turns")
+  }),
+)
+
 it.effect("regenerates a failed partial answer without mutating Session history", () =>
   Effect.gen(function* () {
     instruction = "Initial context"
