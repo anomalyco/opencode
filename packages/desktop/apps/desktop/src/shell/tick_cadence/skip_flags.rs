@@ -1,43 +1,45 @@
-//! Per-system deferral bitmasks and quiet-mode skip classification for [`super::PollCadence`].
+//! Per-system deferral bitmasks and quiet-mode skip classification for
+//! [`super::cadence::PollCadence`].
 
 #![forbid(unsafe_code)]
 
-use super::PollMode;
+use super::cadence::PollMode;
+use super::host::TickCadenceHost;
 
 const SKIP_SAME_FRAME: u64 = 1 << 0;
-pub(super) const SKIP_SETTINGS_CLOSED: u64 = 1 << 1;
+pub const SKIP_SETTINGS_CLOSED: u64 = 1 << 1;
 const SKIP_QUIET: u64 = 1 << 2;
 const SKIP_DRAG: u64 = 1 << 3;
-pub(super) const SKIP_SWITCHER_IDLE: u64 = 1 << 4;
-pub(super) const SKIP_HOME_IDLE: u64 = 1 << 5;
-pub(super) const SKIP_PROJECT_SWITCHER_IDLE: u64 = 1 << 6;
-pub(super) const SKIP_BRANCH_PICKER_IDLE: u64 = 1 << 7;
-pub(super) const SKIP_MENTIONS_IDLE: u64 = 1 << 8;
-pub(super) const SKIP_FIND_IDLE: u64 = 1 << 9;
-pub(super) const SKIP_MODEL_PICKER_IDLE: u64 = 1 << 10;
-pub(super) const SKIP_DICTATION_IDLE: u64 = 1 << 11;
-pub(super) const SKIP_EGG_IDLE: u64 = 1 << 12;
-pub(super) const SKIP_HOVER_PREFETCH_IDLE: u64 = 1 << 13;
-pub(super) const SKIP_FILES_QUIET: u64 = 1 << 14;
-pub(crate) const SKIP_SLASH_IDLE: u64 = 1 << 15;
-pub(super) const SKIP_TIMELINE_QUIET: u64 = 1 << 16;
-pub(super) const SKIP_PANELS_QUIET: u64 = 1 << 17;
-pub(super) const SKIP_TERMINAL_QUIET: u64 = 1 << 18;
-pub(super) const SKIP_DROPZONE_QUIET: u64 = 1 << 19;
-pub(super) const SKIP_HISTORY_QUIET: u64 = 1 << 20;
-pub(super) const SKIP_LAUNCH_QUIET: u64 = 1 << 21;
-pub(super) const SKIP_LAYOUT_QUIET: u64 = 1 << 22;
-pub(super) const SKIP_DIAG_VIEWER_QUIET: u64 = 1 << 23;
-pub(super) const SKIP_POPUP_QUIET: u64 = 1 << 24;
-pub(super) const SKIP_PLUGINS_QUIET: u64 = 1 << 25;
-pub(super) const SKIP_BROWSER_IDLE: u64 = 1 << 26;
-pub(crate) const SKIP_BROWSER_RPC_QUIET: u64 = 1 << 27;
-pub(super) const SKIP_RUNE_MCP_QUIET: u64 = 1 << 28;
-pub(super) const SKIP_LINE_REVEAL_QUIET: u64 = 1 << 29;
-pub(super) const SKIP_NAV_IDLE: u64 = 1 << 30;
-pub(super) const SKIP_SERVERS_RUNTIME_QUIET: u64 = 1 << 31;
+pub const SKIP_SWITCHER_IDLE: u64 = 1 << 4;
+pub const SKIP_HOME_IDLE: u64 = 1 << 5;
+pub const SKIP_PROJECT_SWITCHER_IDLE: u64 = 1 << 6;
+pub const SKIP_BRANCH_PICKER_IDLE: u64 = 1 << 7;
+pub const SKIP_MENTIONS_IDLE: u64 = 1 << 8;
+pub const SKIP_FIND_IDLE: u64 = 1 << 9;
+pub const SKIP_MODEL_PICKER_IDLE: u64 = 1 << 10;
+pub const SKIP_DICTATION_IDLE: u64 = 1 << 11;
+pub const SKIP_EGG_IDLE: u64 = 1 << 12;
+pub const SKIP_HOVER_PREFETCH_IDLE: u64 = 1 << 13;
+pub const SKIP_FILES_QUIET: u64 = 1 << 14;
+pub const SKIP_SLASH_IDLE: u64 = 1 << 15;
+pub const SKIP_TIMELINE_QUIET: u64 = 1 << 16;
+pub const SKIP_PANELS_QUIET: u64 = 1 << 17;
+pub const SKIP_TERMINAL_QUIET: u64 = 1 << 18;
+pub const SKIP_DROPZONE_QUIET: u64 = 1 << 19;
+pub const SKIP_HISTORY_QUIET: u64 = 1 << 20;
+pub const SKIP_LAUNCH_QUIET: u64 = 1 << 21;
+pub const SKIP_LAYOUT_QUIET: u64 = 1 << 22;
+pub const SKIP_DIAG_VIEWER_QUIET: u64 = 1 << 23;
+pub const SKIP_POPUP_QUIET: u64 = 1 << 24;
+pub const SKIP_PLUGINS_QUIET: u64 = 1 << 25;
+pub const SKIP_BROWSER_IDLE: u64 = 1 << 26;
+pub const SKIP_BROWSER_RPC_QUIET: u64 = 1 << 27;
+pub const SKIP_RUNE_MCP_QUIET: u64 = 1 << 28;
+pub const SKIP_LINE_REVEAL_QUIET: u64 = 1 << 29;
+pub const SKIP_NAV_IDLE: u64 = 1 << 30;
+pub const SKIP_SERVERS_RUNTIME_QUIET: u64 = 1 << 31;
 const SKIP_DRAFT_QUIET: u64 = 1 << 32;
-pub(super) const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
+pub const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
 
 /// Reactive UI-coupled quiet skip bits cleared mid-tick whenever an earlier `Ingest` / `Derive`
 /// system reports `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll or
@@ -45,7 +47,7 @@ pub(super) const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
 /// panels, layout, popup, plugins, `restore.show_draft`, `browser_rpc.poll`, `rune_mcp`,
 /// `line_reveal`, `tabs.navigation`, and `servers.background` react in the exact same tick
 /// (`0 ms`) while background housekeeping `SKIP_QUIET` systems stay throttled.
-pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
+pub const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
     | SKIP_FILES_QUIET
     | SKIP_PANELS_QUIET
     | SKIP_LAYOUT_QUIET
@@ -61,22 +63,22 @@ pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
 /// True when a system with `flags` should be skipped under `mask`, re-checking same-tick browser
 /// CDP/epoch arrivals so `browser.poll` returning `false` never defers `browser_rpc.poll`.
 #[inline]
-pub(crate) fn should_skip_system(s: &crate::App, flags: u64, mask: u64) -> bool {
+pub fn should_skip_system(host: &dyn TickCadenceHost, flags: u64, mask: u64) -> bool {
     let hit = flags & mask;
     if hit == 0 {
         return false;
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = s;
+    let _ = host;
     #[cfg(not(target_arch = "wasm32"))]
-    if hit == SKIP_BROWSER_RPC_QUIET && crate::surfaces::browser::rpc::has_same_tick_browser_events(s) {
+    if hit == SKIP_BROWSER_RPC_QUIET && host.has_same_tick_browser_events() {
         return false;
     }
     true
 }
 
 #[inline]
-pub(super) const fn skip_mask_for(mode: PollMode, idle_mask: u64) -> u64 {
+pub const fn skip_mask_for(mode: PollMode, idle_mask: u64) -> u64 {
     match mode {
         PollMode::Full => idle_mask,
         PollMode::SameFrame => SKIP_SAME_FRAME | idle_mask,
@@ -89,7 +91,7 @@ pub(super) const fn skip_mask_for(mode: PollMode, idle_mask: u64) -> u64 {
 /// Interactive pickers, overlays, active timeline/panel animations, and agent RPC/MCP executors
 /// stay live (`0 ms`) whenever active or armed, while quiescent systems step down to `12.5 Hz`
 /// (`80 ms`) on `PollMode::Quiet` scroll/inertia frames.
-pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
+pub fn system_skip_flags(name: &'static str) -> u64 {
     match name {
         "windows.persist" | "restore.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
         | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
