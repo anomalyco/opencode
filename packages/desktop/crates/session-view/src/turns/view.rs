@@ -466,7 +466,7 @@ pub(super) fn is_work(st: &Step) -> bool {
 
 /// Borrowed notice id for a work step (empty when `st` is not `Step::Notice`).
 #[inline]
-pub(super) fn work_notice_id(st: &Step<'_>) -> &str {
+pub(super) fn work_notice_id<'a>(st: &'a Step<'_>) -> &'a str {
     match st {
         Step::Notice(n) => n.id.as_str(),
         _ => "",
