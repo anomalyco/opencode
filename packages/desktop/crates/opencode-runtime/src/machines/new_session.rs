@@ -24,7 +24,7 @@ const MCP_SECS: f64 = 2.0 * 60.0;
 /// Upper bound for `Start::Creating` without any server confirmation: outlasts a slow 30 s create +
 /// 30 s prompt exchange plus reconnect/receipt checks so a dropped reply channel or unreachable
 /// service never strands `"Starting session"` forever.
-pub(super) const SESSION_SECS: f64 = 2.0 * 60.0;
+const SESSION_SECS: f64 = 2.0 * 60.0;
 /// Cap on remembered awaiting-ack and launch-token entries so bounded rings never grow unboundedly.
 const RING_CAP: usize = 64;
 
@@ -33,12 +33,12 @@ pub const FAILED: &str = "Couldn't start the session";
 /// The prompt a start waits to send: its outbox row (Preparing from Enter, so a kill while the
 /// worktree is made or the MCP servers settle loses nothing; Desktop holds it in memory).
 #[derive(Clone)]
-pub(super) struct Held { pub(super) id: String }
+pub struct Held { pub id: String }
 
 /// Whether a quiet `Request::Lookup` probe is already in flight to reconcile a `Start::Creating`
 /// whose create ack may have been dropped (e.g. during a service restart or reconnect).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Reconcile { Idle, Probing }
+pub enum Reconcile { Idle, Probing }
 
 /// A session on screen that the server may not have yet (`NewSessionStartState`). It shows
 /// while its worktree is made (`worktree`), while its folder's MCP toggles settle (`mcp`) and
@@ -46,7 +46,7 @@ pub(super) enum Reconcile { Idle, Probing }
 /// from the create ack, first streamed event, session snapshot, or outbox admission) or rolls back
 /// (`tab.rollback`: the draft tab comes back with the words).
 #[derive(Clone)]
-pub(super) enum Start {
+pub enum Start {
     /// Making a worktree of `project` from the checkout `project_directory`.
     Worktree { attempt: Attempt, draft: Option<String>, project_directory: String, held: Held, due: f64 },
     /// Waiting for the MCP toggles in flight in `directory` (`waiting`); `failed` once one of
@@ -97,12 +97,12 @@ enum AwaitingAck {
 }
 
 /// Where a start's session runs.
-pub(crate) enum Place {
+pub enum Place {
     Existing(String),
     New { project: String, from: String, branch: Option<String> },
 }
 
-pub(super) enum Event {
+pub enum Event {
     /// `toggling`: the MCP toggles in flight in an existing folder.
     Begin { server: ServerKey, place: Place, draft: Option<String>, held: Held, toggling: Vec<Attempt>, now: f64 },
     /// Direct `Creating` registration (unjournaled live start or story fixture).
@@ -129,14 +129,14 @@ pub(super) enum Event {
 
 /// Why a start rolled back, as its toast says (`TITLES`, `toast`, `toast.timed-out`).
 #[derive(Debug, PartialEq)]
-pub(super) enum Why {
+pub enum Why {
     /// User cancelled, `session.deleted`, or another controller already reported the failure.
     Quiet,
     Failed { title: &'static str, message: String },
     TimedOut { title: &'static str },
 }
 
-pub(super) enum Effect {
+pub enum Effect {
     /// `worktree.create`.
     CreateWorktree { attempt: Attempt, project: String, from: String, branch: Option<String> },
     /// `session.create`: the outbox takes the prompt for `directory`.
@@ -163,7 +163,7 @@ enum HeaderLaunch {
     Armed { session: Box<str>, armed_view_run: u64 },
 }
 
-pub(super) enum HeaderEvent<'a> {
+pub enum HeaderEvent<'a> {
     Arm { session: &'a str, view_run: u64 },
     Poll { view_run: u64 },
     Forget(&'a str),
@@ -184,7 +184,7 @@ impl HeaderLaunch {
 
 /// Last reconciled read-only inputs for a parked server with watched pending/promoted starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct ParkedStamp {
+pub struct ParkedStamp {
     watch_sig: u64,
     running: (u64, u64),
     state: u64,
@@ -192,14 +192,21 @@ pub(super) struct ParkedStamp {
     shared_peer: bool,
 }
 
-pub(super) fn has_non_user(t: Option<&Transcript>) -> bool {
+impl ParkedStamp {
+    /// Builds a watch stamp from a parked peer vault's `(running, state, has_reply)` snapshot.
+    pub const fn from_parked(watch_sig: u64, running: (u64, u64), state: u64, has_reply: bool) -> Self {
+        Self { watch_sig, running, state, has_reply, shared_peer: false }
+    }
+}
+
+pub fn has_non_user(t: Option<&Transcript>) -> bool {
     t.is_some_and(|t| t.messages.iter().any(|m| !matches!(m, Message::User { .. })))
 }
 
 #[derive(Default)]
 pub struct Starts {
     /// Keyed by the client-chosen session id: a trusted internal key, so `FxHashMap`.
-    pub(super) starts: FxHashMap<String, (ServerKey, Start)>,
+    pub starts: FxHashMap<String, (ServerKey, Start)>,
     awaiting_ack: VecDeque<(String, ServerKey, AwaitingAck)>,
     launches: VecDeque<(String, Box<str>)>,
     parked_stamps: RefCell<Vec<(ServerKey, ParkedStamp)>>,
@@ -212,10 +219,8 @@ impl Starts {
         self.starts.contains_key(session)
     }
 
-    pub(crate) fn has_for(&self, server: &ServerKey, session: &str) -> bool {
-        self.starts
-            .get(session)
-            .is_some_and(|(owner, _)| crate::servers::runtime::same_peer_key(owner, server))
+    pub fn has_for(&self, server: &ServerKey, session: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.starts.get(session).is_some_and(|(owner, _)| same_peer(owner, server))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -223,8 +228,7 @@ impl Starts {
     }
 
     /// Whether any pending session start targets a server matching `predicate`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_any_matching(&self, mut predicate: impl FnMut(&ServerKey) -> bool) -> bool {
+    pub fn has_any_matching(&self, mut predicate: impl FnMut(&ServerKey) -> bool) -> bool {
         self.starts.values().any(|(server, _)| predicate(server))
     }
 
@@ -235,31 +239,30 @@ impl Starts {
         self.starts.contains_key(session) || self.has_promoted_rollback(session)
     }
 
-    pub(crate) fn has_promoted_rollback(&self, session: &str) -> bool {
+    pub fn has_promoted_rollback(&self, session: &str) -> bool {
         self.awaiting_ack.iter().any(|(id, _, k)| id == session && matches!(k, AwaitingAck::Promoted(_)))
     }
 
-    pub(crate) fn has_any_rollback(&self) -> bool {
+    pub fn has_any_rollback(&self) -> bool {
         !self.starts.is_empty() || self.awaiting_ack.iter().any(|(_, _, k)| matches!(k, AwaitingAck::Promoted(_)))
     }
 
-    pub(crate) fn has_pending_or_awaiting(&self, session: &str) -> bool {
+    pub fn has_pending_or_awaiting(&self, session: &str) -> bool {
         self.starts.contains_key(session) || self.awaiting_ack.iter().any(|(id, _, _)| id == session)
     }
 
-    pub(super) fn server_of(&self, session: &str) -> Option<&ServerKey> {
+    pub fn server_of(&self, session: &str) -> Option<&ServerKey> {
         self.starts
             .get(session)
             .map(|(server, _)| server)
             .or_else(|| self.awaiting_ack.iter().find_map(|(id, server, _)| (id == session).then_some(server)))
     }
 
-    pub(super) fn belongs_to(&self, server: &ServerKey, session: &str) -> bool {
-        self.server_of(session)
-            .is_some_and(|owner| crate::servers::runtime::same_peer_key(owner, server))
+    pub fn belongs_to(&self, server: &ServerKey, session: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.server_of(session).is_some_and(|owner| same_peer(owner, server))
     }
 
-    pub(super) fn servers_with_rollback(&self) -> Vec<ServerKey> {
+    pub fn servers_with_rollback(&self) -> Vec<ServerKey> {
         let mut out = Vec::new();
         for (srv, _) in self.starts.values() {
             if !out.contains(srv) {
@@ -276,7 +279,7 @@ impl Starts {
 
     /// Order-independent signature of `server`'s watched `Creating` / `Promoted` entries (`None`
     /// when empty) so parked servers skip checkout swaps while their inputs stay unchanged.
-    pub(super) fn watching_sig_for(&self, server: &ServerKey) -> Option<u64> {
+    pub fn watching_sig_for(&self, server: &ServerKey) -> Option<u64> {
         let (mut xor, mut count) = (0u64, 0u64);
         let mut mix = |id: &str, held: Option<&Held>, reconcile: Reconcile, creating: bool| {
             let mut h = DefaultHasher::new();
@@ -301,22 +304,14 @@ impl Starts {
         (count > 0).then_some(xor ^ count.rotate_left(17))
     }
 
-    fn any_watching_reply(&self, server: &ServerKey, transcripts: &HashMap<String, Transcript>) -> bool {
+    pub fn any_watching_reply(&self, server: &ServerKey, transcripts: &HashMap<String, Transcript>) -> bool {
         let replied = |id: &str| has_non_user(transcripts.get(id));
         self.starts.iter().any(|(id, (srv, s))| *srv == *server && matches!(s, Start::Creating { .. }) && replied(id))
             || self.awaiting_ack.iter().any(|(id, srv, k)| *srv == *server && matches!(k, AwaitingAck::Promoted(_)) && replied(id))
     }
 
-    /// Captures `server`'s read-only watch stamp from a parked peer link without swapping checkouts.
-    /// Returns `None` when the peer vault is currently checked out (`At::Out`).
-    pub(super) fn parked_stamp_for(&self, server: &ServerKey, link: &crate::windows::peer::Link, watch_sig: u64) -> Option<ParkedStamp> {
-        let cells = link.parked_vault_cells()?;
-        let has_reply = link.with_home_data(|_, _, t, _, _| self.any_watching_reply(server, t)).unwrap_or(true);
-        Some(ParkedStamp { watch_sig, running: cells.running, state: link.hibernate_data_stamp(), has_reply, shared_peer: false })
-    }
-
     /// Fallback stamp when a parked alias shares the active checkout's peer vault (`At::Out`).
-    pub(super) fn shared_stamp_for(
+    pub fn shared_stamp_for(
         &self,
         server: &ServerKey,
         running: (u64, u64),
@@ -328,11 +323,11 @@ impl Starts {
         ParkedStamp { watch_sig, running, state: unsent_ver, has_reply, shared_peer: true }
     }
 
-    pub(super) fn parked_matches(&self, server: &ServerKey, stamp: ParkedStamp) -> bool {
+    pub fn parked_matches(&self, server: &ServerKey, stamp: ParkedStamp) -> bool {
         self.parked_stamps.borrow().iter().any(|(k, s)| *k == *server && *s == stamp)
     }
 
-    pub(super) fn set_parked_stamp(&self, server: &ServerKey, stamp: Option<ParkedStamp>) {
+    pub fn set_parked_stamp(&self, server: &ServerKey, stamp: Option<ParkedStamp>) {
         let Some(stamp) = stamp else { self.forget_parked(server); return; };
         let mut stamps = self.parked_stamps.borrow_mut();
         if let Some((_, cur)) = stamps.iter_mut().find(|(k, _)| *k == *server) {
@@ -342,7 +337,7 @@ impl Starts {
         }
     }
 
-    pub(super) fn forget_parked(&self, server: &ServerKey) {
+    pub fn forget_parked(&self, server: &ServerKey) {
         let empty = self.parked_stamps.borrow().is_empty();
         if empty { return; }
         let mut stamps = self.parked_stamps.borrow_mut();
@@ -350,7 +345,7 @@ impl Starts {
         if stamps.is_empty() && stamps.capacity() > 4 { stamps.shrink_to_fit(); }
     }
 
-    pub(super) fn retain_parked(&self, keep: &[ServerKey]) {
+    pub fn retain_parked(&self, keep: &[ServerKey]) {
         let empty = self.parked_stamps.borrow().is_empty();
         if empty { return; }
         let mut stamps = self.parked_stamps.borrow_mut();
@@ -358,7 +353,7 @@ impl Starts {
         if stamps.is_empty() && stamps.capacity() > 4 { stamps.shrink_to_fit(); }
     }
 
-    pub(super) fn watching_for(&self, server: &ServerKey) -> Vec<(String, Option<String>, bool)> {
+    pub fn watching_for(&self, server: &ServerKey) -> Vec<(String, Option<String>, bool)> {
         let mut out = Vec::new();
         for (id, (srv, start)) in &self.starts {
             if *srv == *server
@@ -377,11 +372,11 @@ impl Starts {
         out
     }
 
-    pub(super) fn due_for(&self, server: &ServerKey) -> Option<f64> {
+    pub fn due_for(&self, server: &ServerKey) -> Option<f64> {
         self.starts.values().filter(|(srv, _)| *srv == *server).map(|(_, s)| s.due()).reduce(f64::min)
     }
 
-    pub(super) fn due_ids_for(&self, server: &ServerKey, now: f64) -> Vec<String> {
+    pub fn due_ids_for(&self, server: &ServerKey, now: f64) -> Vec<String> {
         self.starts
             .iter()
             .filter(|(_, (srv, start))| *srv == *server && now + 1e-9 >= start.due())
@@ -389,7 +384,23 @@ impl Starts {
             .collect()
     }
 
-    pub(super) fn drop_session(&mut self, session: &str) {
+    pub fn mcp_waiting_for(&self, server: &ServerKey, directory: &str) -> Vec<String> {
+        self.starts
+            .iter()
+            .filter(|(_, (srv, s))| *srv == *server && matches!(s, Start::Mcp { directory: d, .. } if d == directory))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn creating_ids_for(&self, server: &ServerKey) -> Vec<String> {
+        self.starts
+            .iter()
+            .filter(|(_, (srv, s))| *srv == *server && matches!(s, Start::Creating { .. }))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn drop_session(&mut self, session: &str) {
         self.starts.remove(session);
         self.awaiting_ack.retain(|(id, _, _)| id != session);
         if self.awaiting_ack.is_empty() && self.awaiting_ack.capacity() > RING_CAP {
@@ -398,7 +409,7 @@ impl Starts {
         self.forget_launch(session);
     }
 
-    pub(super) fn drop_server(&mut self, server: &ServerKey) {
+    pub fn drop_server(&mut self, server: &ServerKey) {
         self.forget_parked(server);
         self.starts.retain(|id, (srv, _)| {
             let keep = *srv != *server;
@@ -426,7 +437,7 @@ impl Starts {
 
     /// Records that `session` launched directly from `Route::Draft(draft)`, scoping shared-element
     /// composer motion strictly to this draft-to-session transition.
-    pub(super) fn note_launch(&mut self, session: &str, draft: &str, header_view_run: Option<u64>) {
+    pub fn note_launch(&mut self, session: &str, draft: &str, header_view_run: Option<u64>) {
         self.header.step(match header_view_run {
             Some(view_run) => HeaderEvent::Arm { session, view_run },
             None => HeaderEvent::Clear,
@@ -438,7 +449,7 @@ impl Starts {
         }
     }
 
-    pub(super) fn forget_launch(&mut self, session: &str) {
+    pub fn forget_launch(&mut self, session: &str) {
         self.header.step(HeaderEvent::Forget(session));
         self.launches.retain(|(id, _)| id != session);
         if self.launches.is_empty() && self.launches.capacity() > RING_CAP {
@@ -446,11 +457,11 @@ impl Starts {
         }
     }
 
-    pub(crate) fn has_launches(&self) -> bool {
+    pub fn has_launches(&self) -> bool {
         !self.launches.is_empty()
     }
 
-    pub(crate) fn clear_launches(&mut self) {
+    pub fn clear_launches(&mut self) {
         self.header.step(HeaderEvent::Clear);
         self.launches.clear();
         if self.launches.capacity() > RING_CAP {
@@ -458,21 +469,21 @@ impl Starts {
         }
     }
 
-    pub(crate) fn header_launching(&self, id: &str) -> bool {
+    pub fn header_launching(&self, id: &str) -> bool {
         matches!(&self.header, HeaderLaunch::Armed { session, .. } if session.as_ref() == id)
     }
 
-    pub(super) fn header_armed(&self) -> bool {
+    pub fn header_armed(&self) -> bool {
         matches!(self.header, HeaderLaunch::Armed { .. })
     }
 
-    pub(super) fn step_header(&mut self, event: HeaderEvent<'_>) {
+    pub fn step_header(&mut self, event: HeaderEvent<'_>) {
         self.header.step(event);
     }
 
     /// Originating `Route::Draft` token for `session`, if `session` was launched from a draft on
     /// this window and has not rolled back.
-    pub(crate) fn launch_token(&self, session: &str) -> Option<&str> {
+    pub fn launch_token(&self, session: &str) -> Option<&str> {
         self.launches.iter().rev().find_map(|(id, tok)| (id == session).then_some(tok.as_ref()))
     }
 
@@ -498,7 +509,7 @@ impl Starts {
 
     /// Consumes a remembered `AwaitingAck::Cancelled` entry if present (leaving `Promoted` /
     /// `Confirmed` intact unless `take_awaiting_ack` consumes them).
-    pub(super) fn take_cancelled(&mut self, session: &str) -> bool {
+    pub fn take_cancelled(&mut self, session: &str) -> bool {
         let Some(idx) = self.awaiting_ack.iter().position(|(id, _, k)| id == session && matches!(k, AwaitingAck::Cancelled)) else {
             return false;
         };
@@ -527,9 +538,9 @@ impl Starts {
     }
 
     /// When the next phase's time runs out.
-    pub(super) fn due(&self) -> Option<f64> { self.starts.values().map(|(_, s)| s.due()).reduce(f64::min) }
+    pub fn due(&self) -> Option<f64> { self.starts.values().map(|(_, s)| s.due()).reduce(f64::min) }
 
-    pub(super) fn step(&mut self, session: &str, event: Event) -> Vec<Effect> {
+    pub fn step(&mut self, session: &str, event: Event) -> Vec<Effect> {
         match (self.starts.remove(session), event) {
             (None, Event::Begin { server, place: Place::New { project, from, branch }, draft, held, now, .. }) => {
                 self.awaiting_ack.retain(|(id, _, _)| id != session);
