@@ -255,7 +255,7 @@ fn dismiss_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live:
     let b = b.help_keys([opencode_i18n::t!("common.key.esc")]).on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = asking_for(s, &b_press) { dismiss(s, &f, tx) });
     if track_action_hover {
         let b_hover = std::rc::Rc::clone(bound);
-        b.on_hover_change(move |s: &mut S, inside, tx| track_actions_hover(s, &b_hover, inside, tx))
+        b.on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| track_actions_hover(s, &b_hover, inside, tx))
     } else {
         b
     }
@@ -367,7 +367,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<
     }
     if live && (minimized || total > 1) {
         let b_hover = std::rc::Rc::clone(bound);
-        actions = actions.on_hover_change(move |s: &mut S, inside, tx| track_actions_hover(s, &b_hover, inside, tx));
+        actions = actions.on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| track_actions_hover(s, &b_hover, inside, tx));
     }
 
     let v_pad = if minimized { 4.0 } else { 2.0 };
@@ -400,7 +400,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<
                     tx.instant();
                 }
             })
-            .on_press(move |s: &mut S, tx| fold_from_header(s, &b_press, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| fold_from_header(s, &b_press, tx))
             .focusable(false)
             .no_focus_ring()
     } else {
