@@ -56,7 +56,7 @@ pub struct BuiltinSlashCommand {
 }
 
 /// One row of the popover: a server command, or an app command (`builtin`, its id).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Item {
     /// The row's id: the server command's name, or `builtin.<id>`.
     pub id: String,
@@ -69,6 +69,17 @@ pub struct Item {
     pub builtin: Option<&'static str>,
     /// An app command whose `/name` takes words (`slash.arguments`): picking it types `/name `.
     pub args: bool,
+    /// Precomputed `command-<id>`, `/<name>`, and localized keycaps (populated by `ensure_projection`).
+    row_key: String,
+    label: String,
+    keycaps: Vec<String>,
+}
+
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.id, &self.name, &self.title, &self.description, &self.keys, self.builtin, self.args)
+            == (&other.id, &other.name, &other.title, &other.description, &other.keys, other.builtin, other.args)
+    }
 }
 
 /// Per-`(ServerKey, directory)` fetch state for `GET /api/command?location[directory]=…`
@@ -206,6 +217,14 @@ struct SlotEntry { state: SlotState, last_used: Cell<u64> }
 fn next_tick(clock: &Cell<u64>) -> u64 { let n = clock.get().wrapping_add(1); clock.set(n); n }
 fn touch_slot(clock: &Cell<u64>, entry: &SlotEntry) { entry.last_used.set(next_tick(clock)); }
 
+struct Projection {
+    stamp: u64,
+    locale: &'static str,
+    overrides: u64,
+    list: Rc<[Item]>,
+    arena: opencode_search::SearchArena,
+}
+
 #[derive(Default)]
 pub struct Slash {
     /// Offline/fixture commands used when no live server is connected.
@@ -217,7 +236,7 @@ pub struct Slash {
     popover: PopoverState,
     fetch: AsyncLatest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
     fetch_gate: Cell<FetchGate>,
-    projection: RefCell<Option<(u64, Rc<[Item]>, opencode_search::SearchArena)>>,
+    projection: RefCell<Option<Projection>>,
 }
 
 /// The server command list for a consumer sharing the composer's prefetch.
@@ -331,10 +350,14 @@ impl Slash {
         for (k, e) in &self.slots {
             total = total.saturating_add(k.1.capacity()).saturating_add(wire::commands_bytes(e.state.commands(), e.state.commands_cap()));
         }
-        if let Ok(proj) = self.projection.try_borrow()
-            && let Some((_, list, arena)) = proj.as_ref()
+        if let Ok(guard) = self.projection.try_borrow()
+            && let Some(proj) = guard.as_ref()
         {
-            total = total.saturating_add(wire::projection_bytes(list, arena));
+            total = total.saturating_add(wire::projection_bytes(&proj.list, &proj.arena));
+            for item in &*proj.list {
+                let caps_bytes = item.keycaps.iter().fold(item.keycaps.capacity().saturating_mul(size_of::<String>()), |acc, cap| acc.saturating_add(cap.capacity()));
+                total = total.saturating_add(item.row_key.capacity()).saturating_add(item.label.capacity()).saturating_add(caps_bytes);
+            }
         }
         total
     }
@@ -432,6 +455,9 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
         keys: Vec::new(),
         builtin: None,
         args: false,
+        row_key: String::new(),
+        label: String::new(),
+        keycaps: Vec::new(),
     });
     let mut own: Vec<Item> = host
         .builtin_slash_commands()
@@ -444,6 +470,9 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
             keys: c.keys,
             builtin: Some(c.id),
             args: c.args,
+            row_key: String::new(),
+            label: String::new(),
+            keycaps: Vec::new(),
         })
         .collect();
     own.sort_by_key(|c| ORDER.iter().position(|n| *n == c.name).unwrap_or(ORDER.len()));
@@ -452,23 +481,30 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
 
 fn ensure_projection(host: &dyn SlashHost) {
     let stamp = host.builtin_slash_stamp();
-    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|(last, _, _)| *last == stamp) {
+    let locale = opencode_i18n::locale().id();
+    let overrides = opencode_ui::keymap::overrides::version();
+    if stamp != 0
+        && host.slash().projection.borrow().as_ref().is_some_and(|p| p.stamp == stamp && p.locale == locale && p.overrides == overrides)
+    {
         return;
     }
-    let list = slash_list(host);
+    let mut list = slash_list(host);
     let mut cache = host.slash().projection.borrow_mut();
-    if stamp == 0 && cache.as_ref().is_some_and(|(_, last, _)| last.as_ref() == list.as_slice()) {
+    if stamp == 0 && cache.as_ref().is_some_and(|p| p.locale == locale && p.list.as_ref() == list.as_slice()) {
         return;
     }
     // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
     // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
     // ranks by its better key, as fuzzysort's `keys` do.
     let mut arena = opencode_search::SearchArena::default();
-    for row in &list {
+    for row in &mut list {
+        row.row_key = format!("command-{}", row.id);
+        row.label = format!("/{}", row.name);
+        row.keycaps = opencode_ui::keymap::sequence::caps(&row.keys);
         arena.push(&row.name);
         arena.push(&row.title);
     }
-    *cache = Some((stamp, Rc::from(list), arena));
+    *cache = Some(Projection { stamp, locale, overrides, list: Rc::from(list), arena });
 }
 
 fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
@@ -489,7 +525,7 @@ pub fn slash_list_shared(host: &dyn SlashHost) -> Rc<[Item]> {
         .projection
         .borrow()
         .as_ref()
-        .map_or_else(|| Rc::<[Item]>::from([]), |(_, list, _)| Rc::clone(list))
+        .map_or_else(|| Rc::<[Item]>::from([]), |p| Rc::clone(&p.list))
 }
 
 /// The commands the query finds by name or title, best first, as Desktop's `commandList`
@@ -501,11 +537,11 @@ pub fn slash_items(host: &dyn SlashHost) -> Vec<Item> {
     };
     ensure_projection(host);
     let cache = host.slash().projection.borrow();
-    let Some((_, list, arena)) = cache.as_ref() else { return Vec::new() };
+    let Some(proj) = cache.as_ref() else { return Vec::new() };
     if query.is_empty() {
-        return list.to_vec();
+        return proj.list.to_vec();
     }
-    matched_indices(query, list, arena).into_iter().map(|i| list[i].clone()).collect()
+    matched_indices(query, &proj.list, &proj.arena).into_iter().map(|i| proj.list[i].clone()).collect()
 }
 
 /// Matching `/` command row IDs for the active query without cloning full `Item` metadata.
@@ -515,11 +551,11 @@ pub fn slash_item_ids(host: &dyn SlashHost) -> Vec<String> {
     };
     ensure_projection(host);
     let cache = host.slash().projection.borrow();
-    let Some((_, list, arena)) = cache.as_ref() else { return Vec::new() };
+    let Some(proj) = cache.as_ref() else { return Vec::new() };
     if query.is_empty() {
-        return list.iter().map(|c| c.id.clone()).collect();
+        return proj.list.iter().map(|c| c.id.clone()).collect();
     }
-    matched_indices(query, list, arena).into_iter().map(|i| list[i].id.clone()).collect()
+    matched_indices(query, &proj.list, &proj.arena).into_iter().map(|i| proj.list[i].id.clone()).collect()
 }
 
 pub fn slash_active(host: &dyn SlashHost) -> Option<String> {
@@ -713,19 +749,19 @@ fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>
     let active = slash_active(host);
     let to_row = |c: &Item| PopoverRow {
         id: c.id.clone(),
-        key: format!("command-{}", c.id),
-        label: format!("/{}", c.name),
+        key: c.row_key.clone(),
+        label: c.label.clone(),
         lead: None,
         description: c.description.clone(),
-        keycaps: opencode_ui::keymap::sequence::caps(&c.keys),
+        keycaps: c.keycaps.clone(),
     };
     let rows = {
         let cache = host.slash().projection.borrow();
-        let Some((_, list, arena)) = cache.as_ref() else { return None };
+        let Some(proj) = cache.as_ref() else { return None };
         if query.is_empty() {
-            list.iter().map(to_row).collect()
+            proj.list.iter().map(to_row).collect()
         } else {
-            matched_indices(query, list, arena).into_iter().map(|i| to_row(&list[i])).collect()
+            matched_indices(query, &proj.list, &proj.arena).into_iter().map(|i| to_row(&proj.list[i])).collect()
         }
     };
     let label = opencode_i18n::t!("ui.promptInput.commands");
