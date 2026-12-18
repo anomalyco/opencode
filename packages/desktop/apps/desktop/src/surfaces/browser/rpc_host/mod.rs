@@ -129,33 +129,40 @@ impl BrowserRpcHost for App {
     }
 
     fn poll_express_frames(&mut self) -> Option<Vec<Value>> {
-        let current = crate::windows::peer::base(self).map(str::to_owned);
-        let st = self.kernel.slots.get_or_default(&EXPRESS);
-        if st.sub.as_ref().map(|(base, _)| base) != current.as_ref() {
-            st.sub = None;
+        // Inspect the slot untracked and drain `EventReceiver::try_iter(&self)` when the base
+        // matches so steady-state and peerless polls never allocate or bump `EXPRESS`.
+        let current = crate::windows::peer::base(self);
+        let existing = self.kernel.slots.try_untracked(&EXPRESS).and_then(|st| st.sub.as_ref());
+        if let Some((base, rx)) = existing
+            && current == Some(base.as_str())
+        {
+            return Some(
+                rx.try_iter()
+                    .filter_map(|m| match m {
+                        Incoming::Event { data, .. }
+                            if matches!(data["type"].as_str(), Some("command" | "cancel")) =>
+                        {
+                            Some(data)
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            );
         }
-        let Some((_, rx)) = &st.sub else {
-            let sub = self
-                .workspace_panes
-                .browser
+        let has_peer = current.is_some();
+        let had_sub = existing.is_some();
+        if had_sub {
+            self.kernel.slots.get_mut(&EXPRESS).sub = None;
+        }
+        if has_peer
+            && let Some(sub) = Tracked::untracked(&self.workspace_panes.browser)
                 .host
                 .message_waker()
-                .and_then(|wake| crate::windows::peer::subscribe_to(self, CONTROL_EVENT, wake));
-            self.kernel.slots.get_or_default(&EXPRESS).sub = sub;
-            return None;
-        };
-        Some(
-            rx.try_iter()
-                .filter_map(|m| match m {
-                    Incoming::Event { data, .. }
-                        if matches!(data["type"].as_str(), Some("command" | "cancel")) =>
-                    {
-                        Some(data)
-                    }
-                    _ => None,
-                })
-                .collect(),
-        )
+                .and_then(|wake| crate::windows::peer::subscribe_to(self, CONTROL_EVENT, wake))
+        {
+            self.kernel.slots.get_or_default(&EXPRESS).sub = Some(sub);
+        }
+        None
     }
 
     fn live_server_for_key(&self, key: &ServerKey) -> Option<Server> {
