@@ -700,9 +700,16 @@ pub(in crate::shell::view) fn composer_dock_with(
         // Plain composer stays on `"composer-body"`; active docks use a per-(session, server,
         // request) region key so Rune never reuses retained dock elements or handlers across tabs.
         let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
-        let body_key_owned;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut body_key_buf = [0u8; 35];
         let body_key = match active_dock_region {
-            Some(dh) => { body_key_owned = format!("composer-body-dock-{dh:016x}"); body_key_owned.as_str() }
+            Some(dh) => {
+                body_key_buf[..19].copy_from_slice(b"composer-body-dock-");
+                for (i, byte) in body_key_buf[19..].iter_mut().enumerate() {
+                    *byte = HEX[((dh >> (60 - i * 4)) & 0xf) as usize];
+                }
+                std::str::from_utf8(&body_key_buf).unwrap_or("composer-body-dock")
+            }
             None => "composer-body",
         };
         if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
