@@ -101,12 +101,12 @@ fn build_menu(s: &App) -> Menu {
 
     let row = Menu::new(t!("rune.navigation.view.row"))
         .min_width(160.0)
-        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time))
-        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project))
-        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)));
+        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
+        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
+        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()));
 
     let actions = RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
-        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)))
+        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)).keep_open())
     });
 
     sort_menu(s)
@@ -148,6 +148,16 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     }
 }
 
+/// The List options menu with Recent's Open project rows, `targets` taking each one's project.
+fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
+    let menu = build_menu(s);
+    if !(s.settings.new_navigation.recent_list() && s.settings.new_navigation.group_by == GroupBy::Project) {
+        return menu;
+    }
+    let projects = closed_projects(s, targets);
+    if projects.is_empty() { menu } else { menu.separator().submenu("navv:open", t!("command.project.open"), projects) }
+}
+
 /// Sliders icon button opening the List options menu (`NavigationViewMenu`).
 pub fn button(s: &App, p: &Pal) -> El {
     let open = s.popup.open_at(ANCHOR);
@@ -167,15 +177,15 @@ pub fn button(s: &App, p: &Pal) -> El {
         // On a section header: the header doesn't light up too.
         .hover_alone()
         .menu_button(ANCHOR, |s: &mut App, tx: &mut Tx| {
-            let mut menu = build_menu(s);
             let mut targets = Vec::new();
-            if s.settings.new_navigation.recent_list() && s.settings.new_navigation.group_by == GroupBy::Project {
-                let projects = closed_projects(s, &mut targets);
-                if !projects.is_empty() {
-                    menu = menu.separator().submenu("navv:open", t!("command.project.open"), projects);
-                }
-            }
-            popup::open_drawn(s, menu, ANCHOR.to_owned(), tx, move |s: &mut App, picked, tx| {
+            full_menu(s, &mut targets);
+            // Show on row and Actions are toggles: flipping one leaves the menu open.
+            let rows = |s: &App| full_menu(s, &mut Vec::new());
+            let toggle = |s: &mut App, id: &str, tx: &mut Tx| {
+                tx.instant();
+                handle_pick(s, id, tx);
+            };
+            popup::open_drawn_live(s, rows, ANCHOR.to_owned(), tx, toggle, move |s: &mut App, picked, tx| {
                 if let Some(id) = picked {
                     tx.instant();
                     let picked = id.strip_prefix("navv:open:").and_then(|n| n.parse::<usize>().ok());
