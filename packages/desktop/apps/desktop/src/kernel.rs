@@ -590,6 +590,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // `source`/session state before turn diffs start.
     b.schedule(stage::REACT_PANELS, "turn_diffs.poll", |s, _, _| s.poll_turn_diffs()).after("workspace_tools.rune_mcp");
 
+    b.schedule(stage::REACT_STATUS, "key_sequence.focus", crate::key_sequence::poll_focus_scope);
     b.schedule(stage::REACT_STATUS, "reconnect.poll", |s, _, tx| crate::reconnect::poll(s, tx));
     // Known: `reconnect.poll` calls `session_state::reconnected` mutating `services.session_states`.
     b.schedule(stage::REACT_STATUS, "session_state.poll", |s, _, tx| crate::session_state::poll(s, tx))

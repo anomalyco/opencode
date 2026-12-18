@@ -11,7 +11,7 @@ mod render;
 mod row;
 
 use opencode_i18n::t;
-use opencode_ui::keymap::{overrides, types_plain_text_in_field};
+use opencode_ui::keymap::{Bind, overrides, types_plain_text_in_field, valid_prompt_first_stroke};
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, KeySequence, TextEdit, Tx};
 
 pub use self::conflicts::{ConflictCheck, ConflictTarget};
@@ -245,6 +245,9 @@ fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
     if m.shift {
         chord = chord.with(ChordMod::Shift);
     }
+    if tx.key_modifier_state().hyper() {
+        chord = chord.with(ChordMod::Hyper);
+    }
     Some(chord)
 }
 
@@ -301,7 +304,12 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     tx.instant();
-    let bare = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift || ev.mods.logo);
+    let bare = !(ev.mods.cmd
+        || ev.mods.ctrl
+        || ev.mods.alt
+        || ev.mods.shift
+        || ev.mods.logo
+        || tx.key_modifier_state().hyper());
     let event = match &ev.key {
         Key::Escape => Event::Escape,
         Key::Backspace | Key::Delete if bare => Event::Backspace,
@@ -319,7 +327,15 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 dispatch(s, Event::Stroke { chord, conflicts: ConflictCheck::None }, tx);
                 return true;
             }
-            let mut strokes = s.settings_pages().shortcuts.capture.prefix().to_vec();
+            let prefix = s.settings_pages().shortcuts.capture.prefix();
+            if prefix.is_empty()
+                && Bind::by_id(&id).is_some_and(Bind::is_prompt)
+                && !valid_prompt_first_stroke(chord)
+            {
+                s.toast_say(t!("rune.settings.shortcuts.promptNeedsModifier").into(), String::new());
+                return true;
+            }
+            let mut strokes = prefix.to_vec();
             strokes.push(chord);
             let Ok(candidate) = KeySequence::from_chords(strokes) else { return true };
             let list = entries(s);

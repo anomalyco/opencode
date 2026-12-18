@@ -9,7 +9,7 @@
 
 use std::sync::LazyLock;
 
-use rune::{KeyEvent, KeyPlatform, Keybind, Mods, Tx};
+use rune::{ChordKey, ChordMod, KeyEvent, KeyPlatform, Keybind, Mods, Tx};
 
 pub mod base;
 pub mod overrides;
@@ -98,6 +98,8 @@ pub enum Bind {
     Variant,
     Attach,
     Dictate,
+    Submit,
+    Newline,
     SubmitAlternate,
     SubmitFirst,
     SubmitInPlace,
@@ -347,10 +349,12 @@ fn table() -> Vec<Binding> {
         row(Attach, "file.attach", key!("prompt.action.attachFile"), Navigation, view(base::Bind::Attach)),
         // Dictation through Hex is this app's own; Desktop has no such command.
         row(Dictate, "prompt.dictate", key!("rune.command.prompt.dictate"), Prompt, on("mod+shift+m")),
-        // The composer's own keys, which Desktop's Settings doesn't list.
-        unlisted(SubmitAlternate, "prompt.submit.alternate", key!("rune.command.prompt.submitAlternate"), Prompt, on("mod+enter, mod+shift+enter")),
-        unlisted(SubmitFirst, "prompt.submit.first", key!("session.queue.first"), Prompt, on("alt+enter")),
-        unlisted(SubmitInPlace, "prompt.submit.inPlace", key!("rune.command.prompt.submitInPlace"), Prompt, on("ctrl+enter").on(Windows, "alt+shift+enter").on(Linux, "alt+shift+enter")),
+        // Composer submit and newline shortcuts; scoped so focused panes (terminal) keep Enter.
+        scoped(Submit, "prompt.submit", key!("rune.command.prompt.submit"), Prompt, on("enter")),
+        scoped(Newline, "prompt.newline", key!("rune.command.prompt.newline"), Prompt, on("shift+enter")),
+        scoped(SubmitAlternate, "prompt.submit.alternate", key!("rune.command.prompt.submitAlternate"), Prompt, on("mod+enter, mod+shift+enter")),
+        scoped(SubmitFirst, "prompt.submit.first", key!("session.queue.first"), Prompt, on("alt+enter")),
+        scoped(SubmitInPlace, "prompt.submit.inPlace", key!("rune.command.prompt.submitInPlace"), Prompt, on("ctrl+enter").on(Windows, "alt+shift+enter").on(Linux, "alt+shift+enter")),
         // Chromium's paste as plain text, which Desktop's fields get from the browser; Rune leaves
         // Ctrl+Shift+V to the app. ⇧⌘V pasted here on macOS before, and still does.
         hidden(PastePlain, "edit.pastePlain", key!("rune.command.edit.pastePlain"), Prompt, on("mod+shift+v")),
@@ -459,6 +463,18 @@ pub fn modifier_label(m: rune::ChordMod) -> String {
     Chord::new(rune::ChordKey::Char('x')).with(m).keycaps_on(KeyPlatform::current()).swap_remove(0)
 }
 
+/// Whether `chord` can start a prompt shortcut without hijacking typing, `Space`, `Tab`, or
+/// navigation keys in the composer: requires a shortcut modifier (not `Shift` alone), `Enter`,
+/// or a function key (`F1`–`F24`).
+pub fn valid_prompt_first_stroke(chord: Chord) -> bool {
+    chord.has(ChordMod::Primary)
+        || chord.has(ChordMod::Ctrl)
+        || chord.has(ChordMod::Alt)
+        || chord.has(ChordMod::Super)
+        || chord.has(ChordMod::Hyper)
+        || matches!(chord.key(), ChordKey::Enter | ChordKey::Function(_))
+}
+
 /// The bindings `ev` is, here.
 pub fn hits<'a>(ev: &'a KeyEvent, tx: &'a Tx) -> impl Iterator<Item = Bind> + 'a {
     all().iter().filter(move |b| b.bind.matches_tx(ev, tx)).map(|b| b.bind)
@@ -467,6 +483,14 @@ pub fn hits<'a>(ev: &'a KeyEvent, tx: &'a Tx) -> impl Iterator<Item = Bind> + 'a
 impl Bind {
     /// Numbered navigation chords, also used to pick projects while the picker has focus.
     pub const TABS: [Bind; 9] = [Bind::Tab1, Bind::Tab2, Bind::Tab3, Bind::Tab4, Bind::Tab5, Bind::Tab6, Bind::Tab7, Bind::Tab8, Bind::Tab9];
+
+    /// Configurable composer submit and newline shortcuts in dispatch priority order.
+    pub const PROMPT: [Bind; 5] = [Bind::SubmitFirst, Bind::SubmitInPlace, Bind::SubmitAlternate, Bind::Submit, Bind::Newline];
+
+    /// Whether this binding is one of the composer's five prompt shortcuts ([`Self::PROMPT`]).
+    pub const fn is_prompt(self) -> bool {
+        matches!(self, Self::Submit | Self::Newline | Self::SubmitAlternate | Self::SubmitFirst | Self::SubmitInPlace)
+    }
 
     pub fn binding(self) -> &'static Binding {
         &TABLE[self as usize]
@@ -527,6 +551,8 @@ impl Bind {
             | Self::Variant
             | Self::Attach
             | Self::Dictate
+            | Self::Submit
+            | Self::Newline
             | Self::SubmitAlternate
             | Self::SubmitFirst
             | Self::SubmitInPlace

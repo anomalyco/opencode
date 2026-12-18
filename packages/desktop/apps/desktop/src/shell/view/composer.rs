@@ -7,6 +7,7 @@ use super::*;
 use opencode_i18n::t;
 
 mod dock;
+mod keys;
 mod toolbar;
 pub(super) mod touch;
 
@@ -638,88 +639,6 @@ impl ComposerHost for App {
     }
 }
 
-impl App {
-    fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        crate::tab_hints::key_down(self, ev, tx);
-        if crate::keys::field_overlay_key(self, ev, tx) {
-            return true;
-        }
-        // editor.tsx:343, 387-395: on touch, Return writes a line and Mod+Return submits (never stops).
-        if ev.key == Key::Enter && self.composer_docked_actions() && !self.composer.is_composing() {
-            if ev.mods.cmd || ev.mods.ctrl {
-                if !tx.key_repeat() { self.send(tx); }
-            } else {
-                self.composer.insert("\n");
-                self.composer_on_change(tx);
-            }
-            return true;
-        }
-        if self.suggest_key(ev, tx)
-            || crate::escape::secret(self, ev, tx)
-            // Match the window handler: cancel recording before shell exit, edit cancel or Stop.
-            || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))
-            || self.add_key(ev, tx)
-            || self.draft_location_key(ev, tx)
-            || crate::subagents::reply::esc(self, ev, tx)
-            || self.queue_edit_key(ev, tx)
-            || crate::stop::key(self, ev, tx)
-        {
-            return true;
-        }
-        if ev.key == Key::Escape && !self.route_busy() && crate::status_toast::key(self, ev, tx) {
-            return true;
-        }
-        // Escape closes the topmost layer and the caret stays put: a contenteditable keeps focus
-        // on Escape, so Desktop's composer never drops the keys that follow.
-        if ev.key == Key::Escape {
-            crate::escape::key(self, ev, tx);
-            return true;
-        }
-        if crate::keys::global(self, ev, tx) {
-            return true;
-        }
-        // The prompt keeps ⌘Z and ⇧⌘Z while it has typing to undo or redo; past that they reach
-        // the archives, as they would with nothing focused.
-        if let Some(redo) = crate::undo::undo_chord(ev) {
-            let (undos, redos) = self.composer.history_len();
-            if (if redo { redos } else { undos }) == 0 && !self.composer.is_composing() && crate::undo::key(self, ev, tx) {
-                return true;
-            }
-        }
-        if crate::keymap::Bind::SubmitFirst.matches_tx(ev, tx) {
-            if !tx.key_repeat() {
-                self.submit_mode(crate::send::SubmitMode::QueueFirst, tx);
-            }
-            return true;
-        }
-        if crate::keymap::Bind::SubmitInPlace.matches_tx(ev, tx) {
-            if !tx.key_repeat() {
-                self.submit_mode(crate::send::SubmitMode::InPlace, tx);
-            }
-            return true;
-        }
-        if crate::keymap::Bind::SubmitAlternate.matches_tx(ev, tx) {
-            if !tx.key_repeat() {
-                self.submit_mode(crate::send::SubmitMode::Alternate, tx);
-            }
-            return true;
-        }
-        if self.shortcut(ev, tx)
-            || (!crate::keys::yields_to_layout_text(ev, tx)
-                && self.pickers().open().is_none()
-                && self.picker_key(ev, tx))
-            || self.history_key(ev, tx)
-        {
-            return true;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::type_to_compose::is_paste_key(ev, tx) {
-            crate::type_to_compose::request_paste_focused(self, tx);
-            return true;
-        }
-        false
-    }
-}
 
 pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
     opencode_pickers::view::trigger(s, p, kind, label, color, chevron)
