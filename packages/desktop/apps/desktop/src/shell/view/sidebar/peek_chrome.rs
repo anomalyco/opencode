@@ -120,12 +120,17 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
             s.toggle_sidebar(tx);
         });
     if handoff {
+        let icon_fade: rune::Anim = if opencode_ui::style::settled_software() {
+            INSTANT
+        } else {
+            SIDEBAR_SPRING.into()
+        };
         let outline = el()
             .key("outline")
             .absolute(6.0, 6.0)
             .size(16.0, 16.0)
             .opacity(if open { 0.0 } else { 1.0 })
-            .opacity_motion(SIDEBAR_SPRING)
+            .opacity_motion(icon_fade)
             .child(icon(&ic::LAYOUT_LEFT, 16.0).color(p.icon_muted).mirror_in_rtl())
             .children(unread.then(|| badge(16.0 - ring / 2.0 - 1.0, -ring / 2.0 + 1.0, p.bg_base)));
         b.child(
@@ -134,7 +139,7 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
                 .mirror_in_rtl()
                 .absolute(6.0, 6.0)
                 .opacity(if open { 1.0 } else { 0.0 })
-                .opacity_motion(SIDEBAR_SPRING),
+                .opacity_motion(icon_fade),
         )
         .child(outline)
     } else {
