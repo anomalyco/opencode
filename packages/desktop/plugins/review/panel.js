@@ -832,7 +832,7 @@ panel.wide = function (env, view, props) {
         main.push(ui.diffView(diffProps));
     }
     return ui.panelSidebar({ id: "review", maxWidth: maxW }, [
-        bar.opened ? sidebar(env, view, sid, doc, cur.marks, active, cur.treeVersion, bar.side, compact) : ui.col({}, []),
+        bar.opened ? sidebar(env, view, sid, doc, cur.kinds, active, cur.treeVersion, bar.side, compact) : ui.col({}, []),
         ui.col({ w: "full", h: "full" }, main),
     ]);
 };

@@ -287,6 +287,41 @@ pub fn set_root_sort(host: &mut dyn ReviewHost, sid: &str, sort: &str) {
     host.on_review_changed(sid);
 }
 
+/// The reference roots' `(display, config alias)` pairs annotation keys resolve against
+/// (Asa 4а: canonical keys use the stable config alias, not the mutable display name).
+pub fn annotation_roots(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+) -> Vec<(String, String)> {
+    let reserved = opencode_kit::references::main_display(directory);
+    opencode_kit::references::display_names(catalog.roots(), &reserved)
+        .into_iter()
+        .map(|(display, local)| (display, local.name.clone()))
+        .collect()
+}
+
+/// The review's internal doc path for a canonical annotation key (the inverse of the Notes
+/// mapper): a bare key becomes `@<main_root>/key` in Git/Branch modes; `@configAlias/rel`
+/// becomes `@display/rel`; anything unknown stays as it is.
+pub fn annotation_doc_path(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+    main_root: Option<&str>,
+    key: &str,
+) -> String {
+    let Some((root, rel)) = opencode_kit::references::parse_reference_path(key) else {
+        return match main_root {
+            Some(main) => opencode_kit::references::format_reference_path(main, key),
+            None => key.to_owned(),
+        };
+    };
+    annotation_roots(catalog, directory)
+        .into_iter()
+        .find(|(_, alias)| alias == root)
+        .map(|(display, _)| opencode_kit::references::format_reference_path(&display, rel))
+        .unwrap_or_else(|| key.to_owned())
+}
+
 /// Resolves an internal review path to the `(directory, server-relative path)` a host server
 /// read needs: `@main/rel` → the session directory + `rel`; `@ref/rel` → the reference root's
 /// path + `rel`; a bare path (Turn mode) → the session directory + the path. `None` when the
