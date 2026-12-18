@@ -8,7 +8,7 @@
 //! with the runtime's pixels, rendered offscreen.
 //!
 //! The endpoint declares the image surface: coordinates and sizes are logical points where a
-//! terminal frontend has cells, and it serves none of the terminal surface (`ui.capture`, recording).
+//! terminal frontend has cells, and it records video through `ui.recording.finish`.
 //!
 //! ```no_run
 //! # fn view(_: &(), _: &mut rune::Cx<()>) -> rune::El { rune::el() }
@@ -30,6 +30,7 @@ mod keys;
 mod manifest;
 mod protocol;
 mod server;
+mod video;
 
 pub use host::{Drive, TurnScope};
-pub use manifest::Manifest;
+pub use manifest::{Manifest, Recording};
