@@ -236,6 +236,57 @@ pub fn with_main_prefix(path: &str, main: Option<&str>) -> String {
     }
 }
 
+/// Ordering of the review change tree's root folders: the main root pinned first (default) or
+/// every root by name (main included).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootSort {
+    #[default]
+    MainFirst,
+    Name,
+}
+
+impl RootSort {
+    pub fn parse(value: &str) -> Self {
+        if value == "name" { Self::Name } else { Self::MainFirst }
+    }
+}
+
+/// Sorts the tree's sibling folders: directories first, then by name, with the main root's node
+/// pinned first in [`RootSort::MainFirst`] (the root folder id is `@<main>`).
+pub(crate) fn sort_review_tree(
+    tree: &mut rune_kit::TreeModel<rune_kit::FileNode<Arc<ReviewFileMeta>>>,
+    main_root: Option<&str>,
+    sort: RootSort,
+) {
+    let main_node = main_root.map(|root| format!("@{root}"));
+    tree.sort_by(|a, b| {
+        if sort == RootSort::MainFirst {
+            let a_main = main_node.as_deref() == Some(a.path.as_str());
+            let b_main = main_node.as_deref() == Some(b.path.as_str());
+            if a_main != b_main {
+                return if a_main { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+            }
+        }
+        b.dir.cmp(&a.dir).then_with(|| rune::text::compare_names(&a.name, &b.name))
+    });
+}
+
+/// Sets session `sid`'s review root ordering (`"main-first"` | `"name"`) and re-sorts the shown
+/// tree at once.
+pub fn set_root_sort(host: &mut dyn ReviewHost, sid: &str, sort: &str) {
+    let mode = RootSort::parse(sort);
+    let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
+    if sr.root_sort == mode {
+        return;
+    }
+    sr.root_sort = mode;
+    let main = sr.main_root.clone();
+    crate::sort_review_tree(&mut sr.tree, main.as_deref(), mode);
+    sr.bump_tree_rev();
+    sr.stamp += 1;
+    host.on_review_changed(sid);
+}
+
 /// Resolves an internal review path to the `(directory, server-relative path)` a host server
 /// read needs: `@main/rel` → the session directory + `rel`; `@ref/rel` → the reference root's
 /// path + `rel`; a bare path (Turn mode) → the session directory + the path. `None` when the
