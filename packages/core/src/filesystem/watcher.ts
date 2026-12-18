@@ -533,19 +533,24 @@ function subscribeDirectory(
     if (error) runFork(Effect.logError("watcher callback failed", { error }))
     for (const update of updates) publish(update)
   }
-  // Copy `ignore`: it aliases the RcMap key, whose structural hash is cached,
-  // so the array handed to native code must never be the mutable original.
-  const pending = native.subscribe(directory, callback, { ignore: [...ignore], backend })
-  return Effect.promise(() => pending).pipe(
-    Effect.map((subscription) => ({ unsubscribe: () => subscription.unsubscribe(), backend })),
-    // Interruption (including the timeout below) abandons the pending native
-    // subscription; close it once it resolves and hold the path barrier until cleanup settles.
-    Effect.onInterrupt(() =>
-      Effect.sync(() => {
-        const cleanup: Promise<void> = pending.then((subscription) => subscription.unsubscribe()).catch(() => {})
-        onPendingCleanup?.(cleanup)
-      }),
-    ),
+  return Effect.uninterruptibleMask((restore) =>
+    Effect.suspend(() => {
+      // Copy `ignore`: it aliases the RcMap key, whose structural hash is cached,
+      // so the array handed to native code must never be the mutable original.
+      const pending = native.subscribe(directory, callback, { ignore: [...ignore], backend })
+      return restore(Effect.promise(() => pending)).pipe(
+        Effect.map((subscription) => ({ unsubscribe: () => subscription.unsubscribe(), backend })),
+        // Interruption (including the timeout below) abandons the pending native
+        // subscription; close it once it resolves and hold the path barrier until cleanup settles.
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            const cleanup: Promise<void> = pending.then((subscription) => subscription.unsubscribe()).catch(() => {})
+            onPendingCleanup?.(cleanup)
+          }),
+        ),
+      )
+    }),
+  ).pipe(
     Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
     Effect.catchCause((cause) =>
       Effect.logError("failed to subscribe", {
