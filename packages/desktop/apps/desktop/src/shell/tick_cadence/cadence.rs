@@ -376,10 +376,7 @@ impl CadenceCells {
         let skipped_mask = decision.skip_mask;
         let mutated = app_changed
             || rune::tracked::current_mutation_epoch() != pre.tracked_epoch
-            || {
-                let epochs = host.host_epochs();
-                epochs.plugin_epoch != pre.plugin_epoch || epochs.contrib_epoch != pre.contrib_epoch
-            };
+            || host.plugin_epochs_changed(pre.plugin_epoch, pre.contrib_epoch);
         // Reuse `pre` on unchanged `Quiet` / `SameFrame` ticks when zero `Tracked` cells, slots,
         // or plugin epochs moved, avoiding redundant second `QuietStamp` / `SlashPollStamp` /
         // `IdleActivity` capture passes and certifying subsequent identical frames in O(1).

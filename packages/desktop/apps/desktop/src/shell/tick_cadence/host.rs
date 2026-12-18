@@ -3,7 +3,7 @@
 //!
 //! All state machines, skip-mask classification, and certification deadline checks operate on
 //! `&dyn TickCadenceHost` / `&mut dyn TickCadenceHost` so the cadence modules remain free of
-//! desktop-crate internals, `App`, sibling feature crates, and `opencode_kernel::StateSlots`.
+//! desktop-crate internals, the host application, sibling feature crates, and the slot store.
 
 #![forbid(unsafe_code)]
 
@@ -119,6 +119,11 @@ pub trait TickCadenceHost {
 
     /// Reads plugin/contrib epochs and async waker sequences without subscribing `Tracked` cells.
     fn host_epochs(&self) -> HostEpochs;
+
+    /// Returns `true` if `plugin_epoch` or `contrib_epoch` changed since the snapshot,
+    /// short-circuiting before reading `contrib_epoch` when `plugin_epoch` already moved and
+    /// avoiding any plugin `Tracked` read or atomic wake-sequence loads.
+    fn plugin_epochs_changed(&self, plugin_epoch: u64, contrib_epoch: u64) -> bool;
 
     /// Captures the full non-tracked + epoch key guarding `CadenceCleanCert`.
     fn capture_cert_key(

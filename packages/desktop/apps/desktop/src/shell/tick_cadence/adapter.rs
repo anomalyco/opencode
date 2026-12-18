@@ -579,6 +579,11 @@ impl TickCadenceHost for App {
         }
     }
 
+    fn plugin_epochs_changed(&self, plugin_epoch: u64, contrib_epoch: u64) -> bool {
+        crate::plugin_host::epoch() != plugin_epoch
+            || crate::plugin_host::contrib::epoch() != contrib_epoch
+    }
+
     fn capture_cert_key(
         &self,
         tx: &Tx,
