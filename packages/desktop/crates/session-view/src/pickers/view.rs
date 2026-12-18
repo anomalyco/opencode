@@ -389,10 +389,8 @@ fn wrap_button_face(
         } else {
             rune::HasPopup::Menu
         })
+        .expanded(open_here)
         .motion(Spring::NONE);
-    if kind != Kind::Model {
-        button = button.expanded(open_here);
-    }
     if open_here && kind != Kind::Model {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
     }
