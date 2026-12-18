@@ -196,7 +196,16 @@ pub(crate) fn collapsed_width(s: &App) -> f32 {
 }
 
 pub(crate) fn collapsed_slot(s: &App) -> El {
-    let slot = el().key("toggle-space").w(collapsed_width(s)).h(28.0).motion(SIDEBAR_SPRING);
+    let slot_spring = if opencode_ui::style::settled_software() {
+        Spring::NONE
+    } else {
+        SIDEBAR_SPRING
+    };
+    let slot = el()
+        .key("toggle-space")
+        .w(collapsed_width(s))
+        .h(28.0)
+        .motion(slot_spring);
     if chrome().sidebar_header() && docked_flight(s) {
         let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
         slot.live_width(lv.space_w.smooth(SIDEBAR_SPRING))

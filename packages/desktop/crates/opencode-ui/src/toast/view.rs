@@ -23,6 +23,9 @@ const PROGRESS_DESC: TextStyle = DESC.features("\"tnum\"");
 // `packages/ui/src/feedback/toast/toast.css` keeps removal and stack movement animated.
 // Enter and leave from the lower edge; Rune reduces travel to a fade under Reduce Motion.
 fn presence_transition() -> Transition {
+    if crate::style::settled_software() {
+        return Transition::none();
+    }
     Transition::move_edge(Edge::Bottom)
         .combined(Transition::opacity())
         .springs(SpringPair {

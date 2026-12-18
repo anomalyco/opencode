@@ -611,7 +611,16 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     if let Some(dock) = dock {
         // Keep pin/motion/paint_contained on a thin wrapper so `bottom-dock`'s `region_with`
         // placeholder stays unmodified for Rune's `same_root_el` flattened-node reuse.
-        let wrap = col().key("bottom-dock-wrap").motion(crate::panels::view::SIDE_SPRING).paint_contained(main).child(dock);
+        let wrap_spring = if sw {
+            Spring::NONE
+        } else {
+            crate::panels::view::SIDE_SPRING
+        };
+        let wrap = col()
+            .key("bottom-dock-wrap")
+            .motion(wrap_spring)
+            .paint_contained(main)
+            .child(dock);
         root = root.child(pin_to_main(s, wrap, live_main_w, measured_w, w, None, 0.0));
     }
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
