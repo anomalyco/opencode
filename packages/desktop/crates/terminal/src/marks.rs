@@ -18,12 +18,7 @@ const KEPT: usize = 2_000;
 const BODY_MAX: usize = 64;
 const PREFIX: [u8; 6] = *b"\x1b]133;";
 
-/// A command that finished: its exit code (when the shell said it) and its run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandMark {
-    pub exit: Option<i32>,
-    pub ms: u32,
-}
+pub use crate::types::CommandMark;
 
 /// Explicit OSC 133 prompt/command lifecycle: makes `(prompt: None, started: Some(_))`
 /// unrepresentable.

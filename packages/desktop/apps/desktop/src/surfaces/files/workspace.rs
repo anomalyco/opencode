@@ -3,26 +3,16 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use opencode_feature_files::{
-    FilesHost, data, ensure_file_loaded, ensure_workspace_files, file_find_step, filtered_files,
-    filtered_sidebar_files, link_directory, open_link, open_reply_link, open_workspace_file,
-    open_workspace_file_at, open_workspace_file_for_session, open_workspace_file_source,
-    open_workspace_file_viewer, refresh_workspace_tree, reply_code_links, request_file_search,
-    request_sidebar_file_search, scroll_to_heading, set_file_wrap, submit_files_filter,
-    sync_rendered_find, toggle_rendered, toggle_workspace_dir,
-};
+use opencode_feature_files::{FilesHost, data};
 use rune::Tx;
 
-use super::reply;
+use super::{app_link_directory, reply, split};
 use crate::App;
 
 impl App {
     /// Whether any concrete `file:*` tab or the workspace file tree is currently visible.
     pub(crate) fn files_visible(&self) -> bool {
-        if self.narrow() {
-            return self.narrow_view().starts_with("file");
-        }
-        !self.visible_file_tabs().is_empty() || self.files_tree_shown_session().is_some()
+        split::ready_module(self).is_some_and(|m| (m.files_visible)(self))
     }
 
     /// Returns `(session_id, Some(file_path) | None /* file:open */)` when a `file:*` tab is active & visible:
@@ -84,118 +74,43 @@ impl App {
         }
     }
 
-    pub fn ensure_workspace_files(&mut self, session_id: &str) {
-        ensure_workspace_files(self, session_id);
+    pub fn ensure_workspace_files(&mut self, session_id: &str) { split::ensure_workspace_files(self, session_id); }
+    pub fn refresh_workspace_tree(&mut self, session_id: &str, force: bool) { split::refresh_workspace_tree(self, session_id, force); }
+    pub fn toggle_workspace_dir(&mut self, dir_path: &str) { split::toggle_workspace_dir(self, dir_path); }
+    pub fn ensure_file_loaded(&mut self, session_id: &str, path: &str) { split::ensure_file_loaded(self, session_id, path); }
+    pub fn open_workspace_file(&mut self, path: &str, preview: bool, line: Option<u32>, tx: &mut Tx) {
+        split::open_file_at(self, path, preview, line.map(|l| (l, l)), tx);
     }
-
-    pub fn refresh_workspace_tree(&mut self, session_id: &str, force: bool) {
-        refresh_workspace_tree(self, session_id, force);
+    pub fn open_workspace_file_at(&mut self, path: &str, preview: bool, lines: Option<(u32, u32)>, tx: &mut Tx) {
+        split::open_file_at(self, path, preview, lines, tx);
     }
-
-    pub fn toggle_workspace_dir(&mut self, dir_path: &str) {
-        toggle_workspace_dir(self, dir_path);
+    pub fn open_workspace_file_for_session(&mut self, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx) {
+        split::open_file_for_session(self, sid, path, preview, lines, steal_focus, tx);
     }
-
-    pub fn ensure_file_loaded(&mut self, session_id: &str, path: &str) {
-        ensure_file_loaded(self, session_id, path);
+    pub fn open_workspace_file_viewer(&mut self, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx) {
+        split::open_file_viewer(self, sid, path, preview, lines, steal_focus, tx);
     }
-
-    pub fn open_workspace_file(
-        &mut self,
-        path: &str,
-        preview: bool,
-        line: Option<u32>,
-        tx: &mut Tx,
-    ) {
-        open_workspace_file(self, path, preview, line, tx);
+    pub fn open_workspace_file_source(&mut self, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx) {
+        split::open_file_source(self, sid, path, preview, lines, steal_focus, tx);
     }
-
-    pub fn open_workspace_file_at(
-        &mut self,
-        path: &str,
-        preview: bool,
-        lines: Option<(u32, u32)>,
-        tx: &mut Tx,
-    ) {
-        open_workspace_file_at(self, path, preview, lines, tx);
-    }
-
-    pub fn open_workspace_file_for_session(
-        &mut self,
-        sid: &str,
-        path: &str,
-        preview: bool,
-        lines: Option<(u32, u32)>,
-        steal_focus: bool,
-        tx: &mut Tx,
-    ) {
-        open_workspace_file_for_session(self, sid, path, preview, lines, steal_focus, tx);
-    }
-
-    pub fn open_workspace_file_viewer(
-        &mut self,
-        sid: &str,
-        path: &str,
-        preview: bool,
-        lines: Option<(u32, u32)>,
-        steal_focus: bool,
-        tx: &mut Tx,
-    ) {
-        open_workspace_file_viewer(self, sid, path, preview, lines, steal_focus, tx);
-    }
-
-    pub fn open_workspace_file_source(
-        &mut self,
-        sid: &str,
-        path: &str,
-        preview: bool,
-        lines: Option<(u32, u32)>,
-        steal_focus: bool,
-        tx: &mut Tx,
-    ) {
-        open_workspace_file_source(self, sid, path, preview, lines, steal_focus, tx);
-    }
-
     pub fn filtered_sidebar_files(&self, session_id: &str) -> Vec<String> {
-        filtered_sidebar_files(self, session_id)
+        split::ready_module(self).map_or_else(Vec::new, |m| (m.filtered_sidebar_files)(self, session_id))
     }
-
     pub fn filtered_files(&self, session_id: &str, query: &str) -> Vec<String> {
-        filtered_files(self, session_id, query)
+        split::ready_module(self).map_or_else(Vec::new, |m| (m.filtered_files)(self, session_id, query))
     }
-
-    pub fn submit_files_filter(&mut self, tx: &mut Tx) {
-        submit_files_filter(self, tx);
-    }
-
-    pub fn request_sidebar_file_search(&mut self) {
-        request_sidebar_file_search(self);
-    }
-
-    pub fn request_file_search(&mut self, session_id: &str, query: &str) {
-        request_file_search(self, session_id, query);
-    }
-
-    pub fn link_directory(&self, sid: &str) -> String {
-        link_directory(self, sid)
-    }
-
-    pub fn open_reply_link(&mut self, href: &str, tx: &mut Tx) {
-        open_reply_link(self, href, tx);
-    }
+    pub fn submit_files_filter(&mut self, tx: &mut Tx) { split::submit_files_filter(self, tx); }
+    pub fn request_sidebar_file_search(&mut self) { split::request_sidebar_file_search(self); }
+    pub fn request_file_search(&mut self, session_id: &str, query: &str) { split::request_file_search(self, session_id, query); }
+    pub fn link_directory(&self, sid: &str) -> String { app_link_directory(self, sid) }
+    pub fn open_reply_link(&mut self, href: &str, tx: &mut Tx) { split::open_reply_link(self, href, tx); }
 
     /// Handles `Links:Open` from a third-party plugin or any tool-scoped call: refuses raw UNC,
     /// `file://`, `oc-preview://`, `workspace://`, and `artifact://` links; opens relative
     /// workspace files strictly in the Files source viewer (never minting an `oc-preview://`
     /// grant); ignores outside local files; and routes regular web links safely (refusing
     /// same-server artifact URLs and marking tool-opened tabs `agent_driven`).
-    pub fn open_restricted_plugin_link(
-        &mut self,
-        sid: Option<&str>,
-        href: &str,
-        agent: bool,
-        tx: &mut Tx,
-    ) {
+    pub fn open_restricted_plugin_link(&mut self, sid: Option<&str>, href: &str, agent: bool, tx: &mut Tx) {
         let trimmed = href.trim();
         if trimmed.is_empty()
             || browser_policy::is_raw_unc_href(trimmed)
@@ -207,7 +122,7 @@ impl App {
             return;
         }
         let Some(sid) = sid.map(str::to_owned) else { return };
-        let dir = link_directory(self, &sid);
+        let dir = app_link_directory(self, &sid);
         let home = FilesHost::home_directory(self).into_owned();
         match crate::files::links::classify(trimmed, "", &dir, &home) {
             crate::files::links::Link::Inside { path, lines, .. }
@@ -216,8 +131,6 @@ impl App {
                 self.open_workspace_file_source(&sid, &path, false, lines, true, tx);
             }
             crate::files::links::Link::Web(url) => {
-                // A plugin's link reaches the OS only as `http(s)`: `mailto:` and app schemes are
-                // copied, never opened and never offered on the review bar.
                 let is_http = url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
                     || url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
                 if !is_http {
@@ -227,43 +140,31 @@ impl App {
                     }
                     return;
                 }
-                self.route_plugin_web_or_app_link(
-                    Some(&sid),
-                    &url,
-                    crate::browser::links::LinkSource::Chat,
-                    agent,
-                    tx,
-                );
+                self.route_plugin_web_or_app_link(Some(&sid), &url, crate::browser::links::LinkSource::Chat, agent, tx);
             }
             crate::files::links::Link::Heading(_) | crate::files::links::Link::Outside { .. } => {}
         }
     }
 
-    pub fn open_link(&mut self, sid: &str, from: Option<&str>, href: &str, tx: &mut Tx) {
-        open_link(self, sid, from, href, tx);
-    }
-
+    pub fn open_link(&mut self, sid: &str, from: Option<&str>, href: &str, tx: &mut Tx) { split::open_link(self, sid, from, href, tx); }
     pub fn reply_code_links(&self, session: &str, body: &str, live: bool) -> Option<Rc<HashMap<String, Option<String>>>> {
-        reply_code_links(self, session, body, live)
+        if let Some(m) = split::ready_module(self) { return (m.reply_code_links)(self, session, body, live); }
+        if !live && self.live() && split::has_code_path_candidate(body) { split::request_load_from_render(self, false); }
+        None
     }
-
     pub fn toggle_rendered(&mut self, sid: &str, path: &str, tx: &mut Tx) {
-        toggle_rendered(self, sid, path, tx);
+        if let Some(m) = split::ready_module(self) { (m.toggle_rendered)(self, sid, path, tx); }
     }
-
     pub fn set_file_wrap(&mut self, sid: &str, path: &str, wrap: bool) {
-        set_file_wrap(self, sid, path, wrap);
+        if let Some(m) = split::ready_module(self) { (m.set_file_wrap)(self, sid, path, wrap); }
     }
-
     pub fn sync_rendered_find(&mut self, sid: &str, path: &str, tx: &mut Tx) -> bool {
-        sync_rendered_find(self, sid, path, tx)
+        split::ready_module(self).is_some_and(|m| (m.sync_rendered_find)(self, sid, path, tx))
     }
-
     pub fn file_find_step(&mut self, sid: &str, path: &str, forward: bool, tx: &mut Tx) {
-        file_find_step(self, sid, path, forward, tx);
+        if let Some(m) = split::ready_module(self) { (m.file_find_step)(self, sid, path, forward, tx); }
     }
-
     pub fn scroll_to_heading(&mut self, sid: &str, path: &str, anchor: &str, tx: &mut Tx) {
-        scroll_to_heading(self, sid, path, anchor, tx);
+        if let Some(m) = split::ready_module(self) { (m.scroll_to_heading)(self, sid, path, anchor, tx); }
     }
 }

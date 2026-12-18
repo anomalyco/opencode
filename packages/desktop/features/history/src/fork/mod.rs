@@ -12,7 +12,12 @@ use std::time::Duration;
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::mention;
-use opencode_kit::model::{Message, OptParentId, OptTimestamp, SessionInfo, SessionOutcome, SharedStr, Transcript};
+use std::collections::HashMap;
+
+use opencode_kit::model::{
+    CompactionStatus, Message, OptParentId, OptTimestamp, SessionCold, SessionInfo, SessionOutcome,
+    SharedStr, Transcript, intern_parent,
+};
 use opencode_kit::wire_error::WireError;
 use opencode_search::query::cycle;
 use opencode_ui::dialog as dlg;
@@ -78,6 +83,8 @@ pub struct ForkState {
     pub(crate) machine: machine::Fork,
     /// Fixture forks made so far, for their ids.
     made: u32,
+    /// Exact inherited message count per fixture-created fork (simulated mode only).
+    fixture_cut: HashMap<String, usize>,
 }
 
 /// How long a fork runs before its row says the server is still working on it.
@@ -92,6 +99,18 @@ impl ForkState {
     /// The target a fork is on its way from: the picker holds still and shows it pending.
     pub fn pending(&self) -> Option<Target> {
         self.machine.pending()
+    }
+
+    /// Exact inherited message count for a fixture-created fork, if any.
+    pub fn fixture_cut(&self, session: &str) -> Option<usize> {
+        self.fixture_cut.get(session).copied()
+    }
+
+    /// Clamps a fixture fork's stored cut after a committed revert truncates its transcript.
+    pub fn clamp_fixture_cut(&mut self, session: &str, retained: usize) {
+        if let Some(cut) = self.fixture_cut.get_mut(session) {
+            *cut = (*cut).min(retained);
+        }
     }
 
     /// Session currently running an in-flight fork request, if any.
@@ -304,6 +323,24 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
     };
     let forked_id = format!("ses_fx_fork_{made:04}");
     let now = host.now_ms();
+    let revert = host.session(session).and_then(SessionInfo::revert);
+    let copied: Vec<Message> = host
+        .transcript(session)
+        .map(|t| {
+            let end = t.visible_len(before_message.or(revert));
+            t.messages[..end]
+                .iter()
+                .filter(|m| {
+                    !matches!(m, Message::Assistant(a) if a.completed.is_none())
+                        && !matches!(m, Message::Note { step, .. } if step.completed.is_none())
+                        && !matches!(m, Message::Compaction(c) if c.status == CompactionStatus::Running)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    host.fork_mut().fixture_cut.insert(forked_id.clone(), copied.len());
+    let cold = SessionCold::pack(None, None, OptTimestamp::NONE, intern_parent(session));
     let info = match host.session(session).cloned() {
         Some(parent) => SessionInfo {
             id: SharedStr::from(forked_id.as_str()),
@@ -319,7 +356,7 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
             agent: parent.agent,
             created: now,
             outcome: SessionOutcome::None,
-            cold: None,
+            cold,
             ..Default::default()
         },
         None => SessionInfo {
@@ -327,21 +364,10 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
             title: fork_title("").into_boxed_str(),
             updated: now,
             created: now,
+            cold,
             ..Default::default()
         },
     };
-    let revert = host.session(session).and_then(SessionInfo::revert);
-    let copied: Vec<Message> = host
-        .transcript(session)
-        .map(|t| {
-            let end = t.visible_len(before_message.or(revert));
-            t.messages[..end]
-                .iter()
-                .filter(|m| !matches!(m, Message::Assistant(a) if a.completed.is_none()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
     host.upsert_session_front(info);
     host.insert_transcript(forked_id.clone(), Transcript::new(forked_id.clone(), copied));
     forked_id
@@ -681,7 +707,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
         (el, dlg::compact_rows_height(list_items.len()))
     };
     let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H - dlg::COMPACT_SECTION_H).max(0.0);
-    let scroll = dlg::compact_listbox_scroll::<H>("fork-scroll", p, scroll_h, list);
+    let scroll = dlg::compact_listbox_scroll::<H>("fork-scroll", opencode_i18n::t!("command.session.fork"), p, scroll_h, list);
     let section = dlg::compact_section_bar(p, "fork-desc", opencode_i18n::t!("dialog.fork.description"), None);
     let card = dlg::CompactCard { dialog: "fork-dialog", label: opencode_i18n::t!("command.session.fork"), search: "fork-search", divider: "fork-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)

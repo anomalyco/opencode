@@ -10,12 +10,20 @@ use rune_knobs::Knobs;
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
+use crate::pill_menu::PillMenu;
 use crate::{App, Route};
 
-pub(crate) static TODO_OPEN: Slot<bool> = Slot::new();
 pub(crate) static TODO_TICKS: Slot<Ticks> = Slot::new();
 
 impl TodosHost for App {
+    fn server_scope(&self) -> &str {
+        crate::agent_rows::active_server_scope(self)
+    }
+
+    fn active_route_matches_server(&self) -> bool {
+        crate::agent_rows::route_matches_active_server(self)
+    }
+
     fn is_session_running(&self, id: &str) -> bool {
         self.running.contains(id)
     }
@@ -49,11 +57,11 @@ impl TodosHost for App {
     }
 
     fn todo_open(&self) -> bool {
-        *self.kernel.slots.get(&TODO_OPEN)
+        crate::pill_menu::is_open(self, PillMenu::Todos)
     }
 
     fn set_todo_open(&mut self, open: bool) {
-        *self.kernel.slots.get_mut(&TODO_OPEN) = open;
+        crate::pill_menu::set(self, PillMenu::Todos, open);
     }
 
     fn todo_ticks(&self) -> &Ticks {
@@ -62,10 +70,6 @@ impl TodosHost for App {
 
     fn todo_ticks_mut(&mut self) -> &mut Ticks {
         self.kernel.slots.get_mut(&TODO_TICKS)
-    }
-
-    fn on_todo_toggled(&mut self, _open: bool) {
-        crate::subagents::shells::set_open(self, false);
     }
 
     fn todo_chip(&self, p: &Pal, key: &str, label: String, open: bool) -> El {
@@ -125,7 +129,7 @@ impl Feature<App> for TimelineExtrasFeature {
             .when(|s| s.active_session_id().is_some()),
         );
         builder
-            .register_slot(&TODO_OPEN)
+            .register_slot(&crate::pill_menu::PILL_MENU)
             .register_slot(&TODO_TICKS)
             .register_slot(&crate::agent_rows::AGENT_ROWS)
             .register_slot(&crate::question::QUESTION)
@@ -145,7 +149,7 @@ impl Feature<App> for TimelineExtrasFeature {
                             .transition(rune::Transition::none())
                             .on_background_press(|s: &mut App, tx: &mut Tx| {
                                 tx.instant();
-                                *s.kernel.slots.get_mut(&TODO_OPEN) = false;
+                                crate::pill_menu::close(s, PillMenu::Todos);
                             });
                         vec![dismiss, panel]
                     } else {
@@ -158,10 +162,10 @@ impl Feature<App> for TimelineExtrasFeature {
             EscapeLayer::<App>::new(
                 "escape.todo",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| *s.kernel.slots.get(&TODO_OPEN),
+                |s| crate::pill_menu::is_open(s, PillMenu::Todos),
                 |s, _, tx| {
                     tx.instant();
-                    *s.kernel.slots.get_mut(&TODO_OPEN) = false;
+                    crate::pill_menu::close(s, PillMenu::Todos);
                 },
             )
             .after("escape.activity"),

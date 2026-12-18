@@ -8,13 +8,6 @@ use crate::codegen::check::generic_names;
 use crate::codegen::model::{Contract, Member, MemberKind, Service};
 use crate::codegen::{Out, sig};
 
-/// Host services omitted from `wasm32` browser builds (no local child processes, `SSH_ASKPASS`,
-/// OS display-sleep blocker, native self-updater, QR pairing, embedded CEF browser/embeds, Office
-/// sidecar, or auxiliary OS windows).
-pub(in crate::codegen::rust) const DESKTOP_ONLY_SERVICES: &[&str] = &[
-    "Askpass", "Browser", "Embeds", "Office", "Power", "Process", "Qr", "Updater", "Windows",
-];
-
 /// Concrete PsychoScript record codecs and per-service typed bindings for `opencode-plugin-runtime`.
 pub fn runtime_files(c: &Contract) -> Result<Vec<(String, String)>, String> {
     let services: Vec<&Service> = c.services.iter().filter(|s| s.rust).collect();
@@ -41,7 +34,7 @@ fn runtime_service_files(c: &Contract, services: &[&Service]) -> Result<Vec<(Str
     for s in services {
         let mod_name = snake(&s.name);
         let file_stem = mod_name.trim_start_matches("r#");
-        if DESKTOP_ONLY_SERVICES.contains(&s.name.as_str()) {
+        if s.is_desktop_only() {
             mod_rs.line("#[cfg(not(target_arch = \"wasm32\"))]");
         }
         mod_rs.line(&format!("pub mod {mod_name};"));
@@ -66,7 +59,7 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
     let mut o = Out::default();
     head(&mut o, &format!("Typed host bindings for the `{}` service.", s.name));
     o.line("#![forbid(unsafe_code)]");
-    o.line("#![allow(dead_code, unused_imports)]");
+    o.line("#![allow(dead_code, unused_imports, clippy::too_many_arguments)]");
     o.blank();
     o.line("use std::collections::BTreeMap;");
     o.line("use std::rc::Rc;");

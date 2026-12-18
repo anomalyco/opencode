@@ -1,4 +1,4 @@
-//! Effort & speed tuning bar, speed submenu, and keyboard hint footer for the preset menu
+//! Effort & speed tuning bar and speed submenu for the preset menu
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
 use opencode_kit::model::effort_label;
@@ -8,9 +8,9 @@ use rune::{
 use rune_theme_opencode::icons as ic;
 
 use super::actions::{flip_speed, open_speeds, set_effort, set_speed};
-use super::state::{PresetView, Row, RowKind, row_offer};
+use super::state::{Row, row_offer};
 use super::view::{
-    HEADING, ROW_TEXT, SMALL, SMALL_MED, alt_label, keys_label, mod_label, promo_pill, speed_icon,
+    HEADING, ROW_TEXT, SMALL, SMALL_MED, alt_label, offer_tag, speed_icon,
 };
 use super::{
     Speed, bolts_of, effort_scale, format_factor, ordered_speeds, short_effort_label,
@@ -25,28 +25,13 @@ const SPEED_GAP: f32 = 7.0;
 const MARGIN: f32 = 8.0;
 /// A level's side padding, in letters of its name, when the levels share their track by length.
 const LEVEL_PAD_CHARS: f32 = 3.0;
-const HINT_TEXT: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0);
 const FOOTNOTE: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0);
 
 #[inline(never)]
-fn effort_levels(variants: &[String], has_speeds: bool) -> (Vec<Option<String>>, bool) {
-    let mut levels: Vec<Option<String>> = vec![None];
-    levels.extend(
-        effort_scale(variants.iter().map(String::as_str))
-            .into_iter()
-            .map(Some),
-    );
-    let crowded = levels.len() + if has_speeds { 2 } else { 0 } > 8;
-    (levels, crowded)
-}
-
-#[inline(never)]
-fn level_button_face(p: &Pal, level: Option<&str>, on: bool, crowded: bool) -> El {
+fn level_button_face(p: &Pal, level: &str, on: bool, crowded: bool) -> El {
     let label = short_effort_label(level, crowded);
-    let tip = level
-        .map(effort_label)
-        .unwrap_or_else(|| opencode_i18n::t!("common.default").to_owned());
-    let key_name = format!("preset-level-{}", level.unwrap_or("default"));
+    let tip = effort_label(level);
+    let key_name = format!("preset-level-{level}");
     let btn = row()
         .key(key_name)
         .role("button")
@@ -80,6 +65,7 @@ fn level_button_face(p: &Pal, level: Option<&str>, on: bool, crowded: bool) -> E
 
 #[inline(never)]
 fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
+    let has_levels = !buttons.is_empty();
     let mut level_track = row()
         .key("model-presets-levels")
         .role("group")
@@ -88,10 +74,7 @@ fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .padding(2.0)
-        .radius(6.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_in(p.border_muted));
+        .padding(2.0);
     for btn in buttons {
         level_track = level_track.child(btn);
     }
@@ -106,21 +89,21 @@ fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
                 .padding(8.0)
                 .gap(6.0)
                 .center_y()
-                .child(level_track)
+                .child(if has_levels { level_track } else { spacer() })
                 .children(speed),
         )
 }
 
-pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offered: &[Speed]) -> El {
-    let (levels, crowded) = effort_levels(&row_item.model.variants, !offered.is_empty());
+pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offered: &[Speed], menu_w: f32) -> El {
+    let levels = effort_scale(row_item.model.effort_levels());
+    let crowded = levels.len() > 6 || (menu_w < 350.0 && levels.len() > 4);
     let mut buttons = Vec::with_capacity(levels.len());
     for level in levels {
-        let on = row_item.preset.variant == level;
-        let face = level_button_face(p, level.as_deref(), on, crowded);
-        let target = level;
+        let on = row_item.preset.variant.as_deref() == Some(level.as_str());
+        let face = level_button_face(p, &level, on, crowded);
         buttons.push(face.on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
-            set_effort(s, target.clone(), true);
+            set_effort(s, level.clone(), true);
         }));
     }
     tune_bar_frame(
@@ -130,58 +113,8 @@ pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offere
     )
 }
 
-#[inline(never)]
-fn speed_button_face(p: &Pal, current: Option<&str>, offered: &[Speed], menu_open: bool) -> El {
-    let mut button = row()
-        .key("model-presets-speed")
-        .role("button")
-        .tab_index(-1)
-        .preserve_focus_on_press(true)
-        .size(28.0, 28.0)
-        .center()
-        .hover_group()
-        .help_above();
-
-    let (mut label, factor, shortcut) = if let [only] = offered {
-        button = button.checked(current.is_some());
-        (
-            speed_name(Some(&only.id)),
-            only.factor,
-            vec![alt_label().to_owned(), "F".to_owned()],
-        )
-    } else {
-        button = button.expanded(menu_open);
-        let label = format!(
-            "{} · {}",
-            opencode_i18n::t!("model.presets.speeds"),
-            speed_name(current)
-        );
-        (
-            label,
-            speed_factor(current, offered),
-            vec![alt_label().to_owned(), "⇧".to_owned(), "F".to_owned()],
-        )
-    };
-    if let Some(factor) = factor {
-        label.push_str(" · ");
-        label.push_str(&format_factor(factor));
-    }
-    let mark = match current {
-        Some(speed) => speed_icon(p, bolts_of(speed, offered)),
-        None => {
-            let bolts = u8::from(offered.iter().any(|speed| speed.faster));
-            speed_icon(p, bolts).group_opacity(0.60, 1.0)
-        }
-    };
-    button
-        .help(label.clone())
-        .help_keys(shortcut)
-        .label(label)
-        .child(mark)
-}
-
-// Rune Inline replaces the split controls in packages/app/src/providers/models/preset-menu.tsx.
-// A single alternative toggles; several need a price menu.
+// Inline: a direct toggle and a price menu, including for one alternative.
+// Both hit targets use the same actions as Option+F and Option+Shift+F.
 fn speed_button<S: PickerHost>(
     s: &S,
     p: &Pal,
@@ -191,23 +124,52 @@ fn speed_button<S: PickerHost>(
     if offered.is_empty() {
         return None;
     }
-    let button = speed_button_face(
-        p,
-        current,
-        offered,
-        s.pickers().preset_menu.speed_menu.is_open(),
-    );
-    Some(if offered.len() == 1 {
-        button.on_press(|s: &mut S, tx: &mut Tx| {
+    let target = current.map(str::to_owned).or_else(|| super::toggle_speed(offered))?;
+    let mut tip = speed_name(Some(&target));
+    if let Some(factor) = speed_factor(Some(&target), offered) {
+        tip.push_str(" · ");
+        tip.push_str(&format_factor(factor));
+    }
+    let open = s.pickers().preset_menu.speed_menu.is_open();
+    let button = || row().role("button").tab_index(-1).preserve_focus_on_press(true)
+        .h(28.0).radius(5.0).center().hover(p.hover).help_above();
+    let mark = speed_icon(p, bolts_of(&target, offered));
+    let toggle = button()
+        .key("model-presets-toggle-speed")
+        .checked(current.is_some())
+        .label(tip.clone())
+        .help(if current.is_some() { speed_name(None) } else { tip })
+        .help_keys(vec![alt_label().to_owned(), "F".to_owned()])
+        .hover_group()
+        // Reserve the same space for the clock, one bolt and two bolts.
+        .w(32.0)
+        .child(if current.is_some() { mark } else { mark.group_opacity(0.65, 1.0) })
+        .on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             flip_speed(s, true);
-        })
-    } else {
-        button.on_press(|s: &mut S, tx: &mut Tx| {
+        });
+    let title = opencode_i18n::t!("model.presets.speeds");
+    let options = button()
+        .key("model-presets-speed")
+        .expanded(open)
+        .label_static(title)
+        .help(title)
+        .help_keys(vec![alt_label().to_owned(), if cfg!(target_os = "macos") { "⇧" } else { "Shift" }.to_owned(), "F".to_owned()])
+        .w(24.0)
+        .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
+            .icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(Spring::NONE))
+        .on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             open_speeds(s, !s.pickers().preset_menu.speed_menu.is_open());
-        })
-    })
+        });
+    Some(row()
+        .center_y()
+        .radius(6.0)
+        .fill(if current.is_some() { p.layer2 } else { Color::TRANSPARENT })
+        .box_shadow(Pal::ring_in(p.border))
+        .child(toggle)
+        .child(rune::el().size(1.0, 16.0).fill(p.border))
+        .child(options))
 }
 
 fn speed_factor(speed: Option<&str>, offered: &[Speed]) -> Option<f64> {
@@ -367,7 +329,7 @@ fn speed_option_face(
             offer
                 .as_ref()
                 .filter(|_| !layout.compact)
-                .map(|o| promo_pill(p, o)),
+                .map(|o| offer_tag(p, super::offer_label(o))),
         )
         .child(
             row()
@@ -497,84 +459,4 @@ pub(super) fn speed_submenu<S: PickerHost>(
 
 pub(super) fn kbd_chip(p: &Pal, keys: &str) -> El {
     crate::keycap::from_label(p, keys, crate::keycap::Size::Sm, crate::keycap::Tone::Row)
-}
-
-fn hint_item(p: &Pal, keys: &str, label: &str) -> El {
-    row()
-        .gap(5.0)
-        .center_y()
-        .child(kbd_chip(p, keys))
-        .child(text(label.to_owned()).font(HINT_TEXT).color(p.faint))
-}
-
-pub(super) fn hints_footer(
-    p: &Pal,
-    view: PresetView,
-    single: bool,
-    active: Option<&Row<'_>>,
-    has_speeds: bool,
-) -> El {
-    let mut strip = row()
-        .key("model-presets-hints")
-        .w_full()
-        .h(30.0)
-        .pl(12.0)
-        .pr(12.0)
-        .gap(14.0)
-        .center_y()
-        .fill(p.bg_base.alpha(0.4))
-        .child(hint_item(
-            p,
-            "← →",
-            opencode_i18n::t!("model.presets.hint.effort"),
-        ));
-
-    if has_speeds {
-        strip = strip.child(hint_item(
-            p,
-            &keys_label(&[alt_label(), "F"]),
-            opencode_i18n::t!("model.presets.hint.speed"),
-        ));
-    }
-
-    // The one list has no other view for ⌘↵ to show.
-    if !single {
-        strip = strip.child(hint_item(
-            p,
-            &keys_label(&[mod_label(), "↵"]),
-            if view == PresetView::All {
-                opencode_i18n::t!("model.presets.hint.presets")
-            } else {
-                opencode_i18n::t!("model.presets.hint.all")
-            },
-        ));
-    }
-
-    if let Some(row) = active {
-        strip = strip.child(hint_item(
-            p,
-            &keys_label(&[mod_label(), "F"]),
-            if matches!(row.kind, RowKind::Preset(_)) {
-                opencode_i18n::t!("model.presets.hint.unfavorite")
-            } else {
-                opencode_i18n::t!("model.presets.hint.favorite")
-            },
-        ));
-    }
-
-    strip = strip.child(spacer()).child(hint_item(
-        p,
-        "↵",
-        if view == PresetView::All && !single {
-            opencode_i18n::t!("model.presets.hint.use")
-        } else {
-            opencode_i18n::t!("model.presets.hint.done")
-        },
-    ));
-
-    col()
-        .key("model-presets-hints-wrap")
-        .w_full()
-        .child(rune::hairline(p.border_muted).w_full())
-        .child(strip)
 }

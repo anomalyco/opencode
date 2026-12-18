@@ -26,7 +26,8 @@ fn scan_error_words(e: ScanError) -> &'static str {
     match e {
         ScanError::Camera => t!("server.connect.camera.error"),
         ScanError::Invalid => t!("server.connect.scan.invalid"),
-        ScanError::Decode => t!("server.connect.scan.failed"),
+        ScanError::Decode { stale: true } => "A new version is available. Reload the page to scan a QR code.",
+        ScanError::Decode { stale: false } => t!("server.connect.scan.failed"),
     }
 }
 
@@ -104,6 +105,31 @@ fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, video_view: &run
                 .align(Align::Center)
                 .wrap(),
         );
+    }
+    if let ScanState::Active { error: Some(ScanError::Decode { stale }) } = scan {
+        let primary = if stale {
+            crate::widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
+                .size(rune_kit::ButtonSize::Large)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    if !crate::connect::split::reload_browser_page() {
+                        dispatch_screen(s, ScreenEvent::ScanRetried, tx);
+                    }
+                })
+                .build(k)
+                .w_full()
+                .min_h(44.0)
+                .key("server-connect-scan-reload")
+        } else {
+            crate::widgets::button(t!("common.retry"), ButtonVariant::Contrast)
+                .size(rune_kit::ButtonSize::Large)
+                .on_press(|s: &mut App, tx: &mut Tx| dispatch_screen(s, ScreenEvent::ScanRetried, tx))
+                .build(k)
+                .w_full()
+                .min_h(44.0)
+                .key("server-connect-scan-retry")
+        };
+        sec = sec.child(primary);
     }
     let cancel = crate::widgets::button(t!("common.cancel"), ButtonVariant::Neutral)
         .size(rune_kit::ButtonSize::Large)

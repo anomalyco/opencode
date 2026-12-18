@@ -1,4 +1,4 @@
-//! Bounded 20-step generic undo/redo stack shared by sidebar sections and manual tab groups,
+//! Bounded 20-step generic undo/redo stack for side tab sections,
 //! routed through window-level ⌘Z / ⇧⌘Z (`crate::undo::key`).
 
 /// Maximum snapshots kept on each of the undo and redo stacks.
@@ -56,23 +56,10 @@ impl<D> UndoHistory<D> {
         to.drain(..over);
     }
 
-    /// Drops the newest undo snapshot if `pred` marks it unchanged (e.g. a cancelled rename).
-    pub fn pop_undo_if(&mut self, pred: impl FnOnce(&UndoSnapshot<D>) -> bool) {
-        if self.undo.last().is_some_and(pred) {
-            self.undo.pop();
-        }
-    }
-
     /// Drops the matching toast-backed entry when the toast's own Undo button already ran.
     pub fn forget_toast(&mut self, toast: u64) {
         if let Some(at) = self.undo.iter().rposition(|s| s.toast == Some(toast)) {
             self.undo.remove(at);
-        }
-    }
-
-    pub fn for_each_mut(&mut self, mut f: impl FnMut(&mut UndoSnapshot<D>)) {
-        for snap in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            f(snap);
         }
     }
 }

@@ -3,14 +3,17 @@
 
 pub use opencode_feature_workspace_tools::fulltext::*;
 
+use std::borrow::Cow;
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_storage::Storage;
 
 use crate::App;
+use crate::servers::runtime::same_peer_key;
 
 pub(crate) static FULLTEXT: opencode_kernel::Slot<Surfaces> = opencode_kernel::Slot::new();
 
@@ -53,6 +56,28 @@ pub(crate) fn estimated_bytes(
     total
 }
 
+fn non_empty_dir_key(dir: &str) -> Option<String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let key = opencode_servers::home::same_directory_key(trimmed);
+    (!key.is_empty()).then_some(key)
+}
+
+fn with_scoped_server<R>(app: &mut App, target: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    if same_peer_key(crate::servers::runtime::active(app), target) {
+        return Some(f(app));
+    }
+    let key = app
+        .checkout
+        .keys_untracked_ref()
+        .skip(1)
+        .find(|k| same_peer_key(k, target))
+        .cloned()?;
+    crate::servers::runtime::with_server_no_snap(app, &key, f)
+}
+
 impl FulltextHost for App {
     fn fulltext(&self) -> &Surfaces {
         self.kernel.slots.get(&FULLTEXT)
@@ -76,12 +101,62 @@ impl FulltextHost for App {
         crate::servers::runtime::active(self).as_str()
     }
 
+    fn surface_server_key(&self, which: Surface) -> Cow<'_, str> {
+        match which {
+            Surface::Palette => Cow::Borrowed(FulltextHost::active_server_key(self)),
+            Surface::Home => Cow::Owned(crate::projects::home::server(self).as_str().to_owned()),
+        }
+    }
+
     fn palette_archived(&self) -> bool {
         self.kernel.slots.get(&crate::switcher::SWITCHER).mode == crate::switcher::SwitcherMode::Archived
     }
 
+    fn surface_archived(&self, which: Surface) -> ArchivedMode {
+        match which {
+            Surface::Palette if FulltextHost::palette_archived(self) => ArchivedMode::ArchivedOnly,
+            Surface::Home if self.settings.new_navigation.archived => {
+                ArchivedMode::IncludeArchived
+            }
+            Surface::Palette | Surface::Home => ArchivedMode::ActiveOnly,
+        }
+    }
+
+    fn active_session_id_for(&self, server: &str) -> Option<&str> {
+        let target = ServerKey::new(server);
+        match &*self.route {
+            crate::Route::Session { server: route_server, id } if same_peer_key(route_server, &target) => {
+                Some(id.as_str())
+            }
+            _ => None,
+        }
+    }
+
     fn home_selected_id(&self) -> Option<String> {
         App::home_selected_id(self)
+    }
+
+    fn home_selected_for(&mut self, server: &str) -> Option<(String, Option<String>)> {
+        let target = ServerKey::new(server);
+        let sel = crate::projects::home::selection(self);
+        if !sel.server.as_ref().is_some_and(|s| same_peer_key(s, &target))
+            || sel.directory.as_deref().is_none_or(|d| d.trim().is_empty())
+        {
+            return None;
+        }
+        with_scoped_server(self, &target, |s| {
+            App::home_selected(s).map(|p| (p.id.clone(), non_empty_dir_key(&p.directory)))
+        })
+        .flatten()
+    }
+
+    fn project_dir_key<'a>(&self, dir: &'a str) -> Cow<'a, str> {
+        non_empty_dir_key(dir).map_or(Cow::Borrowed(""), Cow::Owned)
+    }
+
+    fn with_server_scope(&mut self, server: &str, op: &mut dyn FnMut(&dyn FulltextHost)) -> bool {
+        let target = ServerKey::new(server);
+        with_scoped_server(self, &target, |s| op(s)).is_some()
     }
 
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
@@ -101,9 +176,19 @@ impl FulltextHost for App {
     }
 
     fn tab_title_and_dir(&self, session_id: &str) -> Option<(&str, &str)> {
+        FulltextHost::tab_title_and_dir_for(self, FulltextHost::active_server_key(self), session_id)
+    }
+
+    fn tab_title_and_dir_for(&self, server: &str, session_id: &str) -> Option<(&str, &str)> {
+        let target = ServerKey::new(server);
         self.tabs
             .iter()
-            .find(|t| t.id == session_id && !t.title.is_empty())
+            .find(|t| {
+                !t.is_draft()
+                    && t.id == session_id
+                    && !t.title.is_empty()
+                    && same_peer_key(&t.server, &target)
+            })
             .map(|t| (t.title.as_str(), t.directory.as_str()))
     }
 

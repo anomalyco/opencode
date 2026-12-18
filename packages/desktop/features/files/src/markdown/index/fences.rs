@@ -141,8 +141,8 @@ pub(super) fn try_push_split_fence(
 
 /// Splits a top-level column-0 fenced `Block::Code` / `Block::Diff` span into monotonic `48`-line
 /// virtual band ranges covering `fence_range.start..fence_range.end`. Returns `None` for indented
-/// code blocks, fences with opening indent `> 0`, bare `\r` endings, or blocks below
-/// [`MIN_SPLIT_FENCE_LINES`].
+/// code blocks, fences with opening indent `> 0`, bare `\r` endings, math fences (`latex` / `math`),
+/// or blocks below [`MIN_SPLIT_FENCE_LINES`].
 pub(super) fn split_fence_band_ranges(
     src: &str,
     fence_range: Range<usize>,
@@ -165,13 +165,15 @@ pub(super) fn split_fence_band_ranges(
         return None;
     }
     let (ch, run) = fence_open(open_line)?;
-    let lang = open_line[run..]
+    let lang_token = open_line[run..]
         .trim()
         .split_whitespace()
         .next()
-        .unwrap_or("")
-        .to_owned()
-        .into_boxed_str();
+        .unwrap_or("");
+    if rune_kit::math::is_math_fence(Some(lang_token)) {
+        return None;
+    }
+    let lang = lang_token.to_owned().into_boxed_str();
 
     let body_start = open_range.end;
     let mut body_line_end_idx = raw_lines.len();
@@ -493,10 +495,11 @@ fn render_diff_band(
             .collect();
         line_start = line_end + 1;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let clean = rune_kit::diff::strip_ansi(line);
         let header = ["@@", "diff ", "index ", "--- ", "+++ "]
             .iter()
-            .any(|pre| line.starts_with(pre));
-        let (row_fill, ink): (Option<Color>, Color) = match line.as_bytes().first() {
+            .any(|pre| clean.starts_with(pre));
+        let (row_fill, ink): (Option<Color>, Color) = match clean.as_bytes().first() {
             _ if header => (None, p.muted),
             Some(b'+') => (Some(p.diff.add_row), p.text),
             Some(b'-') => (Some(p.diff.del_row), p.text),

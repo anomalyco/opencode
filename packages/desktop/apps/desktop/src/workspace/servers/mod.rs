@@ -292,14 +292,14 @@ fn save(list: &[Server]) {
 /// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
 /// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
 /// redirects to isn't a server. Blocks: off the app's thread only.
-pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
+pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
     use opencode_kit::servers::probe::{RequestError, info};
     let mut http = opencode_kit::servers::HttpBase {
         url: url.to_owned(),
         username: username.map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
         password: password.map(str::to_owned),
     };
-    let res = info(&http, timeout);
+    let res = info(&http, timeout).await;
     if let Some(pw) = http.password.as_mut() {
         machine::wipe_string(pw);
     }
@@ -308,6 +308,15 @@ pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout:
         Err(RequestError::Status(401 | 403)) => Health::Unauthorized,
         Err(_) => Health::Unreachable,
     }
+}
+
+pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Option<&machine::SecretString>, timeout: Duration) -> Health {
+    let mut pw = password.map(|s| s.expose_secret(str::to_owned));
+    let health = check(url, username, pw.as_deref(), timeout).await;
+    if let Some(p) = pw.as_mut() {
+        machine::wipe_string(p);
+    }
+    health
 }
 
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the

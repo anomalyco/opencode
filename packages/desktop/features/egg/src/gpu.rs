@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::compose::{DeviceKey, Frame};
 use rune::render::{EffectSite, Instance, KIND_EFFECT};
+use rune::wgpu;
 
 use super::{Egg, EggHost, draw};
 

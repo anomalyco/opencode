@@ -1,11 +1,11 @@
-//! Mutating actions for the experimental model preset menu
+//! Mutating actions for the model preset menu
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
 use rune::Tx;
 
 use super::list::CATALOG;
 use super::state::{
-    PresetView, Row, RowKind, SpeedEvent, active_row, current_preset, effective_view,
+    Row, RowKind, SpeedEvent, active_row, current_preset,
     is_favorite_model, listed_models, own_id, presets_list, rows, valid_presets,
 };
 use super::{Preset, ordered_speeds, same_models, same_preset, toggle_speed};
@@ -27,10 +27,8 @@ pub fn init_open<S: PickerHost>(s: &mut S) {
         s.pickers_mut().presets_store.save(initial);
     }
     s.pickers_mut().preset_menu.reset();
-    if s.picker_presets_single_list() {
-        let recent = super::list::recent_at_open(s);
-        s.pickers_mut().preset_menu.recent = recent;
-    }
+    let recent = super::list::recent_at_open(s);
+    s.pickers_mut().preset_menu.recent = recent;
     let start = {
         let cur = current_preset(s);
         let list = rows(s);
@@ -45,14 +43,12 @@ fn prepare_apply_preset(pk: &mut Pickers, preset: &Preset, selected: &mut Select
     let target_key = pk
         .speed_model_key(&std_key, preset.speed.as_deref())
         .unwrap_or_else(|| std_key.clone());
-    let variant = preset.variant.clone().unwrap_or_default();
-    pk.prefs.set_speed(&std_key, preset.speed.as_deref());
-    pk.prefs.set_variant(&std_key, &variant);
-    let Some(m) = pk.catalog.models.find_key(&target_key).cloned() else {
-        return false;
-    };
+    let Some(m) = pk.catalog.models.find_key(&target_key) else { return false };
+    let variant = m.resolve_effort(preset.variant.as_deref()).unwrap_or_default().to_owned();
     m.provider().clone_into(&mut selected.model.provider);
     m.id().clone_into(&mut selected.model.id);
+    pk.prefs.set_speed(&std_key, preset.speed.as_deref());
+    pk.prefs.set_variant(&std_key, &variant);
     selected.model.variant = variant;
     selected.effort = Effort::Chosen;
     pk.prefs.picked(&std_key);
@@ -113,31 +109,6 @@ pub fn move_highlight<S: PickerHost>(s: &mut S, delta: i32, tx: &mut Tx) {
     }
 }
 
-#[inline(never)]
-fn reset_view_state(pk: &mut Pickers, next: PresetView, tx: &mut Tx) {
-    pk.preset_menu.view = next;
-    pk.preset_menu.active.clear();
-    pk.preset_menu.speed_menu.step(SpeedEvent::Close);
-    pk.search.text.clear();
-    pk.search.set_selection(0, 0);
-    pk.search.focused = true;
-    tx.scroll_to_y("model-presets-scroll", 0.0);
-}
-
-pub fn set_view<S: PickerHost>(s: &mut S, next: PresetView, tx: &mut Tx) {
-    let prev_key = active_row(s).map(|r| r.model.key.to_string());
-    reset_view_state(s.pickers_mut(), next, tx);
-    let same_id = prev_key.and_then(|key| {
-        rows(s)
-            .into_iter()
-            .find(|r| r.model.key.as_ref() == key)
-            .map(|r| r.id)
-    });
-    if let Some(id) = same_id {
-        highlight_row_inner(s.pickers_mut(), id, tx);
-    }
-}
-
 pub fn adjust_row<S: PickerHost>(
     s: &mut S,
     row_id: &str,
@@ -152,7 +123,19 @@ pub fn adjust_row<S: PickerHost>(
             let mut list = presets_list(s);
             if let Some(slot) = list.get_mut(idx) {
                 *slot = next.clone();
-                s.pickers_mut().presets_store.save(list);
+                // `nextProvider` (packages/app/src/providers/models/preset-menu.tsx)
+                // changes the favorite's model key. Keep the membership list in sync
+                // or presets_list filters the replacement out on the next frame.
+                let pk = s.pickers_mut();
+                if !cur_preset.same_model(&next) {
+                    if !list.iter().any(|p| p.same_model(cur_preset)) && is_favorite_model(pk, cur_preset) {
+                        pk.toggle_favorite_key(&cur_preset.key());
+                    }
+                    if !is_favorite_model(pk, &next) {
+                        pk.toggle_favorite_key(&next.key());
+                    }
+                }
+                pk.presets_store.save(list);
             }
         }
         RowKind::Model => {
@@ -165,18 +148,16 @@ pub fn adjust_row<S: PickerHost>(
     }
 }
 
-pub fn set_effort<S: PickerHost>(s: &mut S, variant: Option<String>, apply_now: bool) {
+pub fn set_effort<S: PickerHost>(s: &mut S, variant: String, apply_now: bool) {
     let info = active_row(s).and_then(|row| {
-        if let Some(v) = &variant
-            && !row.model.variants.iter().any(|x| x == v)
-        {
+        if !row.model.effort_levels().any(|v| v == variant) {
             return None;
         }
         Some((row.id, row.kind, row.preset))
     });
     let Some((id, kind, cur)) = info else { return };
     let next = Preset {
-        variant,
+        variant: Some(variant),
         ..cur.clone()
     };
     adjust_row(s, &id, kind, &cur, next, apply_now);
@@ -225,7 +206,7 @@ pub fn flip_speed<S: PickerHost>(s: &mut S, apply_now: bool) {
 #[inline(never)]
 fn speed_menu_open_index(pk: &Pickers, row: &Row<'_>) -> Option<usize> {
     let offered = pk.speeds_for(&row.model.key);
-    if offered.len() < 2 {
+    if offered.is_empty() {
         return None;
     }
     let order = ordered_speeds(&offered);
@@ -265,12 +246,7 @@ fn next_provider_plan(pk: &Pickers, row: &Row<'_>) -> Option<(String, RowKind, P
         .position(|m| m.key == row.model.key)
         .unwrap_or(0);
     let target = peers[(cur_idx + 1) % peers.len()];
-    let variant = row
-        .preset
-        .variant
-        .as_ref()
-        .filter(|v| target.variants.iter().any(|x| x == *v))
-        .cloned();
+    let variant = target.resolve_effort(row.preset.variant.as_deref()).map(str::to_owned);
     let speed = row
         .preset
         .speed
@@ -306,15 +282,12 @@ pub fn toggle_favorite_row<S: PickerHost>(s: &mut S, row_id: &str, tx: &mut Tx) 
     let Some((kind, item_key, preset, tid, group)) = info else {
         return;
     };
-    if s.picker_presets_single_list() && effective_view(s.pickers()) == PresetView::Presets {
+    if s.pickers().search.text.trim().is_empty() {
         return toggle_favorite_in_list(s, row_id, kind, &item_key, preset, &tid, &group, tx);
     }
     match kind {
         RowKind::Preset(index) => {
             unfavorite_at(s, index);
-            if effective_view(s.pickers()) == PresetView::Presets {
-                return;
-            }
             let next_id = rows(s)
                 .into_iter()
                 .find(|r| r.model.key.as_ref() == item_key)

@@ -75,6 +75,11 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
 
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
     fn live_server(&self) -> Option<&Server>;
+    /// Whether the currently checked-out server matches the window's active route (`false` during
+    /// temporary background server checkouts such as `with_server`).
+    fn is_checked_out_server_routed(&self) -> bool {
+        true
+    }
     /// Whether this window may create, control, or close PTYs (`false` in `--read-only` / observer mode).
     fn allows_terminal_input(&self) -> bool {
         true
@@ -83,6 +88,10 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     /// Whether the host window has lost OS focus (for `?1004` focus-out reports).
     fn is_window_blurred(&self) -> bool {
         false
+    }
+    /// Background browser tabs suspend automatic terminal retries while hidden.
+    fn terminal_window_visible(&self) -> bool {
+        true
     }
     /// Whether the session composer currently owns keyboard focus.
     fn is_composer_focused(&self) -> bool {

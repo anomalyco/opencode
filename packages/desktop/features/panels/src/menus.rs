@@ -221,11 +221,14 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
     p: &Pal,
     reg: &ResolvedRegion,
     pane: SessionPane,
-    _pane_w: f32,
+    pane_w: f32,
     pose: LauncherPoseInput,
 ) -> El {
+    let top_slots = host.panel_new_slots(p, &reg.session_id, pane, pane_w);
+    let bottom_slots = host.panel_new_list_slots(p, &reg.session_id, pane, pane_w);
+    let has_plugin_slots = !top_slots.is_empty() || !bottom_slots.is_empty();
     let visible_cards = reg.launchers.iter().filter(|(_, d, _)| !d.opened).count();
-    let pose_spec = if pose.pose_enabled && pose.is_owner {
+    let pose_spec = if pose.pose_enabled && pose.is_owner && !has_plugin_slots {
         build_launcher_pose_spec(host, p, reg, pane, visible_cards, pose.env_scale)
     } else {
         None
@@ -239,7 +242,8 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
         .max_w(560.0)
         .pt(48.0)
         .pb(40.0)
-        .gap(12.0);
+        .gap(12.0)
+        .children(top_slots);
 
     for &(plugin, ref desc, launch) in &reg.launchers {
         if desc.opened {
@@ -250,6 +254,9 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
             .on_press(move |s: &mut H, tx: &mut Tx| on_launch_card_press(s, launch, id, pane, tx))
             .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_launch_hover(s, launch, id, inside, tx));
         list = list.child(card);
+    }
+    if !bottom_slots.is_empty() {
+        list = list.children(bottom_slots);
     }
 
     let mut scroller = col()

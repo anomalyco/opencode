@@ -9,7 +9,7 @@ use session_view::palette::{Elevate as _, Pal};
 use session_view::style::INSTANT;
 
 use crate::line_comments::machine::Draft;
-use crate::line_comments::{LineCommentsHost, Spot, Surface, line_comment_config, line_comment_field};
+use crate::line_comments::{LineCommentsHost, Spot, line_comment_config, line_comment_field};
 use crate::quote::comment::{self as field, FieldEvent, FieldKey};
 
 use super::{V1_LABEL, V2_TEXT, grip, hex, v1_face};
@@ -26,10 +26,7 @@ fn on_edit_draft<'a>(host: &'a mut dyn LineCommentsHost, spot: &Spot) -> &'a mut
     host.line_comments_mut().draft_text_mut(spot)
 }
 
-fn on_input_change(host: &mut dyn LineCommentsHost, spot: &Spot, mention: bool, tx: &mut Tx) {
-    if !mention {
-        return;
-    }
+fn on_input_change(host: &mut dyn LineCommentsHost, spot: &Spot, tx: &mut Tx) {
     let token = host.line_comments().mode(spot).draft().and_then(|d| field::token(&d.text));
     let now = tx.clock();
     line_comment_field(host, spot, FieldEvent::Synced { token, now }, tx);
@@ -102,14 +99,13 @@ fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, draft: &
 }
 
 /// The field both layouts share: the draft bound to the mode at `spot`, its keys stepping the
-/// field's machine, and `@` searching files where the view offers it (Files and the narrow list;
-/// the wide preview doesn't).
+/// field's machine, and `@` searching workspace files across all line-comment surfaces (including
+/// wide Review diffs; omitting it in the old web preview was a bug, `#57526`).
 fn field_input<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
-    let mention = spot.surface != Surface::Review;
     let (edit, change, key) = (spot.clone(), spot.clone(), spot.clone());
     field_input_shell(s, p, spot, draft, style, placeholder)
         .on_edit(move |s: &mut H| on_edit_draft(s, &edit))
-        .on_input_change(move |s: &mut H, tx: &mut Tx| on_input_change(s, &change, mention, tx))
+        .on_input_change(move |s: &mut H, tx: &mut Tx| on_input_change(s, &change, tx))
         .on_input_key(move |s: &mut H, ev, tx| on_input_key(s, &key, ev, tx))
 }
 

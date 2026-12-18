@@ -1450,14 +1450,9 @@ async function connected(
   toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
-    // model picker that follows lists all of them rather than the first.
-    onConnected(
-      (data.location.provider.list(location) ?? []).some(
-        (provider) => provider.integrationID === integration.id || provider.id === integration.id,
-      )
-        ? integration.id
-        : undefined,
-    )
+    // model picker that follows lists all of them rather than the first. A gateway such as LiteLLM has no provider
+    // until it discovers its models, so the picker decides once they have had time to arrive.
+    onConnected(integration.id)
     return
   }
   dialog.clear()

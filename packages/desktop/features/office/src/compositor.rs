@@ -263,7 +263,7 @@ impl OfficeCompositor {
     }
 
     #[cfg(target_os = "macos")]
-    fn maybe_poll_mac_releases(&mut self, device: &wgpu::Device, dropped_imported: bool) {
+    fn maybe_poll_mac_releases(&mut self, device: &rune::wgpu::Device, dropped_imported: bool) {
         let surface_retired = dropped_imported || registry::take_mac_gpu_evicted();
         let check_event = if surface_retired {
             MacSyncEvent::SurfaceRetired
@@ -271,7 +271,7 @@ impl OfficeCompositor {
             MacSyncEvent::FrameWithoutRetirement
         };
         if step_mac_sync(&mut self.mac_sync, check_event) == MacSyncEffect::PollDevice {
-            device.poll(wgpu::PollType::Poll).ok();
+            device.poll(rune::wgpu::PollType::Poll).ok();
             let awaiting_gpu =
                 crate::gpu_lane::in_flight_slot_count() > registry::resident_gpu_frame_count();
             let done_event = match (awaiting_gpu, surface_retired) {

@@ -192,6 +192,50 @@ pub(crate) fn other_windows_all_shown(exclude_id: &str) -> Vec<String> {
     })
 }
 
+/// Every server key whose tab or active route in any live window currently shows `session`.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn session_shown_servers(_session: &str) -> Vec<opencode_kit::servers::ServerKey> {
+    Vec::new()
+}
+
+/// Every server key whose tab or active route in any live window currently shows `session`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_shown_servers(session: &str) -> Vec<opencode_kit::servers::ServerKey> {
+    OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.life != life::Life::Kept)
+            .flat_map(|w| w.shown.iter())
+            .filter(|(_, sid)| sid == session)
+            .map(|(srv, _)| srv.clone())
+            .collect()
+    })
+}
+
+/// Every `(server, session_id)` open in a tab or active route of any OTHER live window.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn other_windows_all_shown_scoped(
+    _exclude_id: &str,
+) -> Vec<(opencode_kit::servers::ServerKey, String)> {
+    Vec::new()
+}
+
+/// Every `(server, session_id)` open in a tab or active route of any OTHER live window.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn other_windows_all_shown_scoped(
+    exclude_id: &str,
+) -> Vec<(opencode_kit::servers::ServerKey, String)> {
+    OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
+            .flat_map(|w| w.shown.iter().cloned())
+            .collect()
+    })
+}
+
 /// Whether any OTHER live window besides `exclude_id` is currently open.
 #[cfg(target_arch = "wasm32")]
 #[inline]

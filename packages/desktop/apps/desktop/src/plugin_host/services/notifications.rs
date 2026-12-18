@@ -241,8 +241,21 @@ pub fn deliver(app: &mut App, plugin: &Rc<str>, req: NotifyRequest) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (req.on_click, req.half_kind, req.vm_id);
-        crate::status_toast::say(app, req.title, req.body);
+        let _ = (req.half_kind, req.vm_id);
+        if let Some(run) = req.on_click {
+            let desc = (!req.body.trim().is_empty()).then_some(req.body);
+            let mut entry = crate::status_toast::Entry::new(req.title, desc, true);
+            entry.buttons = crate::status_toast::plugin_buttons(vec![crate::status_toast::PluginButton {
+                label: opencode_i18n::t!("common.open").to_owned(),
+                secondary: false,
+                plugin: plugin.clone(),
+                run: Some(run),
+                url: None,
+            }]);
+            crate::status_toast::show(app, entry, Some(crate::status_toast::DURATION));
+        } else {
+            crate::status_toast::say(app, req.title, req.body);
+        }
     }
 }
 
@@ -300,7 +313,9 @@ pub fn on_clicked(app: &mut App, plugin_id: &str, callback_id: &str, tx: &mut Tx
         if let Some(target) = crate::plugin_host::runtime::app_half::find(&cb.plugin_id)
             && target.script.vm_id() == cb.vm_id
         {
-            cx::enter(app, || target.script.spawn_fn(&cb.func, &[], Some(&mut *tx)).ok());
+            if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+                cx::enter(app, || (eng.spawn_fn)(&*target.script, &cb.func, &[], Some(&mut *tx)));
+            }
             crate::plugin_host::bridge::requests::carry_out(app, tx);
         }
     }

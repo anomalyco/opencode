@@ -202,7 +202,13 @@ impl App {
 
     pub(crate) fn add_pending(&mut self, p: Pending) -> bool {
         // An answered permission: a re-read before the server drops it doesn't bring it back.
-        if self.kernel.slots.get(&crate::permission::PERMISSION_SENT).replied(p.id()) {
+        if self
+            .kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked())
+            .replied(p.id())
+        {
             return false;
         }
         let mut changed = self.requests.insert((p.session().to_owned(), p.id().to_owned()));
@@ -220,7 +226,7 @@ impl App {
         self.requests.retain(|(_, r)| r != id);
         self.request_reads.forget_sse(id);
         self.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
-        self.kernel.slots.get_mut(&crate::permission::PERMISSION_SENT).0.remove(id);
+        self.remove_permission_sent(id);
         crate::notifications::answered(self, id);
     }
 

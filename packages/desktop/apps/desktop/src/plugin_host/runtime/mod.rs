@@ -4,6 +4,7 @@ pub mod app_half;
 pub(crate) mod boot;
 pub(crate) mod dormant;
 mod dormant_sweep;
+pub(crate) mod engine;
 pub(crate) mod event_wakes;
 mod first_screen;
 pub(crate) mod hot;
@@ -12,6 +13,8 @@ pub(crate) mod memory;
 pub(crate) mod plugin;
 pub(crate) mod poll_state;
 pub(crate) mod precompile;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod psbc_web;
 mod redraw;
 pub(crate) mod sidecar;
 pub mod sources;

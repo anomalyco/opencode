@@ -16,18 +16,23 @@ use super::{adopt, doze_owed, ensure_records_known};
 /// Built-in plugins declaring a top-bar (`kind: "tab"`) mobile view.
 const MOBILE_TAB_BUILTINS: &[&str] = &["review"];
 /// Built-in plugins declaring a More-drawer (`kind: "menu" | "drawer"`) mobile view.
-const MOBILE_MORE_BUILTINS: &[&str] = &["file", "terminal", "context", "details"];
+const MOBILE_MORE_BUILTINS: &[&str] = &["file", "terminal", "media", "context", "details"];
 /// All built-in plugins declaring any `PanelSpec.mobile` view (`tab`, `menu`, or `drawer`).
-const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "context", "details"];
+const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "media", "context", "details"];
 
 /// Narrow view for destination `session` (checking both `Active` and unexpired `Pending` before
 /// `*app.route` commits, so `wake_for_route` never reads the previous session's view).
 fn narrow_view_for_session<'a>(app: &'a App, session: &str) -> &'a str {
     use crate::narrow::machine::{CONVERSATION, View};
+    let active = app.checkout.active_untracked();
+    let same = |srv: &str| {
+        srv == active.as_str()
+            || crate::servers::runtime::same_peer_key(&opencode_kit::servers::ServerKey::new(srv), active)
+    };
     match &app.layout.narrow.view {
-        View::Active { session: s, view } if s.as_str() == session => view.as_str(),
-        View::Pending { session: s, view, due_at }
-            if s.as_str() == session && *app.clock < *due_at =>
+        View::Active { server, session: s, view } if same(server) && s.as_str() == session => view.as_str(),
+        View::Pending { server, session: s, view, due_at }
+            if same(server) && s.as_str() == session && *app.clock < *due_at =>
         {
             view.as_str()
         }
@@ -123,14 +128,35 @@ pub fn ensure_plugin_running(app: &mut App, id: &str) -> bool {
     }
     doze_owed(app);
     if let Some(i) = app.plugins.find(id) {
+        #[cfg(target_arch = "wasm32")]
+        app.plugins.sleep_after_record.remove(id);
         if app.plugins.list[i].running() {
             return true;
         }
-        return matches!(app.plugins.list[i].life, Life::Dormant)
-            && dormant::wake(app, id, dormant::Why::Use);
+        if matches!(app.plugins.list[i].life, Life::Loading) {
+            super::super::engine::mark_explicit(app);
+            return false;
+        }
+        if matches!(app.plugins.list[i].life, Life::Dormant) {
+            return dormant::wake(app, id, dormant::Why::Use);
+        }
+        if matches!(app.plugins.list[i].life, Life::Errored { script: None, .. }) {
+            super::super::engine::mark_explicit(app);
+            crate::plugin_host::drive(app, i, crate::plugin_host::LifeEvent::Load);
+            return app.plugins.list[i].running();
+        }
+        return false;
     }
-    adopt_later_id(app, id)
-        && app.plugins.find(id).is_some_and(|i| app.plugins.list[i].running())
+    if !adopt_later_id(app, id) {
+        return false;
+    }
+    let Some(i) = app.plugins.find(id) else {
+        return false;
+    };
+    if matches!(app.plugins.list[i].life, Life::Loading) {
+        super::super::engine::mark_explicit(app);
+    }
+    app.plugins.list[i].running()
 }
 
 /// Adopts queued plugin `id` from `later` immediately when its enabled/trust records are known.

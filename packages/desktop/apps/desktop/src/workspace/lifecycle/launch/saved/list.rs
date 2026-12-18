@@ -221,8 +221,8 @@ pub(crate) fn restore(s: &mut App) -> bool {
     let ids = sessions.iter().map(|x| x.id.to_string()).collect();
     *s.projects = projects;
     s.sessions_listed(sessions);
-    let used = crate::tabs::load_projects(&server_base).unwrap_or_default();
-    s.init_used_projects(Some(used));
+    let saved = crate::tabs::load_projects(&server_base);
+    s.init_used_projects(crate::projects::ProjectSeed::Cached(saved));
     s.sort_projects();
     s.launch.saved_list = Some(SavedList { sessions: ids });
     true
@@ -612,6 +612,9 @@ fn session_json(x: &SessionInfo) -> Value {
     }
     if let Some(message) = x.revert() {
         v["revert"] = json!({ "messageID": message });
+    }
+    if let Some(src) = x.fork_source() {
+        v["fork"] = json!({ "sessionID": src });
     }
     v
 }

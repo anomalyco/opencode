@@ -37,7 +37,7 @@ pub fn debug_build() -> bool {
 
 struct DiagnosticsHost {
     own: Rc<str>,
-    is_builtin_perf: bool,
+    is_privileged: bool,
 }
 
 impl binding::Service for DiagnosticsHost {
@@ -116,17 +116,13 @@ impl binding::Service for DiagnosticsHost {
     ) -> JsResult<()> {
         let denied = || spec::SaveResult {
             path: None,
-            error: Some("PerfExportAsync is restricted to the bundled perf window half".into()),
+            error: Some("PerfExportAsync requires a privileged or dev plugin tier".into()),
         };
-        if !self.is_builtin_perf {
+        if !self.is_privileged {
             done.resolve(denied());
             return Ok(());
         }
         let ran = cx::with_app(|app| {
-            if !app.plugins.is_builtin_plugin("perf") {
-                done.resolve(denied());
-                return;
-            }
             crate::shell::perf::start_export(app, done.into_raw());
         });
         if ran.is_none() {
@@ -138,12 +134,12 @@ impl binding::Service for DiagnosticsHost {
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let is_window_half = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    let is_builtin_perf = is_window_half && vmx.half.is_builtin("perf");
+    let is_privileged = is_window_half && opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
     binding::register(
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(DiagnosticsHost { own: vmx.half.id.clone(), is_builtin_perf }),
+        Rc::new(DiagnosticsHost { own: vmx.half.id.clone(), is_privileged }),
     )?;
     // Available on EVERY build channel (local, dev, beta, prod); targets a window half only.
     method(ctx, obj, binding::KEY_PERF.as_str(), move |ctx, _| {
@@ -174,16 +170,17 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             Ok(crate::shell::perf::snapshot::to_summary_js_val(ctx, &snap))
         })
     });
+    #[cfg(feature = "perf-monitor")]
     let perf_plugin = vmx.half.id.clone();
+    let perf_privileged = opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
     method(ctx, obj, binding::KEY_PERF_CONTROL.as_str(), move |ctx, args| {
         if !is_window_half {
             return Ok(ctx.new_str("noWindow"));
         }
-        let allowed = cx::with_app(|app| app.plugins.is_builtin_plugin(&perf_plugin));
-        let Some(is_builtin) = allowed else {
-            return Ok(ctx.new_str("noWindow"));
-        };
-        if !is_builtin {
+        if !perf_privileged {
+            return Ok(ctx.new_str("denied"));
+        }
+        if cx::with_app(|_| ()).is_none() {
             return Ok(ctx.new_str("noWindow"));
         }
         let Some(action) = ctx.as_str(arg_val(args, 0)) else {
@@ -266,12 +263,15 @@ fn perf_snapshot_stamp(pub_rev: u64, _snap: &crate::shell::perf::snapshot::PerfS
 
 /// What `Diagnostics.Get(name)` answers now.
 pub fn get(app: &App, name: &str) -> Data {
-    use session_view::knobs::{SOURCES_ENABLED, SOURCES_ICONS};
+    use session_view::knobs::SOURCES_ICONS;
     let k = &app.diag.knobs;
     let on = |v: f32| v > 0.5;
     let word = |s: &str| Data::String(s.to_owned());
     match name {
-        "sources.enabled" => word(if on(k.get(&SOURCES_ENABLED)) { "on" } else { "off" }),
+        "media.enabled" => word(if app.settings.transcript_media() { "on" } else { "off" }),
+        "media.indexed" => Data::Bool(app.active_session_id().is_some_and(|sid| crate::session::media::index(app, sid).is_some())),
+        "sources.enabled" => word(if app.settings.sources() { "on" } else { "off" }),
+        "find.previews.enabled" => word(if app.settings.find_previews() { "on" } else { "off" }),
         "sources.icons" => word(if on(k.get(&SOURCES_ICONS)) { "site" } else { "letters" }),
         "perf.seed" => crate::shell::perf::seed_view_data(app),
         _ if !debug_build() => Data::Nil,

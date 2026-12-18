@@ -4,7 +4,7 @@
 with no `gap`, no `truncate` on the title `<text>`, and no `flexShrink={0}` on the `"Running"` `<text>`, so long
 subagent titles run straight into the status column and shrink `"Running"` (e.g. `...fiRunnin`). `ShellTab`
 (`packages/tui/src/routes/session/composer/shell-tab.tsx:121-141`) also omits `truncate`, hard-clipping long commands
-at the right edge. Only `ScriptsTab` (`packages/tui/src/routes/session/composer/scripts-tab.tsx:132-159`) and
+at the right edge. Only `JobsTab` (`packages/tui/src/routes/session/composer/jobs-tab.tsx:137-173`) and
 `TerminalsTab` (`packages/tui/src/routes/session/composer/terminals-tab.tsx:102-103`) truncate cleanly (`gap={1}`,
 `truncate`, `flexShrink={0}`).
 
@@ -13,5 +13,5 @@ title or command at the end with `…` before it is set, keeps a 2-column `gap` 
 the badge, so long titles never touch or shrink the badge, which keeps the row's right edge (X04-subagents-view).
 
 **Reason.** Defects the TypeScript client shares are fixed in Rust and recorded as deviations; the TypeScript bug is
-left alone for now. Rust follows the layout `ScriptsTab` and `TerminalsTab` intend so long subagent titles and shell
+left alone for now. Rust follows the layout `JobsTab` and `TerminalsTab` intend so long subagent titles and shell
 commands stay readable without colliding with the status column.

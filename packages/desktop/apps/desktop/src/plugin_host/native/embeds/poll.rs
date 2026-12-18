@@ -20,13 +20,22 @@ use crate::App;
 pub fn is_embed_tab(app: &App, tab_id: u64) -> bool {
     app.kernel.slots.get(&EMBEDS).is_embed_tab(tab_id)
         || crate::surfaces::files::pdf::is_pdf_tab(app, tab_id)
+        || crate::surfaces::mcp_apps::is_mcp_app_tab(app, tab_id)
 }
 
 /// Embed tab IDs currently mounted in a visible surface (panel, dialog, popover, slot, or open
 /// auxiliary window) plus embeds currently loading their initial document.
 pub fn active_mounted_tab_ids(app: &App) -> Vec<u64> {
     #[cfg(not(target_arch = "wasm32"))]
-    let mut out = crate::surfaces::files::pdf::active_visible_tab_ids(app);
+    let mut out = {
+        let mut ids = crate::surfaces::files::pdf::active_visible_tab_ids(app);
+        for tid in crate::surfaces::mcp_apps::active_visible_tab_ids(app) {
+            if !ids.contains(&tid) {
+                ids.push(tid);
+            }
+        }
+        ids
+    };
     #[cfg(target_arch = "wasm32")]
     let mut out = Vec::new();
     let embeds = app.kernel.slots.get(&EMBEDS);
@@ -72,7 +81,9 @@ pub fn active_mounted_tab_ids(app: &App) -> Vec<u64> {
 
 /// Handles an engine-initiated tab close for a plugin embed tab.
 pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
-    if crate::surfaces::files::pdf::on_engine_tab_closed(app, tab_id) {
+    if crate::surfaces::files::pdf::on_engine_tab_closed(app, tab_id)
+        || crate::surfaces::mcp_apps::on_engine_tab_closed(app, tab_id)
+    {
         return true;
     }
     let Some(embed_id) = app.kernel.slots.get_mut(&EMBEDS).tab_to_embed.remove(&tab_id) else {
@@ -158,6 +169,7 @@ pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
 /// Closes every embed owned by this window (called on window close/quit).
 pub fn close_all(app: &mut App) {
     crate::surfaces::files::pdf::close_all(app);
+    crate::surfaces::mcp_apps::close_all(app);
     let tabs: Vec<u64> = app.kernel.slots.get(&EMBEDS).tab_to_embed.keys().copied().collect();
     for _tid in tabs {
         #[cfg(not(target_arch = "wasm32"))]

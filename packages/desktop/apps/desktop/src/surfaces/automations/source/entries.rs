@@ -140,12 +140,17 @@ pub fn multi_project(all: &[Entry]) -> bool {
 
 pub(super) fn return_tab_dir(s: &App, server: &ServerKey) -> Option<String> {
     let uid = s.gestures.home_return_tab.as_deref()?;
-    let tab = s.tab(uid).filter(|t| t.server == *server)?;
-    let dir = s
-        .session(&tab.id)
-        .map(|i| i.directory.as_str())
-        .filter(|d| !d.is_empty())
-        .unwrap_or(tab.directory.as_str());
+    let tab = s.tab(uid).filter(|t| crate::servers::runtime::same_peer_key(&t.server, server))?;
+    let dir = if !tab.is_draft()
+        && crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s))
+    {
+        s.session(&tab.id)
+            .map(|i| i.directory.as_str())
+            .filter(|d| !d.is_empty())
+            .unwrap_or(tab.directory.as_str())
+    } else {
+        tab.directory.as_str()
+    };
     (!dir.is_empty()).then(|| dir.to_owned())
 }
 

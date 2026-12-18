@@ -6,11 +6,12 @@
 //! the same path merge under one row keyed by the id of its first change.
 
 use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolFileSummary, ToolPayload, ToolStatus};
 use rune::{El, col};
 
-use super::{Call, Ctx, relative, sub_key};
+use super::{Call, Ctx, relative, sub_key, write_file_disclosure_key, write_script_file_disclosure_key};
 use crate::TimelineHost;
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::palette::Pal;
@@ -123,15 +124,12 @@ fn estimate_entries_height_in<'f>(
     if items.is_empty() {
         return None;
     }
-    let mut h = 0.0f32;
+    let (mut h, mut key_buf) = (0.0f32, String::new());
     for (idx, item) in items.into_iter().enumerate() {
         h += if idx == 0 { 32.0 } else { 31.0 };
         let shown = relative(item.path, session_dir);
-        if is_open_in(
-            expanded,
-            &sub_key(item.disc_id, format!("file:{shown}")),
-            default_open,
-        ) {
+        let k = write_file_disclosure_key(&mut key_buf, item.disc_id, shown);
+        if is_open_in(expanded, k, default_open) {
             if item.patch_count > 0 {
                 let min_lines = if item.patch_count > 1 && item.all_chain {
                     item.patch_add.abs_diff(item.patch_del)
@@ -179,7 +177,7 @@ fn estimate_files_row_lower_bound_in(
     if steps.is_empty() {
         return None;
     }
-    let mut total = 0.0f32;
+    let (mut total, mut key_buf) = (0.0f32, String::new());
     let mut i = 0usize;
     let mut runs = 0usize;
     while i < steps.len() {
@@ -290,11 +288,8 @@ fn estimate_files_row_lower_bound_in(
             run_h += if idx == 0 { 32.0 } else { 31.0 };
             if *count > 0 && !*uncertain {
                 let shown = relative(path, session_dir);
-                if is_open_in(
-                    expanded,
-                    &sub_key(disc_id, format!("file:{shown}")),
-                    default_open,
-                ) {
+                let k = write_file_disclosure_key(&mut key_buf, disc_id, shown);
+                if is_open_in(expanded, k, default_open) {
                     let min_lines = if *count > 1 && *chain {
                         add.abs_diff(*del)
                     } else {
@@ -484,11 +479,18 @@ pub(crate) fn estimate_changes_height<S: TimelineHost>(
     )
 }
 
+/// Zero-allocation `Display` adapter for [`change_id`].
+pub(crate) struct ChangeId<'a>(pub(crate) &'a str, pub(crate) &'a str, pub(crate) usize);
+
+impl std::fmt::Display for ChangeId<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}-file-{}", self.0, self.1, self.2)
+    }
+}
+
 /// The id of the change at offset `index` of script `script` in assistant message `msg`: its
 /// card's call and disclosure key.
-pub fn change_id(msg: &str, script: &str, index: usize) -> String {
-    format!("{msg}-{script}-file-{index}")
-}
+pub fn change_id(msg: &str, script: &str, index: usize) -> String { ChangeId(msg, script, index).to_string() }
 
 /// Whether a script file change renders as an expandable accordion row rather than a static
 /// `counts_row_summary`. Every inline-patch change, every patchless `Added` (`Created`) or
@@ -538,6 +540,7 @@ fn has_open_fallback_in(
     if !default_open && !expanded.any_script_file_active() {
         return false;
     }
+    let mut key_buf = String::new();
     for st in steps {
         if let crate::turns::Step::Change {
             msg,
@@ -548,8 +551,8 @@ fn has_open_fallback_in(
         } = st
         {
             let shown = relative(&file.file, session_dir);
-            let k = sub_key(&change_id(msg, script, *index), format!("file:{shown}"));
-            if is_open_in(expanded, &k, default_open)
+            let k = write_script_file_disclosure_key(&mut key_buf, msg, script, *index, shown);
+            if is_open_in(expanded, k, default_open)
                 && steps.iter().any(|other| matches!(other, crate::turns::Step::Change { file: f, .. } if f.file == file.file && !f.is_card()))
             {
                 return true;
@@ -597,14 +600,15 @@ fn block_has_open_fallback_in(
             None => first_by_path.push((&file.file, i, !file.is_card())),
         }
     }
+    let mut key_buf = String::new();
     first_by_path.into_iter().any(|(path, first_i, has_lazy)| {
         if !has_lazy {
             return false;
         }
         let (m, sc, idx, ..) = list[first_i];
         let shown = relative(path, session_dir);
-        let k = sub_key(&change_id(m, sc, idx), format!("file:{shown}"));
-        is_open_in(expanded, &k, default_open)
+        let k = write_script_file_disclosure_key(&mut key_buf, m, sc, idx, shown);
+        is_open_in(expanded, k, default_open)
     })
 }
 
@@ -644,7 +648,7 @@ fn output_at<'m, Id>(
     }
     key_buf.clear();
     // Writing into a `String` cannot fail.
-    write!(key_buf, "{msg}-{script}-file-{index}").ok();
+    write!(key_buf, "{}", ChangeId(msg, script, index)).ok();
     output_after.get(key_buf.as_str())
 }
 
@@ -692,6 +696,16 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
     output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> El {
+    // A patchless deletion may render separately as a counts row. Use the final status
+    // across the script, including changes after an Output row, for the file menu.
+    let mut deleted = std::collections::BTreeSet::new();
+    for (_, _, _, file, _) in list {
+        if file.status == Some(opencode_kit::model::FileChangeStatus::Deleted) {
+            deleted.insert(file.file.as_ref());
+        } else {
+            deleted.remove(file.file.as_ref());
+        }
+    }
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
     let mut key_buf = String::new();
@@ -728,14 +742,16 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
             } else {
                 0
             };
-            let tag = (u8::from(last_in_card), file_ver);
+            let mut hash = rustc_hash::FxHasher::default();
+            (file_ver, &deleted).hash(&mut hash);
+            let tag = (u8::from(last_in_card), hash.finish());
             let drawn = super::cached_tag(s, p, cx, &probes, tag, || {
                 let items: Vec<(Call, &str, &ToolFileSummary)> = diffs
                     .iter()
                     .zip(&probes)
                     .map(|(&i, probe)| (*probe, list[i].0, list[i].3))
                     .collect();
-                super::files::stacked_script_changes(s, p, cx, &items, (true, last_in_card))
+                super::files::stacked_script_changes(s, p, cx, &items, (true, last_in_card), &deleted)
             });
             card = card.child(col().key(format!("patch-{}", ids[0])).w_full().child(drawn));
         }

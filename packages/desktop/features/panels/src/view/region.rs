@@ -9,13 +9,13 @@ use opencode_ui::palette::Pal;
 use rune::{Cx, El, Tx, el};
 
 use self::frame::{
-    assemble_region_body, closing_side_body_params, empty_side_body, finish_side_card,
-    finish_side_region, finish_story_card, focus_side_body, prepare_closing_side_body,
-    prepare_open_side_body, prepare_region_body, prepare_side_frame, prepare_story_card,
-    side_bottom_corners, side_card_base, side_region_outer_base, wrap_body_clip,
-    wrap_side_body_inner,
+    assemble_region_body, empty_side_body, finish_side_card, finish_side_region,
+    finish_story_card, focus_side_body, prepare_open_side_body, prepare_region_body,
+    prepare_side_frame, prepare_story_card, side_bottom_corners, side_card_base,
+    side_region_outer_base, wrap_body_clip, wrap_side_body_inner,
 };
-use self::slot::{SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot_width};
+pub(crate) use self::slot::SLOT_EPS;
+use self::slot::{SlotAxis, SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot};
 use super::{pane_box, split_handle};
 use crate::SessionPane;
 use crate::host::PanelsHost;
@@ -24,10 +24,12 @@ use crate::resize::{SlotMotion, SlotPhase};
 use crate::state::flight::PaneFlight;
 use crate::state::{ResolvedEntry, ResolvedRegion, side_mounted};
 
-/// Keep the cached header subscribed only until its own live width settles.
-fn apply_slot_width<H: PanelsHost + 'static>(
+/// Keep a slot subscribed only until its own live width or height settles.
+#[allow(clippy::too_many_arguments)]
+fn apply_slot<H: PanelsHost + 'static>(
     host: &H,
     node: El,
+    axis: SlotAxis,
     slot: &rune::Live<f32>,
     motion: &Rc<SlotMotion>,
     target: f32,
@@ -35,7 +37,7 @@ fn apply_slot_width<H: PanelsHost + 'static>(
     dragging: bool,
 ) -> El {
     let (node, token) =
-        match prepare_slot_width(host, node, slot, motion, target, animate, dragging) {
+        match prepare_slot(host, node, axis, slot, motion, target, animate, dragging) {
             SlotWidthPrep::Ready(done) => return done,
             SlotWidthPrep::Flight { node, token } => (node, token),
         };
@@ -52,6 +54,30 @@ fn apply_slot_width<H: PanelsHost + 'static>(
     .on_anim_complete(move |_: &mut H, token, _, _| {
         dispatch_slot(&m_done, &l_done, SlotEvent::Completed(token));
     })
+}
+
+fn apply_slot_width<H: PanelsHost + 'static>(
+    host: &H,
+    node: El,
+    slot: &rune::Live<f32>,
+    motion: &Rc<SlotMotion>,
+    target: f32,
+    animate: bool,
+    dragging: bool,
+) -> El {
+    apply_slot(host, node, SlotAxis::Width, slot, motion, target, animate, dragging)
+}
+
+pub(crate) fn apply_slot_height<H: PanelsHost + 'static>(
+    host: &H,
+    node: El,
+    slot: &rune::Live<f32>,
+    motion: &Rc<SlotMotion>,
+    target: f32,
+    animate: bool,
+    dragging: bool,
+) -> El {
+    apply_slot(host, node, SlotAxis::Height, slot, motion, target, animate, dragging)
 }
 
 /// The chat header is built before the side region consumes the pending flight.
@@ -105,7 +131,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                 s.side_untracked().drawn_rects.side.set(Some(r));
                 tx.live_only();
             });
-        if shown && side_mounted(host) {
+        if side_mounted(host) {
             let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
             let body_key = super::pane::stack_region_key(
                 &mut body_key_buf,
@@ -113,71 +139,56 @@ pub fn side_region<H: PanelsHost + 'static>(
                 "side-body-",
                 host.active_session_id().unwrap_or("none"),
             );
-            let (body, bottom_corners) = if !prep.col_open {
-                let (reg, closing_ver) = prepare_closing_side_body(host, p, prep.w, scale);
-                let body = rune::memo(body_key, closing_ver, || {
-                    let inner = match reg {
-                        Some(reg) => {
-                            let c = closing_side_body_params(host, &reg);
-                            region_body(
-                                host,
-                                p,
-                                &reg,
-                                c.panes,
-                                prep.w,
-                                c.col_h,
-                                c.col_h,
-                                scale,
-                                c.ratio,
-                                None,
-                                c.held,
-                                (None, None),
-                                (false, prep.in_strip, false),
-                            )
-                        }
-                        None => empty_side_body(),
-                    };
-                    wrap_side_body_inner(inner)
-                });
-                (body, None)
+            let measured = if !prep.col_open {
+                side.col_drag_h.get()
+            } else if prep.resizing_bottom {
+                None
+            } else if bottom_reserve > 0.5
+                && cx.layout_with("side-bottom-spacer", |r| r[3] <= 0.5) == Some(true)
+            {
+                side.col_base_h
+                    .get()
+                    .map(|base| (base - bottom_reserve).max(0.0))
+                    .or_else(|| side.col_drag_h.get())
+                    .or_else(|| {
+                        cx.layout_with("side-column", |r| r[3])
+                            .map(|m| (m - bottom_reserve).max(0.0))
+                    })
             } else {
-                let measured = (!prep.resizing_bottom)
-                    .then(|| cx.layout_with("side-column", |r| r[3]))
-                    .flatten();
-                let open = prepare_open_side_body(
-                    host,
-                    p,
-                    &prep,
-                    zoomed_w,
-                    bottom_reserve,
-                    scale,
-                    measured,
-                );
-                let bottom_corners = open.bottom_corners;
-                // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
-                let body = rune::region_with(body_key, open.body_inputs, || {
-                    let inner = match open.reg.as_deref() {
-                        Some(reg) => region_body(
-                            host,
-                            p,
-                            reg,
-                            open.panes,
-                            open.body_w,
-                            open.exact_col_h,
-                            open.body_col_h,
-                            scale,
-                            open.ratio,
-                            open.pose_target,
-                            open.held,
-                            (open.cs_key.as_deref(), open.csp_key.as_deref()),
-                            (open.pane_visible, prep.in_strip, open.unlisted),
-                        ),
-                        None => empty_side_body(),
-                    };
-                    wrap_side_body_inner(inner)
-                });
-                (body, bottom_corners)
+                cx.layout_with("side-column", |r| r[3])
             };
+            let open = prepare_open_side_body(
+                host,
+                p,
+                &prep,
+                zoomed_w,
+                bottom_reserve,
+                scale,
+                measured,
+            );
+            let bottom_corners = open.bottom_corners;
+            // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
+            let body = rune::region_with(body_key, open.body_inputs, || {
+                let inner = match open.reg.as_deref() {
+                    Some(reg) => region_body(
+                        host,
+                        p,
+                        reg,
+                        open.panes,
+                        open.body_w,
+                        open.exact_col_h,
+                        open.body_col_h,
+                        scale,
+                        open.ratio,
+                        open.pose_target,
+                        open.held,
+                        (open.cs_key.as_deref(), open.csp_key.as_deref()),
+                        (open.pane_visible, open.body_in_strip, open.unlisted),
+                    ),
+                    None => empty_side_body(),
+                };
+                wrap_side_body_inner(inner)
+            });
             card = card.child(wrap_body_clip(p, body, !sliding, bottom_corners));
         }
         finish_side_card(card, prep.col_open, shown)

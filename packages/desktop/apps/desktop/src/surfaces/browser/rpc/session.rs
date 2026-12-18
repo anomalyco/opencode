@@ -227,10 +227,10 @@ impl SessionAttachment {
             cmd.cancel_cleanup(self, app, None);
         }
         if !self.pending_close_tabs.is_empty() {
-            let sid = self.session_id.clone();
+            let (server, sid) = (self.server_key.clone(), self.session_id.clone());
             for item in std::mem::take(&mut self.pending_close_tabs) {
                 super::agent_tabs::close_failed_open_if_eligible(
-                    app, &sid, self.frames.get(&item.host_id), &item, Some("disposed"), None,
+                    app, &server, &sid, self.frames.get(&item.host_id), &item, Some("disposed"), None,
                 );
             }
         }

@@ -17,7 +17,7 @@ use self::ops::{
     should_poll_submenu, step_moved, step_submenu_cell, wake_at_secs,
 };
 use super::menu::Menu;
-use super::{PopupHost, Search, Shown, focus, submenu};
+use super::{Live, PopupHost, Search, Shown, focus, submenu};
 
 type PickFn<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
 
@@ -100,6 +100,37 @@ pub fn open_drawn<S: PopupHost + 'static>(
     pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
 ) {
     open_drawn_inner(s, menu, None, anchor.into(), tx, Box::new(pick));
+}
+
+/// [`open_drawn`] with rows `rows` builds: picking an `Item::keep_open` row runs `toggle` with
+/// its id and leaves the menu open, its rows built again (the check flips); any other pick
+/// closes it and runs `pick`.
+pub fn open_drawn_live<S: PopupHost + 'static>(
+    s: &mut S,
+    rows: impl Fn(&S) -> Menu + 'static,
+    anchor: impl Into<PopupAnchor>,
+    tx: &mut Tx,
+    toggle: impl Fn(&mut S, &str, &mut Tx) + 'static,
+    pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
+) {
+    let initial = rows(s);
+    open_drawn_inner(s, initial, None, anchor.into(), tx, Box::new(pick));
+    if let Some(shown) = s.popup_mut().shown.as_mut() {
+        shown.live = Some(Live { rows: Rc::new(rows), toggle: Rc::new(toggle) });
+    }
+}
+
+/// Picks `id` without closing when it's an `Item::keep_open` row of a live menu.
+fn pick_kept<S: PopupHost + 'static>(s: &mut S, id: &str, tx: &mut Tx) -> bool {
+    let Some(live) = s.popup().shown.as_ref().filter(|m| m.menu.keeps_open(id)).and_then(|m| m.live.clone()) else {
+        return false;
+    };
+    (live.toggle)(s, id, tx);
+    let menu = (live.rows)(s);
+    if let Some(shown) = s.popup_mut().shown.as_mut() {
+        shown.menu = menu;
+    }
+    true
 }
 
 /// Opens a drawn menu with a live search field focused above its rows: `rows` rebuilds the menu
@@ -203,6 +234,7 @@ fn open_drawn_inner<S: PopupHost + 'static>(
         opened: plan.opened,
         search,
         highlight: None,
+        live: None,
         pick,
     });
     s.popup().submenu.set(submenu::State::Steady);
@@ -340,6 +372,9 @@ pub(super) fn choose<S: PopupHost + 'static>(s: &mut S, n: usize, tx: &mut Tx) {
         }
         return;
     }
+    if pick_kept(s, &id, tx) {
+        return;
+    }
     close(s, Some(&id), focus::Reason::Picked, tx);
 }
 
@@ -362,6 +397,9 @@ pub(super) fn choose_at<S: PopupHost + 'static>(s: &mut S, level: usize, m: usiz
     else {
         return;
     };
+    if pick_kept(s, &id, tx) {
+        return;
+    }
     close(s, Some(&id), focus::Reason::Picked, tx);
 }
 
@@ -412,6 +450,9 @@ pub(super) fn pick_at<S: PopupHost + 'static>(s: &mut S, at: [f32; 2], tx: &mut 
     let Some(id) = hit_test_row(&s.popup().rows.borrow(), at) else {
         return false;
     };
+    if pick_kept(s, &id, tx) {
+        return true;
+    }
     close(s, Some(&id), focus::Reason::Picked, tx);
     true
 }

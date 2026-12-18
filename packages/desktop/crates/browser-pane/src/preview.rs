@@ -684,6 +684,7 @@ pub(crate) fn new_tab(id: u64, url: String, surface: TabSurface, viewport_pt: (f
         title: String::new(),
         loading: false,
         audible: false,
+        audio: Default::default(),
         can_go_back: false,
         can_go_forward: false,
         zoom: 1.0,

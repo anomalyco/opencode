@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use opencode_kit::machine_path::is_machine_path;
 use opencode_kit::path::{basename, infer_home};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use rune_markdown::{Event, Options, Parser, ReferenceDefinitions, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaTag {
@@ -150,8 +150,17 @@ pub fn media_folders(codes: &[(&str, Option<&str>)]) -> HashMap<String, String> 
     folders
 }
 
-pub(crate) fn md_options() -> Options {
+/// Matches `rune-kit-core`'s `markdown::parser::PARSER_MAX_BLOCK_DEPTH` so media discovery agrees
+/// with the renderer on deeply nested lists and blockquotes.
+const PARSER_MAX_BLOCK_DEPTH: usize = 1024;
+
+fn md_options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+#[inline]
+pub(crate) fn markdown_parser(src: &str) -> Parser<'_> {
+    Parser::new_ext_with_max_block_depth(src, md_options(), PARSER_MAX_BLOCK_DEPTH)
 }
 
 /// Collects non-fenced, non-link inline code spans from Markdown in document order.
@@ -161,13 +170,13 @@ fn inline_code_spans(markdown: &str) -> Vec<String> {
     }
     let mut out = Vec::new();
     let (mut link_depth, mut code_block_depth) = (0usize, 0usize);
-    for event in Parser::new_ext(markdown, md_options()) {
+    for event in markdown_parser(markdown) {
         match event {
             Event::Start(Tag::Link { .. }) => link_depth += 1,
             Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
             Event::End(TagEnd::Link) => link_depth = link_depth.saturating_sub(1),
             Event::End(TagEnd::CodeBlock) => code_block_depth = code_block_depth.saturating_sub(1),
-            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => out.push(text.into_string()),
+            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => out.push(text.into_owned()),
             _ => {}
         }
     }
@@ -281,7 +290,15 @@ pub struct LineGroup {
 /// Extracts per-line media galleries from `markdown` in document order, deduplicating against
 /// explicit `![...](path)` Markdown images, earlier lines in the same reply, and `skip`.
 pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, HashMap<String, String>) {
-    if !markdown.contains('`') {
+    reply_groups(markdown, skip, None)
+}
+
+pub(crate) fn reply_groups(
+    markdown: &str,
+    skip: &[String],
+    indexed: Option<&[super::index::ReplyAsset]>,
+) -> (Vec<LineGroup>, HashMap<String, String>) {
+    if indexed.map_or_else(|| !markdown.contains('`'), |rows| rows.is_empty()) {
         return (Vec::new(), HashMap::new());
     }
     // Collect explicit Markdown image sources first so mentions never duplicate them.
@@ -311,14 +328,21 @@ pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, 
     let mut block_stack: Vec<ActiveBlock> = Vec::new();
     let mut raw_blocks: Vec<(usize, Vec<String>)> = Vec::new();
 
-    for (event, range) in Parser::new_ext(markdown, md_options()).into_offset_iter() {
+    for (event, range) in markdown_parser(markdown).into_offset_iter() {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Image { dest_url, .. } => {
                     seen.push(dest_url.replace('\\', "/"));
-                    tag_stack.push(TagKind::Other);
+                    // Alt text belongs to the explicit image, not to an independent gallery.
+                    link_depth += 1;
+                    tag_stack.push(TagKind::Link);
                 }
-                Tag::Link { .. } => {
+                Tag::Link { dest_url, .. } => {
+                    if let (Some(block), Some(rows)) = (block_stack.last_mut(), indexed)
+                        && let Some(row) = rows.iter().find(|row| row.text.as_ref() == dest_url.as_ref())
+                    {
+                        block.mentions.push(row.path.to_string());
+                    }
                     link_depth += 1;
                     tag_stack.push(TagKind::Link);
                 }
@@ -374,7 +398,24 @@ pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, 
                 }
                 _ => {}
             },
+            Event::Text(text) if link_depth == 0 && code_block_depth == 0 && indexed.is_some() => {
+                if let (Some(block), Some(rows)) = (block_stack.last_mut(), indexed) {
+                    for row in rows {
+                        if row.occurs_in(&text) {
+                            block.mentions.push(row.path.to_string());
+                        }
+                    }
+                }
+            }
             Event::Code(text) if link_depth == 0 && code_block_depth == 0 => {
+                if let Some(rows) = indexed {
+                    if let Some(block) = block_stack.last_mut()
+                        && let Some(row) = rows.iter().find(|row| row.text.as_ref() == text.trim())
+                    {
+                        block.mentions.push(row.path.to_string());
+                    }
+                    continue;
+                }
                 let raw = &markdown[range.clone()];
                 let trimmed = raw.trim_matches('`');
                 let media = media_mention_path(&text);
@@ -442,14 +483,14 @@ pub(crate) fn middle_truncate(path: &str, max_chars: usize) -> String {
     out
 }
 
-pub(crate) fn format_reference_defs(defs: &pulldown_cmark::RefDefs) -> String {
+pub(crate) fn format_reference_defs(defs: &ReferenceDefinitions<'_>) -> String {
     let mut out = String::new();
     for (label, def) in defs.iter() {
         if def.dest.contains(['<', '>']) {
             continue;
         }
         out.push_str("\n\n[");
-        out.push_str(label.as_ref());
+        out.push_str(label.as_str());
         out.push_str("]: <");
         for piece in def.dest.split(['\r', '\n']) {
             out.push_str(piece);
@@ -478,7 +519,7 @@ pub(crate) fn format_reference_defs(defs: &pulldown_cmark::RefDefs) -> String {
 
 /// Formats Markdown reference definitions so split slices keep link targets intact.
 pub fn reference_definitions(src: &str) -> String {
-    format_reference_defs(Parser::new_ext(src, md_options()).reference_definitions())
+    format_reference_defs(markdown_parser(src).reference_definitions())
 }
 
 /// Whether `slice` produces visible Markdown when rendered with `ref_defs`.
@@ -490,7 +531,7 @@ pub fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
         return true;
     }
     let full = format!("{slice}{ref_defs}");
-    Parser::new_ext(&full, md_options()).next().is_some()
+    markdown_parser(&full).next().is_some()
 }
 
 /// The host to ask a favicon for: a public name, not GitHub's (it keeps its mark), nor a

@@ -50,12 +50,12 @@ impl Server {
 
     /// Authenticated media bytes from `path` (up to [`MAX_MEDIA_BYTES`]), sending credentials
     /// strictly via the `Authorization` HTTP header (never query parameters) with zero redirects.
-    pub fn get_media_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
+    pub async fn get_media_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
         #[cfg(not(target_arch = "wasm32"))]
         let timeout = Duration::from_secs(300);
         #[cfg(target_arch = "wasm32")]
         let timeout = Duration::from_secs(60);
-        self.exchange_with_limit("GET", path, None, Some(timeout), &[], MAX_MEDIA_BYTES)?
+        self.exchange_with_limit("GET", path, None, Some(timeout), &[], MAX_MEDIA_BYTES).await?
             .bytes("GET", path)
     }
 }

@@ -52,6 +52,11 @@ pub fn toolbar(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub fn preview(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn status(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
     None
 }
@@ -250,7 +255,7 @@ impl DictationHost for App {
             SubmitKind::QueueFirst => crate::send::SubmitMode::QueueFirst,
             SubmitKind::InPlace => crate::send::SubmitMode::InPlace,
         };
-        self.submit_mode_from(mode, launch_from, tx);
+        self.submit_mode_from(mode, crate::send::PromptOrigin::Dictation(launch_from), tx);
     }
 }
 

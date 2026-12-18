@@ -77,7 +77,11 @@ const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace
 const statusEl = document.querySelector('#status');
 const skeletonEl = document.querySelector('#shell-skeleton');
 const params = new URLSearchParams(location.search);
-const hasJspi = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function';
+// Validates WebAssembly + reference-types (`externref`) + fixed-width SIMD (`v128.const`)
+// + extended-const (`i32.add` in global init): Chrome/Edge 114+, Firefox 112+, Safari/iOS 17.4+.
+const hasWasm = typeof WebAssembly === 'object'
+  && typeof WebAssembly.validate === 'function'
+  && WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,1,111,0,3,2,1,0,6,9,1,127,0,65,1,65,2,106,11,10,23,1,21,0,253,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26,11]));
 // Capture the controller at boot start so mismatch recovery can detect a replacement worker
 // that another tab began activating while this page was loading.
 const bootController = !needsSlash && navigator.serviceWorker ? (navigator.serviceWorker.controller ?? null) : null;
@@ -131,6 +135,7 @@ const initialUrlAuth = needsSlash ? { pairCode: null, directToken: null } : extr
 const SIGNIN_KEY = 'opencode-rune.signin';
 const SESSION_TOKEN_KEY = 'opencode-rune.session-token';
 const WASM_MISMATCH_KEY = 'opencode-rune.wasm-mismatch-reload';
+const WARM_CRASH_KEY = 'opencode-rune.warm-pending';
 const LEGACY_SW_CACHE_RE = /^rune-v2-[0-9a-f]{12}$/;
 const REDEEM_TIMEOUT_MS = 10000;
 const REDEEM_MAX_BYTES = 65536;
@@ -152,7 +157,7 @@ function safeGetItem(kind, key) {
   try { return safeStorage(kind)?.getItem(key) ?? null; } catch { return null; }
 }
 function safeSetItem(kind, key, value) {
-  try { safeStorage(kind)?.setItem(key, value); return true; } catch { return false; }
+  try { const s = safeStorage(kind); if (!s) return false; s.setItem(key, value); return true; } catch { return false; }
 }
 function safeRemoveItem(kind, key) {
   try { safeStorage(kind)?.removeItem(key); } catch {}
@@ -401,9 +406,9 @@ function dispatchLocale(event) {
     } else if (fx === 'refresh') {
       if (statusState.kind === 'loading' || (statusState.kind === 'error' && statusState.key)) setStatus(statusState);
     } else if (fx === 'fetch') {
-      fetch(`i18n/${state.id}.json`, { credentials: 'omit' })
+      fetch(`i18n/${state.id}.json`, { credentials: 'same-origin', redirect: 'manual' })
         .then(async r => {
-          if (!r.ok) { dispatchLocale({ type: 'fail' }); return; }
+          if (r.type === 'opaqueredirect' || !r.ok) { dispatchLocale({ type: 'fail' }); return; }
           const raw = await r.text();
           dispatchLocale({ type: 'ok', raw, parsed: JSON.parse(raw) });
         })
@@ -418,9 +423,9 @@ function dispatchLocale(event) {
 }
 let resolveLocale = null;
 dispatchLocale({ type: 'start', promise: new Promise(r => { resolveLocale = r; }), resolve: resolveLocale });
-if (!needsSlash) setStatus(hasJspi ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsJspi' });
+if (!needsSlash) setStatus(hasWasm ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsWasm' });
 
-// ── Zero-cookie explicit token storage & candidate/verified state machine ────────────────────
+// ── Explicit token storage & candidate/verified state machine (same-origin credentials pass) ─
 const folder = location.pathname.replace(/[^/]*$/, '') || '/';
 function clearLegacyCookies() {
   const secure = location.protocol === 'https:' ? '; Secure' : '';
@@ -566,7 +571,7 @@ async function redeemPairingCode(base, code) {
     const r = await fetch(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      credentials: 'omit',
+      credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'manual',
       signal: ctrl.signal,
@@ -615,7 +620,7 @@ function startFirstReads(base, token) {
     const controller = new AbortController();
     firstReadControllers.push(controller);
     const entry = { auth, controller, promise: null, done: undefined };
-    entry.promise = fetch(url, { headers, credentials: 'omit', cache: 'no-store', redirect: 'manual', signal: controller.signal }).then(async r => {
+    entry.promise = fetch(url, { headers, credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: controller.signal }).then(async r => {
       const isRedirect = r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400);
       if ((isRedirect || r.status === 401 || r.status === 403) && window.opencodeStarted === map) {
         map.delete(url);
@@ -634,16 +639,41 @@ function startFirstReads(base, token) {
 const buildSuffix = PAGE.build ? `?v=${encodeURIComponent(PAGE.build)}` : '';
 const wasmUrl = `app_bg.wasm${buildSuffix}`;
 const appUrl = new URL(`app.js${buildSuffix}`, import.meta.url).href;
+const warmPrefix = typeof PAGE.build === 'string' && PAGE.build ? `${WARM_CRASH_KEY}:${PAGE.build}:` : null;
 let warmState = { kind: 'idle' };
+let warmSentinelKey = null;
+function hasWarmSentinel(prefix) {
+  try {
+    const s = safeStorage('localStorage');
+    if (!s) return false;
+    for (let i = 0; i < s.length; i++) if (s.key(i)?.startsWith(prefix)) return true;
+  } catch {}
+  return false;
+}
+function clearWarmSentinel() {
+  if (!warmSentinelKey) return;
+  const key = warmSentinelKey;
+  warmSentinelKey = null;
+  window.removeEventListener('pagehide', clearWarmSentinel);
+  safeRemoveItem('localStorage', key);
+}
 function stopWarming() {
-  if (warmState.kind !== 'active') { warmState = { kind: 'stopped' }; return; }
-  for (const t of warmState.timers) clearInterval(t);
-  for (const w of warmState.workers) { w.onmessage = null; w.onerror = null; w.terminate(); }
+  if (warmState.kind === 'active') {
+    for (const t of warmState.timers) clearInterval(t);
+    for (const w of warmState.workers) { w.onmessage = null; w.onerror = null; w.terminate(); }
+  }
   warmState = { kind: 'stopped' };
+  clearWarmSentinel();
 }
 function startWarming(compiledPromise) {
   const cores = navigator.hardwareConcurrency ?? 2;
-  const enabled = !needsSlash && hasJspi && !!navigator.userAgentData && !(navigator.deviceMemory < 4) && cores >= 4;
+  const uad = navigator.userAgentData;
+  const headless = !!navigator.webdriver
+    || /HeadlessChrome/i.test(navigator.userAgent ?? '')
+    || (Array.isArray(uad?.brands) && uad.brands.some(b => /HeadlessChrome/i.test(b?.brand ?? '')));
+  const enabled = !needsSlash && hasWasm && !!uad && !headless && params.get('warm') !== '0'
+    && !(navigator.deviceMemory < 4) && cores >= 4
+    && (!warmPrefix || !hasWarmSentinel(warmPrefix));
   if (!enabled) return;
   const count = Math.min(3, Math.max(1, (cores >> 1) - 1));
   const warmerUrl = new URL(`warm.js${buildSuffix}`, import.meta.url);
@@ -657,6 +687,14 @@ function startWarming(compiledPromise) {
       stopWarming();
       return;
     }
+    if (warmPrefix) {
+      if (hasWarmSentinel(warmPrefix)) { stopWarming(); return; }
+      const key = warmPrefix + (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      if (safeSetItem('localStorage', key, '1')) {
+        warmSentinelKey = key;
+        window.addEventListener('pagehide', clearWarmSentinel, { once: true });
+      }
+    }
     const state = warmState;
     const run = (worker, lane, after = -1) => {
       if (warmState !== state) { worker.terminate(); return; }
@@ -665,7 +703,7 @@ function startWarming(compiledPromise) {
       const finish = () => {
         clearInterval(watch); state.timers.delete(watch);
         worker.onmessage = null; worker.onerror = null; worker.terminate(); state.workers.delete(worker);
-        if (warmState === state && state.workers.size === 0) warmState = { kind: 'stopped' };
+        if (warmState === state && state.workers.size === 0) { warmState = { kind: 'stopped' }; clearWarmSentinel(); }
       };
       const watch = setInterval(() => {
         if (warmState !== state) { clearInterval(watch); return; }
@@ -1164,11 +1202,12 @@ function dispatchSwUpdate(event) {
     } else if (fx.type === 'reconcile') {
       reconcileSwUpdate?.(fx.target ?? null);
     } else if (fx.type === 'skipWaiting') {
-      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { reconcileSwUpdate?.(fx.worker); return; }
+      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { reconcileSwUpdate?.(fx.worker); return false; }
     } else if (fx.type === 'reload') {
       location.reload();
     }
   }
+  return true;
 }
 function registerWebSw() {
   if (isPlayground || !navigator.serviceWorker) return;
@@ -1183,7 +1222,11 @@ function registerWebSw() {
   };
   reportBuild(activeController);
   window.opencodeWebUpdateState = 'idle';
-  window.opencodeApplyWebUpdate = () => dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
+  window.opencodeApplyWebUpdate = () => {
+    if (swUpdateState.kind !== 'ready') return false;
+    const ok = dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
+    return ok && (swUpdateState.kind === 'applying' || swUpdateState.kind === 'activating' || swUpdateState.kind === 'reloading');
+  };
   const watchWorker = worker => {
     if (!worker || tracked.has(worker)) return;
     tracked.add(worker);
@@ -1328,9 +1371,9 @@ if (!needsSlash) {
   }
 
   (async () => {
-    if (!hasJspi) {
+    if (!hasWasm) {
       await localeState.promise;
-      setStatus({ kind: 'error', key: 'rune.web.needsJspi' });
+      setStatus({ kind: 'error', key: 'rune.web.needsWasm' });
       return;
     }
     if (target.kind === 'invalid') {
@@ -1341,6 +1384,18 @@ if (!needsSlash) {
 
     const appPromise = import(appUrl);
     appPromise.catch(() => {});
+    const splitLoaderPromise = PAGE.split === true
+      ? import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href).then(({ createSplitLoader }) => {
+          const loader = createSplitLoader({
+            baseUrl: new URL('.', import.meta.url).href,
+            manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
+            mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
+          });
+          loader.getManifest().catch(() => {});
+          return loader;
+        })
+      : Promise.resolve(null);
+    splitLoaderPromise.catch(() => {});
     const checkWasmResponse = response => {
       if (response.headers.get('x-opencode-build-mismatch') === '1') {
         const err = new Error(`Build version mismatch while fetching ${wasmUrl} (${response.status})`);
@@ -1349,13 +1404,14 @@ if (!needsSlash) {
       }
       return response;
     };
+    const compileWasmBytes = r => r.arrayBuffer().then(b => WebAssembly.compile(b));
     const fetchedWasm = fetch(wasmUrl).then(checkWasmResponse);
     const compiledWasm = typeof WebAssembly.compileStreaming === 'function'
       ? WebAssembly.compileStreaming(fetchedWasm).catch(err => {
           if (err && typeof err === 'object' && err.name === 'BuildMismatchError') throw err;
-          return fetch(wasmUrl).then(checkWasmResponse);
+          return fetch(wasmUrl).then(checkWasmResponse).then(compileWasmBytes);
         })
-      : fetchedWasm;
+      : fetchedWasm.then(compileWasmBytes);
     compiledWasm.catch(() => {});
     startWarming(compiledWasm);
 
@@ -1391,9 +1447,12 @@ if (!needsSlash) {
     };
     let bootPhase = 'module';
     try {
-      const [app, mod] = await Promise.all([appPromise, compiledWasm, localeState.promise]);
+      const [app, mod, splitLoader] = await Promise.all([appPromise, compiledWasm, splitLoaderPromise, localeState.promise]);
       bootPhase = 'wasm';
       const wasm = await app.default({ module_or_path: mod });
+      if (splitLoader) {
+        splitLoader.bindMain(wasm, { mainModule: mod });
+      }
       globalThis.__runeWasm = wasm;
       stopWarming();
       document.addEventListener('runepresent', () => {

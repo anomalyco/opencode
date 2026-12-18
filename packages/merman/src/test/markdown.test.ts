@@ -423,6 +423,85 @@ stateDiagram-v2
   expect(testRenderer.captureCharFrame()).toContain("third")
 })
 
+const crowdedState = `stateDiagram-v2
+  direction TB
+  AcceptingJobs --> Done
+  AcceptingJobs --> AcceptingJobs: waiting for job
+  note right of AcceptingJobs: ${"x".repeat(500)}<br/>1<br/>2<br/>3<br/>4`
+
+test.each(["", "\n  Done -->"])("shows the source when a self-loop label cannot fit (suffix: %j)", async (suffix) => {
+  const view = await setup({ width: 80, height: 24 })
+  const markdown = new MarkdownRenderable(renderer, {
+    id: "markdown-crowded-state",
+    content: `\`\`\`mermaid
+${crowdedState}${suffix}
+\`\`\`
+
+After`,
+    syntaxStyle,
+    treeSitterClient,
+    renderBlock: createMermaidMarkdownRenderer(renderer),
+  })
+
+  renderer.root.add(markdown)
+  await renderMarkdown(markdown, view.renderOnce)
+
+  const frame = view.captureCharFrame()
+  expect(frame).toContain("AcceptingJobs --> AcceptingJobs: waiting for job")
+  expect(frame).toContain("After")
+})
+
+test("keeps the horizontal state diagram when folding it on resize fails", async () => {
+  const view = await setup({ width: 600, height: 24 })
+  const markdown = new MarkdownRenderable(renderer, {
+    id: "markdown-state-resize",
+    content: `\`\`\`mermaid
+${crowdedState.replace("direction TB", "direction LR")}
+\`\`\``,
+    syntaxStyle,
+    renderBlock: createMermaidMarkdownRenderer(renderer, { layoutMaxWidth: 600 }),
+  })
+
+  renderer.root.add(markdown)
+  await renderMarkdown(markdown, view.renderOnce)
+  expect(view.captureCharFrame()).toContain("waiting for job")
+
+  view.resize(80, 24)
+  await renderMarkdown(markdown, view.renderOnce)
+  const frame = view.captureCharFrame()
+  expect(frame).toContain("AcceptingJobs")
+  expect(frame).not.toContain("stateDiagram-v2")
+})
+
+test("shows the source when horizontal composite states cannot be separated", async () => {
+  const view = await setup({ width: 80, height: 48 })
+  const markdown = new MarkdownRenderable(renderer, {
+    id: "markdown-composite-state",
+    content: `\`\`\`mermaid
+stateDiagram-v2
+  direction LR
+  state "left" as left {
+    done --> [*]
+  }
+  state "right" as right {
+    [*] --> pending
+    failed --> [*]
+  }
+\`\`\``,
+    syntaxStyle,
+    renderBlock: createMermaidMarkdownRenderer(renderer),
+  })
+
+  renderer.root.add(markdown)
+  await renderMarkdown(markdown, view.renderOnce)
+
+  const frame = view.captureCharFrame()
+  expect(frame).toContain("direction LR")
+  expect(frame).toContain("done --> [*]")
+  expect(frame).toContain("[*] --> pending")
+  expect(frame).toContain("failed --> [*]")
+})
+
 test("renders a Mermaid state fence inside MarkdownRenderable", async () => {
   const testRenderer = await setup({ width: 80, height: 14 })
   const { renderOnce, captureCharFrame } = testRenderer

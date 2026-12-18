@@ -3,12 +3,15 @@
 //! `/api/session?parentID=null&archived=false&order=desc&limit=500` index, so selecting a project on
 //! Home queries each checkout directory directly and merges the returned root sessions into the Home list.
 
+use opencode_kit::async_task::AsyncLatest;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Effects, Seq};
-use rune::{Latest, Waker};
+use rune::Waker;
 
 use crate::home_search::HOME_SESSION_INDEX_LIMIT;
 
@@ -259,12 +262,12 @@ impl State {
 pub struct ProjectSessions {
     state: State,
     seq: Seq,
-    fetch: Latest<(Attempt, Option<Vec<SessionInfo>>)>,
+    fetch: AsyncLatest<(Attempt, Option<Vec<SessionInfo>>)>,
 }
 
 impl Default for ProjectSessions {
     fn default() -> Self {
-        Self { state: State::Idle, seq: Seq::default(), fetch: Latest::default() }
+        Self { state: State::Idle, seq: Seq::default(), fetch: AsyncLatest::default() }
     }
 }
 
@@ -308,7 +311,7 @@ impl ProjectSessions {
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
-        self.fetch = Latest::new(waker);
+        self.fetch = AsyncLatest::new(waker);
     }
 
     pub fn sessions_for(&self, scope: &str) -> &[SessionInfo] {
@@ -446,7 +449,7 @@ impl ProjectSessions {
                 Effect::Cancel => self.fetch.cancel(),
                 Effect::Fetch { attempt, directories } => {
                     let Some(server) = server.clone() else { continue };
-                    self.fetch.request(directories, move |dirs| (attempt, fetch_project_sessions(&server, &dirs)));
+                    self.fetch.request(directories, move |dirs| async move { (attempt, fetch_project_sessions(&server, &dirs).await) });
                 }
             }
         }
@@ -477,9 +480,10 @@ fn dir_sessions_path(dir: &str) -> String {
     )
 }
 
-fn fetch_dir_sessions(server: &Server, path: &str) -> Option<Vec<SessionInfo>> {
+async fn fetch_dir_sessions(server: &Server, path: &str) -> Option<Vec<SessionInfo>> {
     server
         .fetch_sessions(path)
+        .await
         .ok()
         .map(|list| list.into_iter().filter(|s| s.parent.is_none() && !s.is_archived()).collect())
 }
@@ -487,14 +491,17 @@ fn fetch_dir_sessions(server: &Server, path: &str) -> Option<Vec<SessionInfo>> {
 /// Fetches checkout directories concurrently (`Promise.allSettled` in
 /// `packages/app/src/home/sessions/queries.ts:132-139`): scoped threads on native and
 /// `Server::start_gets` pre-flight fan-out on `wasm32`.
-fn fetch_project_sessions(server: &Server, dirs: &[String]) -> Option<Vec<SessionInfo>> {
+async fn fetch_project_sessions(server: &Server, dirs: &[String]) -> Option<Vec<SessionInfo>> {
     let paths: Vec<String> = dirs.iter().map(String::as_str).map(dir_sessions_path).collect();
     let mut out = Vec::new();
     let mut any_ok = false;
     #[cfg(not(target_arch = "wasm32"))]
     if paths.len() > 1 {
         let results: Vec<Option<Vec<SessionInfo>>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = paths.iter().map(|path| scope.spawn(move || fetch_dir_sessions(server, path))).collect();
+            let handles: Vec<_> = paths
+                .iter()
+                .map(|path| scope.spawn(move || block_on_fast(fetch_dir_sessions(server, path))))
+                .collect();
             handles.into_iter().map(|h| h.join().ok().flatten()).collect()
         });
         for list in results.into_iter().flatten() {
@@ -516,7 +523,7 @@ fn fetch_project_sessions(server: &Server, dirs: &[String]) -> Option<Vec<Sessio
             for path in remaining {
                 if server.gets_in(&[path]) {
                     drained_ready = true;
-                    if let Some(list) = fetch_dir_sessions(server, path) {
+                    if let Some(list) = fetch_dir_sessions(server, path).await {
                         any_ok = true;
                         out.extend(list);
                     }
@@ -527,7 +534,7 @@ fn fetch_project_sessions(server: &Server, dirs: &[String]) -> Option<Vec<Sessio
             if !drained_ready {
                 let mut iter = pending.into_iter();
                 if let Some(path) = iter.next()
-                    && let Some(list) = fetch_dir_sessions(server, path)
+                    && let Some(list) = fetch_dir_sessions(server, path).await
                 {
                     any_ok = true;
                     out.extend(list);
@@ -540,7 +547,7 @@ fn fetch_project_sessions(server: &Server, dirs: &[String]) -> Option<Vec<Sessio
         return any_ok.then_some(out);
     }
     for path in &paths {
-        if let Some(list) = fetch_dir_sessions(server, path) {
+        if let Some(list) = fetch_dir_sessions(server, path).await {
             any_ok = true;
             out.extend(list);
         }

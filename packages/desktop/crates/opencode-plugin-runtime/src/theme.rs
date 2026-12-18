@@ -211,12 +211,16 @@ pub fn resolve_theme_variant(
 }
 
 /// The contract's elevation shadow presets (`raised`, `floating`, `overlay`).
+///
+/// `Pal` stores elevations back-to-front (`[far, near, ring, top]`), while `rune-psychoscript`
+/// expects CSS front-to-back order and reverses the slice when applying `El::box_shadow`.
 pub fn shadows(name: &str, dark: bool) -> Option<Vec<rune::Shadow>> {
     let p = pal(dark);
-    Some(match name {
-        "raised" => p.raised.to_vec(),
-        "floating" => p.floating.to_vec(),
-        "overlay" => p.overlay.to_vec(),
+    let preset = match name {
+        "raised" => p.raised,
+        "floating" => p.floating,
+        "overlay" => p.overlay,
         _ => return None,
-    })
+    };
+    Some(preset.into_iter().rev().collect())
 }

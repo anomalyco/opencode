@@ -9,7 +9,13 @@ use super::super::SIDE_SPRING;
 use crate::host::PanelsHost;
 use crate::resize::{SlotFlight, SlotMotion, SlotPhase};
 
-pub(super) const SLOT_EPS: f32 = 0.5;
+pub(crate) const SLOT_EPS: f32 = 0.5;
+
+#[derive(Clone, Copy)]
+pub(super) enum SlotAxis {
+    Width,
+    Height,
+}
 
 pub(super) enum SlotEvent {
     View {
@@ -126,9 +132,11 @@ pub(super) enum SlotWidthPrep {
 }
 
 #[inline(never)]
-pub(super) fn prepare_slot_width(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_slot(
     host: &dyn PanelsHost,
     node: El,
+    axis: SlotAxis,
     slot: &rune::Live<f32>,
     motion: &Rc<SlotMotion>,
     target: f32,
@@ -161,16 +169,29 @@ pub(super) fn prepare_slot_width(
         },
     );
     let token = match next {
-        SlotPhase::Resting(w) => return SlotWidthPrep::Ready(node.w(w)),
-        SlotPhase::Dragging => return SlotWidthPrep::Ready(node.w(target).live_width(slot)),
+        SlotPhase::Resting(size) => {
+            return SlotWidthPrep::Ready(match axis {
+                SlotAxis::Width => node.w(size),
+                SlotAxis::Height => node.h(size),
+            });
+        }
+        SlotPhase::Dragging => {
+            return SlotWidthPrep::Ready(match axis {
+                SlotAxis::Width => node.w(target).live_width(slot),
+                SlotAxis::Height => node.h(target).live_height(slot),
+            });
+        }
         SlotPhase::Arming(f) | SlotPhase::Flying(f) => f.token,
     };
 
     rune::Tracked::token(&motion.settled).record();
-    let mut node = node.live_width(
-        slot.smooth_with(SIDE_SPRING.completion(token))
-            .rest_within(0.01),
-    );
+    let binding = slot
+        .smooth_with(SIDE_SPRING.completion(token))
+        .rest_within(0.01);
+    let mut node = match axis {
+        SlotAxis::Width => node.live_width(binding),
+        SlotAxis::Height => node.live_height(binding),
+    };
     if matches!(next, SlotPhase::Arming(_)) {
         let armed_motion = Rc::clone(motion);
         let armed_live = slot.clone();

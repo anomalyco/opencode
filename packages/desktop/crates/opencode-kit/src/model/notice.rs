@@ -82,9 +82,57 @@ pub enum NoticeKind {
     /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
     Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
     Text(String),
-    /// The run ended (an `idle` message): never shown, it closes the turn whose changed files
-    /// Changed files lists.
-    Idle,
+    /// The run ended (an `idle` message): never shown as a notice, it closes the turn whose changed
+    /// files Changed files lists, and carries the structured error on `outcome: "failed"` when the
+    /// turn failed (boxed so `size_of::<NoticeKind>()` and non-failed idles stay unchanged).
+    Idle(Option<Box<(StepError, i64)>>),
+}
+
+impl NoticeKind {
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle(_))
+    }
+
+    #[inline]
+    pub fn idle_error(&self) -> Option<&StepError> {
+        match self {
+            Self::Idle(Some(pair)) => Some(&pair.0),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn idle_created_ms(&self) -> i64 {
+        match self {
+            Self::Idle(Some(pair)) => pair.1,
+            _ => 0,
+        }
+    }
+}
+
+impl Notice {
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        self.kind.is_idle()
+    }
+
+    #[inline]
+    pub fn idle_error(&self) -> Option<&StepError> {
+        self.kind.idle_error()
+    }
+
+    #[inline]
+    pub fn idle_created_ms(&self) -> i64 {
+        self.kind.idle_created_ms()
+    }
+}
+
+fn idle_created(v: &Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+        .filter(|&t| t > 0)
+        .unwrap_or(0)
 }
 
 /// A synthetic message a background shell or subagent sends back when it ends, as Desktop's
@@ -217,7 +265,14 @@ pub(super) fn parse(m: &Value) -> Option<Message> {
 fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
     let description = m["description"].as_str().map(str::trim).filter(|d| !d.is_empty());
     Some(match ty {
-        "idle" => NoticeKind::Idle,
+        "idle" => NoticeKind::Idle(
+            (m["outcome"].as_str() == Some("failed"))
+                .then(|| {
+                    let err = StepError::parse(&m["error"]).filter(|e| !e.message.trim().is_empty())?;
+                    Some(Box::new((err, idle_created(&m["time"]["created"]))))
+                })
+                .flatten(),
+        ),
         "agent-switched" => NoticeKind::Agent { agent: s(&m["agent"]), previous: m["previous"].as_str().map(str::to_owned) },
         "model-switched" => NoticeKind::Model { model: intern_model(ModelRef::parse(&m["model"])), previous: model_ref(&m["previous"]) },
         "location-switched" => NoticeKind::Moved {
@@ -268,10 +323,11 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
             }
             // Image, video, or unknown future `<background-result kind="...">` notices: tolerated
             // without crashing or dropping messages even when metadata/description are sparse.
+            // Only legacy notices without a source infer a job from the body of the message.
             let job_id = m["metadata"]["jobID"]
                 .as_str()
                 .filter(|id| !id.is_empty())
-                .or_else(|| bg.as_ref().and_then(super::BackgroundResult::target_id));
+                .or_else(|| bg.as_ref().filter(|_| source.is_none()).and_then(super::BackgroundResult::target_id));
             let state = m["metadata"]["state"].as_str().or_else(|| bg.as_ref().and_then(|b| b.state.as_deref()));
             let required = state == Some("error");
             if let Some(id) = job_id {
@@ -325,7 +381,7 @@ impl Transcript {
     }
 
     /// The run ended (`session.execution.*`): its idle marker, under the id its message takes.
-    pub(super) fn apply_idle(&mut self, d: &Value) -> bool {
+    pub(super) fn apply_idle(&mut self, d: &Value, failed: bool) -> bool {
         let Some(id) = d["executionEventID"]
             .as_str()
             .filter(|e| !e.is_empty())
@@ -337,7 +393,13 @@ impl Transcript {
         if self.contains_id(&id) {
             return false;
         }
-        self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle }));
+        let error = failed
+            .then(|| {
+                let err = StepError::parse(&d["error"]).filter(|e| !e.message.trim().is_empty())?;
+                Some(Box::new((err, idle_created(&d["eventCreated"]))))
+            })
+            .flatten();
+        self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle(error) }));
         true
     }
 

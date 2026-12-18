@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "terminal ထဲသို့ စာကြောင်း {{count}} ကြောင်း ကူးထည့်မလား။",
   "rune.terminal.paste.titleOne": "terminal ထဲသို့ ထိန်းချုပ်စာလုံးများ ကူးထည့်မလား။",
   "rune.textRendering.default.mac": "မူလ (antialiased)",
+  "rune.tips.mobile.description": "ကမ္ဘာပေါ်ရှိ မည်သည့်နေရာမှမဆို သင့်ဖုန်းဖြင့် OpenCode ကို အသုံးပြုပါ။",
+  "rune.tips.mobile.title": "ဖုန်းတွင် ဆက်လုပ်ပါ",
   "rune.toast.renameFailed": "အပိုင်းအမည်ကို ပြောင်း၍ မရပါ",
   "rune.toast.renameNoAnswer": "ဆာဗာက ခေါင်းစဉ်အသစ်ကို အချိန်မီ အတည်မပြုသဖြင့် နောက်ဆုံးလက်ခံထားသော ခေါင်းစဉ် ပြန်ရောက်လာပါပြီ။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။",
   "rune.tool.failed": "{{tool}} မအောင်မြင်ပါ",
@@ -256,7 +258,7 @@
   "rune.updater.applyFailed": "အပ်ဒိတ် {{version}} ကို ထည့်သွင်း၍မရပါ ({{why}})။",
   "rune.updater.checkFailed": "အပ်ဒိတ်များကို စစ်ဆေး၍မရပါ။ နောက်မှ ထပ်စမ်းကြည့်ပါ။",
   "rune.web.loading": "တင်နေသည်…",
-  "rune.web.needsJspi": "OpenCode ကို အသုံးပြုရန် သင့်ဘရောက်ဇာကို အပ်ဒိတ်လုပ်ပါ- Chrome သို့မဟုတ် Edge 137၊ Firefox 153၊ Safari 27 သို့မဟုတ် ပိုသစ်သောဗားရှင်း။ iPhone နှင့် iPad တွင် ဘရောက်ဇာတိုင်းအတွက် iOS 27 လိုအပ်သည်။",
+  "rune.web.needsWasm": "OpenCode ကို အသုံးပြုရန် သင့်ဘရောက်ဇာကို အပ်ဒိတ်လုပ်ပါ- Chrome သို့မဟုတ် Edge 114၊ Firefox 112၊ Safari 17.4 သို့မဟုတ် ပိုသစ်သောဗားရှင်း။ iPhone နှင့် iPad တွင် ဘရောက်ဇာတိုင်းအတွက် iOS 17.4 လိုအပ်သည်။",
   "rune.web.signOut": "ထွက်ရန်",
   "session.markRead": "ဖတ်ပြီးဟု မှတ်သားရန်",
   "session.markUnread": "မဖတ်ရသေးဟု မှတ်သားရန်",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "ဆာဗာ လုပ်ငန်းစဉ်သည် မမျှော်လင့်ဘဲ ရပ်တန့်သွားပါသည်",
   "rune.sidecar.startTimedOut": "နောက်ခံဝန်ဆောင်မှု စတင်ရန် စောင့်ဆိုင်းချိန် ကုန်ဆုံးသွားပါသည်",
   "rune.sidecar.competing": "အခြား OpenCode လုပ်ငန်းစဉ်တစ်ခုက စက်တွင်းနောက်ခံဝန်ဆောင်မှုကို အပြိုင်အသုံးပြုနေခြင်း ဖြစ်နိုင်ပါသည်။",
-  "rune.sidecar.retrying": "စက်တွင်းနောက်ခံဝန်ဆောင်မှု စတင်ခြင်းကို ထပ်မံကြိုးစားနေပါသည် (အကြိမ် #{{attempt}})။ အခြား OpenCode လုပ်ငန်းစဉ်တစ်ခုက ၎င်းကို အစားထိုးနေခြင်း ဖြစ်နိုင်ပါသည်။"
+  "rune.sidecar.retrying": "စက်တွင်းနောက်ခံဝန်ဆောင်မှု စတင်ခြင်းကို ထပ်မံကြိုးစားနေပါသည် (အကြိမ် #{{attempt}})။ အခြား OpenCode လုပ်ငန်းစဉ်တစ်ခုက ၎င်းကို အစားထိုးနေခြင်း ဖြစ်နိုင်ပါသည်။",
+  "rune.settings.shortcuts.recordKeys": "ခလုတ်များ မှတ်တမ်းတင်ရန်",
+  "rune.settings.shortcuts.stopRecording": "မှတ်တမ်းတင်ခြင်း ရပ်ရန်"
 }

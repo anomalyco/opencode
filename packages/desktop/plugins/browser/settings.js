@@ -186,66 +186,26 @@ settings.create = function (env, refresh) {
             }
         }
 
-        // 3. Open links in (`settings-browser-links`): where a clicked link opens, kept as the `links` boolean.
-        // `settings.tsx:185-194`: an inline `Select` of OpenCode and Default browser. Official passes
-        // `SETTING_COLUMN` (`w-28`, `settings.tsx:409-410`), which loses to the unlayered
-        // `packages/ui/src/forms/select/select.css:193-195` (`width: fit-content; max-width: 100%`), so
-        // the trigger sizes to its label; a 112 wrapper here truncated "Default browser" to "Default br…".
-        const linksOpenCode = i18n.T("settings.links.opencode");
-        const linksSystem = i18n.T("settings.links.system");
-        const linksLabel = i18n.T("settings.links.title");
-        sections.push(ui.settingsList({ key: "settings-browser-links-section" }, [
-            ui.settingsRow(
-                {
-                    id: "settings-browser-links",
-                    title: linksLabel,
-                    description: i18n.T("settings.links.description"),
+        // Sound: whether pages the agent opens start muted, and whether pages whose tab isn't
+        // shown play without sound. A tab's own speaker mutes or unmutes it.
+        const soundRow = (id, pref, name) => ui.settingsRow(
+            {
+                id,
+                title: i18n.T(`settings.sound.${name}.title`),
+                description: i18n.T(`settings.sound.${name}.description`),
+            },
+            ui.switch({
+                key: `${id}-switch`,
+                label: i18n.T(`settings.sound.${name}.title`),
+                checked: prefs[pref] === true,
+                onChange: (event) => {
+                    env.updatePreferences({ [pref]: event != null && event.checked === true });
                 },
-                ui.row({
-                    key: "settings-browser-links-select",
-                    role: "button",
-                    label: linksLabel,
-                    h: 24,
-                    py: 4,
-                    pl: 8,
-                    pr: 4,
-                    gap: 4,
-                    radius: 4,
-                    align: "center",
-                    hover: "surface-hover",
-                    press: "surface-press",
-                    hoverTransition: "instant",
-                    shrink: true,
-                    minW: 0,
-                    menuTrigger: true,
-                    onPress: async () => {
-                        const picked = await env.Menu.OpenAsync({
-                            anchorKey: "settings-browser-links-select",
-                            label: linksLabel,
-                            align: "end",
-                            minWidth: 160,
-                            items: [
-                                { id: "opencode", title: linksOpenCode, checked: prefs.links },
-                                { id: "system", title: linksSystem, checked: !prefs.links },
-                            ],
-                        });
-                        if ((picked === "opencode" || picked === "system") && (picked === "opencode") !== prefs.links) {
-                            env.updatePreferences({ links: picked === "opencode" });
-                        }
-                    },
-                }, [
-                    ui.text(prefs.links ? linksOpenCode : linksSystem, {
-                        size: 13,
-                        weight: "medium",
-                        lineHeight: 16,
-                        color: "text-chrome",
-                        truncate: true,
-                        shrink: true,
-                        minW: 0,
-                    }),
-                    ui.icon("select-chevron", { size: 16, color: "icon-weak" }),
-                ])
-            ),
+            })
+        );
+        sections.push(ui.settingsList({ key: "settings-browser-sound-section", title: i18n.T("settings.sound.title") }, [
+            soundRow("settings-browser-mute-agent", "muteAgent", "muteAgent"),
+            soundRow("settings-browser-mute-hidden", "muteHidden", "muteHidden"),
         ]));
 
         // 4. Collapsible Advanced disclosure heading (`settings.tsx:172-198`)

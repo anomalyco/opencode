@@ -103,22 +103,27 @@ pub(crate) fn spawn(
 
 /// Drains finished background Windows DIB reads into the composer.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if s.kernel.slots.untracked(&PENDING).in_flight.is_empty() {
-        return false;
-    }
-    let pending = std::mem::take(&mut s.kernel.slots.get_mut(&PENDING).in_flight);
-    let mut still_pending = Vec::new();
-    let mut ready = Vec::new();
-    for item in pending {
+    let mut settled: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
+    for (idx, item) in s.kernel.slots.untracked(&PENDING).in_flight.iter().enumerate() {
         match item.rx.try_recv() {
-            Ok(png) => ready.push((item.draft, item.require_focused, png, item.fallback)),
-            Err(mpsc::TryRecvError::Empty) => still_pending.push(item),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                ready.push((item.draft, item.require_focused, None, item.fallback));
-            }
+            Ok(png) => settled.push((idx, png)),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => settled.push((idx, None)),
         }
     }
-    s.kernel.slots.get_mut(&PENDING).in_flight = still_pending;
+    if settled.is_empty() {
+        return false;
+    }
+    let mut ready = Vec::with_capacity(settled.len());
+    let in_flight = &mut s.kernel.slots.get_mut(&PENDING).in_flight;
+    for (idx, png) in settled.into_iter().rev() {
+        let item = in_flight.remove(idx);
+        ready.push((item.draft, item.require_focused, png, item.fallback));
+    }
+    if in_flight.is_empty() {
+        *in_flight = Vec::new();
+    }
+    ready.reverse();
     let mut changed = false;
     for (draft, require_focused, png, fallback) in ready {
         if !crate::type_to_compose::can_paste_in(s, &draft, require_focused) {

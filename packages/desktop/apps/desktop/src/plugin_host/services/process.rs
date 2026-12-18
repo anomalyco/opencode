@@ -36,9 +36,9 @@ fn resolve_program(program: &str) -> Option<opencode_plugin_runtime::process::Re
         });
     }
     #[cfg(windows)]
-    if let Some(wsl) = resolve_wsl(program) {
+    if let Some(resolved) = resolve_wsl(program).or_else(|| resolve_ssh(program)) {
         return Some(opencode_plugin_runtime::process::Resolved {
-            program: wsl,
+            program: resolved,
             prefix_args: Vec::new(),
             base_env: None,
         });
@@ -58,6 +58,19 @@ fn resolve_wsl(program: &str) -> Option<String> {
     }
     let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"))?;
     let candidate = std::path::PathBuf::from(root).join("System32").join("wsl.exe");
+    candidate.is_file().then(|| candidate.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
+fn resolve_ssh(program: &str) -> Option<String> {
+    if !(program.eq_ignore_ascii_case("ssh.exe") || program.eq_ignore_ascii_case("ssh")) {
+        return None;
+    }
+    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"))?;
+    let candidate = std::path::PathBuf::from(root)
+        .join("System32")
+        .join("OpenSSH")
+        .join("ssh.exe");
     candidate.is_file().then(|| candidate.to_string_lossy().into_owned())
 }
 

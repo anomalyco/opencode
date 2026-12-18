@@ -1,6 +1,7 @@
 //! Pure projection engine for New navigation's Sessions list
 //! (`packages/app/src/shell/navigation/view.ts`, `opencode#67793`).
 
+pub(crate) mod dates;
 mod family;
 mod sections;
 
@@ -10,13 +11,13 @@ use std::rc::Rc;
 use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::groups::nav_key_in;
+use super::nav_key_in;
 pub use super::model::*;
 pub use super::source::collect_input;
 
+use dates::date_sectioner;
 use family::{family_requests, resolve_ancestors};
 use sections::finish;
-pub use sections::show_window_days;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone { Pinned, Archived, Active }
@@ -25,7 +26,6 @@ enum Zone { Pinned, Archived, Active }
 struct SessionEntry {
     idx: usize,
     depth: usize,
-    parent_pos: Option<usize>,
     subagents: Option<SubagentView>,
     more: Vec<SubagentMore>,
 }
@@ -63,9 +63,9 @@ struct FlattenCtx<'a> {
 }
 
 impl FlattenCtx<'_> {
-    fn push_node(&self, cur: usize, depth: usize, parent_pos: Option<usize>, under_fold: bool, out: &mut Vec<SessionEntry>) {
+    fn push_node(&self, cur: usize, depth: usize, under_fold: bool, out: &mut Vec<SessionEntry>) {
         let pos = out.len();
-        out.push(SessionEntry { idx: cur, depth, parent_pos, subagents: None, more: Vec::new() });
+        out.push(SessionEntry { idx: cur, depth, subagents: None, more: Vec::new() });
         let parent = &self.input.sessions[cur];
         let saved = self.input.subagents.get(&*parent.key);
         let Some(kids) = self.children.get(&cur) else {
@@ -84,7 +84,7 @@ impl FlattenCtx<'_> {
             let mut forced: Vec<_> = kids.iter().copied().filter(|&c| self.must_show[c]).collect();
             forced.sort_unstable_by(self.cmp_recent);
             for child in forced {
-                self.push_node(child, depth + 1, Some(pos), true, out);
+                self.push_node(child, depth + 1, true, out);
             }
             return;
         }
@@ -101,7 +101,7 @@ impl FlattenCtx<'_> {
         }
         out[pos].subagents = Some(view);
         for &child in kept {
-            self.push_node(child, depth + 1, Some(pos), false, out);
+            self.push_node(child, depth + 1, false, out);
         }
         if !preview.is_empty() && preview.len() < all.len() && let Some(last) = out.last_mut() {
             last.more.push(SubagentMore {
@@ -116,10 +116,10 @@ impl FlattenCtx<'_> {
 
     fn flatten_roots(&self, roots: Vec<usize>) -> Vec<SessionEntry> {
         if self.children.is_empty() && self.input.subagents.is_empty() {
-            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, subagents: None, more: Vec::new() }).collect();
+            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, subagents: None, more: Vec::new() }).collect();
         }
         let mut out = Vec::with_capacity(roots.len());
-        for root in roots { self.push_node(root, 0, None, false, &mut out); }
+        for root in roots { self.push_node(root, 0, false, &mut out); }
         out
     }
 }
@@ -219,15 +219,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
 
-    let manual_rank: FxHashMap<&str, usize> = input.groups.order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     let cmp_recent = |&a: &usize, &b: &usize| {
         let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
         sb.activity.cmp(&sa.activity).then_with(|| sa.key.cmp(&sb.key))
-    };
-    let cmp_manual = |&a: &usize, &b: &usize| {
-        let ra = manual_rank.get(&*input.sessions[a].key).map_or(0, |&i| i + 1);
-        let rb = manual_rank.get(&*input.sessions[b].key).map_or(0, |&i| i + 1);
-        ra.cmp(&rb).then_with(|| cmp_recent(&a, &b))
     };
     let cmp_started = |&a: &usize, &b: &usize| {
         let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
@@ -294,56 +288,65 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
     let mut shelf_list: Vec<usize> = Vec::new();
     for &idx in &placed {
-        if settings.running_at_bottom && status_of(idx, &input.sessions[idx]) == Status::Working {
+        if settings.running_tray() && status_of(idx, &input.sessions[idx]) == Status::Working {
             shelf_list.push(idx);
         } else {
             body_sessions.push(idx);
         }
     }
     let shelf_entries = build_entries(shelf_list, &cmp_started);
-    let surfaced_groups: FxHashSet<&str> = pinned_entries
-        .iter()
-        .chain(shelf_entries.iter())
-        .filter_map(|e| input.groups.membership.get(&*input.sessions[e.idx].key).map(String::as_str))
-        .collect();
 
     let mut specs = vec![
         Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
-        Spec::sessions("pinned", SectionKind::Pinned, Some(SectionHeading::Pinned), pinned_entries),
+        Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
     ];
 
-    // User-created manual groups always show first, regardless of GroupBy (`model.ts:12`, `opencode#67795`).
-    let group_ids: FxHashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
-    for g in &input.groups.groups {
-        let mut members: Vec<usize> = body_sessions.iter().copied()
-            .filter(|&idx| input.groups.membership.get(&*input.sessions[idx].key).map(String::as_str) == Some(g.id.as_str()))
-            .collect();
-        members.sort_unstable_by(&cmp_manual);
-        specs.push(Spec::sessions(format!("group:{}", g.id), SectionKind::Group, Some(SectionHeading::Group(g.clone())), flatten.flatten_roots(members)));
+    // A person's own sections sit right under the pins, above the automatic ones; a session in one
+    // shows only there.
+    if !input.user_sections.is_empty() {
+        let in_user: FxHashMap<&str, usize> =
+            input.user_sections.iter().enumerate().flat_map(|(i, u)| u.members.iter().map(move |m| (m.as_str(), i))).collect();
+        let mut lists: Vec<Vec<usize>> = vec![Vec::new(); input.user_sections.len()];
+        body_sessions.retain(|&idx| match in_user.get(&*input.sessions[idx].uid) {
+            Some(&i) => {
+                lists[i].push(idx);
+                false
+            }
+            None => true,
+        });
+        for (u, list) in input.user_sections.iter().zip(lists) {
+            let heading = SectionHeading::User { id: u.id.clone(), name: u.name.clone() };
+            specs.push(Spec::sessions(crate::tabs::sections::sessions::list_id(&u.id), SectionKind::User, Some(heading), build_entries(list, &cmp_recent)));
+        }
     }
-    let ungrouped = |idx: usize| input.groups.membership.get(&*input.sessions[idx].key).is_none_or(|gid| !group_ids.contains(gid.as_str()));
-    let ungrouped_sessions: Vec<usize> = if group_ids.is_empty() {
-        body_sessions
-    } else {
-        body_sessions.into_iter().filter(|&idx| ungrouped(idx)).collect()
-    };
 
     match settings.group_by.effective(input.servers.len()) {
-        GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_recent))),
+        GroupBy::None => specs.push(Spec::sessions(
+            "main",
+            SectionKind::Main,
+            Some(SectionHeading::Status(StatusBucket::Idle)),
+            build_entries(body_sessions, &cmp_recent),
+        )),
         GroupBy::Status => {
-            let (mut attn, mut run, mut rec) = (Vec::new(), Vec::new(), Vec::new());
-            for idx in ungrouped_sessions {
-                if requests.contains_key(&idx) { attn.push(idx); }
-                else if status_of(idx, &input.sessions[idx]) == Status::Working { run.push(idx); }
-                else { rec.push(idx); }
+            // Unread: waiting on an approval or answer, failed, or finished and not looked at yet.
+            let (mut needs, mut run, mut idle) = (Vec::new(), Vec::new(), Vec::new());
+            for idx in body_sessions {
+                match status_of(idx, &input.sessions[idx]) {
+                    Status::Approval | Status::Question | Status::Failed | Status::Unread => needs.push(idx),
+                    Status::Working => run.push(idx),
+                    Status::Idle => idle.push(idx),
+                }
             }
-            attn.sort_unstable_by(|&a, &b| {
-                requests.get(&a).map_or(0, |r| r.since).cmp(&requests.get(&b).map_or(0, |r| r.since))
-                    .then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key))
+            // Blocked on you first, oldest request first; then failed and unread, newest first.
+            needs.sort_unstable_by(|&a, &b| match (requests.get(&a), requests.get(&b)) {
+                (Some(ra), Some(rb)) => ra.since.cmp(&rb.since).then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key)),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => cmp_recent(&a, &b),
             });
-            specs.push(Spec::sessions("status:attention", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Attention)), flatten.flatten_roots(attn)));
+            specs.push(Spec::sessions("status:needs-you", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::NeedsYou)), flatten.flatten_roots(needs)));
             specs.push(Spec::sessions("status:running", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Running)), build_entries(run, &cmp_started)));
-            specs.push(Spec::sessions("status:recent", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Recent)), build_entries(rec, &cmp_recent)));
+            specs.push(Spec::sessions("status:idle", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Idle)), build_entries(idle, &cmp_recent)));
         }
         GroupBy::Project => {
             struct ProjectBucket {
@@ -360,8 +363,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
             // loses the project (and its menu) as soon as its last visible session starts.
             // Count shelved roots in tray order, but keep each row in just one place.
-            let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some() && ungrouped(e.idx));
-            for (idx, on_shelf) in ungrouped_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
+            let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some());
+            for (idx, on_shelf) in body_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
                 let s = &input.sessions[idx];
                 let pid = s.project_id.as_deref();
                 let bucket = buckets
@@ -399,7 +402,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         GroupBy::Server => {
             // Buckets borrow the server key: rank, name and section id are resolved once per server.
             let mut buckets: FxHashMap<&str, (usize, String, Vec<usize>)> = FxHashMap::default();
-            for idx in ungrouped_sessions {
+            for idx in body_sessions {
                 let s = &input.sessions[idx];
                 buckets
                     .entry(s.server.as_str())
@@ -416,6 +419,17 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.1, &b.1.1)).then_with(|| a.0.cmp(&b.0)));
             for (id, (_, name, list)) in ordered {
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_recent)));
+            }
+        }
+        GroupBy::Date => {
+            let section_of = date_sectioner(input.now, opencode_i18n::date::week_start());
+            let mut lists: [Vec<usize>; 6] = Default::default();
+            for idx in body_sessions {
+                lists[section_of(input.sessions[idx].activity) as usize].push(idx);
+            }
+            for (date, list) in DateSection::ALL.into_iter().zip(lists) {
+                let heading = Some(SectionHeading::Date(date));
+                specs.push(Spec::sessions(format!("date:{}", date.id()), SectionKind::Group, heading, build_entries(list, &cmp_recent)));
             }
         }
     }
@@ -439,50 +453,21 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         })
     };
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Content { Empty, Older, InWindow }
-    let mut finished = Vec::with_capacity(specs.len());
-    for item in specs {
-        let empty = item.entries.is_empty();
-        if empty && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
-            continue;
-        }
-        let (section, in_window) = finish(item, input, settings, &requests, &status_of, &make_session_row);
-        let content = if empty { Content::Empty } else if in_window { Content::InWindow } else { Content::Older };
-        finished.push((section, content));
-    }
-    // Under a time-window filter, any project, server, or manual group with nothing inside Show's
-    // window drops out (and projects get no Show more), unless no group or main section would keep
-    // a row; then they stay with Show more so older sessions stay reachable (`view.ts`,
-    // `opencode#69404`). Keep manual groups whose assigned sessions are currently surfaced in
-    // Pinned or the Running shelf so newly created/assigned groups stay visible. Check window
-    // membership independently of collapse state so collapsing active sections or moving recent
-    // sessions into a manual group never restores inactive ones.
-    let windowed = show_window_days(settings).is_some();
-    let headed = |sec: &Section| match &sec.heading {
-        Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }) => true,
-        Some(SectionHeading::Group(g)) => windowed && !surfaced_groups.contains(g.id.as_str()),
-        _ => false,
-    };
-    let has_window_rows = finished
-        .iter()
-        .any(|(sec, content)| matches!(sec.kind, SectionKind::Group | SectionKind::Main) && *content == Content::InWindow);
-    let sections: Vec<Rc<Section>> = finished.into_iter().filter_map(|(mut sec, content)| {
-        let keep = !has_window_rows || content == Content::InWindow || !headed(&sec);
-        if let Some(SectionHeading::Project { shelf, .. }) = &mut sec.heading {
-            // An ordinary, even collapsed, section wins over the shortcut. Preserve Show more
-            // when the whole list is outside the window and older rows are still reachable.
-            if has_window_rows {
-                sec.more = 0;
+    let sections: Vec<Rc<Section>> = specs
+        .into_iter()
+        .filter_map(|item| {
+            let empty = item.entries.is_empty();
+            if empty && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
+                return None;
             }
-            if keep && content != Content::Empty {
+            let mut sec = finish(item, input, &requests, &status_of, &make_session_row);
+            // An ordinary, even collapsed, section wins over the shortcut.
+            if !empty && let Some(SectionHeading::Project { shelf, .. }) = &mut sec.heading {
                 *shelf = None;
-            } else if shelf.is_some() {
-                return Some(Rc::new(sec));
             }
-        }
-        keep.then(|| Rc::new(sec))
-    }).collect();
+            Some(Rc::new(sec))
+        })
+        .collect();
     let total_rows: usize = sections.iter().map(|sec| sec.rows.len()).sum();
     let mut order = Vec::with_capacity(total_rows);
     for sec in &sections {
@@ -500,13 +485,24 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let shelf = if shelf_idx.is_some() { build_lines(&sections, true) } else { (Rc::clone(&inline.0), inline.1) };
         (inline, shelf)
     };
-    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx }
+    let pinned_idx = sections.iter().position(|sec| sec.kind == SectionKind::Pinned && !sec.rows.is_empty());
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, pinned_idx, relocated: Default::default() }
+}
+
+/// Rows in `next` that sat in another section of `prev`'s list, leaving out moves to or from the
+/// pinned block.
+pub(super) fn relocated(prev: &ListView, next: &ListView) -> std::collections::HashSet<String> {
+    fn listed(view: &ListView) -> impl Iterator<Item = (&str, &str)> {
+        view.sections.iter().filter(|sec| sec.kind != SectionKind::Pinned).flat_map(|sec| sec.rows.iter().map(|r| (r.uid(), sec.id.as_str())))
+    }
+    let before: FxHashMap<&str, &str> = listed(prev).collect();
+    listed(next).filter(|(uid, sec)| before.get(uid).is_some_and(|was| was != sec)).map(|(uid, _)| uid.to_owned()).collect()
 }
 
 fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
     let mut lines = Vec::new();
     for (sec_idx, sec) in sections.iter().enumerate() {
-        if skip_working && sec.kind == SectionKind::Working {
+        if (skip_working && sec.kind == SectionKind::Working) || sec.kind == SectionKind::Pinned {
             continue;
         }
         if sec.heading.is_some() {
@@ -514,9 +510,6 @@ fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, 
         }
         let size = sec.rows.len() as u32;
         lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
-        if sec.more > 0 {
-            lines.push(NavLine::More { sec: sec_idx as u32 });
-        }
     }
     let version = compute_lines_version(sections, &lines);
     (Rc::from(lines), version)
@@ -544,7 +537,6 @@ fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
                     }
                 }
             }
-            NavLine::More { .. } => 2u8.hash(&mut h),
         }
         super::model::emit_section_line_vkey(sections, line, &mut |k| k.hash(&mut h));
     }
@@ -552,12 +544,11 @@ fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
 }
 
 /// Fast-path selection update for [`ListView`] when only `selected` changed and neither the old
-/// nor new selected row can alter section collapse reveal, Show window membership, archived/hidden
-/// visibility, or subagent branch folding. Returns `None` to fall back cleanly to full [`project`].
+/// nor new selected row can alter section collapse reveal, archived/hidden visibility, or subagent
+/// branch folding. Returns `None` to fall back cleanly to full [`project`].
 pub(super) fn try_patch_selection(
     prev_list: &ListView,
     prev_input: &ViewInput,
-    settings: &NavigationSettings,
     next_selected: Option<&str>,
 ) -> Option<ListView> {
     let prev_selected = prev_input.selected.as_deref();
@@ -569,10 +560,10 @@ pub(super) fn try_patch_selection(
             lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
             lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
             shelf_idx: prev_list.shelf_idx,
+            pinned_idx: prev_list.pinned_idx,
+            relocated: Default::default(),
         });
     }
-    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-    let base_cutoff = show_window_days(settings).map(|d| prev_input.now.saturating_sub(d.saturating_mul(DAY_MS)));
     let locate_safe = |key: &str| -> Option<(usize, usize)> {
         for (si, sec) in prev_list.sections.iter().enumerate() {
             for (ri, r) in sec.rows.iter().enumerate() {
@@ -588,11 +579,6 @@ pub(super) fn try_patch_selection(
                             || sr.hidden_until_reply
                             || sr.session.parent_id.is_some()
                             || sr.subagents.is_some()
-                        {
-                            return None;
-                        }
-                        if matches!(sec.kind, SectionKind::Group | SectionKind::Main)
-                            && base_cutoff.is_some_and(|cutoff| sr.session.activity < cutoff)
                         {
                             return None;
                         }
@@ -626,6 +612,8 @@ pub(super) fn try_patch_selection(
         lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
         lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
         shelf_idx: prev_list.shelf_idx,
+        pinned_idx: prev_list.pinned_idx,
+        relocated: Default::default(),
     })
 }
 

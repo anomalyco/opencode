@@ -322,6 +322,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
         "I18n.Changed" | "App.LocaleChanged" => Some(hash(opencode_i18n::locale().id())),
         "App.ReducedMotionChanged" => Some(u64::from(*app.appearance_state.reduced_motion)),
         "App.VisibilityChanged" => Some(u64::from(super::app_meta::window_visible(app))),
+        "App.RouteChanged" => Some(super::app::route_hash(app)),
         // The event connection of the server the window works against (the routed tab's): it
         // fires as that connection drops or comes back, and with the new one's state as the
         // window moves to another server.
@@ -350,6 +351,8 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
                 Some(super::super::native::custom_diff::version(app, id))
             } else if let Some(session) = n.strip_prefix("Diff.").and_then(|s| s.strip_suffix(".Changed")) {
                 Some(hash(super::super::native::diff::version(app, session)))
+            } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
+                Some(super::store::registry_generation(reg))
             } else {
                 n.strip_prefix("Contracts.").and_then(|s| s.strip_suffix(".Changed")).map(contract_generation)
             }
@@ -379,6 +382,16 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
         "I18n.Changed" | "App.LocaleChanged" => Data::String(opencode_i18n::locale().id().to_owned()),
         "App.ReducedMotionChanged" => Data::Bool(*app.appearance_state.reduced_motion),
         "App.VisibilityChanged" => Data::Bool(super::app_meta::window_visible(app)),
+        "App.RouteChanged" => {
+            let r = super::app::current_route_info(app);
+            map([
+                ("kind", Data::String(r.kind)),
+                ("server", r.server.map_or(Data::Nil, Data::String)),
+                ("sessionId", r.session_id.map_or(Data::Nil, Data::String)),
+                ("directory", r.directory.map_or(Data::Nil, Data::String)),
+                ("settingsPage", r.settings_page.map_or(Data::Nil, Data::String)),
+            ])
+        },
         "Server.Connected" => Data::Bool(app.live() && !crate::reconnect::down(app)),
         "ctx.FocusChanged" => Data::Bool(!app.plugins.window_blurred.get()),
         #[cfg(not(target_arch = "wasm32"))]
@@ -402,6 +415,8 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
                 let payload = super::store::memory_value(plugin, store).unwrap_or(Data::Nil);
                 Data::List(vec![payload])
+            } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
+                Data::String(reg.to_owned())
             } else {
                 Data::Nil
             }
@@ -590,7 +605,11 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
     let mut dir_cache: FxHashMap<(&'a str, &'a str), Option<&'a str>> = FxHashMap::default();
     let mut req_flags: FxHashMap<&'a str, (bool, bool)> = FxHashMap::default();
     if !app.requests.is_empty() {
-        let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT);
+        let sent = app
+            .kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(app.checkout.active_untracked());
         for (sid, req_id) in app.requests.iter() {
             let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
                 Some(opencode_kit::model::Pending::Form { .. }) => (true, false),

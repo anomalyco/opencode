@@ -2,6 +2,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
+import { SessionAsset } from "@opencode/schema/session-asset"
 import { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
@@ -619,6 +620,49 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           summary: "Get ordered raw session context index",
           description:
             "Experimental: may change without compatibility guarantees. Return a lightweight wire-ordered index of system prompt slices, tool definitions, and active epoch messages.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.asset", "/api/experimental/session/:sessionID/asset", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          type: Schema.optional(Schema.ArrayEnsure(SessionAsset.Type)).annotateKey({
+            description: "Only these types. Repeat it for several, as in type=image&type=video.",
+          }),
+          order: SessionAsset.Order.pipe(Schema.optional).annotateKey({
+            description: "asc, oldest first (the default), or desc, newest first.",
+          }),
+          counts: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description:
+              "When true, also return how many images, videos, audio files and documents match the other filters, for tab badges.",
+          }),
+          source: SessionAsset.Source.pipe(Schema.optional),
+          messageID: SessionMessage.ID.pipe(Schema.optional).annotateKey({
+            description: "Only the assets this message shows.",
+          }),
+          distinct: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description: "Only the first appearance of each file, by key, whatever the order. Defaults to false.",
+          }),
+          limit: Schema.NumberFromString.pipe(Schema.decodeTo(PositiveInt), Schema.optional).annotateKey({
+            description: "Maximum number of assets to return. Defaults to 100.",
+          }),
+          cursor: SessionAsset.ListCursor.pipe(Schema.optional).annotateKey({
+            description: "Opaque cursor from a previous page's cursor.next, with the same filters.",
+          }),
+        }),
+        success: Schema.Struct({
+          data: Schema.Array(SessionAsset.Info),
+          cursor: Schema.Struct({ next: SessionAsset.ListCursor.pipe(Schema.optional) }),
+          counts: SessionAsset.Counts.pipe(Schema.optional),
+        }).annotate({ identifier: "SessionAsset.ListResponse" }),
+        error: [SessionNotFoundError, ServiceUnavailableError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.asset",
+          summary: "List session assets",
+          description:
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
         }),
       ),
     )

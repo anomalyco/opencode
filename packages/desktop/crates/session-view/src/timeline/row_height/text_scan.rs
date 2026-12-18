@@ -18,7 +18,7 @@
 mod live;
 mod reply;
 use reply::Reply;
-pub(in crate::timeline) use reply::reply_facts;
+pub(in crate::timeline) use reply::{reply_facts, thought_facts};
 
 use std::cell::RefCell;
 use std::hash::DefaultHasher;
@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 use opencode_kit::model::TextAppendProof;
 
 use super::super::lru::{SessionLru, ensure_rest_hook};
-use super::text_scan_bytes::{advance_incremental, compute_full, compute_full_parts};
+use super::text_scan_bytes::{LineState, advance_incremental, compute_full, compute_full_parts};
 use live::{LiveEffect, LiveEvent, LiveState, step_live};
 
 pub(in crate::timeline) const FLAG_UI: u16 = 1 << 0;
@@ -42,6 +42,8 @@ pub(in crate::timeline) const FLAG_VIDEO: u16 = 1 << 8;
 pub(in crate::timeline) const FLAG_PIPE: u16 = 1 << 9;
 pub(in crate::timeline) const FLAG_INDENT_FENCE: u16 = 1 << 10;
 pub(in crate::timeline) const FLAG_SES_RAW: u16 = 1 << 11;
+// Bits 12..=14 are internal monotonic helpers in `text_scan_bytes`.
+pub(in crate::timeline) const FLAG_DISPLAY_MATH: u16 = 1 << 15;
 
 const TEXT_SCAN_KEPT: usize = 512;
 
@@ -78,6 +80,7 @@ struct IncrementalCursor {
     hasher: DefaultHasher,
     mono_flags: u16,
     settled_mermaid: bool,
+    line_state: LineState,
     last_nl: usize,
     scan: TextScan,
 }
@@ -88,13 +91,15 @@ impl IncrementalCursor {
     }
 
     fn from_full(body: &str) -> Self {
-        let (scan, hasher, mono_flags, settled_mermaid, last_nl) = compute_full_parts(body);
+        let (scan, hasher, mono_flags, settled_mermaid, line_state, last_nl) =
+            compute_full_parts(body);
         Self {
             scanned_len: body.len(),
             reply: None,
             hasher,
             mono_flags,
             settled_mermaid,
+            line_state,
             last_nl,
             scan,
         }
@@ -112,6 +117,7 @@ impl IncrementalCursor {
             &mut self.hasher,
             &mut self.mono_flags,
             &mut self.settled_mermaid,
+            &mut self.line_state,
             &mut self.last_nl,
         );
         self.scanned_len = body.len();

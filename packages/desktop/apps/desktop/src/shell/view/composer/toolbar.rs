@@ -197,7 +197,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         session_view::scroller::device_scale().to_bits(),
-        session_view::style::hover_none(),
+        (session_view::style::hover_none(), session_view::style::touch_controls()),
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
@@ -242,7 +242,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         session_view::scroller::device_scale().to_bits(),
-        session_view::style::hover_none(),
+        (session_view::style::hover_none(), session_view::style::touch_controls()),
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
@@ -343,6 +343,9 @@ fn items_inner(
                 .flatten()
         })
         .flatten();
+    if !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+        out.extend(crate::plugin_host::composer_toolbar_slots(s, p, s.layout.narrow.sm()));
+    }
     out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));
     out
 }

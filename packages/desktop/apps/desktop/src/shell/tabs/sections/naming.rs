@@ -91,11 +91,6 @@ impl Naming {
             Naming::Idle => None,
         }
     }
-
-    /// Whether the field has focus, while naming.
-    pub fn focused(&self) -> Option<bool> {
-        self.editing().map(|(_, field)| field.focused)
-    }
 }
 
 /// Words that name nothing on their own.

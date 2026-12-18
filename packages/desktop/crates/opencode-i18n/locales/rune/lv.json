@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Ielīmēt terminālī {{count}} rindas?",
   "rune.terminal.paste.titleOne": "Ielīmēt terminālī vadības rakstzīmes?",
   "rune.textRendering.default.mac": "Noklusējums (nogludinātas malas)",
+  "rune.tips.mobile.description": "Piekļūstiet OpenCode tālrunī no jebkuras vietas pasaulē.",
+  "rune.tips.mobile.title": "Turpiniet tālrunī",
   "rune.toast.renameFailed": "Neizdevās pārdēvēt sesiju",
   "rune.toast.renameNoAnswer": "Serveris laikus neapstiprināja jauno nosaukumu, tāpēc ir atjaunots pēdējais tā pieņemtais nosaukums. Mēģiniet vēlreiz pēc brīža.",
   "rune.tool.failed": "{{tool}} neizdevās",
@@ -256,7 +258,7 @@
   "rune.updater.applyFailed": "Neizdevās instalēt atjauninājumu {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Neizdevās pārbaudīt atjauninājumus. Mēģiniet vēlāk vēlreiz.",
   "rune.web.loading": "Ielādējas…",
-  "rune.web.needsJspi": "Atjauniniet pārlūkprogrammu, lai izmantotu OpenCode: Chrome vai Edge 137, Firefox 153, Safari 27 vai jaunāku. iPhone un iPad ierīcēs katrai pārlūkprogrammai ir nepieciešama iOS 27.",
+  "rune.web.needsWasm": "Atjauniniet pārlūkprogrammu, lai izmantotu OpenCode: Chrome vai Edge 114, Firefox 112, Safari 17.4 vai jaunāku. iPhone un iPad ierīcēs katrai pārlūkprogrammai ir nepieciešama iOS 17.4.",
   "rune.web.signOut": "Izrakstīties",
   "session.markRead": "Atzīmēt kā lasītu",
   "session.markUnread": "Atzīmēt kā nelasītu",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Servera process negaidīti pārtrauca darbību",
   "rune.sidecar.startTimedOut": "Iestājās noildze, gaidot fona pakalpojuma palaišanu",
   "rune.sidecar.competing": "Cita OpenCode instance, iespējams, konkurē par vietējo fona pakalpojumu.",
-  "rune.sidecar.retrying": "Atkārtoti mēģina palaist vietējo fona pakalpojumu ({{attempt}}. mēģinājums). Cita OpenCode instance, iespējams, to aizstāj."
+  "rune.sidecar.retrying": "Atkārtoti mēģina palaist vietējo fona pakalpojumu ({{attempt}}. mēģinājums). Cita OpenCode instance, iespējams, to aizstāj.",
+  "rune.settings.shortcuts.recordKeys": "Ierakstīt taustiņus",
+  "rune.settings.shortcuts.stopRecording": "Apturēt ierakstīšanu"
 }

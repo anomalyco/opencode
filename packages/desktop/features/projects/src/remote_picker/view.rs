@@ -32,7 +32,11 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let header = row().key("directory-picker-header").w_full().padding(16.0).items_start().child(titles).child(close);
 
     let placeholder = t!("dialog.directory.search.placeholder");
-    let input = TextInput::new(&o.input).placeholder(placeholder).label(placeholder).width(None).spellcheck(false).selection_style(p.field_selection);
+    let active_suggestion = match &o.suggest {
+        Suggest::Shown { items, active: Some(i) } if *i < items.len() => Some(format!("suggestion-{i}")),
+        _ => None,
+    };
+    let input = TextInput::new(&o.input).placeholder(placeholder).label(placeholder).active_descendant(active_suggestion).width(None).spellcheck(false).selection_style(p.field_selection);
     // `showClearButton`: only while something is typed.
     let input = if o.input.text.is_empty() { input } else { input.clear_button().on_action(|s: &mut H, tx: &mut Tx| super::clear_input(s, tx)) };
     let input = input.on_edit_opt(|s: &mut H| super::input_edit(s)).on_change(|s: &mut H, tx: &mut Tx| super::typed(s, tx));
@@ -156,7 +160,13 @@ fn close_button_shell(p: &Pal) -> El {
 }
 
 fn suggestions_shell<H: ProjectsHost + 'static>(p: &Pal) -> El {
-    let shell = col().key("directory-picker-suggestions").role("listbox").min_w(160.0).padding(MENU.inset).radius(MENU.radius());
+    let shell = col()
+        .key("directory-picker-suggestions")
+        .role("listbox")
+        .label_static(t!("rune.composer.directories"))
+        .min_w(160.0)
+        .padding(MENU.inset)
+        .radius(MENU.radius());
     shell.fill(p.layer1).elevate(p.floating).on_press(|_: &mut H| {})
 }
 
@@ -165,7 +175,7 @@ fn suggestion_row_shell(p: &Pal, i: usize, item: &str, home: &str, lit: bool) ->
     let sep = if shown.contains('\\') { '\\' } else { '/' };
     let display = if shown.ends_with(['/', '\\']) { shown } else { format!("{shown}{sep}") };
     let label = text(display).font(UI).color(if lit { p.text } else { p.muted }).truncate().dir(Direction::Ltr);
-    let shell = row().key(format!("suggestion-{i}")).role("option").w_full().px(8.0).py(6.0).radius(MENU.row_radius);
+    let shell = row().key(format!("suggestion-{i}")).role("option").focus_selected(lit).w_full().px(8.0).py(6.0).radius(MENU.row_radius);
     shell.fill(if lit { p.row_active } else { Color::TRANSPARENT }).hover(p.row_active).focus_inset(p).child(label)
 }
 
@@ -244,7 +254,7 @@ fn browser<H: ProjectsHost + 'static>(o: &Open, p: &Pal) -> El {
     let bar = opencode_ui::scroller::Bar::Tree { fg: p.text, bg: p.bg_base };
     frame.child(opencode_ui::scroller::scroller("directory-picker-tree").bar(bar).build::<H>(
         p,
-        col().role("tree").w_full().grow(1.0).min_h(0.0),
+        col().role("tree").label_static(t!("rune.composer.directories")).w_full().grow(1.0).min_h(0.0),
         col().w_full().children(rows),
     ))
 }

@@ -12,6 +12,7 @@ pub mod attachments;
 mod chrome;
 mod delivery;
 mod dividers;
+pub mod fork_origin;
 pub(crate) mod group_hash;
 pub(crate) mod lru;
 mod notice_hash;
@@ -33,6 +34,7 @@ pub mod user_markdown;
 mod wrap;
 
 pub use dividers::divider_runs;
+pub use fork_origin::ForkSource;
 pub use parts::*;
 pub use pose::{NEAR_TOP_PT, pose_layer_id};
 pub use projection::{
@@ -186,7 +188,7 @@ pub(crate) fn entries_in<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if user_shells.echoes(n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -206,7 +208,7 @@ pub(crate) fn entries_for<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -262,7 +264,7 @@ struct TimelineVirtualEnv {
     row_ctx: stamp_cache::TimelineRowCtx,
     pal: Pal,
     sticky: f32,
-    layout: u64,
+    layout: row_height::LayoutInfo,
     est: Option<(f32, Option<Box<str>>)>,
 }
 
@@ -328,25 +330,33 @@ fn timeline_inner<S: TimelineHost>(
     let eager = EAGER_ROWS.get();
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
+    marks.refresh_projection(&specs);
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
+    let sticky_fade = top > 0.0 && header.is_none() && pose::has_sticky_disclosure(s, id);
     chrome::record_scroll_facts(
         &marks,
         chrome::ScrollFactsInput {
             sticky,
             top,
             has_inline_header: header.is_some(),
+            sticky_fade,
             t_eager: t.map(|_| eager),
             nested,
             more_above,
             lane,
         },
     );
-    let fade_floor = parts::fade_floor(s, id, &specs, lane);
+    // At the end Jump to latest is hidden. The usual fade and activity
+    // lane clear the last line however the expanded prompt's controls fit.
+    let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let select_key = std::rc::Rc::clone(&scroll_key);
+    // `Tx::assistive_technology()` returns true unconditionally on wasm32, so keep caret browsing
+    // gated to native builds to avoid drawing a click caret on Web for pointer users.
+    let native_assistive = s.assistive() && cfg!(not(target_arch = "wasm32"));
     let mut stack = marks.stack(
-        chrome::timeline_stack_base(fade_floor)
+        chrome::timeline_stack_base(p, fade_floor, native_assistive)
             .on_selection_change(
                 move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
                     on_selection_change(s, &select_key, change, tx)
@@ -403,7 +413,7 @@ fn timeline_inner<S: TimelineHost>(
             row_ctx,
             pal: *p,
             sticky,
-            layout,
+            layout: layout_info,
             est,
         });
         let (env_vis, env_key, env_row, env_h) = (
@@ -457,7 +467,7 @@ fn timeline_inner<S: TimelineHost>(
                             &env_row.focus_key,
                             highlighted,
                             &chrome::VirtualRowHooks {
-                                find_row_version: &|k| s.find_row_version(k),
+                                find_row_version: &|_| r.host_version(s, &t.session),
                                 stamp_lookup: &|find_ver| {
                                     stamp_cache::lookup(
                                         s,
@@ -589,7 +599,7 @@ fn timeline_inner<S: TimelineHost>(
         }
     }
     let near_id = session_id;
-    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
+    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, sticky_fade, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {
             s.on_timeline_near_top(&near_id, near)
@@ -601,7 +611,7 @@ fn timeline_inner<S: TimelineHost>(
 #[allow(dead_code)]
 pub(crate) fn project<S: TimelineHost>(s: &S, t: &Transcript) -> Vec<RowSpec> {
     let inputs = span::Inputs::read(s, t);
-    span::project(s, t, &inputs, 0..inputs.shown, true).flatten()
+    span::project(s, t, &inputs, 0..inputs.shown(), true).flatten()
 }
 
 /// A selection made in the timeline stops it following its end, as new rows would scroll the
@@ -630,11 +640,11 @@ pub fn row_message<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> Option<
 /// forcing a full-transcript `projection::rows(s, t)` during `session_pages.poll` / `land_place`.
 fn has_row_in_span<S: TimelineHost>(s: &S, t: &Transcript, mi: usize, key: &str) -> bool {
     let inp = span::Inputs::read(s, t);
-    if mi >= inp.shown {
+    if mi >= inp.shown() {
         return false;
     }
-    let bounds = chrome::span_bounds_for(t, inp.shown, mi);
-    let last = bounds.end == inp.shown;
+    let bounds = chrome::span_bounds_for(t, inp.shown(), mi);
+    let last = bounds.end == inp.shown();
     span::project(s, t, &inp, bounds, last)
         .chunks
         .iter()

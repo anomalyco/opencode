@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "ჩაისვას {{count}} სტრიქონი ტერმინალში?",
   "rune.terminal.paste.titleOne": "ჩაისვას მართვის სიმბოლოები ტერმინალში?",
   "rune.textRendering.default.mac": "ნაგულისხმევი (გასწორებული კიდეები)",
+  "rune.tips.mobile.description": "გამოიყენეთ OpenCode ტელეფონზე მსოფლიოს ნებისმიერი წერტილიდან.",
+  "rune.tips.mobile.title": "გააგრძელეთ ტელეფონზე",
   "rune.toast.renameFailed": "სესიის გადარქმევა ვერ მოხერხდა",
   "rune.toast.renameNoAnswer": "სერვერმა ახალი სათაური დროულად არ დაადასტურა, ამიტომ დაბრუნდა მის მიერ ბოლოს მიღებული სათაური. სცადეთ ხელახლა ცოტა ხანში.",
   "rune.tool.failed": "{{tool}} ვერ შესრულდა",
@@ -256,7 +258,7 @@
   "rune.updater.applyFailed": "განახლება {{version}}-ის დაყენება ვერ მოხერხდა ({{why}}).",
   "rune.updater.checkFailed": "განახლებების შემოწმება ვერ მოხერხდა. სცადეთ მოგვიანებით.",
   "rune.web.loading": "იტვირთება…",
-  "rune.web.needsJspi": "განაახლეთ ბრაუზერი OpenCode-ის გამოსაყენებლად: Chrome ან Edge 137, Firefox 153, Safari 27 ან უფრო ახალი. iPhone და iPad მოწყობილობებზე ყველა ბრაუზერს სჭირდება iOS 27.",
+  "rune.web.needsWasm": "განაახლეთ ბრაუზერი OpenCode-ის გამოსაყენებლად: Chrome ან Edge 114, Firefox 112, Safari 17.4 ან უფრო ახალი. iPhone და iPad მოწყობილობებზე ყველა ბრაუზერს სჭირდება iOS 17.4.",
   "rune.web.signOut": "გასვლა",
   "session.markRead": "წაკითხულად მონიშვნა",
   "session.markUnread": "წაუკითხავად მონიშვნა",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "სერვერის პროცესი მოულოდნელად შეწყდა",
   "rune.sidecar.startTimedOut": "ფონური სერვისის გაშვების მოლოდინის დრო ამოიწურა",
   "rune.sidecar.competing": "შესაძლოა, OpenCode-ის სხვა ეგზემპლარი ლოკალური ფონური სერვისის დაკავებას ცდილობდეს.",
-  "rune.sidecar.retrying": "ლოკალური ფონური სერვისის ხელახლა გაშვება (მცდელობა #{{attempt}}). შესაძლოა, OpenCode-ის სხვა ეგზემპლარი მას ანაცვლებდეს."
+  "rune.sidecar.retrying": "ლოკალური ფონური სერვისის ხელახლა გაშვება (მცდელობა #{{attempt}}). შესაძლოა, OpenCode-ის სხვა ეგზემპლარი მას ანაცვლებდეს.",
+  "rune.settings.shortcuts.recordKeys": "ღილაკების ჩაწერა",
+  "rune.settings.shortcuts.stopRecording": "ჩაწერის შეჩერება"
 }

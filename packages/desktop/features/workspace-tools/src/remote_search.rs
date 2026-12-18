@@ -6,12 +6,15 @@
 
 use std::collections::HashSet;
 
+use opencode_kit::async_task::AsyncLatest;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Seq};
-use rune::{Latest, Waker};
+use rune::Waker;
 
 use crate::home_search::looks_like_session_id;
 
@@ -47,7 +50,7 @@ pub struct RemoteSearch {
     results_key: Option<(String, bool)>,
     results: Vec<SessionInfo>,
     seq: Seq,
-    worker: Latest<(Attempt, Option<Vec<SessionInfo>>)>,
+    worker: AsyncLatest<(Attempt, Option<Vec<SessionInfo>>)>,
 }
 
 impl Default for RemoteSearch {
@@ -62,14 +65,14 @@ impl Default for RemoteSearch {
             results_key: None,
             results: Vec::new(),
             seq: Seq::default(),
-            worker: Latest::default(),
+            worker: AsyncLatest::default(),
         }
     }
 }
 
 impl RemoteSearch {
     pub fn set_waker(&mut self, waker: Waker) {
-        self.worker = Latest::new(waker);
+        self.worker = AsyncLatest::new(waker);
     }
 
     pub fn take_ready(&self) -> Option<(Attempt, Option<Vec<SessionInfo>>)> {
@@ -290,8 +293,8 @@ impl RemoteSearch {
                 }
                 self.in_flight = Some(attempt);
                 let req = (self.query.clone(), target.directories, target.archived);
-                self.worker.request(req, move |(q, dirs, archived)| {
-                    (attempt, fetch_remote_search(&srv, &q, dirs.as_deref(), archived))
+                self.worker.request(req, move |(q, dirs, archived)| async move {
+                    (attempt, fetch_remote_search(&srv, &q, dirs.as_deref(), archived).await)
                 });
                 changed = true;
             }
@@ -301,7 +304,7 @@ impl RemoteSearch {
     }
 }
 
-fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: bool) -> Option<Vec<SessionInfo>> {
+async fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: bool) -> Option<Vec<SessionInfo>> {
     let mut path = format!(
         "/api/session?parentID=null&search={}&archived={}&limit={HOME_SESSION_SEARCH_LIMIT}",
         percent_encode(query),
@@ -313,13 +316,14 @@ fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: 
     }
     server
         .fetch_sessions(&path)
+        .await
         .ok()
         .map(|sessions| sessions.into_iter().filter(|s| s.parent.is_none()).collect())
 }
 
 /// Fetches server title matches across selected project directories (or the whole server) and
 /// active / archived pages concurrently on native (`searchHomeSessions`, `opencode#68892`).
-fn fetch_remote_search(
+async fn fetch_remote_search(
     server: &Server,
     query: &str,
     dirs: Option<&[String]>,
@@ -353,7 +357,7 @@ fn fetch_remote_search(
         let results: Vec<Option<Vec<SessionInfo>>> = std::thread::scope(|scope| {
             let handles: Vec<_> = requests
                 .into_iter()
-                .map(|(dir, a)| scope.spawn(move || fetch_search_page(server, query, dir, a)))
+                .map(|(dir, a)| scope.spawn(move || block_on_fast(fetch_search_page(server, query, dir, a))))
                 .collect();
             handles.into_iter().map(|h| h.join().ok().flatten()).collect()
         });
@@ -364,7 +368,7 @@ fn fetch_remote_search(
     }
 
     for (dir, a) in requests {
-        collect(fetch_search_page(server, query, dir, a));
+        collect(fetch_search_page(server, query, dir, a).await);
     }
     any_ok.then_some(out)
 }

@@ -407,7 +407,7 @@ mod enabled {
 
     /// A component's frame on the stage: the panel's surface, as wide as the timeline's column.
     pub(crate) fn frame(p: &Pal, key: &str) -> El {
-        col().key(key).w_full().max_w(820.0).radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_out(p.ring)).shadow(1.0, 2.0, p.shadow).clip_soft(0.0)
+        col().key(key).w_full().max_w(820.0).radius(10.0).fill(p.bg_base).shadow(1.0, 2.0, p.shadow).box_shadow(Pal::ring_out(p.ring)).clip_soft(0.0)
     }
 
     pub(crate) fn composer_view(s: &App, p: &Pal) -> El {
@@ -684,8 +684,11 @@ mod enabled {
 
         pub(crate) fn serve_pictures(w: &App) {
             w.composer_ext.attach.store.markdown.set_fetch(
-                Arc::new(|_: &str, path: &str| if path == REPLY_PICTURE { Ok(reply_picture().to_vec()) } else { Err("not in the storybook".into()) }),
-                Arc::new(|_: &str| Err("offline".into())),
+                Arc::new(|_: &str, path: &str| {
+                    let res = if path == REPLY_PICTURE { Ok(reply_picture().to_vec()) } else { Err("not in the storybook".into()) };
+                    Box::pin(async move { res })
+                }),
+                Arc::new(|_: &str| Box::pin(async { Err("offline".into()) })),
             );
         }
 

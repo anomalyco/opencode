@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { OpenCodeEvent } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { mkdirSync, watch } from "fs"
@@ -192,6 +192,7 @@ async function renderSessionTabs(
 
   await wait(() => client.connection.status() === "connected")
   return {
+    renderer: app.renderer,
     tabs,
     terminals,
     route,
@@ -363,6 +364,58 @@ test("loads location metadata when an open session moves", async () => {
   }
 })
 
+test("program status follows only tabs visited in this terminal until they close", async () => {
+  const setup = await renderSessionTabs("root", {
+    home: true,
+    persisted: ["root", "other"],
+    sessionParents: { child: "root" },
+  })
+  try {
+    using report = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await wait(() => setup.data.session.get("child") !== undefined)
+    setup.emit(admitted("root", "msg_1"))
+    await wait(() => setup.tabs.status("root").busy)
+    expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ state: "working" }))
+
+    setup.tabs.select("root")
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "working", id: "root" }))
+    setup.tabs.select("other")
+    setup.emit({
+      id: "evt_permission",
+      created: 2,
+      type: "permission.asked",
+      data: { id: "per_command", sessionID: "child", action: "shell", resources: ["bun run test"] },
+    })
+    await wait(() => setup.tabs.status("root").attention === "permission")
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "blocked", id: "root", kind: "permission" }))
+
+    setup.tabs.close("root")
+    await setup.flush()
+    expect(report).toHaveBeenCalledWith({ state: "clear", id: "root" })
+    report.mockClear()
+    setup.tabs.open("root")
+    await setup.flush()
+    expect(setup.tabs.status("root").attention).toBe("permission")
+    expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ state: "blocked" }))
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("program status follows the current session without tabs", async () => {
+  const setup = await renderSessionTabs("active", { tabsEnabled: false })
+  try {
+    using report = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    setup.emit(admitted("active", "msg_1"))
+    await wait(() => setup.tabs.status("active").busy)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "working", id: "active" }))
+    setup.route.navigate({ type: "home" })
+    expect(report).toHaveBeenCalledWith({ state: "clear", id: "active" })
+  } finally {
+    await setup.destroy()
+  }
+})
+
 test("keeps each visited session open", async () => {
   const setup = await renderSessionTabs("first", { persisted: ["first"] })
 
@@ -474,6 +527,82 @@ test("derives unread state from server session times", async () => {
   try {
     await wait(() => setup.tabs.status("second").unread === "activity")
     expect(setup.tabs.status("first").unread).toBeUndefined()
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test.each([
+  ["succeeded", "done"],
+  ["failed", "error"],
+] as const)("reports an unread %s result only until focus returns, even with tabs off", async (outcome, state) => {
+  const setup = await renderSessionTabs("first", {
+    tabsEnabled: false,
+    experimental: { "terminal-results": true },
+    sessionTimes: { first: { idle: 2 } },
+    sessionOutcomes: { first: outcome },
+    title: "Build",
+  })
+  try {
+    using send = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await setup.data.session.sync("first")
+    setup.blur()
+    expect(send).toHaveBeenCalledWith({ state, app: "opencode", id: "first", title: "Build" })
+    setup.focus()
+    expect(send).toHaveBeenCalledWith({ state: "clear", id: "first" })
+    expect(send).toHaveBeenLastCalledWith({ state: "idle", app: "opencode" })
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test.each([
+  ["succeeded", false],
+  ["interrupted", true],
+] as const)("keeps the terminal idle for %s with terminal-results %p", async (outcome, enabled) => {
+  const setup = await renderSessionTabs("first", {
+    experimental: { "terminal-results": enabled },
+    sessionTimes: { first: { idle: 2 } },
+    sessionOutcomes: { first: outcome },
+  })
+  try {
+    using send = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await setup.data.session.sync("first")
+    setup.blur()
+    expect(setup.tabs.status("first").unread).toBe("activity")
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ state: "done" }))
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("withholds an unread result while a background job can wake the session", async () => {
+  const setup = await renderSessionTabs("first", {
+    experimental: { "terminal-results": true },
+    sessionTimes: { first: { idle: 2 } },
+    sessionOutcomes: { first: "succeeded" },
+  })
+  try {
+    using send = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await setup.data.session.sync("first")
+    const job = { id: "job_a", kind: "codemode", sessionID: "first", time: { started: 1 } } as const
+    setup.emit({
+      id: "evt_running",
+      created: 1,
+      type: "experimental.job.updated",
+      data: { info: { ...job, status: "running" } },
+    })
+    await wait(() => setup.data.job.list("first").length === 1)
+    setup.blur()
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ state: "done" }))
+    setup.emit({
+      id: "evt_ended",
+      created: 3,
+      type: "experimental.job.updated",
+      data: { info: { ...job, status: "completed" } },
+    })
+    await wait(() => setup.data.job.list("first").length === 0)
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ state: "done", id: "first" }))
   } finally {
     await setup.destroy()
   }

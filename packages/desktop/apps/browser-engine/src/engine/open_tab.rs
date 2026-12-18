@@ -198,6 +198,8 @@ impl EngineManager {
             agent_driven,
             document: 0,
             audible: false,
+            playback: crate::wire::Playback::Idle,
+            muted: false,
         }));
         #[cfg(target_os = "macos")]
         crate::handlers::clear_macos_tab_accepted_frame(tab_id);
@@ -308,7 +310,7 @@ impl EngineManager {
         let host_clipboard = crate::linux_gpu::uses_host_clipboard();
         #[cfg(not(target_os = "linux"))]
         let host_clipboard = false;
-        let native_host_clipboard = host_clipboard && !is_preview;
+        let native_host_clipboard = host_clipboard && !is_preview && !agent_driven;
         let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
             is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
         ));
@@ -335,6 +337,8 @@ impl EngineManager {
             prompts.clone(),
             Some(TabNativeBridge {
                 tab_id,
+                media_gate: media_gate.clone(),
+                events: self.events.clone(),
                 is_preview,
                 host_clipboard: native_host_clipboard,
                 context_ready: context_ready.clone(),

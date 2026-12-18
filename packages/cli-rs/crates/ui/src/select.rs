@@ -1211,8 +1211,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         lo <= first && end <= hi
     }
 
-    // `scrollToSelection`. The scroll box sums `scroll_by` moves made before a frame and clamps them once, as
-    // OpenTUI's does.
+    // `scrollToSelection`. Each `scroll_by` stops at the start at once, while Core's sums the moves made before a
+    // frame and clamps them once (parity/deviations/OT2278-scroll-by-floor.md).
     fn scroll_to_selection(&self, center: bool) {
         let Some(y) = self.selected_y() else { return };
         let height = f64::from(self.list_height());

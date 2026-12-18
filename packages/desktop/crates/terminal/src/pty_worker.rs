@@ -2,18 +2,21 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rune_core::Waker;
 use rune_core::time::Instant;
 
-use crate::pty::{
-    COALESCE_BUDGET, COALESCE_MAX_BYTES, MAX_PERSIST_SCROLLBACK, PersistedTerminal, RestoreState, Screen,
-    SessionStatus, SharedState, TerminalConfig, WorkerCmd, build_core,
-};
+use crate::pty::{MAX_PERSIST_SCROLLBACK, PersistedTerminal, Screen, SessionStatus, SharedState, WorkerCmd};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::pty::{COALESCE_BUDGET, COALESCE_MAX_BYTES, RestoreState, TerminalConfig, build_core};
 
 /// Kind of screen change accumulated during one worker turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,8 +64,21 @@ pub(crate) fn apply_worker_cmd(
             return true;
         }
         WorkerCmd::Mouse(mouse) => {
-            screen.note_user_input(Instant::now());
-            out_bytes.extend_from_slice(&screen.core.encode_mouse(mouse));
+            let encoded = screen.core.encode_mouse(mouse);
+            if !encoded.is_empty() {
+                screen.note_user_input(Instant::now());
+                out_bytes.extend_from_slice(&encoded);
+            }
+            return true;
+        }
+        WorkerCmd::MouseMove(seq) => {
+            if let Some(mouse) = shared.take_pending_mouse_move(seq) {
+                let encoded = screen.core.encode_mouse(mouse);
+                if !encoded.is_empty() {
+                    screen.note_user_input(Instant::now());
+                    out_bytes.extend_from_slice(&encoded);
+                }
+            }
             return true;
         }
         WorkerCmd::Paste(text) => {
@@ -130,6 +146,7 @@ pub(crate) fn apply_worker_cmd(
     true
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_stream_worker(
     config: TerminalConfig,
     restore: Option<RestoreState>,

@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -25,7 +25,7 @@ use crate::js::{
 
 pub const SERVICE: &str = "Composer";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window];
-pub const SIGNALS: &[&str] = &["PickerChanged", "TextChanged", "FocusChanged"];
+pub const SIGNALS: &[&str] = &["PickerChanged", "TextChanged", "FocusChanged", "Submitted"];
 pub const KEY_INSERT_PILL: Key = Key::new("InsertPill");
 pub const KEY_ACTIVE: Key = Key::new("Active");
 pub const KEY_DIRECTORY: Key = Key::new("Directory");
@@ -49,6 +49,12 @@ pub const KEY_ATTACH_NOTE: Key = Key::new("AttachNote");
 pub const KEY_UPDATE_ATTACHMENT: Key = Key::new("UpdateAttachment");
 pub const KEY_DETACH_ATTACHMENT: Key = Key::new("DetachAttachment");
 pub const KEY_SEND_ATTACHMENT: Key = Key::new("SendAttachment");
+pub const KEY_IS_EMPTY: Key = Key::new("IsEmpty");
+pub const KEY_AGENT: Key = Key::new("Agent");
+pub const KEY_SET_AGENT: Key = Key::new("SetAgent");
+pub const KEY_SELECTION: Key = Key::new("Selection");
+pub const KEY_SET_SELECTION: Key = Key::new("SetSelection");
+pub const KEY_REVEAL_CARET: Key = Key::new("RevealCaret");
 
 /// Typed host implementation trait for `Composer`.
 pub trait Service: 'static {
@@ -98,6 +104,18 @@ pub trait Service: 'static {
     fn detach_attachment(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool>;
     /// Sends a single composer attachment immediately using the active delivery mode without clearing the draft.
     fn send_attachment(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool>;
+    /// True when the composer has neither text nor any file/quote/note attachment.
+    fn is_empty(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
+    /// The currently selected composer agent name, if any.
+    fn agent(&self, ctx: &mut HostCtx<'_>) -> JsResult<Option<String>>;
+    /// Selects a composer agent by name. Returns true when the agent exists in the catalog.
+    fn set_agent(&self, ctx: &mut HostCtx<'_>, agent: String) -> JsResult<bool>;
+    /// The composer's active selection range in 0-based UTF-16 code-unit offsets.
+    fn selection(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::EditorSelection>>;
+    /// Sets the composer's selection range in 0-based UTF-16 code-unit offsets.
+    fn set_selection(&self, ctx: &mut HostCtx<'_>, anchor: i64, focus: i64) -> JsResult<bool>;
+    /// Scrolls the composer field so the caret is visible.
+    fn reveal_caret(&self, ctx: &mut HostCtx<'_>) -> JsResult<()>;
 }
 
 /// Registers all `Composer` methods on `obj` using static keys after checking `half`.
@@ -207,9 +225,36 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         let p0 = arg_str(ctx, args, 0)?;
         Ok(svc_21.detach_attachment(ctx, p0)?.encode_val(ctx))
     });
+    let svc_22 = Rc::clone(&svc);
     method(ctx, obj, KEY_SEND_ATTACHMENT.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc.send_attachment(ctx, p0)?.encode_val(ctx))
+        Ok(svc_22.send_attachment(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_23 = Rc::clone(&svc);
+    method(ctx, obj, KEY_IS_EMPTY.as_str(), move |ctx, _args| {
+        Ok(svc_23.is_empty(ctx)?.encode_val(ctx))
+    });
+    let svc_24 = Rc::clone(&svc);
+    method(ctx, obj, KEY_AGENT.as_str(), move |ctx, _args| {
+        Ok(svc_24.agent(ctx)?.encode_val(ctx))
+    });
+    let svc_25 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_AGENT.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_25.set_agent(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_26 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SELECTION.as_str(), move |ctx, _args| {
+        Ok(svc_26.selection(ctx)?.into_val(ctx))
+    });
+    let svc_27 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_SELECTION.as_str(), move |ctx, args| {
+        let p0 = arg_i64(args, 0)?;
+        let p1 = arg_i64(args, 1)?;
+        Ok(svc_27.set_selection(ctx, p0, p1)?.encode_val(ctx))
+    });
+    method(ctx, obj, KEY_REVEAL_CARET.as_str(), move |ctx, _args| {
+        Ok(svc.reveal_caret(ctx)?.encode_val(ctx))
     });
     Ok(())
 }
