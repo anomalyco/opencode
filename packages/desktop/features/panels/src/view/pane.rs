@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use rune::{Color, El, col, el, text};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
@@ -37,28 +38,6 @@ pub(super) fn pane_slug(pane: SessionPane) -> &'static str {
         SessionPane::Split => "split",
         SessionPane::Bottom => "bottom",
     }
-}
-
-#[inline]
-pub(super) fn stack_region_key<'a>(
-    buf: &'a mut [u8; 160],
-    overflow: &'a mut String,
-    prefix: &str,
-    id: &str,
-) -> &'a str {
-    let len = prefix.len() + id.len();
-    if let Some(dst) = buf.get_mut(..len) {
-        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        dst[prefix.len()..].copy_from_slice(id.as_bytes());
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return s;
-        }
-    }
-    overflow.clear();
-    overflow.reserve(len);
-    overflow.push_str(prefix);
-    overflow.push_str(id);
-    overflow.as_str()
 }
 
 /// Whether an empty side strip falls back to the launcher list (some launcher not opened yet).
@@ -233,20 +212,20 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
             SessionPane::Split => ("side-tabbar-split-", "side-tabbar-split"),
             SessionPane::Bottom => ("side-tabbar-bottom-", "side-tabbar-bottom"),
         };
-        let (mut bar_key_buf, mut bar_key_owned) = ([0u8; 160], String::new());
-        let bar_key = stack_region_key(&mut bar_key_buf, &mut bar_key_owned, prefix, &reg.session_id);
-        rune::memo(bar_key, bar_hash, || {
-            let new_id = shown_new.map(|n| n.id.as_str());
-            let inner = if side_pane && compact_bar {
-                super::strip::compact_side_bar(host, p, pane, &entries, active, new_id, focused)
-            } else {
-                let size = (reg.session_id.as_str(), bar_w);
-                tab_bar(
-                    host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
-                    reserve_toggle, compact_bar, in_strip, focused,
-                )
-            };
-            col().w_full().child(inner.key(inner_key))
+        with_prefixed_key(prefix, &reg.session_id, |bar_key| {
+            rune::memo(bar_key, bar_hash, || {
+                let new_id = shown_new.map(|n| n.id.as_str());
+                let inner = if side_pane && compact_bar {
+                    super::strip::compact_side_bar(host, p, pane, &entries, active, new_id, focused)
+                } else {
+                    let size = (reg.session_id.as_str(), bar_w);
+                    tab_bar(
+                        host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
+                        reserve_toggle, compact_bar, in_strip, focused,
+                    )
+                };
+                col().w_full().child(inner.key(inner_key))
+            })
         })
     });
 

@@ -26,11 +26,9 @@ pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
     let hit = rune::memo::layout_with("timeline-area", pred).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, pred),
-        None => {
-            let (mut buf, mut owned) = ([0u8; 160], String::new());
-            let key = crate::timeline::stream_prefix::stack_suffixed_key(&mut buf, &mut owned, "scroll-", session);
+        None => opencode_ui::virtual_key::with_prefixed_key("scroll-", session, |key| {
             rune::memo::layout_with(key, pred)
-        }
+        }),
     });
     (max_w, hit)
 }

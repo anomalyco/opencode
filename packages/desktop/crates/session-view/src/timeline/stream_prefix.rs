@@ -12,6 +12,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, col};
 use rune_kit::markdown::StreamSourceKey;
 
@@ -36,30 +37,6 @@ use crate::table_fmt::{StreamRole, TableCacheKey};
 const MIN_PREFIX_BYTES: usize = 64;
 /// Inline language-tag cap for `StreamSplit`, matching `Cursor::find`'s 8-language checkpoint cap.
 const MAX_SETTLED_LANGS: usize = 8;
-
-/// Formats `"{base}{suffix}"` onto a 160-byte stack buffer (falling back to `overflow` only for
-/// unusually long keys) so hot memo lookups and `.key(...)` calls avoid per-token heap allocations.
-#[inline]
-pub(crate) fn stack_suffixed_key<'a>(
-    buf: &'a mut [u8; 160],
-    overflow: &'a mut String,
-    base: &str,
-    suffix: &str,
-) -> &'a str {
-    let len = base.len().saturating_add(suffix.len());
-    if let Some(dst) = buf.get_mut(..len) {
-        dst[..base.len()].copy_from_slice(base.as_bytes());
-        dst[base.len()..].copy_from_slice(suffix.as_bytes());
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return s;
-        }
-    }
-    overflow.clear();
-    overflow.reserve(len);
-    overflow.push_str(base);
-    overflow.push_str(suffix);
-    overflow.as_str()
-}
 
 /// Container owning an open fenced code block so closing fences and propagated bottom margins
 /// stay aligned for top-level, list-nested, and blockquote-nested code blocks.
@@ -593,8 +570,6 @@ pub(super) fn try_render_split<S: TimelineHost>(
         (Rc::as_ptr(&s.media_store().markdown).addr(), row_key).hash(&mut h);
         h.finish()
     });
-    let (mut prefix_key_buf, mut prefix_key_owned) = ([0u8; 160], String::new());
-    let prefix_key = stack_suffixed_key(&mut prefix_key_buf, &mut prefix_key_owned, row_key, "-md-prefix");
     let prefix_ver = {
         let mut h = DefaultHasher::new();
         (
@@ -619,13 +594,15 @@ pub(super) fn try_render_split<S: TimelineHost>(
         h.finish()
     };
 
-    let prefix_el = rune::memo(prefix_key, prefix_ver, || {
-        let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
-        crate::style::markdown_styled_wrap_split::<S>(
-            p, settled, 0.0, false, animate, style.clone(), &[], Rc::clone(&copied), get_msg_rc,
-            make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
-            SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset },
-        ).key(prefix_key)
+    let prefix_el = with_prefixed_key(row_key, "-md-prefix", |prefix_key| {
+        rune::memo(prefix_key, prefix_ver, || {
+            let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
+            crate::style::markdown_styled_wrap_split::<S>(
+                p, settled, 0.0, false, animate, style.clone(), &[], Rc::clone(&copied), get_msg_rc,
+                make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
+                SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset },
+            ).key(prefix_key)
+        })
     });
 
     // Derive a tail-scoped verified `StreamSourceKey` sharing `source_id` so `VerifiedCache`

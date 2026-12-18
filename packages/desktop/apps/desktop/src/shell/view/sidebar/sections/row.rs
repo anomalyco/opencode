@@ -8,11 +8,12 @@ use std::rc::Rc;
 
 use super::*;
 use crate::session_menu::Target;
-use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H, stack_key};
+use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H};
 use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, action_bar, actions_clear, visible_action_count};
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, PointerPress};
 use rune_kit::shell::TabItemStatus;
 
@@ -608,8 +609,7 @@ fn build_tab_row(
     let uid: Rc<str> = Rc::from(m.uid);
     let built = build_pill(s, p, m, Some(&uid), ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let row_h = built.row_h;
-    let (mut anchor_buf, mut anchor_ov) = ([0u8; 160], String::new());
-    let anchor: Rc<str> = Rc::from(stack_key(&mut anchor_buf, &mut anchor_ov, "sec-tab-", m.uid));
+    let anchor: Rc<str> = with_prefixed_key("sec-tab-", m.uid, |k| Rc::from(k));
     let layout_key = format!("row:{}", m.uid);
     let show_draft = m.has_draft && !is_editing;
     let mut r = built
@@ -699,11 +699,10 @@ pub(super) fn tab_row(
     let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, false, ctx.shown, ctx.now_minute_ms, ctx.actions, place.bare);
     let editing = crate::session_menu_view::field(s, p, &meta.target, UI_MED);
     let shift = if place.hidden { 0.0 } else { sec::state(s).drag.tab_shift(uid) };
-    let (mut slot_buf, mut slot_ov) = ([0u8; 160], String::new());
-    let slot_key = stack_key(&mut slot_buf, &mut slot_ov, "sec-slot-", uid);
-
     if editing.is_some() || place.hidden || place.over || shift != 0.0 {
-        return build_tab_row(s, p, &meta, index, ctx, place, shift, slot_key, editing);
+        return with_prefixed_key("sec-slot-", uid, |slot_key| {
+            build_tab_row(s, p, &meta, index, ctx, place, shift, slot_key, editing)
+        });
     }
 
     let touch_fit_count = ctx.touch_caps.and_then(|(with_av, no_av)| {
@@ -729,5 +728,7 @@ pub(super) fn tab_row(
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
     )
         .hash(&mut h);
-    rune::memo(slot_key, h.finish(), || build_tab_row(s, p, &meta, index, ctx, place, 0.0, slot_key, None))
+    with_prefixed_key("sec-slot-", uid, |slot_key| {
+        rune::memo(slot_key, h.finish(), || build_tab_row(s, p, &meta, index, ctx, place, 0.0, slot_key, None))
+    })
 }

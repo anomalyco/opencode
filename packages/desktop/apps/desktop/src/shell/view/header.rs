@@ -8,6 +8,7 @@ use super::narrow::text_w;
 use super::*;
 use crate::session_menu::{Spot, Target};
 use opencode_i18n::t;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 /// A crumb's `/` (`Slash`): the neighbouring 13 pt text's size. Its `font-weight:
 /// var(--font-weight-normal)` names a variable Desktop never sets, so it inherits the page's 440.
@@ -270,11 +271,11 @@ pub(super) fn header_with_context(
         ),
     );
     let target = info.map_or("none", |i| i.id.as_str());
-    let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
-    let region_key = super::session::stack_region_key(&mut key_buf, &mut key_owned, "session-header-", target);
-    rune::region_with(region_key, inputs, || {
-        let context = HeaderContext { toggle_in_strip, launch, plugins: ctx_snap, info_hash };
-        col().w_full().child(header_in_with_toggle(s, p, info, t, "", context))
+    with_prefixed_key("session-header-", target, |region_key| {
+        rune::region_with(region_key, inputs, || {
+            let context = HeaderContext { toggle_in_strip, launch, plugins: ctx_snap, info_hash };
+            col().w_full().child(header_in_with_toggle(s, p, info, t, "", context))
+        })
     })
 }
 
@@ -325,13 +326,10 @@ fn header_in_with_toggle(
 
     let build_crumbs = || {
         let trail = info.map(|i| ancestors(s, i)).unwrap_or_default();
-        let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
-        let mut location = row()
-            .key(session_scoped(&mut key_buf, &mut key_owned, scope, info, "header-location-", "header-location"))
+        let mut location = with_session_scoped(scope, info, "header-location-", "header-location", |k| row().key(k))
             .gap(0.0)
             .center_y();
-        let mut title_box = row()
-            .key(session_scoped(&mut key_buf, &mut key_owned, scope, info, "header-title-", "header-title"))
+        let mut title_box = with_session_scoped(scope, info, "header-title-", "header-title", |k| row().key(k))
             .gap(TITLE_GAP)
             .center_y()
             .grow(1.0)
@@ -391,8 +389,6 @@ fn header_in_with_toggle(
         && let Some(info_hash) = info_hash
     {
         let target = info.map_or("none", |i| i.id.as_str());
-        let (mut crumbs_buf, mut crumbs_owned) = ([0u8; 160], String::new());
-        let crumbs_key = super::session::stack_region_key(&mut crumbs_buf, &mut crumbs_owned, "session-header-crumbs-", target);
         let project_key = project.map(|pr| {
             (
                 pr.id.as_str(),
@@ -412,8 +408,10 @@ fn header_in_with_toggle(
             (proj.as_deref(), worktree.as_deref(), s.checkout.active_untracked().as_str()),
             project_key,
         );
-        rune::region_with(crumbs_key, crumbs_inputs, || {
-            row().gap(0.0).center_y().grow(1.0).min_w(0.0).child(build_crumbs())
+        with_prefixed_key("session-header-crumbs-", target, |crumbs_key| {
+            rune::region_with(crumbs_key, crumbs_inputs, || {
+                row().gap(0.0).center_y().grow(1.0).min_w(0.0).child(build_crumbs())
+            })
         })
     } else {
         build_crumbs()
@@ -425,9 +423,7 @@ fn header_in_with_toggle(
         Some(info) => plugins::header_actions(s, p, info, t, compact, scope, precomputed_ctx),
         None => Vec::new(),
     };
-    let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
-    let actions = row()
-        .key(session_scoped(&mut key_buf, &mut key_owned, scope, info, "header-actions-", "header-actions"))
+    let actions = with_session_scoped(scope, info, "header-actions-", "header-actions", |k| row().key(k))
         .ml(6.0)
         .gap(8.0)
         .center_y()
@@ -545,21 +541,19 @@ fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: b
     h.finish().max(1)
 }
 
-fn session_scoped<'a>(
-    buf: &'a mut [u8; 160],
-    overflow: &'a mut String,
+fn with_session_scoped<R>(
     scope: &str,
     info: Option<&SessionInfo>,
-    prefix: &'static str,
-    key: &'static str,
-) -> &'a str {
+    prefix: &str,
+    key: &str,
+    f: impl FnOnce(&str) -> R,
+) -> R {
     if !scope.is_empty() {
-        *overflow = scoped(scope, key);
-        overflow.as_str()
+        f(&scoped(scope, key))
     } else if let Some(i) = info {
-        super::session::stack_region_key(buf, overflow, prefix, &i.id)
+        with_prefixed_key(prefix, &i.id, f)
     } else {
-        key
+        f(key)
     }
 }
 
@@ -604,17 +598,15 @@ fn fit(
             (title_width(info, subagent_running), if proj.is_empty() { 0.0 } else { text_w(proj, label) + gap }, worktree.map(|w| text_w(w, label) + gap))
         }
     };
-    let (mut actions_buf, mut actions_owned) = ([0u8; 160], String::new());
-    let actions_key = session_scoped(&mut actions_buf, &mut actions_owned, scope, Some(info), "header-actions-", "header-actions");
-    let (mut title_buf, mut title_owned) = ([0u8; 160], String::new());
-    let title_key = session_scoped(&mut title_buf, &mut title_owned, scope, Some(info), "header-title-", "header-title");
     let settling = matches!(prev, HeaderFit::Compact { expanded: Some(_), .. });
-    let actions = if settling || is_subagent {
-        quantized_width(actions_key)
-    } else {
-        keep_rect(actions_key);
-        0.0
-    };
+    let actions = with_session_scoped(scope, Some(info), "header-actions-", "header-actions", |actions_key| {
+        if settling || is_subagent {
+            quantized_width(actions_key)
+        } else {
+            keep_rect(actions_key);
+            0.0
+        }
+    });
     let state = prev.settled(actions);
     let base = Measured {
         location: 0.0,
@@ -627,8 +619,10 @@ fn fit(
     };
     // Keep the fit predicate subscribed even on a warm session. The title box already
     // excludes the location, so its width alone decides every uncapped candidate.
-    let mut next = rune::memo::layout_with(title_key, move |r| {
-        Some(state.measured(Measured { title_box: sanitize_width(r[2])?, ..base }))
+    let mut next = with_session_scoped(scope, Some(info), "header-title-", "header-title", |title_key| {
+        rune::memo::layout_with(title_key, move |r| {
+            Some(state.measured(Measured { title_box: sanitize_width(r[2])?, ..base }))
+        })
     })
     .flatten()
     .unwrap_or(HeaderFit::Full);
@@ -652,7 +646,7 @@ fn fit(
         }
     }
     if !is_subagent && matches!(next, HeaderFit::Compact { expanded: Some(_), .. }) {
-        let expanded = quantized_width(actions_key);
+        let expanded = with_session_scoped(scope, Some(info), "header-actions-", "header-actions", quantized_width);
         next = HeaderFit::Compact { expanded: Some(expanded), saved: 0.0 };
     }
     if let Some(cell) = slot {
@@ -729,9 +723,9 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             let words = if s.kernel.slots.get(&crate::session_menu::MENUS).generating(s.checkout.active_untracked(), &info.id) {
                 session_view::working::shimmer(s, p, &title_of(info), CRUMB).key("title-generating")
             } else {
-                let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
-                let key = super::session::stack_region_key(&mut key_buf, &mut key_owned, "title-", &info.id);
-                crate::title_change::title(&s.diag.knobs, key, title_of(info), CRUMB, p.text)
+                with_prefixed_key("title-", &info.id, |key| {
+                    crate::title_change::title(&s.diag.knobs, key, title_of(info), CRUMB, p.text)
+                })
             };
             // Only later renames get the blur crossfade. The initial title enters with its layer.
             let words = if launch { words.transition(rune::Transition::none()) } else { words };

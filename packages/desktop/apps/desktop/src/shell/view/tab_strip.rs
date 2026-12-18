@@ -16,7 +16,7 @@ pub(crate) use slot::TabBreaks;
 
 use super::*;
 use crate::session_menu::{Spot, Target};
-use crate::shell::navigation::row::stack_key;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 /// The matched-flight prefix every tab shares across layouts.
 pub(crate) const MATCHED: &str = "shell-tab";
@@ -209,10 +209,8 @@ fn compute_tab_meta<'a>(
     let draft = t.is_draft();
     let face = tab_face(s, t);
     let tgt = target(s, t);
-    let multi = ctx.sel_on && {
-        let (mut sel_buf, mut sel_ov) = ([0u8; 160], String::new());
-        super::sidebar::selection::is_selected(s, stack_key(&mut sel_buf, &mut sel_ov, "tab:", uid))
-    };
+    let multi = ctx.sel_on
+        && with_prefixed_key("tab:", uid, |sel_key| super::sidebar::selection::is_selected(s, sel_key));
     let menu_open = ctx.menu_on == Some(&tgt);
     let marked = menu_open || multi;
     let mark = match marks_snap {

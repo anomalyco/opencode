@@ -6,11 +6,11 @@ use std::ops::Range;
 
 use opencode_kit::model::effort_label;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
 use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
-use crate::dialog::with_prefixed_key;
 use crate::presets::actions::{choose_row, toggle_favorite_row};
 use crate::presets::reorder::{self, Placement, ROW_H};
 use crate::presets::state::{Row, RowKind};
@@ -281,35 +281,35 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     };
     let (mark, hash) = preset_row_hash(TypeId::of::<S>(), p, pk, &data, query);
     // `rune::memo` assigns its ID as the root element's key, preserving `model-presets-row-*` lookups.
-    let (mut buf, mut overflow) = ([0u8; 192], String::new());
-    let key = with_prefixed_key(&mut buf, &mut overflow, "model-presets-row-", r.id.as_str());
-    rune::memo(key, hash, || {
-        let wire_star = |btn: El, star_id: String| {
-            btn.on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                toggle_favorite_row(s, &star_id, tx);
-            })
-        };
-        let wire_grip = |handle: El, index: usize| {
-            handle.on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx))
-        };
-        let wire_row = |line: El, row_id: String| {
-            line.on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                choose_row(s, &row_id, tx);
-            })
-        };
-        preset_row_inner(
-            p,
-            pk,
-            &data,
-            mark,
-            &PresetRowHooks {
-                wire_star: &wire_star,
-                wire_grip: &wire_grip,
-                wire_row: &wire_row,
-            },
-        )
+    with_prefixed_key("model-presets-row-", r.id.as_str(), |key| {
+        rune::memo(key, hash, || {
+            let wire_star = |btn: El, star_id: String| {
+                btn.on_press(move |s: &mut S, tx: &mut Tx| {
+                    tx.instant();
+                    toggle_favorite_row(s, &star_id, tx);
+                })
+            };
+            let wire_grip = |handle: El, index: usize| {
+                handle.on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx))
+            };
+            let wire_row = |line: El, row_id: String| {
+                line.on_press(move |s: &mut S, tx: &mut Tx| {
+                    tx.instant();
+                    choose_row(s, &row_id, tx);
+                })
+            };
+            preset_row_inner(
+                p,
+                pk,
+                &data,
+                mark,
+                &PresetRowHooks {
+                    wire_star: &wire_star,
+                    wire_grip: &wire_grip,
+                    wire_row: &wire_row,
+                },
+            )
+        })
     })
 }
 
