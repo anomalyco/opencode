@@ -1,8 +1,7 @@
 //! A project's own settings (`settings/shell.tsx`'s `ProjectSettings`, `workspaces/project.tsx`):
 //! the rail's Back to projects over General, Worktrees and Extensions. General reads the
 //! project's avatar and name over its menu, then Project name (saved when the field loses
-//! focus), Icon (an image chosen or dropped, or the custom one taken off), Color (while no image
-//! is set), Auto-accept permissions (the default, On or Off for this project) and the Worktree
+//! focus), Icon, Color, Auto-accept permissions (the default, On or Off for this project) and the Worktree
 //! startup script; a save that fails says so under its field with Retry.
 
 mod avatar;
@@ -278,7 +277,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
             options: options(s, p, x, "settings-project-options", 28.0),
             name_field,
             icon_btn: avatar::icon_button(s, p, x),
-            color_picker: x.icon.override_url.is_empty().then(|| avatar::colors::<H>(p, x)),
+            color_picker: (x.icon.override_url.is_empty() || avatar::has_symbol(x)).then(|| avatar::colors::<H>(p, x)),
             auto_accept: auto_accept(s, p, x),
             startup: startup(s, p),
         },
